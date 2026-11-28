@@ -470,11 +470,25 @@ export const CODE_MARGIN = 2;
  *  ("fix" for Sphinx) is an everyday word elsewhere: only the fixer, reading
  *  the sentence, can tell, so without it it is left as heard. */
 export function heardOnly(text: string, lexicon: Lexicon): { text: string; changes: Change[] } {
+  const edits = learnedEdits(text, lexicon);
+  const removals = fillers(text);
+  // Spacing is tidied only after a removal; a replacement alone leaves the text as it was around it.
+  return finish(text, [...removals, ...edits], removals.length > 0);
+}
+
+/** `heardOnly`'s vocabulary half: the learned mishearings found exactly in
+ *  `text`, each an edit to how its word is written — whole words, case
+ *  aside, never across punctuation; at each word the longest that starts
+ *  there, none overlapping; text already written so is no edit. Of two or
+ *  more words unless the caller asks for one-word pairs too (`oneWord`):
+ *  lingo/correct, on a server where every pair was entered by a person,
+ *  never dictation, which types anywhere. No fillers, no tidying. */
+export function learnedEdits(text: string, lexicon: Lexicon, opts: { oneWord?: boolean } = {}): Edit[] {
   const toks = tokens(text);
   const pairs = lexicon.entries.filter((e) => !e.dictationOff)
     .flatMap((e) => e.heard.map((h) => ({ keys: tokens(h.value).map((t) => t.core.toLowerCase()), written: h.form ?? e.name })))
-    // One word needs the fixer's check in context; none ("&") would match every bare mark.
-    .filter((p) => p.keys.length >= 2)
+    // One word needs the fixer's check in context, unless the caller asks; none ("&") would match every bare mark.
+    .filter((p) => p.keys.length >= (opts.oneWord ? 1 : 2))
     .sort((a, b) => b.keys.length - a.keys.length);
   const edits: Edit[] = [];
   for (let i = 0; i < toks.length; i++) {
@@ -484,9 +498,7 @@ export function heardOnly(text: string, lexicon: Lexicon): { text: string; chang
     if (from !== p.written) edits.push({ from, to: p.written, at: toks[i]!.start });
     i += p.keys.length - 1;
   }
-  const removals = fillers(text);
-  // Spacing is tidied only after a removal; a replacement alone leaves the text as it was around it.
-  return finish(text, [...removals, ...edits], removals.length > 0);
+  return edits;
 }
 
 /** Applies the edits that do not overlap an earlier one; the changes in text
