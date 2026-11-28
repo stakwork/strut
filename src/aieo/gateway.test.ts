@@ -1,7 +1,8 @@
 // Gateway model-id routing. When getModel is handed a gateway baseUrl, the
-// providers that ride Bifrost's OpenAI-compat route must ship a
-// "<provider>/"-prefixed model id: Bifrost routes by a known prefix and
-// otherwise defaults to OpenAI on /openai/v1. Direct calls keep the bare id.
+// providers that ride Bifrost's OpenAI-compat route (xai, openrouter, ...)
+// must ship a "<provider>/"-prefixed model id: Bifrost routes by a known
+// prefix and otherwise defaults to OpenAI on /openai/v1. Direct calls keep the
+// bare id. Google uses the native GenAI SDK (/genai/v1beta) and a bare id.
 // No network — getModel only constructs SDK clients.
 export {};
 
@@ -61,11 +62,17 @@ const cases: Case[] = [
     expectModelId: "grok-4.3",
   },
   {
-    label: "google via gateway → gemini/ prefix",
+    label: "google via gateway → bare id on native genai path",
     provider: "google",
     modelName: "google/gemini-2.5-flash",
     baseUrl: GATEWAY,
-    expectModelId: "gemini/gemini-2.5-flash",
+    expectModelId: "gemini-2.5-flash",
+  },
+  {
+    label: "google direct → bare id",
+    provider: "google",
+    modelName: "google/gemini-2.5-flash",
+    expectModelId: "gemini-2.5-flash",
   },
   {
     label: "anthropic via gateway → bare id",
