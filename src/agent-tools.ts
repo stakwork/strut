@@ -482,6 +482,9 @@ export async function grantTools(
   // child run this agent launches through its tools gets none. A copy of
   // its own: a session's earlier files join it once the thread is open.
   const toolCtx: StepContext | undefined = ctx && { ...(!cfg.mcp && ctx.mcp ? withoutMcp(ctx) : ctx) };
+  // The agent whose turn it is says so itself (acp/prompt): a sub-agent's
+  // tools are strut's own agent's, not an ACP turn's above it.
+  if (toolCtx) delete toolCtx.acpAgent;
   // The gate (plans/proposals.md §1): `approve` names types among the
   // grants; one that is not granted has nothing to gate (a warning).
   // `mcp/<server>/<tool>` entries name a registered MCP server's tools

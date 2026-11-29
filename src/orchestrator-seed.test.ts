@@ -76,6 +76,8 @@ describe("the orchestrator workflow strut ships", () => {
     // A launch that names an agent hands it the turn (plans/agent-containers.md §9.1).
     assert.equal(flow.inputBlock?.["agent"]?.required, false);
     assert.equal(turn["agent"], "{{ input.agent }}");
+    // The job the reply starts runs on the same agent.
+    assert.equal((flow.steps.find((st) => st.id === "started")!.config as Record<string, unknown>)["agent"], "{{ input.agent }}");
     const ask = (turn["schema"] as { properties: { ask: { description: string } } }).properties.ask.description;
     assert.match(ask, /shown under `text`, set apart, so `text` never asks it too/);
     // The person's standing (proposal/standing) heads the turn's message only

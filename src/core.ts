@@ -388,6 +388,11 @@ export interface StepContext<TServices = unknown> {
    *  a fact a tool saves can say which conversation and turn it came from.
    *  Absent outside such a turn. */
   agentTurn?: { session: string; turn: number };
+  /** The coding agent whose turn this tool call is (acp/prompt's `agent`:
+   *  a preset or a command line), set by an ACP turn on the context its
+   *  tools get, so a job its job/start launches runs on the same agent. The
+   *  launch named it, never the model. Absent on strut's own agent's tools. */
+  acpAgent?: string;
   /** The run's own cost cap in dollars, when it has one below its
    *  workflow's (a public run's, plans/paid-runs.md §7): `stepAuth` hands it
    *  to `llmAuth`, and the Mothership's run link carries the smaller of the

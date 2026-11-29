@@ -345,8 +345,8 @@ describe("acp/prompt: strut's tools over MCP", () => {
  * A stand-in for a workflow's turn on an ACP agent: it loads sessions, and
  * on each prompt lists strut's tools, starts a job when the prompt says
  * "START A JOB" (handing it the file a "HAND ON <name>" names), answers
- * through final_answer, and appends what it was sent to the file its
- * command line names.
+ * through final_answer (a reply that starts a job when it says "REPLY
+ * START"), and appends what it was sent to the file its command line names.
  */
 const JOB_AGENT = `
 const fs = require("node:fs");
@@ -371,7 +371,8 @@ rl.on("line", async (line) => {
     const text = m.params.prompt[0].text;
     const handed = (text.match(/HAND ON (\\S+)/) || [])[1];
     const start = text.includes("START A JOB") ? await mcp("tools/call", { name: "job_start", arguments: { prompt: "Look into it", title: "Look", ...(handed ? { attachments: [handed] } : {}) } }) : undefined;
-    const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }] } });
+    const reply = text.includes("REPLY START") ? { start: { brief: "Look into it", title: "Look" } } : {};
+    const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }], ...reply } });
     fs.appendFileSync(OUT, JSON.stringify({ prompt: text, blocks: m.params.prompt.map((b) => b.type), tools, answered: !answer.isError, ...(start ? { started: start.isError ? start.content[0].text : "ok" } : {}) }) + "\\n");
     return send({ id: m.id, result: { stopReason: "end_turn" } });
   }
@@ -557,23 +558,50 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(one.summary.status, "success", JSON.stringify(one.summary.error));
     const two = await launch("orchestrator", { prompt: "START A JOB and HAND ON before.png", session: "erin/chat-1", agent: agent("hand.jsonl") });
     assert.equal(two.summary.status, "success", JSON.stringify(two.summary.error));
-    const [first, second] = await sent("hand.jsonl");
+    // The job runs on the conversation's agent, so its turn is a third prompt to the stand-in.
+    const got = await until("the job's turn", async () => {
+      const all = await sent("hand.jsonl");
+      return all.length === 3 ? all : undefined;
+    });
+    const [first, second] = got.filter((g) => !/Look into it/.test(g.prompt));
+    const job = got.find((g) => /Look into it/.test(g.prompt));
     assert.deepEqual(first.blocks, ["text", "image", "resource_link"], "the file on the turn it came with");
     assert.deepEqual(second.blocks, ["text"], "not on the next prompt: the agent's thread has it");
     assert.equal(second.started, "ok", "job_start took the earlier turn's file by name");
-    // The job's turn (strut's own agent, as job/start names none) gets the file.
-    await until("the job's turn, with the file", async () => (requests.some((r) => JSON.stringify(r.messages).includes(photo.data)) ? true : undefined));
+    assert.deepEqual(job.blocks, ["text", "image", "resource_link"], "the job got the file");
   });
 
-  it("a wake is a turn of the conversation's agent: the job's end goes to it, and its line counts toward the wake's cap", async () => {
+  it("a job the reply of an ACP conversation starts (`start`) runs on its agent too: the workflow's own job/start step passes the launch's", async () => {
+    const turn = await launch("orchestrator", { prompt: "REPLY START for it", session: "fay/chat-1", agent: agent("reply.jsonl") });
+    assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
+    const got = await until("the job's turn", async () => {
+      const all = await sent("reply.jsonl");
+      return all.length === 2 ? all : undefined;
+    });
+    assert.ok(got.some((g) => /Look into it/.test(g.prompt)), "the job's turn went to the conversation's agent");
+    const out = turn.events.find((e) => e.type === "step.end" && e.stepType === "job/start")?.output;
+    const started = (typeof out === "string" ? JSON.parse(out) : out) as { runId: string };
+    const jobStart = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "run.start");
+    assert.equal(jobStart?.input?.["agent"], agent("reply.jsonl"));
+  });
+
+  it("a job an ACP conversation starts runs on its agent, and the job's end wakes the conversation on it, its line counting toward the wake's cap", async () => {
     const turn = await launch("orchestrator", { prompt: "START A JOB to look into it", session: "dave/chat-1", agent: agent("wake.jsonl") }, undefined, { wake: true });
     assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
-    const [one, two] = await until("the wake's turn", async () => {
-      const got = await sent("wake.jsonl");
-      return got.length === 2 ? got : undefined;
+    // The person's turn, the job's turn and the wake's, all on the one agent.
+    const got = await until("the wake's turn", async () => {
+      const all = await sent("wake.jsonl");
+      return all.length === 3 ? all : undefined;
     });
-    assert.equal(one.started, "ok", "the person's turn started a job, which strut's own agent did");
-    assert.match(two.prompt, /Strut's own did it\./, "the job's reply reached the conversation's agent");
+    const job = got.find((g) => /Look into it/.test(g.prompt));
+    const [one, two] = got.filter((g) => g !== job);
+    assert.equal(one.started, "ok", "the person's turn started a job");
+    assert.ok(job, "the job's turn went to the conversation's agent");
+    const started = JSON.parse(String(turn.events.find((e) => e.type === "step.end" && e.stepType === "tool:job_start")?.output)) as { runId: string };
+    const jobStart = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "run.start");
+    assert.equal(jobStart?.input?.["agent"], agent("wake.jsonl"), "launched with the conversation's agent");
+    assert.equal(jobStart?.input?.["mode"], undefined, "not its mode: a job edits");
+    assert.match(two.prompt, /Fixed it\./, "the job's reply reached the conversation's agent");
     const turns = await until("the wake's line", async () => {
       const got = await lines("dave/chat-1");
       return got.length === 2 ? got : undefined;

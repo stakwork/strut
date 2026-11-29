@@ -307,6 +307,9 @@ steps:
       # The person's budget for the job (stadeum plans/experiments.md), set
       # on its record before it runs.
       budgetUsd: "{{ turn.object.start.budgetUsd }}"
+      # The job runs on the agent this turn ran on (a coding agent over ACP,
+      # or strut's own when the launch names none).
+      agent: "{{ input.agent }}"
     options:
       onError:
         id: notStarted

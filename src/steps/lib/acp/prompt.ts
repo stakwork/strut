@@ -36,7 +36,7 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   (src/turn-doors.ts): they run in strut, as the run's person; those in
  *   `approve` record a proposal. With `session`, they may hand on the files
  *   strut's thread of that name carried in earlier turns, as strut's own
- *   agent's tools do.
+ *   agent's tools do. A job they start runs on this agent (`ctx.acpAgent`).
  * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
  *   what the agent last called it with.
  * - `opening`: what a thread starts from, before the first turn's prompt,
@@ -402,6 +402,8 @@ export default defineStep({
       const sessions = cfg.session ? (ctx.services as { sessions?: SessionsCapability } | undefined)?.sessions : undefined;
       const earlier = sessions ? threadAttachments(await sessions.turns(cfg.session!)) : [];
       if (granted.toolCtx && earlier.length) granted.toolCtx.attachments = [...(granted.toolCtx.attachments ?? []), ...earlier];
+      // A job this turn starts runs on this agent too (job/start).
+      if (granted.toolCtx) granted.toolCtx.acpAgent = cfg.agent;
       const tools: Record<string, any> = { ...granted.tools };
       if (cfg.schema != null) {
         const { tool, jsonSchema } = await import("ai");
