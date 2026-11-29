@@ -39,6 +39,13 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   agent's tools do. A job they start runs on this agent (`ctx.acpAgent`).
  * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
  *   what the agent last called it with.
+ * - `system`: the thread's system prompt. An agent that takes one
+ *   (`sessionCapabilities.systemPrompt`, Claude's adapter) gets it as its
+ *   own, after its built-in one, on every session/new and session/load:
+ *   the agent process starts afresh each turn and keeps none, so the
+ *   thread's FIRST `system`, kept in the session record, goes every turn,
+ *   as strut's own agent replays its first. Any other agent has it head
+ *   the thread's first message.
  * - `opening`: what a thread starts from, before the first turn's prompt,
  *   and again when `openingKey` changes.
  * - `attachments`: the files on the prompt, after its text, picked as the
@@ -115,8 +122,9 @@ export function decidePermission(mode: Mode, req: PermissionRequest): Permission
 }
 
 /** `cost`: the session total the agent last reported (ACP usage is cumulative), so a turn reports only its own.
- *  `openingKey`: the key of the opening the thread was last sent. */
-type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string };
+ *  `openingKey`: the key of the opening the thread was last sent.
+ *  `system`: the thread's system prompt, its first turn's. */
+type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string; system?: string };
 
 /** What the agent reads of one of strut's tools' results, at most: about the
  *  25,000 tokens Claude Code takes from one MCP tool by default. Cut where it
@@ -215,6 +223,10 @@ export default defineStep({
       .any()
       .optional()
       .describe("a JSON Schema for the reply: it becomes the `final_answer` tool's input, and `object` is what the agent last called it with (absent when it never did: then `text`)"),
+    system: z
+      .string()
+      .optional()
+      .describe("the thread's system prompt: an agent that takes one (Claude's) gets it as its own, after its built-in one, every turn — the thread's first, kept with the session; any other has it head the thread's first message"),
     opening: z
       .string()
       .optional()
@@ -450,6 +462,10 @@ export default defineStep({
         clientInfo: { name: "strut", version: "1" },
       });
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
+      const takesSystem = Boolean(init?.agentCapabilities?.sessionCapabilities?.systemPrompt);
+      // The agent's own system prompt, with strut's after it (an unstable ACP field, from an RFD).
+      const systemPrompt = (text: string | undefined) => (takesSystem && text ? { systemPrompt: { mode: "append", content: [{ type: "text", text }] } } : {});
+      const given = cfg.system?.trim() || undefined;
       const images = Boolean(init?.agentCapabilities?.promptCapabilities?.image);
       const mcpServers = await serveTools(Boolean(init?.agentCapabilities?.mcpCapabilities?.http));
 
@@ -459,7 +475,8 @@ export default defineStep({
       if (saved && saved.agent === cfg.agent && canLoad) {
         loading = true;
         try {
-          const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers });
+          // The thread keeps its first system prompt; one from before it was kept takes this turn's.
+          const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers, ...systemPrompt(saved.system ?? given) });
           sessionId = saved.sessionId;
           modes = res?.modes;
           models = res?.models;
@@ -472,8 +489,9 @@ export default defineStep({
       }
       // A thread the agent starts afresh: no session, a new one, or one it lost.
       const fresh = !sessionId;
+      const system = fresh ? given : (saved?.system ?? given);
       if (!sessionId) {
-        const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers });
+        const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers, ...systemPrompt(system) });
         sessionId = res.sessionId;
         modes = res?.modes;
         models = res?.models;
@@ -482,7 +500,10 @@ export default defineStep({
       const save = async (total?: number) => {
         if (!sessionFile) return;
         await mkdir(sessionsDir, { recursive: true });
-        await writeFile(sessionFile, JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}) } satisfies SessionRecord));
+        await writeFile(
+          sessionFile,
+          JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}), ...(system ? { system } : {}) } satisfies SessionRecord),
+        );
       };
       await save();
 
@@ -494,9 +515,11 @@ export default defineStep({
       }
 
       // The opening: the thread's first turn, and the turn its key changes.
+      // An agent that takes no system prompt has the system head it.
       const opening = cfg.opening?.trim();
       const open = !!opening && (fresh || saved?.openingKey !== cfg.openingKey);
-      const text = open ? `${opening}\n\n${cfg.prompt}` : cfg.prompt;
+      const head = [fresh && !takesSystem ? system : undefined, open ? opening : undefined].filter(Boolean);
+      const text = [...head, cfg.prompt].join("\n\n");
       const prompt = [{ type: "text", text }, ...files.flatMap((f) => fileBlocks(f, images))];
       const result = await client.request("session/prompt", { sessionId, prompt });
       await queue;

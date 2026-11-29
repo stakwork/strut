@@ -31,13 +31,18 @@ import { trailingWakes } from "../../../wake.js";
  * writes what it saw to turn.json in its folder: the prompt (its text, and
  * every block with an image's data as its length), the tools, and
  * GITHUB_TOKEN in its own environment. Without FAKE_NO_HTTP it says it
- * takes HTTP MCP servers, without FAKE_NO_IMAGE images.
+ * takes HTTP MCP servers, without FAKE_NO_IMAGE images. With
+ * `--system-prompt` on its command line it takes a system prompt and loads
+ * sessions, and writes how the session opened (`opened`: new or load, and
+ * the system prompt it was sent).
  */
 const FAKE_AGENT = `
 const fs = require("node:fs");
 const rl = require("node:readline").createInterface({ input: process.stdin });
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
 let servers = [];
+let opened = null;
+const takesSystem = process.argv.includes("--system-prompt");
 let nextId = 100;
 const waiting = {};
 const ask = (toolCall) => new Promise((resolve) => {
@@ -61,12 +66,14 @@ rl.on("line", async (line) => {
   if (m.method === "initialize") {
     const mcpCapabilities = process.env.FAKE_NO_HTTP ? {} : { http: true };
     const promptCapabilities = { image: !process.env.FAKE_NO_IMAGE };
-    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, mcpCapabilities, promptCapabilities } } });
+    const extra = takesSystem ? { sessionCapabilities: { systemPrompt: {} } } : {};
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: takesSystem, mcpCapabilities, promptCapabilities, ...extra } } });
   }
-  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
+  if (m.method === "session/new") { servers = m.params.mcpServers; opened = { method: "new", systemPrompt: m.params.systemPrompt ?? null }; return send({ id: m.id, result: { sessionId: "s1" } }); }
+  if (m.method === "session/load") { servers = m.params.mcpServers; opened = { method: "load", systemPrompt: m.params.systemPrompt ?? null }; return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
     const blocks = m.params.prompt.map((b) => (b.type === "image" ? { ...b, data: b.data.length } : b));
-    const out = { servers, prompt: m.params.prompt[0].text, blocks, secret: process.env.GITHUB_TOKEN ?? null };
+    const out = { servers, opened, prompt: m.params.prompt[0].text, blocks, secret: process.env.GITHUB_TOKEN ?? null };
     const s = servers[0];
     if (s) {
       out.askStrut = await ask({ toolCallId: "p1", title: "mcp__strut__dev_write", kind: "other", name: "mcp__strut__dev_write" });
@@ -244,7 +251,7 @@ describe("acp/prompt: strut's tools over MCP", () => {
     return { out, seen, events };
   };
 
-  it("the agent step with `agent` hands it the turn: acp/prompt's tools, object from final_answer, `system` opening the thread", async () => {
+  it("the agent step with `agent` hands it the turn: acp/prompt's tools, object from final_answer, `system` opening the thread of an agent that takes no system prompt", async () => {
     const grants = { agentTools: ["dev/write", "dev/ask"], approve: ["dev/ask"], schema: SCHEMA, mode: "edit" };
     const acp = await turn(grants);
     const { out, seen, events } = await agentTurn(grants);
@@ -252,7 +259,7 @@ describe("acp/prompt: strut's tools over MCP", () => {
     assert.deepEqual(seen.toolDefs, acp.seen.toolDefs, "the same tools as acp/prompt's: names, descriptions, schemas");
     assert.equal(seen.askOther, "no", "in its `mode`");
     assert.deepEqual(asked, [], "a tool in approve records a proposal, as there");
-    assert.equal(seen.prompt, "SYSTEM\n\ngo", "ACP has no system prompt: it opens the thread's first message");
+    assert.equal(seen.prompt, "SYSTEM\n\ngo", "an agent that takes no system prompt: it opens the thread's first message");
     assert.equal(acp.seen.prompt, "go");
     // The output workflows read from an agent step, either way.
     assert.deepEqual(out.object, { text: "done", n: 2 });
@@ -262,6 +269,21 @@ describe("acp/prompt: strut's tools over MCP", () => {
     const call = events.find((e) => e.type === "step.end" && e.stepType === "tool:dev_write");
     assert.match(call?.path ?? "", /^wf\/work\/\d{3}-dev_write$/, "a run event per call, under the step");
     assert.ok(!events.some((e) => e.stepType === "note"), "nothing set that it ignores: no note");
+  });
+
+  it("an agent that takes a system prompt gets `system` as its own, every turn: the thread's first, never on the message", async () => {
+    const agent = `${process.execPath} ${agentFile} --system-prompt`;
+    const appended = (text: string) => ({ mode: "append", content: [{ type: "text", text }] });
+    const first = await agentTurn({ agent, session: "sys-1", system: "RULES ONE" });
+    assert.deepEqual(first.seen.opened, { method: "new", systemPrompt: appended("RULES ONE") }, "after the agent's own");
+    assert.equal(first.seen.prompt, "go", "not on the message");
+    // The agent starts afresh every turn and keeps no system prompt: the thread's first goes again.
+    const second = await agentTurn({ agent, session: "sys-1", system: "RULES TWO" });
+    assert.deepEqual(second.seen.opened, { method: "load", systemPrompt: appended("RULES ONE") }, "the thread keeps its first");
+    assert.equal(second.seen.prompt, "go");
+    // acp/prompt's own `system`, and no thread: every turn is a first.
+    assert.deepEqual((await turn({ agent, system: "LONE" })).seen.opened, { method: "new", systemPrompt: appended("LONE") });
+    assert.deepEqual((await turn({ agent })).seen.opened, { method: "new", systemPrompt: null }, "none given, none sent");
   });
 
   it("what only strut's own loop reads is ignored, and secretsEnv and sshKeys are not passed: a note in the run's events says which", async () => {
