@@ -4,6 +4,15 @@
  * timeout semantics, output capping, and — critically — env scrubbing are
  * identical everywhere.
  *
+ * **The seam.** Every program starts through one function, `StartProgram`:
+ * given a program, its arguments, a working directory and variables, it
+ * hands back the program's three streams, its exit and a way to stop it. The
+ * runners below take one (default `startLocal`), and so does the ACP client
+ * (src/steps/lib/acp/_client.ts). A run holds its own (`ctx.startProgram`,
+ * handed to the runs it starts), so where its programs run is the run's to
+ * say, never a step's config (plans/agent-containers.md §1). `startLocal` is
+ * the one spawn in strut's engine: a child of this process.
+ *
  * **Env scrubbing.** Children get a MINIMAL environment (`minimalEnv`), not
  * `process.env`: the strut server's env holds exactly the credentials the
  * secrets boundary exists to keep away from models (ANTHROPIC_API_KEY,
@@ -14,6 +23,7 @@
  */
 
 import { spawn } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { bootEnv } from "./env.js";
 
 /** Allowlisted env vars a shell needs to behave normally (run tools from
@@ -42,13 +52,105 @@ export function minimalEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/** Spawn a child, capture stdout with a timeout + output cap. Exit 1 with no
- *  stderr → "No matches found" (grep/rg/find idiom). `withStderr` appends a
- *  non-empty stderr to a SUCCESSFUL result too — for model-authored shell
- *  lines, where `mkdir /x && … ; echo done` exits 0 and would otherwise hide
- *  the step that failed. */
+// ── the seam: one function starts every program ────────────────────────────
+
+/** What to start (`StartProgram`). */
+export interface ProgramRequest {
+  /** Program to run, resolved from PATH. No shell: `args` reach it verbatim. */
+  cmd: string;
+  args: string[];
+  cwd: string;
+  /** Variables on top of the shell basics the start function gives every
+   *  program (`minimalEnv()` for `startLocal`). Never the server's own. */
+  env?: Record<string, string>;
+  /** Pipe stdin (`Program.stdin`). Without it the program reads nothing. */
+  stdin?: boolean;
+}
+
+/** A started program: its three streams, its exit, and a way to stop it. */
+export interface Program {
+  /** Null unless the request asked for stdin. */
+  stdin: Writable | null;
+  stdout: Readable;
+  stderr: Readable;
+  /** Settles when the program exits (its output may still be arriving;
+   *  `closed` waits for that too). Rejects when it could not start, with the
+   *  error as the system gave it. */
+  exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  /** Send `signal` to the program and everything it started, even after it
+   *  has exited. Never throws. */
+  kill(signal: NodeJS.Signals): void;
+  /** Once it has exited and its output has closed: whether something it
+   *  started is still running, which `kill` would end. */
+  leftRunning(): boolean;
+}
+
+/** Starts a program. The ONE door from strut to the operating system for a
+ *  run's programs: the runners below and the ACP client take one, and a run
+ *  holds its own (`StepContext.startProgram`). May throw for a request it
+ *  cannot even try. */
+export type StartProgram = (req: ProgramRequest) => Program;
+
+/** Today's spawn: a child of this process with the scrubbed env, in a
+ *  process group of its own (`detached`, non-Windows), so `kill` reaches the
+ *  whole tree — a `sh -c "a | b"`, or a script that spawned ffmpeg — not just
+ *  the immediate child. (The group also outlives a crash of the server.) */
+export const startLocal: StartProgram = ({ cmd, args, cwd, env, stdin }) => {
+  const detached = process.platform !== "win32";
+  const child = spawn(cmd, args, {
+    cwd,
+    stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"],
+    env: env && Object.keys(env).length ? { ...minimalEnv(), ...env } : minimalEnv(),
+    detached,
+  });
+  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+    child.on("error", reject); // a spawn failure (ENOENT…); a no-op once it has exited
+    child.on("exit", (code, signal) => resolve({ code, signal }));
+  });
+  exit.catch(() => {}); // the caller reads the failure; never an unhandled rejection
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout!,
+    stderr: child.stderr!,
+    exit,
+    kill(signal) {
+      if (child.pid === undefined) return;
+      try {
+        if (detached) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        /* already gone */
+      }
+    },
+    leftRunning: () => detached && child.pid !== undefined && groupAlive(child.pid),
+  };
+};
+
+/** The program's exit once its stdout and stderr have closed too — a child's
+ *  "close": what a runner that reads all of its output waits for. */
+export async function closed(program: Program): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  const done = (s: Readable) => new Promise<void>((resolve) => (s.closed ? resolve() : s.once("close", () => resolve())));
+  const [exit] = await Promise.all([program.exit, done(program.stdout), done(program.stderr)]);
+  return exit;
+}
+
+/** The platform shell running one command line: `/bin/sh -c`, or
+ *  `cmd.exe /d /s /c` on Windows. */
+function shellLine(command: string): { cmd: string; args: string[] } {
+  return process.platform === "win32"
+    ? { cmd: "cmd.exe", args: ["/d", "/s", "/c", command] }
+    : { cmd: "/bin/sh", args: ["-c", command] };
+}
+
+// ── capture-and-throw: the agent's search tools, the chat builder's bash ────
+
+/** Capture a started program's stdout with a timeout + output cap. Exit 1
+ *  with no stderr → "No matches found" (grep/rg/find idiom). `withStderr`
+ *  appends a non-empty stderr to a SUCCESSFUL result too — for model-authored
+ *  shell lines, where `mkdir /x && … ; echo done` exits 0 and would otherwise
+ *  hide the step that failed. */
 export function capture(
-  child: ReturnType<typeof spawn>,
+  program: Program,
   timeoutMs: number,
   maxBytes: number,
   withStderr = false,
@@ -66,41 +168,38 @@ export function capture(
       fn();
     };
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      program.kill("SIGKILL");
       finish(() => reject(new Error(`Command timed out after ${timeoutMs}ms`)));
     }, timeoutMs);
-    child.stdout?.on("data", (d) => {
+    program.stdout.on("data", (d) => {
       stdout += d.toString();
       if (stdout.length > maxBytes) {
-        child.kill("SIGKILL");
+        program.kill("SIGKILL");
         finish(() => resolve(cap(stdout)));
       }
     });
     // stderr is capped the same way stdout is: a failing build can emit
     // megabytes, and an uncapped string here both risks V8's max string
     // length and dumps the whole thing into a tool result the model reads.
-    child.stderr?.on("data", (d) => {
+    program.stderr.on("data", (d) => {
       if (stderr.length <= maxBytes) stderr += d.toString();
     });
-    child.on("close", (code) =>
-      finish(() => {
-        if (code === 0) resolve(cap(stdout) + (withStderr && stderr ? `\n[stderr]\n${cap(stderr)}` : ""));
-        else if (code === 1 && !stderr) resolve(cap(stdout) || "No matches found");
-        else reject(new Error(`Command failed (${code}): ${cap(stderr || stdout || "Unknown error")}`));
-      }),
+    closed(program).then(
+      ({ code }) =>
+        finish(() => {
+          if (code === 0) resolve(cap(stdout) + (withStderr && stderr ? `\n[stderr]\n${cap(stderr)}` : ""));
+          else if (code === 1 && !stderr) resolve(cap(stdout) || "No matches found");
+          else reject(new Error(`Command failed (${code}): ${cap(stderr || stdout || "Unknown error")}`));
+        }),
+      (err) => finish(() => reject(err)),
     );
-    child.on("error", (err) => finish(() => reject(err)));
   });
 }
 
 /** Run a program with explicit args (NO shell) — safe for untrusted args like a
  *  search query (no quoting/escaping/injection). Scrubbed env. */
-export const runCmd = (cmd: string, args: string[], cwd: string, timeoutMs = 10000, maxBytes = 10000) =>
-  capture(
-    spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], env: minimalEnv() }),
-    timeoutMs,
-    maxBytes,
-  );
+export const runCmd = (cmd: string, args: string[], cwd: string, timeoutMs = 10000, maxBytes = 10000, start: StartProgram = startLocal) =>
+  capture(start({ cmd, args, cwd }), timeoutMs, maxBytes);
 
 /** Run an arbitrary shell command string (the `bash` tools need a full shell).
  *  Scrubbed env — model-authored commands never see the server's API keys.
@@ -118,18 +217,8 @@ export const runShell = (
   timeoutMs = 15000,
   maxBytes = 10000,
   extraEnv?: Record<string, string>,
-) =>
-  capture(
-    spawn(command, {
-      cwd,
-      shell: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: extraEnv && Object.keys(extraEnv).length ? { ...minimalEnv(), ...extraEnv } : minimalEnv(),
-    }),
-    timeoutMs,
-    maxBytes,
-    true,
-  );
+  start: StartProgram = startLocal,
+) => capture(start({ ...shellLine(command), cwd, ...(extraEnv ? { env: extraEnv } : {}) }), timeoutMs, maxBytes, true);
 
 // ── subprocess: the primitive under ctx.services.shell + the exec step ──────
 
@@ -159,14 +248,17 @@ export interface ProcessRequest {
   maxOutputChars?: number;
   /** Abort → SIGTERM the process group, SIGKILL 2s later. */
   signal?: AbortSignal;
-  /** Called once the command has returned, with its process group id, when
-   *  something it started is STILL RUNNING in that group — a dev server put
-   *  in the background, a browser behind `| tail` whose shell came back. The
-   *  caller ends those with the run (`killGroups` from `ctx.onRunEnd`):
-   *  nothing a run spawns may outlive it. A function, so a cassette never
-   *  records it and a replay never kills a stranger's pid. */
-  onLeftover?: (pgid: number) => void;
+  /** Called once the command has returned, when something it started is
+   *  STILL RUNNING — a dev server put in the background, a browser behind
+   *  `| tail` whose shell came back — with what ends it. The caller ends
+   *  those with the run (`killGroups` from `ctx.onRunEnd`): nothing a run
+   *  spawns may outlive it. A function, so a cassette never records it and a
+   *  replay never kills a stranger's process. */
+  onLeftover?: (left: Leftover) => void;
 }
+
+/** What a command left running (`onLeftover`): `kill` ends it. */
+export type Leftover = Pick<Program, "kill">;
 
 export interface ProcessResult {
   /** Exit code, or null when the child died from a signal (timeout/abort). */
@@ -220,70 +312,47 @@ class OutputSink {
  *  `runCmd`/`runShell` it never throws on a non-zero exit (the result carries
  *  `code`), doesn't kill on big output, and takes stdin + an abort signal.
  *
- *  The child gets its own process group (`detached`, non-Windows) so a kill
- *  reaches the whole tree — a `bash -c "a | b"`, or a script that spawned
- *  ffmpeg — not just the immediate child. (The group also outlives a crash of
- *  the server, as the agent's `bash` children already do.) Spawn failure,
- *  e.g. a program that isn't on PATH, rejects. */
-export function runProcess(req: ProcessRequest): Promise<ProcessResult> {
+ *  The program starts through `start` (default `startLocal`, whose kill
+ *  reaches the whole process group). Start failure, e.g. a program that
+ *  isn't on PATH, rejects. */
+export function runProcess(req: ProcessRequest, start: StartProgram = startLocal): Promise<ProcessResult> {
   const { cmd, args = [], cwd, stdin, env, timeoutMs = 600_000, maxOutputChars = 500_000, signal, onLeftover } = req;
   const started = Date.now();
   return new Promise((resolve, reject) => {
-    const detached = process.platform !== "win32";
-    const child = spawn(cmd, args, {
-      cwd,
-      stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      env: env && Object.keys(env).length ? { ...minimalEnv(), ...env } : minimalEnv(),
-      detached,
-    });
+    const program = start({ cmd, args, cwd, ...(env ? { env } : {}), ...(stdin !== undefined ? { stdin: true } : {}) });
     const out = new OutputSink(maxOutputChars);
     const err = new OutputSink(maxOutputChars);
     let timedOut = false;
-    let settled = false;
 
-    const kill = (sig: NodeJS.Signals) => {
-      if (child.pid === undefined) return;
-      try {
-        if (detached) process.kill(-child.pid, sig);
-        else child.kill(sig);
-      } catch {
-        /* already exited */
-      }
-    };
     const timer = setTimeout(() => {
       timedOut = true;
-      kill("SIGKILL");
+      program.kill("SIGKILL");
     }, timeoutMs);
     const onAbort = () => {
-      kill("SIGTERM");
-      setTimeout(() => kill("SIGKILL"), 2000).unref();
+      program.kill("SIGTERM");
+      setTimeout(() => program.kill("SIGKILL"), 2000).unref();
     };
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
+    const finish = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      fn();
     };
     if (signal?.aborted) onAbort();
     else signal?.addEventListener("abort", onAbort, { once: true });
 
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (d: string) => out.push(d));
-    child.stderr?.on("data", (d: string) => err.push(d));
-    if (stdin !== undefined && child.stdin) {
-      child.stdin.on("error", () => {}); // EPIPE when the child exits before reading
-      child.stdin.end(stdin);
+    program.stdout.setEncoding("utf8");
+    program.stderr.setEncoding("utf8");
+    program.stdout.on("data", (d: string) => out.push(d));
+    program.stderr.on("data", (d: string) => err.push(d));
+    if (stdin !== undefined && program.stdin) {
+      program.stdin.on("error", () => {}); // EPIPE when the child exits before reading
+      program.stdin.end(stdin);
     }
-    child.on("error", (e: NodeJS.ErrnoException) =>
-      finish(() => reject(e.code === "ENOENT" ? new Error(`command not found: ${cmd}`) : e)),
-    );
-    child.on("close", (code, sig) =>
-      finish(() => {
-        // The child is gone (close follows exit); anything still in its
-        // group is what the command left behind.
-        if (detached && child.pid !== undefined && onLeftover && groupAlive(child.pid)) onLeftover(child.pid);
+    closed(program).then(
+      ({ code, signal: sig }) => {
+        finish();
+        // The program is gone and its output closed; anything still running
+        // is what the command left behind.
+        if (onLeftover && program.leftRunning()) onLeftover(program);
         resolve({
           code,
           signal: sig,
@@ -293,7 +362,11 @@ export function runProcess(req: ProcessRequest): Promise<ProcessResult> {
           timedOut,
           durationMs: Date.now() - started,
         });
-      }),
+      },
+      (e: NodeJS.ErrnoException) => {
+        finish();
+        reject(e.code === "ENOENT" ? new Error(`command not found: ${cmd}`) : e);
+      },
     );
   });
 }
@@ -308,23 +381,14 @@ function groupAlive(pgid: number): boolean {
   }
 }
 
-/** End the process groups a run's commands left running (`onLeftover`):
- *  SIGTERM now, SIGKILL two seconds later, never awaited — a run's end does
- *  not wait on a server's shutdown. Empties the set. */
-export function killGroups(pgids: Set<number>): void {
-  const groups = [...pgids];
-  pgids.clear();
-  const signal = (sig: NodeJS.Signals) => {
-    for (const pgid of groups) {
-      try {
-        process.kill(-pgid, sig);
-      } catch {
-        /* already gone */
-      }
-    }
-  };
-  signal("SIGTERM");
-  if (groups.length) setTimeout(() => signal("SIGKILL"), 2000).unref();
+/** End what a run's commands left running (`onLeftover`): SIGTERM now,
+ *  SIGKILL two seconds later, never awaited — a run's end does not wait on a
+ *  server's shutdown. Empties the set. */
+export function killGroups(left: Set<Leftover>): void {
+  const programs = [...left];
+  left.clear();
+  for (const p of programs) p.kill("SIGTERM");
+  if (programs.length) setTimeout(() => programs.forEach((p) => p.kill("SIGKILL")), 2000).unref();
 }
 
 /** `runProcess` for a model-authored command LINE: the platform shell runs it
@@ -335,11 +399,7 @@ export function killGroups(pgids: Set<number>): void {
 export function runShellProcess(
   command: string,
   opts: Omit<ProcessRequest, "cmd" | "args" | "stdin">,
+  start: StartProgram = startLocal,
 ): Promise<ProcessResult> {
-  const win = process.platform === "win32";
-  return runProcess({
-    ...opts,
-    cmd: win ? "cmd.exe" : "/bin/sh",
-    args: win ? ["/d", "/s", "/c", command] : ["-c", command],
-  });
+  return runProcess({ ...opts, ...shellLine(command) }, start);
 }

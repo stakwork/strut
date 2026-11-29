@@ -90,6 +90,31 @@ core step is a thin wrapper, and a custom step wrapping a CLI should call it
 rather than `child_process` (same reasons as `http`: cassette-recordable,
 and the child env is scrubbed by construction).
 
+**The seam: one function starts every program.** `StartProgram` (`shell.ts`)
+takes a program, its arguments, a working directory and variables, and hands
+back the program's stdin, stdout and stderr as streams, its exit, a `kill`
+that reaches everything it started, and whether something is still running
+once it exits (`leftRunning`). Every runner in `shell.ts` (`runProcess`,
+`runShellProcess`, `runCmd`, `runShell`) takes one, and so does the ACP
+client (docs/agent-step.md, `acp/`). The one implementation is `startLocal`,
+the default: a child of strut with `minimalEnv()` plus the request's
+variables, in a process group of its own. It is the only spawn in the engine
+(`env.test.ts`).
+
+The function belongs to the RUN, never to a step's config
+(plans/agent-containers.md §1): `RunOptions.startProgram`, handed to every
+step as `ctx.startProgram`. A run that has one gets `services.shell` built
+over it (the runner's `bindProgram`, over whatever shell the bag holds), so
+`exec`, git and a custom step's shell-out start their programs the run's
+way; the `agent` step's `bash` and search tools and `acp/prompt` read
+`ctx.startProgram` themselves. A subflow and an agent's tool calls share the
+run's, and a run it starts through `meta/run-step` or `meta/run-workflow`
+gets it in `RunCaller`, set by the runner over whatever the step sends: so
+`meta/run-step { type: exec }` runs where the caller's own `exec` would.
+Absent everywhere today, so every program is `startLocal`'s. Nothing records
+it on `run.start`. Tests: `start-program.test.ts` (a stand-in that spawns
+nothing).
+
 - **`exec` step:** `cmd` + `args`, no shell (templated values are never
   re-parsed; `cmd: bash, args: ["-c", …]` for a pipeline). `script` writes
   inline source into the working dir and appends its path — `cmd: uv,
@@ -108,7 +133,8 @@ and the child env is scrubbed by construction).
   cancelling, then `checkpoint()` raises the canonical `CancelledError`.
   Timeout (default 10 min) is SIGKILL. A process the command left running
   in its group (a server it put in the background) is killed when the run
-  ends (`runProcess`'s `onLeftover` → `ctx.onRunEnd` → `killGroups`).
+  ends (`runProcess`'s `onLeftover` hands over the program, whose `kill`
+  ends it → `ctx.onRunEnd` → `killGroups`).
 - **Output:** each stream is capped (default 500k chars) keeping head + tail,
   so a JSON result and the error that ended a build both survive; the child
   is NOT killed for being chatty. Big results belong in artifact files.
@@ -745,7 +771,7 @@ a local model in a WORKER THREAD: `ModelWorker` builds an object in the worker f
 
 ### `src/shell.ts`
 
-every child process strut spawns: env scrubbing (allowlist, never process.env), runCmd/runShell (agent + builder bash tools), runProcess (the shell capability / exec step: exit code, stdin, abort → process-group kill, head+tail output cap)
+every child process strut spawns: the seam (`StartProgram`, `Program`, `startLocal` — the one spawn; see "Shell" above), env scrubbing (allowlist, never process.env), runCmd/runShell (agent search tools + builder bash), runProcess / runShellProcess (the shell capability / exec step / the agent's bash: exit code, stdin, abort → process-group kill, head+tail output cap, `onLeftover` + `killGroups`). Each runner takes a `StartProgram`, `startLocal` by default
 
 ### `src/index.ts`
 

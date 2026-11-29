@@ -5,7 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import { encodeId, idProblem } from "../../../session-store.js";
-import { minimalEnv } from "../../../shell.js";
+import { startLocal } from "../../../shell.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
 
 /**
@@ -256,8 +256,12 @@ export default defineStep({
       return outcome as PermissionOutcome;
     };
 
-    // The scrubbed shell env plus the step's own: never the server's (STRUT_* keys, provider keys).
-    const client = new AcpClient(cmd, args, { cwd: cfg.cwd, env: { ...minimalEnv(), ...cfg.env } }, { update: onUpdate, permission: onPermission });
+    // Started the run's way (`ctx.startProgram`, src/shell.ts), with the
+    // shell basics plus the step's own env: never the server's (STRUT_* keys,
+    // provider keys).
+    const start = ctx.startProgram ?? startLocal;
+    const agent = start({ cmd, args, cwd: cfg.cwd, ...(cfg.env ? { env: cfg.env } : {}), stdin: true });
+    const client = new AcpClient(agent, cmd, { update: onUpdate, permission: onPermission });
 
     // Cancel: the runner flips control to "cancelling"; tell the agent once, then stop waiting.
     let sessionId = "";

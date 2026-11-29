@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { InputBlock } from "./input-block.js";
 import type { TokenUsage } from "./pricing.js";
 import type { Retention } from "./retention.js";
+import type { StartProgram } from "./shell.js";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -351,6 +352,15 @@ export interface StepContext<TServices = unknown> {
    *  strut's wake alone, recorded on `run.start`, read back by a resume. An
    *  `agent` step with a `session` marks its turn line `wake: true`. */
   wake?: WakeMark;
+  /** How this run starts a program (src/shell.ts `StartProgram`,
+   *  plans/agent-containers.md §1): what the `agent` step's `bash` and search
+   *  tools and `acp/prompt` start theirs with, and what the runner builds the
+   *  run's `services.shell` over (so `exec`, git and the rest). The RUN's,
+   *  never a step's config: set by the root's launch, kept by its subflows
+   *  and an agent's tool calls, and handed to a run it starts (meta/run-step,
+   *  meta/run-workflow: `RunCaller`). Absent: `startLocal`, a child of this
+   *  process. */
+  startProgram?: StartProgram;
   /** Who launched this run — an opaque string the host resolved from the
    *  request (plans/mothership-cost-control.md §2). Strut stores and forwards
    *  it, never interprets it. Absent when nobody is known. */

@@ -307,6 +307,11 @@ index. A change in this area updates this file, not AGENTS.md.
     message would also need `allowSystemInMessages` on every call. Tests:
     `steps/core/agent-checklist.test.ts`, one of them a turn against a
     stand-in provider that checks every request begins with the one before.
+  - **A `bash` command starts the run's way.** `bash`, and the `rg`,
+    `stakgraph` and `git ls-files` the search tools run, start through the
+    run's `ctx.startProgram` (`shell.ts` `StartProgram`; docs/engine.md
+    "Shell"), `startLocal` when the run has none: never a step config's
+    choice.
   - **A `bash` command is one unit of run control.** The tool runs the line
     through `runShellProcess` (`shell.ts`: `runProcess` under the platform
     shell — its own PROCESS GROUP) and watches `ctx.control.state` while it
@@ -318,9 +323,9 @@ index. A change in this area updates this file, not AGENTS.md.
     background. Before this a cancel waited out the command's 10-minute cap
     (2026-09-30, swarm38: a `chrome --screenshot … | tail` that never
     returned). What a command leaves running in its process group once it
-    has returned is killed when the RUN ends (`runProcess` reports the group
-    through `onLeftover` only when something is still in it; the step kills
-    them from `ctx.onRunEnd`), so a backgrounded server or browser never
+    has returned is killed when the RUN ends (`runProcess` hands over the
+    program through `onLeftover` only when something is still running; the
+    step kills them from `ctx.onRunEnd`), so a backgrounded server or browser never
     outlives its run — on swarm38 (2026-10-01) the headless Chromes job runs
     left behind put the repo2graph container at 12 GB.
   - **A stream that ends in an error fails the step** (`streamFailure` +
@@ -354,4 +359,4 @@ the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serve
 
 ### `src/steps/lib/acp/`
 
-acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, on the child's stdio; _client.ts, no SDK) — `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, goose acp, gemini --experimental-acp, opencode acp) or any ACP command line; the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. Output { text, session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. The `job` workflow runs it in place of `agent` when the launch names `input.agent`
+acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, goose acp, gemini --experimental-acp, opencode acp) or any ACP command line; the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. Output { text, session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. The `job` workflow runs it in place of `agent` when the launch names `input.agent`

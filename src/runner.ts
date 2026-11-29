@@ -37,6 +37,8 @@ import { bindNodeFiles } from "./node-files.js";
 import { bindBranch, branchOfServices, type BranchesCapability } from "./branches.js";
 import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
+import { shellCapability } from "./capabilities.js";
+import type { StartProgram } from "./shell.js";
 import { ParkedError, isParkedError, mergeParked, parkPrefix, type ParkingCapability } from "./park.js";
 
 type JobsRecordRun = JobsCapability["recordRun"];
@@ -142,6 +144,11 @@ export interface RunOptions<TServices = unknown> {
    *  only carries them. */
   actor?: string;
   principal?: string;
+  /** How the run starts a program (`StepContext.startProgram`, src/shell.ts):
+   *  handed to every step, the run's `services.shell` is built over it
+   *  (`bindProgram`), and a run it starts gets it (`RunCaller`). Nothing
+   *  records it. Absent: `startLocal`. */
+  startProgram?: StartProgram;
   /** The job the run is launched under (plans/jobs.md §1). Recorded on
    *  `run.start` and the summary, handed to every step as `ctx.job` and to
    *  templates as `$job`, and — through `services.jobs.recordRun`, when the
@@ -391,10 +398,12 @@ function bindPublic<TServices>(services: TServices, origin: RunOrigin | undefine
 
 /** What a run started from inside this one carries of it: the launch fields
  *  this run's views of the bag are made of (`bindPublic`, `bindHost`,
- *  `bindPeer`, `bindApp`), its app (`ctx.app`, its reader of the graph) and
- *  its cost cap. A check's origin (`verify`) or a schedule's bounds nothing,
- *  so neither is carried. */
-export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app">;
+ *  `bindPeer`, `bindApp`, `bindProgram`), its app (`ctx.app`, its reader of
+ *  the graph), its cost cap and how it starts a program (`startProgram`, so
+ *  `meta/run-step { type: exec }` runs where the caller's own `exec` would).
+ *  A check's origin (`verify`) or a schedule's bounds nothing, so neither is
+ *  carried. */
+export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app" | "startProgram">;
 
 const CARRIED_ORIGINS: ReadonlySet<RunOrigin> = new Set<RunOrigin>(["peer", "host", "public", "app"]);
 
@@ -408,7 +417,17 @@ function callerOf(opts: RunOptions | undefined): RunCaller {
     ...(opts?.continues ? { continues: opts.continues } : {}),
     ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
     ...(opts?.app ? { app: opts.app } : {}),
+    ...(opts?.startProgram ? { startProgram: opts.startProgram } : {}),
   };
+}
+
+/** A run with its own `startProgram` gets a `shell` built over it, whatever
+ *  shell the bag holds: `exec`, git and every other step that shells out
+ *  start their programs the run's way. A per-run view like `bindPeer`'s; the
+ *  consumer's bag is not mutated. */
+function bindProgram<TServices>(services: TServices, start: StartProgram | undefined): TServices {
+  if (!start || services == null || typeof services !== "object") return services;
+  return { ...(services as object), shell: shellCapability(start) } as TServices;
 }
 
 /** A run this one starts — a step through meta/run-step, a workflow through
@@ -461,6 +480,8 @@ interface Exec {
   journal?: Record<string, unknown>;
   actor?: string;
   principal?: string;
+  /** How the run starts a program (`StepContext.startProgram`). */
+  startProgram?: StartProgram;
   job?: string;
   /** The job whose budget the run spends (`StepContext.budgetJob`). */
   budgetJob?: string;
@@ -677,7 +698,7 @@ async function executeRun<TServices = unknown>(
     bindNodeFiles(bindTrial(bindBranch(
       bindApp(
         bindPeer(
-          bindHost(bindPublic(bindAuthoring(bindPrincipal((opts?.services ?? ({} as TServices)) as TServices, opts?.principal, budgetJob), callerOf(opts)), opts?.origin, opts?.credit ?? runId), opts?.origin, opts?.host),
+          bindHost(bindPublic(bindAuthoring(bindProgram(bindPrincipal((opts?.services ?? ({} as TServices)) as TServices, opts?.principal, budgetJob), opts?.startProgram), callerOf(opts)), opts?.origin, opts?.credit ?? runId), opts?.origin, opts?.host),
           opts?.origin,
           opts?.peerPerson ? opts.actor : undefined,
           opts?.continues,
@@ -872,6 +893,7 @@ async function executeRun<TServices = unknown>(
     journal: opts?.journal,
     actor: opts?.actor,
     principal: opts?.principal,
+    ...(opts?.startProgram ? { startProgram: opts.startProgram } : {}),
     job: opts?.job,
     ...(budgetJob ? { budgetJob } : {}),
     ...(branch ? { branch } : {}),
@@ -1479,6 +1501,7 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     // Same run, same principal — a subflow's steps inherit these unchanged.
     ...(exec.actor ? { actor: exec.actor } : {}),
     ...(exec.principal ? { principal: exec.principal } : {}),
+    ...(exec.startProgram ? { startProgram: exec.startProgram } : {}),
     ...(exec.job ? { job: exec.job } : {}),
     ...(exec.budgetJob ? { budgetJob: exec.budgetJob } : {}),
     ...(exec.branch ? { branch: exec.branch } : {}),
