@@ -4,6 +4,7 @@ import http from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { createStrut, type Strut } from "../../../createStrut.js";
 import { WorkspaceManager } from "../../../workspace.js";
@@ -25,9 +26,10 @@ import agentStep from "../../core/agent.js";
  * session/prompt it asks permission for a strut tool and another server's,
  * as Claude Code's adapter asks (kind "other", `mcp__<server>__<tool>`),
  * calls the first server's tools in order — with a wrong token first — and
- * writes what it saw to turn.json in its folder: the prompt, the tools, and
+ * writes what it saw to turn.json in its folder: the prompt (its text, and
+ * every block with an image's data as its length), the tools, and
  * GITHUB_TOKEN in its own environment. Without FAKE_NO_HTTP it says it
- * takes HTTP MCP servers.
+ * takes HTTP MCP servers, without FAKE_NO_IMAGE images.
  */
 const FAKE_AGENT = `
 const fs = require("node:fs");
@@ -56,11 +58,13 @@ rl.on("line", async (line) => {
   if (m.id !== undefined && waiting[m.id]) { waiting[m.id](m.result.outcome.optionId); delete waiting[m.id]; return; }
   if (m.method === "initialize") {
     const mcpCapabilities = process.env.FAKE_NO_HTTP ? {} : { http: true };
-    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, mcpCapabilities } } });
+    const promptCapabilities = { image: !process.env.FAKE_NO_IMAGE };
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, mcpCapabilities, promptCapabilities } } });
   }
   if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
   if (m.method === "session/prompt") {
-    const out = { servers, prompt: m.params.prompt[0].text, secret: process.env.GITHUB_TOKEN ?? null };
+    const blocks = m.params.prompt.map((b) => (b.type === "image" ? { ...b, data: b.data.length } : b));
+    const out = { servers, prompt: m.params.prompt[0].text, blocks, secret: process.env.GITHUB_TOKEN ?? null };
     const s = servers[0];
     if (s) {
       out.askStrut = await ask({ toolCallId: "p1", title: "mcp__strut__dev_write", kind: "other", name: "mcp__strut__dev_write" });
@@ -258,7 +262,7 @@ describe("acp/prompt: strut's tools over MCP", () => {
     assert.ok(!events.some((e) => e.stepType === "note"), "nothing set that it ignores: no note");
   });
 
-  it("what only strut's own loop reads is ignored, and secretsEnv, sshKeys and the prompt's files are not passed: a note in the run's events says which", async () => {
+  it("what only strut's own loop reads is ignored, and secretsEnv and sshKeys are not passed: a note in the run's events says which", async () => {
     await strut.secretStore.set("GITHUB_TOKEN", "ghp_not-for-the-agent-123");
     const { out, seen, events } = await agentTurn({
       session: "thread-a",
@@ -268,18 +272,45 @@ describe("acp/prompt: strut's tools over MCP", () => {
       reasoning: "medium",
       secretsEnv: ["GITHUB_TOKEN"],
       sshKeys: ["SSH_KEY"],
-      attachments: ["photo.png"],
     });
     const notes = events.filter((e) => e.stepType === "note");
     assert.deepEqual(notes.map((e) => [e.type, e.path]), [["step.start", "wf/work/000-note"], ["step.end", "wf/work/000-note"]], "first, before the turn's own events");
     assert.equal(
       notes[1].output,
-      `On ${process.execPath} ${agentFile} over ACP, this step ignores maxSteps, cacheTtl, toolFilter (strut's own loop) and does not pass secretsEnv, sshKeys, attachments to the agent.`,
+      `On ${process.execPath} ${agentFile} over ACP, this step ignores maxSteps, cacheTtl, toolFilter (strut's own loop) and does not pass secretsEnv, sshKeys to the agent.`,
       "`reasoning` is at its default: not named",
     );
     assert.equal(seen.secret, null, "the secret is not in the agent's environment");
     assert.equal(out.text, "All done.");
     assert.deepEqual(out.session, { id: "thread-a" }, "the agent step's own shape");
+  });
+
+  it("the files on the prompt reach the agent: a link to where strut saved each, and an image shown when the agent takes images", async () => {
+    const artifacts = (strut.services as { artifacts: { write(r: string, p: string, c: Uint8Array): Promise<string>; dir(r: string): Promise<string> } }).artifacts;
+    const png = Buffer.from("not really a png");
+    const pdf = Buffer.from("%PDF-1.4 notes");
+    await artifacts.write("r1", "attachments/photo one.png", png);
+    await artifacts.write("r1", "attachments/notes.pdf", pdf);
+    const at = async (p: string) => pathToFileURL(join(await artifacts.dir("r1"), p)).href;
+    const launched = [
+      { name: "photo one.png", mediaType: "image/png", size: png.length, path: "attachments/photo one.png" },
+      { name: "notes.pdf", mediaType: "application/pdf", size: pdf.length, path: "attachments/notes.pdf" },
+    ];
+    // The run's launch files, by default.
+    const { seen } = await agentTurn({}, { attachments: launched });
+    assert.deepEqual(seen.blocks, [
+      { type: "text", text: "SYSTEM\n\ngo" },
+      { type: "image", mimeType: "image/png", data: png.toString("base64").length },
+      { type: "resource_link", uri: await at("attachments/photo one.png"), name: "photo one.png", mimeType: "image/png", size: png.length },
+      { type: "resource_link", uri: await at("attachments/notes.pdf"), name: "notes.pdf", mimeType: "application/pdf", size: pdf.length },
+    ]);
+    // `false`: none.
+    assert.deepEqual((await agentTurn({ attachments: false }, { attachments: launched })).seen.blocks.map((b: any) => b.type), ["text"]);
+    // A list: those files of the run; to an agent that takes no images, a link alone.
+    const listed = await turn({ attachments: ["attachments/photo one.png"] }, { FAKE_NO_IMAGE: "1" });
+    assert.deepEqual(listed.seen.blocks.map((b: any) => b.type), ["text", "resource_link"]);
+    // One that is not a file of the run fails the turn before the agent starts.
+    await assert.rejects(agentTurn({ attachments: ["attachments/nope.png"] }), /acp\/prompt: attachments: "attachments\/nope\.png" is not a file of this run/);
   });
 
   it("`mcp: false` keeps the caller's MCP servers from the agent, as for strut's own", async () => {
@@ -328,13 +359,13 @@ async function mcp(method, params) {
 }
 rl.on("line", async (line) => {
   const m = JSON.parse(line);
-  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { image: true } } } });
   if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "job-thread" } }); }
   if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
     const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }] } });
-    fs.appendFileSync(OUT, JSON.stringify({ prompt: m.params.prompt[0].text, tools, answered: !answer.isError }) + "\\n");
+    fs.appendFileSync(OUT, JSON.stringify({ prompt: m.params.prompt[0].text, blocks: m.params.prompt.map((b) => b.type), tools, answered: !answer.isError }) + "\\n");
     return send({ id: m.id, result: { stopReason: "end_turn" } });
   }
 });
@@ -394,11 +425,11 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
   });
 
   const agent = (out: string) => `${process.execPath} ${join(dir, "job-agent.cjs")} ${join(dir, out)}`;
-  const launch = async (workflow: string, input: Record<string, unknown>, job?: string) => {
+  const launch = async (workflow: string, input: Record<string, unknown>, job?: string, extra: Record<string, unknown> = {}) => {
     const res = await strut.app.request(`/workflows/${workflow}/run`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ input, ...(job ? { job } : {}) }),
+      body: JSON.stringify({ input, ...(job ? { job } : {}), ...extra }),
     });
     assert.equal(res.status, 202, await res.clone().text());
     const { runId } = (await res.json()) as { runId: string };
@@ -450,8 +481,9 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.ok(!events.some((e) => e.stepType === "note"));
   });
 
-  it("orchestrator with `input.agent`: the launch hands the agent its turn, with the orchestrator's tools and reply", async () => {
-    const { summary } = await launch("orchestrator", { prompt: "how is the bug fix going?", session: "alice/chat-1", agent: agent("orch.jsonl") });
+  it("orchestrator with `input.agent`: the launch hands the agent its turn, with the orchestrator's tools, reply and the message's files", async () => {
+    const photo = { name: "screen.png", data: Buffer.from("a screenshot").toString("base64") };
+    const { summary } = await launch("orchestrator", { prompt: "how is the bug fix going?", session: "alice/chat-1", agent: agent("orch.jsonl") }, undefined, { attachments: [photo] });
     assert.equal(summary.status, "success", JSON.stringify(summary.error));
     assert.equal((summary.output as any).text, "Fixed it.");
     assert.deepEqual((summary.output as any).session, { id: "alice/chat-1" });
@@ -459,5 +491,6 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(one.answered, true);
     for (const t of ["job_start", "job_continue", "final_answer"]) assert.ok(one.tools.includes(t), t);
     assert.match(one.prompt, /how is the bug fix going\?$/);
+    assert.deepEqual(one.blocks, ["text", "image", "resource_link"], "the person's screenshot, shown and linked");
   });
 });

@@ -988,8 +988,7 @@ export function bashResult(res: ProcessResult, timeoutMs: number, cancelled: boo
 const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
 /** What strut does not hand an agent it doesn't run: a secret, which it
  *  could not mask out of the agent's own shell before the agent's model
- *  reads it (plans/agent-containers.md open question 19), and the SSH agent.
- *  Nor, yet, the files on the prompt (`attachments`): acp/prompt sends text. */
+ *  reads it (plans/agent-containers.md open question 19), and the SSH agent. */
 const NOT_PASSED = ["secretsEnv", "sshKeys"];
 
 /**
@@ -997,9 +996,10 @@ const NOT_PASSED = ["secretsEnv", "sshKeys"];
  * §9.1): acp/prompt's own `run`, handed the prompt, the grants, the reply's
  * shape, the thread, the folder and the model. ACP has no place for a
  * system prompt, so `system` is the `opening`, the first message of a
- * thread. Each input in LOOP_ONLY or NOT_PASSED that the step was given
- * (anything but its default), and `attachments` when there are files, is
- * named in a `note` event before the turn.
+ * thread. The files on the prompt (`attachments`) go as acp/prompt sends
+ * them: a link to each, and an image shown when the agent takes images.
+ * Each input in LOOP_ONLY or NOT_PASSED that the step was given (anything
+ * but its default) is named in a `note` event before the turn.
  * The output is acp/prompt's with `result` and `session` as this step's
  * own, so a workflow reads one step either way. A scripted turn (`reply`)
  * calls no model, so no agent either: the agent's thread never hears of it.
@@ -1015,8 +1015,7 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
   const shape = (agentStep.input as unknown as z.ZodObject).shape as Record<string, z.ZodType>;
   const given = (keys: string[]) => keys.filter((k) => JSON.stringify(cfg[k]) !== JSON.stringify(shape[k]!.safeParse(undefined).data));
   const ignored = given(LOOP_ONLY);
-  const files = Array.isArray(cfg.attachments) ? cfg.attachments.length > 0 : cfg.attachments === true && !!ctx.attachments?.length;
-  const held = [...given(NOT_PASSED), ...(files ? ["attachments"] : [])];
+  const held = given(NOT_PASSED);
   const emit = ctx.emit as unknown as ((e: Record<string, unknown>) => Promise<void>) | undefined;
   if ((ignored.length || held.length) && emit && ctx.path) {
     const said = [ignored.length ? `ignores ${ignored.join(", ")} (strut's own loop)` : "", held.length ? `does not pass ${held.join(", ")} to the agent` : ""];
@@ -1039,6 +1038,7 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
       mcp: cfg.mcp,
       schema: cfg.schema,
       opening: cfg.system,
+      attachments: cfg.attachments,
     }),
     ctx,
   );
@@ -1191,7 +1191,7 @@ const agentStep = defineStep({
       .string()
       .optional()
       .describe(
-        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
+        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, the files on it (attachments: a link to each, and an image shown when the agent takes images), agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
       ),
     mode: z
       .enum(["plan", "edit", "auto"])

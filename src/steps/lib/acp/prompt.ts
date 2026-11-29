@@ -2,8 +2,11 @@ import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import type { ArtifactsCapability } from "../../../capabilities.js";
 import { defineStep, type StepContext } from "../../../core.js";
+import { isImageType, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../../ai/attachments.js";
 import { encodeId, idProblem } from "../../../session-store.js";
 import { startLocal } from "../../../shell.js";
 import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-tools.js";
@@ -36,6 +39,11 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   what the agent last called it with.
  * - `opening`: what a thread starts from, before the first turn's prompt,
  *   and again when `openingKey` changes.
+ * - `attachments`: the files on the prompt, after its text, picked as the
+ *   agent step's are. Each is a `resource_link` to where strut saved it
+ *   (`file://`, which every ACP agent takes and opens with its own tools),
+ *   and an image comes as an `image` block before its link when the agent
+ *   takes images (`promptCapabilities.image`), so its model sees it.
  *
  * Each tool call is a `step.start`/`step.end` under this step's path, and
  * each stretch of the agent's prose a `message` pair, so a run's event
@@ -133,6 +141,28 @@ const textOf = (content: unknown): string => {
 
 const clip = (s: string, n = 4000) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more)` : s);
 
+/** The files a turn puts on its prompt (`attachments`), read from the run's
+ *  artifacts as the agent step reads them: the run's launch files, or the
+ *  ones listed, held to the same caps. None for a step called as a tool:
+ *  the files stay with its caller. */
+async function promptFiles(want: boolean | ListedFile[], ctx: StepContext): Promise<Array<{ name: string; mediaType: string; bytes: Buffer; savedAt: string }>> {
+  const list = ctx.agentTool ? [] : Array.isArray(want) ? want : want ? (ctx.attachments ?? []) : [];
+  if (!list.length) return [];
+  const artifacts = (ctx.services as { artifacts?: ArtifactsCapability } | undefined)?.artifacts;
+  if (!artifacts) throw new Error("acp/prompt: attachments are files of the run, and this run has no artifacts capability to read them from");
+  try {
+    return Array.isArray(want) ? await loadListedFiles(artifacts, ctx.runId, want) : await loadRunAttachments(artifacts, ctx.runId, ctx.attachments ?? []);
+  } catch (err) {
+    throw new Error(`acp/prompt: attachments: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** One file as ACP prompt blocks: its link, after its image when the agent shows images. */
+function fileBlocks(f: { name: string; mediaType: string; bytes: Buffer; savedAt: string }, images: boolean): unknown[] {
+  const link = { type: "resource_link", uri: pathToFileURL(f.savedAt).href, name: f.name, mimeType: f.mediaType, size: f.bytes.length };
+  return images && isImageType(f.mediaType) ? [{ type: "image", mimeType: f.mediaType, data: f.bytes.toString("base64") }, link] : [link];
+}
+
 const EXAMPLE = `- id: work
   type: acp/prompt
   config:
@@ -147,7 +177,7 @@ export default defineStep({
   description:
     "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP. " +
     "The agent uses its own login, model and tools in `cwd`. `session` continues a thread across turns. `mode`: plan = look only, edit = edit files (commands only inside the agent's own sandbox), auto = anything; " +
-    "what the mode refuses comes back in `denied` with an `ask`. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. " +
+    "what the mode refuses comes back in `denied` with an `ask`. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. The run's files go on the prompt (`attachments`) as links, an image shown too when the agent takes images. " +
     "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost? }\n\n" +
     EXAMPLE,
   input: z.object({
@@ -191,6 +221,12 @@ export default defineStep({
       .string()
       .optional()
       .describe("with `opening`: it is sent again on the turn this differs from the key of the turn that last sent it (a job's kind)"),
+    attachments: z
+      .union([z.boolean(), z.array(listedFileSchema)])
+      .default(true)
+      .describe(
+        "the files on the prompt, after its text, as the agent step's `attachments`: `true`, the files the run was launched with; `false`, none; a LIST, those files of the run's artifacts (at most 10, 5 MB an image, 15 MB together). Each is a link to where strut saved it, which the agent opens with its own tools; an image is also shown to its model when the agent takes images. Called as a tool, the step sends none",
+      ),
   }),
   output: z.object({
     text: z.string(),
@@ -213,6 +249,8 @@ export default defineStep({
       if (problem) throw new Error(`acp/prompt: session ${problem}`);
     }
     const mode = cfg.mode as Mode;
+    // Read before the agent starts, so a file that is not the run's fails the step at once.
+    const files = await promptFiles(cfg.attachments, ctx);
     const dataDir = (ctx.services as { dataDir?: string } | undefined)?.dataDir ?? join(tmpdir(), "strut");
     const sessionsDir = join(dataDir, "acp", "sessions");
     const sessionFile = cfg.session ? join(sessionsDir, `${encodeId(cfg.session)}.json`) : null;
@@ -401,6 +439,7 @@ export default defineStep({
         clientInfo: { name: "strut", version: "1" },
       });
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
+      const images = Boolean(init?.agentCapabilities?.promptCapabilities?.image);
       const mcpServers = await serveTools(Boolean(init?.agentCapabilities?.mcpCapabilities?.http));
 
       const saved = sessionFile ? await readSession(sessionFile) : null;
@@ -447,7 +486,8 @@ export default defineStep({
       const opening = cfg.opening?.trim();
       const open = !!opening && (fresh || saved?.openingKey !== cfg.openingKey);
       const text = open ? `${opening}\n\n${cfg.prompt}` : cfg.prompt;
-      const result = await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+      const prompt = [{ type: "text", text }, ...files.flatMap((f) => fileBlocks(f, images))];
+      const result = await client.request("session/prompt", { sessionId, prompt });
       await queue;
       await flush();
       // A turn the run cancelled is not a result: checkpoint() raises the
