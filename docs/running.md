@@ -49,6 +49,14 @@ STRUT_TEST_S3_ENDPOINT=http://localhost:9100 STRUT_TEST_S3_BUCKET=strut-test STR
 # _PREFIX / _ACCESS_KEY_ID / _SECRET_ACCESS_KEY, with STRUT_RETENTION=1m
 # to see a log leave (the sweep runs at boot, then hourly).
 
+# Agent launcher live test: real sandboxes on the Docker this machine runs
+# (src/agent-launcher/, docs/agent-launcher.md), over DOCKER_HOST's unix
+# socket or /var/run/docker.sock. Skipped unless STRUT_TEST_DOCKER=1. It uses
+# strut's image when one is local (ghcr.io/stakwork/strut:*), otherwise
+# node:22-bookworm-slim (pulled when missing), says which, logs its timings,
+# and removes every sandbox and volume it made.
+npm run test:docker
+
 # Speech-to-text live test — needs the sherpa addon (optionalDependency,
 # installed by `npm install` on supported platforms) and downloads the 57 MB
 # kroko model into STRUT_TEST_STT_MODEL_DIR (temp dir when unset).

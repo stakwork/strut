@@ -1,0 +1,303 @@
+/**
+ * The launcher (plans/agent-containers.md §3): makes a run's sandbox, starts
+ * its programs in it as a `StartProgram` (src/shell.ts), and removes it.
+ * Everything goes through Docker's HTTP API (./docker.ts) and every sandbox
+ * passes the shape check (./shape.ts) first. Settings come in as an
+ * argument; nothing here reads the environment. docs/agent-launcher.md.
+ */
+
+import { mkdir, rm } from "node:fs/promises";
+import { PassThrough } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { StartProgram } from "../shell.js";
+import { demux, docker, DockerError, type Docker } from "./docker.js";
+import {
+  AGENTS,
+  HOME,
+  LABEL,
+  SANDBOX_USER,
+  cwdProblem,
+  homeVolume,
+  sandboxCreate,
+  sandboxFolders,
+  sandboxProblems,
+  throwawayHome,
+  type LauncherSettings,
+  type SandboxRequest,
+} from "./shape.js";
+
+export interface Sandbox {
+  /** Docker's name for it: `strut-sandbox-<run>`. */
+  name: string;
+  /** Where a program may start: the mounted folders. */
+  folders: string[];
+  /** Starts a program in this sandbox. */
+  start: StartProgram;
+  /** Stops and removes it, with its throwaway home and its socket folder.
+   *  Ends everything still running in it. Done when already gone. */
+  remove(): Promise<void>;
+}
+
+export interface Launcher {
+  /** Makes a run's sandbox and starts it. Refuses one the shape check
+   *  refuses, before anything reaches Docker. */
+  sandbox(req: SandboxRequest): Promise<Sandbox>;
+}
+
+export function createLauncher(s: LauncherSettings): Launcher {
+  const api = docker(s.socketPath);
+  // A home volume being made and handed over, so a second sandbox for the
+  // same person waits for the hand-off instead of mounting root's volume.
+  const making = new Map<string, Promise<void>>();
+
+  /** A home volume the sandbox's user can write (§2.4). Docker makes a new
+   *  volume root's, so a short root container of strut's image hands it to
+   *  that user, once, when the launcher makes it. The sandbox then mounts it
+   *  with volume-nocopy, or Docker hands an empty one back to root. */
+  const ensureHome = (name: string, labels: Record<string, string>, fresh: boolean) => {
+    const inFlight = making.get(name);
+    if (inFlight) return inFlight;
+    const made = (async () => {
+      if (!fresh) {
+        try {
+          await api.call("GET", `/volumes/${name}`);
+          return; // made earlier, and handed over then
+        } catch (e) {
+          if (!(e instanceof DockerError && e.status === 404)) throw e;
+        }
+      }
+      await api.call("POST", "/volumes/create", { Name: name, Labels: labels });
+      try {
+        await handOver(name);
+      } catch (e) {
+        // Not left half made: the next sandbox would find it and skip the hand-off.
+        await removeVolume(name).catch(() => {});
+        throw e;
+      }
+    })().finally(() => making.delete(name));
+    making.set(name, made);
+    return made;
+  };
+
+  const handOver = async (volume: string) => {
+    const { Id } = await api.call<{ Id: string }>("POST", "/containers/create", {
+      Image: s.image,
+      User: "0:0",
+      Entrypoint: ["chown", SANDBOX_USER, HOME],
+      Labels: { [LABEL]: "hand-over" },
+      HostConfig: {
+        NetworkMode: "none",
+        CapDrop: ["ALL"],
+        CapAdd: ["CHOWN"],
+        Mounts: [{ Type: "volume", Source: volume, Target: HOME, VolumeOptions: { NoCopy: true } }],
+      },
+    });
+    try {
+      await api.call("POST", `/containers/${Id}/start`);
+      const { StatusCode } = await api.call<{ StatusCode: number }>("POST", `/containers/${Id}/wait`);
+      if (StatusCode !== 0) throw new Error(`handing volume ${volume} to the sandbox's user failed (exit ${StatusCode})`);
+    } finally {
+      await removeContainer(Id).catch(() => {});
+    }
+  };
+
+  /** Gone, whether it was running, already removing itself (`AutoRemove`) or
+   *  never there. */
+  const removeContainer = async (name: string) => {
+    try {
+      await api.call("DELETE", `/containers/${name}?force=true`);
+      return;
+    } catch (e) {
+      if (!(e instanceof DockerError) || (e.status !== 404 && e.status !== 409)) throw e;
+      if (e.status === 404) return;
+    }
+    // 409: Docker is removing it already. Wait for that to finish.
+    for (let i = 0; i < 100; i++) {
+      try {
+        await api.call("GET", `/containers/${name}/json`);
+      } catch (e) {
+        if (e instanceof DockerError && e.status === 404) return;
+        throw e;
+      }
+      await sleep(100);
+    }
+    throw new Error(`container ${name} is still being removed`);
+  };
+
+  const removeVolume = async (name: string) => {
+    for (let i = 0; ; i++) {
+      try {
+        await api.call("DELETE", `/volumes/${name}`);
+        return;
+      } catch (e) {
+        if (e instanceof DockerError && e.status === 404) return;
+        // 409: still in use by a container on its way out.
+        if (!(e instanceof DockerError && e.status === 409) || i >= 50) throw e;
+        await sleep(100);
+      }
+    }
+  };
+
+  return {
+    async sandbox(req) {
+      const create = sandboxCreate(req, s);
+      const problems = sandboxProblems(create, s);
+      if (problems.length) throw new Error(`sandbox refused: ${problems.join("; ")}`);
+
+      const f = sandboxFolders(req, s);
+      const throwaway = req.person === undefined;
+      const home = throwaway ? throwawayHome(req.run) : homeVolume(req.person!);
+      let removing = false;
+      const remove = async () => {
+        removing = true;
+        await removeContainer(create.name);
+        if (throwaway) await removeVolume(home);
+        await rm(f.sockets, { recursive: true, force: true });
+      };
+      try {
+        // Docker mounts only what exists. The run's folders are strut's to
+        // make; a job's folder must already be there, or Docker refuses it.
+        await mkdir(f.run, { recursive: true });
+        await mkdir(f.sockets, { recursive: true });
+        // A person's home outlives every sandbox, so it carries no sandbox's label.
+        await ensureHome(home, throwaway ? { [LABEL]: req.run } : { "strut.home": "1" }, throwaway);
+        await api.call("POST", `/containers/create?name=${create.name}`, create.body);
+        await api.call("POST", `/containers/${create.name}/start`);
+      } catch (e) {
+        await remove().catch(() => {});
+        throw e;
+      }
+      const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), f.steps, HOME, AGENTS];
+      return { name: create.name, folders, start: startIn(api, create.name, folders, () => removing), remove };
+    },
+  };
+}
+
+/** The program runs under `sh`, which first says its process id and then
+ *  becomes the program. Docker makes each exec'd process the leader of its
+ *  own session and process group, so that id is the group a stop reaches. A
+ *  program that isn't there is said on stderr before the id, as a local
+ *  spawn's ENOENT. */
+const WRAP = 'command -v "$1" >/dev/null 2>&1 || { echo "command not found: $1" >&2; exit 127; }; echo $$; exec "$@"';
+
+/** Linux's numbers, to read an exit code of 128 + N as the signal sent. */
+const LINUX_SIGNALS: Partial<Record<NodeJS.Signals, number>> = {
+  SIGHUP: 1,
+  SIGINT: 2,
+  SIGQUIT: 3,
+  SIGKILL: 9,
+  SIGUSR1: 10,
+  SIGUSR2: 12,
+  SIGTERM: 15,
+};
+
+/** `StartProgram` in a running sandbox: `docker exec -i -w <cwd> -e …`, over
+ *  the API. The request's variables go on top of the sandbox's own (its
+ *  image's, and `HOME`). Throws, before anything reaches Docker, for a
+ *  working directory outside the mounted folders.
+ *
+ *  Differences from `startLocal`, both from Docker's API:
+ *  - `exit` settles once Docker has ended the program's output stream,
+ *    which is when its stdout and stderr have closed.
+ *  - `leftRunning()` is always false. What a program leaves running ends
+ *    when its sandbox is removed, at its run's end (Decided 20), which is
+ *    when a run ends a local program's leftovers. */
+export function startIn(api: Docker, container: string, folders: string[], removing: () => boolean = () => false): StartProgram {
+  return ({ cmd, args, cwd, env, stdin: wantStdin }) => {
+    const problem = cwdProblem(cwd, folders);
+    if (problem) throw new Error(problem);
+
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdin = wantStdin ? new PassThrough() : null;
+    let group: number | null = null;
+    const sent: NodeJS.Signals[] = [];
+
+    const signal = (sig: NodeJS.Signals) => {
+      api
+        .call<{ Id: string }>("POST", `/containers/${container}/exec`, {
+          Cmd: ["/bin/sh", "-c", 'kill -s "$1" -- "-$2" 2>/dev/null', "sh", sig.replace(/^SIG/, ""), String(group)],
+        })
+        .then(({ Id }) => api.call("POST", `/exec/${Id}/start`, { Detach: true }))
+        .catch(() => {});
+    };
+
+    const exit = (async () => {
+      let early = ""; // what was said before the program started: the reason it didn't
+      try {
+        const { Id } = await api.call<{ Id: string }>("POST", `/containers/${container}/exec`, {
+          AttachStdin: !!wantStdin,
+          AttachStdout: true,
+          AttachStderr: true,
+          Tty: false,
+          WorkingDir: cwd,
+          Env: Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`),
+          Cmd: ["/bin/sh", "-c", WRAP, "sh", cmd, ...args],
+        });
+        const { socket, head } = await api.upgrade(`/exec/${Id}/start`, { Detach: false, Tty: false });
+        let before: Buffer | null = Buffer.alloc(0); // stdout up to the wrapper's line; null once read
+        const feed = demux((stream, data) => {
+          if (stream === 1 && before) {
+            before = Buffer.concat([before, data]);
+            const nl = before.indexOf(0x0a);
+            if (nl < 0) return;
+            const id = before.subarray(0, nl).toString();
+            data = before.subarray(nl + 1);
+            before = null;
+            if (/^\d+$/.test(id)) group = Number(id);
+            for (const sig of group === null ? [] : sent) signal(sig);
+            if (data.length) stdout.write(data);
+          } else if (stream === 1) stdout.write(data);
+          else if (stream === 2) {
+            if (group === null && early.length < 4096) early += data.toString("utf8");
+            stderr.write(data);
+          } else if (stream === 3) early += data.toString("utf8"); // Docker's own error
+        });
+        await new Promise<void>((resolve) => {
+          socket.on("data", feed);
+          socket.on("error", () => {}); // the close settles it; the exit code tells
+          socket.on("close", () => resolve());
+          if (head.length) feed(head);
+          if (stdin) stdin.pipe(socket);
+        });
+        const inspect = () => api.call<{ Running: boolean; ExitCode: number }>("GET", `/exec/${Id}/json`);
+        let info: { Running: boolean; ExitCode: number };
+        try {
+          info = await inspect();
+          while (info.Running) {
+            await sleep(100);
+            info = await inspect();
+          }
+        } catch (e) {
+          // The sandbox was removed under it, and its exec with it.
+          if (group !== null && removing() && e instanceof DockerError && e.status === 404) return { code: null, signal: "SIGKILL" as const };
+          throw e;
+        }
+        if (group === null) {
+          const err = new Error(early.trim() || `${cmd} did not start (exit ${info.ExitCode})`);
+          throw info.ExitCode === 127 ? Object.assign(err, { code: "ENOENT" }) : err;
+        }
+        // Removing the sandbox kills what runs in it (128 + 9).
+        const killed: NodeJS.Signals[] = removing() ? [...sent, "SIGKILL"] : sent;
+        const by = killed.find((sig) => LINUX_SIGNALS[sig] !== undefined && info.ExitCode === 128 + LINUX_SIGNALS[sig]!);
+        return by ? { code: null, signal: by } : { code: info.ExitCode, signal: null };
+      } finally {
+        stdout.end();
+        stderr.end();
+      }
+    })();
+    exit.catch(() => {}); // the caller reads the failure; never an unhandled rejection
+
+    return {
+      stdin,
+      stdout,
+      stderr,
+      exit,
+      kill(sig) {
+        sent.push(sig);
+        if (group !== null) signal(sig); // before that, the group's line sends it
+      },
+      leftRunning: () => false,
+    };
+  };
+}

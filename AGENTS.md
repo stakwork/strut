@@ -40,6 +40,7 @@ namespace `src/steps/lib/x/`.
 | Auth, people's names, secrets and the env boundary | [docs/security.md](docs/security.md) | `auth.ts`, `people.ts`, `secret-store.ts`, `actor-secrets.ts`, `env.ts`, `step-lint.ts`, `secret/*`, `people/*`, `account/*`, `place/*` |
 | Models: aieo, LLM calls, media, the Mothership | [docs/models.md](docs/models.md) | `aieo/`, `llm.ts`, `media.ts`, `media-seed.ts`, `mothership.ts`, `llm/*`; the npm package in `aieo/` at the root |
 | The `agent` step and agent sessions | [docs/agent-step.md](docs/agent-step.md) | `steps/core/agent.ts`, `session-store.ts`, `acp/*` |
+| The agent launcher: a run's sandbox over Docker's API, and the programs started in it | [docs/agent-launcher.md](docs/agent-launcher.md) | `agent-launcher/` |
 | The AI workflow builder (chat and `builder` job) | [docs/builder.md](docs/builder.md) | `ai/`, `chat-store.ts`, `chat-view.ts`, `compaction.ts`, `builder-seed.ts`, `meta/*` |
 | Jobs, conversations, wakes, live feeds, proposals, seeded workflows | [docs/jobs.md](docs/jobs.md) | `jobs.ts`, `job-*.ts`, `wake.ts`, `conversations.ts`, `live-feed.ts`, `proposals.ts`, `proposal-feed.ts`, `artifact-refs.ts`, `orchestrator-seed.ts`, `system-workflows.ts`, `workflows/`, `job/*`, `conversation/*`, `proposal/*` |
 | Automations (schedules) | [docs/automations.md](docs/automations.md) | `automations.ts`, `scheduler.ts`, `automations-routes.ts`, `automation/*` |
