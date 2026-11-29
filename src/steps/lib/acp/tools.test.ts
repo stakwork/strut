@@ -19,15 +19,25 @@ import acpStep from "./prompt.js";
 
 /**
  * The stand-in: on session/new it keeps the `mcpServers` it was handed; on
- * session/prompt it calls the first one's tools in order — with a wrong
- * token first — and writes what it saw to turn.json in its folder. Without
- * FAKE_NO_HTTP it says it takes HTTP MCP servers.
+ * session/prompt it asks permission for a strut tool and another server's,
+ * as Claude Code's adapter asks (kind "other", `mcp__<server>__<tool>`),
+ * calls the first server's tools in order — with a wrong token first — and
+ * writes what it saw to turn.json in its folder. Without FAKE_NO_HTTP it
+ * says it takes HTTP MCP servers.
  */
 const FAKE_AGENT = `
 const fs = require("node:fs");
 const rl = require("node:readline").createInterface({ input: process.stdin });
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
 let servers = [];
+let nextId = 100;
+const waiting = {};
+const ask = (toolCall) => new Promise((resolve) => {
+  const id = nextId++;
+  waiting[id] = resolve;
+  send({ id, method: "session/request_permission", params: { sessionId: "s1", toolCall,
+    options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
+});
 async function mcp(server, method, params, auth) {
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
   for (const h of server.headers) headers[h.name.toLowerCase()] = h.value;
@@ -39,6 +49,7 @@ async function mcp(server, method, params, auth) {
 }
 rl.on("line", async (line) => {
   const m = JSON.parse(line);
+  if (m.id !== undefined && waiting[m.id]) { waiting[m.id](m.result.outcome.optionId); delete waiting[m.id]; return; }
   if (m.method === "initialize") {
     const mcpCapabilities = process.env.FAKE_NO_HTTP ? {} : { http: true };
     return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, mcpCapabilities } } });
@@ -48,6 +59,8 @@ rl.on("line", async (line) => {
     const out = { servers };
     const s = servers[0];
     if (s) {
+      out.askStrut = await ask({ toolCallId: "p1", title: "mcp__strut__dev_write", kind: "other", name: "mcp__strut__dev_write" });
+      out.askOther = await ask({ toolCallId: "p2", title: "mcp__elsewhere__dev_write", kind: "other" });
       out.badToken = (await mcp(s, "tools/list", {}, "Bearer nope")).status;
       out.init = (await mcp(s, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } })).result.instructions;
       out.tools = (await mcp(s, "tools/list", {})).result.tools.map((t) => t.name);
@@ -132,7 +145,7 @@ describe("acp/prompt: strut's tools over MCP", () => {
   };
 
   it("serves the granted steps for the turn: a call runs the step in strut, final_answer is the object", async () => {
-    const { out, seen, events } = await turn({ agentTools: ["dev/write", "dev/ask"], approve: ["dev/ask"], schema: SCHEMA });
+    const { out, seen, events } = await turn({ agentTools: ["dev/write", "dev/ask"], approve: ["dev/ask"], schema: SCHEMA, mode: "edit" });
     const [server] = seen.servers;
     assert.equal(server.type, "http");
     assert.equal(server.name, "strut");
@@ -141,6 +154,10 @@ describe("acp/prompt: strut's tools over MCP", () => {
     assert.equal(seen.badToken, 401, "another token opens nothing, even while the turn lasts");
     assert.match(seen.init, /final_answer/);
     assert.deepEqual(seen.tools, ["dev_write", "dev_ask", "final_answer"]);
+    // strut gates its own tools: the agent's mode refuses another server's, never strut's.
+    assert.equal(seen.askStrut, "yes");
+    assert.equal(seen.askOther, "no");
+    assert.deepEqual(out.denied, [{ title: "mcp__elsewhere__dev_write", kind: "other" }]);
 
     assert.deepEqual(wrote, [{ name: "a" }], "the step ran in strut");
     assert.deepEqual(seen.write.structuredContent, { wrote: "a" });

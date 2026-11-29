@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import acpStep, { decidePermission, parseAgent } from "./prompt.js";
+import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js";
 
 /**
  * A fake ACP agent: a few dozen lines of node on stdio. Each prompt streams
@@ -205,6 +205,16 @@ describe("acp/prompt helpers", () => {
   it("expands presets and splits a command line", () => {
     assert.deepEqual(parseAgent("goose"), ["goose", "acp"]);
     assert.deepEqual(parseAgent('node "/a b/agent.js" --x'), ["node", "/a b/agent.js", "--x"]);
+  });
+
+  it("knows a request for one of strut's tools, however the agent names the server", () => {
+    const req = (toolCall: Record<string, unknown>) => ({ sessionId: "s", toolCall: { toolCallId: "t", kind: "other", ...toolCall }, options: [] }) as any;
+    const served = new Set(["job_list", "final_answer"]);
+    assert.equal(strutToolOf(req({ title: "mcp__strut__job_list" }), served), "job_list", "Claude Code's adapter");
+    assert.equal(strutToolOf(req({ title: "List jobs", _meta: { claudeCode: { toolName: "mcp__strut__job_list" } } }), served), "job_list");
+    assert.equal(strutToolOf(req({ title: "strut.final_answer" }), served), "final_answer");
+    assert.equal(strutToolOf(req({ title: "mcp__other__job_list" }), served), undefined, "another server's tool of the same name");
+    assert.equal(strutToolOf(req({ title: "mcp__strut__exec" }), served), undefined, "a tool strut did not serve");
   });
 
   it("decides permission by tool kind", () => {

@@ -74,6 +74,24 @@ export function parseAgent(agent: string): string[] {
   return parts.map((p) => (p.startsWith('"') ? p.slice(1, -1) : p));
 }
 
+/**
+ * The one of strut's tools (`served`) a permission request asks about, if
+ * any. An agent names an MCP tool by its server and its name — Claude Code's
+ * adapter as `mcp__strut__job_list`, kind "other", in the title, the
+ * request's `name` and `_meta.claudeCode.toolName` — and strut's door is the
+ * server `strut`. strut gates its own tools itself (the grants, `approve`),
+ * so a mode never refuses one.
+ */
+export function strutToolOf(req: PermissionRequest, served: ReadonlySet<string>): string | undefined {
+  const call = req.toolCall as PermissionRequest["toolCall"] & { name?: unknown; _meta?: { claudeCode?: { toolName?: unknown } } };
+  for (const said of [call.name, call._meta?.claudeCode?.toolName, call.title]) {
+    if (typeof said !== "string") continue;
+    const m = /^(?:mcp__)?strut(?:__|[./:_])(.+)$/.exec(said.trim());
+    if (m && served.has(m[1]!)) return m[1];
+  }
+  return undefined;
+}
+
 export function decidePermission(mode: Mode, req: PermissionRequest): PermissionOutcome & { allowed: boolean } {
   const kind = req.toolCall.kind ?? "other";
   const allowed = ALLOWED_KINDS[mode] === "all" || (ALLOWED_KINDS[mode] as Set<string>).has(kind);
@@ -284,8 +302,11 @@ export default defineStep({
       }
     };
 
+    /** The names of strut's tools served this turn. */
+    const served = new Set<string>();
     const onPermission = (req: PermissionRequest) => {
-      const decision = decidePermission(mode, req);
+      // strut's own tools are strut's to gate (strutToolOf), whatever the mode.
+      const decision = decidePermission(strutToolOf(req, served) ? "auto" : mode, req);
       if (!decision.allowed) {
         const kind = req.toolCall.kind ?? "other";
         const raw = (req.toolCall.rawInput ?? tools.get(req.toolCall.toolCallId)?.rawInput) as { plan?: unknown } | undefined;
@@ -342,6 +363,7 @@ export default defineStep({
       const mcp = await granted.connect({ taken: Object.keys(tools), secretValues: [], calls });
       closeMcp = mcp.close;
       Object.assign(tools, mcp.tools);
+      for (const name of Object.keys(tools)) served.add(name);
       door = doors.open({
         tools,
         instructions:
