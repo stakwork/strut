@@ -344,8 +344,9 @@ describe("acp/prompt: strut's tools over MCP", () => {
 /**
  * A stand-in for a workflow's turn on an ACP agent: it loads sessions, and
  * on each prompt lists strut's tools, starts a job when the prompt says
- * "START A JOB", answers through final_answer, and appends what it was sent
- * to the file its command line names.
+ * "START A JOB" (handing it the file a "HAND ON <name>" names), answers
+ * through final_answer, and appends what it was sent to the file its
+ * command line names.
  */
 const JOB_AGENT = `
 const fs = require("node:fs");
@@ -368,7 +369,8 @@ rl.on("line", async (line) => {
   if (m.method === "session/prompt") {
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
     const text = m.params.prompt[0].text;
-    const start = text.includes("START A JOB") ? await mcp("tools/call", { name: "job_start", arguments: { prompt: "Look into it", title: "Look" } }) : undefined;
+    const handed = (text.match(/HAND ON (\\S+)/) || [])[1];
+    const start = text.includes("START A JOB") ? await mcp("tools/call", { name: "job_start", arguments: { prompt: "Look into it", title: "Look", ...(handed ? { attachments: [handed] } : {}) } }) : undefined;
     const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }] } });
     fs.appendFileSync(OUT, JSON.stringify({ prompt: text, blocks: m.params.prompt.map((b) => b.type), tools, answered: !answer.isError, ...(start ? { started: start.isError ? start.content[0].text : "ok" } : {}) }) + "\\n");
     return send({ id: m.id, result: { stopReason: "end_turn" } });
@@ -546,6 +548,21 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
       [["acp", 0, "fix-4"], ["acp", 0, "fix-4"]],
       "strut's thread of the job has a line per turn, and no messages: the agent keeps them",
     );
+  });
+
+  it("a file from an earlier turn is the thread's: the agent's tools hand it on to a job, and the prompt doesn't carry it again", async () => {
+    const shot = Buffer.from("the earlier screenshot");
+    const photo = { name: "before.png", data: shot.toString("base64") };
+    const one = await launch("orchestrator", { prompt: "this is what I see", session: "erin/chat-1", agent: agent("hand.jsonl") }, undefined, { attachments: [photo] });
+    assert.equal(one.summary.status, "success", JSON.stringify(one.summary.error));
+    const two = await launch("orchestrator", { prompt: "START A JOB and HAND ON before.png", session: "erin/chat-1", agent: agent("hand.jsonl") });
+    assert.equal(two.summary.status, "success", JSON.stringify(two.summary.error));
+    const [first, second] = await sent("hand.jsonl");
+    assert.deepEqual(first.blocks, ["text", "image", "resource_link"], "the file on the turn it came with");
+    assert.deepEqual(second.blocks, ["text"], "not on the next prompt: the agent's thread has it");
+    assert.equal(second.started, "ok", "job_start took the earlier turn's file by name");
+    // The job's turn (strut's own agent, as job/start names none) gets the file.
+    await until("the job's turn, with the file", async () => (requests.some((r) => JSON.stringify(r.messages).includes(photo.data)) ? true : undefined));
   });
 
   it("a wake is a turn of the conversation's agent: the job's end goes to it, and its line counts toward the wake's cap", async () => {

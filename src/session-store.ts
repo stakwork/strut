@@ -424,6 +424,14 @@ export class MemorySessionStore implements SessionStore {
   }
 }
 
+/** The files a thread's turns carried (`SessionTurn.attachments`), newest
+ *  turn first, each with the run whose artifacts hold it: what an agent on
+ *  the thread hands its tools after its own run's (`ctx.attachments`), so
+ *  job/start can hand on a file from an earlier message. */
+export function threadAttachments(turns: SessionTurn[]): RunAttachment[] {
+  return [...turns].reverse().flatMap((t) => (t.attachments ?? []).map((a) => ({ ...a, runId: t.runId })));
+}
+
 // ── the capability ─────────────────────────────────────────────────────────
 
 /** Who has a session open. */

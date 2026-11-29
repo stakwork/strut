@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { ArtifactsCapability } from "../../../capabilities.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import { isImageType, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../../ai/attachments.js";
-import { encodeId, idProblem } from "../../../session-store.js";
+import { encodeId, idProblem, threadAttachments, type SessionsCapability } from "../../../session-store.js";
 import { startLocal } from "../../../shell.js";
 import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-tools.js";
 import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
@@ -34,7 +34,9 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   builds them (src/agent-tools.ts) with the run's MCP servers (unless
  *   `mcp: false`), and served to the agent over MCP for this turn
  *   (src/turn-doors.ts): they run in strut, as the run's person; those in
- *   `approve` record a proposal.
+ *   `approve` record a proposal. With `session`, they may hand on the files
+ *   strut's thread of that name carried in earlier turns, as strut's own
+ *   agent's tools do.
  * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
  *   what the agent last called it with.
  * - `opening`: what a thread starts from, before the first turn's prompt,
@@ -393,6 +395,13 @@ export default defineStep({
         maxChars: () => TOOL_RESULT_MAX_CHARS,
         step: "acp/prompt",
       });
+      // The files strut's thread of this name carried in earlier turns (the
+      // agent step's ACP turns record theirs) are in the agent's own thread,
+      // so its tools may hand them on (job/start), after this run's: as
+      // strut's own agent's do. Not on the prompt again: the agent has them.
+      const sessions = cfg.session ? (ctx.services as { sessions?: SessionsCapability } | undefined)?.sessions : undefined;
+      const earlier = sessions ? threadAttachments(await sessions.turns(cfg.session!)) : [];
+      if (granted.toolCtx && earlier.length) granted.toolCtx.attachments = [...(granted.toolCtx.attachments ?? []), ...earlier];
       const tools: Record<string, any> = { ...granted.tools };
       if (cfg.schema != null) {
         const { tool, jsonSchema } = await import("ai");

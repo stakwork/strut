@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.js";
 import { attachmentParts, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../ai/attachments.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
-import { idProblem, type OpenSession, type SessionTurn, type SessionsCapability } from "../../session-store.js";
+import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
 import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
 import { proposalResultLines, proposalsOf } from "../../proposals.js";
 import { isCancelledError } from "../../run-control.js";
@@ -779,12 +779,6 @@ export async function listedParts(ctx: StepContext | undefined, list: ListedFile
     files: loaded.map((a) => ({ name: a.name, mediaType: a.mediaType, size: a.bytes.length, path: a.path })),
     parts: (await Promise.all(loaded.map((a) => attachmentParts(a, a.savedAt)))).flat(),
   };
-}
-
-/** The files a thread's turns carried (`SessionTurn.attachments`), newest
- *  turn first, each with the run whose artifacts hold it. */
-function threadAttachments(turns: SessionTurn[]): RunAttachment[] {
-  return [...turns].reverse().flatMap((t) => (t.attachments ?? []).map((a) => ({ ...a, runId: t.runId })));
 }
 
 /** The `tags` a turn's line keeps: the non-empty ones, or nothing. */

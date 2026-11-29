@@ -379,9 +379,9 @@ export interface StepContext<TServices = unknown> {
    *  under the run's artifacts: an `agent` step of the workflow puts them on
    *  its prompt (`attachments`, default true), and job/start / job/continue
    *  hand the ones the model names on to the job. An agent with a `session`
-   *  hands its tools the files its thread's earlier turns carried too, after
-   *  these, newest turn first, each with the `runId` that holds it. Absent on
-   *  a run launched without. */
+   *  (strut's own, or one over ACP) hands its tools the files its thread's
+   *  earlier turns carried too, after these, newest turn first, each with
+   *  the `runId` that holds it. Absent on a run launched without. */
   attachments?: RunAttachment[];
   /** The agent session whose turn this tool call is (`turn` 0-based): set
    *  by an `agent` step with a `session` on the context its tools get, so
