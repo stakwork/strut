@@ -352,6 +352,21 @@ describe("concept files (pure)", () => {
     assert.ok(job.includes("- Explore\n"));
   });
 
+  it("renders where a page sits and the names under each kind", () => {
+    const page = {
+      name: "App",
+      docs: "The notes.",
+      paths: [["Job", "Workflow Builder"], ["Recent Work"]],
+      children: [{ name: "Game", description: "A game.", children: ["Chess", "Snake"], more: true }, { name: "Form" }],
+    };
+    const text = renderConceptSection(page, "graph_graph_get");
+    assert.match(text, /^Knowledge on this server — the "App" Concept in this server's knowledge graph, under Job › Workflow Builder and under Recent Work\. These are/);
+    assert.ok(text.includes("- Game — A game.\n  under it: Chess, Snake, …\n- Form\n"), text);
+    assert.ok(text.includes("its own children (name + description, and the names under each)"), "says what opening one returns");
+    assert.ok(renderConceptSection(page, "", { docs: false }).includes("under Job › Workflow Builder"), "the kinds alone say where they sit too");
+    assert.equal(renderConceptSection(page, "", { frame: false }), "The notes.", "an agent's rules: the docs alone");
+  });
+
   it("a page strut ships is read from its file where there is no graph: by name through graph/graph-get, so context/concept renders it and the pages under it open the same way", async () => {
     const files = conceptFiles([STRUT_CONCEPTS]);
     const job = (await files.get("Job"))!;
@@ -376,6 +391,9 @@ describe("concept files (pure)", () => {
     assert.equal((await get({ node_type: "Concept", name: "Job" }))["children"], undefined, "no table of contents unless asked");
     const plan = await get({ ref_id: read["children"].find((c: { name: string }) => c.name === "Plan").ref_id });
     assert.deepEqual([plan["name"], plan["edges"]["<-PARENT_OF"]], ["Plan", 1], "a child opens by the ref the list gave");
+    // Three levels and where a page sits, from the files strut ships.
+    assert.deepEqual(read["children"].find((c: { name: string }) => c.name === "Workflow Builder").children, ["App", "Worker Tasks"]);
+    assert.deepEqual((await get({ node_type: "Concept", name: "Game", children: "PARENT_OF" }))["paths"], [["Job", "Workflow Builder", "App"]]);
 
     // context/concept: the same section a graph would give.
     const run = (config: Record<string, unknown>, sv: Record<string, unknown> = services) => conceptStep.run(conceptStep.input.parse(config), { services: sv } as never);
@@ -648,6 +666,49 @@ for (const tb of testBackends()) {
       assert.deepEqual(accessedNodesOf(live)?.map((n) => n.ref_id), [strut["Job"]!.ref_id]);
       const viaRegistry = await runSingleStep("context/concept", await createRegistry([]), { graph: b }, { config: { name: "Job", tool: "graph_get" } });
       assert.ok((viaRegistry.output as { text: string }).text.includes('graph_get({ node_type: "Concept"'), "discovered as a lib step");
+    });
+
+    it("graph-get with children reads three levels — the page, its children, the names under each — and where the page sits; its files read the same", async () => {
+      await page("Root", "The root.");
+      await page("Mid", "A kind.", { description: "In the middle.", parent: "Root" });
+      await page("Other", "Another kind.", { parent: "Root" });
+      await page("Leaf", "Under two.", { name: "Leaf", description: "Low down.", parents: '["Other", "Mid"]' });
+      for (let i = 0; i < 11; i++) await page(`n${i}`, "A note.", { name: `"Note ${String(i).padStart(2, "0")}"`, parents: '["Leaf"]' });
+      // A cycle: the climb stops at a page already on its path.
+      await page("Ying", "Ying.", { parent: "Yang" });
+      await page("Yang", "Yang.", { parent: "Ying" });
+      await page("Lost", "Under the cycle.", { parent: "Ying" });
+      // Deeper than a path is long: its top is cut.
+      for (let i = 0; i < 12; i++) await page(`d${i}`, "Deep.", { name: `"Deep ${String(i).padStart(2, "0")}"`, ...(i ? { parents: `["Deep ${String(i - 1).padStart(2, "0")}"]` } : {}) });
+      const seeded = byName(await seedConcepts(b, [set()]));
+      const files = conceptFiles([set()]);
+
+      for (const services of [{ graph: b }, { conceptFiles: files }]) {
+        const from = services.graph ? "graph" : "files";
+        const get = (name: string) => graphGet.run(graphGet.input.parse({ node_type: "Concept", name, children: "PARENT_OF" }), { services } as never) as Promise<Record<string, any>>;
+        const levels = (read: Record<string, any>) => read["children"].map((c: Record<string, unknown>) => [c["name"], c["children"], c["children_truncated"]]);
+
+        const root = await get("Root");
+        assert.equal(root["paths"], undefined, `${from}: a root sits under nothing`);
+        assert.deepEqual(levels(root), [["Mid", ["Leaf"], undefined], ["Other", ["Leaf"], undefined]], `${from}: each child with the names under it`);
+        const mid = await get("Mid");
+        assert.deepEqual(mid["paths"], [["Root"]], from);
+        const notes = Array.from({ length: 10 }, (_, i) => `Note ${String(i).padStart(2, "0")}`);
+        assert.deepEqual(levels(mid), [["Leaf", notes, true]], `${from}: ten names, then more`);
+        assert.equal(mid["children"][0].description, "Low down.");
+        const leaf = await get("Leaf");
+        assert.deepEqual(leaf["paths"], [["Root", "Mid"], ["Root", "Other"]], `${from}: one path per page above it, by name`);
+        assert.ok(leaf["children"].length === 11 && leaf["children"].every((c: Record<string, unknown>) => !("children" in c)), `${from}: a child with nothing under it carries no list`);
+        assert.deepEqual((await get("Lost"))["paths"], [["Yang", "Ying"]], `${from}: a cycle ends the climb`);
+        assert.deepEqual((await get("Deep 11"))["paths"], [["…", ...Array.from({ length: 10 }, (_, i) => `Deep ${String(i + 1).padStart(2, "0")}`)]], `${from}: cut at ten names`);
+        assert.equal((await graphGet.run(graphGet.input.parse({ node_type: "Concept", name: "Leaf" }), { services } as never) as Record<string, unknown>)["paths"], undefined, `${from}: only with children`);
+
+        // context/concept: the same three levels, and where the page sits.
+        const out = await conceptStep.run(conceptStep.input.parse({ name: "Mid" }), { services } as never);
+        assert.ok(out.text.startsWith(`Knowledge on this server — the "Mid" Concept in this server's knowledge graph, under Root. `), out.text);
+        assert.ok(out.text.includes(`- Leaf — Low down.\n  under it: ${notes.join(", ")}, …\n`), out.text);
+        if (services.graph) assert.deepEqual(accessedNodesOf(out)?.map((n) => n.ref_id), [seeded["Mid"]!.ref_id], "the page it read, never what it names");
+      }
     });
 
     it("a tree of hundreds of pages is read and written in a few batches, not a round trip per page, and says how far it is", async () => {

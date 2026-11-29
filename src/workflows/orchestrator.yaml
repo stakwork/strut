@@ -86,9 +86,10 @@ steps:
       tool: graph_graph_get
   # The kinds of thing BUILT here, the same way: the `Workflow
   # Builder` Concept's children (strut's `App`, a deployment's janitors).
-  # The first list is one level deep, so it shows `Workflow Builder` and
-  # none of these. A request for one of them is a job of kind `Workflow
-  # Builder`, the one under it named in the brief.
+  # The first list names these under `Workflow Builder` but says nothing
+  # about each, and a request is routed by what a kind's description says
+  # (`Worker Tasks`: work by people). A request for one of them is a job of
+  # kind `Workflow Builder`, the one under it named in the brief.
   - id: builds
     type: context/concept
     config:
