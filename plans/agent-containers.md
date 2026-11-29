@@ -2,7 +2,7 @@
 
 > **Status (2026-11-28): proposed. Built: work items 1, the seam
 > (stakwork/strut#947), 6, strut's tools over MCP (stakwork/strut#949), and
-> 8, any agent turn on an ACP agent (stakwork/strut#PRNUM); the rest is
+> 8, any agent turn on an ACP agent (stakwork/strut#951); the rest is
 > not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
@@ -922,7 +922,7 @@ isn't protected before it.
    step, job.yaml back to one agent step, and the note for the inputs
    that don't carry over. Out of the order above: it needs item 6 alone,
    so it can land before the containers. Docs: `docs/agent-step.md`,
-   `docs/jobs.md`. **Built** (stakwork/strut#PRNUM).
+   `docs/jobs.md`. **Built** (stakwork/strut#951).
 
 ## Validation
 
