@@ -96,8 +96,9 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §4 and
 
 ## Design in one paragraph
 
-`acp/prompt` gets a `host`: `local` (today: a child of strut), `container`
-(this plan) or `pod` (`pods.md` §6). For `container`, strut asks a launcher
+`acp/prompt` gets a `host`, where the agent program runs for a turn, one
+per turn: `local` (today: a child of strut), `container` (this plan) or
+`pod` (`pods.md` §6, which this plan may drop). For `container`, strut asks a launcher
 to start `docker run -i --rm` of strut's own image as a non-root user,
 with three mounts: the job's folder at `/work`, the person's home folder
 volume at `/home/agent`, and the agent programs volume read-only at
@@ -112,18 +113,28 @@ socket.
 
 ## 1. Where an agent runs: `host`
 
-`acp/prompt { host }`: `local | container | pod`. `pods.md` §1 already
-names the seam: one `Host` interface that runs a command with a two-way
-stream, kills it, and reads, writes and stats files. `localHost` is
-today's spawn in `_client.ts` moved behind it. `AcpClient` takes a stream
-instead of spawning.
+`acp/prompt { host }`: `local | container | pod`. `host` says where the
+agent program itself (Claude Code, Codex…) runs for one turn. The `job`
+workflow picks one host per turn and starts the agent there. Nothing is
+nested: an agent never starts another agent and never calls `acp/prompt`.
 
-- **`local`:** a person's own strut on their own machine, with the agent
-  they installed and their login. Unchanged.
-- **`container`:** this plan. Files are on strut's own disk (the job's
-  folder), so they're read and written with `node:fs` as for `local`. Only
-  starting the process differs.
-- **`pod`:** supplied by the pods package (§9).
+| `host` | Where the agent runs | Where it works | Its login |
+| --- | --- | --- | --- |
+| `local` | strut's machine: a person's own strut, with the agent they installed. Unchanged | the job's folder, and the job's pod through the pod tools (§9) | that machine's |
+| `container` | a container for the person, for one turn (this plan) | `/work` (the job's folder), and the job's pod through the pod tools (§9) | the person's own, or a grant (§4) |
+| `pod` | inside the job's pod (`pods.md` §6), supplied by the pods package | the pod's disk, with the agent's own tools | a grant only |
+
+So an agent working on a pod from a container keeps its own model calls
+in the container and does its coding on the pod through `bash` and
+`edit`. `host: pod` is the other way to reach a pod, and this plan may
+drop it (open question 9).
+
+The seam is the one `pods.md` §1 already names: a `Host` interface that
+runs a command with a two-way stream, kills it, and reads, writes and
+stats files. `localHost` is today's spawn in `_client.ts` moved behind
+it, and `AcpClient` takes a stream instead of spawning. For `container`,
+files are on strut's own disk (the job's folder), so they're read and
+written with `node:fs` as for `local`. Only starting the process differs.
 
 The default is `container` where the launcher is set up, else `local`.
 The `job` workflow's `local` step passes no `host`, so it gets the
@@ -350,7 +361,7 @@ The agent's own tools then act on the pod's disk directly. Only the grant
 applies, since a pod has no lasting home folder (one per job, at most 8
 hours, and an AWS pod can't mount the box's disk). And per `pods.md` §6
 it learns nothing unless the owner rules otherwise. An option for heavy
-repo work, not the default.
+repo work, not the default, and maybe not built at all (open question 9).
 
 ## 10. What not to do
 
@@ -380,6 +391,11 @@ repo work, not the default.
    box can't fall back to one login?
 7. Anthropic's answer on own logins (above).
 8. Whose provider keys the hosted Mothership uses (the resale rule).
+9. Is `host: pod` still worth building? `container` with the pod tools
+   already covers a job with a pod, keeping the person's login and
+   strut's tools. `pod` adds only the agent's own tools on the pod's
+   disk, and it costs a remote host over podd's stream. Proposed: leave
+   it out until a job needs it.
 
 ## Work items
 
