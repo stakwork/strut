@@ -128,7 +128,7 @@ pull request, a pod. Each entry names one:
 
 | Field     | Meaning |
 | --------- | ------- |
-| `id`      | stable across runs: the same `id` from a later run is a newer version of the same thing (turn 12's `plan` replaces turn 3's) |
+| `id`      | stable across runs: the same `id` from a later run is a newer version of the same thing (turn 12's `plan` replaces turn 3's). Optional: left out, it is the entry's `path`, `url`, `app` or `title` |
 | `kind`    | how to show it — the host's renderer names (`markdown`, `html`, `image`, `video`, `audio`, `pdf`, `url`, `diff`, `pull_request`, `code`, `log`, `json`), the work-product kinds (`sheet`, `table`, `timeline`, `docx`, `redline`, below), or `app` (below). Read off the file's extension when omitted (`url` when that says nothing; `.docx` → `docx`, `.csv` / `.tsv` / `.xlsx` → `table`) — or a manifest's name: `walkthrough.json` → `walkthrough`, `captcha-<round>.json` → `captcha`; a `path` with no extension that holds an `app.yaml` → `app` |
 | `title`   | shown on the card |
 | `label`, `summary` | optional: what it is to the reader ("Plan", "Screenshot"), and a sentence about it |
@@ -147,7 +147,8 @@ becomes `/jobs/<job>/files/<path>` or `/artifacts/<runId>/<path>`, served
 behind the key like every read — see `API.md` §5 — and takes the place of a
 `url` given beside it) and/or its `content`, or an `error` (`not found`,
 `bad url`, `too large`) when nothing could be resolved — show those as
-unavailable. Entries with no `id` or `title` are dropped. The same
+unavailable. An entry with no `id` takes its `path`, else its `url`, its
+`app` or its `title` as one; an entry with no `title` is dropped. The same
 list is at `GET /workflows/:name/runs/:runId/artifacts` for a callback you
 missed.
 

@@ -40,6 +40,14 @@ describe("foldWorkProducts", () => {
     assert.deepEqual([timeline.step, timeline.stepType], [WF, undefined], "pack made nothing: the run did");
   });
 
+  it("an entry with no id is known by its path, else its url, its app or its title", () => {
+    const ps = foldWorkProducts([
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: ts(1), output: { artifacts: [{ title: "Report", path: "bug-report.md" }, { title: "Link", url: "https://x/y" }, { title: "Shop", kind: "app", app: "shop" }, { title: "Note", content: "hi" }] } },
+      { type: "step.end", path: `${WF}/b`, stepType: "agent", ts: ts(2), output: { artifacts: [{ title: "Report, again", path: "bug-report.md" }] } },
+    ]);
+    assert.deepEqual(ps.map((p) => [p.id, p.title, p.versions]), [["bug-report.md", "Report, again", 2], ["https://x/y", "Link", 1], ["shop", "Shop", 1], ["Note", "Note", 1]]);
+  });
+
   it("mid-run: what the steps declared so far", () => {
     const ps = foldWorkProducts(events.slice(0, 5));
     assert.deepEqual(ps.map((p) => [p.id, p.versions, p.summary]), [["memo", 1, undefined], ["matrix", 2, "12 of 14 clauses"]]);

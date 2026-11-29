@@ -1,7 +1,8 @@
 // ── Work products: what a run made, as it makes them ───────────────────────
 //
-// A run's output may declare `artifacts: [{ id, kind?, title, path?, url?,
-// render?, content?, from? }]` (src/artifact-refs.ts, specs/CALLBACKS.md §4)
+// A run's output may declare `artifacts: [{ id?, kind?, title, path?, url?,
+// render?, content?, from? }]` (src/artifact-refs.ts, specs/CALLBACKS.md §4;
+// an id left out is its path, url, app or title)
 // — what the run hands a person to look at. So may any STEP of it, while the
 // run goes (plans/work-products.md §3): a workflow step in its output (an
 // agent's structured reply in `output.object`), an agent's tool call on its
@@ -129,9 +130,11 @@ export function foldWorkProducts(events: readonly WorkProductEvent[]): WorkProdu
     if (!list) continue;
     for (const raw of list) {
       if (!isRecord(raw)) continue;
-      const id = str(raw["id"]);
       const title = str(raw["title"]);
-      if (!id || !title) continue;
+      if (!title) continue;
+      // Its own id, else where it is, else its title: strut's `artifactIdOf`
+      // (src/artifact-refs.ts), the same rule.
+      const id = str(raw["id"]) ?? str(raw["path"]) ?? str(raw["url"]) ?? str(raw["app"]) ?? title;
       const prev = byId.get(id);
       // Nothing after the run's own output changes what it said.
       if (prev?.final && !final) continue;

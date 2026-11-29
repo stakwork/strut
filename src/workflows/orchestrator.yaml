@@ -257,9 +257,9 @@ steps:
             items:
               type: object
               additionalProperties: false
-              required: [id, title]
+              required: [title]
               properties:
-                id: { type: string, description: "Stable across turns: the same id next turn means a newer version of the same thing." }
+                id: { type: string, description: "Leave it out for a link or an app: its url or name is its id. The same id next turn is a newer version of the same thing." }
                 kind: { type: string, description: "app for an app (with `app`); else only when the link would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Plan, Page, Screenshot" }

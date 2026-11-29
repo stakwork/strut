@@ -107,9 +107,9 @@ steps:
             items:
               type: object
               additionalProperties: false
-              required: [id, title]
+              required: [title]
               properties:
-                id: { type: string, description: "Stable across turns: the same id next turn means a newer version of the same thing." }
+                id: { type: string, description: "Leave it out for a file, a link or an app: its path, url or name is its id. The same id next turn is a newer version of the same thing." }
                 kind: { type: string, description: "`app` with `app: <name>`. Otherwise only when the link would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Sample output, Diff" }

@@ -129,9 +129,9 @@ steps:
             items:
               type: object
               additionalProperties: false
-              required: [id, title]
+              required: [title]
               properties:
-                id: { type: string, description: "Stable across turns: the same id next turn means a newer version of the same thing (\"plan\", not \"plan-v3\")." }
+                id: { type: string, description: "Leave it out for a file or a link: its path or url is its id. The same id next turn is a newer version of the same thing, so give one when a newer version has another path (\"plan\", not \"plan-v3\")." }
                 kind: { type: string, description: "As given when a workflow handed you the artifact (captcha, walkthrough, …; `app` with `app: <name>` for an app published here). Otherwise only when the file extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Plan, Page, Screenshot" }

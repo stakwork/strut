@@ -551,7 +551,9 @@ describe("jobs — artifact refs", () => {
         { id: "gone-but-inline", title: "Gone", path: "nope.md", content: "# still here" },
         { id: "none", title: "None" },
         { id: "big", title: "Big", content: "x".repeat(50_001) },
-        { title: "no id", path: "a.md" },
+        // No id: known by its path. No title: dropped.
+        { title: "Known by its path", path: "a.md" },
+        { id: "untitled", path: "a.md" },
         "not an entry",
       ],
     };
@@ -567,6 +569,7 @@ describe("jobs — artifact refs", () => {
       { id: "gone-but-inline", kind: "markdown", title: "Gone", content: "# still here" },
       { id: "none", kind: "url", title: "None", error: "one of path, url, app or content is required" },
       { id: "big", kind: "url", title: "Big", error: "too large" },
+      { id: "a.md", kind: "markdown", title: "Known by its path", url: "/jobs/j-1/files/a.md" },
     ]);
   });
 
@@ -598,7 +601,11 @@ describe("jobs — artifact refs", () => {
 
   it("liftedArtifacts: a tool's declared entries for its step.end — whole entries only, a content over the cap left out", () => {
     assert.equal(liftedArtifacts({ text: "no list" }), undefined);
-    assert.equal(liftedArtifacts({ artifacts: [{ title: "no id" }, "x"] }), undefined);
+    assert.equal(liftedArtifacts({ artifacts: [{ id: "untitled", path: "u.md" }, "x"] }), undefined, "no title: nothing to name it by");
+    assert.deepEqual(liftedArtifacts({ artifacts: [{ title: "Report", path: "r.md" }, { title: "Note" }] }), [
+      { title: "Report", path: "r.md", id: "r.md" },
+      { title: "Note", id: "Note" },
+    ], "no id: its path, else its title");
     assert.deepEqual(liftedArtifacts({ artifacts: [{ id: "s", kind: "sheet", title: "S", url: "https://x" }, { id: "b", title: "B", path: "b.json", content: "x".repeat(50_001) }] }), [
       { id: "s", kind: "sheet", title: "S", url: "https://x" },
       { id: "b", title: "B", path: "b.json" },
