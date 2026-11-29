@@ -9,6 +9,12 @@ import { readConceptVersion } from "../../../graph/concept-version.js";
 
 const CHILD_CAP = 50;
 const CHILD_DESCRIPTION_MAX = 300;
+/** Each child's own children, by name: at most this many. */
+const GRANDCHILD_CAP = 10;
+/** Where a node sits: a path for at most this many of the nodes pointing to it… */
+const PARENT_CAP = 10;
+/** …each at most this many names long. */
+const PATH_MAX = 10;
 
 export default defineStep({
   type: "graph/graph-get",
@@ -23,8 +29,10 @@ export default defineStep({
     "which relationship types you can traverse next with graph_graph_neighbors: outgoing edges by type, " +
     "incoming ones prefixed `<-` (a node with a parent and two children has { PARENT_OF: 2, \"<-PARENT_OF\": 1 }). " +
     "Pass `children` (an edge type, e.g. \"PARENT_OF\") to also get the nodes this one points to " +
-    "along that edge — each { ref_id, node_type, name, description }, sorted by name: a node and its " +
-    "table of contents in one call. " +
+    "along that edge — each { ref_id, node_type, name, description }, sorted by name, with the names of the nodes " +
+    "IT points to as its own `children` — and `paths`, where the node sits: for each node pointing to it along the " +
+    "edge, the names from the top down to that node ([[\"Job\", \"Workflow Builder\"]] for a page under Workflow Builder). " +
+    "A node, where it sits and its table of contents two levels deep, in one call. " +
     "To resolve several ref_ids at once, use graph_graph_get_batched instead. " +
     "A Concept page this server ships is always found by name: where no graph holds it, it is read from its file (`source: \"file\"`).",
   graphNotes: { ladybugInputs: ["include_deleted"], ladybug: "Pass `owner: true` instead of a ref_id to get the user themself: the person this graph belongs to (marked is_owner)." },
@@ -54,7 +62,9 @@ export default defineStep({
       .optional()
       .describe(
         'An edge type, e.g. "PARENT_OF": also return the nodes this one points to along it (outgoing edges only) as `children`, ' +
-          `each { ref_id, node_type, name, description }, sorted by name. At most ${CHILD_CAP}; \`children_truncated: true\` when there are more.`,
+          `each { ref_id, node_type, name, description }, sorted by name. At most ${CHILD_CAP}; \`children_truncated: true\` when there are more. ` +
+          `Each child lists the names of the nodes it points to along the same edge as its own \`children\` (at most ${GRANDCHILD_CAP}, \`children_truncated\` when more). ` +
+          "And `paths`: for each node pointing to this one along the edge, the names from the top down to it.",
       ),
     include_deleted: z
       .boolean()
@@ -98,6 +108,50 @@ type Lookup = { ref_id?: string; owner?: boolean; node_type?: string; name?: str
 
 const edgeName = (type: string) => type.trim().toUpperCase().replace(/ /g, "_");
 
+/** One hop along the edge `children` names, from a graph or from the files:
+ *  the nodes on the other side, sorted by name, at most `cap`; `more` when
+ *  there were more. */
+type Hop = (ref_id: string, direction: "forward" | "reverse", cap: number) => Promise<{ nodes: Array<{ ref_id: string; name: string }>; more: boolean }>;
+
+/** Each listed child with the names of its own children: the second level
+ *  of the table of contents. */
+async function withGrandchildren<C extends { ref_id: string }>(children: C[], hop: Hop): Promise<C[]> {
+  return Promise.all(
+    children.map(async (c) => {
+      const under = await hop(c.ref_id, "forward", GRANDCHILD_CAP);
+      return { ...c, ...(under.nodes.length ? { children: under.nodes.map((n) => n.name) } : {}), ...(under.more ? { children_truncated: true } : {}) };
+    }),
+  );
+}
+
+/** Where a node sits: for each node pointing to it along the edge, the names
+ *  from the top down to that node. A path climbs through the first node
+ *  above that is not already on it (cycle-safe), and starts with "…" where it
+ *  was cut at PATH_MAX. */
+async function pathsTo(ref_id: string, hop: Hop): Promise<string[][]> {
+  const { nodes } = await hop(ref_id, "reverse", PARENT_CAP);
+  return Promise.all(
+    nodes.map(async (parent) => {
+      const seen = new Set([ref_id, parent.ref_id]);
+      const path = [parent.name];
+      for (let at = parent; ; ) {
+        const next = (await hop(at.ref_id, "reverse", PARENT_CAP)).nodes.find((n) => !seen.has(n.ref_id));
+        if (!next) break;
+        if (path.length >= PATH_MAX) {
+          path.unshift("…");
+          break;
+        }
+        path.unshift(next.name);
+        seen.add(next.ref_id);
+        at = next;
+      }
+      return path;
+    }),
+  );
+}
+
+const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.slice(0, CHILD_DESCRIPTION_MAX)}…` : d);
+
 /**
  * A Concept page strut ships, from its FILE (`ctx.services.conceptFiles`), in
  * this step's own shape: what a read by name answers where no graph holds
@@ -122,13 +176,32 @@ async function shipped(cfg: Lookup, ctx: StepContext<StrutCapabilities> | undefi
     source: "file",
   };
   if (!cfg.children || edgeName(cfg.children) !== "PARENT_OF") return out;
-  const children = page.children.slice(0, CHILD_CAP).map((c) => ({
+  // A parent named in a page's front matter that strut does not ship is
+  // still named, by its own name, at the top of the path.
+  const hop: Hop = async (ref, direction, cap) => {
+    const at = await files.get(ref).catch(() => undefined);
+    const all = !at
+      ? []
+      : direction === "forward"
+        ? at.children
+        : (
+            await Promise.all(
+              at.parents.map(async (name) => {
+                const p = await files.get(name).catch(() => undefined);
+                return { ref_id: p?.ref_id ?? name, name: p?.name ?? name };
+              }),
+            )
+          ).sort((a, b) => a.name.localeCompare(b.name));
+    return { nodes: all.slice(0, cap), more: all.length > cap };
+  };
+  const listed = page.children.slice(0, CHILD_CAP).map((c) => ({
     ref_id: c.ref_id,
     node_type: "Concept",
     name: c.name,
-    ...(c.description ? { description: c.description.length > CHILD_DESCRIPTION_MAX ? `${c.description.slice(0, CHILD_DESCRIPTION_MAX)}…` : c.description } : {}),
+    ...(c.description ? { description: cutDescription(c.description) } : {}),
   }));
-  return { ...out, children, ...(page.children.length > CHILD_CAP ? { children_truncated: true } : {}) };
+  const [paths, children] = await Promise.all([pathsTo(page.ref_id, hop), withGrandchildren(listed, hop)]);
+  return { ...out, ...(paths.length ? { paths } : {}), children, ...(page.children.length > CHILD_CAP ? { children_truncated: true } : {}) };
 }
 
 async function resolve(cfg: Lookup, ctx: unknown): Promise<unknown> {
@@ -192,42 +265,39 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
     const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw)) }];
     if (!cfg.children) return withAccessedNodes(out, read);
 
-    // The table of contents: what this node points to along one edge type.
-    const data = await b.reader.neighbors(raw.ref_id, {
-      edge_types: [edgeName(cfg.children)],
-      direction: "forward",
-      limit: CHILD_CAP + 1,
-      namespace: cfg.namespace,
-      ...(cfg.include_deleted ? { include_deleted: true } : {}),
-    });
-    // A child's name and description are its type's title and description
-    // fields (a StrutStep's title is its step_type, not its description).
+    // Along one edge type: where this node sits, and its table of contents
+    // two levels deep. A node's name and description are its type's title
+    // and description fields (a StrutStep's title is its step_type, not its
+    // description).
     const keys = new Map<string, { title?: string; description: string }>();
     const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-    const children: Array<{ ref_id: string; node_type: string; name: string; description?: string }> = [];
-    for (const n of data.nodes ?? []) {
-      if (n.ref_id === raw.ref_id) continue;
-      const p = (n.properties ?? {}) as Record<string, any>;
-      const type = n.node_type ?? "unknown";
-      if (!keys.has(type)) {
-        const schema = await b.schemas.schema(type);
-        keys.set(type, { title: schema?.title_key, description: schema?.description_key || "description" });
-      }
-      const k = keys.get(type)!;
-      const description = text(p[k.description]);
-      children.push({
-        ref_id: n.ref_id,
-        node_type: type,
-        name: nodeTitle(p, k.title) || deriveNodeName(n, p),
-        ...(description
-          ? { description: description.length > CHILD_DESCRIPTION_MAX ? `${description.slice(0, CHILD_DESCRIPTION_MAX)}…` : description }
-          : {}),
+    const hop = async (ref_id: string, direction: "forward" | "reverse", cap: number) => {
+      const data = await b.reader.neighbors(ref_id, {
+        edge_types: [edgeName(cfg.children!)],
+        direction,
+        limit: cap + 1,
+        namespace: cfg.namespace,
+        ...(cfg.include_deleted ? { include_deleted: true } : {}),
       });
-    }
-    children.sort((a, c) => a.name.localeCompare(c.name) || a.ref_id.localeCompare(c.ref_id));
-    const truncated = children.length > CHILD_CAP;
-    const listed = children.slice(0, CHILD_CAP);
-    return withAccessedNodes({ ...out, children: listed, ...(truncated ? { children_truncated: true } : {}) }, read);
+      const nodes: Array<{ ref_id: string; node_type: string; name: string; description?: string }> = [];
+      for (const n of data.nodes ?? []) {
+        if (n.ref_id === ref_id) continue;
+        const p = (n.properties ?? {}) as Record<string, any>;
+        const type = n.node_type ?? "unknown";
+        if (!keys.has(type)) {
+          const schema = await b.schemas.schema(type);
+          keys.set(type, { title: schema?.title_key, description: schema?.description_key || "description" });
+        }
+        const k = keys.get(type)!;
+        const description = text(p[k.description]);
+        nodes.push({ ref_id: n.ref_id, node_type: type, name: nodeTitle(p, k.title) || deriveNodeName(n, p), ...(description ? { description: cutDescription(description) } : {}) });
+      }
+      nodes.sort((a, c) => a.name.localeCompare(c.name) || a.ref_id.localeCompare(c.ref_id));
+      return { nodes: nodes.slice(0, cap), more: nodes.length > cap };
+    };
+    const [top, paths] = await Promise.all([hop(raw.ref_id, "forward", CHILD_CAP), pathsTo(raw.ref_id, hop)]);
+    const children = await withGrandchildren(top.nodes, hop);
+    return withAccessedNodes({ ...out, ...(paths.length ? { paths } : {}), children, ...(top.more ? { children_truncated: true } : {}) }, read);
   } catch (e) {
     return errText("graph/graph-get", e);
   }
