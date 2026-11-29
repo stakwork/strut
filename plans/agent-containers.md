@@ -3,12 +3,12 @@
 > **Status (2026-11-28): proposed. Nothing is built.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
-> ruled on apps and custom steps (Decided 17, 18). In "Decided", **owner**
-> rows are his words; every other row is *proposed*. Read against strut
-> `main` @40ff08b3 and stakwork/pods @3aab5a4. Companions: `pods.md` §1 (the
-> `Host` seam, "The seam in code") and §6 (other agents in a pod, not built
-> here: Decided 14), `mothership-cost-control.md` (the gateway and its
-> grants).
+> ruled on apps, custom steps and a sign-in UI (Decided 17, 18, 21). In
+> "Decided", **owner** rows are his words; every other row is *proposed*.
+> Read against strut `main` @40ff08b3 and stakwork/pods @3aab5a4.
+> Companions: `pods.md` §1 (the `Host` seam, "The seam in code") and §6
+> (other agents in a pod, not built here: Decided 14),
+> `mothership-cost-control.md` (the gateway and its grants).
 
 ## Goal
 
@@ -138,6 +138,7 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §6 and
 | 18 | Custom steps on a shared box? | **Written and run with no ask, as today.** The step's code runs in the sandbox behind a stand-in (§5). Never an approval, and never "use `exec` instead". | **owner** (2026-11-28: "writing custom steps is a core capability of strut agent that we need to make intuitive and easy") |
 | 19 | Does `local` stay? | **Yes.** The deployment picks one mode, and no job or step does. A box in container mode refuses `local` for every run (§1). | proposed (the owner asked, 2026-11-28) |
 | 20 | Which sandbox does a run get? | **Its root run's:** a job's turn has one, and the runs under it use it. A person's runs with no job share one that is kept a while (§2.2). | proposed |
+| 21 | A UI for signing in? | **A card for each agent, over the agent's own login,** the same for every agent: a link to open, a code to show, or a code to paste. The terminal stays as the fallback (§7). | **owner** (2026-11-28: "so the user gets a nice UI, in a generalized way that could work for other agents too") |
 
 ## Design in one paragraph
 
@@ -354,7 +355,7 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and argu
     exit code travel on the connection, and the program is stopped when
     the caller goes away
   - `remove`: stop and remove a sandbox
-  - `signin`: a terminal on a person's home folder (§7)
+  - `signin`: an agent's own login on a person's home folder (§7)
 - **The shape check,** one pure function with offline tests. A sandbox
   is:
   - strut's own image, the sandbox's user, the `strut-agents` network
@@ -497,9 +498,11 @@ these hold:
   directly or through their own chat or job. Not an automation running as
   its owner (`runsAs`), a visitor, a public run, a peer, or another
   person's message in a shared job.
-- **Their home folder has that agent's login:** Claude Code's credentials
-  file under `~/.claude`, Codex's `~/.codex/auth.json`, Gemini's
-  `~/.gemini/oauth_creds.json`. Confirm each path before building.
+- **They have signed in to that agent:** the fact strut keeps from the
+  sign-in card (§7). The login itself is a file in their home folder:
+  Claude Code's `~/.claude/.credentials.json` (its docs, read 2026-11-28),
+  Codex's `~/.codex/auth.json`, Gemini's `~/.gemini/oauth_creds.json`.
+  Confirm the last two before building.
 - **The job is theirs alone** (proposed, open question 12): no other
   person has sent it a turn. A shared job's folder carries files from one
   person's turn into the next person's, and an agent runs what it finds
@@ -525,17 +528,66 @@ the agent's variables alone, and revoked when the turn ends.
 
 ## 7. Signing in
 
-- **The terminal:** a person opens a terminal to a container with their
-  home folder (launcher request `signin`, a TTY) running the agent's own
-  login: `claude` then `/login`, `codex login`, `gemini`. The sign-in
-  finishes in the agent vendor's own flow. strut relays the terminal's
-  bytes over a WebSocket and never records or logs them. Only a person's
-  own session opens their terminal.
-- **The UI:** the person's settings list the agents, each with **Sign in**
-  and, once signed in, **Sign out**, which deletes that agent's login
-  from their home folder. The agent's name appears as itself. No strut
-  feature is named after it, and there's no "Sign in with Claude".
-- **Hidden** when own logins are off.
+A person signs in on a card, one for each agent, in their settings
+(Decided 21). The sign-in itself is the agent's own, and finishes on the
+vendor's page.
+
+- **The card:** the agent's name, **Sign in**, and once signed in, **Sign
+  out**. The agent's name appears as itself. No strut feature is named
+  after it, and there's no "Sign in with Claude". Hidden when own logins
+  are off.
+- **What a sign-in shows.** Each agent's login comes down to at most three
+  things, then done or an error:
+  - a link to open: the vendor's approval page
+  - a code to show, which the person types on the vendor's page (a device
+    code)
+  - a box for a code the vendor's page shows, which goes back to the CLI.
+    A CLI in a container can't receive the browser's callback, so the
+    vendor shows a code instead
+
+  So one card serves every agent, with four states: `starting`,
+  `waiting`, `done`, `error`.
+- **How it runs.** The launcher's `signin` request starts a container on
+  the person's home folder, with no job's folder, running the agent's own
+  login command. The CLI writes its own login file into the home folder.
+  strut passes the link and the device code out and the pasted code in,
+  holds them in memory only, and reads nothing else. The container is
+  removed when the command ends, when the person cancels, or after ten
+  minutes. One sign-in at a time for a person.
+- **Plain output.** The login runs under a terminal, which these CLIs
+  insist on, with its output sent to a file inside the container, so the
+  CLI prints plain text. An interactive screen read as a stream drops
+  characters, and a link with one missing fails.
+- **One row for each agent,** in the list of pins (§2.5):
+  - the login command
+  - which of the three things it shows, and how to find them in its
+    output
+  - its status and sign-out commands, where it has them. Claude Code has
+    `claude auth status` (JSON, and an exit code) and `claude auth logout`
+    (its CLI reference, read 2026-11-28). Otherwise the path of its login
+    file, to test for and to delete
+  - the variables that must not sit beside the login (§6)
+
+  Adding an agent is adding a row.
+- **What strut keeps:** one fact for a person and an agent: signed in or
+  not, and since when. It is what §2.4 and §6 read. No token, and nothing
+  from the login file.
+- **Signed in isn't proof.** An agent may check its login only at the
+  first prompt. A turn that fails with the agent's authentication error
+  clears that fact, the card shows **Sign in** again, and the next turn
+  follows §6.
+- **No login that prints a token.** `claude setup-token` prints a
+  one-year token for a variable (`CLAUDE_CODE_OAUTH_TOKEN`) and saves
+  nothing, so strut would have to hold it (Decided 8). The login used is
+  the one that writes the agent's own file: for Claude Code,
+  `claude auth login`, whose file on Linux is
+  `~/.claude/.credentials.json`. Its docs don't say whether it prints a
+  link and takes a pasted code where there is no browser: test that first
+  (open question 15).
+- **The terminal stays as the fallback,** for an agent with no row, or
+  when the card can't read the CLI's output: a terminal on the same
+  container, its bytes relayed over a WebSocket and never recorded or
+  logged. Only a person's own session opens their card or their terminal.
 
 ## 8. strut's tools over MCP
 
@@ -674,8 +726,8 @@ built and stays unused by strut.
 3. Pages on the first turn of a thread only, or every turn (§9)?
 4. The owner hand-off on a big job's folder (`node_modules`, §2.3): the
    cost of the `chown -R` before a turn, or a shared group instead?
-5. The credentials path of each agent (§6), and whether each supports HTTP
-   MCP servers (§8).
+5. Codex's and Gemini's login file paths (§6), and whether each agent
+   supports HTTP MCP servers (§8).
 6. A child run's folder (§2.3): a link from its usual place into the
    sandbox's folder, as proposed, or a sandbox for each run? A sandbox for
    each run needs no link, but every `meta/run-step` waits for a container
@@ -694,6 +746,16 @@ built and stays unused by strut.
 13. Should strut's `http/*` steps reach a server in the run's sandbox by
     its name on `strut-agents` (§11)?
 14. Which boxes run sandboxes under gVisor (§2.1).
+15. Each agent's login command that writes its own file and prints plain
+    output where there is no browser (§7). Claude Code's `claude auth
+    login` first: its docs don't say. If it can't be driven, Claude Code
+    keeps the terminal at first.
+16. What each ACP adapter reports as its sign-in methods (`authMethods`
+    in `initialize`). If it names the login command, most of an agent's
+    row (§7) comes from the agent.
+17. The other vendors' terms for a person's own login on a hosted box
+    (OpenAI, Google, xAI). Only Anthropic's are checked above, and
+    another's may be stricter. The grant path isn't affected.
 
 ## Work items
 
@@ -729,8 +791,10 @@ isn't protected before it.
    turn, `final_answer`, and job.yaml's `local` step with the `work` step's
    tools, the pages and `object`. Docs: `docs/agent-step.md`,
    `docs/jobs.md`.
-7. **Own logins.** The sign-in terminal (launcher `signin`, the WebSocket
-   route, the settings UI) and §6's rule behind `STRUT_AGENT_OWN_LOGINS`.
+7. **Own logins.** The sign-in card and its terminal fallback (launcher
+   `signin`, each agent's row, the routes, the settings UI), the
+   signed-in fact, and §6's rule behind `STRUT_AGENT_OWN_LOGINS`. A live
+   test drives each agent's login as far as its link, with plain output.
    Docs: `docs/security.md`. Only after Anthropic's answer.
 
 ## Validation
@@ -759,9 +823,9 @@ with the launcher container:
    the sandbox.
 9. From a sandbox, the metadata address, Neo4j and another sandbox don't
    answer.
-10. With own logins on: a person signs in through the terminal, and their
-    next turn has no grant variables. An automation running as them gets
-    the grant.
+10. With own logins on: a person signs in on the card, and their next turn
+    has no grant variables. An automation running as them gets the grant.
+    A turn that fails on the agent's login shows **Sign in** again.
 11. The agent calls `app/look` and `final_answer` over MCP. The look runs
     in strut, and the job's reply carries the object.
 12. The same with `agent: codex` and `agent: gemini`.
