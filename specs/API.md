@@ -1462,6 +1462,30 @@ may narrow an `mcp/` grant, never widen it; `mcp/` is no custom step's name.
 `mcp: false` on an agent stops the launcher's servers, not its registry
 grants.
 
+### 11.4 A turn's door — strut's tools for an ACP agent (`src/turn-doors.ts`)
+
+What `acp/prompt` hands a local coding agent (Claude Code, Codex, goose)
+for ONE turn (plans/agent-containers.md §8): the tools the step built as the
+`agent` step builds them — its `agentTools` (those in `approve` recording a
+proposal, §12), the run's MCP servers, and with `schema` the `final_answer`
+tool — served over MCP like `/mcp` (stateless, `toolsetServer`). The agent
+gets the door in `session/new` and `session/load` as `mcpServers: [{ type:
+"http", name: "strut", url, headers: [{ name: "authorization", value:
+"Bearer <turn token>" }] }]`; nobody else is handed it.
+
+| Method | Path | Response |
+| ------ | ---- | -------- |
+| POST   | `/mcp/turns/:id` | JSON-RPC — `initialize`, `tools/list`, `tools/call`, as `POST /mcp`. Every call runs in strut as the turn's run and its person, a run event under the step's path |
+| GET, DELETE | `/mcp/turns/:id` | 405 — no standalone stream, no session |
+
+Auth: `Authorization: Bearer <turn token>` (`turnToken`, Auth), an HMAC
+minted for that turn's id, and nothing else: the deployment key does not
+open a door, and the turn token opens no other route. Once the turn ends
+(the step's `finally`) the door is closed and every request is a `401`, as
+is a wrong token, an unknown id, or a turn that ended with the server's
+restart. The `url` is on the address the server listens on (`listen()`;
+loopback when it listens on every interface), else `STRUT_PUBLIC_URL`.
+
 ## 12. Proposals — a tool call a person approves before it runs
 
 A record (`src/proposals.ts`) is `{ id, step, input, rationale?, title, summary?, card?, approver?, status, createdAt, by, decision?, result?, reportedAt? }`. `title` is the step description's first sentence, or what the step's `describe` hook gave; `summary` is what that hook read at proposal time for the card (plans/proposals.md §7; `package/install` reads the package's page off the index this strut follows). `GET …/runs/:runId/proposals` and `run.end { proposals }` carry both.

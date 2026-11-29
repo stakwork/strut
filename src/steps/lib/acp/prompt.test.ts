@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import acpStep, { decidePermission, parseAgent } from "./prompt.js";
+import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js";
 
 /**
  * A fake ACP agent: a few dozen lines of node on stdio. Each prompt streams
@@ -13,7 +13,8 @@ import acpStep, { decidePermission, parseAgent } from "./prompt.js";
  * total, as real agents report it. With ACP_TEST_LEAK in its env the closing
  * chunk echoes it (what an agent in auto mode could do with `env`); with
  * FAKE_HOLD it holds the prompt until session/cancel, counts the cancels it
- * gets, and answers "cancelled" a little later.
+ * gets, and answers "cancelled" a little later. With FAKE_ECHO the closing
+ * chunk ends with the prompt it was sent.
  */
 const FAKE_AGENT = `
 const rl = require("node:readline").createInterface({ input: process.stdin });
@@ -51,7 +52,7 @@ rl.on("line", (line) => {
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "looking." } });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "e1", title: "Write calc.py", kind: "edit", status: "completed", locations: [{ path: process.cwd() + "/calc.py" }] });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run tests", kind: "execute", status: "pending" });
-    pendingPerm = { prompt: m.id, sid };
+    pendingPerm = { prompt: m.id, sid, said: m.params.prompt[0].text };
     if (process.env.FAKE_PLAN) {
       // Ask to leave plan mode first; the answer is ignored, then the shell call asks too.
       send({ id: 98, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "p1", title: "Ready to code?", kind: "switch_mode", rawInput: { plan: "1. Fix add()" } },
@@ -66,7 +67,8 @@ rl.on("line", (line) => {
     const { sid, prompt } = pendingPerm;
     update(sid, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "3 passed" : "denied" } }] });
     const leak = process.env.ACP_TEST_LEAK ? " leak=" + process.env.ACP_TEST_LEAK : "";
-    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak } });
+    const echo = process.env.FAKE_ECHO ? " prompt=" + pendingPerm.said : "";
+    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak + echo } });
     update(sid, { sessionUpdate: "usage_update", used: 10, size: 100, cost: { amount: 0.01 * turns[sid], currency: "USD" } });
     pendingPerm = null;
     return send({ id: prompt, result: { stopReason: "end_turn" } });
@@ -145,6 +147,20 @@ describe("acp/prompt", () => {
     assert.equal(Number(second.cost.toFixed(6)), 0.01, "the turn's own spend, not the session total");
   });
 
+  it("opens a thread with `opening`, and sends it again only when `openingKey` changes", async () => {
+    const { run } = setup();
+    const echo = { FAKE_ECHO: "1" };
+    const opened = { opening: "THE PAGES", openingKey: "Code Change" };
+    const first = await run({ prompt: "one", session: "job-2", mode: "auto", ...opened }, echo);
+    assert.match(first.text, /prompt=THE PAGES\n\none$/);
+    const second = await run({ prompt: "two", session: "job-2", mode: "auto", ...opened }, { ...echo, FAKE_PRIOR_TURNS: "1" });
+    assert.match(second.text, / prompt=two$/, "the thread has them already");
+    const third = await run({ prompt: "three", session: "job-2", mode: "auto", ...opened, openingKey: "Research" }, { ...echo, FAKE_PRIOR_TURNS: "2" });
+    assert.match(third.text, /prompt=THE PAGES\n\nthree$/, "the kind changed");
+    const lone = await run({ prompt: "four", mode: "auto", opening: "THE PAGES" }, echo);
+    assert.match(lone.text, /prompt=THE PAGES\n\nfour$/, "without a session, every turn is a thread's first");
+  });
+
   it("hands the agent the scrubbed shell env plus the step's own, nothing of the server's", async () => {
     const { run } = setup();
     process.env["ACP_TEST_LEAK"] = "server-secret";
@@ -189,6 +205,16 @@ describe("acp/prompt helpers", () => {
   it("expands presets and splits a command line", () => {
     assert.deepEqual(parseAgent("goose"), ["goose", "acp"]);
     assert.deepEqual(parseAgent('node "/a b/agent.js" --x'), ["node", "/a b/agent.js", "--x"]);
+  });
+
+  it("knows a request for one of strut's tools, however the agent names the server", () => {
+    const req = (toolCall: Record<string, unknown>) => ({ sessionId: "s", toolCall: { toolCallId: "t", kind: "other", ...toolCall }, options: [] }) as any;
+    const served = new Set(["job_list", "final_answer"]);
+    assert.equal(strutToolOf(req({ title: "mcp__strut__job_list" }), served), "job_list", "Claude Code's adapter");
+    assert.equal(strutToolOf(req({ title: "List jobs", _meta: { claudeCode: { toolName: "mcp__strut__job_list" } } }), served), "job_list");
+    assert.equal(strutToolOf(req({ title: "strut.final_answer" }), served), "final_answer");
+    assert.equal(strutToolOf(req({ title: "mcp__other__job_list" }), served), undefined, "another server's tool of the same name");
+    assert.equal(strutToolOf(req({ title: "mcp__strut__exec" }), served), undefined, "a tool strut did not serve");
   });
 
   it("decides permission by tool kind", () => {
