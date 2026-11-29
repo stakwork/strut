@@ -1,30 +1,22 @@
 import { z } from "zod";
 import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.js";
 import { attachmentParts, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../ai/attachments.js";
-import { applyToolWrappers } from "../../extensions.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
 import { idProblem, type OpenSession, type SessionTurn, type SessionsCapability } from "../../session-store.js";
-import type { ToolResultOutput } from "@ai-sdk/provider-utils";
-import { accessedNodesOf, defineStep, isFirstParty, mediaOf, messagesOf, stopOf, takeUsage, usageOf, type McpServer, type RunAttachment, type StepContext, type StepRegistry, withAccessedNodes, withMedia, withMessages, withUsage, workflowOf } from "../../core.js";
-import { GATE_NOTE, gatedSchema, proposalResultLines, proposalsOf, proposeCall } from "../../proposals.js";
+import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
+import { proposalResultLines, proposalsOf } from "../../proposals.js";
 import { isCancelledError } from "../../run-control.js";
 import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, stripExecute, summarize } from "../../compaction.js";
-import { globToRegExp } from "../../closure.js";
-import { parseStepRef } from "../../step-ref.js";
-import { nameInsidePackage, stepInPackage } from "../../package-lookup.js";
-import { connectMcpTools } from "../../mcp-servers.js";
-import { withinReach } from "../../reach.js";
-import { outputTooBig } from "../../output-cap.js";
-import { guardEscapes } from "../../escaped-errors.js";
-import { liftedArtifacts } from "../../artifact-refs.js";
-import { capToolOutput } from "../../chat-store.js";
-import { gatedByDefault, grantsTool, mcpGrantName, MCP_GRANT_PREFIX, resolveRegistration, type McpRegistry } from "../../mcp-registry.js";
-import { isSystemWorkflow, SYSTEM_WRITER } from "../../system-workflows.js";
-import { resolveStep } from "../registry.js";
+import { SYSTEM_WRITER } from "../../system-workflows.js";
+import { grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute, sep } from "node:path";
 import os from "node:os";
+
+// strut's tools for an agent moved to src/agent-tools.ts (shared with
+// acp/prompt); what callers and tests import from here still resolves.
+export { buildRegistryTools, expandAgentTools, holdSubAgent, maskDeep, missingRequired, registryToolModelOutput, wrapToolsWithEmit, wrapToolsWithMask } from "../../agent-tools.js";
 
 /**
  * Core AGENT step: a general tool-using agent loop (Vercel AI SDK
@@ -82,7 +74,10 @@ import os from "node:os";
 // Shell plumbing (capture/runCmd/runShell + env scrubbing) lives in shell.ts,
 // shared with the chat builder's bash tool.
 
-import { runCmd, runShellProcess, killGroups, maskSecretValues, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
+import { runCmd, runShellProcess, killGroups, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
+/** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
+ *  here because it is part of the agent step's tested surface. */
+export { maskSecretValues } from "../../shell.js";
 import { serveSshAgent } from "../../ssh-agent.js";
 import { bootEnv } from "../../env.js";
 
@@ -408,55 +403,6 @@ export function textEdit(input: TextEditInput, roots: string | string[], maxChar
   }
 }
 
-// ── tool plumbing (agentTools + per-call run-event emit) ───────────────────────
-
-/** Tool-call name from a registry step type: tool names can't contain slashes
- *  (`browser/click` → `browser_click`), so we sanitize for the LLM and map back. */
-function toolNameFor(stepType: string): string {
-  return stepType.replace(/[^a-zA-Z0-9_]/g, "_");
-}
-
-/**
- * Expand `agentTools` entries against the registry: a name containing `*` is a
- * glob over registry step types (e.g. `"jarvis/*"` → every jarvis step), so a
- * whole namespace can be granted in one entry and new steps in it are picked
- * up automatically. Plain names pass through untouched (unknown ones still
- * warn in the tool-build loop). Duplicates collapse (first occurrence wins);
- * glob matches are sorted for a stable tool order.
- *
- * In a package (`pkg`, the frame's — src/package-lookup.ts) a name is the
- * package's own step first, and a glob matches the package's steps and the
- * strut's, the package's copy winning per name: `graph/*` from a package
- * that ships one `graph/` step of its own still finds the lib's others.
- */
-export function expandAgentTools(names: string[], registry: StepRegistry, pkg?: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const has = (t: string) => !!registry[t];
-  for (const name of names) {
-    let matches: string[];
-    if (name.includes("*")) {
-      const re = globToRegExp(name);
-      const types = Object.keys(registry);
-      const strut = types.filter((t) => re.test(t)).map((t) => stepInPackage(pkg, t, has));
-      const own = pkg ? types.filter((t) => t.startsWith(`${pkg}/`) && re.test(t.slice(pkg.length + 1))) : [];
-      matches = [...new Set([...own, ...strut])].sort();
-      if (matches.length === 0) {
-        console.warn(`[agent] agentTools: pattern "${name}" matched no step types`);
-      }
-    } else {
-      matches = [stepInPackage(pkg, name, has)];
-    }
-    for (const m of matches) {
-      if (!seen.has(m)) {
-        seen.add(m);
-        out.push(m);
-      }
-    }
-  }
-  return out;
-}
-
 /**
  * Classify how a finalAnswer-mode tool loop ended. The AI SDK loop stops on
  * ANY turn with no tool call — including a mid-task narration ("now let's
@@ -526,20 +472,6 @@ export function finalAnswerOf(steps: Array<{ content?: any[] }>): unknown {
 }
 
 /**
- * Top-level `required` properties of a JSON Schema that `input` leaves out.
- * The SDK's `jsonSchema()` validates nothing by itself, so this is the one
- * check the `final_answer` tool makes before accepting an object: a missing
- * required field is refused as a tool error the model must answer, instead
- * of reaching the caller as `undefined`.
- */
-export function missingRequired(schema: unknown, input: unknown): string[] {
-  const s = schema as { required?: unknown } | null;
-  if (!s || typeof s !== "object" || !Array.isArray(s.required)) return [];
-  const obj = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
-  return (s.required as unknown[]).filter((k): k is string => typeof k === "string" && obj[k] === undefined);
-}
-
-/**
  * The no-op loop guard. A model that has finished but is not producing its
  * answer tends to mark time with the cheapest tool call it has — `true`,
  * `echo done` — and once a few identical turns sit in the history it repeats
@@ -572,12 +504,6 @@ export function identicalTailCalls(steps: Array<{ content?: any[] }>): number {
   }
   return n;
 }
-
-/** What `final_answer` is for in schema mode — the tool's description, and
- *  the contract every nudge restates. */
-const SCHEMA_ANSWER_CONTRACT =
-  "Your FINAL answer: the structured object the caller asked for. Call final_answer exactly once, when the work is done — it ends your run. " +
-  "Fill every required field with real values, never a placeholder or an empty string.";
 
 /**
  * How many times a mid-stream CONNECTION failure may be resumed before the
@@ -827,156 +753,6 @@ const STREAM_ERROR_NUDGE =
   "actually is: any tool call you were about to make never executed — issue it now, and " +
   "do not repeat work already done or text already written.";
 
-/** Truncate a tool's I/O for the run-event log (the full thing lives in the
- *  model transcript; the event log only needs a readable preview). */
-function summarizeForEvent(v: unknown): string {
-  const s = typeof v === "string" ? v : JSON.stringify(v ?? "");
-  return s.length > 1500 ? s.slice(0, 1500) + "\n[… truncated for event log …]" : s;
-}
-
-/**
- * Turn a list of registry step-types into AI-SDK tools the agent can call — the
- * "tools ARE steps" model. Each step's `input` Zod schema becomes the tool's
- * input schema and its `run` is the executor (validated against that schema).
- *
- * Does NOT emit run events itself — `wrapToolsWithEmit` does that uniformly for
- * built-ins AND registry tools, so there's a single shared call counter and one
- * code path. Pure + offline-testable (inject the `tool` factory + a fake
- * registry; no model/network). Unknown step-types are skipped. Returns a record
- * keyed by the sanitized tool name.
- *
- * Each tool's `toModelOutput` is `registryToolModelOutput`: a step that marks
- * its output with `withMedia` shows the model the media beside the JSON.
- */
-/** `ctx.park` for an agent's tool call: the call fails, which the model
- *  reads (src/park.ts) — an agent cannot wait in the middle of a turn. */
-const refuseParkInTool = (on: string): never => {
-  throw new Error(`park_refused: this step waits (${on}); an agent cannot wait in the middle of a turn — run it as a step of the workflow`);
-};
-const parkRefusalInTool = (): string => "an agent cannot wait in the middle of a turn — run this step as a step of the workflow";
-
-export function buildRegistryTools(
-  names: string[] | undefined,
-  registry: StepRegistry | undefined,
-  ctx: StepContext | undefined,
-  // The AI SDK `tool()` factory. Typed loosely (like the built-in tools, which
-  // cast `inputSchema` to any) — the SDK's Tool generics over-constrain here.
-  toolFactory: (def: any) => unknown,
-  // The gate (plans/proposals.md §1): a type in `approve` is built with the
-  // same name and schema (plus `rationale`), but a call records a proposal
-  // instead of running the step — `proposeCall`.
-  gate?: { approve: ReadonlySet<string>; session?: string },
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (!names?.length || !registry) return out;
-  // A Ladybug workspace graph adds each step's `graphNotes.ladybug`; a Neo4j one sees the description alone.
-  const ladybug = (ctx?.services as { graph?: { kind?: unknown } } | undefined)?.graph?.kind === "ladybug";
-  for (const stepType of expandAgentTools(names, registry, ctx?.package)) {
-    const def = registry[stepType];
-    if (!def) {
-      // A system workflow's tools are its guard rails (tidy-memory without
-      // graph/duplicates merges blind): an older strut refuses to run it.
-      if (writerOf(ctx) === SYSTEM_WRITER) throw new Error(`agent: agentTools: unknown step type "${stepType}"`);
-      console.warn(`[agent] agentTools: unknown step type "${stepType}" — skipping`);
-      continue;
-    }
-    // Who wrote it is the workflow's to say, never the model's: a step that
-    // records `created_by` (graph/merge, graph/unmerge) loses the field
-    // from its tool schema and is stamped with the run's workflow instead —
-    // "janitor" for a system workflow (src/system-workflows.ts).
-    const stamp = def.input instanceof z.ZodObject && "created_by" in def.input.shape ? writerOf(ctx) : undefined;
-    const gated = !!gate?.approve.has(stepType);
-    // What only a Ladybug graph has stays out of another backend's tools: the step, or its fields.
-    if (!ladybug && def.graphNotes?.ladybugOnly) continue;
-    const hidden = [...(stamp ? ["created_by"] : []), ...(!ladybug ? (def.graphNotes?.ladybugInputs ?? []) : [])];
-    const own = def.input instanceof z.ZodObject ? hidden.filter((k) => k in (def.input as z.ZodObject).shape) : [];
-    const schema = own.length ? (def.input as z.ZodObject).omit(Object.fromEntries(own.map((k) => [k, true])) as Record<string, true> & Record<number, never>) : def.input;
-    // A package's own step is shown by its name inside the package, as the
-    // strut that published it showed it (src/package-lookup.ts).
-    out[toolNameFor(nameInsidePackage(ctx?.package, stepType))] = toolFactory({
-      description:
-        ((ladybug && def.graphNotes?.ladybugDescription) || def.description || `Run the "${stepType}" step.`) +
-        (ladybug && def.graphNotes?.ladybug ? ` ${def.graphNotes.ladybug}` : "") +
-        (gated ? GATE_NOTE : ""),
-      inputSchema: gated ? gatedSchema(schema) : schema,
-      execute: async (input: unknown, options?: { strutToolPath?: string }) => {
-        let rationale: string | undefined;
-        if (gated && input && typeof input === "object" && "rationale" in input) {
-          const { rationale: r, ...rest } = input as { rationale?: unknown };
-          rationale = typeof r === "string" && r.trim() ? r.trim() : undefined;
-          input = rest;
-        }
-        let parsed: unknown;
-        try {
-          parsed = def.input.parse(stamp ? { ...(input as object), created_by: stamp } : (input ?? {}));
-        } catch (e) {
-          return `Error: invalid input for "${stepType}": ${(e as Error).message}`;
-        }
-        // Run the step with the agent's ctx (leaf tool-steps reach
-        // ctx.services etc.). The nesting/emit is added by wrapToolsWithEmit,
-        // which also threads this call's event path in via `strutToolPath` —
-        // adopting it as the child ctx path makes any events the step itself
-        // emits (e.g. a nested `agent` step's own tool calls) nest UNDER this
-        // call's span instead of appearing as flat siblings of it.
-        // A sub-agent the model configures is held to this agent (holdSubAgent).
-        if (stepType === "agent") {
-          const held = holdSubAgent(parsed, names, gate?.approve, registry, ctx?.package);
-          if (typeof held === "string") return `Error: ${held}`;
-          parsed = held;
-        }
-        const base: StepContext = ctx ??
-          ({ runId: "", path: "", scope: {}, input: undefined, emit: (async () => {}) as any, services: undefined });
-        // A tool-step cannot PARK (src/park.ts): a turn cannot be resumed
-        // mid-loop, so a step that would wait fails this call instead.
-        const childCtx: StepContext = {
-          ...base,
-          agentTool: true,
-          ...(options?.strutToolPath ? { path: options.strutToolPath } : {}),
-          park: refuseParkInTool,
-          parkRefusal: parkRefusalInTool,
-        };
-        if (gated) {
-          // A call the step answers itself has nothing for a person to decide here.
-          const own = def.answerGated ? await guardEscapes(`tool "${childCtx.path || stepType}"`, () => def.answerGated!(parsed, childCtx)) : undefined;
-          if (own !== undefined) return own;
-          return proposeCall(stepType, def, parsed, rationale, childCtx, { session: gate?.session });
-        }
-        // An error the tool-step lets escape fails this call, which the model
-        // reads, rather than the whole agent (src/escaped-errors.ts).
-        const checked = withinReach(stepType, parsed, childCtx);
-        return guardEscapes(`tool "${childCtx.path || stepType}"`, () => def.run(parsed, checked));
-      },
-      toModelOutput: ({ output }: { output: unknown }) => registryToolModelOutput(output),
-    });
-  }
-  return out;
-}
-
-/**
- * A sub-agent's config as the model wrote it (`agent` granted as a tool),
- * held to its parent: its `agentTools` within the parent's grants, and each
- * step the parent asks before running (`approve`) that the sub-agent holds
- * added to its own `approve`. Else the model could hand a sub-agent any
- * step — a sealed one, a gated one — to run without asking. A string is the
- * refusal the model reads.
- */
-export function holdSubAgent(
-  cfg: unknown,
-  parentGrants: string[],
-  parentApprove: ReadonlySet<string> | undefined,
-  registry: StepRegistry,
-  pkg?: string,
-): Record<string, unknown> | string {
-  const c = (cfg ?? {}) as { agentTools?: string[]; approve?: string[] };
-  const granted = new Set(expandAgentTools(parentGrants, registry, pkg));
-  const held = expandAgentTools(c.agentTools ?? [], registry, pkg);
-  const extra = held.find((t) => !granted.has(t));
-  if (extra) return `a sub-agent may hold only the tools you hold: "${extra}" is not one of them`;
-  const gates = [...(parentApprove ?? [])].filter((t) => held.includes(t));
-  if (!gates.length) return cfg as Record<string, unknown>;
-  return { ...(cfg as Record<string, unknown>), approve: [...new Set([...(c.approve ?? []), ...gates])] };
-}
-
 /** The run's attachments (`ctx.attachments`) as user-message parts, read
  *  back from the run's artifacts. */
 async function attachedParts(ctx: StepContext): Promise<unknown[]> {
@@ -1015,116 +791,6 @@ function threadAttachments(turns: SessionTurn[]): RunAttachment[] {
 function turnTags(tags: Record<string, string> | undefined): Record<string, string> | undefined {
   const kept = Object.entries(tags ?? {}).filter(([, v]) => typeof v === "string" && v !== "");
   return kept.length ? Object.fromEntries(kept) : undefined;
-}
-
-/** `ctx` without the caller's MCP servers — what an agent with `mcp: false`
- *  hands its tools. */
-function withoutMcp(ctx: StepContext): StepContext {
-  const { mcp: _mcp, ...rest } = ctx;
-  return rest;
-}
-
-/** The `created_by` an agent tool's write is stamped with: the run's
- *  top-level workflow, or "janitor" for one strut ships. "agent" outside a
- *  workflow. */
-function writerOf(ctx: StepContext | undefined): string {
-  const workflow = ctx ? workflowOf(ctx) : "";
-  if (!workflow) return "agent";
-  return isSystemWorkflow(workflow) ? SYSTEM_WRITER : workflow;
-}
-
-/**
- * What the model sees of a registry tool's result. An unmarked output gets
- * the AI SDK's own default — a string as text, anything else as JSON — so
- * nothing changes for existing tools. An output marked with `withMedia`
- * becomes a content result: the same JSON as a text part, then one file part
- * per media entry (bytes sent as base64), which is how a `browser/screenshot`
- * step shows the model the frame it took. The `execute` result itself stays
- * the plain marked object, so the event log, templates and `maskDeep` see
- * only the JSON; the recorded session (`step.end.messages`) keeps what the
- * model saw, file parts included.
- */
-export function registryToolModelOutput(output: unknown): ToolResultOutput {
-  const media = mediaOf(output);
-  if (!media) {
-    return typeof output === "string" ? { type: "text", value: output } : { type: "json", value: toJsonValue(output) };
-  }
-  return {
-    type: "content",
-    value: [
-      { type: "text", text: JSON.stringify(output) },
-      ...media.map((m) => ({
-        type: "file" as const,
-        data: { type: "data" as const, data: typeof m.data === "string" ? m.data : Buffer.from(m.data).toString("base64") },
-        mediaType: m.mediaType,
-        ...(m.filename ? { filename: m.filename } : {}),
-      })),
-    ],
-  };
-}
-
-/** The SDK's own coercion of a tool result to JSON (`undefined` → null). */
-function toJsonValue(value: unknown): Extract<ToolResultOutput, { type: "json" }>["value"] {
-  if (value === undefined) return null;
-  const s = JSON.stringify(value);
-  return s === undefined ? null : JSON.parse(s);
-}
-
-/**
- * Wrap EVERY tool's `execute` (built-ins + agentTools) so each call emits a
- * nested `step.start`/`step.end` (or `step.error`) run event at
- * `<agentPath>/NNN-<tool>` with `stepType: "tool:<name>"`. A single shared
- * counter (`NNN`) gives the calls a globally-ordered, sortable path — that's
- * what makes the otherwise-opaque agent loop visible in the events panel / run
- * drill-down. Mutates `tools` in place.
- *
- * No-op when there's no runner ctx (in-code/test) or no path. Skips
- * `final_answer` (terminal, noisy) and any tool with no function `execute`
- * (provider-executed tools like anthropic `web_search`). Output is truncated in
- * the event only (the model still sees the full result) — except the
- * provenance marker: a result marked with `withAccessedNodes` gets its node
- * refs lifted verbatim onto the `step.end` event as `nodes`, the one part of
- * tool output that must survive into the log untruncated because it is data
- * for the graph projector (`ACCESSED` edges), not a preview for humans. A
- * result that declares `artifacts` gets them lifted the same way
- * (`liftedArtifacts`), so a page sees a work product appear mid-turn.
- */
-/** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
- *  here because it is part of the agent step's tested surface. */
-export { maskSecretValues };
-
-/** Recursively mask secret values in every string leaf of a tool result.
- *  Tool outputs are JSON-ish (they get persisted to run events), so a plain
- *  object/array/primitive walk covers them. */
-export function maskDeep(value: unknown, values: string[]): unknown {
-  if (!values.length) return value;
-  if (typeof value === "string") return maskSecretValues(value, values);
-  // Rebuilding a container drops its non-enumerable markers — carry them over.
-  if (Array.isArray(value)) return carryMarkers(value.map((x) => maskDeep(x, values)), value, values);
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = maskDeep(v, values);
-    return carryMarkers(out, value, values);
-  }
-  return value;
-}
-
-/** Re-attach the markers a rebuilt container lost: node refs, media and
- *  spend as they are (ids, image bytes and counts, not secrets); a session
- *  masked like everything else — a tool result echoing `$KEY` sits inside
- *  it too. */
-function carryMarkers<T>(rebuilt: T, original: unknown, values: string[]): T {
-  const session = messagesOf(original);
-  return withUsage(
-    withMedia(
-      withMessages(
-        withAccessedNodes(rebuilt, accessedNodesOf(original) ?? []),
-        session ? (maskDeep(session, values) as unknown[]) : undefined,
-      ),
-      mediaOf(original),
-    ),
-    usageOf(original),
-  );
 }
 
 /** The share of the model's window past which a thread takes no more turns. */
@@ -1201,89 +867,6 @@ export async function openSession(
  *  holds. Self-contained on purpose: a reader needs nothing else. */
 export function buildSession(system: string, prompt: string, turns: unknown[]): unknown[] {
   return [{ role: "system", content: system }, { role: "user", content: prompt }, ...turns];
-}
-
-/**
- * Wrap every tool's `execute` so its RESULT is masked before the model (and
- * the event log — this runs inside `wrapToolsWithEmit`'s wrapping) sees it.
- * The complement to `secretsEnv`: values reach the bash SUBPROCESS, and this
- * guarantees they never travel back into the model's context via any tool
- * output — `echo $KEY`, `env`, a curl error echoing the URL, or a file the
- * shell wrote and the editor tool later views. Mutates `tools` in place.
- *
- * What it cannot do: stop the shell itself from SENDING `$KEY` somewhere
- * (egress under prompt injection). That residual is accepted and documented
- * (EVOLVE_SPEC §4.4) — grant secretsEnv only to narrow research agents.
- */
-export function wrapToolsWithMask(tools: Record<string, any>, secretValues: string[]): void {
-  if (!secretValues.length) return;
-  for (const t of Object.values(tools)) {
-    const orig = t?.execute;
-    if (typeof orig !== "function") continue;
-    t.execute = async (input: unknown, opts: unknown) =>
-      maskDeep(await (orig as (i: unknown, o: unknown) => Promise<unknown>)(input, opts), secretValues);
-  }
-}
-
-export function wrapToolsWithEmit(tools: Record<string, any>, ctx: StepContext | undefined, counter: { n: number } = { n: 0 }): void {
-  applyToolWrappers(tools, ctx);
-  if (!ctx?.emit || !ctx.path) return;
-  const basePath = ctx.path;
-  const emit = ctx.emit as unknown as (e: Record<string, unknown>) => Promise<void>;
-  for (const [name, t] of Object.entries(tools)) {
-    if (name === "final_answer") continue;
-    const orig = t?.execute;
-    if (typeof orig !== "function") continue;
-    t.execute = async (input: unknown, opts: unknown) => {
-      const n = ++counter.n;
-      const path = `${basePath}/${String(n).padStart(3, "0")}-${name}`;
-      const startedAt = Date.now();
-      // The AI SDK's own id for this call (`opts.toolCallId`) — what joins
-      // these events to the same call's `tool-result` part in the recorded
-      // transcript (`step.end.messages`), which holds the full result.
-      const toolCallId = (opts as { toolCallId?: unknown } | undefined)?.toolCallId;
-      const idField = typeof toolCallId === "string" ? { toolCallId } : {};
-      await emit({ type: "step.start", path, stepType: `tool:${name}`, input, ...idField });
-      try {
-        // Thread this call's event path to the tool (registry tools adopt it
-        // as their child ctx path, so nested emits land under this span).
-        const optsWithPath =
-          typeof opts === "object" && opts !== null
-            ? { ...(opts as Record<string, unknown>), strutToolPath: path }
-            : { strutToolPath: path };
-        const out = await (orig as (i: unknown, o: unknown) => Promise<unknown>)(input, optsWithPath);
-        // The event keeps a preview, but the whole result goes on the
-        // model's context and into the transcript the session and the run
-        // log keep: a result past the cap fails the call (src/output-cap.ts),
-        // and the SDK hands the model the error text as the tool's result.
-        const tooBig = outputTooBig(out, `the ${name} tool's result`);
-        if (tooBig) throw tooBig;
-        const nodes = accessedNodesOf(out);
-        const messages = messagesOf(out); // a sub-agent's session
-        // Work products the tool declared (plans/work-products.md §3): data
-        // for a page following the run, which reads only the preview below.
-        const artifacts = liftedArtifacts(out);
-        await emit({
-          type: "step.end",
-          path,
-          stepType: `tool:${name}`,
-          output: summarizeForEvent(out),
-          durationMs: Date.now() - startedAt,
-          ...idField,
-          ...(nodes ? { nodes } : {}),
-          ...(messages ? { messages } : {}),
-          ...(artifacts ? { artifacts } : {}),
-          // A sub-agent's spend (or a waited-on run's): the output above is
-          // a string cut at 1500 chars, so it rides as fields of its own.
-          ...takeUsage(out),
-        });
-        return out;
-      } catch (e) {
-        await emit({ type: "step.error", path, stepType: `tool:${name}`, error: { message: (e as Error).message }, ...idField });
-        throw e;
-      }
-    };
-  }
 }
 
 /** Quiet tool calls (none of them `job/status`) after which strut reminds a
@@ -1808,79 +1391,14 @@ export default defineStep({
     // (swarm38's voice orchestrator on Haiku, 2026-11-04).
     const filesInReach = Object.keys(tools).length > 0;
 
-    // Registry-backed tools (the "tools are steps" model). Merged ON TOP of the
-    // (filtered) built-ins — explicitly requested, so not subject to toolFilter.
-    // Needs the runner-populated ctx.registry; absent (in-code/test) → no-op.
-    // A pinned grant (`clip/shout@v1`) is loaded once here so the sync
-    // lookup below finds it (src/step-ref.ts).
-    if (ctx?.registry) {
-      const reg = ctx.registry;
-      for (const name of cfg.agentTools ?? []) if (parseStepRef(name).version) await resolveStep(reg, stepInPackage(ctx.package, name, (t) => !!reg[t]));
-    }
-    // `mcp: false`: the caller's servers stop here — a sub-agent, a job or a
-    // child run this agent launches through its tools gets none. A copy of
-    // its own: a session's earlier files join it once the thread is open.
-    const toolCtx: StepContext | undefined = ctx && { ...(!cfg.mcp && ctx.mcp ? withoutMcp(ctx) : ctx) };
-    // The gate (plans/proposals.md §1): `approve` names types among the
-    // grants; one that is not granted has nothing to gate (a warning).
-    // `mcp/<server>/<tool>` entries name a registered MCP server's tools
-    // (src/mcp-registry.ts), connected below; the rest are registry steps.
-    const isMcp = (t: string) => t.startsWith(MCP_GRANT_PREFIX);
-    const stepGrants = cfg.agentTools.filter((t) => !isMcp(t));
-    const mcpGrants = cfg.agentTools.filter(isMcp);
-    const mcpApprove = cfg.approve.filter(isMcp);
-    const approve = new Set<string>();
-    if (cfg.approve.some((t) => !isMcp(t)) && ctx?.registry) {
-      const granted = new Set(expandAgentTools(stepGrants, ctx.registry, ctx.package));
-      for (const t of expandAgentTools(cfg.approve.filter((t) => !isMcp(t)), ctx.registry, ctx.package)) {
-        if (granted.has(t)) approve.add(t);
-        else console.warn(`[agent] approve: "${t}" is not in agentTools — nothing to gate`);
-      }
-      if (approve.size && !proposalsOf(ctx.services) && !ctx.app) {
-        throw new Error("agent: `approve` needs strut's proposals (ctx.services.proposals); the standard strut server provides them.");
-      }
-    }
-    // A run an APP launched holds no gated tool: nothing shows its proposals
-    // to the person — the hosts draw the ones their own turns made — and a
-    // page, code a model wrote, must not decide them. They are left out. A
-    // FIRST-PARTY page's run keeps them (plans/jamie-app.md §3): strut's own
-    // app shows the cards, and its viewer decides them (proposal/decide).
-    const appGated = !!ctx?.app && !isFirstParty(ctx.app) && approve.size > 0;
-    // Every tool call's context says what this agent asks before running,
-    // with what its parent agent asks (a sub-agent runs on its parent's tool
-    // context): `meta/run-step` refuses those types, or a gated tool would
-    // run through it with no card. Under an app too, where they are left out.
-    if (toolCtx && approve.size) toolCtx.gated = new Set([...(toolCtx.gated ?? []), ...approve]);
-    const registryTools = buildRegistryTools(
-      appGated ? expandAgentTools(stepGrants, ctx!.registry!, ctx!.package).filter((t) => !approve.has(t)) : stepGrants,
-      ctx?.registry,
-      toolCtx,
-      tool,
-      approve.size && !appGated ? { approve, session: cfg.session } : undefined,
-    );
-    // A tool-step whose output is marked `withStop` (core.ts) ends the turn
-    // after this tool round (a device that has not answered, an approval
-    // waiting on a person): the loop stops, and the one answer turn below
-    // runs no tool. In code, not in the prompt, so a model cannot talk past
-    // it; a marker, not a field, so the model never sees it and a step's own
-    // `stop` field means nothing here.
-    // What the model reads of a tool-step's result is capped where it is
-    // made, at the cap `bash` gets (`capToolOutput`: each string, then the
-    // whole result — a query's thousands of rows cut to their first and
-    // last): one step can return megabytes, and a request with them in is
-    // refused. The event log and `run.json` keep the step's own output.
+    // strut's tools (src/agent-tools.ts): the registry steps granted, on TOP
+    // of the (filtered) built-ins — explicitly requested, so not subject to
+    // toolFilter — those in `approve` proposals; the MCP servers join once
+    // the turn is under way (`granted.connect`, below).
     let stoppedBy: string | undefined;
-    for (const [name, t] of Object.entries(registryTools) as [string, any][]) {
-      const run = t.execute;
-      t.execute = async (input: unknown, opts: unknown) => {
-        const out = await run(input, opts);
-        if (stopOf(out)) stoppedBy ??= name;
-        return out;
-      };
-      const own = t.toModelOutput;
-      t.toModelOutput = async (o: unknown) => capToolOutput(await own(o), resultCap);
-    }
-    Object.assign(tools, registryTools);
+    const granted = await grantTools(cfg, ctx, { maxChars: () => resultCap, onStop: (name) => void (stoppedBy ??= name) });
+    const toolCtx = granted.toolCtx;
+    Object.assign(tools, granted.tools);
 
     // Output mode: schema (structured) vs finalAnswer (free text) vs plain
     // text. The first two end on the SAME terminal tool — see the header for
@@ -1894,17 +1412,7 @@ export default defineStep({
     const contract: string = useSchema ? SCHEMA_ANSWER_CONTRACT : (cfg.finalAnswer ?? "");
     if (terminal) {
       tools.final_answer = useSchema
-        ? tool({
-            description: SCHEMA_ANSWER_CONTRACT,
-            inputSchema: jsonSchema(cfg.schema) as any,
-            execute: async (input: unknown) => {
-              const missing = missingRequired(cfg.schema, input);
-              if (missing.length) {
-                throw new Error(`final_answer refused: missing required field(s): ${missing.join(", ")}. Call it again with EVERY required field.`);
-              }
-              return input;
-            },
-          })
+        ? schemaAnswerTool(cfg.schema, { tool, jsonSchema })
         : tool({
             description: cfg.finalAnswer,
             inputSchema: z.object({ answer: z.string() }) as any,
@@ -2049,75 +1557,12 @@ export default defineStep({
       wrapToolsWithMask(webTools, secretValues);
       wrapToolsWithEmit(webTools, ctx, calls);
       Object.assign(tools, webTools);
-      // The caller's MCP servers (`ctx.mcp`, src/mcp-servers.ts): one client
-      // each for this step, their tools after everything else and in name
-      // order, masked of the credentials, a run event per call like any tool.
-      // Not subject to toolFilter: the caller granted them.
-      if (cfg.mcp && ctx?.mcp?.length) {
-        const mcp = await connectMcpTools(ctx.mcp, {
-          tool,
-          jsonSchema,
-          toModelOutput: registryToolModelOutput,
-          taken: Object.keys(tools),
-          maxChars: () => resultCap,
-        });
-        closeMcp = mcp.close;
-        wrapToolsWithMask(mcp.tools, [...secretValues, ...mcp.secretValues]);
-        wrapToolsWithEmit(mcp.tools, ctx, calls);
-        Object.assign(tools, mcp.tools);
-      }
-      // The registered servers it is granted (`agentTools: [mcp/linear/*]`),
-      // their secrets read through the run's (the principal's own first).
-      // A tool the server does not mark read-only, or one `approve:` names,
-      // records a proposal instead of running (src/mcp-registry.ts).
-      const mcpRegistry = (ctx?.services as { mcpRegistry?: McpRegistry } | undefined)?.mcpRegistry;
-      if (mcpGrants.length && mcpRegistry && ctx) {
-        const serverPatterns = mcpGrants.map((g) => globToRegExp(g.slice(MCP_GRANT_PREFIX.length).split("/")[0]!));
-        const regs = (await mcpRegistry.list()).filter((r) => serverPatterns.some((re) => re.test(r.name)));
-        const secrets = (ctx.services as { secrets?: SecretsCapability } | undefined)?.secrets;
-        const servers: McpServer[] = [];
-        for (const r of regs) {
-          try {
-            servers.push(await resolveRegistration(r, secrets));
-          } catch (err) {
-            console.warn(`[mcp] ${(err as Error).message} — its tools are skipped`);
-          }
-        }
-        const byName = new Map(regs.map((r) => [r.name, r]));
-        const registered = await connectMcpTools(servers, {
-          tool,
-          jsonSchema,
-          toModelOutput: registryToolModelOutput,
-          taken: Object.keys(tools),
-          maxChars: () => resultCap,
-          // Under an app, a tool that would be gated is left out (above).
-          only: (server, t) => {
-            if (!grantsTool(mcpGrants, server.name, t.name)) return false;
-            const reg = byName.get(server.name);
-            return !(ctx.app && reg && (grantsTool(mcpApprove, server.name, t.name) || gatedByDefault(reg, t)));
-          },
-          gate: (server, t) => {
-            const reg = byName.get(server.name);
-            if (!reg || !(grantsTool(mcpApprove, server.name, t.name) || gatedByDefault(reg, t))) return undefined;
-            const type = mcpGrantName(server.name, t.name);
-            // The card's title names the server and where it is, so a person sees what they allow.
-            const def = { type, description: `${t.title ?? t.name} on ${server.name} (${new URL(server.url).origin}). ${t.description ?? ""}`, input: z.any(), output: z.any(), run: async () => undefined };
-            return (input, rationale, options) => {
-              const path = (options as { strutToolPath?: string } | undefined)?.strutToolPath;
-              return proposeCall(type, def, input, rationale, { ...ctx, agentTool: true, ...(path ? { path } : {}) }, { session: cfg.session });
-            };
-          },
-          gateNote: GATE_NOTE,
-        });
-        const closeLaunch = closeMcp;
-        closeMcp = async () => {
-          await closeLaunch?.();
-          await registered.close();
-        };
-        wrapToolsWithMask(registered.tools, [...secretValues, ...registered.secretValues]);
-        wrapToolsWithEmit(registered.tools, ctx, calls);
-        Object.assign(tools, registered.tools);
-      }
+      // The MCP servers: the caller's (`ctx.mcp`), then the registered ones
+      // granted (`agentTools: [mcp/linear/*]`), after everything else, masked
+      // and a run event per call like any tool (src/agent-tools.ts).
+      const mcp = await granted.connect({ taken: Object.keys(tools), secretValues, calls });
+      closeMcp = mcp.close;
+      Object.assign(tools, mcp.tools);
       // Every tool is in now: on a job's turn, the checklist the person sees
       // (trackChecklist) — its notes go in below, after the message and when
       // the agent has gone quiet.
