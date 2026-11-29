@@ -5,7 +5,8 @@
  * namespace, Strut's records live in their writer's like anything else,
  * the Schema rows are file-wide, and the writer stamps who wrote a node or
  * edge. Neo4j keeps jarvis's namespaces and stores no new core stamps,
- * which the last suite checks.
+ * which the last suite checks, with its registry of names: registrations
+ * at once all land, and a graph holding two `NameSpace` records reads both.
  */
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +16,7 @@ import { join } from "node:path";
 import { openGraphBackend, type LadybugBackend } from "./backend.js";
 import { GraphValidationError } from "./node-writer.js";
 import { ladybugConfigFromEnv } from "./wiring.js";
-import { rawNode, testBackends } from "./test-util.js";
+import { rawNode, rawWrite, testBackends } from "./test-util.js";
 
 const lb = testBackends().find((b) => b.kind === "ladybug")!;
 const neo4j = testBackends().find((b) => b.kind === "neo4j");
@@ -182,5 +183,48 @@ describe("namespaces on Neo4j stay jarvis's", { skip: neo4j?.skip ?? "STRUT_TEST
     assert.deepEqual([wf["namespace"], wf["created_by"]], ["default", undefined]);
     const job = await b.nodes.write({ type: "StrutJob", data: { job_id: "j-1", title: "Landing page", started_at: 1 }, created_by: "ann" }, "upsert");
     assert.equal((await rawNode(b, job.ref_id))!.props["created_by"], "ann");
+  });
+
+  // 2026-11-29: a run registered `default` and its task's namespace in two
+  // parallel steps on a graph with no record. Each made a record, reads saw
+  // one, and every write to the task's namespace was refused.
+  describe("the registry: registrations at once all land", () => {
+    beforeEach(async () => {
+      await rawWrite(b, `MATCH (n:NameSpace) DETACH DELETE n`);
+    });
+
+    const names = (prefix: string) => Array.from({ length: 12 }, (_, i) => `${prefix}-${i}`);
+    const registerAll = (ns: string[]) => Promise.all(ns.map((n) => b.reader.registerNamespace(n)));
+    const listed = async () => (await b.reader.listNamespaces()).sort();
+    const records = async () => (await b.query(`MATCH (n:NameSpace) RETURN n.data AS data`)).length;
+
+    it("on a graph with no record", async () => {
+      const ns = names("task");
+      assert.ok((await registerAll(ns)).every((r) => r.created));
+      assert.deepEqual(await listed(), [...ns].sort());
+      for (const n of ns) assert.equal(await b.reader.resolveNamespace(n), n);
+    });
+
+    it("on a graph with one record: no name is lost, each is lowercased and held once", async () => {
+      await b.reader.registerNamespace("default");
+      const ns = names("Task");
+      assert.ok((await registerAll(ns)).every((r) => r.created));
+      const lower = ns.map((n) => n.toLowerCase());
+      assert.deepEqual(await listed(), ["default", ...lower].sort());
+      assert.equal(await records(), 1);
+      assert.ok((await registerAll([...lower, ...ns])).every((r) => !r.created), "a second time is a repeat");
+      const data = (await b.query(`MATCH (n:NameSpace) RETURN n.data AS data`))[0]!["data"] as string[];
+      assert.equal(data.length, 13, "no name twice");
+    });
+
+    it("on a graph that already holds two records: both are read, and a registration lands", async () => {
+      await rawWrite(b, `CREATE (:NameSpace {ref_id: 'ns-a', data: ['default']}), (:NameSpace {ref_id: 'ns-b', data: ['banking-task']})`);
+      assert.deepEqual(await listed(), ["banking-task", "default"]);
+      assert.equal(await b.reader.resolveNamespace("banking-task"), "banking-task");
+      assert.deepEqual(await b.reader.registerNamespace("Banking-Task"), { namespace: "banking-task", created: false });
+      const ns = names("task");
+      assert.ok((await registerAll(ns)).every((r) => r.created));
+      assert.deepEqual(await listed(), ["banking-task", "default", ...ns].sort());
+    });
   });
 });
