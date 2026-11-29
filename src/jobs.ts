@@ -190,6 +190,14 @@ export type JobWorkflow = (typeof JOB_WORKFLOWS)[number];
  *  prompt, and the job opens the one under it in full. */
 export const BUILD_KIND = "Workflow Builder";
 
+/** What a job's next turn takes from its newest turn's launch (`run.start`
+ *  input) when the launch that strut makes names none of its own:
+ *  `job/continue`, a follow-up's turn, a pull request's fix. The job stays
+ *  what it was: its kind, the peer a build runs on, the coding agent that
+ *  takes its turns over ACP (with that agent's mode and model), and the
+ *  folder it works in. */
+export const CARRIED_INPUTS = ["kind", "peer", "agent", "mode", "model", "cwd"] as const;
+
 /** The job's newest TURN: its newest run with no parent that ran one of
  *  `JOB_WORKFLOWS` — so, the workflow the job IS. What `job/continue`
  *  launches (a builder job stays a builder job) and what `GET /jobs/:id`

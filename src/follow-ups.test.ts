@@ -295,7 +295,7 @@ describe("follow-ups through a whole strut", () => {
     const res = await first.app.request("/workflows/job/run", {
       method: "POST",
       headers: { "content-type": "application/json", "x-test-actor": "bob" },
-      body: JSON.stringify({ job: "j-1", input: { prompt: "bake", kind: "Pod Setup" }, conversation: "bob/c-1", wake: true }),
+      body: JSON.stringify({ job: "j-1", input: { prompt: "bake", kind: "Pod Setup", agent: "claude", mode: "plan" }, conversation: "bob/c-1", wake: true }),
     });
     assert.equal(res.status, 202);
     const { runId } = (await res.json()) as { runId: string };
@@ -320,7 +320,7 @@ describe("follow-ups through a whole strut", () => {
       const turn = rec.runs![1]!.runId;
       await until(async () => ((await second.store.getRunEvents("job", turn)).some((e) => e.type === "run.end") ? true : undefined), "the follow-up turn's end");
       const start = (await second.store.getRunEvents("job", turn)).find((e) => e.type === "run.start")!;
-      assert.deepEqual(start.input, { prompt: `test/look {"status":true} settled. Its answer:\n{"settled":true,"image":3}\n\n${FOLLOW_UP_SENT}`, kind: "Pod Setup" }, "the job's kind, as a continue carries it");
+      assert.deepEqual(start.input, { prompt: `test/look {"status":true} settled. Its answer:\n{"settled":true,"image":3}\n\n${FOLLOW_UP_SENT}`, kind: "Pod Setup", agent: "claude", mode: "plan" }, "the job's kind and its agent, as a continue carries them");
       assert.equal(start.conversation, "bob/c-1", "its end wakes the asking turn's conversation");
       assert.equal(start.wakeAsked, true);
       assert.equal(start.actor, "bob");

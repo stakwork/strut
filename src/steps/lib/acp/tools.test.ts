@@ -15,6 +15,8 @@ import type { ProposalsCapability } from "../../../proposals.js";
 import { standInMcp } from "../../../test-util/mcp-server.js";
 import acpStep from "./prompt.js";
 import agentStep from "../../core/agent.js";
+import { jobRoot, readJobRecord } from "../../../jobs.js";
+import { trailingWakes } from "../../../wake.js";
 
 // strut's tools for an ACP agent (plans/agent-containers.md §8): built as
 // the agent step builds them, served over MCP at a door for the turn, opened
@@ -341,8 +343,9 @@ describe("acp/prompt: strut's tools over MCP", () => {
 
 /**
  * A stand-in for a workflow's turn on an ACP agent: it loads sessions, and
- * on each prompt lists strut's tools, answers through final_answer, and
- * appends what it was sent to the file its command line names.
+ * on each prompt lists strut's tools, starts a job when the prompt says
+ * "START A JOB", answers through final_answer, and appends what it was sent
+ * to the file its command line names.
  */
 const JOB_AGENT = `
 const fs = require("node:fs");
@@ -364,32 +367,36 @@ rl.on("line", async (line) => {
   if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
+    const text = m.params.prompt[0].text;
+    const start = text.includes("START A JOB") ? await mcp("tools/call", { name: "job_start", arguments: { prompt: "Look into it", title: "Look" } }) : undefined;
     const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }] } });
-    fs.appendFileSync(OUT, JSON.stringify({ prompt: m.params.prompt[0].text, blocks: m.params.prompt.map((b) => b.type), tools, answered: !answer.isError }) + "\\n");
+    fs.appendFileSync(OUT, JSON.stringify({ prompt: text, blocks: m.params.prompt.map((b) => b.type), tools, answered: !answer.isError, ...(start ? { started: start.isError ? start.content[0].text : "ok" } : {}) }) + "\\n");
     return send({ id: m.id, result: { stopReason: "end_turn" } });
   }
 });
 `;
 
-/** A stand-in Anthropic endpoint for strut's own agent: every request is
- *  answered with a final_answer call. */
+/** A stand-in Anthropic endpoint for strut's own agent: each request is
+ *  answered with the next scripted tool call, else a final_answer call. */
 const sse = (o: any) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
-const finalAnswer = (input: unknown) =>
+const toolUse = (name: string, input: unknown) =>
   sse({
     type: "message_start",
     message: { id: "msg_1", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } },
   }) +
-  sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "final_answer", input: {} } }) +
+  sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name, input: {} } }) +
   sse({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } }) +
   sse({ type: "content_block_stop", index: 0 }) +
   sse({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 20 } }) +
   sse({ type: "message_stop" });
+const finalAnswer = (input: unknown) => toolUse("final_answer", input);
 
 describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md §9.1)", () => {
   let dir = "";
   let strut: Strut<Record<string, unknown>>;
   let model: http.Server;
   const requests: any[] = [];
+  const script: Array<{ name: string; input: unknown }> = [];
   const store = new MemoryRunStore();
   const ENV = ["STRUT_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "AI_SDK_LOG_WARNINGS"];
   let saved: Record<string, string | undefined> = {};
@@ -404,17 +411,25 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
       req.on("end", () => {
         requests.push(JSON.parse(raw));
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.end(finalAnswer({ text: "Strut's own did it.", artifacts: [] }));
+        const next = script.shift();
+        res.end(next ? toolUse(next.name, next.input) : finalAnswer({ text: "Strut's own did it.", artifacts: [] }));
       });
     });
     await new Promise<void>((r) => model.listen(0, "127.0.0.1", r));
     process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${(model.address() as any).port}`;
     dir = await mkdtemp(join(tmpdir(), "strut-acp-job-"));
     await writeFile(join(dir, "job-agent.cjs"), JOB_AGENT);
-    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, orchestrator: { wake: false }, builder: false });
+    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, builder: false });
     await strut.listen(0, "127.0.0.1");
   });
   after(async () => {
+    // Every run in flight first (a job a turn started, a wake): its teardown
+    // still writes under `dir`. /runs/active is the controllers' own list.
+    for (let i = 0; i < 1500; i++) {
+      const active = (await (await strut.app.request("/runs/active")).json()) as unknown[];
+      if (!active.length) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
     await strut.close();
     model.close();
     await rm(dir, { recursive: true, force: true });
@@ -441,6 +456,17 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     throw new Error(`run ${runId} never settled`);
   };
   const sent = async (out: string) => (await readFile(join(dir, out), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+  const until = async <T>(what: string, find: () => Promise<T | undefined>): Promise<T> => {
+    for (let i = 0; i < 1500; i++) {
+      const v = await find().catch(() => undefined);
+      if (v !== undefined) return v;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`never: ${what}`);
+  };
+  /** Strut's turn lines of a thread. */
+  const lines = async (session: string) =>
+    (await readFile(join(dir, "sessions", encodeURIComponent(session), "turns.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
 
   it("job with `input.agent`: one agent step hands it the turn, with the job's tools and reply; the system prompt opens its thread once", async () => {
     const first = await launch("job", { prompt: "fix the bug", agent: agent("job.jsonl") }, "fix-1");
@@ -492,5 +518,57 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     for (const t of ["job_start", "job_continue", "final_answer"]) assert.ok(one.tools.includes(t), t);
     assert.match(one.prompt, /how is the bug fix going\?$/);
     assert.deepEqual(one.blocks, ["text", "image", "resource_link"], "the person's screenshot, shown and linked");
+  });
+
+  it("a job's next turn keeps its agent: job/continue carries the agent, its mode and model, and the agent's thread goes on", async () => {
+    const first = await launch("job", { prompt: "fix the bug", agent: agent("keep.jsonl"), mode: "plan", model: "m1" }, "fix-4");
+    assert.equal(first.summary.status, "success", JSON.stringify(first.summary.error));
+    // The person's conversation, on strut's own agent, sends the job its next message.
+    script.push({ name: "job_continue", input: { job: "fix-4", prompt: "go on" } });
+    const orch = await launch("orchestrator", { prompt: "go on with fix-4", session: "carol/chat-1" });
+    assert.equal(orch.summary.status, "success", JSON.stringify(orch.summary.error));
+    const next = await until("the job's second turn", async () => {
+      const run = (await readJobRecord(jobRoot(dir, "fix-4")))?.runs?.[1];
+      return run && (await store.getRunSummary("job", run.runId)) ? run.runId : undefined;
+    });
+    assert.equal((await store.getRunSummary("job", next))?.status, "success");
+    const start = (await store.getRunEvents("job", next)).find((e) => e.type === "run.start");
+    assert.deepEqual(
+      [start?.input?.["agent"], start?.input?.["mode"], start?.input?.["model"]],
+      [agent("keep.jsonl"), "plan", "m1"],
+      "the newest turn's agent, mode and model",
+    );
+    const [, two] = await sent("keep.jsonl");
+    assert.match(two.prompt, /Your job id: fix-4\. go on$/);
+    assert.doesNotMatch(two.prompt, /You are working on a JOB/, "the agent's own thread: its opening went once");
+    assert.deepEqual(
+      (await lines("fix-4")).map((l) => [l.provider, l.count, l.job]),
+      [["acp", 0, "fix-4"], ["acp", 0, "fix-4"]],
+      "strut's thread of the job has a line per turn, and no messages: the agent keeps them",
+    );
+  });
+
+  it("a wake is a turn of the conversation's agent: the job's end goes to it, and its line counts toward the wake's cap", async () => {
+    const turn = await launch("orchestrator", { prompt: "START A JOB to look into it", session: "dave/chat-1", agent: agent("wake.jsonl") }, undefined, { wake: true });
+    assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
+    const [one, two] = await until("the wake's turn", async () => {
+      const got = await sent("wake.jsonl");
+      return got.length === 2 ? got : undefined;
+    });
+    assert.equal(one.started, "ok", "the person's turn started a job, which strut's own agent did");
+    assert.match(two.prompt, /Strut's own did it\./, "the job's reply reached the conversation's agent");
+    const turns = await until("the wake's line", async () => {
+      const got = await lines("dave/chat-1");
+      return got.length === 2 ? got : undefined;
+    });
+    assert.deepEqual(turns.map((t) => [t.provider, t.count, !!t.wake]), [["acp", 0, false], ["acp", 0, true]]);
+    assert.equal(trailingWakes(turns), 1, "what the wake's cap counts");
+    const wake = await store.getRunEvents("orchestrator", turns[1].runId);
+    assert.equal(wake.find((e) => e.type === "run.start")?.input?.["agent"], agent("wake.jsonl"));
+    // The wake is done with once its turn ends: nothing queued, none in flight.
+    await until("the wake's turn to end", async () => {
+      const f = JSON.parse(await readFile(join(dir, "wakes", `${encodeURIComponent("dave/chat-1")}.json`), "utf8"));
+      return !f.turn && !f.queued.length ? true : undefined;
+    });
   });
 });

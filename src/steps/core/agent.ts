@@ -805,7 +805,7 @@ const hasProviderExecutedCall = (m: any): boolean =>
  * the thread cannot take. Every refusal releases the lock.
  *
  *  - `session_mismatch:` — whether calls go through a gateway is fixed by
- *    the first turn: the gateway cannot round-trip the native web tools a
+ *    the first turn that left messages: the gateway cannot round-trip the native web tools a
  *    direct turn may have used. The provider may change: each provider's
  *    converter drops the thinking it cannot verify, and the thread keeps it
  *    for its own. Not when a turn on another provider left that provider's
@@ -833,8 +833,11 @@ export async function openSession(
   // when the run ends, or the thread's next turn is `session_busy:` until a
   // restart. A no-op once the step released it itself.
   ctx?.onRunEnd?.(() => session.release());
-  const first = session.turns[0];
-  const last = session.turns[session.turns.length - 1];
+  // A turn a coding agent took over ACP (`agent`) left a line and no
+  // messages: it fixed nothing about the thread strut replays.
+  const replayed = session.turns.filter((t) => t.count > 0);
+  const first = replayed[0];
+  const last = replayed[replayed.length - 1];
   let refusal = "";
   // Only what is still replayed counts: a compaction leaves the rest behind.
   const native = session.turns.find(
@@ -1000,6 +1003,12 @@ const NOT_PASSED = ["secretsEnv", "sshKeys"];
  * them: a link to each, and an image shown when the agent takes images.
  * Each input in LOOP_ONLY or NOT_PASSED that the step was given (anything
  * but its default) is named in a `note` event before the turn.
+ * With `session`, the turn holds strut's thread of that name, as strut's own
+ * agent does (a second turn is `session_busy:`), and a turn that succeeds
+ * commits a line to it with no messages: the agent keeps the conversation
+ * itself. The line is what strut reads of a thread's turns: the wake's
+ * anchor and its cap (src/wake.ts), the Recent Work hash (`tags`), the jobs
+ * and files of its turns.
  * The output is acp/prompt's with `result` and `session` as this step's
  * own, so a workflow reads one step either way. A scripted turn (`reply`)
  * calls no model, so no agent either: the agent's thread never hears of it.
@@ -1025,24 +1034,53 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
     await emit({ type: "step.end", path, stepType: "note", output: `On ${cfg.agent} over ACP, this step ${said.filter(Boolean).join(" and ")}.` });
   }
   const { default: acp } = await import("../lib/acp/prompt.js");
-  const out = await acp.run(
-    acp.input.parse({
-      agent: cfg.agent,
-      cwd,
-      prompt: cfg.prompt,
-      session: cfg.session,
-      mode: cfg.mode,
-      model: cfg.model,
-      agentTools: cfg.agentTools,
-      approve: cfg.approve,
-      mcp: cfg.mcp,
-      schema: cfg.schema,
-      opening: cfg.system,
-      attachments: cfg.attachments,
-    }),
-    ctx,
-  );
-  return { ...out, result: out.object !== undefined ? JSON.stringify(out.object) : out.text, ...session };
+  const sessions = cfg.session ? (ctx.services as { sessions?: SessionsCapability } | undefined)?.sessions : undefined;
+  const thread = sessions ? await sessions.open(cfg.session, { runId: ctx.runId, path: ctx.path }) : undefined;
+  // A turn the runner stopped waiting on never reaches the `finally`.
+  if (thread) ctx.onRunEnd?.(() => thread.release());
+  try {
+    const out = await acp.run(
+      acp.input.parse({
+        agent: cfg.agent,
+        cwd,
+        prompt: cfg.prompt,
+        session: cfg.session,
+        mode: cfg.mode,
+        model: cfg.model,
+        agentTools: cfg.agentTools,
+        approve: cfg.approve,
+        mcp: cfg.mcp,
+        schema: cfg.schema,
+        opening: cfg.system,
+        attachments: cfg.attachments,
+      }),
+      ctx,
+    );
+    if (thread) {
+      await thread.commit({
+        system: cfg.system,
+        messages: [],
+        record: {
+          workflow: workflowOf(ctx),
+          runId: ctx.runId,
+          path: ctx.path,
+          ...(ctx.actor ? { actor: ctx.actor } : {}),
+          ...(ctx.principal ? { principal: ctx.principal } : {}),
+          ...(ctx.job ? { job: ctx.job } : {}),
+          ...(cfg.attachments === true && ctx.attachments?.length ? { attachments: ctx.attachments } : {}),
+          ...(ctx.wake ? { wake: true as const } : {}),
+          ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+          provider: "acp",
+          model: cfg.agent,
+          routed: false,
+          ...(typeof out.cost === "number" ? { cost: out.cost } : {}),
+        },
+      });
+    }
+    return { ...out, result: out.object !== undefined ? JSON.stringify(out.object) : out.text, ...session };
+  } finally {
+    thread?.release();
+  }
 }
 
 const agentStep = defineStep({

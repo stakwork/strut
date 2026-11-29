@@ -412,17 +412,27 @@ index. A change in this area updates this file, not AGENTS.md.
   acp/prompt's (`text`, `object?`, `stopReason`, `artifacts`, `denied`,
   `ask?`, `toolCalls`, `cost?`) with `result` (the object's JSON, else the
   text) and `session: { id }` as the step's own, so a workflow reads one
-  step either way; no `usage` and no thread line in strut's session
-  store, which an ACP thread is not in. A scripted turn (`reply`) calls no
-  agent: it returns the reply and commits nothing. A sub-agent (the step
+  step either way; no `usage`. With `session`, the turn holds strut's
+  thread of that name, as strut's own agent does (a second turn on it is
+  `session_busy:`), and one that succeeds commits a turn line with no
+  messages (`provider: "acp"`, `model` the agent, `wake`, `tags`, `job`,
+  the launch's files): the agent keeps the conversation, and the line is
+  what strut reads of a thread's turns: the wake's anchor and cap
+  (docs/jobs.md "ONE WAKE"), the Recent Work hash, the job's threads.
+  `openSession` skips such lines when a later turn on strut's own agent
+  checks the thread (gateway or direct, a full window). A scripted turn
+  (`reply`) calls no agent: it returns the reply and commits nothing. A sub-agent (the step
   called as a tool) cannot take `agent`: the model would be choosing a
   command line strut runs. The step never reads the launch's input itself:
   a workflow passes it, as job.yaml, orchestrator.yaml and builder.yaml do
   with `agent: "{{ input.agent }}"` (docs/jobs.md). The run's events are
   the record of such a turn (its tool calls and prose), not a model
-  transcript. Tests: `src/steps/lib/acp/tools.test.ts` (the step against
-  the stand-in agents, and the job and the orchestrator launched with and
-  without `input.agent`).
+  transcript. A job's next turn that strut launches (`job/continue`, a
+  follow-up, a PR fix) keeps the agent (`CARRIED_INPUTS`, docs/jobs.md),
+  and a wake runs on the agent the person's latest turn ran on. Tests:
+  `src/steps/lib/acp/tools.test.ts` (the step against the stand-in agents,
+  the job and the orchestrator launched with and without `input.agent`, a
+  job continued by a conversation, and a wake on an ACP conversation).
 
 ## Files
 
