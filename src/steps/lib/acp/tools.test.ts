@@ -1,5 +1,6 @@
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,9 @@ import { defineStep } from "../../../core.js";
 import { createRegistry } from "../../registry.js";
 import { MemoryRunStore } from "../../../store.js";
 import type { ProposalsCapability } from "../../../proposals.js";
+import { standInMcp } from "../../../test-util/mcp-server.js";
 import acpStep from "./prompt.js";
+import agentStep from "../../core/agent.js";
 
 // strut's tools for an ACP agent (plans/agent-containers.md §8): built as
 // the agent step builds them, served over MCP at a door for the turn, opened
@@ -22,8 +25,9 @@ import acpStep from "./prompt.js";
  * session/prompt it asks permission for a strut tool and another server's,
  * as Claude Code's adapter asks (kind "other", `mcp__<server>__<tool>`),
  * calls the first server's tools in order — with a wrong token first — and
- * writes what it saw to turn.json in its folder. Without FAKE_NO_HTTP it
- * says it takes HTTP MCP servers.
+ * writes what it saw to turn.json in its folder: the prompt, the tools, and
+ * GITHUB_TOKEN in its own environment. Without FAKE_NO_HTTP it says it
+ * takes HTTP MCP servers.
  */
 const FAKE_AGENT = `
 const fs = require("node:fs");
@@ -56,14 +60,15 @@ rl.on("line", async (line) => {
   }
   if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
   if (m.method === "session/prompt") {
-    const out = { servers };
+    const out = { servers, prompt: m.params.prompt[0].text, secret: process.env.GITHUB_TOKEN ?? null };
     const s = servers[0];
     if (s) {
       out.askStrut = await ask({ toolCallId: "p1", title: "mcp__strut__dev_write", kind: "other", name: "mcp__strut__dev_write" });
       out.askOther = await ask({ toolCallId: "p2", title: "mcp__elsewhere__dev_write", kind: "other" });
       out.badToken = (await mcp(s, "tools/list", {}, "Bearer nope")).status;
       out.init = (await mcp(s, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } })).result.instructions;
-      out.tools = (await mcp(s, "tools/list", {})).result.tools.map((t) => t.name);
+      out.toolDefs = (await mcp(s, "tools/list", {})).result.tools;
+      out.tools = out.toolDefs.map((t) => t.name);
       out.write = (await mcp(s, "tools/call", { name: "dev_write", arguments: { name: "a" } })).result;
       out.ask = (await mcp(s, "tools/call", { name: "dev_ask", arguments: { name: "b", rationale: "the person asked" } })).result;
       out.missing = (await mcp(s, "tools/call", { name: "final_answer", arguments: {} })).result;
@@ -220,10 +225,91 @@ describe("acp/prompt: strut's tools over MCP", () => {
     const { seen } = await turn({});
     assert.deepEqual(seen.servers, []);
   });
+
+  // The `agent` step with `agent` set (plans/agent-containers.md §9.1): the
+  // same turn, through acp/prompt's own code.
+  const agentTurn = async (cfg: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+    const events: any[] = [];
+    const out = (await agentStep.run(
+      (agentStep.input as any).parse({ agent: `${process.execPath} ${agentFile}`, cwd: dir, system: "SYSTEM", prompt: "go", mode: "auto", ...cfg }),
+      { runId: "r1", path: "wf/work", scope: {}, input: {}, emit: async (e: any) => void events.push(e), services: strut.services, registry: strut.getRegistry(), actor: "alice", ...more } as any,
+    )) as any;
+    const seen = JSON.parse(await readFile(join(dir, "turn.json"), "utf8"));
+    return { out, seen, events };
+  };
+
+  it("the agent step with `agent` hands it the turn: acp/prompt's tools, object from final_answer, `system` opening the thread", async () => {
+    const grants = { agentTools: ["dev/write", "dev/ask"], approve: ["dev/ask"], schema: SCHEMA, mode: "edit" };
+    const acp = await turn(grants);
+    const { out, seen, events } = await agentTurn(grants);
+    assert.deepEqual(seen.tools, ["dev_write", "dev_ask", "final_answer"]);
+    assert.deepEqual(seen.toolDefs, acp.seen.toolDefs, "the same tools as acp/prompt's: names, descriptions, schemas");
+    assert.equal(seen.askOther, "no", "in its `mode`");
+    assert.deepEqual(asked, [], "a tool in approve records a proposal, as there");
+    assert.equal(seen.prompt, "SYSTEM\n\ngo", "ACP has no system prompt: it opens the thread's first message");
+    assert.equal(acp.seen.prompt, "go");
+    // The output workflows read from an agent step, either way.
+    assert.deepEqual(out.object, { text: "done", n: 2 });
+    assert.equal(out.result, JSON.stringify({ text: "done", n: 2 }));
+    assert.equal(out.text, "All done.");
+    assert.equal(out.stopReason, "end_turn");
+    const call = events.find((e) => e.type === "step.end" && e.stepType === "tool:dev_write");
+    assert.match(call?.path ?? "", /^wf\/work\/\d{3}-dev_write$/, "a run event per call, under the step");
+    assert.ok(!events.some((e) => e.stepType === "note"), "nothing set that it ignores: no note");
+  });
+
+  it("what only strut's own loop reads is ignored, and secretsEnv, sshKeys and the prompt's files are not passed: a note in the run's events says which", async () => {
+    await strut.secretStore.set("GITHUB_TOKEN", "ghp_not-for-the-agent-123");
+    const { out, seen, events } = await agentTurn({
+      session: "thread-a",
+      maxSteps: 5,
+      cacheTtl: "1h",
+      toolFilter: ["none"],
+      reasoning: "medium",
+      secretsEnv: ["GITHUB_TOKEN"],
+      sshKeys: ["SSH_KEY"],
+      attachments: ["photo.png"],
+    });
+    const notes = events.filter((e) => e.stepType === "note");
+    assert.deepEqual(notes.map((e) => [e.type, e.path]), [["step.start", "wf/work/000-note"], ["step.end", "wf/work/000-note"]], "first, before the turn's own events");
+    assert.equal(
+      notes[1].output,
+      `On ${process.execPath} ${agentFile} over ACP, this step ignores maxSteps, cacheTtl, toolFilter (strut's own loop) and does not pass secretsEnv, sshKeys, attachments to the agent.`,
+      "`reasoning` is at its default: not named",
+    );
+    assert.equal(seen.secret, null, "the secret is not in the agent's environment");
+    assert.equal(out.text, "All done.");
+    assert.deepEqual(out.session, { id: "thread-a" }, "the agent step's own shape");
+  });
+
+  it("`mcp: false` keeps the caller's MCP servers from the agent, as for strut's own", async () => {
+    const hive = await standInMcp([{ name: "lookup", description: "Look a feature up.", call: () => ({ content: [] }) }], { token: "hive-token-1234" });
+    try {
+      const mcp = [{ name: "hive", url: hive.url, token: "hive-token-1234" }];
+      const on = await agentTurn({}, { mcp });
+      assert.deepEqual(on.seen.tools, ["hive_lookup"]);
+      const off = await agentTurn({ mcp: false }, { mcp });
+      assert.deepEqual(off.seen.servers, []);
+    } finally {
+      await hive.close();
+    }
+  });
+
+  it("as a tool, the step takes no `agent`: the model would be choosing a command line strut runs", async () => {
+    await assert.rejects(agentTurn({}, { agentTool: true }), /a sub-agent \(an agent called as a tool\) cannot take an `agent`/);
+  });
+
+  it("a scripted turn (`reply`) calls no agent: the answer is the reply", async () => {
+    const out = await agentStep.run(
+      (agentStep.input as any).parse({ agent: "/no/such/agent", cwd: dir, system: "s", prompt: "p", session: "conv-1", schema: SCHEMA, reply: { text: "On it." } }),
+      { runId: "r1", path: "wf/turn", scope: {}, input: {}, emit: async () => {}, services: strut.services, registry: strut.getRegistry() } as any,
+    );
+    assert.deepEqual(out, { result: JSON.stringify({ text: "On it." }), object: { text: "On it." }, text: "", session: { id: "conv-1" } });
+  });
 });
 
 /**
- * A stand-in for the `job` workflow's `local` step: it loads sessions, and
+ * A stand-in for a workflow's turn on an ACP agent: it loads sessions, and
  * on each prompt lists strut's tools, answers through final_answer, and
  * appends what it was sent to the file its command line names.
  */
@@ -247,66 +333,131 @@ rl.on("line", async (line) => {
   if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
-    const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes", path: "notes.md" }] } });
+    const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }] } });
     fs.appendFileSync(OUT, JSON.stringify({ prompt: m.params.prompt[0].text, tools, answered: !answer.isError }) + "\\n");
     return send({ id: m.id, result: { stopReason: "end_turn" } });
   }
 });
 `;
 
-describe("the job workflow's local agent", () => {
+/** A stand-in Anthropic endpoint for strut's own agent: every request is
+ *  answered with a final_answer call. */
+const sse = (o: any) => `event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`;
+const finalAnswer = (input: unknown) =>
+  sse({
+    type: "message_start",
+    message: { id: "msg_1", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } },
+  }) +
+  sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "final_answer", input: {} } }) +
+  sse({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } }) +
+  sse({ type: "content_block_stop", index: 0 }) +
+  sse({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 20 } }) +
+  sse({ type: "message_stop" });
+
+describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md §9.1)", () => {
   let dir = "";
   let strut: Strut<Record<string, unknown>>;
+  let model: http.Server;
+  const requests: any[] = [];
   const store = new MemoryRunStore();
-  let savedKey: string | undefined;
+  const ENV = ["STRUT_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "AI_SDK_LOG_WARNINGS"];
+  let saved: Record<string, string | undefined> = {};
   before(async () => {
-    savedKey = process.env["STRUT_API_KEY"];
+    saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
     delete process.env["STRUT_API_KEY"];
+    process.env["ANTHROPIC_API_KEY"] = "test-key";
+    process.env["AI_SDK_LOG_WARNINGS"] = "false";
+    model = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        requests.push(JSON.parse(raw));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(finalAnswer({ text: "Strut's own did it.", artifacts: [] }));
+      });
+    });
+    await new Promise<void>((r) => model.listen(0, "127.0.0.1", r));
+    process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${(model.address() as any).port}`;
     dir = await mkdtemp(join(tmpdir(), "strut-acp-job-"));
     await writeFile(join(dir, "job-agent.cjs"), JOB_AGENT);
-    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, orchestrator: false, builder: false });
+    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, orchestrator: { wake: false }, builder: false });
     await strut.listen(0, "127.0.0.1");
   });
   after(async () => {
     await strut.close();
+    model.close();
     await rm(dir, { recursive: true, force: true });
-    if (savedKey !== undefined) process.env["STRUT_API_KEY"] = savedKey;
+    for (const k of ENV) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k]!;
+    }
   });
 
-  const turn = async (input: Record<string, unknown>) => {
-    const res = await strut.app.request("/workflows/job/run", {
+  const agent = (out: string) => `${process.execPath} ${join(dir, "job-agent.cjs")} ${join(dir, out)}`;
+  const launch = async (workflow: string, input: Record<string, unknown>, job?: string) => {
+    const res = await strut.app.request(`/workflows/${workflow}/run`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ input: { agent: `${process.execPath} ${join(dir, "job-agent.cjs")} ${join(dir, "sent.jsonl")}`, ...input }, job: "fix-1" }),
+      body: JSON.stringify({ input, ...(job ? { job } : {}) }),
     });
     assert.equal(res.status, 202, await res.clone().text());
     const { runId } = (await res.json()) as { runId: string };
     for (let i = 0; i < 1500; i++) {
-      const summary = await store.getRunSummary("job", runId);
-      if (summary) return summary;
+      const summary = await store.getRunSummary(workflow, runId);
+      if (summary) return { summary, events: await store.getRunEvents(workflow, runId) };
       await new Promise((r) => setTimeout(r, 10));
     }
     throw new Error(`run ${runId} never settled`);
   };
-  const sent = async () => (await readFile(join(dir, "sent.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+  const sent = async (out: string) => (await readFile(join(dir, out), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
 
-  it("gets the work step's tools and reply, and the pages open its thread once, and again when the kind changes", async () => {
-    const first = await turn({ prompt: "fix the bug" });
-    assert.equal(first.status, "success", JSON.stringify(first.error));
-    assert.deepEqual((first.output as any).text, "Fixed it.");
-    assert.deepEqual((first.output as any).artifacts?.map((a: any) => a.id), ["notes"]);
-    const [one] = await sent();
+  it("job with `input.agent`: one agent step hands it the turn, with the job's tools and reply; the system prompt opens its thread once", async () => {
+    const first = await launch("job", { prompt: "fix the bug", agent: agent("job.jsonl") }, "fix-1");
+    assert.equal(first.summary.status, "success", JSON.stringify(first.summary.error));
+    assert.equal((first.summary.output as any).text, "Fixed it.");
+    assert.deepEqual((first.summary.output as any).artifacts?.map((a: any) => a.id), ["notes"]);
+    assert.deepEqual((first.summary.output as any).session, { id: "fix-1" });
+    const [one] = await sent("job.jsonl");
     assert.equal(one.answered, true);
     for (const t of ["job_status", "meta_list_workflows", "package_install", "final_answer"]) assert.ok(one.tools.includes(t), t);
-    assert.match(one.prompt, /The kinds of work a job agent has a way to do here/, "the Job page opens the thread");
+    assert.match(one.prompt, /^You are working on a JOB with a person/, "the job's mechanics (`system`) open the thread");
+    assert.match(one.prompt, /The kinds of work a job agent has a way to do here/, "and the Job page with them");
     assert.match(one.prompt, /Your job id: fix-1\. fix the bug$/);
+    // What only strut's own loop reads, and the SSH key, are named in the run's events.
+    const note = first.events.find((e) => e.type === "step.end" && e.stepType === "note");
+    assert.equal(note?.path, "job/work/000-note");
+    assert.match(String(note?.output), /ignores maxSteps, cacheTtl \(strut's own loop\) and does not pass sshKeys to the agent\.$/);
 
-    await turn({ prompt: "and the other one" });
-    const [, two] = await sent();
-    assert.equal(two.prompt, "Your job id: fix-1. and the other one", "the thread has the pages already");
+    await launch("job", { prompt: "and the other one", agent: agent("job.jsonl") }, "fix-1");
+    const [, two] = await sent("job.jsonl");
+    assert.doesNotMatch(two.prompt, /You are working on a JOB|The kinds of work a job agent/, "the thread has them already");
+    assert.match(two.prompt, /Your job id: fix-1\. and the other one$/);
 
-    await turn({ prompt: "now research it", kind: "Research" });
-    const [, , three] = await sent();
-    assert.match(three.prompt, /The kinds of work a job agent has a way to do here/, "a new kind opens them again");
+    await launch("job", { prompt: "now build it", kind: "Workflow Builder", agent: agent("job.jsonl") }, "fix-1");
+    const [, , three] = await sent("job.jsonl");
+    assert.match(three.prompt, /This job is the kind of work below/, "the kind's page heads the prompt, as for strut's own agent");
+    assert.doesNotMatch(three.prompt, /You are working on a JOB/);
+    assert.equal(requests.length, 0, "strut's own agent never ran");
+  });
+
+  it("job without `input.agent`: strut's own agent does the turn, as before", async () => {
+    const before = requests.length;
+    const { summary, events } = await launch("job", { prompt: "fix it yourself" }, "fix-2");
+    assert.equal(summary.status, "success", JSON.stringify(summary.error));
+    assert.equal((summary.output as any).text, "Strut's own did it.");
+    assert.equal(requests.length, before + 1, "one model call");
+    assert.match(JSON.stringify(requests.at(-1).system), /You are working on a JOB/, "the job's system prompt is the model's own");
+    assert.ok(!events.some((e) => e.stepType === "note"));
+  });
+
+  it("orchestrator with `input.agent`: the launch hands the agent its turn, with the orchestrator's tools and reply", async () => {
+    const { summary } = await launch("orchestrator", { prompt: "how is the bug fix going?", session: "alice/chat-1", agent: agent("orch.jsonl") });
+    assert.equal(summary.status, "success", JSON.stringify(summary.error));
+    assert.equal((summary.output as any).text, "Fixed it.");
+    assert.deepEqual((summary.output as any).session, { id: "alice/chat-1" });
+    const [one] = await sent("orch.jsonl");
+    assert.equal(one.answered, true);
+    for (const t of ["job_start", "job_continue", "final_answer"]) assert.ok(one.tools.includes(t), t);
+    assert.match(one.prompt, /how is the bug fix going\?$/);
   });
 });

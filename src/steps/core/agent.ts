@@ -984,13 +984,74 @@ export function bashResult(res: ProcessResult, timeoutMs: number, cancelled: boo
   return `Command execution failed: Error: Command failed (${how}): ${res.stderr || res.stdout || "Unknown error"}`;
 }
 
-export default defineStep({
+/** What only strut's own loop reads: a turn on an ACP agent ignores it. */
+const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
+/** What strut does not hand an agent it doesn't run: a secret, which it
+ *  could not mask out of the agent's own shell before the agent's model
+ *  reads it (plans/agent-containers.md open question 19), and the SSH agent.
+ *  Nor, yet, the files on the prompt (`attachments`): acp/prompt sends text. */
+const NOT_PASSED = ["secretsEnv", "sshKeys"];
+
+/**
+ * The turn on a coding agent over ACP (`agent`, plans/agent-containers.md
+ * §9.1): acp/prompt's own `run`, handed the prompt, the grants, the reply's
+ * shape, the thread, the folder and the model. ACP has no place for a
+ * system prompt, so `system` is the `opening`, the first message of a
+ * thread. Each input in LOOP_ONLY or NOT_PASSED that the step was given
+ * (anything but its default), and `attachments` when there are files, is
+ * named in a `note` event before the turn.
+ * The output is acp/prompt's with `result` and `session` as this step's
+ * own, so a workflow reads one step either way. A scripted turn (`reply`)
+ * calls no model, so no agent either: the agent's thread never hears of it.
+ */
+async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepContext): Promise<Record<string, unknown>> {
+  const session = cfg.session ? { session: { id: cfg.session as string } } : {};
+  if (cfg.reply !== undefined) {
+    if (cfg.schema == null) throw new Error("agent: `reply` scripts a structured answer, so it needs `schema`");
+    const missing = missingRequired(cfg.schema, cfg.reply);
+    if (missing.length) throw new Error(`agent: \`reply\` is missing required field(s): ${missing.join(", ")}`);
+    return { result: JSON.stringify(cfg.reply), object: cfg.reply, text: "", ...session };
+  }
+  const shape = (agentStep.input as unknown as z.ZodObject).shape as Record<string, z.ZodType>;
+  const given = (keys: string[]) => keys.filter((k) => JSON.stringify(cfg[k]) !== JSON.stringify(shape[k]!.safeParse(undefined).data));
+  const ignored = given(LOOP_ONLY);
+  const files = Array.isArray(cfg.attachments) ? cfg.attachments.length > 0 : cfg.attachments === true && !!ctx.attachments?.length;
+  const held = [...given(NOT_PASSED), ...(files ? ["attachments"] : [])];
+  const emit = ctx.emit as unknown as ((e: Record<string, unknown>) => Promise<void>) | undefined;
+  if ((ignored.length || held.length) && emit && ctx.path) {
+    const said = [ignored.length ? `ignores ${ignored.join(", ")} (strut's own loop)` : "", held.length ? `does not pass ${held.join(", ")} to the agent` : ""];
+    // `000`: before the turn's own events, which count from 001.
+    const path = `${ctx.path}/000-note`;
+    await emit({ type: "step.start", path, stepType: "note" });
+    await emit({ type: "step.end", path, stepType: "note", output: `On ${cfg.agent} over ACP, this step ${said.filter(Boolean).join(" and ")}.` });
+  }
+  const { default: acp } = await import("../lib/acp/prompt.js");
+  const out = await acp.run(
+    acp.input.parse({
+      agent: cfg.agent,
+      cwd,
+      prompt: cfg.prompt,
+      session: cfg.session,
+      mode: cfg.mode,
+      model: cfg.model,
+      agentTools: cfg.agentTools,
+      approve: cfg.approve,
+      mcp: cfg.mcp,
+      schema: cfg.schema,
+      opening: cfg.system,
+    }),
+    ctx,
+  );
+  return { ...out, result: out.object !== undefined ? JSON.stringify(out.object) : out.text, ...session };
+}
+
+const agentStep = defineStep({
   type: "agent",
   description:
     `Autonomous tool-using sub-agent (AI SDK ToolLoopAgent) over a working dir: it explores and edits files with built-in tools (repo_overview, fulltext_search, bash, str_replace_based_edit_tool; web_search + web_fetch on any provider — native on anthropic, elsewhere Exa search via EXA_API_KEY plus a guarded HTTP fetch; file_summary when the \`stakgraph\` CLI is on PATH), plus any registry steps exposed through agentTools, and the tools of the MCP servers the run was launched with (\`mcp\`, on by default). ` +
     `Use it for open-ended work a fixed DAG can't express — diagnose and fix a codebase, drive an app, research a question — and always when a hard stop must still produce a deliverable; prefer the loop step for a fixed repeat. ` +
     `Keep arithmetic and format conversion out of its head: expose a tool step for it (e.g. timestamp hh:mm:ss / mm:ss / seconds → seconds, offsets, end times) or return a typed schema that code post-processes. ` +
-    `It returns a free-form report (finalAnswer), a structured object (schema), or the final text. Needs the provider's key (secret store or env), and git + rg on PATH for the built-ins (toolFilter: ['none'] needs neither). Output: { result, object?, steps, usage, cost } (+ messages when returnMessages; + session: { id, turn, offset } when session is set; + stopped: { tool } when a tool ended the turn).\n\n` +
+    `It returns a free-form report (finalAnswer), a structured object (schema), or the final text. Needs the provider's key (secret store or env), and git + rg on PATH for the built-ins (toolFilter: ['none'] needs neither). Output: { result, object?, steps, usage, cost } (+ messages when returnMessages; + session: { id, turn, offset } when session is set; + stopped: { tool } when a tool ended the turn). With \`agent\`, a coding agent over ACP (Claude Code, Codex, …) takes the turn instead, with the same tools and reply shape.\n\n` +
     EXAMPLE,
   input: z.object({
     cwd: z
@@ -1126,6 +1187,16 @@ export default defineStep({
       .describe(
         "ALSO include the full session (`messages`) in the OUTPUT. The session is always recorded on this step's step.end event; this puts it in the data flow too, where it bloats run.json, templates and a parent agent's tool result — turn on only for a fork/sub-agent that needs the transcript as data.",
       ),
+    agent: z
+      .string()
+      .optional()
+      .describe(
+        "Hand THIS TURN to a coding agent over ACP (Agent Client Protocol) instead of strut's own, as acp/prompt's `agent`: a preset (claude, codex, goose, gemini, opencode) or the command line of any ACP agent. It brings its own login, model and tools, and gets the prompt, agentTools, approve, schema (as final_answer: `object` is its last call's input), session, cwd and model (when it offers that one); `system` opens a thread's first message. What only strut's own loop reads (maxSteps, cacheTtl, toolFilter, …) is ignored, and secretsEnv and sshKeys are not passed: the run's events say which. Output: acp/prompt's, with `result` and `session: { id }` as here. Unset or empty: strut's own agent.",
+      ),
+    mode: z
+      .enum(["plan", "edit", "auto"])
+      .optional()
+      .describe("With `agent`: how much it may do, as acp/prompt's `mode`. plan: look only. edit (the default): edit files; commands only inside the agent's own sandbox. auto: anything"),
   }),
   output: z.any(),
   async run(cfg, ctx) {
@@ -1136,13 +1207,6 @@ export default defineStep({
     if (!cfg.cwd && !(artifacts && ctx?.runId)) throw new Error("agent: no artifacts capability in ctx.services — set `cwd`");
     const cwd = cfg.cwd || (await artifacts!.dir(ctx!.runId));
 
-    // Model/provider resolution via aieo (shared with mcp) through strut's
-    // resolver (src/llm.ts): friendly aliases ("sonnet", "grok"), canonical
-    // ids ("openrouter/moonshotai/kimi-k2.6"), provider inference, keys via
-    // the secrets boundary (secret store → env), LLM gateway routing and a
-    // timeout-wrapped fetch. The PROVIDER is needed now (provider-specific
-    // tools below) and is keyless; the key + client are resolved LAST.
-    const { computeSessionCost } = await loadAieo();
     if (cfg.session !== undefined) {
       const problem = idProblem(cfg.session);
       if (problem) throw new Error(`agent: session "${cfg.session}" ${problem}`);
@@ -1150,6 +1214,20 @@ export default defineStep({
       // thread whose name it can guess.
       if (ctx?.agentTool) throw new Error("agent: a sub-agent (an agent called as a tool) cannot take a `session`");
     }
+    // A coding agent over ACP takes the turn instead (plans/agent-containers.md §9.1).
+    if (cfg.agent?.trim()) {
+      // As a tool the MODEL would be choosing it: a command line strut runs.
+      if (ctx?.agentTool) throw new Error("agent: a sub-agent (an agent called as a tool) cannot take an `agent`");
+      return acpAgentTurn(cfg, cwd, ctx);
+    }
+
+    // Model/provider resolution via aieo (shared with mcp) through strut's
+    // resolver (src/llm.ts): friendly aliases ("sonnet", "grok"), canonical
+    // ids ("openrouter/moonshotai/kimi-k2.6"), provider inference, keys via
+    // the secrets boundary (secret store → env), LLM gateway routing and a
+    // timeout-wrapped fetch. The PROVIDER is needed now (provider-specific
+    // tools below) and is keyless; the key + client are resolved LAST.
+    const { computeSessionCost } = await loadAieo();
     // No model named: the deployment's default (STRUT_DEFAULT_MODEL, secret
     // store then env — what a desktop host sets to the connected model). It
     // names its own provider, so a lone `provider` is ignored with it.
@@ -2141,3 +2219,4 @@ export default defineStep({
     }
   },
 });
+export default agentStep;

@@ -1,8 +1,9 @@
 # Agent containers: a sandbox for each run, and Claude Code and other ACP agents in it
 
 > **Status (2026-11-28): proposed. Built: work items 1, the seam
-> (stakwork/strut#947), and 6, strut's tools over MCP (stakwork/strut#949);
-> the rest is not.** Written from a
+> (stakwork/strut#947), 6, strut's tools over MCP (stakwork/strut#949), and
+> 8, any agent turn on an ACP agent (stakwork/strut#PRNUM); the rest is
+> not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
 > ruled on apps, custom steps and a sign-in UI (Decided 17, 18, 21). In
@@ -700,8 +701,10 @@ an `agent` step in a workflow a person wrote.
 - **One switch, on the `agent` step.** When the launch names an agent, the
   `agent` step hands the turn to it, through the same code as
   `acp/prompt`. Otherwise strut's own agent runs it, as now. No workflow
-  copies a branch: job.yaml's `own`, `local` and `result` steps go back
-  to one step, and the other workflows need no change.
+  copies a branch: job.yaml's `own`, `work` and `local` steps go back
+  to one agent step. Each workflow passes its launch's `agent` to its
+  agent step, one line (`agent: "{{ input.agent }}"`): the step never
+  reads the launch's input behind the workflow's back.
 - **What carries over:** the prompt, `agentTools`, `approve`, `schema` (as
   `final_answer`), `session` and the working directory. ACP has no place
   for a system prompt, so `system` opens the first message of a thread,
@@ -919,7 +922,7 @@ isn't protected before it.
    step, job.yaml back to one agent step, and the note for the inputs
    that don't carry over. Out of the order above: it needs item 6 alone,
    so it can land before the containers. Docs: `docs/agent-step.md`,
-   `docs/jobs.md`.
+   `docs/jobs.md`. **Built** (stakwork/strut#PRNUM).
 
 ## Validation
 

@@ -149,6 +149,8 @@ describe("PUT /public-view: what anyone may run", () => {
     await ws.createWorkflow("graded", `name: graded\nsealed: true\n${WITH_INPUT}steps:\n  - id: say\n    type: log\n    config:\n      message: hi\n`);
     await ws.createWorkflow("wraps-graded", `name: wraps-graded\n${WITH_INPUT}steps:\n  - id: inner\n    type: subflow\n    config:\n      workflow: graded\n`);
     await ws.createWorkflow("asks", `name: asks\n${WITH_INPUT}steps:\n  - id: ask\n    type: llm\n    config:\n      prompt: "{{ input.q }}"\n`);
+    // No built-ins, but the turn goes to a coding agent the launch names: a shell for whoever launches it.
+    await ws.createWorkflow("handsoff", `name: handsoff\n${WITH_INPUT}steps:\n  - id: turn\n    type: agent\n    config:\n      system: s\n      prompt: p\n      toolFilter: [none]\n      agent: "{{ input.q }}"\n`);
     await ws.createWorkflow("acts", `name: acts\n${WITH_INPUT}steps:\n  - id: w\n    type: test/write\n    config: {}\n  - id: sh\n    type: exec\n    config:\n      cmd: echo\n`);
     await ws.createWorkflow("asks-person", `name: asks-person\n${WITH_INPUT}steps:\n  - id: ask\n    type: human\n    config:\n      task: review\n`);
     await ws.createWorkflow("wraps-person", `name: wraps-person\n${WITH_INPUT}steps:\n  - id: inner\n    type: subflow\n    config:\n      workflow: asks-person\n`);
@@ -265,6 +267,7 @@ describe("PUT /public-view: what anyone may run", () => {
     assert.equal(asks.body["wallet"], false);
     assert.equal(asks.body["gateway"], false);
     assert.deepEqual((await get("workflow=acts")).body["can"], { spends: false, acts: true, code: true });
+    assert.deepEqual((await get("workflow=handsoff")).body["can"], { spends: true, acts: false, code: true });
     assert.equal((await get("workflow=noinput")).body["input"], false);
     assert.deepEqual((await get("step=test/write")).body["can"], { spends: false, acts: true, code: false });
     assert.equal((await get("workflow=gone")).status, 404);

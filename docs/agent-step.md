@@ -384,8 +384,45 @@ index. A change in this area updates this file, not AGENTS.md.
   bound (loopback for every interface: the agent runs on this machine),
   else `STRUT_PUBLIC_URL`; with neither, none opens. Not for an ACP agent:
   the checklist notes and the withStop marker, which act on strut's own
-  loop. Tests: `src/steps/lib/acp/tools.test.ts` (a stand-in agent calls
-  the tools over HTTP; the `job` workflow's `local` step end to end).
+  loop. `mcp: false` leaves the run's MCP servers out, as the `agent`
+  step's does. Tests: `src/steps/lib/acp/tools.test.ts` (a stand-in agent
+  calls the tools over HTTP).
+
+- **Any agent turn on an ACP agent** (`agent` on the `agent` step,
+  plans/agent-containers.md §9.1). Set, it names a coding agent as
+  acp/prompt's `agent` does (a preset, or any ACP command line), and the
+  step hands it the turn through acp/prompt's own `run`, before resolving
+  a model: one turn's code for both. Carried over: `prompt`, `agentTools`,
+  `approve`, `mcp`, `schema` (as `final_answer`; `object` is its last
+  call's input), `session`, the working directory, `model` (set when the
+  agent offers that id) and `mode` (plan | edit | auto, as acp/prompt's,
+  default edit; strut's own agent has no use for it). ACP has no place for
+  a system prompt, so `system` is acp/prompt's `opening`: it heads a
+  thread's first message, and later turns don't send it, as a thread
+  keeps its first turn's system prompt. Ignored, as strut's own loop's:
+  `maxSteps`, `cacheTtl`, `toolFilter`, `reasoning`, `retain`, `stream`,
+  `bashTimeoutMs`, `provider`, `finalAnswer`, `returnMessages`. Not
+  passed: `secretsEnv`, since strut can't mask a secret out of what the
+  agent's own shell prints before its model reads it (the agent can still
+  use a secret through a strut tool), `sshKeys`, and the files on the
+  prompt (`attachments`: acp/prompt sends text). Each of those the step was
+  given (anything but its default; `attachments` when there are files) is
+  named in one `note` event, `<path>/000-note`, before the turn's own
+  events. The output is
+  acp/prompt's (`text`, `object?`, `stopReason`, `artifacts`, `denied`,
+  `ask?`, `toolCalls`, `cost?`) with `result` (the object's JSON, else the
+  text) and `session: { id }` as the step's own, so a workflow reads one
+  step either way; no `usage` and no thread line in strut's session
+  store, which an ACP thread is not in. A scripted turn (`reply`) calls no
+  agent: it returns the reply and commits nothing. A sub-agent (the step
+  called as a tool) cannot take `agent`: the model would be choosing a
+  command line strut runs. The step never reads the launch's input itself:
+  a workflow passes it, as job.yaml, orchestrator.yaml and builder.yaml do
+  with `agent: "{{ input.agent }}"` (docs/jobs.md). The run's events are
+  the record of such a turn (its tool calls and prose), not a model
+  transcript. Tests: `src/steps/lib/acp/tools.test.ts` (the step against
+  the stand-in agents, and the job and the orchestrator launched with and
+  without `input.agent`).
 
 ## Files
 
@@ -409,4 +446,4 @@ the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serve
 
 ### `src/steps/lib/acp/`
 
-acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, goose acp, gemini --experimental-acp, opencode acp) or any ACP command line; the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. `agentTools`, `approve` and `schema`: strut's tools and the reply's shape over MCP for the turn ("An ACP agent gets strut's tools over MCP", above). `opening`: text before the prompt on a thread's first turn (a session the agent starts afresh; every turn without `session`), and again when `openingKey` differs from the one the session record keeps. Output { text, object? (final_answer's last input), session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. The `job` workflow runs it in place of `agent` when the launch names `input.agent`, with the `work` step's tools, reply and pages (docs/jobs.md)
+acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, goose acp, gemini --experimental-acp, opencode acp) or any ACP command line; the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. `agentTools`, `approve` and `schema`: strut's tools and the reply's shape over MCP for the turn ("An ACP agent gets strut's tools over MCP", above). `opening`: text before the prompt on a thread's first turn (a session the agent starts afresh; every turn without `session`), and again when `openingKey` differs from the one the session record keeps. Output { text, object? (final_answer's last input), session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. `mcp` (default true): the run's MCP servers among the tools, as the agent step's. The `agent` step runs this step's `run` when it is handed an `agent` ("Any agent turn on an ACP agent", above): that is how a workflow's turn reaches one (docs/jobs.md)

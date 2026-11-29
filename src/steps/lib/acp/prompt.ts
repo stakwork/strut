@@ -28,9 +28,10 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   the refusals come back as `denied` plus an `ask`, so a host can offer
  *   to rerun the turn with more room.
  * - `agentTools`, `approve`: strut's own tools, built as the `agent` step
- *   builds them (src/agent-tools.ts) with the run's MCP servers, and served
- *   to the agent over MCP for this turn (src/turn-doors.ts): they run in
- *   strut, as the run's person; those in `approve` record a proposal.
+ *   builds them (src/agent-tools.ts) with the run's MCP servers (unless
+ *   `mcp: false`), and served to the agent over MCP for this turn
+ *   (src/turn-doors.ts): they run in strut, as the run's person; those in
+ *   `approve` record a proposal.
  * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
  *   what the agent last called it with.
  * - `opening`: what a thread starts from, before the first turn's prompt,
@@ -39,6 +40,9 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  * Each tool call is a `step.start`/`step.end` under this step's path, and
  * each stretch of the agent's prose a `message` pair, so a run's event
  * stream reads as the conversation as it happens.
+ *
+ * The `agent` step runs this step's `run` when it is handed an `agent`
+ * (plans/agent-containers.md §9.1): one turn's code for both.
  */
 
 /** Pinned adapter versions: an unpinned `npx -y` reuses whatever is cached. */
@@ -171,6 +175,10 @@ export default defineStep({
       .array(z.string())
       .default([])
       .describe("those among agentTools the person decides first, as the agent step's `approve`: a call records a proposal and does not run"),
+    mcp: z
+      .boolean()
+      .default(true)
+      .describe("the run's MCP servers (the caller's, `POST …/run { mcp }`) among strut's tools for the agent, as the agent step's `mcp`; `false` leaves them out, for the agent and for what it launches through its tools"),
     schema: z
       .any()
       .optional()
@@ -333,7 +341,7 @@ export default defineStep({
     let door: TurnDoor | undefined;
     let closeMcp: (() => Promise<void>) | undefined;
     const serveTools = async (http: boolean): Promise<unknown[]> => {
-      if (!cfg.agentTools.length && !ctx.mcp?.length && cfg.schema == null) return [];
+      if (!cfg.agentTools.length && !(cfg.mcp && ctx.mcp?.length) && cfg.schema == null) return [];
       const doors = (ctx.services as { turnDoors?: TurnDoorsCapability } | undefined)?.turnDoors;
       if (!http) {
         console.warn(`[acp/prompt] ${cmd} takes no HTTP MCP server (mcpCapabilities.http): it gets none of strut's tools`);
@@ -343,7 +351,7 @@ export default defineStep({
         console.warn("[acp/prompt] this run has no turn doors (ctx.services.turnDoors): the agent gets none of strut's tools");
         return [];
       }
-      const granted = await grantTools({ agentTools: cfg.agentTools, approve: cfg.approve, mcp: true, ...(cfg.session ? { session: cfg.session } : {}) }, ctx, {
+      const granted = await grantTools({ agentTools: cfg.agentTools, approve: cfg.approve, mcp: cfg.mcp, ...(cfg.session ? { session: cfg.session } : {}) }, ctx, {
         maxChars: () => TOOL_RESULT_MAX_CHARS,
         step: "acp/prompt",
       });

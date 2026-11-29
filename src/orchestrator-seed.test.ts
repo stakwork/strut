@@ -73,6 +73,9 @@ describe("the orchestrator workflow strut ships", () => {
     // The person's own pages are this agent's to follow: their root's docs, and how to open one.
     assert.deepEqual(flow.steps.find((st) => st.id === "personal")!.config, { name: "{{ params.personalConcept }}", tool: "graph_graph_get" });
     const turn = flow.steps.find((st) => st.id === "turn")!.config as Record<string, unknown>;
+    // A launch that names an agent hands it the turn (plans/agent-containers.md §9.1).
+    assert.equal(flow.inputBlock?.["agent"]?.required, false);
+    assert.equal(turn["agent"], "{{ input.agent }}");
     const ask = (turn["schema"] as { properties: { ask: { description: string } } }).properties.ask.description;
     assert.match(ask, /shown under `text`, set apart, so `text` never asks it too/);
     // The person's standing (proposal/standing) heads the turn's message only

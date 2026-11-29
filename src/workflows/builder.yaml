@@ -50,6 +50,7 @@ input:
   prompt: { type: string, description: "What to build, change, test or debug this turn" }
   workspace: { type: string, required: false, description: "This server's slug, the one this build runs on" }
   session: { type: string, required: false, description: "The agent's thread (a session id). Defaults to the job id — one thread across every turn of the build" }
+  agent: { type: string, required: false, description: "A coding agent to take the turn over ACP instead of strut's own: claude, codex, goose, gemini, opencode, or an ACP command line. It uses its own login, model and tools" }
   peer: { type: string, required: false, description: "Build on THAT server instead (a peer's id, as strut/list-peers gives it): this run launches the peer's `builder` under this job id and waits. Unset on the server that does the building" }
 steps:
   - id: dir
@@ -73,6 +74,7 @@ steps:
     depends: here
     when: true
     config:
+      agent: "{{ input.agent }}"
       cwd: "{{ dir.path }}"
       session: "{{ input.session || $job }}"
       cacheTtl: 1h

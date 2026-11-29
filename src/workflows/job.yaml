@@ -13,11 +13,12 @@ name: job
 # the mechanics: the directory, the checkouts, the reply's fields. That
 # page, `params.tools` and `params.system` are the evolvable surface, and a
 # host appends its own grants and prompt section through `createStrut({ job })`.
-# Every step here is strut's own. The turn is done by strut's `agent` step,
-# or — when the launch names an `agent` — by a local coding agent over ACP
-# (acp/prompt: Claude Code, Codex, goose, any ACP command), in the job's
-# directory or the folder the host passes as `cwd`, with the same tools
-# (`params.tools`, over MCP for the turn) and the same reply.
+# Every step here is strut's own. The turn is one `agent` step: strut's own
+# agent, or — when the launch names an `agent` — a coding agent over ACP
+# (Claude Code, Codex, goose, any ACP command) that the step hands the turn
+# to, in the job's directory or the folder the host passes as `cwd`, with
+# the same tools (`params.tools`, over MCP for the turn) and the same reply
+# (plans/agent-containers.md §9.1).
 input:
   prompt: { type: string, description: "What to do this turn" }
   workspace: { type: string, required: false, description: "This server's slug, the one this job runs on. Another server is a peer, @<slug>" }
@@ -73,28 +74,28 @@ steps:
   # at the head of the turn's prompt, and only when it changed since the
   # job's thread last saw it (the turn keeps its hash in `tags`). It needs
   # nothing above, so it runs beside them (a checkout takes longer than its
-  # page steps' 2 s); `own` waits for both.
+  # page steps' 2 s); `work` waits for both.
   - id: recent
     type: context/recent
     depends: []
     config:
       name: "{{ params.recentConcept }}"
       session: "{{ input.session || $job }}"
-  # strut's own agent, unless the launch names a local one.
-  - id: own
-    type: if
-    depends: [kindPage, recent]
-    config:
-      cond: "{{ !input.agent }}"
+  # The turn. With the launch's `agent`, a coding agent over ACP takes it:
+  # its own login, model (the launch's `model`, when it offers that one) and
+  # tools, in `mode`, with strut's tools below over MCP; `system` opens its
+  # thread's first message, and the loop's settings (cacheTtl, maxSteps) and
+  # `sshKeys` don't reach it (the run's events say so).
   - id: work
     type: agent
-    depends: own
-    when: true
+    depends: [kindPage, recent]
     config:
+      agent: "{{ input.agent }}"
+      mode: "{{ input.mode }}"
       cwd: "{{ input.cwd || dir.path }}"
       session: "{{ input.session || $job }}"
       cacheTtl: 1h
-      model: "{{ params.model }}"
+      model: "{{ input.agent ? input.model : params.model }}"
       maxSteps: "{{ params.maxSteps }}"
       # The mechanics (with the host's section), then the `Job` page: the
       # agent's instructions and the kinds of work.
@@ -115,8 +116,8 @@ steps:
       # The person's SSH key, signed with by an agent in strut's process:
       # bash gets SSH_AUTH_SOCK, never the key (ssh/keygen makes it).
       sshKeys: [SSH_KEY]
-      # The reply's shape; the `local` step's too (`*reply`).
-      schema: &reply
+      # The reply's shape.
+      schema:
         type: object
         additionalProperties: false
         required: [text, artifacts]
@@ -150,42 +151,16 @@ steps:
             properties:
               message: { type: string }
               secret: { type: string, description: "A secret this server lacks and the work needs, by NAME (letters, digits, _): the person types its value into a masked box under your question — never into a message — and your next message begins `[secret] NAME stored` (or `[secret] NAME is already set here`). One per turn; `message` says what it is for. Never ask for a value in `text` or `message`, and never say where to add one by hand." }
-  # Or a local coding agent over ACP, with the `work` step's tools and reply:
-  # strut's tools reach it over MCP for the turn (plans/agent-containers.md
-  # §8), and it answers through `final_answer`. Its system prompt is its
-  # own, so the `Job` page, Recent Work and the kind's page open its thread
-  # instead, and come again when the kind changes (`openingKey`).
-  - id: local
-    type: acp/prompt
-    depends: own
-    when: false
-    config:
-      agent: "{{ input.agent }}"
-      cwd: "{{ input.cwd || dir.path }}"
-      session: "{{ input.session || $job }}"
-      mode: "{{ input.mode || 'edit' }}"
-      model: "{{ input.model }}"
-      opening: |-
-        {{ concepts.text }}
-
-        {{ recent.text }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}
-      openingKey: "{{ input.kind }}"
-      prompt: "{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ input.prompt }}"
-      agentTools: "{{ params.tools }}"
-      approve: "{{ params.approve }}"
-      schema: *reply
-  # Whichever ran; the other was skipped and reads as undefined (a ternary
-  # evaluates both sides, so `?.` and `||`). A local agent that never called
+  # What the turn answered. A coding agent over ACP that never called
   # final_answer leaves its text, the files it edited and its mode's ask.
   - id: result
     type: pack
-    depends: [work, local]
     config:
-      text: "{{ work?.object?.text || local?.object?.text || local?.text }}"
-      artifacts: "{{ work?.object?.artifacts || local?.object?.artifacts || local?.artifacts }}"
-      ask: "{{ work?.object?.ask || local?.object?.ask || local?.ask }}"
-      cost: "{{ work?.cost || local?.cost }}"
-      session: "{{ work?.session || local?.session }}"
+      text: "{{ work.object?.text || work.text }}"
+      artifacts: "{{ work.object?.artifacts || work.artifacts }}"
+      ask: "{{ work.object?.ask || work.ask }}"
+      cost: "{{ work.cost }}"
+      session: "{{ work.session }}"
 params:
   model: claude-sonnet-5-5
   maxSteps: 500
