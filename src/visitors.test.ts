@@ -627,7 +627,14 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.match((await call("run/launch", { workflow: "ghost" })).error ?? "", /not open to visitors to run/);
     // Spending and runnable: the public run door, free under its daily cap.
     const paid = await call("run/launch", { workflow: "paid" }, bearer(a.got.token));
-    assert.ok((paid.result as { runId?: string } | undefined)?.runId, JSON.stringify(paid));
+    const paidId = (paid.result as { runId?: string } | undefined)?.runId;
+    assert.ok(paidId, JSON.stringify(paid));
+    // A public run, still for the visitor who signed in: its actor, never who pays.
+    let paidStart = await store.getRunStart("paid", paidId!);
+    for (let i = 0; i < 100 && !paidStart; i++) paidStart = (await new Promise((r) => setTimeout(r, 20)), await store.getRunStart("paid", paidId!));
+    assert.equal(paidStart?.origin, "public");
+    assert.equal(paidStart?.actor, a.got.actor);
+    assert.notEqual(paidStart?.principal, a.got.actor);
     // And an anonymous visitor launches no workflow that is not runnable.
     assert.match((await call("run/launch", { workflow: "score" })).error ?? "", /not open to visitors to run/);
   });

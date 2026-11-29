@@ -2186,6 +2186,8 @@ export async function createStrut<TServices = unknown>(
     canPay: () => payments.canPay(),
     proposal: (id) => readProposal(proposalsRoot(dataDir), id),
     rate: () => payments.rate.read(),
+    // A person's name here, sent with their sign-in at a seller (for showing).
+    nameOf: async (person) => (await people.names([person]))[person]?.name,
     spendRefusal: (control) =>
       runLineage(control).some((c) => noRemoteSpend.has(c))
         ? "spend_refused: a stranger's public run, a run another strut launched without a person's credential, or a run either started never spends the credit this strut server bought (plans/paid-runs.md decision 16)"
@@ -4769,6 +4771,9 @@ export async function createStrut<TServices = unknown>(
           ...(o.maxCostUsd !== undefined ? { maxCostUsd: o.maxCostUsd } : {}),
           ...(o.credit ? { credit: o.credit } : {}),
           ...(o.visitor ? { visitor: o.visitor } : {}),
+          // A signed-in visitor is who the run is for, never who pays
+          // (launchDetached keeps a public run's principal off its actor).
+          ...(o.actor ? { actor: o.actor } : {}),
           ...(o.attachments?.length ? { attachments: o.attachments } : {}),
         });
       },
@@ -8700,7 +8705,10 @@ export async function createStrut<TServices = unknown>(
       const stepHashes = await stepHashesFor(workspace, flow);
       // An admin's first-party app's run sends as Support (§4); no other does.
       const bag = (await sendsAsSupport(extra?.app)) ? { ...services, sphinx } : services;
-      principal ??= await principalFor(flow.name, extra?.actor);
+      // A public run's actor is a stranger who signed in (a key they hold):
+      // who it was for, never who pays. Its principal stays the host's or
+      // the workflow's owner, as for an anonymous one.
+      principal ??= await principalFor(flow.name, isPublic ? undefined : extra?.actor);
       // Once who pays is known: an automation's turn is its owner's. On
       // record before the run starts.
       if (conversation) {
@@ -9042,7 +9050,8 @@ export async function createStrut<TServices = unknown>(
       const start = await store.getRunStart(at.workflow, at.runId).catch(() => null);
       if (!start) return undefined;
       // A host only vouches for who spoke (plans/jamie-in-tribes.md ruling 8).
-      if (start.origin === "peer" || start.origin === "host") return false;
+      // Nor a public run's: a stranger, even one signed in with a key.
+      if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
       if (start.origin === "app") return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
       else if (start.wake && !start.wake.peer) {
@@ -11391,6 +11400,8 @@ export async function createStrut<TServices = unknown>(
                     readBody: async () => ({ body }),
                     scope: visitor ? `visit:${visitor}` : who,
                     ...(visitor ? { visitor } : {}),
+                    // A signed-in visitor is who the run is for, as on the route.
+                    ...(signedIn ? { actor: signedIn } : {}),
                   }),
                 (out) => out.status === 202,
               ),

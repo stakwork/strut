@@ -47,7 +47,7 @@ import { runsPage } from "./runs.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { isPublicRunToken, presentedRunToken, publicRunToken } from "./auth.js";
+import { isPublicRunToken, presentedRunToken, publicRunToken, VISITOR_HEADER, visitorOf } from "./auth.js";
 import { isPriced, runnableReserve } from "./public-runnable.js";
 import { parseAuthorization, tokenRefusal, type VerifiedToken } from "./l402.js";
 import { CREDIT_PURCHASE_MAX_USD, CREDIT_PURCHASE_MIN_USD, type Credit, type CreditRefusal } from "./public-credit.js";
@@ -135,7 +135,7 @@ export interface PublicLaunchDeps {
    *  id the caps minted, with its cap (`RunOptions.maxCostUsd`) and, when
    *  priced, the credit token's id (`run.start.credit`), and the files the
    *  launch carried (an item with `attachments: true`). */
-  launch(flow: Flow, input: unknown, o: { runId: string; maxCostUsd?: number; credit?: string; visitor?: string; attachments?: Attachment[] }): void;
+  launch(flow: Flow, input: unknown, o: { runId: string; maxCostUsd?: number; credit?: string; visitor?: string; actor?: string; attachments?: Attachment[] }): void;
   /** Cancel a live run's tree: 202, or why not (404, 409). */
   cancel(name: string, runId: string): Promise<{ status: 202 | 404 | 409; body: Record<string, unknown> }>;
   /** Launches one visitor address may make a minute (`PUBLIC_LAUNCHES_PER_MINUTE`). */
@@ -174,6 +174,12 @@ export interface PublicLaunchRequest {
   /** A visitor's page's launch: the visit's hash, on the run's `run.start`
    *  (plans/paid-runs.md §10) — what lets that visit read it back. */
   visitor?: string;
+  /** A SIGNED-IN visitor's launch (plans/app-repos.md §5): the actor their
+   *  session names — a key they proved they hold (`p256:…`, `secp:…`). The
+   *  run's `actor`, who it was for and whose name its writes carry; never
+   *  its `principal`, so it gets no secrets and bills nobody new. It also
+   *  scopes a free launch's `key` in place of the address. */
+  actor?: string;
   /** The key a PRICED launch is sent under when its body names none, made
    *  from the input as the workflow's `input:` block parsed it (an agent's
    *  door, src/public-agents.ts): a retry with the same input — fields in
@@ -870,7 +876,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // a visitor's page), else the address.
     const admitted = await launches.runs.admit(item, {
       ...(await launches.workflowCap(name).then((cap) => (cap !== undefined ? { workflowCapUsd: cap } : {}))),
-      ...(typeof key === "string" ? { key, scope: presented ? `token:${presented.tokenId}` : (r.scope ?? who) } : {}),
+      ...(typeof key === "string" ? { key, scope: presented ? `token:${presented.tokenId}` : (r.scope ?? (r.actor ? `actor:${r.actor}` : who)) } : {}),
     });
     if (admitted.ok === "existing") return { status: 202, body: { runId: admitted.runId, token: publicRunToken(name, admitted.runId), existing: true } };
     if (!admitted.ok) return refuse(admitted.status as PublicLaunchOutcome["status"], admitted.error, { "retry-after": String(admitted.retryAfter) });
@@ -921,6 +927,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         ...(admitted.capUsd !== undefined ? { maxCostUsd: admitted.capUsd } : {}),
         ...(presented ? { credit: presented.tokenId } : {}),
         ...(r.visitor ? { visitor: r.visitor } : {}),
+        ...(r.actor ? { actor: r.actor } : {}),
         ...(files.length ? { attachments: files } : {}),
       });
     } catch (err) {
@@ -941,9 +948,22 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   };
 
   app.post("/public/workflows/:name/run", async (c) => {
+    // Who the run is for, when the caller signed in here (plans/app-repos.md
+    // §5): their session as `x-strut-visitor` (beside a credit token in
+    // `Authorization`) or as `Authorization: Bearer`. A visitor token sent
+    // that does not hold — expired, or another server's — is refused, never
+    // run as nobody: the caller meant to be someone, and signs in again.
+    const signedIn = visitorOf(c)?.actor;
+    if (!signedIn && c.req.header(VISITOR_HEADER)) {
+      return c.json(
+        { error: `visitor_session: the ${VISITOR_HEADER} token is not a session of this strut server (expired, or another server's) — sign in again (GET /visitors/challenge, POST /visitors/session)`, code: "visitor_session" },
+        401,
+      );
+    }
     const out = await launch({
       name: c.req.param("name"),
       who: visitorAddress(c),
+      ...(signedIn ? { actor: signedIn } : {}),
       authorization: c.req.header("authorization"),
       // Read only once the cheaper refusals have answered.
       readBody: (max) => readJsonBody(c, max),

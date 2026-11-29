@@ -44,9 +44,21 @@
  * - A remote RUN's token (the seller's receipt, §3) is kept in the seller's
  *   record while a step waits on it, never in the run log, and let go when
  *   the step ends.
+ * - SIGNING IN (a launch's `signIn: true`): the run is for a PERSON here
+ *   (its principal, bound per run by `forPrincipal`), and the seller is
+ *   told who, the way a person signs in to a public app there
+ *   (plans/app-repos.md §5): its challenge signed with a P-256 key this
+ *   strut keeps for that person (method `key`), made at the first sign-in
+ *   and never handed out — one per person, or one per person and seller
+ *   where the seller asks for a key per domain. The key is the identity:
+ *   the seller names them `p256:<key>` every time, and the session it
+ *   answers (30 days) is kept in memory only, signed again when it ends or
+ *   the seller turns it away. The person's name here goes with the sign-in,
+ *   for showing. A run that is for nobody signs in as nobody: it is refused.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, sign as signWithKey } from "node:crypto";
+import { VISITOR_HEADER } from "./auth.js";
 import type { HttpCapability, HttpResponse } from "./capabilities.js";
 import type { SecretStore } from "./secret-store.js";
 import type { Proposal } from "./proposals.js";
@@ -62,6 +74,11 @@ export const ENTITLEMENTS_FILE = "entitlements.json";
 /** Every name in it starts so; the secrets capability answers nothing for
  *  one (env.ts `HIDDEN_FROM_STEPS_PREFIXES`). */
 export const ENTITLEMENT_PREFIX = "ENTITLEMENT_";
+/** A person's sign-in key, in the same file: `ENTITLEMENT_KEY_<sha256>`
+ *  (of the person, and the seller's host where it asks a key per domain). */
+export const IDENTITY_PREFIX = `${ENTITLEMENT_PREFIX}KEY_`;
+/** A seller's session is signed again this long before it ends. */
+export const SESSION_RENEW_MS = 5 * 60_000;
 /** How often `start()` claims the purchases still out. */
 export const PURCHASE_CHECK_MS = 60_000;
 /** How long one read of a remote run waits there (the seller holds ≤ 55 s). */
@@ -113,7 +130,9 @@ export type RemoteErrorCode =
   | "not_selling"
   | "failed_charged"
   | "may_have_run"
-  | "spend_refused";
+  | "spend_refused"
+  | "sign_in_needs_person"
+  | "sign_in_refused";
 
 /** What the seller asked, on a 402. */
 export interface SellerPrice {
@@ -217,6 +236,20 @@ export interface Purchase {
   lastError?: string;
 }
 
+/** A person's sign-in key (`IDENTITY_PREFIX`): the private key never
+ *  leaves the file and this module. */
+export interface HeldIdentity {
+  /** The person here it signs in for (a run's principal). */
+  person: string;
+  /** The seller's host, for a seller that asks a key per domain. */
+  domain?: string;
+  /** PKCS#8 DER, base64. */
+  pkcs8: string;
+  /** SEC1, uncompressed, hex: what the seller is sent. */
+  publicKey: string;
+  createdAt: string;
+}
+
 export interface SellerRecord {
   seller: string;
   credit?: HeldCredit;
@@ -311,8 +344,10 @@ export interface RemoteCapability {
   credit(url: string): Promise<RemoteCredit>;
   /** Launch a workflow the seller sells, presenting the credit held. A 429,
    *  a 5xx or no answer is tried again under the same `key`. `control`: the
-   *  calling run's, refused when its tree is a stranger's or a peer's. */
-  launch(url: string, workflow: string, o: { input?: unknown; key: string; control?: RunControl; signal?: AbortSignal }): Promise<RemoteRunHandle>;
+   *  calling run's, refused when its tree is a stranger's or a peer's.
+   *  `signIn`: the run's person signs in there first, so the seller's run
+   *  is for them (its `actor`) — refused in a run that is for nobody. */
+  launch(url: string, workflow: string, o: { input?: unknown; key: string; control?: RunControl; signal?: AbortSignal; signIn?: boolean }): Promise<RemoteRunHandle>;
   /** Wait for a launched run to end: its view. */
   wait(h: Pick<RemoteRunHandle, "seller" | "workflow" | "runId">, o?: { signal?: AbortSignal }): Promise<RemoteRunView>;
   /** Cancel a launched run (best effort). */
@@ -326,6 +361,10 @@ export interface RemoteCapability {
   canPay(): Promise<boolean>;
   /** The door `remote/buy-credit` runs: only for an accepted proposal. */
   buyCredit(url: string, usd: number, o: { proposal: string; actor?: string }): Promise<BuyCreditResult>;
+  /** The view a run gets (runner.ts `bindPrincipal`): the same door, whose
+   *  `signIn` signs in as `person`, the run's principal. Never a step's
+   *  to choose: a step names nobody. */
+  forPrincipal?(person: string): RemoteCapability;
 }
 
 // ── the service ─────────────────────────────────────────────────────────
@@ -358,6 +397,9 @@ export interface RemoteDeps {
   /** The first retry's wait, doubled each time (tests: less). A seller's
    *  `Retry-After` is honoured as it says. */
   retryBaseMs?: number;
+  /** A person's name here (src/people.ts), sent with their sign-in at a
+   *  seller, for showing there. */
+  nameOf?: (person: string) => Promise<string | undefined>;
 }
 
 export interface RemoteService {
@@ -447,11 +489,15 @@ export function createRemote(deps: RemoteDeps): RemoteService {
   const credential = (c: HeldCredit) => `L402 ${c.macaroon}:${c.preimage}`;
 
   /** A request to a seller; a network failure is `remote_unavailable`. */
-  const ask = async (seller: string, method: "GET" | "POST", path: string, o: { body?: unknown; authorization?: string; timeout?: number } = {}): Promise<HttpResponse> => {
+  const ask = async (seller: string, method: "GET" | "POST", path: string, o: { body?: unknown; authorization?: string; visitor?: string; timeout?: number } = {}): Promise<HttpResponse> => {
     try {
       return await deps.http(`${seller}${path}`, {
         method,
-        headers: { accept: "application/json", ...(o.authorization ? { authorization: o.authorization } : {}) },
+        headers: {
+          accept: "application/json",
+          ...(o.authorization ? { authorization: o.authorization } : {}),
+          ...(o.visitor ? { [VISITOR_HEADER]: o.visitor } : {}),
+        },
         ...(o.body !== undefined ? { body: o.body } : {}),
         timeout: o.timeout ?? REMOTE_REQUEST_TIMEOUT_MS,
       });
@@ -468,6 +514,87 @@ export function createRemote(deps: RemoteDeps): RemoteService {
   const retryAfter = (r: HttpResponse): number | undefined => {
     const n = Number(r.headers["retry-after"]);
     return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+
+  // ── signing in (a launch's `signIn`) ──────────────────────────────────
+
+  /** A person's key, made once and kept (`IDENTITY_PREFIX`); one make at a
+   *  time per name, so two first sign-ins never make two keys. */
+  const identities = new Map<string, Promise<HeldIdentity>>();
+  const identityFor = (person: string, domain?: string): Promise<HeldIdentity> => {
+    const name = `${IDENTITY_PREFIX}${sha256(domain ? `${person}\n${domain}` : person)}`;
+    const known = identities.get(name);
+    if (known) return known;
+    const made = (async (): Promise<HeldIdentity> => {
+      const raw = await deps.store.get(name);
+      if (raw) {
+        try {
+          const kept = JSON.parse(raw) as HeldIdentity;
+          if (kept?.person === person && typeof kept.pkcs8 === "string" && typeof kept.publicKey === "string") return kept;
+        } catch {
+          // Unreadable: a sign-in key is nothing else's, so a new one replaces it.
+        }
+        console.warn(`[remote] the sign-in key kept for ${person} could not be read; a new one replaces it (sellers will see a new identity)`);
+      }
+      const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const jwk = publicKey.export({ format: "jwk" });
+      const point = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x ?? "", "base64url"), Buffer.from(jwk.y ?? "", "base64url")]);
+      const id: HeldIdentity = {
+        person,
+        ...(domain ? { domain } : {}),
+        pkcs8: privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
+        publicKey: point.toString("hex"),
+        createdAt: new Date(now()).toISOString(),
+      };
+      await deps.store.set(name, JSON.stringify(id));
+      return id;
+    })();
+    identities.set(name, made);
+    made.catch(() => identities.delete(name));
+    return made;
+  };
+
+  /** The session each person holds at each seller, in memory only: a
+   *  restart signs in again (two requests). One sign-in at a time each. */
+  const sessions = new Map<string, Promise<{ token: string; exp: number; actor: string }>>();
+  const sessionKey = (seller: string, person: string) => `${seller}\n${person}`;
+  const signIn = async (seller: string, person: string): Promise<{ token: string; exp: number; actor: string }> => {
+    const c = await ask(seller, "GET", "/visitors/challenge");
+    if (c.status === 404) throw new RemoteError("sign_in_refused", `${seller} offers no sign-in (its public view names no method): its admin offers "key" for another strut server to sign in`, { status: 404 });
+    if (c.status !== 200) throw new RemoteError(c.status === 429 || c.status >= 500 ? "remote_unavailable" : "sign_in_refused", `${seller}'s sign-in challenge answered ${c.status}${errorText(c) ? `: ${errorText(c)}` : ""}`, { status: c.status, ...(retryAfter(c) !== undefined ? { retryAfter: retryAfter(c)! } : {}) });
+    const b = (c.body ?? {}) as { challenge?: unknown; methods?: unknown; visitorKey?: unknown };
+    const methods = Array.isArray(b.methods) ? b.methods.filter((m): m is string => typeof m === "string") : [];
+    if (typeof b.challenge !== "string" || !b.challenge) throw new RemoteError("sign_in_refused", `${seller} answered its sign-in challenge without one`);
+    if (!methods.includes("key")) throw new RemoteError("sign_in_refused", `${seller} signs in with ${methods.join(", ") || "nothing"}, not a key: its admin adds "key" to the public view's sign-in for another strut server to sign in`);
+    const id = await identityFor(person, b.visitorKey === "domain" ? new URL(seller).host : undefined);
+    const sig = signWithKey("sha256", Buffer.from(b.challenge, "utf8"), {
+      key: createPrivateKey({ key: Buffer.from(id.pkcs8, "base64"), format: "der", type: "pkcs8" }),
+      dsaEncoding: "ieee-p1363",
+    }).toString("hex");
+    const name = await deps.nameOf?.(person).catch(() => undefined);
+    const s = await ask(seller, "POST", "/visitors/session", { body: { challenge: b.challenge, method: "key", key: id.publicKey, sig, ...(name ? { name } : {}) } });
+    const got = (s.body ?? {}) as { actor?: unknown; token?: unknown; exp?: unknown };
+    if (s.status !== 200 || typeof got.token !== "string" || typeof got.actor !== "string") {
+      throw new RemoteError(s.status === 429 || s.status >= 500 ? "remote_unavailable" : "sign_in_refused", `${seller} refused the sign-in (${s.status}${errorText(s) ? `: ${errorText(s)}` : ""})`, { status: s.status });
+    }
+    return { token: got.token, actor: got.actor, exp: typeof got.exp === "number" ? got.exp : now() + SESSION_RENEW_MS };
+  };
+  /** The person's session at the seller: the one held while it has
+   *  `SESSION_RENEW_MS` to go, else a new sign-in (`fresh`: always). */
+  const sessionFor = async (seller: string, person: string, fresh = false): Promise<{ token: string; exp: number; actor: string }> => {
+    const k = sessionKey(seller, person);
+    const held = sessions.get(k);
+    if (held && !fresh) {
+      const s = await held.catch(() => undefined);
+      if (s && s.exp - now() > SESSION_RENEW_MS) return s;
+      if (sessions.get(k) !== held) return sessionFor(seller, person);
+    }
+    const next = signIn(seller, person);
+    sessions.set(k, next);
+    next.catch(() => {
+      if (sessions.get(k) === next) sessions.delete(k);
+    });
+    return next;
   };
 
   /** A seller's answer that is not what was asked for, as an error. */
@@ -657,6 +784,71 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     return "pending";
   };
 
+  /** A launch, signed in as `person` when `o.signIn` asks (a run's view
+   *  binds its principal: `forPrincipal`). */
+  const launchAs = async (person: string | undefined, url: string, workflow: string, o: Parameters<RemoteCapability["launch"]>[2]): Promise<RemoteRunHandle> => {
+    const seller = sellerFor(url);
+    refuseSpend(o.control);
+    if (o.signIn && !person) {
+      throw new RemoteError("sign_in_needs_person", `signing in at ${seller} needs a person: this run is for nobody here (no actor, and its workflow has no owner) — launch it as a person, or give the workflow an owner`);
+    }
+    const what = `a run of ${workflow}`;
+    let held = (await read(seller)).credit;
+    let swapped = false;
+    // Who the seller's run is for: a session there, signed in again once
+    // when the seller turns it away (it ended, or the seller restarted
+    // with a new key).
+    let visitor = o.signIn ? await sessionFor(seller, person!) : undefined;
+    let signedAgain = false;
+    let r: HttpResponse | undefined;
+    // The same key every try: the seller returns the run it started while
+    // that run is in flight, so a retry after a lost 202 is the same run.
+    for (let attempt = 1; ; attempt++) {
+      let lost: RemoteError | undefined;
+      try {
+        r = await ask(seller, "POST", `/public/workflows/${enc(workflow)}/run`, {
+          body: { ...(o.input !== undefined ? { input: o.input } : {}), key: o.key },
+          ...(held ? { authorization: credential(held) } : {}),
+          ...(visitor ? { visitor: visitor.token } : {}),
+        });
+      } catch (err) {
+        lost = err as RemoteError;
+      }
+      if (r && r.status === 202) break;
+      if (visitor && !signedAgain && r?.status === 401 && (r.body as { code?: unknown })?.code === "visitor_session") {
+        visitor = await sessionFor(seller, person!, true);
+        signedAgain = true;
+        r = undefined;
+        continue;
+      }
+      // A token stored between the read and the request (a purchase that
+      // settled) carried this one: the seller says `replaced`. Once.
+      if (r?.status === 402 && (r.body as { reason?: unknown })?.reason === "replaced" && !swapped) {
+        const now2 = (await read(seller)).credit;
+        if (now2 && now2.tokenId !== held?.tokenId) {
+          held = now2;
+          swapped = true;
+          r = undefined;
+          continue;
+        }
+      }
+      const after = r ? retryAfter(r) : undefined;
+      const transient = !r || r.status === 429 || r.status >= 500;
+      if (!transient || attempt >= LAUNCH_ATTEMPTS || (after !== undefined && after > LAUNCH_RETRY_AFTER_MAX_S) || o.signal?.aborted) {
+        if (!r) throw lost ?? new RemoteError("remote_unavailable", `${seller} could not be reached`);
+        throw refusal(seller, what, r, held);
+      }
+      await sleep(after !== undefined ? after * 1000 : unit * 2 ** attempt, o.signal);
+      r = undefined;
+    }
+    const b = r.body as { runId?: unknown; token?: unknown; existing?: unknown; credit?: RemoteRunHandle["credit"] };
+    if (typeof b?.runId !== "string" || typeof b.token !== "string") throw new RemoteError("remote_refused", `${seller} answered 202 without a run id and its token`);
+    const handle: RemoteRunHandle = { seller, workflow, runId: b.runId, ...(b.existing === true ? { existing: true } : {}), ...(b.credit && typeof b.credit === "object" ? { credit: b.credit } : {}) };
+    const token = b.token;
+    await update(seller, (rec) => ({ ...rec, runs: { ...(rec.runs ?? {}), [runKey(handle)]: { token, at: now() } } }));
+    return handle;
+  };
+
   const capability: RemoteCapability = {
     seller: (url) => sellerFor(url),
 
@@ -688,53 +880,9 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       return balance(seller, await read(seller));
     },
 
-    async launch(url, workflow, o) {
-      const seller = sellerFor(url);
-      refuseSpend(o.control);
-      const what = `a run of ${workflow}`;
-      let held = (await read(seller)).credit;
-      let swapped = false;
-      let r: HttpResponse | undefined;
-      // The same key every try: the seller returns the run it started while
-      // that run is in flight, so a retry after a lost 202 is the same run.
-      for (let attempt = 1; ; attempt++) {
-        let lost: RemoteError | undefined;
-        try {
-          r = await ask(seller, "POST", `/public/workflows/${enc(workflow)}/run`, {
-            body: { ...(o.input !== undefined ? { input: o.input } : {}), key: o.key },
-            ...(held ? { authorization: credential(held) } : {}),
-          });
-        } catch (err) {
-          lost = err as RemoteError;
-        }
-        if (r && r.status === 202) break;
-        // A token stored between the read and the request (a purchase that
-        // settled) carried this one: the seller says `replaced`. Once.
-        if (r?.status === 402 && (r.body as { reason?: unknown })?.reason === "replaced" && !swapped) {
-          const now2 = (await read(seller)).credit;
-          if (now2 && now2.tokenId !== held?.tokenId) {
-            held = now2;
-            swapped = true;
-            r = undefined;
-            continue;
-          }
-        }
-        const after = r ? retryAfter(r) : undefined;
-        const transient = !r || r.status === 429 || r.status >= 500;
-        if (!transient || attempt >= LAUNCH_ATTEMPTS || (after !== undefined && after > LAUNCH_RETRY_AFTER_MAX_S) || o.signal?.aborted) {
-          if (!r) throw lost ?? new RemoteError("remote_unavailable", `${seller} could not be reached`);
-          throw refusal(seller, what, r, held);
-        }
-        await sleep(after !== undefined ? after * 1000 : unit * 2 ** attempt, o.signal);
-        r = undefined;
-      }
-      const b = r.body as { runId?: unknown; token?: unknown; existing?: unknown; credit?: RemoteRunHandle["credit"] };
-      if (typeof b?.runId !== "string" || typeof b.token !== "string") throw new RemoteError("remote_refused", `${seller} answered 202 without a run id and its token`);
-      const handle: RemoteRunHandle = { seller, workflow, runId: b.runId, ...(b.existing === true ? { existing: true } : {}), ...(b.credit && typeof b.credit === "object" ? { credit: b.credit } : {}) };
-      const token = b.token;
-      await update(seller, (rec) => ({ ...rec, runs: { ...(rec.runs ?? {}), [runKey(handle)]: { token, at: now() } } }));
-      return handle;
-    },
+    launch: (url, workflow, o) => launchAs(undefined, url, workflow, o),
+
+    forPrincipal: (person) => personView(person),
 
     async wait(h, o = {}) {
       const seller = sellerFor(h.seller);
@@ -971,6 +1119,15 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     };
   };
 
+  /** A run's view (runner.ts `bindPrincipal`): the same door, its
+   *  `signIn` for the run's person. */
+  const personView = (person: string): RemoteCapability =>
+    Object.freeze({
+      ...capability,
+      launch: (url, workflow, o) => launchAs(person, url, workflow, o),
+      forPrincipal: (other) => personView(other),
+    } satisfies RemoteCapability);
+
   const service: RemoteService = {
     capability,
 
@@ -979,7 +1136,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
       const run = (async () => {
         const out: Array<{ seller: string; state: "stored" | "pending" | "ended" | "skipped" | "unread"; error?: string }> = [];
         for (const info of await deps.store.list()) {
-          if (!info.name.startsWith(ENTITLEMENT_PREFIX)) continue;
+          if (!info.name.startsWith(ENTITLEMENT_PREFIX) || info.name.startsWith(IDENTITY_PREFIX)) continue;
           const raw = await deps.store.get(info.name);
           let rec: SellerRecord | undefined;
           try {
@@ -1034,7 +1191,7 @@ export function createRemote(deps: RemoteDeps): RemoteService {
     async held() {
       const out: Awaited<ReturnType<RemoteService["held"]>> = [];
       for (const info of await deps.store.list()) {
-        if (!info.name.startsWith(ENTITLEMENT_PREFIX)) continue;
+        if (!info.name.startsWith(ENTITLEMENT_PREFIX) || info.name.startsWith(IDENTITY_PREFIX)) continue;
         const raw = await deps.store.get(info.name);
         try {
           const rec = JSON.parse(raw ?? "") as SellerRecord;
