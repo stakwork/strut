@@ -139,6 +139,7 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §6 and
 | 19 | Does `local` stay? | **Yes.** The deployment picks one mode, and no job or step does. A box in container mode refuses `local` for every run (§1). | proposed (the owner asked, 2026-11-28) |
 | 20 | Which sandbox does a run get? | **Its root run's:** a job's turn has one, and the runs under it use it. A person's runs with no job share one that is kept a while (§2.2). | proposed |
 | 21 | A UI for signing in? | **A card for each agent, over the agent's own login,** the same for every agent: a link to open, a code to show, or a code to paste. The terminal stays as the fallback (§7). | **owner** (2026-11-28: "so the user gets a nice UI, in a generalized way that could work for other agents too") |
+| 22 | Can a turn other than a job's run on Claude Code: the orchestrator's, the builder's, any `agent` step? | **Yes, any agent turn.** One switch on the `agent` step hands the turn to the agent a launch names, so no workflow copies a branch (§9.1). | **owner** for the goal (2026-11-28, on the orchestrator: "normal usage" of Claude Code, "in fact we're doing it right now"); the switch is proposed |
 
 ## Design in one paragraph
 
@@ -503,8 +504,8 @@ these hold:
   Claude Code's `~/.claude/.credentials.json` (its docs, read 2026-11-28),
   Codex's `~/.codex/auth.json`, Gemini's `~/.gemini/oauth_creds.json`.
   Confirm the last two before building.
-- **The job is theirs alone** (proposed, open question 12): no other
-  person has sent it a turn. A shared job's folder carries files from one
+- **The job, or the conversation, is theirs alone** (proposed, open
+  question 12): no other person has sent it a turn. A shared job's folder carries files from one
   person's turn into the next person's, and an agent runs what it finds
   there (a hook in the project's settings, an install script). So one
   person could leave code that runs with another's login.
@@ -521,8 +522,10 @@ the agent's variables alone, and revoked when the turn ends.
 - **No grant service** (a box without the Mothership): only own logins.
   Otherwise `no_login:`, with an `ask` to sign in. A deployment's raw
   provider key never goes into a sandbox.
-- **strut's own agent, the orchestrator and the chat** never use a
-  person's login. They aren't Claude Code.
+- **A turn strut's own agent runs** never uses a person's login,
+  whichever workflow it is: the job's, the orchestrator's, the chat's. It
+  isn't Claude Code. A turn an ACP agent runs follows the rule above,
+  whichever workflow it is (§9.1).
 - **A plan's usage limit hit mid-turn:** the turn ends with the agent's
   message. The next turn uses whatever the rule says then.
 
@@ -627,6 +630,51 @@ vendor's page.
   call as `object`. job.yaml's `result` reads `local?.object` beside
   `work?.object`. Without a call, `text`, as today.
 
+### 9.1 Any agent turn, not only a job's
+
+After §8, `acp/prompt` takes what the `agent` step takes: the tools, the
+approvals, the pages and a reply shape. So an ACP agent can run any turn
+strut's own agent runs (Decided 22): the orchestrator's, the builder's,
+an `agent` step in a workflow a person wrote.
+
+- **Today only the job can.** job.yaml has a branch that hands its turn
+  to `acp/prompt` when the launch names `input.agent`. `orchestrator.yaml`
+  and `builder.yaml` each have one plain `agent` step.
+- **One switch, on the `agent` step.** When the launch names an agent, the
+  `agent` step hands the turn to it, through the same code as
+  `acp/prompt`. Otherwise strut's own agent runs it, as now. No workflow
+  copies a branch: job.yaml's `own`, `local` and `result` steps go back
+  to one step, and the other workflows need no change.
+- **What carries over:** the prompt, `agentTools`, `approve`, `schema` (as
+  `final_answer`), `session` and the working directory. ACP has no place
+  for a system prompt, so `system` opens the first message of a thread,
+  as the pages do.
+- **What doesn't:**
+  - what belongs to strut's own loop: `maxSteps`, `cacheTtl`,
+    `toolFilter`. The step ignores them and says so in the run's events
+  - `secretsEnv`: strut masks a secret out of a tool's output before its
+    own agent's model reads it, and can't do that for an ACP agent's own
+    shell (open question 19)
+- **The orchestrator fits as it is.** It starts work with a tool and ends
+  its turn, and a wake is a new turn on the same thread. With an ACP
+  agent in that seat, starting a job is a strut tool call over MCP, and
+  the job's turn is a run of its own with its own agent. No agent starts
+  another, so §1's "nothing nested" holds.
+- **The login** follows §6 for every such turn, whichever workflow it is.
+  A conversation several people share stays on strut's own agent or the
+  grant.
+- **On a person's own strut** (`local` mode) this needs nothing else of
+  this plan: no launcher, no sandbox, no sign-in card. It is their
+  installed agent on their own login.
+- **What such a turn costs:**
+  - a thinner record, as for a job (§11)
+  - the agent's process starts again on every turn and loads its thread.
+    Not measured
+  - a turn nobody is at the keyboard for (a wake, an automation) is
+    further from "ordinary, individual usage" (Anthropic's terms, above)
+    than a turn a person sent. On a hosted box that is part of what to
+    ask Anthropic (open question 7)
+
 ## 10. Apps
 
 An app is built in a job as it is today (Decided 17). Its source is in
@@ -713,6 +761,7 @@ built and stays unused by strut.
 - No deployment provider key in a sandbox.
 - No mount of the data folder: only the folders of §2.1.
 - No agent inside a pod (Decided 14).
+- No branch copied into each workflow to reach an ACP agent (§9.1).
 
 ## Open questions
 
@@ -732,7 +781,8 @@ built and stays unused by strut.
    sandbox's folder, as proposed, or a sandbox for each run? A sandbox for
    each run needs no link, but every `meta/run-step` waits for a container
    and a child run can't reach its parent's `localhost`.
-7. Anthropic's answer on own logins (above).
+7. Anthropic's answer on own logins (above), including a turn nobody is
+   at the keyboard for: a wake, an orchestrator's turn (§9.1).
 8. Whose provider keys the hosted Mothership uses (the resale rule).
 9. A person's kept sandbox (§2.2): how long a start takes, and how long to
    keep one. It decides how an app's call to a custom step feels.
@@ -756,6 +806,12 @@ built and stays unused by strut.
 17. The other vendors' terms for a person's own login on a hosted box
     (OpenAI, Google, xAI). Only Anthropic's are checked above, and
     another's may be stricter. The grant path isn't affected.
+18. Who names the agent for a turn (§9.1): the launch alone, as today, or
+    also a default a person sets for themselves?
+19. `secretsEnv` on a turn an ACP agent runs (§9.1): not passed, as
+    proposed, since strut can't mask what the agent's own shell prints
+    before its model reads it? The agent can still use a secret through
+    a strut tool.
 
 ## Work items
 
@@ -796,6 +852,11 @@ isn't protected before it.
    signed-in fact, and §6's rule behind `STRUT_AGENT_OWN_LOGINS`. A live
    test drives each agent's login as far as its link, with plain output.
    Docs: `docs/security.md`. Only after Anthropic's answer.
+8. **Any agent turn on an ACP agent** (§9.1). The switch on the `agent`
+   step, job.yaml back to one agent step, and the note for the inputs
+   that don't carry over. Out of the order above: it needs item 6 alone,
+   so it can land before the containers. Docs: `docs/agent-step.md`,
+   `docs/jobs.md`.
 
 ## Validation
 
@@ -829,3 +890,6 @@ with the launcher container:
 11. The agent calls `app/look` and `final_answer` over MCP. The look runs
     in strut, and the job's reply carries the object.
 12. The same with `agent: codex` and `agent: gemini`.
+13. In `local` mode, the orchestrator launched with `agent: claude`
+    starts a job with a tool call and ends its turn, and the wake
+    continues the same thread. job.yaml has one agent step.
