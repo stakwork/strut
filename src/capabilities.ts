@@ -6,6 +6,7 @@ import type { HistoryCapability } from "./history.js";
 import type { Channels } from "./channels.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
+import type { TurnDoorsCapability } from "./turn-doors.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import type { StrutBrowser } from "./browser/service.js";
@@ -675,6 +676,11 @@ export interface StrutCapabilities {
    *  proposal of that step (plans/marketplace.md §8). Set by the standard
    *  server. */
   packages?: PackagesCapability;
+  /** strut's tools for one turn of an outside coding agent (src/turn-doors.ts;
+   *  plans/agent-containers.md §8): `acp/prompt` opens a door to the tools it
+   *  built and hands the agent its URL and token. Set by the standard
+   *  server; without it the agent gets none of strut's tools. */
+  turnDoors?: TurnDoorsCapability;
   /** The graph backend the SERVER wired (`createStrut({ graph })`, else the
    *  one behind a graph-backed workspace): what the `graph/*` steps read and
    *  write through, instead of opening one from env (`graphCtx` prefers it

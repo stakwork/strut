@@ -6,6 +6,8 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import { encodeId, idProblem } from "../../../session-store.js";
 import { startLocal } from "../../../shell.js";
+import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-tools.js";
+import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
 
 /**
@@ -25,6 +27,14 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   session/request_permission: what the mode doesn't allow is refused, and
  *   the refusals come back as `denied` plus an `ask`, so a host can offer
  *   to rerun the turn with more room.
+ * - `agentTools`, `approve`: strut's own tools, built as the `agent` step
+ *   builds them (src/agent-tools.ts) with the run's MCP servers, and served
+ *   to the agent over MCP for this turn (src/turn-doors.ts): they run in
+ *   strut, as the run's person; those in `approve` record a proposal.
+ * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
+ *   what the agent last called it with.
+ * - `opening`: what a thread starts from, before the first turn's prompt,
+ *   and again when `openingKey` changes.
  *
  * Each tool call is a `step.start`/`step.end` under this step's path, and
  * each stretch of the agent's prose a `message` pair, so a run's event
@@ -72,8 +82,14 @@ export function decidePermission(mode: Mode, req: PermissionRequest): Permission
   return option ? { outcome: "selected", optionId: option.optionId, allowed } : { outcome: "cancelled", allowed };
 }
 
-/** `cost`: the session total the agent last reported (ACP usage is cumulative), so a turn reports only its own. */
-type SessionRecord = { agent: string; sessionId: string; cost?: number };
+/** `cost`: the session total the agent last reported (ACP usage is cumulative), so a turn reports only its own.
+ *  `openingKey`: the key of the opening the thread was last sent. */
+type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string };
+
+/** What the agent reads of one of strut's tools' results, at most: about the
+ *  25,000 tokens Claude Code takes from one MCP tool by default. Cut where it
+ *  is made (`capToolOutput`), so a long list keeps its head and tail. */
+const TOOL_RESULT_MAX_CHARS = 100_000;
 
 async function readSession(file: string): Promise<SessionRecord | null> {
   try {
@@ -109,7 +125,8 @@ export default defineStep({
   description:
     "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP. " +
     "The agent uses its own login, model and tools in `cwd`. `session` continues a thread across turns. `mode`: plan = look only, edit = edit files (commands only inside the agent's own sandbox), auto = anything; " +
-    "what the mode refuses comes back in `denied` with an `ask`. Output: { text, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost? }\n\n" +
+    "what the mode refuses comes back in `denied` with an `ask`. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. " +
+    "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost? }\n\n" +
     EXAMPLE,
   input: z.object({
     agent: z
@@ -126,9 +143,32 @@ export default defineStep({
       .record(z.string(), z.string())
       .optional()
       .describe("the agent process's whole environment beyond the shell basics (PATH, HOME, TMPDIR, the locale): nothing of the server's reaches it, so a key the agent needs goes here"),
+    agentTools: z
+      .array(z.string())
+      .default([])
+      .describe(
+        "strut's tools for the agent, as the agent step's `agentTools`: registry step types (globs too) and `mcp/<server>/<tool>`, served with the run's MCP servers over MCP for this turn. They run in strut, as the run's person. An agent that takes no HTTP MCP server gets none (a warning)",
+      ),
+    approve: z
+      .array(z.string())
+      .default([])
+      .describe("those among agentTools the person decides first, as the agent step's `approve`: a call records a proposal and does not run"),
+    schema: z
+      .any()
+      .optional()
+      .describe("a JSON Schema for the reply: it becomes the `final_answer` tool's input, and `object` is what the agent last called it with (absent when it never did: then `text`)"),
+    opening: z
+      .string()
+      .optional()
+      .describe("what a thread starts from (the pages it reads first): put before `prompt` on the thread's first turn — every turn without `session` — and again when `openingKey` changes"),
+    openingKey: z
+      .string()
+      .optional()
+      .describe("with `opening`: it is sent again on the turn this differs from the key of the turn that last sent it (a job's kind)"),
   }),
   output: z.object({
     text: z.string(),
+    object: z.unknown().optional().describe("with `schema`: what the agent last called final_answer with"),
     session: z.string().optional(),
     stopReason: z.string(),
     artifacts: z
@@ -153,8 +193,9 @@ export default defineStep({
 
     const emit = (ctx.emit ?? (async () => {})) as unknown as (e: Record<string, unknown>) => Promise<void>;
     const base = ctx.path ?? "acp";
-    let n = 0;
-    const nextPath = (name: string) => `${base}/${String(++n).padStart(3, "0")}-${name}`;
+    // One counter with strut's tools' own events (wrapToolsWithEmit), so the paths stay in order.
+    const calls = { n: 0 };
+    const nextPath = (name: string) => `${base}/${String(++calls.n).padStart(3, "0")}-${name}`;
 
     // Prose arrives in chunks; a tool call (or the end) closes the stretch.
     let message = "";
@@ -263,6 +304,57 @@ export default defineStep({
     const agent = start({ cmd, args, cwd: cfg.cwd, ...(cfg.env ? { env: cfg.env } : {}), stdin: true });
     const client = new AcpClient(agent, cmd, { update: onUpdate, permission: onPermission });
 
+    // strut's tools for this turn (src/agent-tools.ts), built as the agent
+    // step builds them, with this run's context, and served to the agent
+    // over MCP at a door that closes when the turn ends (src/turn-doors.ts).
+    // Only for an agent that takes an HTTP MCP server: any other gets none.
+    let answer: { object: unknown } | undefined;
+    let door: TurnDoor | undefined;
+    let closeMcp: (() => Promise<void>) | undefined;
+    const serveTools = async (http: boolean): Promise<unknown[]> => {
+      if (!cfg.agentTools.length && !ctx.mcp?.length && cfg.schema == null) return [];
+      const doors = (ctx.services as { turnDoors?: TurnDoorsCapability } | undefined)?.turnDoors;
+      if (!http) {
+        console.warn(`[acp/prompt] ${cmd} takes no HTTP MCP server (mcpCapabilities.http): it gets none of strut's tools`);
+        return [];
+      }
+      if (!doors) {
+        console.warn("[acp/prompt] this run has no turn doors (ctx.services.turnDoors): the agent gets none of strut's tools");
+        return [];
+      }
+      const granted = await grantTools({ agentTools: cfg.agentTools, approve: cfg.approve, mcp: true, ...(cfg.session ? { session: cfg.session } : {}) }, ctx, {
+        maxChars: () => TOOL_RESULT_MAX_CHARS,
+        step: "acp/prompt",
+      });
+      const tools: Record<string, any> = { ...granted.tools };
+      if (cfg.schema != null) {
+        const { tool, jsonSchema } = await import("ai");
+        const final = schemaAnswerTool(cfg.schema, { tool, jsonSchema });
+        const run = final.execute;
+        final.execute = async (input: unknown, opts: unknown) => {
+          const object = await run(input, opts);
+          answer = { object };
+          return object;
+        };
+        tools["final_answer"] = final;
+      }
+      wrapToolsWithEmit(tools, ctx, calls);
+      const mcp = await granted.connect({ taken: Object.keys(tools), secretValues: [], calls });
+      closeMcp = mcp.close;
+      Object.assign(tools, mcp.tools);
+      door = doors.open({
+        tools,
+        instructions:
+          "strut's tools for this turn: each runs on the strut server, as the person whose turn this is." +
+          (cfg.schema != null ? " End the turn by calling final_answer with your answer: it is the reply the person gets." : ""),
+      });
+      if (!door) {
+        console.warn("[acp/prompt] this strut server has no address the agent can reach its tools at (it is not listening, and has no public URL): the agent gets none");
+        return [];
+      }
+      return [{ type: "http", name: "strut", url: door.url, headers: Object.entries(door.headers).map(([name, value]) => ({ name, value })) }];
+    };
+
     // Cancel: the runner flips control to "cancelling"; tell the agent once, then stop waiting.
     let sessionId = "";
     let cancelSent = false;
@@ -279,6 +371,7 @@ export default defineStep({
         clientInfo: { name: "strut", version: "1" },
       });
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
+      const mcpServers = await serveTools(Boolean(init?.agentCapabilities?.mcpCapabilities?.http));
 
       const saved = sessionFile ? await readSession(sessionFile) : null;
       let modes: { availableModes?: Array<{ id: string }> } | undefined;
@@ -286,7 +379,7 @@ export default defineStep({
       if (saved && saved.agent === cfg.agent && canLoad) {
         loading = true;
         try {
-          const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers: [] });
+          const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers });
           sessionId = saved.sessionId;
           modes = res?.modes;
           models = res?.models;
@@ -297,8 +390,10 @@ export default defineStep({
           loading = false;
         }
       }
+      // A thread the agent starts afresh: no session, a new one, or one it lost.
+      const fresh = !sessionId;
       if (!sessionId) {
-        const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers: [] });
+        const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers });
         sessionId = res.sessionId;
         modes = res?.modes;
         models = res?.models;
@@ -307,7 +402,7 @@ export default defineStep({
       const save = async (total?: number) => {
         if (!sessionFile) return;
         await mkdir(sessionsDir, { recursive: true });
-        await writeFile(sessionFile, JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost } satisfies SessionRecord));
+        await writeFile(sessionFile, JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}) } satisfies SessionRecord));
       };
       await save();
 
@@ -318,7 +413,11 @@ export default defineStep({
         await client.request("session/set_model", { sessionId, modelId: cfg.model }).catch(() => {});
       }
 
-      const result = await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text: cfg.prompt }] });
+      // The opening: the thread's first turn, and the turn its key changes.
+      const opening = cfg.opening?.trim();
+      const open = !!opening && (fresh || saved?.openingKey !== cfg.openingKey);
+      const text = open ? `${opening}\n\n${cfg.prompt}` : cfg.prompt;
+      const result = await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
       await queue;
       await flush();
       // A turn the run cancelled is not a result: checkpoint() raises the
@@ -341,6 +440,7 @@ export default defineStep({
         : undefined;
       return {
         text: reply,
+        ...(answer ? { object: answer.object } : {}),
         ...(cfg.session ? { session: cfg.session } : {}),
         stopReason: String(result?.stopReason ?? "end_turn"),
         artifacts: [...changed].map((p) => ({ id: p, title: p, kind: "code", path: p })),
@@ -351,7 +451,10 @@ export default defineStep({
       };
     } finally {
       clearInterval(watch);
+      // The turn is over: its door and token open nothing from here.
+      door?.close();
       await client.close();
+      await closeMcp?.();
     }
   },
 });

@@ -1,0 +1,205 @@
+import { describe, it, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { createStrut, type Strut } from "../../../createStrut.js";
+import { WorkspaceManager } from "../../../workspace.js";
+import { defineStep } from "../../../core.js";
+import { createRegistry } from "../../registry.js";
+import type { ProposalsCapability } from "../../../proposals.js";
+import acpStep from "./prompt.js";
+
+// strut's tools for an ACP agent (plans/agent-containers.md §8): built as
+// the agent step builds them, served over MCP at a door for the turn, opened
+// by the turn's token alone. A stand-in agent on stdio takes the door from
+// session/new and calls strut's tools over HTTP, as Claude Code would.
+
+/**
+ * The stand-in: on session/new it keeps the `mcpServers` it was handed; on
+ * session/prompt it calls the first one's tools in order — with a wrong
+ * token first — and writes what it saw to turn.json in its folder. Without
+ * FAKE_NO_HTTP it says it takes HTTP MCP servers.
+ */
+const FAKE_AGENT = `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let servers = [];
+async function mcp(server, method, params, auth) {
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  for (const h of server.headers) headers[h.name.toLowerCase()] = h.value;
+  if (auth !== undefined) headers.authorization = auth;
+  const res = await fetch(server.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  if (!res.ok) return { status: res.status };
+  const line = (await res.text()).split("\\n").find((l) => l.startsWith("data: "));
+  return JSON.parse(line.slice(6));
+}
+rl.on("line", async (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") {
+    const mcpCapabilities = process.env.FAKE_NO_HTTP ? {} : { http: true };
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: false, mcpCapabilities } } });
+  }
+  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
+  if (m.method === "session/prompt") {
+    const out = { servers };
+    const s = servers[0];
+    if (s) {
+      out.badToken = (await mcp(s, "tools/list", {}, "Bearer nope")).status;
+      out.init = (await mcp(s, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "1" } })).result.instructions;
+      out.tools = (await mcp(s, "tools/list", {})).result.tools.map((t) => t.name);
+      out.write = (await mcp(s, "tools/call", { name: "dev_write", arguments: { name: "a" } })).result;
+      out.ask = (await mcp(s, "tools/call", { name: "dev_ask", arguments: { name: "b", rationale: "the person asked" } })).result;
+      out.missing = (await mcp(s, "tools/call", { name: "final_answer", arguments: {} })).result;
+      out.answer = (await mcp(s, "tools/call", { name: "final_answer", arguments: { text: "done", n: 2 } })).result;
+    }
+    fs.writeFileSync("turn.json", JSON.stringify(out));
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All done." } } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+
+let wrote: unknown[] = [];
+let asked: unknown[] = [];
+const write = defineStep({
+  type: "dev/write",
+  description: "Write a thing.",
+  input: z.object({ name: z.string() }),
+  output: z.any(),
+  async run(cfg) {
+    wrote.push(cfg);
+    return { wrote: cfg.name };
+  },
+});
+const ask = defineStep({
+  type: "dev/ask",
+  description: "Write a thing only on the person's yes.",
+  input: z.object({ name: z.string() }),
+  output: z.any(),
+  async run(cfg) {
+    asked.push(cfg);
+    return { asked: cfg.name };
+  },
+});
+
+const KEY = "turn-test-key-123456";
+const SCHEMA = { type: "object", required: ["text"], properties: { text: { type: "string" }, n: { type: "number" } } };
+
+describe("acp/prompt: strut's tools over MCP", () => {
+  let dir = "";
+  let agentFile = "";
+  let strut: Strut<Record<string, unknown>>;
+  let base = "";
+  let savedKey: string | undefined;
+  before(async () => {
+    savedKey = process.env["STRUT_API_KEY"];
+    process.env["STRUT_API_KEY"] = KEY;
+    dir = await mkdtemp(join(tmpdir(), "strut-acp-tools-"));
+    agentFile = join(dir, "fake-agent.cjs");
+    await writeFile(agentFile, FAKE_AGENT);
+    strut = await createStrut({
+      workspace: new WorkspaceManager(join(dir, "ws")),
+      dataDir: dir,
+      registry: await createRegistry([write, ask]),
+      serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, job: false, orchestrator: false, builder: false,
+    });
+    const port = await strut.listen(0, "127.0.0.1");
+    base = `http://127.0.0.1:${port}`;
+  });
+  after(async () => {
+    await strut.close();
+    await rm(dir, { recursive: true, force: true });
+    if (savedKey === undefined) delete process.env["STRUT_API_KEY"];
+    else process.env["STRUT_API_KEY"] = savedKey;
+  });
+  beforeEach(() => {
+    wrote = [];
+    asked = [];
+  });
+
+  const turn = async (cfg: Record<string, unknown>, env?: Record<string, string>) => {
+    const events: any[] = [];
+    const out = (await acpStep.run(
+      acpStep.input.parse({ agent: `${process.execPath} ${agentFile}`, cwd: dir, prompt: "go", mode: "auto", ...(env ? { env } : {}), ...cfg }) as any,
+      { runId: "r1", path: "wf/local", scope: {}, input: {}, emit: async (e: any) => void events.push(e), services: strut.services, registry: strut.getRegistry(), actor: "alice" } as any,
+    )) as any;
+    const seen = JSON.parse(await readFile(join(dir, "turn.json"), "utf8"));
+    return { out, seen, events };
+  };
+
+  it("serves the granted steps for the turn: a call runs the step in strut, final_answer is the object", async () => {
+    const { out, seen, events } = await turn({ agentTools: ["dev/write", "dev/ask"], approve: ["dev/ask"], schema: SCHEMA });
+    const [server] = seen.servers;
+    assert.equal(server.type, "http");
+    assert.equal(server.name, "strut");
+    assert.match(server.url, new RegExp(`^${base}/mcp/turns/[0-9a-f-]{36}$`));
+    assert.deepEqual(server.headers.map((h: any) => h.name), ["authorization"]);
+    assert.equal(seen.badToken, 401, "another token opens nothing, even while the turn lasts");
+    assert.match(seen.init, /final_answer/);
+    assert.deepEqual(seen.tools, ["dev_write", "dev_ask", "final_answer"]);
+
+    assert.deepEqual(wrote, [{ name: "a" }], "the step ran in strut");
+    assert.deepEqual(seen.write.structuredContent, { wrote: "a" });
+    const call = events.find((e) => e.type === "step.end" && e.stepType === "tool:dev_write");
+    assert.ok(call, "a run event per call, as for strut's own agent");
+    assert.match(call.path, /^wf\/local\/\d{3}-dev_write$/);
+
+    assert.equal(seen.missing.isError, true, "a final_answer without a required field is refused");
+    assert.match(seen.missing.content[0].text, /missing required field\(s\): text/);
+    assert.deepEqual(out.object, { text: "done", n: 2 });
+    assert.equal(out.text, "All done.");
+  });
+
+  it("a tool in approve records a proposal, and the step does not run", async () => {
+    const { seen } = await turn({ agentTools: ["dev/write", "dev/ask"], approve: ["dev/ask"], schema: SCHEMA });
+    assert.deepEqual(asked, [], "the gated step did not run");
+    const result = seen.ask.structuredContent;
+    assert.equal(result.status, "pending");
+    const proposals = (strut.services as { proposals: ProposalsCapability }).proposals;
+    const rec = await proposals.get(result.proposal);
+    assert.equal(rec?.step, "dev/ask");
+    assert.deepEqual(rec?.input, { name: "b" });
+    assert.equal(rec?.rationale, "the person asked");
+  });
+
+  it("the token is refused once the turn ends, and on every other route", async () => {
+    const { seen } = await turn({ agentTools: ["dev/write"] });
+    const [server] = seen.servers;
+    const auth = server.headers[0].value as string;
+    const post = (url: string) =>
+      fetch(url, {
+        method: "POST",
+        headers: { authorization: auth, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      });
+    assert.equal((await post(server.url)).status, 401, "the turn is over");
+    assert.equal((await post(`${base}/mcp/turns/00000000-0000-0000-0000-000000000000`)).status, 401);
+    assert.equal((await post(`${base}/mcp`)).status, 401);
+    assert.equal((await fetch(`${base}/workflows`, { headers: { authorization: auth } })).status, 401);
+    // The deployment key does not open a turn's door either: the door is the turn's.
+    assert.equal((await fetch(server.url, { method: "POST", headers: { authorization: `Bearer ${KEY}` } })).status, 401);
+  });
+
+  it("an agent that takes no HTTP MCP server gets none, with a warning", async () => {
+    const warn = console.warn;
+    const warned: string[] = [];
+    console.warn = (...a: unknown[]) => void warned.push(a.join(" "));
+    try {
+      const { out, seen } = await turn({ agentTools: ["dev/write"], schema: SCHEMA }, { FAKE_NO_HTTP: "1" });
+      assert.deepEqual(seen.servers, []);
+      assert.equal(out.object, undefined);
+      assert.equal(out.text, "All done.");
+      assert.ok(warned.some((w) => /takes no HTTP MCP server/.test(w)), warned.join("\n"));
+    } finally {
+      console.warn = warn;
+    }
+  });
+
+  it("a turn with no grants, no MCP servers and no schema serves nothing, as before", async () => {
+    const { seen } = await turn({});
+    assert.deepEqual(seen.servers, []);
+  });
+});

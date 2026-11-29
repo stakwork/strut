@@ -400,6 +400,27 @@ export function isPublicRunToken(workflow: string, runId: string, got: string | 
   return typeof got === "string" && got.length === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(got));
 }
 
+// ── The turn token (plans/agent-containers.md §8) ─────────────────────────
+//
+// What an outside coding agent (acp/prompt) carries to strut's tools for ONE
+// turn: an HMAC over `mcp-turn:<id>` under the run token's secret, sent as
+// `Authorization: Bearer`. It opens that turn's door, `/mcp/turns/<id>`, and
+// nothing else: no other route takes it (its input is neither a file
+// token's nor a run token's), and the door itself is open only while the
+// turn lasts (src/turn-doors.ts). The id is random, so the token is never
+// the same twice.
+
+/** The token of the turn door `id`. */
+export function turnToken(id: string): string {
+  return createHmac("sha256", runTokenSecret()).update(`mcp-turn:${id}`).digest("base64url");
+}
+
+/** Is `got` the token of the turn door `id`? */
+export function isTurnToken(id: string, got: string | undefined): boolean {
+  const expected = turnToken(id);
+  return typeof got === "string" && got.length === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(got));
+}
+
 /** The run token a request presents: `?t=`, else `Authorization: Bearer`. */
 export function presentedRunToken(c: Context): string | undefined {
   const q = c.req.query("t")?.trim();

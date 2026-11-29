@@ -227,6 +227,7 @@ import { callbackOrigin, parseCallback, parseLaunchCallback, postCallback, roomA
 import { createEventsSink, parseSinkUrl, type EventsSink } from "./events-sink.js";
 import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
+import { createTurnDoors, listenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
 import { briefOf, decideProposal, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
@@ -1730,6 +1731,11 @@ export async function createStrut<TServices = unknown>(
   // A step says "look again later" (src/follow-ups.ts,
   // plans/job-follow-ups.md): strut runs its look as the asking run's
   // person until it settles, then sends the job one turn the same way.
+  // An outside coding agent's turn (acp/prompt, src/turn-doors.ts): strut's
+  // tools for it, at a URL on the address `listen()` bound — the agent runs
+  // on this machine — else the public URL a host gave.
+  let listeningAt: string | undefined;
+  const turnDoors = createTurnDoors(() => listeningAt ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined));
   const followUps = createFollowUps({
     dataDir,
     person: turnPerson,
@@ -1797,6 +1803,8 @@ export async function createStrut<TServices = unknown>(
     // The registered MCP servers (src/mcp-registry.ts), which an agent's
     // `agentTools: [mcp/<server>/*]` reaches.
     mcpRegistry,
+    // strut's tools for one turn of an outside coding agent (acp/prompt).
+    turnDoors: turnDoors.capability,
     proposals: ownProposals,
     // Names, read alone (`people/names`); a visitor's bag carries their own.
     people: peopleReader(people),
@@ -3095,6 +3103,9 @@ export async function createStrut<TServices = unknown>(
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
       : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
+    // An outside agent's turn (src/turn-doors.ts): its token opens its own
+    // door while the turn lasts, and nothing else.
+    if (turnDoors.doorOf(path, c.req.header("authorization"))) return next();
     // A person token Peel holds for a link (plans/people-and-hosts.md §2.1)
     // names the account it stands on: it holds while that account is still
     // linked to its actor, and not a request longer.
@@ -7677,6 +7688,19 @@ export async function createStrut<TServices = unknown>(
   // A peer reads which servers there are and where, never a full URL (a
   // path can carry a key the way a query would).
   const regView = async (c: Context, reg: McpRegistration) => ((await isPeer(c)) ? { name: reg.name, origin: new URL(reg.url).origin } : reg);
+  // ── A turn's door: strut's tools for an outside coding agent ──────────
+  // (plans/agent-containers.md §8, src/turn-doors.ts). acp/prompt opens one
+  // for each turn and hands the agent its URL and token; the tools were
+  // built with the run's own context, so they run as the run's person.
+  // Stateless, like /mcp: a GET (a client's standalone stream) is a 405.
+  app.all("/mcp/turns/:id", async (c) => {
+    const door = turnDoors.doorOf(c.req.path, c.req.header("authorization"));
+    if (!door) return c.json({ error: "unauthorized: this turn has ended, or the token is not its own" }, 401);
+    if (c.req.method !== "POST") return c.json({ error: "method not allowed: a turn's door takes POST (JSON-RPC over HTTP, stateless)" }, 405);
+    const { createMcpDoor, toolsetServer } = await import("./ai/mcp.js");
+    return createMcpDoor(() => toolsetServer(door)).handle(c.req.raw);
+  });
+
   app.get("/mcp-servers", async (c) => c.json({ servers: await Promise.all((await mcpRegistry.list()).map((r) => regView(c, r))) }));
 
   app.get("/mcp-servers/:name", async (c) => {
@@ -11876,6 +11900,7 @@ export async function createStrut<TServices = unknown>(
       else server.once("listening", done);
     });
     console.log(`strut server: http://${hostname ?? "localhost"}:${bound}`);
+    listeningAt = listenBase(hostname, bound);
     // Structured ready line for a host that spawned us (desktop app): one
     // JSON object on its own stdout line, after the human ones.
     const readyKey = bootEnv()["STRUT_READY_KEY"] ? bootEnv()["STRUT_API_KEY"] : undefined;
@@ -11958,6 +11983,7 @@ export async function createStrut<TServices = unknown>(
     const s = httpServer;
     if (!s) return;
     httpServer = null;
+    listeningAt = undefined;
     if (!s.listening) return; // bind failed or already closed
     await new Promise<void>((resolveClose, reject) => {
       s.close((e) => (e ? reject(e) : resolveClose()));
