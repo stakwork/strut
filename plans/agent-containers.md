@@ -96,8 +96,8 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §4 and
 
 ## Design in one paragraph
 
-`acp/prompt` gets a `host`, where the agent program runs for a turn, one
-per turn: `local` (today: a child of strut), `container` (this plan) or
+`acp/prompt` gets a `host`, where the agent program runs: `local`
+(today: a child of strut), `container` (this plan) or
 `pod` (`pods.md` §6, which this plan may drop). For `container`, strut asks a launcher
 to start `docker run -i --rm` of strut's own image as a non-root user,
 with three mounts: the job's folder at `/work`, the person's home folder
@@ -114,9 +114,10 @@ socket.
 ## 1. Where an agent runs: `host`
 
 `acp/prompt { host }`: `local | container | pod`. `host` says where the
-agent program itself (Claude Code, Codex…) runs for one turn. The `job`
-workflow picks one host per turn and starts the agent there. Nothing is
-nested: an agent never starts another agent and never calls `acp/prompt`.
+agent program itself (Claude Code, Codex…) runs. Each turn runs it in
+exactly one place, and nothing is nested: an agent never starts another
+agent and never calls `acp/prompt`. A job's turns all run on the same
+host, the deployment's default (below).
 
 | `host` | Where the agent runs | Where it works | Its login |
 | --- | --- | --- | --- |
@@ -128,6 +129,23 @@ So an agent working on a pod from a container keeps its own model calls
 in the container and does its coding on the pod through `bash` and
 `edit`. `host: pod` is the other way to reach a pod, and this plan may
 drop it (open question 9).
+
+**Continuing a job.** A container lives for one turn, as the agent's
+process already does: every `acp/prompt` turn starts a new process and
+continues the thread with `session/load`. What carries a job from turn to
+turn is kept outside the container:
+
+- the job's folder, on strut's disk
+- the person's home folder volume: the agent's login and its own thread
+- strut's map of the thread (`<dataDir>/acp/sessions/`)
+- the job's pod, held by the job
+
+So the next turn, minutes or days later, wake turns included, starts a
+new container on the same folder and home folder and continues the same
+thread. Nothing sits idle between turns. When another person continues
+the job (§8), or the host changes partway through it, the thread doesn't
+follow. The agent starts a new thread, as `acp/prompt` already does when
+`session/load` fails, on the folder as the earlier turns left it.
 
 The seam is the one `pods.md` §1 already names: a `Host` interface that
 runs a command with a two-way stream, kills it, and reads, writes and
