@@ -90,7 +90,7 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §4 and
 | 8 | Does strut store a person's agent token? | **No.** The person signs in through the agent's own login in a terminal (§5). The login lives in their home folder volume. | **owner** (he wasn't sure about storing tokens; this design needs none) |
 | 9 | Which login does a turn use? | **The person's own, when they started the turn and have signed in; otherwise a gateway grant. Never both,** because Claude Code prefers an API key (§4). | **owner** ("ok this sounds good") |
 | 10 | Own logins on or off? | **Off by default**, a deployment setting, until Anthropic confirms (above). | proposed |
-| 11 | strut's tools for the agent? | **Yes, over MCP, for this host:** a token per turn, the job's grants, gated as they are for strut's agent (§6). `pods.md` §6 refused strut's tools to an agent inside a pod, which this plan doesn't run (Decided 14). | proposed: the owner's call |
+| 11 | strut's tools for the agent? | **All of them, over MCP:** every tool strut's own agent gets in the same place, a token per turn, gated as they are for strut's agent (§6). `pods.md` §6 refused strut's tools to an agent inside a pod, which this plan doesn't run (Decided 14). | **owner** (2026-11-28: "the agent needs all of struts tools! Thats the whole point!") |
 | 12 | How does a container job use a pod? | **Through the pods package's tools, from the container:** it claims the pod and codes in it with `bash` and `edit`, as strut's agent does today, and keeps the person's login (§9). | proposed |
 | 13 | A wake turn of a person's own job (CI came back, a run ended)? | **The person's own login,** like a turn they sent: it's their job going on. | **owner** (2026-11-27: "wake turn should be a person's login") |
 | 14 | Does an agent run inside a pod (`host: pod`, `pods.md` §6)? | **No.** A container with the pod tools covers a job with a pod and keeps the person's login and strut's tools. An agent inside the pod would add only its own tools on the pod's disk, for a remote host over podd's stream and the gateway alone. | **owner** (2026-11-28: "Drop host: pod") |
@@ -107,7 +107,7 @@ volume at `/home/agent`, and the agent programs volume read-only at
 socket, and strut speaks ACP over them exactly as it does with a local
 child. The container gets a gateway grant's variables only when the turn
 isn't using the person's own login. strut passes the agent an MCP server
-for this turn with the job's tools, and the Job and kind pages in the
+for this turn with all the tools strut's own agent would get, and the Job and kind pages in the
 prompt. On a laptop strut runs the launcher module in process. On a
 shared box the launcher is a second container that alone holds the Docker
 socket.
@@ -312,11 +312,14 @@ that container's environment alone, and revoked when the turn ends.
 
 ## 6. strut's tools over MCP
 
-- **Which tools:** the job's grants (`params.tools` and `approve` in
-  job.yaml). They're built as the `agent` step builds them: registry
-  steps, registered MCP servers, the caller's MCP servers, masking, run
-  events and approvals that become proposals. That building moves out of
-  src/steps/core/agent.ts into a module both use.
+- **Which tools:** all of strut's tools that strut's own agent would get
+  in the same place. `acp/prompt` takes `agentTools` and `approve` as the
+  `agent` step does, and job.yaml's `local` step passes the same
+  `params.tools` and `approve` as its `work` step. The tools are built as
+  the `agent` step builds them: registry steps, registered MCP servers,
+  the caller's MCP servers, masking, run events, and approvals that
+  become proposals. That building moves out of src/steps/core/agent.ts
+  into a module both use, so the two agents can't drift apart.
 - **How they're served:** `toolsetServer` (src/ai/mcp.ts) on a route for
   the turn. Its token is minted for that turn (an HMAC like the file
   token), opens that route alone, and dies when the turn ends.
@@ -328,8 +331,8 @@ that container's environment alone, and revoked when the turn ends.
 - **The trade-off:** code in the job's folder, such as a repo's install
   script the agent runs, can read the token while the turn lasts. Inside
   the job's grants it can do what the agent can, and writes still go
-  through proposals. `pods.md` §6 refused this for an agent inside a pod. Decided 11 asks
-  the owner for containers.
+  through proposals. `pods.md` §6 refused this for an agent inside a pod.
+  The owner accepted it here (Decided 11): the tools are the point.
 
 ## 7. What the agent is told and what it answers
 
@@ -420,9 +423,10 @@ Each is its own PR against `main`, in this order.
    `docs/agent-step.md`, `docs/environment.md`.
 3. **The launcher container.** Its entry point, the Unix socket protocol,
    the compose service and network, `docs/running.md`.
-4. **strut's tools over MCP.** The toolset module out of agent.ts, the
-   route and token for each turn, `final_answer`, and job.yaml's `local`
-   step with pages and `object`. Docs: `docs/agent-step.md`,
+4. **strut's tools over MCP.** The toolset module out of agent.ts,
+   `acp/prompt`'s `agentTools` and `approve`, the route and token for each
+   turn, `final_answer`, and job.yaml's `local` step with the `work` step's
+   tools, the pages and `object`. Docs: `docs/agent-step.md`,
    `docs/jobs.md`.
 5. **Own logins.** The sign-in terminal (launcher `signin`, the WebSocket
    route, the settings UI) and §4's rule behind `STRUT_AGENT_OWN_LOGINS`.
