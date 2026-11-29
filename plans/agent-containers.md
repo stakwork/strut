@@ -133,12 +133,13 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §6 and
 | 13 | A wake turn of a person's own job (CI came back, a run ended)? | **The person's own login,** like a turn they sent: it's their job going on. | **owner** (2026-11-27: "wake turn should be a person's login") |
 | 14 | Does an agent run inside a pod (`host: pod`, `pods.md` §6)? | **No.** A container with the pod tools covers a job with a pod and keeps the person's login and strut's tools. An agent inside the pod would add only its own tools on the pod's disk, for a remote host over podd's stream and the gateway alone. | **owner** (2026-11-28: "Drop host: pod") |
 | 15 | Can code in strut's container use the launcher's socket? | **No such code is left there.** In container mode nothing a model wrote runs in strut's container (§1), so the socket's one caller is strut's own code. | proposed (the owner found the hole, 2026-11-28: "Code in strut's container can use the launcher's socket?") |
-| 16 | `meta/run-step` runs `exec` in strut's container? | **`exec` runs in the caller's sandbox.** Where a program starts belongs to the run, and a child run uses its root's sandbox (§1). No list of refused steps, and nothing taken from the agent. | proposed (the owner found the hole, 2026-11-28: "exec runs a command in strut's container, next to every job's folder and the secret stores") |
+| 16 | `meta/run-step` runs `exec` in strut's container? | **`exec` runs in a sandbox, never in strut's container.** Where a program starts belongs to the run, and a child run gets a sandbox of its own on the same job's folder (§1). No list of refused steps, and nothing taken from the agent. | proposed (the owner found the hole, 2026-11-28: "exec runs a command in strut's container, next to every job's folder and the secret stores") |
 | 17 | Apps? | **First-class, built as today.** The source is in the job's folder already, and the app tools stay in strut. One step of the loop moves: where the agent edits (§10). | **owner** (2026-11-28: "the requirement is that its a first-class experience for strut apps") |
 | 18 | Custom steps on a shared box? | **Written and run with no ask, as today.** The step's code runs in the sandbox behind a stand-in (§5). Never an approval, and never "use `exec` instead". | **owner** (2026-11-28: "writing custom steps is a core capability of strut agent that we need to make intuitive and easy") |
 | 19 | Does `local` stay? | **Yes.** The deployment picks one mode, and no job or step does. A box in container mode refuses `local` for every run (§1). | proposed (the owner asked, 2026-11-28) |
-| 20 | Which sandbox does a run get? | **Its root run's:** a job's turn has one, and the runs under it use it. A person's runs with no job share one that is kept a while (§2.2). | proposed |
+| 20 | Which sandbox does a run get? | **Its own.** Every run that starts a program gets a sandbox, removed when the run ends. A child run gets its own too, and none is kept between runs (§2.2). | **owner** (2026-11-28, after a start was measured at about 0.15 s: yes to "a sandbox for each run, with none kept warm for now") |
 | 21 | A UI for signing in? | **A card for each agent, over the agent's own login,** the same for every agent: a link to open, a code to show, or a code to paste. The terminal stays as the fallback (§7). | **owner** (2026-11-28: "so the user gets a nice UI, in a generalized way that could work for other agents too") |
+| 22 | Can a turn other than a job's run on Claude Code: the orchestrator's, the builder's, any `agent` step? | **Yes, any agent turn.** One switch on the `agent` step hands the turn to the agent a launch names, so no workflow copies a branch (§9.1). | **owner** for the goal (2026-11-28, on the orchestrator: "normal usage" of Claude Code, "in fact we're doing it right now"); the switch is proposed |
 
 ## Design in one paragraph
 
@@ -177,10 +178,11 @@ In `container` mode:
   decides it. `acp/prompt` takes no `host`. (`ctx.host` already means
   something else, a host's call of an app's tool, src/core.ts:620. This
   plan says *mode* and *sandbox*.)
-- **A child run uses its root run's sandbox.** It is handed down as `job`
-  and `principal` already are (run-step.ts:55). So `meta/run-step { type:
-  exec }` from an agent runs `exec` in that agent's own sandbox (Decided
-  16).
+- **A child run gets a sandbox of its own,** on the same job's folder and
+  the same person's home (§2.2). The rule is handed down as `job` and
+  `principal` already are (run-step.ts:55). So `meta/run-step { type:
+  exec }` from an agent runs `exec` in a sandbox with the agent's own
+  reach, never in strut's container (Decided 16).
 - **No falling back.** In container mode a run whose sandbox can't start
   fails with `no_sandbox:`. It never runs locally (Decided 19).
 - **One agent per turn, nothing nested:** an agent never starts another
@@ -222,10 +224,11 @@ What the launcher creates through Docker's API, written as command lines.
 The sandbox:
 
 ```text
-docker run -d --rm --init --name strut-sandbox-<id> \
+docker run -d --rm --init --name strut-sandbox-<run> \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
   --pids-limit … --memory … --cpus … --network strut-agents \
-  --mount <the sandbox's own folder>                       (same path)
+  --mount <the run's folder>                               (same path)
+  --mount <the run's socket folder>                        (same path)
   --mount <the job's folder, when the run has a job>       (same path)
   --mount <the custom steps folder>,readonly               (same path)
   --mount type=volume,src=strut-home-<person>,dst=/home/agent \
@@ -237,7 +240,7 @@ docker run -d --rm --init --name strut-sandbox-<id> \
 Each program a run starts in it:
 
 ```text
-docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and arguments>
+docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arguments>
 ```
 
 - No `--privileged`, no Docker socket, no other mount, no strut variable.
@@ -258,27 +261,36 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and argu
 
 ### 2.2 Which sandbox, and how long it lives
 
-- **A job's turn:** one sandbox for the turn's root run. It starts when a
-  run first starts a program, and is removed when the root run ends. A
-  turn that starts no program starts no sandbox.
-- **A person's run with no job** (an app's call, an automation as its
-  owner): that person's sandbox, kept for a while after its last run, so
-  an app's next call starts nothing. Proposed: measure a start first
-  (open question 9).
-- **A run with no person** (a visitor, a public run): a sandbox for that
-  run, with an anonymous home, removed when it ends.
-- **What a run leaves running** is killed when the run ends, as today,
-  whatever the sandbox's life.
+- **A sandbox for each run** (Decided 20). It starts when the run first
+  starts a program, and is removed when the run ends. A run that starts no
+  program starts no sandbox.
+- **A child run gets its own,** on the same job's folder and the same
+  person's home. So nothing is shared between a run and its child but
+  those folders: not a process, and not `localhost` (§11).
+- **None is kept between runs.** A start is cheap enough (below). Keeping
+  a person's sandbox for an app's calls is open question 9.
+- **A run with no person** (a visitor, a public run) has an anonymous
+  home.
+- **What a run leaves running** ends with its sandbox.
+- **Measured on 2026-11-28,** on a Mac with Docker Desktop and strut's own
+  image, ten runs each. A Linux box is not measured and should be faster:
+
+  | What | Median |
+  | --- | --- |
+  | Start a sandbox shaped like §2.1 | about 0.15 s |
+  | Start a program in a running sandbox | about 0.05 s |
+  | Remove a sandbox | about 0.12 s |
+
+  The first version of this section had one sandbox for a whole tree of
+  runs, with each child run's folder linked in and moved back afterwards,
+  because a start was assumed to be slow.
 
 ### 2.3 Folders
 
-- **The sandbox's own folder,** `<dataDir>/sandboxes/<id>/`. Docker adds
-  no mount to a running container, and a child run's folder isn't known
-  when the sandbox starts. So a run that uses the sandbox keeps its files
-  in `runs/<runId>/` there, and strut links the run's usual place
-  (`<workspace>/artifacts/<runId>`) to it while the run lasts. When the
-  run ends, strut moves the folder back to its usual place. The folder
-  also holds the turn's SSH agent socket (§4).
+- **The run's folder,** `<workspace>/artifacts/<runId>`, where it always
+  is. Nothing is linked or moved.
+- **The run's socket folder,** `<dataDir>/sandboxes/<runId>/`, for the
+  SSH agent's socket (§4). Removed with the sandbox.
 - **The job's folder,** `<dataDir>/jobs/<job>`. Docker resolves mount
   sources on the host, not inside strut's container. On a Stadeum box
   strut's data is the named volume `strut-workspace`
@@ -319,6 +331,10 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and argu
   default, a home folder holds no login and is always mounted.
 - **A run with no person:** an anonymous volume that `--rm` removes. It
   never has a login.
+- **A new volume is root's,** so the sandbox's user can't write to it, and
+  Codex won't start. The launcher hands the volume to that user when it
+  makes it, and mounts it with `volume-nocopy`: without that, Docker gives
+  an empty volume back to root at a start (found 2026-11-28).
 - **Removing a person** deletes their volume.
 
 ### 2.5 The agent programs
@@ -329,9 +345,12 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and argu
   image that can write the volume: `npm install --prefix
   /opt/agents/<set>` of the pinned packages, then it moves `current` to
   the new set. A version bump is a new set; the old one goes when no
-  sandbox uses it.
+  sandbox uses it. npm in strut's image (11.19) skips a package's install
+  script unless it is approved, Claude Code's among them, so the install
+  approves the pinned packages' scripts (found 2026-11-28).
 - **One list of pins,** replacing `ACP_PRESETS`' `npx -y` commands
-  (prompt.ts:35).
+  (prompt.ts:35). Gemini's ACP flag there, `--experimental-acp`, is
+  deprecated: the list uses `--acp`.
 - **Unpacked sizes on npm, 2026-11-27:**
   - Claude Code's linux-x64 binary package
     (`@anthropic-ai/claude-agent-sdk-linux-x64`): about 400 MB
@@ -393,7 +412,7 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and argu
   - `secretsEnv` puts the named secrets into that command's variables, as
     today.
   - `sshKeys`: the SSH agent stays in strut's process (src/ssh-agent.ts).
-    Its socket is made in the sandbox's own folder (§2.3), handed to the
+    Its socket is made in the run's socket folder (§2.3), handed to the
     sandbox's user, and `bash` gets its path. So `ssh` and git over ssh
     sign with the person's key as today, and the key never enters the
     sandbox.
@@ -408,8 +427,8 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<id> <program and argu
   command's variables while it runs, where other code in the same sandbox
   can read it. Today any code in strut's container can. Keeping it in
   strut is open question 11.
-- **The builder chat:** its `bash` starts in the chatting person's
-  sandbox (§2.2).
+- **The builder chat:** its `bash` starts in a sandbox for that chat
+  turn, with the chatting person's home (§2.2).
 - **strut's own commands outside any run** stay in strut's container: a
   package's git (src/packages/git-source.ts, repos.ts), history's bare
   repositories (src/history.ts), the job sweep. The rule for each: never
@@ -448,13 +467,17 @@ defineStep } from "strut"`, `ctx.services`), and no ask (Decided 18).
     the config again with the real schema. strut's copy is for the step
     list, tool schemas and an early error.
 - **The runner.** One process per sandbox (`node --import tsx
-  build/step-runner.js`), started on the first custom step and kept while
-  the sandbox lives. A `foreach` over 1,000 items is 1,000 messages, not
-  1,000 processes. It registers the `strut` resolver as the registry does
-  (`registerStrutResolver`), and imports a step from the custom steps
-  folder (mounted read-only, §2.1) by its hash, so an edit loads fresh.
-  strut talks to it in JSON lines over its stdin and stdout, both ways,
-  as it does with an ACP agent.
+  build/step-runner.js`), started on the run's first custom step and kept
+  while the run lasts. A `foreach` over 1,000 items is 1,000 messages, not
+  1,000 processes. It imports a step from the custom steps folder
+  (mounted read-only, §2.1) by its hash, so an edit loads fresh. strut
+  talks to it in JSON lines over its stdin and stdout, both ways, as it
+  does with an ACP agent.
+- **A small `strut` for the runner.** A custom step imports only `z` and
+  `defineStep` from `"strut"`. The registry's resolver
+  (`registerStrutResolver`) points that at all of `build/index.js`, which
+  is most of the runner's start. In the runner, `"strut"` resolves to a
+  module with those two alone.
 - **`ctx.services` goes home.** In the runner, `ctx.services` forwards. A
   call such as `ctx.services.http(url)` becomes a message to strut. strut
   makes the real call on that run's services, as the run's person, and
@@ -484,9 +507,16 @@ defineStep } from "strut"`, `ctx.services`), and no ask (Decided 18).
   installing is already an admin's yes (`package/install`). One edited
   here is a custom step like any other (open question 10).
 - **`local` mode:** unchanged. The file is imported in process.
-- **Speed:** not measured. The first custom step in a sandbox pays for
-  the runner's start, and a sandbox's first program pays for the
-  sandbox's. For an app's call, see §2.2 and open question 9.
+- **Speed,** measured on 2026-11-28 with a stand-in for the runner, on
+  the Mac of §2.2:
+  - the runner's start, importing all of strut: about 0.6 s
+  - Node with tsx and zod alone: about 0.12 s, which is what the small
+    `strut` above should bring the start near. Not measured as such
+  - one message to a runner that is already running: under 1 ms
+
+  So a run's first custom step waits about 0.75 s today, the sandbox's
+  start included. That is what an app's button waits when its call
+  reaches a custom step (§10).
 
 ## 6. Which login a turn uses
 
@@ -503,11 +533,12 @@ these hold:
   Claude Code's `~/.claude/.credentials.json` (its docs, read 2026-11-28),
   Codex's `~/.codex/auth.json`, Gemini's `~/.gemini/oauth_creds.json`.
   Confirm the last two before building.
-- **The job is theirs alone** (proposed, open question 12): no other
-  person has sent it a turn. A shared job's folder carries files from one
-  person's turn into the next person's, and an agent runs what it finds
-  there (a hook in the project's settings, an install script). So one
-  person could leave code that runs with another's login.
+- **The job, or the conversation, is theirs alone** (proposed, open
+  question 12): no other person has sent it a turn. A shared job's folder
+  carries files from one person's turn into the next person's, and an
+  agent runs what it finds there (a hook in the project's settings, an
+  install script). So one person could leave code that runs with
+  another's login.
 
 Otherwise the sandbox gets a grant: `ctx.services.llm.grant({ name,
 hours })` → `{ id, env }` (src/capabilities.ts, `grantEnv` in
@@ -521,8 +552,10 @@ the agent's variables alone, and revoked when the turn ends.
 - **No grant service** (a box without the Mothership): only own logins.
   Otherwise `no_login:`, with an `ask` to sign in. A deployment's raw
   provider key never goes into a sandbox.
-- **strut's own agent, the orchestrator and the chat** never use a
-  person's login. They aren't Claude Code.
+- **A turn strut's own agent runs** never uses a person's login,
+  whichever workflow it is: the job's, the orchestrator's, the chat's. It
+  isn't Claude Code. A turn an ACP agent runs follows the rule above,
+  whichever workflow it is (§9.1).
 - **A plan's usage limit hit mid-turn:** the turn ends with the agent's
   message. The next turn uses whatever the rule says then.
 
@@ -554,10 +587,11 @@ vendor's page.
   holds them in memory only, and reads nothing else. The container is
   removed when the command ends, when the person cancels, or after ten
   minutes. One sign-in at a time for a person.
-- **Plain output.** The login runs under a terminal, which these CLIs
-  insist on, with its output sent to a file inside the container, so the
-  CLI prints plain text. An interactive screen read as a stream drops
-  characters, and a link with one missing fails.
+- **Plain output.** The card reads the login's output as plain text. An
+  interactive screen read as a stream drops characters, and a link with
+  one missing fails. Where a CLI insists on a terminal, it gets one with
+  its output sent to a file inside the container. Colour codes are
+  stripped.
 - **One row for each agent,** in the list of pins (§2.5):
   - the login command
   - which of the three things it shows, and how to find them in its
@@ -581,9 +615,32 @@ vendor's page.
   nothing, so strut would have to hold it (Decided 8). The login used is
   the one that writes the agent's own file: for Claude Code,
   `claude auth login`, whose file on Linux is
-  `~/.claude/.credentials.json`. Its docs don't say whether it prints a
-  link and takes a pasted code where there is no browser: test that first
-  (open question 15).
+  `~/.claude/.credentials.json`.
+- **What each login does with no browser,** tried on 2026-11-28 as far as
+  the link. No sign-in was completed, so a pasted code being accepted is
+  still to try (open question 15):
+  - **Claude Code:** `claude auth login` prints a link, then `Paste code
+    here if prompted >`, as plain text, even with no terminal at all. The
+    Claude Code the ACP adapter bundles prints the link on a different
+    line, so the card takes the first `https://` link, not a fixed line.
+    `claude auth status` in an empty home answers `"loggedIn": false` and
+    exits 1.
+  - **Codex:** `codex login --device-auth` prints a link and a one-time
+    code to type on OpenAI's page. Plain `codex login` waits for a
+    callback on the container's own `localhost`, which a person's browser
+    can't reach.
+  - **Gemini:** it has no login command. With `NO_BROWSER=true` it prints
+    a link and waits for a pasted code, but only on a terminal: with its
+    output sent to a file it refuses. So Gemini keeps the terminal
+    fallback at first.
+  - **Don't set `NO_BROWSER` for Claude Code:** its adapter then offers
+    its own login screen instead.
+- **The row is strut's, not the agent's.** An ACP agent reports sign-in
+  methods in `initialize` (`authMethods`), but each adapter does it its
+  own way: Claude's answers nothing unless the client advertises a
+  terminal, Codex's runs a device-code sign-in over ACP, and Gemini's
+  writes its link onto the ACP stream itself. So they can't stand in for
+  the row.
 - **The terminal stays as the fallback,** for an agent with no row, or
   when the card can't read the CLI's output: a terminal on the same
   container, its bytes relayed over a WebSocket and never recorded or
@@ -607,12 +664,13 @@ vendor's page.
   without HTTP MCP support gets none, and `acp/prompt` warns.
 - **They run in strut,** as the run's person, as they do for strut's
   agent. A tool that starts a program (`meta/run-step` with `exec`, a
-  custom step) starts it in the caller's sandbox (§1, §5).
+  custom step) starts it in a sandbox, never in strut's container (§1,
+  §5).
 - **The trade-off:** code in the job's folder, such as a repo's install
   script the agent runs, can read the token while the turn lasts. Inside
   the job's grants it can do what the agent can, and writes still go
-  through proposals. Since `exec` and custom steps land in the same
-  sandbox, "what the agent can" no longer includes strut's container.
+  through proposals. Since `exec` and custom steps land in a sandbox too,
+  "what the agent can" no longer includes strut's container.
   `pods.md` §6 refused this for an agent inside a pod. The owner accepted
   it here (Decided 11): the tools are the point.
 
@@ -626,6 +684,51 @@ vendor's page.
   tool `final_answer`, and `acp/prompt` returns the input of its last
   call as `object`. job.yaml's `result` reads `local?.object` beside
   `work?.object`. Without a call, `text`, as today.
+
+### 9.1 Any agent turn, not only a job's
+
+After §8, `acp/prompt` takes what the `agent` step takes: the tools, the
+approvals, the pages and a reply shape. So an ACP agent can run any turn
+strut's own agent runs (Decided 22): the orchestrator's, the builder's,
+an `agent` step in a workflow a person wrote.
+
+- **Today only the job can.** job.yaml has a branch that hands its turn
+  to `acp/prompt` when the launch names `input.agent`. `orchestrator.yaml`
+  and `builder.yaml` each have one plain `agent` step.
+- **One switch, on the `agent` step.** When the launch names an agent, the
+  `agent` step hands the turn to it, through the same code as
+  `acp/prompt`. Otherwise strut's own agent runs it, as now. No workflow
+  copies a branch: job.yaml's `own`, `local` and `result` steps go back
+  to one step, and the other workflows need no change.
+- **What carries over:** the prompt, `agentTools`, `approve`, `schema` (as
+  `final_answer`), `session` and the working directory. ACP has no place
+  for a system prompt, so `system` opens the first message of a thread,
+  as the pages do.
+- **What doesn't:**
+  - what belongs to strut's own loop: `maxSteps`, `cacheTtl`,
+    `toolFilter`. The step ignores them and says so in the run's events
+  - `secretsEnv`: strut masks a secret out of a tool's output before its
+    own agent's model reads it, and can't do that for an ACP agent's own
+    shell (open question 19)
+- **The orchestrator fits as it is.** It starts work with a tool and ends
+  its turn, and a wake is a new turn on the same thread. With an ACP
+  agent in that seat, starting a job is a strut tool call over MCP, and
+  the job's turn is a run of its own with its own agent. No agent starts
+  another, so §1's "nothing nested" holds.
+- **The login** follows §6 for every such turn, whichever workflow it is.
+  A conversation several people share stays on strut's own agent or the
+  grant.
+- **On a person's own strut** (`local` mode) this needs nothing else of
+  this plan: no launcher, no sandbox, no sign-in card. It is their
+  installed agent on their own login.
+- **What such a turn costs:**
+  - a thinner record, as for a job (§11)
+  - the agent's process starts again on every turn and loads its thread.
+    Not measured
+  - a turn nobody is at the keyboard for (a wake, an automation) is
+    further from "ordinary, individual usage" (Anthropic's terms, above)
+    than a turn a person sent. On a hosted box that is part of what to
+    ask Anthropic (open question 7)
 
 ## 10. Apps
 
@@ -649,8 +752,10 @@ the job's folder already, which the sandbox mounts. Nothing is copied.
   - the owner hand-off as a tool writes (§2.3), so the agent can edit
     what `app/checkout` just wrote
   - the link rule in `app/build` and `app/publish` (§2.3)
-  - a kept sandbox for an app's calls that reach a custom step or `exec`
-    (§2.2), so a button doesn't wait for a container
+  - a short wait when an app's call reaches a custom step or `exec`:
+    about 0.75 s measured, most of it the runner's start, which the small
+    `strut` of §5 should cut. Keeping a sandbox for a person's app calls
+    is open question 9
 - **Reading another app's source:** `app/checkout`, not `cat` on strut's
   disk.
 
@@ -661,8 +766,9 @@ the job's folder already, which the sandbox mounts. Nothing is copied.
 - **A shared job's thread splits by person:** each person continues their
   own thread in their own home folder. Today a job has one thread.
 - **A server the job starts** answers on `localhost` inside the sandbox
-  only. strut's `http/*` steps and the browser don't reach it (open
-  question 13). Running services belong on a pod (§12).
+  only. strut's `http/*` steps, the browser and a child run, which has a
+  sandbox of its own, don't reach it (open question 13). Running services
+  belong on a pod (§12).
 - **Models:** an ACP agent uses whatever it supports. strut's `agent`
   step remains for every model aieo routes.
 - **No Docker inside the sandbox:** work that needs running services
@@ -672,8 +778,8 @@ the job's folder already, which the sandbox mounts. Nothing is copied.
   graph get less from such a turn.
 - **No Mothership cap on own-login turns:** the person's plan limits them
   instead.
-- **A start to wait for:** a turn's first program waits for the sandbox.
-  Not measured.
+- **A start to wait for:** a run's first program waits for the sandbox,
+  about 0.2 s measured (§2.2).
 - **For a custom step:** the calls of §5 that don't cross yet.
 
 ## 12. Pods
@@ -713,6 +819,7 @@ built and stays unused by strut.
 - No deployment provider key in a sandbox.
 - No mount of the data folder: only the folders of §2.1.
 - No agent inside a pod (Decided 14).
+- No branch copied into each workflow to reach an ACP agent (§9.1).
 
 ## Open questions
 
@@ -728,14 +835,14 @@ built and stays unused by strut.
    cost of the `chown -R` before a turn, or a shared group instead?
 5. Codex's and Gemini's login file paths (§6), and whether each agent
    supports HTTP MCP servers (§8).
-6. A child run's folder (§2.3): a link from its usual place into the
-   sandbox's folder, as proposed, or a sandbox for each run? A sandbox for
-   each run needs no link, but every `meta/run-step` waits for a container
-   and a child run can't reach its parent's `localhost`.
-7. Anthropic's answer on own logins (above).
+6. *Answered (Decided 20):* a sandbox for each run. No folder is linked.
+7. Anthropic's answer on own logins (above), including a turn nobody is
+   at the keyboard for: a wake, an orchestrator's turn (§9.1).
 8. Whose provider keys the hosted Mothership uses (the resale rule).
-9. A person's kept sandbox (§2.2): how long a start takes, and how long to
-   keep one. It decides how an app's call to a custom step feels.
+9. Keeping a person's sandbox between runs (§2.2). None is kept for now
+   (Decided 20). Reopen it with a Linux box's numbers and the runner's
+   small `strut` in place (§5), if an app's call to a custom step is
+   still too slow.
 10. A package's steps (§5): in strut's process on an admin's yes, as
     proposed, or in the sandbox like every other custom step? The second
     is one rule, and needs the list of §5 to cover what packages call.
@@ -744,18 +851,26 @@ built and stays unused by strut.
     later?
 12. Own logins in a shared job (§6): the grant for everyone, as proposed?
 13. Should strut's `http/*` steps reach a server in the run's sandbox by
-    its name on `strut-agents` (§11)?
+    its name on `strut-agents` (§11)? And should a child run share its
+    parent's network, so `localhost` reaches a server the parent started?
 14. Which boxes run sandboxes under gVisor (§2.1).
-15. Each agent's login command that writes its own file and prints plain
-    output where there is no browser (§7). Claude Code's `claude auth
-    login` first: its docs don't say. If it can't be driven, Claude Code
-    keeps the terminal at first.
-16. What each ACP adapter reports as its sign-in methods (`authMethods`
-    in `initialize`). If it names the login command, most of an agent's
-    row (§7) comes from the agent.
+15. Signing in with no browser (§7). Claude Code and Codex print their
+    link as plain text (tried 2026-11-28). Still to try: a pasted code
+    being accepted, which needs a real sign-in, and Gemini without a
+    terminal.
+16. *Answered (§7):* the ACP adapters' sign-in methods can't stand in for
+    an agent's row. Each reports them its own way.
 17. The other vendors' terms for a person's own login on a hosted box
     (OpenAI, Google, xAI). Only Anthropic's are checked above, and
     another's may be stricter. The grant path isn't affected.
+18. Who names the agent for a turn (§9.1): the launch alone, as today, or
+    also a default a person sets for themselves?
+19. `secretsEnv` on a turn an ACP agent runs (§9.1): not passed, as
+    proposed, since strut can't mask what the agent's own shell prints
+    before its model reads it? The agent can still use a secret through
+    a strut tool.
+20. The numbers in §2.2 and §5 are from a Mac with Docker Desktop. A
+    Linux box, `volume-subpath` mounts and gVisor are not measured.
 
 ## Work items
 
@@ -768,16 +883,18 @@ isn't protected before it.
    (over a stream). Nothing else changes: every test passes through
    `local`.
 2. **The launcher module and container mode, in process.** The shape
-   check (offline tests), the Docker API client, the sandbox's own folder
-   and the run links, same-path mounts, the owner hand-off helper, the
+   check (offline tests), the Docker API client, a sandbox for each run,
+   the run's socket folder, same-path mounts, the owner hand-off helper, the
    link helper and its callers, the SSH agent's socket, `no_sandbox:`. A
    live suite behind `STRUT_TEST_DOCKER=1`: `bash`, `exec`, a child run's
    `exec`, a link out of the folder. Docs: `docs/engine.md`,
    `docs/agent-step.md`, `docs/environment.md`.
 3. **The ACP agent in the sandbox.** The agent programs volume and its
-   pins, home folder volumes, the grant. Gateway grants only. The live
+   pins (install scripts approved, Gemini's `--acp`), home folder volumes
+   handed to the sandbox's user, the grant. Gateway grants only. The live
    suite runs a stand-in ACP agent. Docs: `docs/agent-step.md`.
-4. **Custom steps in the sandbox.** The runner, the stand-in, the inspect
+4. **Custom steps in the sandbox.** The runner and its small `strut`, the
+   stand-in, the inspect
    at create and edit, the stored definition (a schema entry in
    src/graph/strut-schemas.ts and a conformance case, as any new
    workspace field), the list of calls that cross. The runner is tested
@@ -796,6 +913,11 @@ isn't protected before it.
    signed-in fact, and §6's rule behind `STRUT_AGENT_OWN_LOGINS`. A live
    test drives each agent's login as far as its link, with plain output.
    Docs: `docs/security.md`. Only after Anthropic's answer.
+8. **Any agent turn on an ACP agent** (§9.1). The switch on the `agent`
+   step, job.yaml back to one agent step, and the note for the inputs
+   that don't carry over. Out of the order above: it needs item 6 alone,
+   so it can land before the containers. Docs: `docs/agent-step.md`,
+   `docs/jobs.md`.
 
 ## Validation
 
@@ -811,8 +933,9 @@ with the launcher container:
    sees nothing of the first person's.
 4. The launcher refuses a request with `..` in the job name or an extra
    mount.
-5. The agent calls `meta/run-step { type: exec }`. The command runs in
-   the agent's own sandbox, not in strut's container.
+5. The agent calls `meta/run-step { type: exec }`. The command runs in a
+   sandbox of its own, on the same job's folder, not in strut's
+   container. That sandbox is gone when the child run ends.
 6. The agent creates a custom step, runs it, edits it and runs it again,
    with no proposal. Its `ctx.services.http` call is recorded by a
    cassette. A call to `secrets.forPrincipal` answers with an error.
@@ -829,3 +952,6 @@ with the launcher container:
 11. The agent calls `app/look` and `final_answer` over MCP. The look runs
     in strut, and the job's reply carries the object.
 12. The same with `agent: codex` and `agent: gemini`.
+13. In `local` mode, the orchestrator launched with `agent: claude`
+    starts a job with a tool call and ends its turn, and the wake
+    continues the same thread. job.yaml has one agent step.
