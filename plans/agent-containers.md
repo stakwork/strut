@@ -5,8 +5,8 @@
 > **owner** rows are his words; every other row is *proposed*. Read
 > against strut `main` @b3dd78c0 and stakwork/pods @3aab5a4. Companions:
 > `pods.md` §1 (the `Host` seam, "The seam in code") and §6 (other agents
-> in a pod), stakwork/pods `PLAN.md` §3.1 (podd's stream for an ACP agent),
-> `mothership-cost-control.md` (the gateway and its grants).
+> in a pod, not built here: Decided 14), `mothership-cost-control.md` (the
+> gateway and its grants).
 
 ## Goal
 
@@ -82,7 +82,7 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §4 and
 | --- | --- | --- | --- |
 | 1 | Where does a coding agent run for a person on a shared box? | **In a container for each turn:** the job's folder, that person's home folder, nothing else. | **owner** (2026-11-27: "yes, this is the right way") |
 | 2 | Do local containers need podd or the pods service? | **No.** A container is one more way for `acp/prompt` to start the agent, with ACP over its stdin and stdout as today. podd exists to reach a dev environment over a network. | **owner** ("why would we need all that podd stuff for direct connection with agent on local machine") |
-| 3 | What's open source? | **All of this, in strut.** The pods service, podd, the AWS template and Lambda pods stay proprietary. They meet strut only through the pods package's host (§9). | **owner** ("Cant the aws+podd stay our proprietary thing while the rest is open source?") |
+| 3 | What's open source? | **All of this, in strut.** The pods service, podd, the AWS template and Lambda pods stay proprietary. They meet strut only through the pods package's tools (§9). | **owner** ("Cant the aws+podd stay our proprietary thing while the rest is open source?") |
 | 4 | strut core or the strut-pods package? | **Core.** It isn't pods. A package step can't start a process or open a socket (step-lint's `RISKY_MODULES`). And it's how a shared box runs agents safely, which shouldn't depend on a package. | **owner** (2026-11-27: "got it") |
 | 5 | A new image? | **None.** The launcher is a second container of strut's own image. Agent containers run strut's image too, which already has git, rg, Python, pandoc and uv. | **owner** (the reason he asked: "YET ANOTHER container and image to pull into Stadeum") |
 | 6 | The launcher's language? | **TypeScript, in strut.** On a laptop strut runs the same module in process, so the shape check exists once (§3). | **owner** ("got it", after the image answer) |
@@ -90,15 +90,16 @@ code.claude.com/docs/en/devcontainer. Re-read them before building §4 and
 | 8 | Does strut store a person's agent token? | **No.** The person signs in through the agent's own login in a terminal (§5). The login lives in their home folder volume. | **owner** (he wasn't sure about storing tokens; this design needs none) |
 | 9 | Which login does a turn use? | **The person's own, when they started the turn and have signed in; otherwise a gateway grant. Never both,** because Claude Code prefers an API key (§4). | **owner** ("ok this sounds good") |
 | 10 | Own logins on or off? | **Off by default**, a deployment setting, until Anthropic confirms (above). | proposed |
-| 11 | strut's tools for the agent? | **Yes, over MCP, for this host:** a token per turn, the job's grants, gated as they are for strut's agent (§6). This reverses `pods.md` §6's "learns nothing" for containers only. Pods keep that rule. | proposed: the owner's call |
-| 12 | How does a container job use a pod? | **Through the pods package's tools, from the container (the default):** it claims the pod and codes in it with `bash` and `edit`, as strut's agent does today, and keeps the person's login. Running the agent inside the pod (`host: pod`) is an option on the gateway alone (§9). | proposed |
+| 11 | strut's tools for the agent? | **Yes, over MCP, for this host:** a token per turn, the job's grants, gated as they are for strut's agent (§6). `pods.md` §6 refused strut's tools to an agent inside a pod, which this plan doesn't run (Decided 14). | proposed: the owner's call |
+| 12 | How does a container job use a pod? | **Through the pods package's tools, from the container:** it claims the pod and codes in it with `bash` and `edit`, as strut's agent does today, and keeps the person's login (§9). | proposed |
 | 13 | A wake turn of a person's own job (CI came back, a run ended)? | **The person's own login,** like a turn they sent: it's their job going on. | **owner** (2026-11-27: "wake turn should be a person's login") |
+| 14 | Does an agent run inside a pod (`host: pod`, `pods.md` §6)? | **No.** A container with the pod tools covers a job with a pod and keeps the person's login and strut's tools. An agent inside the pod would add only its own tools on the pod's disk, for a remote host over podd's stream and the gateway alone. | **owner** (2026-11-28: "Drop host: pod") |
 
 ## Design in one paragraph
 
 `acp/prompt` gets a `host`, where the agent program runs: `local`
-(today: a child of strut), `container` (this plan) or
-`pod` (`pods.md` §6, which this plan may drop). For `container`, strut asks a launcher
+(today: a child of strut) or `container` (this plan). For `container`,
+strut asks a launcher
 to start `docker run -i --rm` of strut's own image as a non-root user,
 with three mounts: the job's folder at `/work`, the person's home folder
 volume at `/home/agent`, and the agent programs volume read-only at
@@ -113,7 +114,7 @@ socket.
 
 ## 1. Where an agent runs: `host`
 
-`acp/prompt { host }`: `local | container | pod`. `host` says where the
+`acp/prompt { host }`: `local | container`. `host` says where the
 agent program itself (Claude Code, Codex…) runs. Each turn runs it in
 exactly one place, and nothing is nested: an agent never starts another
 agent and never calls `acp/prompt`. A job's turns all run on the same
@@ -123,12 +124,10 @@ host, the deployment's default (below).
 | --- | --- | --- | --- |
 | `local` | strut's machine: a person's own strut, with the agent they installed. Unchanged | the job's folder, and the job's pod through the pod tools (§9) | that machine's |
 | `container` | a container for the person, for one turn (this plan) | `/work` (the job's folder), and the job's pod through the pod tools (§9) | the person's own, or a grant (§4) |
-| `pod` | inside the job's pod (`pods.md` §6), supplied by the pods package | the pod's disk, with the agent's own tools | a grant only |
 
 So an agent working on a pod from a container keeps its own model calls
 in the container and does its coding on the pod through `bash` and
-`edit`. `host: pod` is the other way to reach a pod, and this plan may
-drop it (open question 9).
+`edit`. No agent runs inside a pod (Decided 14).
 
 **Continuing a job.** A container lives for one turn, as the agent's
 process already does: every `acp/prompt` turn starts a new process and
@@ -147,12 +146,12 @@ the job (§8), or the host changes partway through it, the thread doesn't
 follow. The agent starts a new thread, as `acp/prompt` already does when
 `session/load` fails, on the folder as the earlier turns left it.
 
-The seam is the one `pods.md` §1 already names: a `Host` interface that
-runs a command with a two-way stream, kills it, and reads, writes and
-stats files. `localHost` is today's spawn in `_client.ts` moved behind
-it, and `AcpClient` takes a stream instead of spawning. For `container`,
-files are on strut's own disk (the job's folder), so they're read and
-written with `node:fs` as for `local`. Only starting the process differs.
+The seam is the process half of the `Host` interface `pods.md` §1
+names: start the agent and hand back its stdin and stdout as a stream.
+`AcpClient` takes that stream instead of spawning. `local` spawns the
+child as `_client.ts` does today, and `container` asks the launcher.
+Files are on strut's own disk either way (the job's folder), so they're
+read and written with `node:fs`.
 
 The default is `container` where the launcher is set up, else `local`.
 The `job` workflow's `local` step passes no `host`, so it gets the
@@ -329,7 +328,7 @@ that container's environment alone, and revoked when the turn ends.
 - **The trade-off:** code in the job's folder, such as a repo's install
   script the agent runs, can read the token while the turn lasts. Inside
   the job's grants it can do what the agent can, and writes still go
-  through proposals. `pods.md` §6 refused this for pods. Decided 11 asks
+  through proposals. `pods.md` §6 refused this for an agent inside a pod. Decided 11 asks
   the owner for containers.
 
 ## 7. What the agent is told and what it answers
@@ -360,10 +359,8 @@ that container's environment alone, and revoked when the turn ends.
 
 ## 9. Pods
 
-No change to pods for this plan. A job can use a pod in two ways.
-
-**From the container, through the pods package's tools (the default).**
-The package grants the job agent `claim`, `bash`, `edit`, `git`, `url`,
+No change to pods for this plan. A job uses a pod from the container,
+through the pods package's tools. The package grants the job agent `claim`, `bash`, `edit`, `git`, `url`,
 `bake` and `release` (stakwork/pods `package/strut.yaml`, `job:`). They
 are strut steps, so §6 serves them to a container agent as it serves
 every grant. The agent claims the job's pod and codes in it through
@@ -373,13 +370,10 @@ own file and shell tools act on `/work`, the job's folder, and the pod's
 tools act on the pod: strut's agent has the same two places today. The
 `Pod` page tells it which is which.
 
-**Inside the pod (`host: pod`, `pods.md` §6, stakwork/pods `PLAN.md`
-§3.1).** The pods package supplies that host through the same seam (§1).
-The agent's own tools then act on the pod's disk directly. Only the grant
-applies, since a pod has no lasting home folder (one per job, at most 8
-hours, and an AWS pod can't mount the box's disk). And per `pods.md` §6
-it learns nothing unless the owner rules otherwise. An option for heavy
-repo work, not the default, and maybe not built at all (open question 9).
+No agent runs inside a pod (Decided 14). This plan doesn't build
+`pods.md` §6's `acp/prompt { host: pod }` or strut's side of the ACP
+stream in stakwork/pods `PLAN.md` §3.1. podd's side of that stream is
+built and stays unused by strut.
 
 ## 10. What not to do
 
@@ -391,6 +385,7 @@ repo work, not the default, and maybe not built at all (open question 9).
   public run. Never for strut's own agent.
 - No deployment provider key in a container.
 - No mount of the data folder, only `jobs/<job>`.
+- No agent inside a pod (Decided 14).
 
 ## Open questions
 
@@ -409,19 +404,14 @@ repo work, not the default, and maybe not built at all (open question 9).
    box can't fall back to one login?
 7. Anthropic's answer on own logins (above).
 8. Whose provider keys the hosted Mothership uses (the resale rule).
-9. Is `host: pod` still worth building? `container` with the pod tools
-   already covers a job with a pod, keeping the person's login and
-   strut's tools. `pod` adds only the agent's own tools on the pod's
-   disk, and it costs a remote host over podd's stream. Proposed: leave
-   it out until a job needs it.
 
 ## Work items
 
 Each is its own PR against `main`, in this order.
 
-1. **The seam.** `Host` and `localHost` (`pods.md` §1), `AcpClient` over a
-   stream, `acp/prompt { host }`. Nothing else changes: the acp tests pass
-   through `localHost`.
+1. **The seam.** `AcpClient` over a stream and `acp/prompt { host }`,
+   with `local` as today's spawn behind it. Nothing else changes: the acp
+   tests pass through `local`.
 2. **The container host and the launcher module, in process.** The shape
    check (offline tests), the Docker API client, the agent programs volume
    and its pins, home folder volumes, path mapping, the owner hand-off,
