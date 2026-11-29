@@ -827,6 +827,11 @@ export interface GraphReader {
   withScope?(scope: ReadScope): GraphReader;
 }
 
+/** The names on `:NameSpace` records' `data` lists, every record's. */
+function registeredNames(rows: Array<Record<string, unknown>>): Set<string> {
+  return new Set(rows.flatMap((r) => (Array.isArray(r["data"]) ? r["data"].map(String) : [])));
+}
+
 /** jarvis's read paths over bolt: the live `:Schema` meta-graph, domain
  *  routing, Lucene. */
 export class Neo4jReader implements GraphReader {
@@ -882,25 +887,36 @@ export class Neo4jReader implements GraphReader {
     return all.filter((d) => !h.has(d)).map((d) => `Domain_${d}`);
   }
 
-  /** Registered namespaces (jarvis keeps one `:NameSpace` node holding a
-   *  lowercased list). `default` is implicit. */
+  /** Registered namespaces: the lowercased names on the `:NameSpace`
+   *  record (jarvis keeps one), read across every record — a graph can hold
+   *  more than one (`registerNamespace`). `default` is implicit. */
   async listNamespaces(): Promise<string[]> {
-    const rows = await this.bolt.run(`MATCH (n:NameSpace) RETURN n.data AS data LIMIT 1`);
-    const data = rows[0]?.["data"];
-    return Array.isArray(data) ? data.map(String).filter((ns) => !this.scope?.namespaces || this.scope.namespaces.includes(ns)) : [];
+    const rows = await this.bolt.run(`MATCH (n:NameSpace) RETURN n.data AS data ORDER BY elementId(n)`);
+    return [...registeredNames(rows)].filter((ns) => !this.scope?.namespaces || this.scope.namespaces.includes(ns));
   }
 
-  /** Idempotent `POST /namespace`: append the lowercased name to the single
-   *  `:NameSpace` node's `data` list (creating the node on first use). */
+  /** Idempotent `POST /namespace`: append the lowercased name to the
+   *  `:NameSpace` record's `data` list, creating the record on first use.
+   *  Every record is write-locked, in one order, before it is read (Neo4j's
+   *  `_LOCK_` idiom), so registrations at once wait for each other and none
+   *  is lost. Nothing but a uniqueness constraint serializes the creation of
+   *  the first record, so registrations at once on a graph with none may
+   *  each make one: reads read across them, and a name goes to the first. */
   async registerNamespace(name: string): Promise<{ namespace: string; created: boolean }> {
     const ns = String(name).toLowerCase();
     if (!ns) throw new GraphReadError("INVALID_INPUT", "namespace is required");
     return this.bolt.write(async (tx) => {
-      const existing = await txRows(tx, `MATCH (n:NameSpace) RETURN n.ref_id AS ref_id, n.data AS data LIMIT 1`);
-      const data = Array.isArray(existing[0]?.["data"]) ? (existing[0]!["data"] as string[]) : [];
-      if (data.includes(ns)) return { namespace: ns, created: false };
-      const ref_id = (existing[0]?.["ref_id"] as string | undefined) ?? randomUUID();
-      await tx.run(`MERGE (n:NameSpace {ref_id: $ref_id}) SET n.data = $data`, { ref_id, data: [...data, ns] });
+      const rows = await txRows(
+        tx,
+        `MATCH (n:NameSpace) WITH n ORDER BY elementId(n) SET n._LOCK_ = true REMOVE n._LOCK_ RETURN elementId(n) AS id, n.data AS data`,
+      );
+      if (registeredNames(rows).has(ns)) return { namespace: ns, created: false };
+      const first = rows[0];
+      if (!first) await tx.run(`CREATE (:NameSpace {ref_id: $ref_id, data: [$ns]})`, { ref_id: randomUUID(), ns });
+      else {
+        const data = Array.isArray(first["data"]) ? (first["data"] as unknown[]).map(String) : [];
+        await tx.run(`MATCH (n:NameSpace) WHERE elementId(n) = $id SET n.data = $data`, { id: first["id"], data: [...data, ns] });
+      }
       return { namespace: ns, created: true };
     });
   }
