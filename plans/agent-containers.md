@@ -1,6 +1,8 @@
 # Agent containers: a sandbox for each run, and Claude Code and other ACP agents in it
 
-> **Status (2026-11-28): proposed. Nothing is built.** Written from a
+> **Status (2026-11-28): proposed. Built: work items 1, the seam
+> (stakwork/strut#947), and 6, strut's tools over MCP (stakwork/strut#949);
+> the rest is not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
 > ruled on apps, custom steps and a sign-in UI (Decided 17, 18, 21). In
@@ -766,7 +768,7 @@ isn't protected before it.
 1. **The seam.** One "start a program" function on the run, with `local`
    as today's spawn behind it, taken by src/shell.ts and by `AcpClient`
    (over a stream). Nothing else changes: every test passes through
-   `local`.
+   `local`. **Built** (stakwork/strut#947).
 2. **The launcher module and container mode, in process.** The shape
    check (offline tests), the Docker API client, the sandbox's own folder
    and the run links, same-path mounts, the owner hand-off helper, the
@@ -790,7 +792,7 @@ isn't protected before it.
    `acp/prompt`'s `agentTools` and `approve`, the route and token for each
    turn, `final_answer`, and job.yaml's `local` step with the `work` step's
    tools, the pages and `object`. Docs: `docs/agent-step.md`,
-   `docs/jobs.md`.
+   `docs/jobs.md`. **Built** (stakwork/strut#949).
 7. **Own logins.** The sign-in card and its terminal fallback (launcher
    `signin`, each agent's row, the routes, the settings UI), the
    signed-in fact, and §6's rule behind `STRUT_AGENT_OWN_LOGINS`. A live
