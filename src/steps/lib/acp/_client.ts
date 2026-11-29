@@ -1,18 +1,18 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
+import type { Program } from "../../../shell.js";
 
 /**
  * A minimal Agent Client Protocol client (agentclientprotocol.com): JSON-RPC
- * 2.0, one message per line, over a child's stdio. Only the client half the
- * `acp/prompt` step needs — initialize, session/new|load|set_mode|set_model|
- * prompt|cancel, and answering the agent's session/request_permission. It
- * advertises no fs or terminal capability, so the agent uses its own tools.
+ * 2.0, one message per line, over a started program's stdin and stdout. Only
+ * the client half the `acp/prompt` step needs — initialize, session/new|load|
+ * set_mode|set_model|prompt|cancel, and answering the agent's
+ * session/request_permission. It advertises no fs or terminal capability, so
+ * the agent uses its own tools.
  *
- * This is the one spawn outside shell.ts (src/env.test.ts allows it): the
- * agent is a long-lived child spoken to over stdin and stdout for the whole
- * turn, which `runProcess` (run to completion, output captured) cannot be.
- * The env is the caller's to build — `env` is REQUIRED, never defaulted to
- * the server's — and acp/prompt hands over `minimalEnv()` plus its own.
+ * It starts nothing: acp/prompt starts the agent through the run's
+ * `startProgram` (src/shell.ts) and hands the client the `Program`, a
+ * long-lived one spoken to for the whole turn, which `runProcess` (run to
+ * completion, output captured) cannot be.
  */
 
 export interface AcpUpdate {
@@ -36,26 +36,28 @@ export interface AcpHandlers {
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
 export class AcpClient {
-  private child: ChildProcess;
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private stderr = "";
+  private ended = false;
   private exited: Promise<number | null>;
 
-  constructor(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }, private handlers: AcpHandlers) {
-    this.child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
-    this.child.stderr?.on("data", (d) => (this.stderr = (this.stderr + String(d)).slice(-8000)));
-    createInterface({ input: this.child.stdout! }).on("line", (line) => this.onLine(line));
-    this.exited = new Promise((resolve) => {
-      this.child.on("error", (e) => {
-        this.failAll(new Error(`acp: could not start ${cmd}: ${e.message}`));
-        resolve(null);
-      });
-      this.child.on("exit", (code) => {
-        this.failAll(new Error(`acp: ${cmd} exited (${code ?? "signal"})${this.tail()}`));
-        resolve(code);
-      });
-    });
+  /** `program`: the agent, started with stdin piped; `name`: what an error calls it. */
+  constructor(private program: Program, name: string, private handlers: AcpHandlers) {
+    program.stderr.on("data", (d) => (this.stderr = (this.stderr + String(d)).slice(-8000)));
+    createInterface({ input: program.stdout }).on("line", (line) => this.onLine(line));
+    this.exited = program.exit.then(
+      ({ code }) => {
+        this.ended = true;
+        this.failAll(new Error(`acp: ${name} exited (${code ?? "signal"})${this.tail()}`));
+        return code;
+      },
+      (e: Error) => {
+        this.ended = true;
+        this.failAll(new Error(`acp: could not start ${name}: ${e.message}`));
+        return null;
+      },
+    );
   }
 
   /** The last lines the agent wrote to stderr, for an error message. */
@@ -77,15 +79,15 @@ export class AcpClient {
   }
 
   async close(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-    this.child.stdin?.end();
-    const timer = setTimeout(() => this.child.kill("SIGTERM"), 2000);
+    if (this.ended) return;
+    this.program.stdin?.end();
+    const timer = setTimeout(() => this.program.kill("SIGTERM"), 2000);
     await this.exited;
     clearTimeout(timer);
   }
 
   private send(msg: unknown): void {
-    if (this.child.stdin?.writable) this.child.stdin.write(`${JSON.stringify(msg)}\n`);
+    if (this.program.stdin?.writable) this.program.stdin.write(`${JSON.stringify(msg)}\n`);
   }
 
   private failAll(err: Error): void {

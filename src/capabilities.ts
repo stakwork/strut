@@ -37,7 +37,7 @@ import {
   resolve as pathResolve,
   sep as pathSep,
 } from "node:path";
-import { runProcess, type ProcessRequest, type ProcessResult } from "./shell.js";
+import { runProcess, startLocal, type ProcessRequest, type ProcessResult, type StartProgram } from "./shell.js";
 import { bootEnv, hiddenFromSteps } from "./env.js";
 import { isValidSecretName } from "./secret-store.js";
 import { strutGitSecret, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
@@ -583,9 +583,11 @@ export type ShellResult = ProcessResult;
  */
 export type ShellCapability = (req: ShellRequest) => Promise<ShellResult>;
 
-/** The default shell capability: spawn locally via `runProcess`. */
-export function shellCapability(): ShellCapability {
-  return (req) => runProcess(req);
+/** A shell capability over `runProcess`, its programs started by `start`:
+ *  a local child by default (`startLocal`), the run's own where the runner
+ *  builds it (`StepContext.startProgram`). */
+export function shellCapability(start: StartProgram = startLocal): ShellCapability {
+  return (req) => runProcess(req, start);
 }
 
 // ── standard bag ───────────────────────────────────────────────────────────
@@ -604,7 +606,9 @@ export interface StrutCapabilities {
   artifacts?: ArtifactsCapability;
   /** Subprocesses (the `exec` step, CLI-wrapping custom steps). Injected by
    *  `standardServices`; optional because a bare in-code bag may not carry
-   *  one — the exec step falls back to a local `shellCapability()`. */
+   *  one — the exec step falls back to a local `shellCapability()`. A run
+   *  launched with its own `startProgram` gets one built over it instead
+   *  (the runner's `bindProgram`). */
   shell?: ShellCapability;
   /** Speech-to-text (src/audio). Present on the standard server; a step can
    *  transcribe through it without importing sherpa. Optional because a

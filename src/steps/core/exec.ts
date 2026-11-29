@@ -8,7 +8,7 @@ import {
   type ShellResult,
   type StrutCapabilities,
 } from "../../capabilities.js";
-import { maskSecretValues, killGroups } from "../../shell.js";
+import { maskSecretValues, killGroups, type Leftover } from "../../shell.js";
 
 const EXAMPLE = `- id: download
   type: exec
@@ -131,8 +131,10 @@ export default defineStep({
   }),
   async run(cfg, ctx) {
     const services = (ctx.services ?? {}) as Partial<StrutCapabilities>;
-    // The deployment's shell capability (recordable, env-scrubbed); a local
-    // one when none was injected (bare `runWorkflow(..., { services: {} })`).
+    // The run's shell capability (recordable, env-scrubbed): the runner
+    // builds it over the run's own `startProgram` when the run has one
+    // (src/shell.ts); else the deployment's, or a local one when none was
+    // injected (bare `runWorkflow(..., { services: {} })`).
     const shell: ShellCapability = services.shell ?? shellCapability();
 
     // Working dir: the run's artifact dir unless told otherwise, so files
@@ -194,7 +196,7 @@ export default defineStep({
     const ac = new AbortController();
     // A process the command leaves running in its group (a server it put in
     // the background) is ended with the run — the agent step's treatment.
-    const leftovers = new Set<number>();
+    const leftovers = new Set<Leftover>();
     ctx.onRunEnd?.(() => killGroups(leftovers));
     const control = ctx.control;
     const watch = control
@@ -213,7 +215,7 @@ export default defineStep({
         timeoutMs: cfg.timeoutMs,
         maxOutputChars: cfg.maxOutputChars,
         signal: ac.signal,
-        onLeftover: (pgid) => void leftovers.add(pgid),
+        onLeftover: (left) => void leftovers.add(left),
       });
     } finally {
       if (watch) clearInterval(watch);

@@ -78,11 +78,11 @@ import os from "node:os";
  * The run log then records the turn; the session store holds the thread.
  */
 
-// ── tool helpers (pure: take cwd as an argument) ───────────────────────────────
+// ── tool helpers (pure: take cwd, and the run's StartProgram, as arguments) ───
 // Shell plumbing (capture/runCmd/runShell + env scrubbing) lives in shell.ts,
 // shared with the chat builder's bash tool.
 
-import { runCmd, runShellProcess, killGroups, maskSecretValues, type ProcessResult } from "../../shell.js";
+import { runCmd, runShellProcess, killGroups, maskSecretValues, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
 import { serveSshAgent } from "../../ssh-agent.js";
 import { bootEnv } from "../../env.js";
 
@@ -184,13 +184,13 @@ export function repoTree(
  *  subdir (prefixed), or — if `cwd` is itself a single repo / plain dir — its
  *  own tracked files. Rendered as an adaptive-depth tree (see `repoTree`), so
  *  even a huge monorepo stays within a token budget. No `tree` binary needed. */
-async function getRepoMap(cwd: string): Promise<string> {
+async function getRepoMap(cwd: string, start: StartProgram): Promise<string> {
   const repos = listRepos(cwd);
   const files: string[] = [];
   if (repos.length) {
     for (const repo of repos) {
       try {
-        const listing = await runCmd("git", ["ls-files"], join(cwd, repo), 10000, 500000);
+        const listing = await runCmd("git", ["ls-files"], join(cwd, repo), 10000, 500000, start);
         for (const f of listing.split("\n").filter(Boolean)) files.push(`${repo}/${f}`);
       } catch {
         /* skip a repo that fails to list */
@@ -198,7 +198,7 @@ async function getRepoMap(cwd: string): Promise<string> {
     }
   } else {
     try {
-      const listing = await runCmd("git", ["ls-files"], cwd, 10000, 500000);
+      const listing = await runCmd("git", ["ls-files"], cwd, 10000, 500000, start);
       for (const f of listing.split("\n").filter(Boolean)) files.push(f);
     } catch {
       /* not a git repo */
@@ -241,21 +241,21 @@ function isOnPath(bin: string): boolean {
  *  in `cwd`. For code it returns imports + every function/class signature with
  *  line ranges + call edges; for config/data files it returns the content. Only
  *  used when `stakgraph` is on PATH (see `isOnPath`). */
-async function stakgraphSummary(filePath: string, cwd: string): Promise<string> {
+async function stakgraphSummary(filePath: string, cwd: string, start: StartProgram): Promise<string> {
   if (!existsSync(join(cwd, filePath))) return "File not found";
   try {
-    return await runCmd("stakgraph", [filePath], cwd, 15000, FILE_SUMMARY_MAX_CHARS);
+    return await runCmd("stakgraph", [filePath], cwd, 15000, FILE_SUMMARY_MAX_CHARS, start);
   } catch (e) {
     return `Error summarizing file: ${(e as Error).message}`;
   }
 }
 
 /** Ripgrep across cwd, grouped by file with hit counts + line numbers. */
-async function fulltextSearch(query: string, cwd: string): Promise<string> {
+async function fulltextSearch(query: string, cwd: string, start: StartProgram): Promise<string> {
   if (!existsSync(cwd)) return "Working directory does not exist";
   let raw: string;
   try {
-    raw = await runCmd("rg", ["--glob", "!dist", "--ignore-file", ".gitignore", "-n", query, "./"], cwd, 5000);
+    raw = await runCmd("rg", ["--glob", "!dist", "--ignore-file", ".gitignore", "-n", query, "./"], cwd, 5000, 10000, start);
   } catch (e) {
     return `Error searching: ${(e as Error).message}`;
   }
@@ -1665,8 +1665,12 @@ export default defineStep({
     // `| tail` — is ended with the run (shell.ts `killGroups`), never left to
     // the container: on swarm38 (2026-10-01) the headless Chromes job runs
     // had left behind held gigabytes.
-    const leftovers = new Set<number>();
+    const leftovers = new Set<Leftover>();
     ctx?.onRunEnd?.(() => killGroups(leftovers));
+    // Every program the tools below start goes the run's way
+    // (`ctx.startProgram`, src/shell.ts): a child of this process unless the
+    // run says otherwise.
+    const start = ctx?.startProgram ?? startLocal;
 
     // What the model is told a `bash` command may take (the tool result names
     // the real number when one is killed).
@@ -1686,7 +1690,7 @@ export default defineStep({
         inputSchema: z.object({}) as any,
         execute: async () => {
           try {
-            return await getRepoMap(cwd);
+            return await getRepoMap(cwd, start);
           } catch {
             return "Could not retrieve repository map";
           }
@@ -1698,7 +1702,7 @@ export default defineStep({
         inputSchema: z.object({ query: z.string().describe("The term to search for") }) as any,
         execute: async ({ query }: { query: string }) => {
           try {
-            return await fulltextSearch(query, cwd);
+            return await fulltextSearch(query, cwd, start);
           } catch (e) {
             return `Search failed: ${e}`;
           }
@@ -1727,14 +1731,18 @@ export default defineStep({
             : undefined;
           let res: ProcessResult;
           try {
-            res = await runShellProcess(command, {
-              cwd,
-              timeoutMs: cfg.bashTimeoutMs,
-              maxOutputChars: resultCap,
-              env: bashEnv,
-              signal: ac.signal,
-              onLeftover: (pgid) => void leftovers.add(pgid),
-            });
+            res = await runShellProcess(
+              command,
+              {
+                cwd,
+                timeoutMs: cfg.bashTimeoutMs,
+                maxOutputChars: resultCap,
+                env: bashEnv,
+                signal: ac.signal,
+                onLeftover: (left) => void leftovers.add(left),
+              },
+              start,
+            );
           } catch (e) {
             return `Command execution failed: ${e}`;
           } finally {
@@ -1755,7 +1763,7 @@ export default defineStep({
         }) as any,
         execute: async ({ file_path }: { file_path: string }) => {
           try {
-            return await stakgraphSummary(file_path, cwd);
+            return await stakgraphSummary(file_path, cwd, start);
           } catch {
             return "Bad file path";
           }
