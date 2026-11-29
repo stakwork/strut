@@ -168,6 +168,10 @@ describe("a strut that buys — remote/* against another strut's public door", (
   let payer: LinkedPayer;
   let launches: number;
   let toSeller: HttpCapability;
+  /** Sign-ins the seller was asked for; launches whose session is spoiled
+   *  on the way (as an ended session or a restarted seller would be). */
+  let signIns: number;
+  let spoil: number;
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-remote-"));
@@ -197,12 +201,22 @@ describe("a strut that buys — remote/* against another strut's public door", (
     });
     assert.equal(put.status, 200, await put.clone().text());
     launches = 0;
+    signIns = 0;
+    spoil = 0;
     // The buyer reaches the seller in process, through the GUARDED http
     // (the name resolves to a public address, so the guard lets it by).
     toSeller = guardedHttp({
       fetch: (async (url: string | URL | Request, init?: RequestInit) => {
-        const req = new Request(url, init);
-        if (req.method === "POST" && /\/public\/workflows\/[^/]+\/run$/.test(new URL(req.url).pathname)) launches++;
+        let req = new Request(url, init);
+        const path = new URL(req.url).pathname;
+        if (req.method === "POST" && /\/public\/workflows\/[^/]+\/run$/.test(path)) launches++;
+        if (req.method === "POST" && path === "/visitors/session") signIns++;
+        if (spoil > 0 && req.headers.get("x-strut-visitor")) {
+          spoil--;
+          const headers = new Headers(init?.headers);
+          headers.set("x-strut-visitor", "strut-session.spoiled");
+          req = new Request(url, { ...init, headers });
+        }
         return seller.app.fetch(req);
       }) as typeof fetch,
       lookup: PUBLIC_IP,
@@ -278,6 +292,82 @@ describe("a strut that buys — remote/* against another strut's public door", (
     );
     assert.deepEqual(payer.sent, [], "nothing paid");
     assert.equal(sellerWallet.invoices().filter((i) => i.settled).length, 0);
+  });
+
+  it("a launch signed in as the run's person: the seller's run is theirs (its actor, never its principal), one key per person kept across sessions and restarts; nobody signs in as nobody", async () => {
+    const CONTRIBUTE = `name: contribute\nsteps:\n  - id: write\n    type: remote/run-workflow\n    config:\n      url: ${SELLER}\n      workflow: cve/free\n      input:\n        cost: 0\n      signIn: true\n`;
+    for (const [name, owner] of [["contribute", "ann"], ["contribute-bob", "bob"], ["contribute-nobody", undefined]] as const) {
+      await buyer.workspace.createWorkflow(name, CONTRIBUTE.replace("name: contribute", `name: ${name}`));
+      if (owner) await buyer.workspace.setWorkflowOwner(name, owner);
+    }
+    // ann's name here goes with her sign-in, for showing there.
+    assert.equal((await buyer.app.request("/auth/ticket", { method: "POST", headers: auth, body: JSON.stringify({ actor: "ann", name: "Ann Lee" }) })).status, 200);
+    /** The seller's run a `contribute` run launched, and its `run.start`. */
+    const contribute = async (name = "contribute") => {
+      const run = await buyer.run(name, {});
+      assert.equal(run.status, "success", JSON.stringify(run.error));
+      const runId = (run.output as { runId: string }).runId;
+      const start = (await seller.store.getRunEvents("cve/free", runId)).find((e) => e.type === "run.start")!;
+      return start as RunEvent & { actor?: string; principal?: string; origin?: string };
+    };
+
+    // A seller that offers no sign-in says so; nothing is launched there.
+    const refused = await buyer.run("contribute", {});
+    assert.equal(refused.status, "error");
+    assert.match(JSON.stringify(refused.error), /sign_in_refused: https:\/\/seller\.example offers no sign-in/);
+    assert.equal(launches, 0);
+
+    const put = await seller.app.request("/public-view", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ runnable: [{ kind: "workflow", name: "cve/free", dailyCapUsd: 5 }], visitors: { signIn: ["key"] } }),
+    });
+    assert.equal(put.status, 200, await put.clone().text());
+
+    const first = await contribute();
+    assert.match(first.actor ?? "", /^p256:[0-9a-f]{66}$/, "ann, by the key this strut keeps for her");
+    assert.equal(first.principal, "owner-1", "billed to the workflow's owner there, never to the visitor");
+    assert.equal(first.origin, "public");
+    const ann = first.actor!;
+    const names = (await (await seller.app.request(`/people?actor=${encodeURIComponent(ann)}`, { headers: auth })).json()) as { people: Record<string, { name?: string }> };
+    assert.equal(names.people[ann]?.name, "Ann Lee");
+    // The session is reused; a spoiled one is turned away and signed again,
+    // with the same key: the same person there.
+    assert.equal((await contribute()).actor, ann);
+    assert.equal(signIns, 1);
+    spoil = 1;
+    assert.equal((await contribute()).actor, ann);
+    assert.equal(signIns, 2);
+    // Another person, another key.
+    const bob = (await contribute("contribute-bob")).actor;
+    assert.match(bob ?? "", /^p256:/);
+    assert.notEqual(bob, ann);
+    // A restart keeps the key (on disk, where no step reads it); only the session is new.
+    await buyer.close();
+    buyer = await createStrut({ workspace: new WorkspaceManager(join(dir, "buyer")), store: new MemoryRunStore(), ...quiet, remote: { http: toSeller }, payments: { rate: fixedRate, payer } });
+    assert.equal((await contribute()).actor, ann);
+    const file = await readFile(join(dir, "buyer", ENTITLEMENTS_FILE), "utf8");
+    assert.doesNotMatch(file, /pkcs8|BEGIN|p256/, "the file is encrypted");
+    assert.deepEqual(await held(), [], "a person's key is no seller's record");
+
+    // A run that is for nobody signs in as nobody: refused before the seller is asked.
+    const before = launches;
+    const nobody = await buyer.run("contribute-nobody", {});
+    assert.equal(nobody.status, "error");
+    assert.match(JSON.stringify(nobody.error), /sign_in_needs_person/);
+    assert.equal(launches, before);
+
+    // The seller's door: an anonymous launch has no actor; a visitor token
+    // that does not hold is refused, never run as nobody.
+    const anon = await seller.app.request("/public/workflows/cve%2Ffree/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { cost: 0 } }) });
+    assert.equal(anon.status, 202, await anon.clone().text());
+    const anonId = ((await anon.json()) as { runId: string }).runId;
+    for (let i = 0; i < 100 && !(await seller.store.getRunSummary("cve/free", anonId)); i++) await new Promise((r) => setTimeout(r, 20));
+    const anonStart = (await seller.store.getRunEvents("cve/free", anonId)).find((e) => e.type === "run.start") as RunEvent & { actor?: string };
+    assert.equal(anonStart.actor, undefined);
+    const bad = await seller.app.request("/public/workflows/cve%2Ffree/run", { method: "POST", headers: { "content-type": "application/json", "x-strut-visitor": "strut-session.nope" }, body: JSON.stringify({ input: {} }) });
+    assert.equal(bad.status, 401);
+    assert.equal(((await bad.json()) as { code: string }).code, "visitor_session");
   });
 
   it("buying is an admin's accepted proposal: refused as a tool call or a forged record; accepted, it pays once, books a purchase, keeps the token where no step reads it, and runs spend it", async () => {

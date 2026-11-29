@@ -317,7 +317,8 @@ export function bindPrincipal<TServices>(services: TServices, principal: string 
   if (!principal || services == null || typeof services !== "object") return services;
   const view: Record<string, unknown> = { ...(services as object) };
   let bound = false;
-  for (const name of ["secrets", "llm"]) {
+  // `remote`: a launch's `signIn` signs in at a seller as this person (src/remote.ts).
+  for (const name of ["secrets", "llm", "remote"]) {
     const cap = view[name] as { forPrincipal?: (p: string, budgetJob?: string) => unknown } | undefined;
     if (typeof cap?.forPrincipal !== "function") continue;
     // A grant made in a run that spends a job's budget is held to it (src/mothership.ts).

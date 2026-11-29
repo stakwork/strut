@@ -1769,6 +1769,11 @@ view says how one signs in (`visitors`, §17: on a served box,
 method offers `sphinx` once an app is in the public view; `signIn: []` is
 none, and nobody signs in.
 
+The visitor may also be another strut server's person: its `remote`
+signs in with a key it keeps for them (method `key`, §21 "Signing in as
+the run's person"), so a public run it launches here is theirs (§17.4).
+Offer `key` for that.
+
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/visitors` | `{ methods, visitorKey, actor?, exp? }`: the sign-ins offered here and who this request is signed in as. Open to anyone, CORS `*` (below) |
@@ -5254,7 +5259,7 @@ for a visitor either way.
 
 What anyone may START (`plans/paid-runs.md` §3, §6, §7; `src/public-runs.ts`):
 a workflow in the record's `runnable` (§17.1). A free launch carries no
-credential — a key or a session sent is ignored; a PRICED one carries a
+credential — an API key or a member's session sent is ignored; a PRICED one carries a
 CREDIT TOKEN, `Authorization: L402 <macaroon>:<preimage>` (§17.5) — and
 answers with a RUN TOKEN, the launcher's receipt for that one run. Open by
 name in the gate, like `POST /public/mcp`, whatever its mode; CORS as §17.2
@@ -5290,7 +5295,8 @@ costs anything:
    `429` (`Retry-After` until midnight UTC when the day is spent, else 60). The check and counting the new run are one step, so
    launches at once never pass the cap together. A `key` this caller sent
    for a run still in flight returns that run, before any cap: the caller
-   is the credit token on a paid launch, else the address.
+   is the credit token on a paid launch, else the signed-in visitor (below),
+   else the address.
 6. **The price** (§17.5): a free item goes on. A priced one reads the
    credit token BEFORE the caps — what it may be used for is known without
    the wallet: a token that does not verify is `401 invalid_token`, one a
@@ -5308,10 +5314,25 @@ costs anything:
 7. **The run**, detached.
 
 The run is the workflow AS PUBLISHED — the active version, no `params`, no
-settings — with `origin: "public"` on `run.start` and its summary, no actor,
-and no job (a `job/dir` step gets the run's own directory). Its principal is
+settings — with `origin: "public"` on `run.start` and its summary, and no
+job (a `job/dir` step gets the run's own directory). Its principal is
 the host's `createStrut({ publicRuns: { principal } })`, else the
-workflow's owner. Every agent session it opens is `public/<runId>/<id>` —
+workflow's owner.
+
+**Who it is for.** A caller who SIGNED IN here (§13.2: a key they hold,
+signed over this server's challenge) sends their session as
+`x-strut-visitor: <token>` — beside a credit token in `Authorization`, or
+alone — or as `Authorization: Bearer <token>` on a free launch. The run's
+`actor` is then theirs (`p256:…`, `secp:…`): on `run.start` and the
+summary, `ctx.actor` for its steps, and the author of what it writes to
+the graph (the history names them, §5.6). It is never the run's principal:
+the visitor gets no secrets here and bills nobody new, and an admin's
+proposal never counts a public run as an admin's. An anonymous launch has
+no actor. An `x-strut-visitor` token that does not hold here — expired, or
+another server's — is `401 { error, code: "visitor_session" }` before
+anything else, never run as nobody: the caller signs in again. Public
+reads never show an actor (§17.2). A visitor's app page's `run/launch`
+(§17.3) through this door is for its signed-in visitor the same way. Every agent session it opens is `public/<runId>/<id>` —
 a paid run's `public/<token id>/<id>` — whatever id its input names; a paid
 run's `run.start` names its token as `credit` (never shown to a visitor).
 It is verified like any other run. Its CAP is
@@ -6297,7 +6318,7 @@ and never sees it.
 | Step | | |
 | --- | --- | --- |
 | `remote/list { url }` | read | `{ seller, runnable, credit }`: the seller's `GET /public` `runnable` list (§17.2), and what is held there — `{ held, remaining_usd?, remaining_sats?, held_usd?, expires?, expired?, replaced?, error?, buying? }`, read with `GET /public/credit` |
-| `remote/run-workflow { url, workflow, input?, key? }` | spends | `POST <seller>/public/workflows/:name/run`, then the launcher's view (`?wait=25`) until the run is charged: `{ seller, workflow, runId, status, output?, error?, charged_usd?, credit?, durationMs, existing? }` — `status` `success`, `error`, `cancelled`, or `stale` when the seller reports the run cut off and nothing resumes it for ~5 minutes |
+| `remote/run-workflow { url, workflow, input?, key?, signIn? }` | spends | `POST <seller>/public/workflows/:name/run` (with `signIn: true`, as the run's person: below), then the launcher's view (`?wait=25`) until the run is charged: `{ seller, workflow, runId, status, output?, error?, charged_usd?, credit?, durationMs, existing? }` — `status` `success`, `error`, `cancelled`, or `stale` when the seller reports the run cut off and nothing resumes it for ~5 minutes |
 | `remote/call { url, type, config? }` | spends | `POST <seller>/public/steps/:type/run { config }`: `{ seller, type, output, credit? }` |
 | `remote/buy-credit { url, usd }` | buys | a PROPOSAL an admin accepts (below) |
 
@@ -6322,6 +6343,23 @@ and never sees it.
   `startedBy`), `remote/run-workflow` and `remote/call` fail with
   `spend_refused:` and reach nothing. A run a PERSON's credential launched
   (`peer:person`) is this strut's own person and spends.
+- **Signing in as the run's person** (`signIn: true`; `remote.launch(…,
+  { signIn: true })` from a custom step): the seller's run is for the
+  person this run is for — its principal, never a name a step passes — as
+  if they had signed in to a public app there (§13.2, §17.4). This strut
+  keeps a P-256 key for each person (made at their first sign-in, in
+  `entitlements.json` as `ENTITLEMENT_KEY_<sha256>`, never read by a step;
+  one per person and seller where the seller's challenge asks a key per
+  domain), signs the seller's challenge with it (method `key`), sends the
+  person's name here with it (for showing there), and sends the session as
+  `x-strut-visitor` on the launch. The KEY is the identity: the seller
+  names them `p256:<key>` at every sign-in, across sessions and restarts.
+  The session is held in memory (a restart signs in again), renewed 5
+  minutes before it ends, and signed again once when the seller answers
+  `401 visitor_session`. A run that is for nobody (no actor, and its
+  workflow no owner) fails `sign_in_needs_person:`; a seller that offers no
+  `key` sign-in `sign_in_refused:`, naming what it offers. Without
+  `signIn` a launch is anonymous, as before.
 - **A launch is never two runs.** It carries a `key` — by default the
   step's own (its run and path), the same on every retry — and the seller
   returns the run that key started while it is in flight (§17.4). A launch

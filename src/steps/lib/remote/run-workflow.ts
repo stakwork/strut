@@ -57,6 +57,10 @@ export default defineStep({
       .max(200)
       .optional()
       .describe("Makes a retry safe: the seller returns the run this key started while it is in flight. Default: this step's own, the same on every retry."),
+    signIn: z
+      .boolean()
+      .optional()
+      .describe("true → the person this run is for signs in at the seller first, so the run there is theirs (its writes carry their name). Default false: anonymous."),
   }),
   output: z.object({
     seller: z.string(),
@@ -107,6 +111,7 @@ export default defineStep({
         key,
         ...(control ? { control } : {}),
         signal: ac.signal,
+        ...(cfg.signIn ? { signIn: true } : {}),
       });
       // The handle, journaled before the wait (strut/run-workflow's slot):
       // a resume reads this run instead of launching another.
