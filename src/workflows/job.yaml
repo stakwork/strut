@@ -16,7 +16,8 @@ name: job
 # Every step here is strut's own. The turn is done by strut's `agent` step,
 # or — when the launch names an `agent` — by a local coding agent over ACP
 # (acp/prompt: Claude Code, Codex, goose, any ACP command), in the job's
-# directory or the folder the host passes as `cwd`.
+# directory or the folder the host passes as `cwd`, with the same tools
+# (`params.tools`, over MCP for the turn) and the same reply.
 input:
   prompt: { type: string, description: "What to do this turn" }
   workspace: { type: string, required: false, description: "This server's slug, the one this job runs on. Another server is a peer, @<slug>" }
@@ -114,7 +115,8 @@ steps:
       # The person's SSH key, signed with by an agent in strut's process:
       # bash gets SSH_AUTH_SOCK, never the key (ssh/keygen makes it).
       sshKeys: [SSH_KEY]
-      schema:
+      # The reply's shape; the `local` step's too (`*reply`).
+      schema: &reply
         type: object
         additionalProperties: false
         required: [text, artifacts]
@@ -148,6 +150,11 @@ steps:
             properties:
               message: { type: string }
               secret: { type: string, description: "A secret this server lacks and the work needs, by NAME (letters, digits, _): the person types its value into a masked box under your question — never into a message — and your next message begins `[secret] NAME stored` (or `[secret] NAME is already set here`). One per turn; `message` says what it is for. Never ask for a value in `text` or `message`, and never say where to add one by hand." }
+  # Or a local coding agent over ACP, with the `work` step's tools and reply:
+  # strut's tools reach it over MCP for the turn (plans/agent-containers.md
+  # §8), and it answers through `final_answer`. Its system prompt is its
+  # own, so the `Job` page, Recent Work and the kind's page open its thread
+  # instead, and come again when the kind changes (`openingKey`).
   - id: local
     type: acp/prompt
     depends: own
@@ -158,16 +165,25 @@ steps:
       session: "{{ input.session || $job }}"
       mode: "{{ input.mode || 'edit' }}"
       model: "{{ input.model }}"
-      prompt: "{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ input.prompt }}"
+      opening: |-
+        {{ concepts.text }}
+
+        {{ recent.text }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}
+      openingKey: "{{ input.kind }}"
+      prompt: "{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ input.prompt }}"
+      agentTools: "{{ params.tools }}"
+      approve: "{{ params.approve }}"
+      schema: *reply
   # Whichever ran; the other was skipped and reads as undefined (a ternary
-  # evaluates both sides, so `?.` and `||`).
+  # evaluates both sides, so `?.` and `||`). A local agent that never called
+  # final_answer leaves its text, the files it edited and its mode's ask.
   - id: result
     type: pack
     depends: [work, local]
     config:
-      text: "{{ work?.object?.text || local?.text }}"
-      artifacts: "{{ work?.object?.artifacts || local?.artifacts }}"
-      ask: "{{ work?.object?.ask || local?.ask }}"
+      text: "{{ work?.object?.text || local?.object?.text || local?.text }}"
+      artifacts: "{{ work?.object?.artifacts || local?.object?.artifacts || local?.artifacts }}"
+      ask: "{{ work?.object?.ask || local?.object?.ask || local?.ask }}"
       cost: "{{ work?.cost || local?.cost }}"
       session: "{{ work?.session || local?.session }}"
 params:
@@ -187,7 +203,7 @@ params:
   # THE evolvable surface: registry steps granted to the agent as tools
   # (agentTools), on top of its built-ins — repo_overview, fulltext_search,
   # bash, str_replace_based_edit_tool, web_search, web_fetch — which are
-  # always on. Graph reads; the meta/* read + run tools: list/get a
+  # always on (a local agent over ACP has its own, and gets these over MCP). Graph reads; the meta/* read + run tools: list/get a
   # workflow, run it (as a child run under this job, in this job's
   # directory — plans/jobs.md §4), read a run; strut/list-peers +
   # strut/run-workflow, the same

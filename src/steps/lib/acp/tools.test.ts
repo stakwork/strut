@@ -8,6 +8,7 @@ import { createStrut, type Strut } from "../../../createStrut.js";
 import { WorkspaceManager } from "../../../workspace.js";
 import { defineStep } from "../../../core.js";
 import { createRegistry } from "../../registry.js";
+import { MemoryRunStore } from "../../../store.js";
 import type { ProposalsCapability } from "../../../proposals.js";
 import acpStep from "./prompt.js";
 
@@ -201,5 +202,94 @@ describe("acp/prompt: strut's tools over MCP", () => {
   it("a turn with no grants, no MCP servers and no schema serves nothing, as before", async () => {
     const { seen } = await turn({});
     assert.deepEqual(seen.servers, []);
+  });
+});
+
+/**
+ * A stand-in for the `job` workflow's `local` step: it loads sessions, and
+ * on each prompt lists strut's tools, answers through final_answer, and
+ * appends what it was sent to the file its command line names.
+ */
+const JOB_AGENT = `
+const fs = require("node:fs");
+const OUT = process.argv[2];
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let servers = [];
+async function mcp(method, params) {
+  const s = servers[0];
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  for (const h of s.headers) headers[h.name] = h.value;
+  const res = await fetch(s.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+  return JSON.parse((await res.text()).split("\\n").find((l) => l.startsWith("data: ")).slice(6)).result;
+}
+rl.on("line", async (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
+  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "job-thread" } }); }
+  if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: {} }); }
+  if (m.method === "session/prompt") {
+    const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
+    const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes", path: "notes.md" }] } });
+    fs.appendFileSync(OUT, JSON.stringify({ prompt: m.params.prompt[0].text, tools, answered: !answer.isError }) + "\\n");
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+
+describe("the job workflow's local agent", () => {
+  let dir = "";
+  let strut: Strut<Record<string, unknown>>;
+  const store = new MemoryRunStore();
+  let savedKey: string | undefined;
+  before(async () => {
+    savedKey = process.env["STRUT_API_KEY"];
+    delete process.env["STRUT_API_KEY"];
+    dir = await mkdtemp(join(tmpdir(), "strut-acp-job-"));
+    await writeFile(join(dir, "job-agent.cjs"), JOB_AGENT);
+    strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), dataDir: dir, store, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, orchestrator: false, builder: false });
+    await strut.listen(0, "127.0.0.1");
+  });
+  after(async () => {
+    await strut.close();
+    await rm(dir, { recursive: true, force: true });
+    if (savedKey !== undefined) process.env["STRUT_API_KEY"] = savedKey;
+  });
+
+  const turn = async (input: Record<string, unknown>) => {
+    const res = await strut.app.request("/workflows/job/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: { agent: `${process.execPath} ${join(dir, "job-agent.cjs")} ${join(dir, "sent.jsonl")}`, ...input }, job: "fix-1" }),
+    });
+    assert.equal(res.status, 202, await res.clone().text());
+    const { runId } = (await res.json()) as { runId: string };
+    for (let i = 0; i < 1500; i++) {
+      const summary = await store.getRunSummary("job", runId);
+      if (summary) return summary;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`run ${runId} never settled`);
+  };
+  const sent = async () => (await readFile(join(dir, "sent.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+
+  it("gets the work step's tools and reply, and the pages open its thread once, and again when the kind changes", async () => {
+    const first = await turn({ prompt: "fix the bug" });
+    assert.equal(first.status, "success", JSON.stringify(first.error));
+    assert.deepEqual((first.output as any).text, "Fixed it.");
+    assert.deepEqual((first.output as any).artifacts?.map((a: any) => a.id), ["notes"]);
+    const [one] = await sent();
+    assert.equal(one.answered, true);
+    for (const t of ["job_status", "meta_list_workflows", "package_install", "final_answer"]) assert.ok(one.tools.includes(t), t);
+    assert.match(one.prompt, /The kinds of work a job agent has a way to do here/, "the Job page opens the thread");
+    assert.match(one.prompt, /Your job id: fix-1\. fix the bug$/);
+
+    await turn({ prompt: "and the other one" });
+    const [, two] = await sent();
+    assert.equal(two.prompt, "Your job id: fix-1. and the other one", "the thread has the pages already");
+
+    await turn({ prompt: "now research it", kind: "Research" });
+    const [, , three] = await sent();
+    assert.match(three.prompt, /The kinds of work a job agent has a way to do here/, "a new kind opens them again");
   });
 });
