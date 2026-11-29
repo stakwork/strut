@@ -1,0 +1,372 @@
+/**
+ * The launcher's requests, offline: the frame splitter on canned frames, and
+ * the client against a fake Docker on a temporary Unix socket that records
+ * every request and answers as Docker does. The live suite
+ * (launcher.live.test.ts) runs the same paths against a real Docker.
+ */
+import { after, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Duplex } from "node:stream";
+import { closed } from "../shell.js";
+import { demux, docker } from "./docker.js";
+import { createLauncher, startIn } from "./launcher.js";
+import { homeVolume, sandboxCreate, type LauncherSettings } from "./shape.js";
+
+const frame = (stream: number, text: string) => {
+  const data = Buffer.from(text);
+  const head = Buffer.alloc(8);
+  head[0] = stream;
+  head.writeUInt32BE(data.length, 4);
+  return Buffer.concat([head, data]);
+};
+
+describe("demux: Docker's stdout and stderr on one stream", () => {
+  const frames = Buffer.concat([frame(1, "out one\n"), frame(2, "err one\n"), frame(1, ""), frame(1, "out two"), frame(3, "oci error")]);
+  const split = (chunks: Buffer[]) => {
+    const got: [number, string][] = [];
+    const feed = demux((s, d) => got.push([s, d.toString()]));
+    for (const c of chunks) feed(c);
+    return got;
+  };
+  const want: [number, string][] = [
+    [1, "out one\n"],
+    [2, "err one\n"],
+    [1, ""],
+    [1, "out two"],
+    [3, "oci error"],
+  ];
+
+  it("splits whole frames", () => assert.deepEqual(split([frames]), want));
+  it("splits frames cut anywhere, a byte at a time included", () => {
+    assert.deepEqual(split([...frames].map((b) => Buffer.from([b]))), want);
+    for (let cut = 1; cut < frames.length; cut++) assert.deepEqual(split([frames.subarray(0, cut), frames.subarray(cut)]), want);
+  });
+  it("holds a partial frame until the rest arrives", () => {
+    assert.deepEqual(split([frames.subarray(0, 12)]), []);
+  });
+});
+
+// ── a fake Docker ──────────────────────────────────────────────────────────
+
+interface Call {
+  method: string;
+  url: string;
+  body: any;
+}
+type Reply = [status: number, json?: unknown];
+/** Plays one `exec/start`: writes frames, reads stdin. */
+type Session = (socket: Duplex, stdin: Promise<string>) => Promise<void>;
+
+let server: Server;
+let socketPath: string;
+let dir: string;
+let calls: Call[];
+let reply: (c: Call) => Reply | undefined;
+let sessions: Record<string, Session>;
+let execs: number;
+
+const readAll = (req: IncomingMessage) =>
+  new Promise<string>((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString()));
+  });
+
+/** Docker's answers for the requests the launcher sends, unless the test's
+ *  `reply` says otherwise. */
+function standard(c: Call): Reply {
+  const path = c.url.replace(/^\/v1\.45/, "");
+  if (c.method === "GET" && path.startsWith("/volumes/")) return [404, { message: "get x: no such volume" }];
+  if (c.method === "POST" && path === "/volumes/create") return [201, { Name: c.body.Name }];
+  if (c.method === "POST" && path === "/containers/create") return [201, { Id: "chown-1" }];
+  if (c.method === "POST" && path.startsWith("/containers/create?name=")) return [201, { Id: "sandbox-1" }];
+  if (c.method === "POST" && /^\/containers\/[^/]+\/start$/.test(path)) return [204];
+  if (c.method === "POST" && /^\/containers\/[^/]+\/wait$/.test(path)) return [200, { StatusCode: 0 }];
+  if (c.method === "DELETE") return [204];
+  if (c.method === "POST" && /^\/containers\/[^/]+\/exec$/.test(path)) return [201, { Id: `exec-${execs++}` }];
+  if (c.method === "POST" && /^\/exec\/[^/]+\/start$/.test(path)) return [200]; // a detached start
+  if (c.method === "GET" && /^\/exec\/[^/]+\/json$/.test(path)) return [200, { Running: false, ExitCode: 0 }];
+  return [500, { message: `the fake has no answer for ${c.method} ${c.url}` }];
+}
+
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), "fake-docker-"));
+  socketPath = join(dir, "docker.sock");
+  server = createServer(async (req, res) => {
+    const text = await readAll(req);
+    const c: Call = { method: req.method!, url: req.url!, body: text ? JSON.parse(text) : undefined };
+    calls.push(c);
+    const [status, json] = reply(c) ?? standard(c);
+    res.writeHead(status, json === undefined ? {} : { "Content-Type": "application/json" });
+    res.end(json === undefined ? "" : JSON.stringify(json));
+  });
+  // `exec/start` hands the connection over, as Docker does: its JSON body
+  // first, then `101`, then frames out and raw stdin in.
+  server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const length = Number(req.headers["content-length"] ?? 0);
+    let buf = head;
+    let stdinText = "";
+    let resolveStdin!: (s: string) => void;
+    const stdin = new Promise<string>((r) => (resolveStdin = r));
+    let started = false;
+    const onData = (d: Buffer) => {
+      if (started) return void (stdinText += d.toString());
+      buf = Buffer.concat([buf, d]);
+      if (buf.length < length) return;
+      started = true;
+      const c: Call = { method: req.method!, url: req.url!, body: JSON.parse(buf.subarray(0, length).toString()) };
+      calls.push(c);
+      stdinText += buf.subarray(length).toString();
+      socket.write("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+      const id = c.url.split("/")[3]!;
+      (sessions[id] ?? (async (s) => s.end()))(socket, stdin).catch(() => socket.destroy());
+    };
+    socket.on("data", onData);
+    socket.on("end", () => resolveStdin(stdinText)); // the client's half-close: stdin's end
+    onData(Buffer.alloc(0));
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+});
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  await rm(dir, { recursive: true, force: true });
+});
+beforeEach(() => {
+  calls = [];
+  reply = () => undefined;
+  sessions = {};
+  execs = 0;
+});
+
+const lines = () => calls.map((c) => `${c.method} ${c.url}`);
+
+describe("starting a program (startIn) against a fake Docker", () => {
+  const folders = ["/data/artifacts/1", "/data/jobs/abc"];
+
+  it("execs the program under the wrapper, splits its output, carries stdin, and reads the exit code", async () => {
+    sessions["exec-0"] = async (socket, stdin) => {
+      const first = Buffer.concat([frame(1, "4242\nout:"), frame(2, "err!")]);
+      socket.write(first.subarray(0, 5)); // the group's line, cut mid-frame
+      socket.write(first.subarray(5));
+      socket.write(frame(1, (await stdin).toUpperCase()));
+      socket.end();
+    };
+    reply = (c) => (c.method === "GET" && c.url === "/v1.45/exec/exec-0/json" ? [200, { Running: false, ExitCode: 3 }] : undefined);
+
+    const p = startIn(docker(socketPath), "strut-sandbox-1", folders)({
+      cmd: "cat",
+      args: ["-"],
+      cwd: "/data/jobs/abc",
+      env: { GREETING: "hi there" },
+      stdin: true,
+    });
+    let out = "";
+    let err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    p.stdin!.end("hello");
+    assert.deepEqual(await closed(p), { code: 3, signal: null });
+    assert.equal(out, "out:HELLO");
+    assert.equal(err, "err!");
+    assert.equal(p.leftRunning(), false);
+
+    assert.deepEqual(lines(), [
+      "POST /v1.45/containers/strut-sandbox-1/exec",
+      "POST /v1.45/exec/exec-0/start",
+      "GET /v1.45/exec/exec-0/json",
+    ]);
+    const exec = calls[0]!.body;
+    assert.deepEqual({ ...exec, Cmd: exec.Cmd.slice(3) }, {
+      AttachStdin: true,
+      AttachStdout: true,
+      AttachStderr: true,
+      Tty: false,
+      WorkingDir: "/data/jobs/abc",
+      Env: ["GREETING=hi there"],
+      Cmd: ["sh", "cat", "-"],
+    });
+    assert.deepEqual(exec.Cmd.slice(0, 2), ["/bin/sh", "-c"]);
+    assert.match(exec.Cmd[2], /echo \$\$; exec "\$@"$/);
+    assert.deepEqual(calls[1]!.body, { Detach: false, Tty: false });
+  });
+
+  it("stops the program's process group, and reads 128 + N as the signal it sent", async () => {
+    let stop!: () => void;
+    const stopped = new Promise<void>((r) => (stop = r));
+    sessions["exec-0"] = async (socket) => {
+      socket.write(frame(1, "77\n"));
+      await stopped;
+      socket.end();
+    };
+    reply = (c) => {
+      if (c.method === "POST" && c.url === "/v1.45/exec/exec-1/start") stop();
+      if (c.method === "GET" && c.url === "/v1.45/exec/exec-0/json") return [200, { Running: false, ExitCode: 143 }];
+      return undefined;
+    };
+    const p = startIn(docker(socketPath), "strut-sandbox-1", folders)({ cmd: "sleep", args: ["99"], cwd: "/data/artifacts/1" });
+    assert.equal(p.stdin, null);
+    p.stdout.resume();
+    p.stderr.resume();
+    p.kill("SIGTERM"); // before the group is known: sent once it is
+    assert.deepEqual(await p.exit, { code: null, signal: "SIGTERM" });
+
+    const kill = calls.find((c) => c.url === "/v1.45/containers/strut-sandbox-1/exec" && c.body.Cmd.includes("TERM"))!;
+    assert.deepEqual(kill.body.Cmd, ["/bin/sh", "-c", 'kill -s "$1" -- "-$2" 2>/dev/null', "sh", "TERM", "77"]);
+    assert.deepEqual(calls.find((c) => c.url === "/v1.45/exec/exec-1/start")!.body, { Detach: true });
+    assert.equal(calls[0]!.body.AttachStdin, false);
+  });
+
+  it("reads a program whose sandbox was removed under it as killed", async () => {
+    sessions["exec-0"] = async (socket) => {
+      socket.write(frame(1, "9\n"));
+      socket.destroy();
+    };
+    reply = (c) => (c.method === "GET" ? [404, { message: "No such exec instance" }] : undefined);
+    const p = startIn(docker(socketPath), "strut-sandbox-1", folders, () => true)({ cmd: "sleep", args: ["99"], cwd: "/data/artifacts/1" });
+    p.stdout.resume();
+    p.stderr.resume();
+    assert.deepEqual(await p.exit, { code: null, signal: "SIGKILL" });
+  });
+
+  it("reads 137 as killed only while its sandbox is being removed", async () => {
+    for (const removing of [true, false]) {
+      execs = 0;
+      sessions["exec-0"] = async (socket) => {
+        socket.write(frame(1, "9\n"));
+        socket.end();
+      };
+      reply = (c) => (c.method === "GET" ? [200, { Running: false, ExitCode: 137 }] : undefined);
+      const p = startIn(docker(socketPath), "strut-sandbox-1", folders, () => removing)({ cmd: "sleep", args: ["99"], cwd: "/data/artifacts/1" });
+      p.stdout.resume();
+      p.stderr.resume();
+      assert.deepEqual(await p.exit, removing ? { code: null, signal: "SIGKILL" } : { code: 137, signal: null });
+    }
+  });
+
+  it("rejects the exit of a program that never started, as a local ENOENT", async () => {
+    sessions["exec-0"] = async (socket) => {
+      socket.write(frame(2, "command not found: nope\n"));
+      socket.end();
+    };
+    reply = (c) => (c.method === "GET" ? [200, { Running: false, ExitCode: 127 }] : undefined);
+    const p = startIn(docker(socketPath), "strut-sandbox-1", folders)({ cmd: "nope", args: [], cwd: "/data/artifacts/1" });
+    p.stdout.resume();
+    p.stderr.resume();
+    await assert.rejects(p.exit, (e: NodeJS.ErrnoException) => e.code === "ENOENT" && /command not found: nope/.test(e.message));
+  });
+
+  it("refuses a working directory outside the mounts before asking Docker", () => {
+    assert.throws(() => startIn(docker(socketPath), "strut-sandbox-1", folders)({ cmd: "ls", args: [], cwd: "/data" }), /not inside a mounted folder/);
+    assert.deepEqual(calls, []);
+  });
+});
+
+describe("making and removing a sandbox (createLauncher) against a fake Docker", () => {
+  const settings = (): LauncherSettings => ({
+    socketPath,
+    image: "ghcr.io/stakwork/strut:stable",
+    network: "strut-agents",
+    limits: { pids: 512, memory: 2 * 1024 ** 3, cpus: 2 },
+    dataDir: join(dir, "data"),
+    stepsDir: join(dir, "data", "steps"),
+    agentsVolume: "strut-agents",
+  });
+
+  it("makes a person's home once, hands it to the sandbox's user, then creates and starts the sandbox", async () => {
+    const s = settings();
+    const home = homeVolume("pk:alice");
+    const box = await createLauncher(s).sandbox({ run: "1", job: "abc", person: "pk:alice" });
+    assert.deepEqual(lines(), [
+      `GET /v1.45/volumes/${home}`,
+      "POST /v1.45/volumes/create",
+      "POST /v1.45/containers/create",
+      "POST /v1.45/containers/chown-1/start",
+      "POST /v1.45/containers/chown-1/wait",
+      "DELETE /v1.45/containers/chown-1?force=true",
+      "POST /v1.45/containers/create?name=strut-sandbox-1",
+      "POST /v1.45/containers/strut-sandbox-1/start",
+    ]);
+    assert.deepEqual(calls[1]!.body, { Name: home, Labels: { "strut.home": "1" } });
+    assert.deepEqual(calls[2]!.body, {
+      Image: s.image,
+      User: "0:0",
+      Entrypoint: ["chown", "1000:1000", "/home/agent"],
+      Labels: { "strut.sandbox": "hand-over" },
+      HostConfig: {
+        NetworkMode: "none",
+        CapDrop: ["ALL"],
+        CapAdd: ["CHOWN"],
+        Mounts: [{ Type: "volume", Source: home, Target: "/home/agent", VolumeOptions: { NoCopy: true } }],
+      },
+    });
+    assert.deepEqual(calls[6]!.body, sandboxCreate({ run: "1", job: "abc", person: "pk:alice" }, s).body);
+    assert.equal(box.name, "strut-sandbox-1");
+    assert.ok((await stat(join(s.dataDir, "sandboxes", "1"))).isDirectory());
+
+    // The person's next sandbox finds the home and leaves it as it is.
+    calls = [];
+    reply = (c) => (c.method === "GET" && c.url.startsWith("/v1.45/volumes/") ? [200, { Name: home }] : undefined);
+    const next = await createLauncher(s).sandbox({ run: "2", person: "pk:alice" });
+    assert.deepEqual(lines(), [`GET /v1.45/volumes/${home}`, "POST /v1.45/containers/create?name=strut-sandbox-2", "POST /v1.45/containers/strut-sandbox-2/start"]);
+
+    calls = [];
+    await box.remove();
+    await next.remove();
+    assert.deepEqual(lines(), ["DELETE /v1.45/containers/strut-sandbox-1?force=true", "DELETE /v1.45/containers/strut-sandbox-2?force=true"]);
+    await assert.rejects(stat(join(s.dataDir, "sandboxes", "1")), { code: "ENOENT" });
+  });
+
+  it("gives a run with no person its own home, and removes it with the sandbox", async () => {
+    const box = await createLauncher(settings()).sandbox({ run: "3" });
+    assert.deepEqual(lines().slice(0, 2), ["POST /v1.45/volumes/create", "POST /v1.45/containers/create"]);
+    assert.deepEqual(calls[0]!.body, { Name: "strut-sandbox-3-home", Labels: { "strut.sandbox": "3" } });
+    calls = [];
+    await box.remove();
+    assert.deepEqual(lines(), ["DELETE /v1.45/containers/strut-sandbox-3?force=true", "DELETE /v1.45/volumes/strut-sandbox-3-home"]);
+  });
+
+  it("waits out Docker's own removal, and takes a sandbox already gone as removed", async () => {
+    const box = await createLauncher(settings()).sandbox({ run: "4", person: "pk:alice" });
+    calls = [];
+    let looks = 0;
+    reply = (c) => {
+      if (c.method === "DELETE") return [409, { message: "removal of container strut-sandbox-4 is already in progress" }];
+      if (c.method === "GET") return ++looks < 3 ? [200, {}] : [404, { message: "No such container" }];
+      return undefined;
+    };
+    await box.remove();
+    assert.deepEqual(lines(), [
+      "DELETE /v1.45/containers/strut-sandbox-4?force=true",
+      "GET /v1.45/containers/strut-sandbox-4/json",
+      "GET /v1.45/containers/strut-sandbox-4/json",
+      "GET /v1.45/containers/strut-sandbox-4/json",
+    ]);
+    reply = (c) => (c.method === "DELETE" ? [404, { message: "No such container" }] : undefined);
+    await box.remove();
+  });
+
+  it("removes a person's home whose hand-off failed, so the next sandbox hands it over again", async () => {
+    const home = homeVolume("pk:carol");
+    reply = (c) => (c.url === "/v1.45/containers/chown-1/wait" ? [200, { StatusCode: 1 }] : undefined);
+    await assert.rejects(createLauncher(settings()).sandbox({ run: "7", person: "pk:carol" }), /handing volume .* failed \(exit 1\)/);
+    assert.ok(lines().includes(`DELETE /v1.45/volumes/${home}`));
+    assert.ok(!lines().some((l) => l.startsWith("POST /v1.45/containers/create?name=")));
+  });
+
+  it("refuses a sandbox the shape check refuses, before any request", async () => {
+    await assert.rejects(createLauncher(settings()).sandbox({ run: "5", job: ".." }), /sandbox refused: job folder "\.\." is not a job's name/);
+    await assert.rejects(createLauncher(settings()).sandbox({ run: "../5" }), /sandbox refused: "strut-sandbox-..\/5" is not a run.s sandbox name/);
+    assert.deepEqual(calls, []);
+  });
+
+  it("cleans up what it made when Docker refuses the sandbox", async () => {
+    reply = (c) => (c.url.startsWith("/v1.45/containers/create?name=") ? [404, { message: "No such image: ghcr.io/stakwork/strut:stable" }] : undefined);
+    await assert.rejects(createLauncher(settings()).sandbox({ run: "6" }), /docker POST \/containers\/create\?name=strut-sandbox-6: 404 No such image/);
+    assert.deepEqual(lines().slice(-2), ["DELETE /v1.45/containers/strut-sandbox-6?force=true", "DELETE /v1.45/volumes/strut-sandbox-6-home"]);
+    await assert.rejects(stat(join(dir, "data", "sandboxes", "6")), { code: "ENOENT" });
+  });
+});
