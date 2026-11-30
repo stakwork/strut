@@ -1796,7 +1796,7 @@ describe("the API key gate", () => {
       .map((r) => `${r.method} ${r.path.replace(/:[A-Za-z]+(\{[^}]*\})?/g, "x")}`),
   )];
 
-  it("a host key (STRUT_HOST_KEYS) passes its seven routes, and every other route is 403 — reads included", async () => {
+  it("a host key (STRUT_HOST_KEYS) passes its ten routes, and every other route is 403 — reads included", async () => {
     const strut = await boot();
     process.env["STRUT_API_KEY"] = KEY;
     const saved = process.env["STRUT_HOST_KEYS"];
@@ -1804,9 +1804,10 @@ describe("the API key gate", () => {
     try {
       const routes = everyRoute(strut).filter((r) => !openToAnyone(r));
       // plans/jamie-in-tribes.md §5.1: a turn of its own conversation, read
-      // back, a proposal there decided, and who it is and its places (§5.4); and an
+      // back, the proposals there read (by id, listed, the feed: its own
+      // only) and decided, and who it is and its places (§5.4); and an
       // app's tools its hosts: lets it call (plans/people-and-hosts.md §3).
-      const allowed = ["POST /workflows/x/run", "GET /conversations/item", "POST /proposals/x/decide", "PUT /hosts/me", "GET /hosts/places", "DELETE /hosts/places/x", "POST /mcp"];
+      const allowed = ["POST /workflows/x/run", "GET /conversations/item", "GET /proposals", "GET /proposals/changes", "GET /proposals/x", "POST /proposals/x/decide", "PUT /hosts/me", "GET /hosts/places", "DELETE /hosts/places/x", "POST /mcp"];
       for (const r of allowed) assert.ok(routes.includes(r), r);
       const host = { authorization: "Bearer host-key", "x-strut-account": `sphinx:02${"ab".repeat(32)}`, "content-type": "application/json" };
       for (const route of routes) {

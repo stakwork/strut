@@ -176,8 +176,11 @@ export function apiKeyMatches(authorization: string | undefined, queryKey?: stri
  * `host` (plans/jamie-in-tribes.md §5.1): a HOST KEY ("Host keys" below), a
  * program that brings people to strut. It acts only as a person it names by
  * their account (`x-strut-account`), never as an admin: it launches turns of
- * its own conversations (`host/<name>/…`), reads them, decides their
- * proposals and links accounts. The gate refuses it everything else.
+ * its own conversations (`host/<name>/…`), reads them, reads their
+ * proposals (by id, in `GET /proposals` and on `GET /proposals/changes`:
+ * proposals.ts `visibleTo`, which no other host's, person's or threadless
+ * one passes), decides those proposals and links accounts. The gate
+ * refuses it everything else.
  */
 export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host";
 
