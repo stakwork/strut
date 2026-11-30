@@ -5,6 +5,7 @@ import {
   type FormSchema, type Formats, type LocalText, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { ACCENT_BUTTON, ACCENT_EDGE, ACCENT_FILL, ACCENT_LINE, ACCENT_TINT, TaskForm } from "./TaskForm";
 import { errorText } from "../lib/format";
@@ -715,24 +716,28 @@ export function WorkHome({ only, all = false, first, onStart }: { only?: string;
 function WalletCard({ info }: { info: WorkerInfo }) {
   const w = useWorkerWords();
   const fmt = useFormats();
+  const { walletName } = useHost();
   const rate = useWorker().data?.rate;
   const { withdraw, status } = useWithdraw();
   const [note, setNote] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const free = info.balance.withdrawableMsat;
   // Held in its hold, or (a type that pays on OK) not yet booked: both still being checked.
   const review = info.balance.heldMsat + (info.pendingMsat ?? 0);
   const fiat = fiatOfMsat(free, rate);
   const state = withdrawState(free, info.payout);
   const sending = status === "sending";
-  const line = note ?? withdrawLine(state, w, fmt);
+  const line = note ?? withdrawLine(state, w, fmt, walletName);
   const go = async (msat: number) => {
     setNote(null);
     try {
       const r = await withdraw(msat);
-      setNote(r.state === "failed" ? w.withdrawFailed : r.state === "pending" ? w.withdrawPending : w.withdrawSent);
+      setNote(r.state === "failed" ? w.withdrawFailed : r.state === "pending" ? w.withdrawPending(walletName) : w.withdrawSent(walletName));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       setNote(refusalText(err, w) || errorText(err));
+    } finally {
+      setConfirmOpen(false);
     }
   };
   // Under a cent the fiat reads "≈ US$0.00": no figure at all says more.
@@ -747,7 +752,7 @@ function WalletCard({ info }: { info: WorkerInfo }) {
             {under && <div className="text-[13px] text-muted-foreground tabular-nums">{under}</div>}
           </div>
           {state.kind === "ready" && (
-            <Button disabled={sending} onClick={() => void go(state.maxMsat)} className={cn("h-11 shrink-0 rounded-xl px-4 text-[15px] font-semibold", ACCENT_BUTTON)}>
+            <Button disabled={sending} onClick={() => setConfirmOpen(true)} className={cn("h-11 shrink-0 rounded-xl px-4 text-[15px] font-semibold", ACCENT_BUTTON)}>
               {sending ? <Loader2 className="size-4 animate-spin" /> : null}
               {sending ? w.withdrawing : w.withdraw}
             </Button>
@@ -756,16 +761,35 @@ function WalletCard({ info }: { info: WorkerInfo }) {
         {line && <p className="m-0 text-[13px] text-muted-foreground" role="status" data-testid="withdraw-line">{line}</p>}
       </div>
       {info.xp && <LevelStrip xp={info.xp} {...(info.pendingMsat ? { pendingMsat: info.pendingMsat } : {})} />}
+      {state.kind === "ready" && (
+        <Dialog open={confirmOpen} onOpenChange={(o) => { if (!sending) setConfirmOpen(o); }}>
+          <DialogContent data-testid="withdraw-confirm-dialog">
+            <DialogHeader>
+              <DialogTitle>{w.withdrawConfirmTitle(fmt.sats(state.maxMsat))}</DialogTitle>
+              <DialogDescription>{w.withdrawConfirmBody(satsWithFiat(state.maxMsat, rate, fmt), walletName)}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirmOpen(false)}>
+                {w.cancel}
+              </Button>
+              <Button type="button" disabled={sending} onClick={() => void go(state.maxMsat)} className={cn(ACCENT_BUTTON)}>
+                {sending ? <Loader2 className="size-4 animate-spin" /> : null}
+                {sending ? w.withdrawing : w.withdraw}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
 
 /** What the withdraw line says for a state: a payout on its way, or why none can go now. */
-function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats): string | undefined {
+function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats, wallet?: string): string | undefined {
   switch (state.kind) {
     case "none":
     case "ready": return undefined;
-    case "out": return w.withdrawOut(fmt.sats(state.msat));
+    case "out": return w.withdrawOut(fmt.sats(state.msat), wallet);
     case "blocked":
       switch (state.why) {
         case "no_address": return w.withdrawNoAddress;

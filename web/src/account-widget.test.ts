@@ -168,5 +168,13 @@ describe("what the panel shows", () => {
     assert.equal(blocked(150_000, open), "Podrás retirar cuando tengas 1,005 sats.");
     assert.equal(blocked(0, { ...open, out: { msat: 2_000_000 } }), "Tu retiro de 2,000 sats va en camino. Podrás retirar de nuevo cuando llegue.");
     assert.equal(blocked(5_000_000, { on: false, why: "off" }), "Los retiros están desactivados en este servidor por ahora.");
+    assert.equal(
+      workerOf({ balance: { heldMsat: 0, withdrawableMsat: 0 }, payout: { ...open, out: { msat: 2_000_000 } } }, HOST_WORDS.en, formats("en-US"), "Peel")!.blocked,
+      "2,000 sats on the way to your Peel balance. You can withdraw again once it arrives.",
+    );
+    assert.equal(
+      workerOf({ balance: { heldMsat: 0, withdrawableMsat: 0 }, payout: { ...open, out: { msat: 2_000_000 } } }, HOST_WORDS.es, formats("es-MX"), "Peel")!.blocked,
+      "Tu retiro de 2,000 sats va en camino a tu saldo de Peel. Podrás retirar de nuevo cuando llegue.",
+    );
   });
 });

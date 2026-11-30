@@ -182,7 +182,7 @@ export interface WorkerView {
    *  nothing to. */
   blocked?: string;
 }
-export function workerOf(me: unknown, w: HostWords = HOST_WORDS.en, f: Formats = formats("en-US")): WorkerView | null {
+export function workerOf(me: unknown, w: HostWords = HOST_WORDS.en, f: Formats = formats("en-US"), wallet?: string): WorkerView | null {
   const m = me as { balance?: { heldMsat?: unknown; withdrawableMsat?: unknown }; payout?: PayoutRead; rate?: { perBtc?: unknown } } | null;
   const held = m?.balance?.heldMsat;
   const free = m?.balance?.withdrawableMsat;
@@ -190,7 +190,7 @@ export function workerOf(me: unknown, w: HostWords = HOST_WORDS.en, f: Formats =
   const max = typeof m?.payout?.maxMsat === "number" ? m.payout.maxMsat : 0;
   const state = withdrawState(free, m?.payout);
   const canWithdraw = state.kind === "ready";
-  const blocked = withdrawBlocked(state, w, f);
+  const blocked = withdrawBlocked(state, w, f, wallet);
   const perBtc = m?.rate?.perBtc;
   const rate = perBtc && typeof perBtc === "object" ? { perBtc: perBtc as Record<string, number> } : undefined;
   return { heldMsat: held, withdrawableMsat: free, maxMsat: max, canWithdraw, ...(rate ? { rate } : {}), ...(blocked ? { blocked } : {}) };
@@ -198,8 +198,8 @@ export function workerOf(me: unknown, w: HostWords = HOST_WORDS.en, f: Formats =
 
 /** Why there is no Withdraw (`withdrawState`, @strut/kit/folds), in the
  *  page's words: a payout on its way, or why one can't go now. */
-function withdrawBlocked(state: ReturnType<typeof withdrawState>, w: HostWords, f: Formats): string | undefined {
-  if (state.kind === "out") return w.onTheWay(f.sats(state.msat));
+function withdrawBlocked(state: ReturnType<typeof withdrawState>, w: HostWords, f: Formats, wallet?: string): string | undefined {
+  if (state.kind === "out") return w.onTheWay(f.sats(state.msat), wallet);
   if (state.kind !== "blocked") return undefined;
   switch (state.why) {
     case "no_address": return w.noAddress;
