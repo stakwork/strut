@@ -1242,18 +1242,24 @@ content.
 ## 10. Peers — calling a workflow on another strut
 
 A strut may call workflows on other struts it has on file as **peers**
-(`plans/federation.md` §2.2, §3). A peer is `{ id, baseUrl, token, label? }`:
+(`plans/federation.md` §2.2, §3). A peer is `{ id, baseUrl, token?, label? }`:
 the caller's own name for it (hive registers a workspace's strut by its
-slug), the peer's base URL, and a bearer the peer accepts. The record is
-kept encrypted; the token has no read route.
+slug), the peer's base URL, and the BOX's bearer the peer accepts, for
+everyone here — or none. Beside the record each person may hold their OWN
+bearer for the same peer (`plans/peer-person-links.md`): a request reaches
+the peer with its person's own token if they have one, else the box's, and
+with neither the peer is not there for that person. The records and tokens
+are kept encrypted; no token has a read route.
 
 | Method | Path | Response |
 | ------ | ---- | -------- |
-| GET    | `/peers` | `{ peers: [{ id, baseUrl, label?, description?, repos? }] }` — never a token |
-| PUT    | `/peers/:id` | `{ baseUrl, token, label?, description?, repos? }` → `{ ok, id, baseUrl, label?, description?, repos? }` (`repos`: the workspace's repository URLs — what `strut/list-peers` shows an agent choosing a peer); replaces; 400 for a bad id (`[A-Za-z0-9][A-Za-z0-9._-]*`, ≤ 64), a non-http(s) URL or a missing token |
-| DELETE | `/peers/:id` | `{ ok, id }`; 404 |
-| GET    | `/peers/:id/jobs/:job/files[/<path>]`, `/peers/:id/artifacts/:runId[/<path>]`, `/peers/:id/apps`, `/peers/:id/apps/:name/usage`, `/peers/:id/apps/:name/:version/files[/<path>]` | READ-THROUGH: that peer's job files, run artifacts and apps (its app list, an app's usage — counted where its calls run, §14.6 — an app version's listing and files, the document among them — §14.3, "A peer's app"), fetched with THIS strut's token for it — the listing (JSON) or the file, the peer's status passed on; a host's `If-None-Match` goes along and the peer's `ETag` comes back, so a 304 passes through. Prefix `peers/<id>/` for one more hop: `/peers/acme/peers/billing/jobs/<job>/files/report.md` reads `billing`'s file through `acme`, each hop with its own token — how an entry tagged `{ peer, via, job }` opens (`CALLBACKS.md` §4). Those paths only (anything else 404); a peer not on file 404 (`peer_unknown:`), unreachable 502. Served under this strut's artifact headers (sandboxed, no scripts); this strut's `?key=` is never forwarded. A read like any other: a peer may call it |
-| POST   | `/peers/:id/mcp` | An app page's tools/call, relayed to that peer's `/mcp` with THIS strut's token for it (a person token: the peer answers with `step_run` alone, as that person — §14.3, "A peer's app"). The JSON-RPC body as it came, `accept`, `mcp-protocol-version` and `mcp-session-id`; the answer streams back with its own content type (JSON or an event stream). A peer of this strut is 403 (a POST); a peer not on file 404 |
+| GET    | `/peers` | `{ peers: [{ id, baseUrl, token?: true, label?, description?, repos?, ca?: true }] }` — never a token: `token: true` when the box has one, and nothing about the people who hold their own. A peer's credential (`peer`, `peer:person`) gets only the records with a box token, without the mark |
+| PUT    | `/peers/:id` | `{ baseUrl, token?, label?, description?, repos? }` → `{ ok, id, baseUrl, token?: true, label?, description?, repos? }` (`repos`: the workspace's repository URLs — what `strut/list-peers` shows an agent choosing a peer); replaces the record and the box's token — with no `token`, a record only people hold their own for — and keeps the people's tokens; 400 for a bad id (`[A-Za-z0-9][A-Za-z0-9._-]*`, ≤ 64), a non-http(s) URL or an empty token |
+| DELETE | `/peers/:id` | `{ ok, id }`; the record and every person's token on it; 404 |
+| PUT    | `/peers/:id/people/:actor` | `{ token }` → `{ ok, id, actor }` — `:actor`'s OWN bearer for the peer (percent-encoded; this strut's actor id, what a run's principal is): their runs, their builder chat and their requests through the read-through reach the peer with it in place of the box's. Replaces theirs. Full scope (a peer is 403). 404 when no record is on file (`PUT /peers/:id` first); 400 for a bad id, an actor that is empty, over 256 characters or has a control character, or a missing token |
+| DELETE | `/peers/:id/people/:actor` | `{ ok, id, actor }`; they reach the peer with the box's token again, or not at all; 404 when they held none |
+| GET    | `/peers/:id/jobs/:job/files[/<path>]`, `/peers/:id/artifacts/:runId[/<path>]`, `/peers/:id/apps`, `/peers/:id/apps/:name/usage`, `/peers/:id/apps/:name/:version/files[/<path>]` | READ-THROUGH: that peer's job files, run artifacts and apps (its app list, an app's usage — counted where its calls run, §14.6 — an app version's listing and files, the document among them — §14.3, "A peer's app"), fetched with THIS strut's token for it — the request's actor's own, else the box's — the listing (JSON) or the file, the peer's status passed on; a host's `If-None-Match` goes along and the peer's `ETag` comes back, so a 304 passes through. Prefix `peers/<id>/` for one more hop: `/peers/acme/peers/billing/jobs/<job>/files/report.md` reads `billing`'s file through `acme`, each hop with its own token — how an entry tagged `{ peer, via, job }` opens (`CALLBACKS.md` §4). Those paths only (anything else 404); a peer not on file for the request's actor 404 (`peer_unknown:`), unreachable 502. Served under this strut's artifact headers (sandboxed, no scripts); this strut's `?key=` is never forwarded. A read like any other: a peer may call it |
+| POST   | `/peers/:id/mcp` | An app page's tools/call, relayed to that peer's `/mcp` with THIS strut's token for it — the request's actor's own, else the box's (a person token: the peer answers with `step_run` alone, as that person — §14.3, "A peer's app"). The JSON-RPC body as it came, `accept`, `mcp-protocol-version` and `mcp-session-id`; the answer streams back with its own content type (JSON or an event stream). A peer of this strut is 403 (a POST); a peer not on file for the request's actor 404 |
 | POST   | `/peers/tokens` | `{ actor, days? }` → `{ token, actor, exp }` — a PERSON token for this strut (Auth): what a person's own strut puts in its peer record for this one. `days` defaults to 60 (at most 365); nothing is stored, and rotating the signing secret (`STRUT_API_KEY`, else `STRUT_SECRET_KEY`) revokes every one. The deployment's call only (a peer is 403); 400 for a missing actor, bad `days`, or no secret to sign with |
 | GET    | `/self` | `{ self: { id?, label?, description?, repos? } \| null }` — this strut's OWN workspace (never in `/peers`) |
 | PUT    | `/self` | `{ id?, label?, description?, repos? }` → `{ ok, id?, label?, description?, repos? }`; 400 on a bad shape. `STRUT_SELF` / `createStrut({ self })` seed it |
@@ -1282,7 +1288,18 @@ needs — read, launch, cancel what it launched — and nothing more. A
 person's own strut (a laptop) holds a person token instead (`POST
 /peers/tokens` on the peer, or a host's pairing): the same calls as that
 person, plus what only a person's credential opens (a `peer: person`
-workflow, their own sessions there).
+workflow, their own sessions there). On a strut many people share, each
+person may hold a person token of their own beside the box's (`PUT
+/peers/:id/people/:actor`), so the peer sees them and not the box's
+account.
+
+**Whose token a call carries.** A run's: its principal's own, else the
+box's — a run with no principal, the box's; a nobody-run (`runsAs`) is its
+workflow owner's. The builder's tools: the chat's actor's. The read-through,
+`POST /peers/:id/mcp` and a peer app's channel socket: the request's
+actor's. A proposal's apply (a gated `strut/run-workflow`): its proposer's.
+What strut does for nobody (pinging the peers when its catalog moved, the
+package search over the peers' installs): the box's alone.
 
 **The call** is a step, `strut/run-workflow { peer, workflow, input?,
 params?, version?, job?, wait? }`, or the builder's `run_workflow` with
@@ -2761,9 +2778,9 @@ hold, 403 for any peer credential. With no secret to sign under (dev mode,
 the gate open) the ticket is unsigned and taken at its word.
 
 **A peer's app** (`?app=@<peer>/<name>` in strut's UI): the ticket names
-`peer`, a peer on file (404 otherwise; the version is the peer's to check),
+`peer`, a peer on file for the viewer (404 otherwise; the version is the peer's to check),
 and the socket it opens HERE is piped to the peer's `/channels?app=<name>@<version>`
-with the peer record's token — a person token, so the peer stamps the
+with the viewer's own token for the peer, else the box's — a person token, so the peer stamps the
 person — and its CA. A clean close is passed on as clean; anything else
 ends the peer's side abruptly, so it keeps the place while the host comes
 back (`?client=` rides along). What the peer refuses (a version it does

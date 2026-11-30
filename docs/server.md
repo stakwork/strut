@@ -198,14 +198,33 @@ index. A change in this area updates this file, not AGENTS.md.
 - **Peers — calling a workflow on another strut** (`plans/federation.md`
   §2.2, §3; `src/peers.ts`, `src/steps/lib/strut/run-workflow.ts`). A strut
   knows nothing about other struts; a host may tell it its OWN workspace (`self`: `PUT /self`, `STRUT_SELF`, `createStrut({ self })` — `{ id?, label?, description?, repos? }`, kept apart from the peers). A **peer** is a
-  record someone put here — `PUT /peers/:id { baseUrl, token, label?, description?, repos? }`
+  record someone put here — `PUT /peers/:id { baseUrl, token?, label?, description?, repos? }`
   (hive pushes one per workspace swarm, id = the workspace slug, what a
   person types as `@slug`) or `STRUT_PEERS` / `createStrut({ peers })` on a
   strut nobody can push to — kept in a fourth encrypted file, `peers.json`.
-  `GET /peers` lists ids, labels and base URLs; a token has no read route. `GET`/`PUT`/`DELETE /self` is this strut's own record, never in `/peers`.
+  **Two kinds of link** (plans/peer-person-links.md): the record's `token`
+  is the BOX's, for everyone here, and may be left out; beside it a person
+  may hold their OWN token for the same peer id (`PUT
+  /peers/:id/people/:actor { token }`, `DELETE` the same; full scope, the
+  record on file first), so they are themselves on the peer. A `PUT
+  /peers/:id` replaces the record and the box's token and keeps the
+  people's; `DELETE /peers/:id` takes the people's with it, so an id put
+  again for another box never carries them there.
+  `GET /peers` lists ids, labels and base URLs, `token: true` when the box
+  has one, nothing about people; a peer's credential sees only the records
+  with a box token, unmarked, as before people could link. No token has a
+  read route. `GET`/`PUT`/`DELETE /self` is this strut's own record, never in `/peers`.
   Steps get `ctx.services.peers`: name a peer, make a request, the token
-  injected inside; the builder gets `list_peers` and `peer` on
-  `list_workflows` / `get_workflow` / `run_workflow`. **`strut/run-workflow`**
+  injected inside — the run's person's own if they have one, else the
+  box's (`forPrincipal`, bound by runner.ts `bindPrincipal`); with neither
+  the peer is not there for them (`strut/list-peers` leaves it out, a fetch
+  is `peer_unknown:`). A run with no principal, and anything strut reaches
+  for nobody (pinging the peers when this strut's catalog moved, the
+  package search over the peers' installs), uses the box's alone; a
+  nobody-run (`runsAs`) is its workflow owner's run, so the owner's. The
+  builder gets `list_peers` and `peer` on
+  `list_workflows` / `get_workflow` / `run_workflow`, as the chat's actor
+  reaches them (`builderDeps`). **`strut/run-workflow`**
   launches `POST {peer}/workflows/:name/run` with this run's principal as
   `x-strut-actor` — so the peer bills that person from its own delegation
   and binds `secrets` to them; nothing crosses — and waits on the peer's
@@ -229,20 +248,23 @@ index. A change in this area updates this file, not AGENTS.md.
   the line and checklist. A refused
   launch fails the step with the peer's message (not open to peers,
   `job_busy:`); an id not on
-  file is `peer_unknown:`; a peer that stays unreachable is
+  file for the run's person is `peer_unknown:`; a peer that stays unreachable is
   `peer_unreachable:`. The token to give a peer record is the peer's
   `STRUT_PEER_KEY` (see "Auth": read, launch, control what it launched),
   never its deployment key. **Read-through, the files slice**
   (plans/chained-orchestrators.md §5): `GET /peers/:id/jobs/:job/files[/…]`
   and `/peers/:id/artifacts/:runId[/…]` fetch that peer's job files and run
-  artifacts with this strut's token for it — and `peers/<id>/` before
+  artifacts with this strut's token for it — the request's actor's own,
+  else the box's — and `peers/<id>/` before
   either goes one more hop, each with its own token — so an entry tagged
   `{ peer, via, job }` opens from a strut with no record for `via`. And a
   peer's APPS (plans/apps.md §7.4): `GET /peers/:id/apps` and
   `/peers/:id/apps/:name/:version/files[/…]` (the document's `ETag` and a
   host's `If-None-Match` pass through), plus `POST /peers/:id/mcp`, which
-  relays an app page's tools/call — with a person token on file, the peer
-  answers with `step_run` alone, as that person — so strut's UI hosts a
+  relays an app page's tools/call with the request's actor's token for the
+  peer, else the box's — with a person token, the peer answers with
+  `step_run` alone, as that person; an app's channel socket is relayed the
+  same way, as its ticket's actor — so strut's UI hosts a
   peer's app as `?app=@<peer>/<name>`. The UI's viewer reads a peer's file
   with its own credential and shows the bytes (no file token here opens
   the read-through), and `?artifact=/peers/<id>/jobs/<job>/files/<file>&solo=1`
@@ -303,7 +325,7 @@ the EVENTS SINK (`STRUT_EVENTS_SINK`, `createStrut({ eventsSink: { url } })`): e
 
 ### `src/peers.ts`
 
-PEERS (plans/federation.md §2.2, §3): the other struts this one may call — `{ id, baseUrl, token, label? }` in a fourth encrypted file, peers.json (`P_<hex(id)>`), behind PUT/DELETE/GET /peers (GET: ids, labels, base URLs — never a token) + `STRUT_PEERS` / `createStrut({ peers })`, the paste door for a strut nobody pushes to. `ctx.services.peers` names a peer and makes a request with its token injected (readable by nothing; what a step can do through it is the token's scope on the peer). The client the step and the builder's `peer` tools share: launchOnPeer (POST …/run, `x-strut-actor: ctx.principal`), tailPeerRun (the peer's SSE tail, reattached with `?skip=N` after a drop — reader-initiated, so a strut behind NAT can call a cloud one), cancelOnPeer, runOnPeer, listPeerWorkflows / readPeerWorkflow
+PEERS (plans/federation.md §2.2, §3): the other struts this one may call — `{ id, baseUrl, token?, label? }` in a fourth encrypted file, peers.json (`P_<hex(id)>`), behind PUT/DELETE/GET /peers (GET: ids, labels, base URLs, `token: true` — never a token) + `STRUT_PEERS` / `createStrut({ peers })`, the paste door for a strut nobody pushes to. `token` is the BOX's and may be missing; each PERSON's own token for the peer is its own entry beside the record (`T_<hex(id)>_<hex(actor)>`, plans/peer-person-links.md: `setPerson` / `deletePerson`, gone with the record), so setting one never rewrites the record or another's. `reach(id, principal?)` is the record with the token a request carries — the person's own, else the box's, else none — and `reachable(principal?)` the records so reached. `ctx.services.peers` names a peer and makes a request with that token injected (readable by nothing; what a step can do through it is the token's scope on the peer); unbound it is the box's view, `forPrincipal` a person's (re-binding replaces the person). The client the step and the builder's `peer` tools share: launchOnPeer (POST …/run, `x-strut-actor: ctx.principal`), tailPeerRun (the peer's SSE tail, reattached with `?skip=N` after a drop — reader-initiated, so a strut behind NAT can call a cloud one), cancelOnPeer, runOnPeer, listPeerWorkflows / readPeerWorkflow
 
 ### `src/peer-reads.ts`
 

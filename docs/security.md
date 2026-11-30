@@ -485,6 +485,23 @@ container in the compose (strut and any service that registers steps).
   it came, nothing of either logged or kept (the deployment key with
   `x-strut-actor` may too; the plain peer key may not, a GET included). Its `job` is still
   `peer/<job>`.
+  **Going the other way: a person's own token for a peer**
+  (plans/peer-person-links.md). A peer record here holds the BOX's token
+  for everyone, or none, and beside it each person's own (`PUT
+  /peers/:id/people/:actor { token }`, `DELETE` the same): full scope only,
+  as the record (the gate keeps every non-POST off a peer's credential, and
+  a member, a visitor and a host key off these routes), in the same
+  encrypted `peers.json`, never read back by any route. A request reaches a
+  peer with its person's own token if they have one, else the box's: a
+  run's `ctx.services.peers` is bound to its principal (`bindPrincipal`),
+  the builder's tools to the chat's actor, and the read-through, `POST
+  /peers/:id/mcp` and an app's channel relay to the request's actor
+  (`resolveActor`), so a plain peer key, whose actor is its header, reaches
+  a peer as the person it names, as its launches here already run with
+  that person's secrets. With neither token the peer is not there for that
+  person. `GET /peers` says `token: true` when the box has one and nothing
+  about people; a peer's credential sees only the records with a box
+  token, unmarked, so another strut can't ask who linked what.
 
 The same secret authenticates **both directions** within a deployment:
 
@@ -664,7 +681,8 @@ instead of baked into env at deploy time.
   caller, `authoring.runWorkflow` / `resumeRun` / `controlRun`,
   `jobs.launch` and `proposals.propose` take the run's actor and principal
   whatever the step passed, a request to a peer carries the run's principal
-  as `x-strut-actor` (or none), and in a run for nobody a launch is
+  as `x-strut-actor` (or none) and its person's own token for the peer, never
+  another's (its `peers` has no `forPrincipal`), and in a run for nobody a launch is
   refused (`run_as_fenced:`), since it would run as the launched
   workflow's owner. Its bag has no `proposals.decide` (a person decides,
   and the apply runs as the proposer), no `automations` (the scheduler's

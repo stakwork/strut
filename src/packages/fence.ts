@@ -217,8 +217,8 @@ function held<T extends object>(cap: T, methods: Record<string, unknown>): T {
  * `jobs.followUp` takes the run itself, whose person strut reads, and
  * looks only with the package's own steps;
  * a request to a peer carries the run's principal as `x-strut-actor`, or
- * none; a post in a place (`places.post`, `places.list`) is the run's
- * principal's. A run that acts for nobody launches none from it (`runs.launch`,
+ * none, and the run's person's own token for it, never another's; a post
+ * in a place (`places.post`, `places.list`) is the run's principal's. A run that acts for nobody launches none from it (`runs.launch`,
  * `jobs.launch`): with no person, a launch runs as the launched workflow's
  * owner (`principalFor`). A nested run (`runWorkflow`) has no such
  * fallback, so it runs as nobody, as its parent does. Deciding a proposal
@@ -305,6 +305,9 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
         const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).filter(([k]) => k.toLowerCase() !== "x-strut-actor"));
         return peers.fetch(id, path, { ...init, headers: { ...headers, ...(principal ? { "x-strut-actor": principal } : {}) } });
       },
+      // Bound to the run's person already; re-bound, it would send another
+      // person's own token.
+      forPrincipal: undefined,
     });
   }
   // Posts in places (plans/place-posts.md): as its run's person alone.

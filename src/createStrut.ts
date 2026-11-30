@@ -129,7 +129,7 @@ import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
 import { seedBuilderWorkflow, type BuilderSeedOptions } from "./builder-seed.js";
 import { installSystemWorkflows } from "./system-workflows.js";
-import { PEERS_FILE, checkPeer, checkSelf, parsePeersEnv, parseSelfEnv, peerIdProblem, peerInfo, peerStore, peersCapability, type Peer, type SelfInfo } from "./peers.js";
+import { PEERS_FILE, checkPeer, checkSelf, parsePeersEnv, parseSelfEnv, peerIdProblem, peerInfo, peerStore, peersCapability, personProblem, type Peer, type ReachedPeer, type SelfInfo } from "./peers.js";
 import { globToRegExp, grantWidenedBy, stepHashesFor } from "./closure.js";
 import { stepStats } from "./step-stats.js";
 import { aiWroteVersion, buildAuthoringCapability } from "./authoring.js";
@@ -1510,7 +1510,10 @@ export async function createStrut<TServices = unknown>(
   }
   const selfSeed = opts.self ? checkSelf(opts.self) : parseSelfEnv(bootEnv()["STRUT_SELF"]);
   if (selfSeed) await peerRecords.setSelf(selfSeed);
+  // The box's view, for what strut reaches for nobody; `peersFor` a person's
+  // (their own token for a peer, else the box's — plans/peer-person-links.md).
   const peersCap = peersCapability(peerRecords);
+  const peersFor = (actor: string | undefined) => (actor ? peersCap.forPrincipal!(actor) : peersCap);
   // Automation callbacks (plans/automations.md): each URL is a host's
   // credential, kept in a fifth encrypted file beside the deployment's
   // secrets — never in `secrets.json`, which every step reads through
@@ -5331,13 +5334,14 @@ export async function createStrut<TServices = unknown>(
       }
       return c.json(channelTicket({ actor: visitor.actor!, app: at.name, version }));
     }
+    const actor = await resolveActor(c);
     if (peer) {
-      if (!(await peerRecords.get(peer))) return c.json({ error: `no peer "${peer}" on file` }, 404);
+      // As this actor reaches it: their own token, else the box's.
+      if (!(await peerRecords.reach(peer, actor))) return c.json({ error: `no peer "${peer}" on file` }, 404);
       if (!/^v\d+$/.test(version) && !isPreviewLabel(version)) return c.json({ error: `"${version}" is not a version label` }, 404);
     } else if (!(await channelAppOf(at.name, version))) {
       return c.json({ error: `App "${at.name}" has no version ${version}` }, 404);
     }
-    const actor = await resolveActor(c);
     return c.json(channelTicket({ ...(actor ? { actor } : {}), app: at.name, version, ...(peer ? { peer } : {}) }));
   });
 
@@ -6462,7 +6466,9 @@ export async function createStrut<TServices = unknown>(
    *  peer that subscribes to nothing of ours ignores it. */
   const pingSubscribers = (key: string) => {
     void (async () => {
-      const peers = await peerRecords.list().catch(() => []);
+      // Nobody's work: the box's links, so a record only people hold a
+      // token for is not pinged.
+      const peers = await peersCap.list().catch(() => []);
       await Promise.allSettled(
         peers.map(async (peer) => {
           const res = await peersCap.fetch(peer.id, "/packages/subscriptions/sync", {
@@ -7782,14 +7788,23 @@ export async function createStrut<TServices = unknown>(
   //
   // The struts this one may call. A host pushes them (hive, by workspace
   // slug) or a person pastes one on a strut the host cannot reach. GET
-  // returns the records — never a token; the token has no
-  // read route at all.
+  // returns the records — never a token; no token has a read route at all.
+  // A record says `token: true` when the box has one, and nothing about
+  // the people who hold their own (plans/peer-person-links.md). A peer's
+  // credential sees what it saw before people could: the box's records,
+  // unmarked — its actor is a header, so a per-person answer would tell
+  // another strut who linked what.
 
-  app.get("/peers", async (c) => c.json({ peers: await peerRecords.list() }));
+  app.get("/peers", async (c) => {
+    const peers = await peerRecords.list();
+    if (!isPeerScope(await scopeOf(c))) return c.json({ peers });
+    return c.json({ peers: peers.filter((p) => p.token).map(({ token: _box, ...p }) => p) });
+  });
 
   // READ-THROUGH (plans/federation.md §2.1, the files slice;
   // plans/chained-orchestrators.md §5): a peer's job files and run
-  // artifacts, fetched with THIS strut's token for it — how a deliverable
+  // artifacts, fetched with THIS strut's token for it — the request's
+  // actor's own, else the box's (`peersFor`) — how a deliverable
   // tagged `{ peer, via, job }` opens from a strut with no record for
   // `via`, one hop at a time, each with its own token:
   // `/peers/<id>/jobs/<job>/files[/…]`, `/peers/<id>/artifacts/<runId>[/…]`,
@@ -7826,7 +7841,7 @@ export async function createStrut<TServices = unknown>(
     const ifNoneMatch = c.req.header("if-none-match");
     let res: Response;
     try {
-      res = await peersCap.fetch(c.req.param("id"), `/${rest}${query ? `?${query}` : ""}`, ifNoneMatch ? { headers: { "if-none-match": ifNoneMatch } } : undefined);
+      res = await peersFor(await resolveActor(c)).fetch(c.req.param("id"), `/${rest}${query ? `?${query}` : ""}`, ifNoneMatch ? { headers: { "if-none-match": ifNoneMatch } } : undefined);
     } catch (err) {
       return peerFailure(c, err);
     }
@@ -7843,10 +7858,11 @@ export async function createStrut<TServices = unknown>(
 
   // An app page's tools/call, relayed to the peer whose app it is
   // (plans/apps.md §7.4): the JSON-RPC body as it came, the MCP headers, the
-  // token on file for the peer — a person's, so the peer answers with
-  // `step_run` alone, as that person. The answer streams back with its own
-  // content type (JSON or an event stream). A POST, so a peer of THIS strut
-  // never relays through it (the gate).
+  // token on file for the peer — the request's actor's own, else the box's;
+  // a person token, so the peer answers with `step_run` alone, as that
+  // person. The answer streams back with its own content type (JSON or an
+  // event stream). A POST, so a peer of THIS strut never relays through it
+  // (the gate).
   app.post("/peers/:id/mcp", async (c) => {
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -7858,7 +7874,7 @@ export async function createStrut<TServices = unknown>(
     }
     let res: Response;
     try {
-      res = await peersCap.fetch(c.req.param("id"), "/mcp", { method: "POST", headers, body: await c.req.text() });
+      res = await peersFor(await resolveActor(c)).fetch(c.req.param("id"), "/mcp", { method: "POST", headers, body: await c.req.text() });
     } catch (err) {
       return peerFailure(c, err);
     }
@@ -7902,12 +7918,42 @@ export async function createStrut<TServices = unknown>(
     return c.json({ ok: true, ...peerInfo(peer) });
   });
 
+  // The record and every person's token on it (plans/peer-person-links.md).
   app.delete("/peers/:id", async (c) => {
     const id = c.req.param("id");
     const problem = peerIdProblem(id);
     if (problem) return c.json({ error: `peer id ${problem}` }, 400);
     if (!(await peerRecords.delete(id))) return c.json({ error: `peer "${id}" not found` }, 404);
     return c.json({ ok: true, id });
+  });
+
+  // A PERSON's own token for a peer (plans/peer-person-links.md): a run
+  // whose principal is `:actor` reaches the peer with it, as that person
+  // there, in place of the box's. Full scope only, as the record is; never
+  // read back.
+  const personRoute = (c: Context): { id: string; actor: string } | Response => {
+    const { id, actor } = c.req.param() as { id: string; actor: string };
+    const idProblem = peerIdProblem(id);
+    if (idProblem) return c.json({ error: `peer id ${idProblem}` }, 400);
+    const actorProblem = personProblem(actor);
+    if (actorProblem) return c.json({ error: `actor ${actorProblem}` }, 400);
+    return { id, actor };
+  };
+  app.put("/peers/:id/people/:actor", async (c) => {
+    const at = personRoute(c);
+    if (at instanceof Response) return at;
+    const body = await c.req.json<{ token?: unknown }>().catch(() => ({}) as { token?: unknown });
+    if (typeof body.token !== "string" || !body.token) return c.json({ error: "token (non-empty string) is required" }, 400);
+    if (!(await peerRecords.setPerson(at.id, at.actor, body.token))) {
+      return c.json({ error: `peer "${at.id}" not found: put the record first (PUT /peers/${at.id} { baseUrl })` }, 404);
+    }
+    return c.json({ ok: true, ...at });
+  });
+  app.delete("/peers/:id/people/:actor", async (c) => {
+    const at = personRoute(c);
+    if (at instanceof Response) return at;
+    if (!(await peerRecords.deletePerson(at.id, at.actor))) return c.json({ error: `${at.actor} holds no token of their own for peer "${at.id}"` }, 404);
+    return c.json({ ok: true, ...at });
   });
 
   // The brand every app here is shown in (src/brand.ts): a person sets it,
@@ -8002,15 +8048,16 @@ export async function createStrut<TServices = unknown>(
   // A send batch is at most a burst of messages at their cap (~0.5 MB).
   const channelsWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const CHANNEL_SLOT = Symbol("strut.channel");
-  type ChannelSlot = { app?: ChannelApp; actor?: string; peer?: Peer };
+  type ChannelSlot = { app?: ChannelApp; actor?: string; peer?: ReachedPeer };
 
   /** The app and viewer an upgrade of the channel socket is admitted for. */
-  const channelViewerFor = async (c: Context): Promise<{ app: ChannelApp; actor?: string; peer?: Peer } | { status: 401 | 403 | 404 | 400; error: string }> => {
+  const channelViewerFor = async (c: Context): Promise<{ app: ChannelApp; actor?: string; peer?: ReachedPeer } | { status: 401 | 403 | 404 | 400; error: string }> => {
     if (c.req.query("ticket") !== undefined) {
       const ticket = channelTicketOf(c);
       if (!ticket) return { status: 401, error: "unauthorized: a channel ticket strut cannot vouch for, or one that has expired — mint another (POST /apps/:name/channel-ticket)" };
       if (ticket.peer) {
-        const peer = await peerRecords.get(ticket.peer);
+        // The ticket's actor's own token for the peer, else the box's.
+        const peer = await peerRecords.reach(ticket.peer, ticket.actor);
         if (!peer) return { status: 404, error: `no peer "${ticket.peer}" on file` };
         return { app: { name: ticket.app, version: ticket.version }, peer, ...(ticket.actor ? { actor: ticket.actor } : {}) };
       }
@@ -10274,8 +10321,8 @@ export async function createStrut<TServices = unknown>(
     ...(actor ? { actor } : {}),
     secrets: secretsInjected ? undefined : secretStore,
     // The other struts this one may call: list_peers + `peer` on
-    // list_workflows / get_workflow / run_workflow.
-    peers: peersCap,
+    // list_workflows / get_workflow / run_workflow — as this actor reaches them.
+    peers: peersFor(actor),
     // Build-time bash for the builder, cwd'd at the local data dir
     // (scrubbed env — see shell.ts).
     shell: { cwd: dataDir },

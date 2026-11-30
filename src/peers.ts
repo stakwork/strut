@@ -15,12 +15,20 @@
  * The records live in a FOURTH encrypted `FileSecretStore` file,
  * `peers.json`, beside `secrets.json`, `mothership.json` and
  * `actor-secrets.json` — one entry per peer, `P_<hex(id)>` → the record as
- * JSON — never in `GET /secrets` or the builder's `list_secrets`. What a
- * step gets is `ctx.services.peers`, a capability that NAMES a peer and
- * makes a request with its token injected: the token itself is readable by
- * nothing (`list` returns everything else). What a step can do
- * through it is bounded by the token's scope on the peer — today a swarm's
- * key, which is why the plan's `lab:peer` scope matters.
+ * JSON — never in `GET /secrets` or the builder's `list_secrets`.
+ *
+ * TWO KINDS OF LINK (plans/peer-person-links.md): the record's `token` is
+ * the BOX's, for everyone here, and may be missing; beside it each PERSON
+ * may hold their own token for the same peer id, one entry each in the same
+ * file (`T_<hex(id)>_<hex(actor)>`), so a person is themselves on the peer.
+ * When a run reaches a peer it uses its person's own token if they have one,
+ * else the box's; with neither, the peer is not there for that person.
+ *
+ * What a step gets is `ctx.services.peers`, a capability that NAMES a peer
+ * and makes a request with a token injected, bound per run to its principal
+ * (`forPrincipal`, runner.ts `bindPrincipal`): no token is readable by
+ * anything (`list` returns everything else). What a step can do through it
+ * is bounded by the token's scope on the peer.
  *
  * The client below is what `strut/run-workflow` and the builder's
  * `peer`-taking tools share: launch a run on the peer (`POST …/run`, the
@@ -47,8 +55,9 @@ export interface Peer {
   id: string;
   /** The peer strut's base URL (`https://swarm.example:3355/lab`), no trailing slash. */
   baseUrl: string;
-  /** The bearer the peer accepts — its `STRUT_API_KEY`, or a scoped token. */
-  token: string;
+  /** The BOX's bearer, for everyone here — the peer's `STRUT_PEER_KEY`, or a
+   *  person token there. Missing on a record only people hold tokens for. */
+  token?: string;
   label?: string;
   /** What the peer's workspace is, in a sentence — so a model can tell
    *  which peer holds what before it guesses an id. */
@@ -66,9 +75,13 @@ export interface Peer {
   servername?: string;
 }
 
-/** A peer as anything may see it: never the token. */
-/** A peer as listed: no token, and only whether it has a CA. */
-export type PeerInfo = Omit<Peer, "token" | "ca"> & { ca?: true };
+/** A peer as listed: no token, only whether the box has one, and only
+ *  whether it has a CA. */
+export type PeerInfo = Omit<Peer, "token" | "ca"> & { token?: true; ca?: true };
+
+/** A peer as one person reaches it: the record, `token` the one their
+ *  requests carry — their own, else the box's. */
+export type ReachedPeer = Peer & { token: string };
 
 /** This strut's OWN workspace: what a host says it holds. No baseUrl or
  *  token — nothing is dispatched to self. */
@@ -80,12 +93,23 @@ export interface SelfInfo {
 }
 
 export interface PeerStore {
+  /** The record, with the box's token — never a person's. */
   get(id: string): Promise<Peer | undefined>;
+  /** Replaces the record and the box's token; the people's are kept. */
   set(peer: Peer): Promise<void>;
-  /** Returns true if it existed. */
+  /** The record and every person's token on it. True if the record existed. */
   delete(id: string): Promise<boolean>;
-  /** Every peer, sorted by id — never a token. */
+  /** Every record, sorted by id — never a token. */
   list(): Promise<PeerInfo[]>;
+  /** A person's own token for a peer on file. False when no record is. */
+  setPerson(id: string, actor: string, token: string): Promise<boolean>;
+  /** True if they had one. */
+  deletePerson(id: string, actor: string): Promise<boolean>;
+  /** The peer as `principal` reaches it (their token, else the box's), or
+   *  undefined: no record, or neither token. No principal: the box's. */
+  reach(id: string, principal?: string): Promise<ReachedPeer | undefined>;
+  /** The records `principal` reaches, sorted by id — never a token. */
+  reachable(principal?: string): Promise<PeerInfo[]>;
   /** This strut's own record, kept apart from the peers (never in `list`). */
   getSelf(): Promise<SelfInfo | undefined>;
   setSelf(info: SelfInfo): Promise<void>;
@@ -104,6 +128,14 @@ export function peerIdProblem(id: unknown): string | null {
   return null;
 }
 
+/** Why an actor id can't hold a person's token, or null when it can. */
+export function personProblem(actor: unknown): string | null {
+  if (typeof actor !== "string" || !actor) return "is empty";
+  // eslint-disable-next-line no-control-regex
+  if (actor.length > 256 || /[\u0000-\u001f\u007f]/.test(actor)) return "must be at most 256 characters, none of them control characters";
+  return null;
+}
+
 /** An http(s) URL with trailing slashes removed; throws otherwise. */
 export function normalizeBaseUrl(raw: unknown): string {
   if (typeof raw !== "string" || !/^https?:\/\/\S+$/.test(raw.trim())) {
@@ -118,7 +150,8 @@ export function checkPeer(raw: unknown): Peer {
   const idProblem = peerIdProblem(p["id"]);
   if (idProblem) throw new Error(`peer id ${idProblem}`);
   const baseUrl = normalizeBaseUrl(p["baseUrl"]);
-  if (typeof p["token"] !== "string" || !p["token"]) throw new Error("token (non-empty string) is required");
+  // No token: a record only people hold their own tokens for.
+  if (p["token"] !== undefined && (typeof p["token"] !== "string" || !p["token"])) throw new Error("token must be a non-empty string");
   if (p["label"] !== undefined && typeof p["label"] !== "string") throw new Error("label must be a string");
   if (p["description"] !== undefined && typeof p["description"] !== "string") throw new Error("description must be a string");
   const repos = p["repos"];
@@ -135,7 +168,7 @@ export function checkPeer(raw: unknown): Peer {
   return {
     id: p["id"] as string,
     baseUrl,
-    token: p["token"],
+    ...(p["token"] ? { token: p["token"] as string } : {}),
     ...(p["label"] ? { label: p["label"] } : {}),
     ...(p["description"] ? { description: p["description"] } : {}),
     ...(repos?.length ? { repos: repos as string[] } : {}),
@@ -183,8 +216,8 @@ export function parseSelfEnv(raw: string | undefined): SelfInfo | undefined {
 }
 
 /** A record as anything may see it: everything but the token. */
-export function peerInfo({ token: _token, ca, ...info }: Peer): PeerInfo {
-  return { ...info, ...(ca ? { ca: true } : {}) };
+export function peerInfo({ token, ca, ...info }: Peer): PeerInfo {
+  return { ...info, ...(token ? { token: true } : {}), ...(ca ? { ca: true } : {}) };
 }
 
 /** `STRUT_PEERS`: a JSON array of records, for a strut nobody pushes to. */
@@ -196,7 +229,7 @@ export function parsePeersEnv(raw: string | undefined): Peer[] {
   } catch (err) {
     throw new Error(`STRUT_PEERS is not JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!Array.isArray(parsed)) throw new Error("STRUT_PEERS must be a JSON array of { id, baseUrl, token, label?, description?, repos? }");
+  if (!Array.isArray(parsed)) throw new Error("STRUT_PEERS must be a JSON array of { id, baseUrl, token?, label?, description?, repos? }");
   return parsed.map((entry, i) => {
     try {
       return checkPeer(entry);
@@ -207,10 +240,16 @@ export function parsePeersEnv(raw: string | undefined): Peer[] {
 }
 
 const PREFIX = "P_";
+/** A person's own token: `T_<hex(id)>_<hex(actor)>`. Hex has no `_`, so a
+ *  peer's prefix never takes in another peer's entries. */
+const PERSON_PREFIX = "T_";
 /** Not a peer key: peer keys start `P_`, so `list()` never sees it. */
 const SELF_KEY = "S_self";
-const keyFor = (id: string): string => `${PREFIX}${Buffer.from(id, "utf8").toString("hex")}`;
+const hex = (s: string): string => Buffer.from(s, "utf8").toString("hex");
+const keyFor = (id: string): string => `${PREFIX}${hex(id)}`;
 const idOf = (key: string): string => Buffer.from(key.slice(PREFIX.length), "hex").toString("utf8");
+const peopleOf = (id: string): string => `${PERSON_PREFIX}${hex(id)}_`;
+const personKey = (id: string, actor: string): string => `${peopleOf(id)}${hex(actor)}`;
 
 /** A peer store over any `SecretStore` (one encrypted file, or memory). */
 export function peerStore(secrets: SecretStore): PeerStore {
@@ -219,6 +258,16 @@ export function peerStore(secrets: SecretStore): PeerStore {
     if (!raw) return undefined;
     const v = JSON.parse(raw) as Omit<Peer, "id">;
     return { id, ...v };
+  };
+  const names = async (): Promise<string[]> => (await secrets.list()).map((s) => s.name);
+  /** The records `keep` keeps, sorted by id — never a token. */
+  const records = async (keep: (p: Peer, names: Set<string>) => boolean): Promise<PeerInfo[]> => {
+    const all = new Set(await names());
+    const peers = await Promise.all([...all].filter((n) => n.startsWith(PREFIX)).map((n) => read(idOf(n))));
+    return peers
+      .filter((p): p is Peer => p !== undefined && keep(p, all))
+      .map(peerInfo)
+      .sort((a, b) => a.id.localeCompare(b.id));
   };
   return {
     get: read,
@@ -229,8 +278,31 @@ export function peerStore(secrets: SecretStore): PeerStore {
     },
     async delete(id) {
       if (peerIdProblem(id)) return false;
+      // A token one box minted never reaches another: an id put again for a
+      // different box must not carry the old people's tokens there.
+      const people = (await names()).filter((n) => n.startsWith(peopleOf(id)));
+      for (const n of people) await secrets.delete(n);
       return secrets.delete(keyFor(id));
     },
+    async setPerson(id, actor, token) {
+      if (peerIdProblem(id) || personProblem(actor) || typeof token !== "string" || !token) return false;
+      if (!(await read(id))) return false;
+      await secrets.set(personKey(id, actor), token);
+      return true;
+    },
+    async deletePerson(id, actor) {
+      if (peerIdProblem(id) || personProblem(actor)) return false;
+      return secrets.delete(personKey(id, actor));
+    },
+    async reach(id, principal) {
+      if (peerIdProblem(id)) return undefined;
+      const peer = await read(id);
+      if (!peer) return undefined;
+      const own = principal && !personProblem(principal) ? await secrets.get(personKey(id, principal)) : undefined;
+      const token = own ?? peer.token;
+      return token ? { ...peer, token } : undefined;
+    },
+    reachable: (principal) => records((p, all) => !!p.token || (!!principal && all.has(personKey(p.id, principal)))),
     async getSelf() {
       const raw = await secrets.get(SELF_KEY);
       return raw ? (JSON.parse(raw) as SelfInfo) : undefined;
@@ -241,14 +313,7 @@ export function peerStore(secrets: SecretStore): PeerStore {
     async deleteSelf() {
       return secrets.delete(SELF_KEY);
     },
-    async list() {
-      const names = (await secrets.list()).map((s) => s.name).filter((n) => n.startsWith(PREFIX));
-      const peers = await Promise.all(names.map((n) => read(idOf(n))));
-      return peers
-        .filter((p): p is Peer => p !== undefined)
-        .map(peerInfo)
-        .sort((a, b) => a.id.localeCompare(b.id));
-    },
+    list: () => records(() => true),
   };
 }
 
@@ -265,13 +330,18 @@ export type PeerFetch = (url: string, init?: PeerFetchInit) => Promise<Response>
 
 /** `ctx.services.peers`: name a peer, make a request; the token stays inside. */
 export interface PeersCapability {
+  /** The peers this view reaches: bound to a person, the box's and their own. */
   list(): Promise<PeerInfo[]>;
   /** This strut's own workspace, when the host said what it is. */
   self(): Promise<SelfInfo | undefined>;
   /** `path` is relative to the peer's base URL (`/workflows/x/run`). Throws
-   *  `peer_unknown:` for an id not on file. The response is the peer's,
-   *  unread — a stream for the SSE tail, JSON for the rest. */
+   *  `peer_unknown:` for an id this view does not reach. The response is the
+   *  peer's, unread — a stream for the SSE tail, JSON for the rest. */
   fetch(id: string, path: string, init?: PeerFetchInit): Promise<Response>;
+  /** The view a run gets (runner.ts `bindPrincipal`): the person's own token
+   *  for a peer if they have one, else the box's. Re-binding replaces the
+   *  person. Unbound, a view is the box's alone. */
+  forPrincipal?(principal: string): PeersCapability;
 }
 
 /** One agent per CA and name: the CA the only one trusted, the name (when
@@ -288,13 +358,14 @@ function agentFor(ca: string, servername?: string): Agent {
 }
 
 export function peersCapability(store: PeerStore, fetchImpl: PeerFetch = (u, i) => fetch(u, i)): PeersCapability {
-  return {
-    list: () => store.list(),
+  const view = (principal?: string): PeersCapability => ({
+    // Which token a request carries is nobody's business here.
+    list: async () => (await store.reachable(principal)).map(({ token: _box, ...info }) => info),
     self: () => store.getSelf(),
     async fetch(id, path, init) {
-      const peer = await store.get(id);
+      const peer = await store.reach(id, principal);
       if (!peer) {
-        const ids = (await store.list()).map((p) => p.id);
+        const ids = (await store.reachable(principal)).map((p) => p.id);
         throw new Error(
           `peer_unknown: no peer "${id}" — ${ids.length ? `the peers on file: ${ids.join(", ")}` : "no peers are on file"}`,
         );
@@ -305,7 +376,9 @@ export function peersCapability(store: PeerStore, fetchImpl: PeerFetch = (u, i) 
       if (peer.ca) return (await undiciFetch(`${peer.baseUrl}${path}`, { ...request, dispatcher: agentFor(peer.ca, peer.servername) })) as unknown as Response;
       return fetchImpl(`${peer.baseUrl}${path}`, request);
     },
-  };
+    forPrincipal: (p) => view(p),
+  });
+  return view();
 }
 
 // ── the client: launch, tail, cancel ──────────────────────────────────────
