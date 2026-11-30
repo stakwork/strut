@@ -182,6 +182,12 @@ export interface RunOptions<TServices = unknown> {
   /** The conversation a host's launch named (`POST …/run { conversation }`):
    *  recorded on `run.start` (`RunEvent.conversation`). */
   conversation?: string;
+  /** Container mode: other jobs whose folders the run's sandbox mounts
+   *  read-only (`SandboxFor`'s `reads`), the jobs the conversation this run
+   *  is a turn of started (plans/agent-containers.md §2.3). strut's launch is
+   *  the one site that sets it, from the conversation's record; nothing
+   *  records it, and a run this one starts does not get it. */
+  readJobs?: string[];
   /** The host asked for strut's wake on this conversation (`POST …/run
    *  { wake: true }`): recorded on `run.start` (`RunEvent.wakeAsked`). */
   wakeAsked?: boolean;
@@ -705,6 +711,7 @@ async function executeRun<TServices = unknown>(
     ...(opts?.job ? { job: opts.job } : {}),
     // A public run is a stranger's: never a person's home (§2.2).
     ...(opts?.actor && opts.origin !== "public" ? { person: opts.actor } : {}),
+    ...(opts?.readJobs?.length ? { reads: opts.readJobs } : {}),
     onFailure: (err) => {
       sandboxFailure = err;
       opts?.controller?.cancel();

@@ -187,7 +187,7 @@ export function createLauncher(s: LauncherSettings): Launcher {
         await remove().catch(() => {});
         throw e;
       }
-      const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), f.steps, HOME, AGENTS];
+      const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), ...f.reads, f.steps, HOME, AGENTS];
       return { name: create.name, folders, start: startIn(api, create.name, folders, () => removing), remove };
     },
   };

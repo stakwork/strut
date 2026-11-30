@@ -67,6 +67,8 @@ mounts. `runs.ts` reads the environment, through `bootEnv()`.
   - the run's folder, `<dataDir>/artifacts/<run>`
   - the run's socket folder, `<dataDir>/sandboxes/<run>`
   - the job's folder, `<dataDir>/jobs/<encodeId(job)>`, when there is a job
+  - other jobs' folders, read-only (`reads`: the jobs the run's
+    conversation started)
   - the custom steps folder, read-only
   - the home folder at `/home/agent`, with `volume-nocopy`
   - the agent programs volume at `/opt/agents`, read-only
@@ -92,9 +94,11 @@ privileged flag, no Docker socket, nothing else" holds: `Privileged`, `Binds`,
 `CapAdd`, `PidMode`, `Devices`, `Volumes`, `Cmd` are each refused by name.
 Each listed one must be exactly what `sandboxCreate` makes.
 
-The mounts: each target is one of the six above, at most once each, the five
+The mounts: each target is one of the above, at most once each, the five
 required ones present (the job's is optional), and each mount exactly as
-built (its source, read-only flag and options, and nothing more). A target
+built (its source, read-only flag and options, and nothing more). Under
+`<dataDir>/jobs/` one folder may be writable (the run's job) and any number
+read-only; no target twice. A target
 must be a plain absolute path (`posix.normalize` leaves it alone). A job's
 folder name must be `encodeId`'s own output: no `/`, never `.` or `..`, and
 `encodeId(decodeURIComponent(name)) === name`. A home volume is a person's
@@ -191,6 +195,15 @@ is `no_sandbox: <why>` for every program of the run, and the run fails with
 it. `remove` waits for a sandbox being made, removes it, and refuses any
 program after.
 
+**A conversation's jobs, read-only.** A run that is a turn of a
+conversation (the orchestrator's, or any workflow with `params.wake`) gets,
+from strut's launch, the jobs that conversation started (`RunOptions.readJobs`,
+from the conversation's record). Its sandbox mounts their folders read-only,
+at their usual paths, so the agent's own tools read a job's files beside
+`job/read`. The newest 20 (`READS_MAX`) whose folder is there, never the
+run's own job, never handed over. A job started during a turn is mounted
+from the next turn on (a wake turn included). A run it starts gets none.
+
 **The run's folder** is `<dataDir>/artifacts/<run>`: where
 `services.artifacts.dir(runId)` puts it (`fileArtifactsCapability`, rooted
 at `<dataDir>/artifacts`), with `dataDir` made absolute. The plan's
@@ -272,12 +285,15 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   none for a run with no program, one for each run and each child run (same
   job and person), removed on success, error and cancel, `no_sandbox:` with
   nothing started locally, the working directory and the agent step's `cwd`
-  refused outside the folders; `STRUT_AGENT_LAUNCHER`; git's cache in the
-  job's folder and the sweep that removes it with no git.
+  refused outside the folders; a conversation's jobs given to its next
+  turn, read-only; a chat turn's two commands in one sandbox;
+  `STRUT_AGENT_LAUNCHER`; git's cache in the job's folder and the sweep
+  that removes it with no git.
 - `runs.live.test.ts`: real runs in real sandboxes (`npm run test:docker`):
   `exec`, the agent's `bash`, a child run's `exec` through `meta/run-step`
   in a sandbox of its own that is gone when it ends, no `secrets.json`, no
-  other job's folder and no Docker socket in a sandbox, `no_sandbox:`, the
+  other job's folder and no Docker socket in a sandbox, a conversation's
+  earlier job read and never written, `no_sandbox:`, the
   boot sweep, and `ssh-add -L` listing the person's key with no key file.
   `npm run test:docker:linux` (scripts/test-docker-linux.sh) runs it with
   strut in a container of its image, as root, its data in a volume: the

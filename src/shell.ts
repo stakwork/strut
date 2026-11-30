@@ -108,10 +108,12 @@ export interface RunSandbox {
 }
 
 /** The deployment's rule for a run's programs in container mode: a sandbox
- *  for each run, a child run's included (Decided 20). `onFailure` hears a
- *  sandbox that could not start, once: the run fails with it (`no_sandbox:`).
- *  Absent from the services bag: `local` mode, a child of this process. */
-export type SandboxFor = (run: { run: string; job?: string; person?: string; onFailure?: (err: Error) => void }) => RunSandbox;
+ *  for each run, a child run's included (Decided 20). `reads`: other jobs
+ *  whose folders it may read, read-only (the jobs the run's conversation
+ *  started). `onFailure` hears a sandbox that could not start, once: the run
+ *  fails with it (`no_sandbox:`). Absent from the services bag: `local`
+ *  mode, a child of this process. */
+export type SandboxFor = (run: { run: string; job?: string; person?: string; reads?: string[]; onFailure?: (err: Error) => void }) => RunSandbox;
 
 /** A step strut runs outside any run (a proposal's apply, a follow-up's
  *  look, a hold's release): in container mode in a sandbox of its own, as a

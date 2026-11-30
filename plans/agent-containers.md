@@ -235,6 +235,7 @@ docker run -d --rm --init --name strut-sandbox-<run> \
   --mount <the run's folder>                               (same path)
   --mount <the run's socket folder>                        (same path)
   --mount <the job's folder, when the run has a job>       (same path)
+  --mount <each job its conversation started>,readonly     (same path)
   --mount <the custom steps folder>,readonly               (same path)
   --mount type=volume,src=strut-home-<person>,dst=/home/agent \
   --mount type=volume,src=strut-agents,dst=/opt/agents,readonly \
@@ -320,6 +321,13 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   (docker-compose.yml:119), so each folder is a `volume-subpath` mount
   (Docker Engine 26 or newer). On a laptop, where strut isn't in Docker,
   it's a bind mount of the real folder.
+- **A conversation's jobs,** read-only. A turn of a conversation (the
+  orchestrator's, any conversation workflow) mounts the folders of the jobs
+  that conversation started, the newest 20, from the conversation's record:
+  so an agent on that turn reads a job's files with its own tools, as
+  `job/read` does. Mounts are fixed when a sandbox is made, so a job
+  started during a turn is there from the next turn (owner, 2026-11-29;
+  stakwork/strut#958).
 - **`input.cwd`:** a host's own checkout outside the job's folder isn't
   allowed in container mode. The launcher mounts nothing else.
 - **Owners.** strut runs as root, and the sandbox's user is 1000. strut
@@ -804,7 +812,9 @@ the job's folder already, which the sandbox mounts. Nothing is copied.
 ## 11. What a job gives up in container mode
 
 - **strut's disk:** no reading another job's or run's folder, or strut's
-  data, with `cat`. The tools read them (`job/read`, `app/checkout`).
+  data, with `cat`. The tools read them (`job/read`, `app/checkout`). The
+  one exception: a conversation's turn mounts the jobs that conversation
+  started, read-only (§2.3).
 - **A shared job's thread splits by person:** each person continues their
   own thread in their own home folder. Today a job has one thread.
 - **A server the job starts** answers on `localhost` inside the sandbox

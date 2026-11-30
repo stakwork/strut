@@ -11,6 +11,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { bootEnv } from "../env.js";
+import { encodeId } from "../session-store.js";
 import { runProcess, type Program, type ProgramRequest, type SandboxFor, type StartProgram } from "../shell.js";
 import type { Launcher, Sandbox } from "./launcher.js";
 import { AGENTS, HOME, SANDBOX_USER, cwdProblem, sandboxFolders, type LauncherSettings } from "./shape.js";
@@ -63,22 +64,28 @@ export async function handToSandbox(...paths: string[]): Promise<void> {
   if (r.code !== 0) throw new Error(`handing ${there.join(", ")} to the sandbox's user failed: ${(r.stderr || r.stdout).trim()}`);
 }
 
+/** How many of a conversation's jobs a run's sandbox mounts, the newest. */
+export const READS_MAX = 20;
+
 /**
  * A sandbox for each run (Decided 20), from one launcher: what goes in the
  * services bag as `sandboxFor`. Nothing is made until the run starts its
  * first program, so a run that starts none has none. Then the sandbox is
  * made on the run's folder, its job's folder (made here when missing: Docker
  * mounts only what exists) and its person's home, and both folders are
- * handed to the sandbox's user before the first program starts. A sandbox
- * that can't be made fails every program of the run with `no_sandbox: …`,
- * and `onFailure` hears it once. `ready` holds every sandbox back until it
+ * handed to the sandbox's user before the first program starts. `reads`,
+ * the jobs the run's conversation started, are mounted read-only: the
+ * newest `READS_MAX` whose folder is there, never the run's own job, and
+ * never handed over. A sandbox that can't be made fails every program of
+ * the run with `no_sandbox: …`, and `onFailure` hears it once. `ready` holds every sandbox back until it
  * settles (the boot sweep of what a dead process left).
  */
 export function sandboxRule(launcher: Launcher, s: LauncherSettings, opts: { ready?: Promise<unknown> } = {}): SandboxFor {
-  return ({ run, job, person, onFailure }) => {
-    const req = { run, ...(job !== undefined ? { job } : {}), ...(person !== undefined ? { person } : {}) };
+  return ({ run, job, person, reads, onFailure }) => {
+    const others = [...new Set(reads ?? [])].filter((j) => j !== job && existsSync(`${s.dataDir}/jobs/${encodeId(j)}`)).slice(-READS_MAX);
+    const req = { run, ...(job !== undefined ? { job } : {}), ...(person !== undefined ? { person } : {}), ...(others.length ? { reads: others } : {}) };
     const f = sandboxFolders(req, s);
-    const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), f.steps, HOME, AGENTS];
+    const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), ...f.reads, f.steps, HOME, AGENTS];
     let made: Promise<Sandbox> | undefined;
     let removed = false;
     const make = (): Promise<Sandbox> =>

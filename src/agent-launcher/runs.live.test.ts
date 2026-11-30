@@ -196,6 +196,18 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     assert.equal((res.output as { stdout: string }).stdout, paths.map((p) => `no ${p}\n`).join(""));
   });
 
+  it("a conversation's earlier jobs: read in the sandbox, never written", async () => {
+    const earlier = `test-${tag}/earlier`;
+    await mkdir(jobRoot(settings.dataDir, earlier), { recursive: true });
+    await writeFile(join(jobRoot(settings.dataDir, earlier), "report.md"), "what the job found\n");
+    const there = jobRoot(settings.dataDir, earlier);
+    const wf = flow("live-reads", { input: z.any(), steps: [step("x", "exec", { cmd: "sh", args: ["-c", `cat ${there}/report.md; touch ${there}/mine 2>/dev/null && echo wrote || echo read-only`] })] });
+    const res = await runWorkflow(wf, {}, registry, { services, job, actor: person, readJobs: [earlier] });
+    assert.equal(res.status, "success", JSON.stringify(res.error));
+    assert.equal((res.output as { stdout: string }).stdout, "what the job found\nread-only\n");
+    assert.equal(existsSync(join(there, "mine")), false);
+  });
+
   it("the agent's bash: in the run's sandbox, in the job's folder", async () => {
     const stub = await modelStub([
       { name: "bash", input: { command: 'echo "$PWD $(id -u)"; ls' } },

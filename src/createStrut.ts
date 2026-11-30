@@ -8751,11 +8751,19 @@ export async function createStrut<TServices = unknown>(
           })
           .catch((err) => console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err));
       }
+      // Container mode: a conversation's turn reads the jobs it started
+      // with the agent's own tools too, from folders its sandbox mounts
+      // read-only (plans/agent-containers.md §2.3).
+      const readJobs =
+        conversation && (bag as { sandboxFor?: SandboxFor }).sandboxFor
+          ? (await conversations.record(conversation).catch(() => null))?.jobs
+          : undefined;
       return runWorkflow(flow, body.input ?? {}, registry, {
         runId,
         store,
         workspace,
         services: bag,
+        ...(readJobs?.length ? { readJobs } : {}),
         params: body.params,
         settings: body.settings,
         paramOverrides: body.paramOverrides,

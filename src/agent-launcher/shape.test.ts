@@ -118,6 +118,30 @@ describe("the shape check (agent-launcher/shape.ts)", () => {
     refused(c, /nothing more/);
   });
 
+  it("mounts other jobs' folders read-only, any number (the jobs a conversation started)", () => {
+    const c = good({ run: "1700000000000", job: "abc/review", person: "pk:alice", reads: ["abc/plan", "other job"] });
+    assert.deepEqual(sandboxProblems(c, settings), []);
+    assert.deepEqual(mounts(c).slice(2, 5), [
+      { Type: "bind", Source: "/data/jobs/abc%2Freview", Target: "/data/jobs/abc%2Freview" },
+      { Type: "bind", Source: "/data/jobs/abc%2Fplan", Target: "/data/jobs/abc%2Fplan", ReadOnly: true },
+      { Type: "bind", Source: "/data/jobs/other%20job", Target: "/data/jobs/other%20job", ReadOnly: true },
+    ]);
+    const v = good({ run: "42", reads: ["abc/plan"] }, { ...settings, dataVolume: { name: "strut-workspace", at: "/data" } });
+    assert.deepEqual(sandboxProblems(v, { ...settings, dataVolume: { name: "strut-workspace", at: "/data" } }), []);
+    assert.deepEqual(mounts(v)[2], { Type: "volume", Source: "strut-workspace", Target: "/data/jobs/abc%2Fplan", ReadOnly: true, VolumeOptions: { Subpath: "jobs/abc%2Fplan", NoCopy: true } });
+
+    // Writable, it is a second job's folder; twice, a second mount there.
+    let w = good({ run: "1", job: "abc/review", reads: ["abc/plan"] });
+    delete mounts(w)[3].ReadOnly;
+    refused(w, /a second job's folder/);
+    w = good({ run: "1", job: "abc/review", reads: ["abc/review"] });
+    refused(w, /a second mount at "\/data\/jobs\/abc%2Freview"/);
+    // A name strut wouldn't make, read-only or not.
+    w = good({ run: "1", reads: ["abc/plan"] });
+    mounts(w)[2] = { Type: "bind", Source: "/data/jobs/..", Target: "/data/jobs/..", ReadOnly: true };
+    refused(w, /not a job's name/);
+  });
+
   it("refuses another image, user or network", () => {
     let c = good();
     c.body.Image = "alpine";

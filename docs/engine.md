@@ -117,7 +117,9 @@ mode (the default) no run has one, and every program is `startLocal`'s.
 the services bag holds the deployment's rule, `sandboxFor` (`shell.ts`
 `SandboxFor`; built in `agent-launcher/runs.ts`, docs/agent-launcher.md). The
 runner asks it for each run (`{ run, job, person }`, the person being the
-actor, none on a public run) and gets a `RunSandbox`: `start`, the
+actor, none on a public run; `reads`, the jobs the run's conversation
+started, which strut's launch passes as `RunOptions.readJobs` and the
+sandbox mounts read-only) and gets a `RunSandbox`: `start`, the
 `folders` a program may start in (the run's own first), the run's
 `sockets` folder, `remove`. The run's `startProgram` is that `start`, and
 `ctx.sandbox` says `{ folders, sockets }`. Nothing is made until the run

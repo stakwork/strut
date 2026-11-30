@@ -19,7 +19,7 @@ import { cacheFor, cachePath, parseRepo } from "../steps/lib/git/_shared.js";
 import { createRegistry } from "../steps/registry.js";
 import { MemoryRunStore } from "../store.js";
 import type { Launcher } from "./launcher.js";
-import { launcherMode, launcherSettings, sandboxRule } from "./runs.js";
+import { READS_MAX, launcherMode, launcherSettings, sandboxRule } from "./runs.js";
 import type { LauncherSettings, SandboxRequest } from "./shape.js";
 
 /**
@@ -235,6 +235,24 @@ describe("a sandbox for each run (container mode, a fake launcher)", () => {
     assert.match(res.error!.message, /agent: working directory .* is not inside a mounted folder: in container mode an agent works in its run's or its job's folder/);
   });
 
+  it("mounts the jobs it is given read-only: never its own, only those there, the newest READS_MAX", async () => {
+    const fake = fakeLauncher();
+    for (const j of ["own", "j1", "j2"]) mkdirSync(jobRoot(settings.dataDir, j), { recursive: true });
+    const box = sandboxRule(fake.launcher, settings)({ run: "r1", job: "own", reads: ["own", "j1", "missing", "j2", "j1"] });
+    assert.deepEqual(box.folders.slice(2, 5), [jobRoot(settings.dataDir, "own"), jobRoot(settings.dataDir, "j1"), jobRoot(settings.dataDir, "j2")]);
+    const p = box.start({ cmd: "true", args: [], cwd: jobRoot(settings.dataDir, "j1") }); // a program may start in one
+    assert.deepEqual(await p.exit, { code: 0, signal: null });
+    assert.deepEqual(fake.made[0], { run: "r1", job: "own", reads: ["j1", "j2"] });
+    await box.remove();
+
+    const many = Array.from({ length: READS_MAX + 5 }, (_, i) => `m${i}`);
+    for (const j of many) mkdirSync(jobRoot(settings.dataDir, j), { recursive: true });
+    const box2 = sandboxRule(fake.launcher, settings)({ run: "r2", reads: many });
+    await box2.start({ cmd: "true", args: [], cwd: box2.folders[0]! }).exit.catch(() => {});
+    assert.deepEqual(fake.made[1]!.reads, many.slice(-READS_MAX), "the newest, as the conversation's record lists them last");
+    await box2.remove();
+  });
+
   it("a stop asked for before the sandbox is there reaches the program; none starts after the run's end", async () => {
     const fake = fakeLauncher();
     const box = sandboxRule(fake.launcher, settings)({ run: "r1" });
@@ -380,6 +398,50 @@ describe("createStrut in container mode", () => {
       });
     } finally {
       server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a conversation's turn is given the jobs its earlier turns started, to mount read-only", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-convo-"));
+    // job/start, stood in: it makes the job's folder and says it started it.
+    const jobStart = defineStep({ type: "job/start", input: z.any(), output: z.any(), async run() {
+      mkdirSync(jobRoot(dir, "made-by-turn-1"), { recursive: true });
+      return { job: "made-by-turn-1", runId: "r-job" };
+    } });
+    const asked: Array<{ run: string; reads?: string[] }> = [];
+    const sandboxFor: SandboxFor = ({ run, reads }) => {
+      asked.push({ run, ...(reads ? { reads } : {}) });
+      return { start: startLocal, folders: [dir], sockets: dir, remove: async () => {} };
+    };
+    try {
+      await withEnv({}, async () => {
+        const strut = await createStrut({ workspace: new WorkspaceManager(dir), dataDir: dir, registry: await createRegistry([jobStart]), services: { sandboxFor }, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, job: false, orchestrator: false, builder: false, autoResume: false });
+        try {
+          const yaml = "name: test-convo\ninput:\n  session: { type: string, required: false }\n  prompt: { type: string, required: false }\nparams:\n  wake: \"A job ended.\"\nsteps:\n  - id: start\n    type: job/start\n    config: {}\n";
+          await strut.workspace.publishWorkflowByContent("test-convo", yaml);
+          const turn = async () => {
+            const res = await strut.app.request("/workflows/test-convo/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input: { session: "conv-1", prompt: "hi" } }) });
+            assert.equal(res.status, 202, await res.clone().text());
+            const { runId } = (await res.json()) as { runId: string };
+            // Ended, and on the conversation's record.
+            for (let i = 0; i < 400; i++) {
+              const list = (await (await strut.app.request("/conversations")).json()) as { conversations?: Array<{ id: string; status?: string; turns: number }> };
+              const item = list.conversations?.find((c) => c.id === "conv-1");
+              if (item?.status && asked.some((a) => a.run === runId)) return runId;
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            throw new Error(`turn ${runId} never ended`);
+          };
+          const first = await turn();
+          const second = await turn();
+          assert.equal(asked.find((a) => a.run === first)!.reads, undefined, "no job yet");
+          assert.deepEqual(asked.find((a) => a.run === second)!.reads, ["made-by-turn-1"]);
+        } finally {
+          await strut.close();
+        }
+      });
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
