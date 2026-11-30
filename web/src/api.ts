@@ -1907,7 +1907,8 @@ export interface JobVerifyResult {
   key: string;
   /** The turn verified. */
   runId: string;
-  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job";
+  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "log-unreadable";
+  reason?: string;
   checks: Array<{ path: string; claimId: string; checkId: string; lastVerify: LastVerify }>;
   evidence: number;
   slots: number;

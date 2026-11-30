@@ -73,6 +73,13 @@ describe("verifySummary", () => {
     assert.equal(verifySummary({ runId: "", skipped: "unknown-run", costUsd: 0, checks: [] }), "Nothing to verify: the job has no turn yet.");
   });
 
+  it("says when the run's log could not be read", () => {
+    assert.equal(
+      verifySummary({ runId: "17", skipped: "log-unreadable", reason: "900 bytes: EIO", costUsd: 0, checks: [] }),
+      "The run's event log could not be read (900 bytes: EIO).",
+    );
+  });
+
   it("adds what paid checks cost", () => {
     assert.match(verifySummary({ runId: "17", costUsd: 0.0123, checks: [{ path: "p", claimId: "c", checkId: "k", lastVerify: { ran: true } }] }), / · \$0\.0123\.$/);
   });
