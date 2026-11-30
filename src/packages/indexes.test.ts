@@ -351,7 +351,7 @@ describe("index subscriptions as configured", () => {
   it("reads STRUT_PACKAGE_INDEXES, and refuses one that is not a list of indexes", () => {
     const defaults = parseIndexesEnv(undefined);
     assert.deepEqual(defaults, [...DEFAULT_PACKAGE_INDEXES], "unset: the built-in defaults");
-    assert.deepEqual(defaults.map((s) => [s.id, s.urls]), [["stakwork", ["https://index.stakwork.ai/index/catalog"]]], "Stakwork's public index");
+    assert.deepEqual(defaults.map((s) => [s.id, s.urls]), [["stakwork", ["https://index.stadeum.ai/index/catalog", "https://index.stakwork.ai/index/catalog"]]], "Stakwork's public index, new name first");
     for (const s of defaults) assert.equal(indexSubscriptionProblem(s), undefined, `the default ${s.id} is a valid subscription`);
     assert.deepEqual(parseIndexesEnv("[]"), []);
     const key = "y".repeat(52);
