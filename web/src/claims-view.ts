@@ -43,7 +43,8 @@ export function shownOutcome(v: LastVerify | undefined, slotOpen: boolean): Last
 }
 
 /** The one line a Verify leaves: which turn, and what the checks did. */
-export function verifySummary(r: Pick<JobVerifyResult, "runId" | "skipped" | "checks" | "costUsd">): string {
+export function verifySummary(r: Pick<JobVerifyResult, "runId" | "skipped" | "reason" | "checks" | "costUsd">): string {
+  if (r.skipped === "log-unreadable") return `The run's event log could not be read (${r.reason ?? "unknown error"}).`;
   if (r.skipped === "unknown-run" || !r.runId) return "Nothing to verify: the job has no turn yet.";
   if (r.skipped) return `Not verified (${r.skipped}).`;
   const turn = `turn ${r.runId}`;
