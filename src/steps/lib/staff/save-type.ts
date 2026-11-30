@@ -24,6 +24,7 @@ export default defineStep({
     attachments: z.record(z.string(), z.any()).nullable().optional(),
     standing: z.record(z.string(), z.any()).nullable().optional(),
     round: z.record(z.string(), z.any()).nullable().optional(),
+    onGroupSubmit: z.record(z.string(), z.any()).nullable().optional(),
     check: z.record(z.string(), z.any()).nullable().optional(),
   }),
   output: z.any(),

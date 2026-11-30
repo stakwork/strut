@@ -91,6 +91,7 @@ import {
   DEFAULT_TEST_RULES,
   GROUP_MAX,
   GROUP_STATUSES,
+  NON_STAFF_GROUP_STATUSES,
   MemoryTaskStore,
   TASK_LIST_MAX,
   STATS_WINDOWS,
@@ -111,11 +112,14 @@ import {
   type ReviewRecord,
   type StandingRow,
   type RoundRule,
+  type OnGroupSubmitRule,
   type CheckRule,
   type StandingRule,
   type Verdict,
   type PayOn,
   type GroupStatus,
+  type NonStaffGroupStatus,
+  type GroupStatusRecord,
   type TaskGroup,
   type TaskListQuery,
   type TaskRecord,
@@ -141,11 +145,11 @@ import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant,
 
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
-export type { CopiesRule, GradeResult, GradeRule, GroupStatus, Lease, PayOn, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
+export type { CopiesRule, GradeResult, GradeRule, GroupStatus, NonStaffGroupStatus, OnGroupSubmitRule, Lease, PayOn, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
 export type { PayeeBalance } from "../payments/ledger.js";
 export type { AttachmentRule } from "./answer-files.js";
 export type { Standing } from "./task-tests.js";
-export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, PAY_ON, TASK_STATUSES, VERDICTS } from "./task-store.js";
+export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, NON_STAFF_GROUP_STATUSES, PAY_ON, TASK_STATUSES, VERDICTS } from "./task-store.js";
 export { COPIES_MAX, DEFAULT_COPIES_RULE } from "./task-copies.js";
 export type { Grant, WorkerRecord, WorkerStatus } from "./worker-store.js";
 export { OPEN_GRANT_BY } from "./worker-store.js";
@@ -302,6 +306,7 @@ export type TaskErrorCode =
   | "unknown_worker"
   | "unknown_task"
   | "unknown_group"
+  | "group_done"
   | "too_many"
   | "not_listed"
   | "no_file"
@@ -409,6 +414,9 @@ export interface TaskTypeInput {
    *  have a `human` step of this type (in a `foreach` too; `deps.round`
    *  checks it); never with `standing`. Absent or null: none named. */
   round?: { workflow: string } | null;
+  /** Workflow launched detached whenever a group of this type transitions
+   *  into `submitted` (`deps.onGroupSubmit` checks it); absent or null: none. */
+  onGroupSubmit?: { workflow: string } | null;
   /** Its CHECK (§5.6.7 c): a sealed step `submit` runs on each answer and
    *  its files before accepting it — a fail refuses it and the worker keeps
    *  the task. Absent or null: none. */
@@ -782,6 +790,10 @@ export interface TasksCapability {
    *  part of (at most `GROUP_MAX` characters); one of them at least. Replaces
    *  the reply before; a group stays until another is named. */
   reply(input: ReplyInput, o: { control?: RunControl }): Promise<{ task: string; at: number }>;
+  /** The `task/group-status` step's: a workflow run moves an existing group
+   *  of `(type, group)` between `open` and `submitted` (never to or from
+   *  `done`: `group_done`). Records `by: "workflow:<name>"`. */
+  groupStatus?(input: GroupStatusInput, o: { control?: RunControl }): Promise<GroupStatusResult>;
 
   // The worker's. `actor` is the caller's own (rule 5); `app`, the calling
   // app's name, when the call comes from one: a lease of a type another app
@@ -823,6 +835,11 @@ export interface TasksCapability {
    *  that group instead (at most `TASK_LIST_MAX`); with `groups`, also
    *  their groups (`TaskGroup`, their own answers counted, no `workers`). */
   history(actor: string, o?: { app?: string; apps?: string[]; group?: string; groups?: boolean }): Promise<{ items: WorkerHistoryItem[]; groups?: TaskGroup[] }>;
+  /** A worker's page moves one of their own groups (`type`, `group` where
+   *  they have ≥1 submitted lease, drawn by `app`) between `open` and
+   *  `submitted` (never to or from `done`: `group_done`). Answers the
+   *  worker's `TaskGroup` view (without `workers` / `statusBy`). */
+  groupSubmit?(actor: string, o: { type: string; group: string; status?: NonStaffGroupStatus; why?: string; app?: string }): Promise<TaskGroup>;
 
   // Staff's.
   types(): Promise<TaskType[]>;
@@ -965,13 +982,17 @@ export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "s
   withdraw?(actor: string, o: { address?: string; msat: number }): Promise<PayoutAnswer>;
   /** Strut's own store's; a host's may have none (`task/history` answers no items). */
   history?: TasksCapability["history"];
+  /** Strut's own store's; a host's may have none (`task/group-submit` refuses). */
+  groupSubmit?: TasksCapability["groupSubmit"];
 };
 
 /** What the shared services bag carries (§9.2): the `human` step's call,
- *  and `task/reply`'s, each held to the run that calls it. */
+ *  `task/reply`'s, and `task/group-status`'s, each held to the run that calls it. */
 export type HumanTasksCapability = Pick<TasksCapability, "ensure"> & {
   /** Strut's own store's; a host's may have none (`task/reply` refuses). */
   reply?: TasksCapability["reply"];
+  /** Strut's own store's; a host's may have none (`task/group-status` refuses). */
+  groupStatus?: TasksCapability["groupStatus"];
 };
 
 /** What `task/reply` hands the store: the task, and what its workers see. */
@@ -986,6 +1007,33 @@ export interface ReplyInput {
    *  pays by. A rejection says `why`, which the worker reads. */
   verdict?: Verdict;
   why?: string;
+}
+
+/** What `task/group-status` hands the store. */
+export interface GroupStatusInput {
+  type: string;
+  group: string;
+  status: NonStaffGroupStatus;
+  why?: string;
+}
+
+/** What `task/group-status` answers. */
+export interface GroupStatusResult {
+  type: string;
+  group: string;
+  status: NonStaffGroupStatus;
+  statusAt: number;
+  statusBy: string;
+  why?: string;
+}
+
+/** Input passed to an `onGroupSubmit` workflow when a group transitions into `submitted`. */
+export interface GroupSubmitHookInput {
+  type: string;
+  group: string;
+  status: "submitted";
+  by: string;
+  at: number;
 }
 
 /** Who a run's verdict (`task/reply`'s `verdict`) is by: its workflow. */
@@ -1047,10 +1095,17 @@ export interface TasksDeps {
   /** A round type's workflow checked at the save: why it cannot make tasks
    *  of `type`, or undefined. Left out: no round can be set. */
   round?(type: string, workflow: string): Promise<string | undefined>;
+  /** An `onGroupSubmit` hook's workflow checked at the save: why it cannot
+   *  run on group submission, or undefined. Left out: no `onGroupSubmit` can be set. */
+  onGroupSubmit?(type: string, workflow: string): Promise<string | undefined>;
   /** §5.7: a settled standing task's run launched — its workflow under its
    *  run id — or nothing when a run is on file under that id already.
    *  Throws when it cannot be launched now; the sweep tries again. */
   launch?(task: TaskRecord): Promise<void>;
+  /** Launch an `onGroupSubmit` workflow detached under `runId` with `input`,
+   *  or nothing when a run is on file under that id already. Throws when it
+   *  cannot be launched now; the sweep tries again. */
+  launchGroupSubmit?(o: { workflow: string; runId: string; input: GroupSubmitHookInput }): Promise<void>;
   /** A new run id (createStrut's `generateRunId`): a pick-up's. */
   runId?(): string;
   /** §5.8: an invite link's token — `read` checks it (auth.ts `inviteOf`:
@@ -1639,6 +1694,19 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (problem) throw new TaskError("bad_request", `round: ${problem}`);
     return { workflow };
   };
+  /** An `onGroupSubmit` hook's rule, checked against its workflow; null for none. */
+  const onGroupSubmitRuleOf = async (type: string, raw: TaskTypeInput["onGroupSubmit"]): Promise<OnGroupSubmitRule | null> => {
+    if (raw === undefined || raw === null) return null;
+    const keys = typeof raw === "object" && !Array.isArray(raw) ? Object.keys(raw) : [];
+    const workflow = (raw as { workflow?: unknown }).workflow;
+    if (typeof workflow !== "string" || !workflow || keys.some((k) => k !== "workflow")) {
+      throw new TaskError("bad_request", "onGroupSubmit is { workflow }: the workflow launched when a group is submitted, or null");
+    }
+    if (!deps.onGroupSubmit) throw new TaskError("bad_request", "onGroupSubmit: this server starts no workflow from a group submission");
+    const problem = await deps.onGroupSubmit(type, workflow);
+    if (problem) throw new TaskError("bad_request", `onGroupSubmit: ${problem}`);
+    return { workflow };
+  };
   /** Standing types whose pick-up failed, logged once each until one lands. */
   const pickUpFailing = new Set<string>();
   /** §5.7: a pick-up of standing type `kind` for `actor` — the task and
@@ -1684,6 +1752,52 @@ export function createTasks(deps: TasksDeps): TasksService {
     } finally {
       launching.delete(t.id);
     }
+  };
+  /** Group submission rows whose `onGroupSubmit` launch is in flight, and
+   *  those whose launch failed (logged once each). */
+  const launchingGroupSubmits = new Set<number>();
+  const launchGroupSubmitFailed = new Set<number>();
+  /** Launch the `onGroupSubmit` workflow for a `submitted` group status row
+   *  and stamp `launched_at`. True when launched; a failure is logged once
+   *  and left for the sweep. */
+  const launchGroupSubmit = async (s: TaskStores, r: GroupStatusRecord): Promise<boolean> => {
+    if (!deps.launchGroupSubmit || launchingGroupSubmits.has(r.id)) return false;
+    const kind = await s.tasks.type(r.type);
+    if (!kind?.onGroupSubmit) return false;
+    launchingGroupSubmits.add(r.id);
+    try {
+      const workflow = kind.onGroupSubmit.workflow;
+      const runId = `gs-${r.id}-${r.at}`;
+      await deps.launchGroupSubmit({
+        workflow,
+        runId,
+        input: { type: r.type, group: r.group, status: "submitted", by: r.by ?? "", at: r.at },
+      });
+      await s.tasks.groupSubmitLaunched(r.id, now());
+      launchGroupSubmitFailed.delete(r.id);
+      return true;
+    } catch (err) {
+      if (!launchGroupSubmitFailed.has(r.id)) {
+        console.error(`[tasks] onGroupSubmit for ${r.type}/${r.group} (row ${r.id}) did not launch; the sweep tries again each minute:`, err instanceof Error ? err.message : err);
+      }
+      launchGroupSubmitFailed.add(r.id);
+      return false;
+    } finally {
+      launchingGroupSubmits.delete(r.id);
+    }
+  };
+  /** A group of `type` named `group`, as it stands (only `worker`'s answers counted, given one). */
+  const groupNamed = async (s: TaskStores, type: string, group: string, worker?: string): Promise<TaskGroup | undefined> =>
+    (await s.tasks.groups({ types: [type], group, ...(worker !== undefined ? { worker } : {}), limit: 1 }))[0];
+  /** A change of group `g`'s status recorded. Moving into `submitted` on a
+   *  type with `onGroupSubmit` launches it (the sweep retries a failed
+   *  launch); `submitted` again changes nothing, so it runs once a submission. */
+  const applyGroupStatus = async (s: TaskStores, g: TaskGroup, o: { status: GroupStatus; why?: string; by?: string }): Promise<void> => {
+    if (o.status === "submitted" && g.status === "submitted") return;
+    const hook = o.status === "submitted" && (await s.tasks.type(g.type))?.onGroupSubmit !== undefined;
+    const row = { type: g.type, group: g.group, status: o.status, ...(o.why ? { why: o.why } : {}), ...(o.by !== undefined ? { by: o.by } : {}), at: now() };
+    const id = await s.tasks.setGroupStatus({ ...row, ...(o.status === "submitted" && !hook ? { launchedAt: row.at } : {}) });
+    if (hook) await launchGroupSubmit(s, { ...row, id });
   };
 
   const capability: TasksCapability = {
@@ -1783,6 +1897,25 @@ export function createTasks(deps: TasksDeps): TasksService {
         await review({ task: id, ...(t.by ? { worker: t.by } : {}), verdict, ...(input.why !== undefined ? { why: input.why } : {}), by: `${RUN_REVIEWER_PREFIX}${t.workflow}` });
       }
       return { task: id, at };
+    },
+
+    async groupStatus(input, o) {
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "a group's status is { type, group, status, why? }");
+      const type = need("type", input.type);
+      const group = groupOf(input.group);
+      if (!NON_STAFF_GROUP_STATUSES.includes(input.status)) {
+        throw new TaskError("bad_request", `status is ${NON_STAFF_GROUP_STATUSES.join(" or ")}`);
+      }
+      const why = input.why === undefined || input.why === null ? undefined : text("why", input.why).trim() || undefined;
+      const run = runLineage(o?.control)[0];
+      if (!run) throw new TaskError("refused", "task/group-status runs only as a workflow step");
+      const s = await storesIfAny();
+      const existing = s && (await groupNamed(s, type, group));
+      if (!existing) throw new TaskError("unknown_group", `no task of ${type} is in the group ${group}`);
+      if (existing.status === "done") throw new TaskError("group_done", `group ${group} of ${type} is done and can only be changed by staff`);
+      await applyGroupStatus(s!, existing, { status: input.status, ...(why ? { why } : {}), by: `${RUN_REVIEWER_PREFIX}${run.workflow}` });
+      const g = (await groupNamed(s!, type, group))!;
+      return { type, group, status: g.status as NonStaffGroupStatus, statusAt: g.statusAt!, statusBy: g.statusBy!, ...(g.why ? { why: g.why } : {}) };
     },
 
     async next(actor, o = {}) {
@@ -2049,6 +2182,29 @@ export function createTasks(deps: TasksDeps): TasksService {
       };
     },
 
+    async groupSubmit(actor, o) {
+      count(actor);
+      if (!o || typeof o !== "object") throw new TaskError("bad_request", "a group submission is { type, group, status?, why? }");
+      const type = need("type", o.type);
+      const group = groupOf(o.group);
+      const status: NonStaffGroupStatus = o.status ?? "submitted";
+      if (!NON_STAFF_GROUP_STATUSES.includes(status)) {
+        throw new TaskError("bad_request", `status is ${NON_STAFF_GROUP_STATUSES.join(" or ")}`);
+      }
+      const why = o.why === undefined || o.why === null ? undefined : text("why", o.why).trim() || undefined;
+      const { s, w } = await worker(actor);
+      mayWork(w);
+      const kind = await s.tasks.type(type);
+      if (!kind) throw new TaskError("unknown_type", `no task type ${type} here`);
+      if (o.app !== undefined && kind.app !== o.app) throw new TaskError("wrong_app", `task type ${type} is drawn by another app`);
+      const existing = await groupNamed(s, type, group, w.actor);
+      if (!existing) throw new TaskError("unknown_group", `you have no answered task of ${type} in the group ${group}`);
+      if (existing.status === "done") throw new TaskError("group_done", `group ${group} of ${type} is done and can only be changed by staff`);
+      await applyGroupStatus(s, existing, { status, ...(why ? { why } : {}), by: w.actor });
+      const { workers: _w, statusBy: _b, ...view } = (await groupNamed(s, type, group, w.actor))!;
+      return view;
+    },
+
     async types() {
       const s = await storesIfAny();
       return s ? s.tasks.types() : [];
@@ -2079,6 +2235,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const attachments = ruled(() => attachmentRuleOf(input.attachments));
       const standing = await standingRuleOf(name, input.standing);
       const round = await roundRuleOf(name, input.round);
+      const onGroupSubmit = await onGroupSubmitRuleOf(name, input.onGroupSubmit);
       const check = ruled(() => checkRuleOf(input.check, graderProblem));
       if (standing && round) throw new TaskError("bad_request", "a task type is standing (a worker's ask makes its task) or sent in rounds (a workflow makes one for each item), never both");
       const s = await stores();
@@ -2104,6 +2261,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(attachments ? { attachments } : {}),
         ...(standing ? { standing } : {}),
         ...(round ? { round } : {}),
+        ...(onGroupSubmit ? { onGroupSubmit } : {}),
         ...(check ? { check } : {}),
         changedAt: now(),
         // A save that names nobody (a script's, on the API key alone) keeps
@@ -2460,10 +2618,10 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (!GROUP_STATUSES.includes(o.status)) throw new TaskError("bad_request", `status is ${GROUP_STATUSES.join(" or ")}`);
     const why = o.why === undefined || o.why === null ? undefined : text("why", o.why).trim() || undefined;
     const s = await storesIfAny();
-    const one = async () => (s ? (await s.tasks.groups({ types: [type], group, limit: 1 }))[0] : undefined);
-    if (!(await one())) throw new TaskError("unknown_group", `no task of ${type} is in the group ${group}`);
-    await s!.tasks.setGroupStatus({ type, group, status: o.status, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}), at: now() });
-    return (await one())!;
+    const existing = s && (await groupNamed(s, type, group));
+    if (!existing) throw new TaskError("unknown_group", `no task of ${type} is in the group ${group}`);
+    await applyGroupStatus(s!, existing, { status: o.status, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
+    return (await groupNamed(s!, type, group))!;
   };
 
   // ── the queue: grading (§7.4) and deciding copies (§7.6) ──────────────
@@ -2891,6 +3049,8 @@ export function createTasks(deps: TasksDeps): TasksService {
     // launch failed, or its process died between the answer and the launch.
     let launched = 0;
     if (deps.launch) for (const t of await s.tasks.unlaunched(UNLAUNCHED_BATCH)) if (await launchStanding(s, t)) launched++;
+    // Unlaunched `onGroupSubmit` transitions (failed launch or crash before stamp).
+    if (deps.launchGroupSubmit) for (const g of await s.tasks.unlaunchedGroupSubmits(UNLAUNCHED_BATCH)) if (await launchGroupSubmit(s, g)) launched++;
     return { ...swept, booked, grading: ungraded.length, deciding: undecided.length, launched };
   };
 
@@ -2927,8 +3087,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       return types.map((t) => t.name);
     },
     capability: frozen,
-    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply }),
-    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, history: frozen.history, withdraw }),
+    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus }),
+    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, history: frozen.history, groupSubmit: frozen.groupSubmit, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
       listeners.add(listener);

@@ -3175,8 +3175,9 @@ worker** is in the header, on every tab (the panel below).
   by what is left to review. A group's page reads its tasks (`GET
   /tasks?group=&type=`) and draws them oldest first as tiles, each with its
   verdict, a filter (to review, rejected, OK) and **Mark the others OK**
-  (`POST /tasks/groups/review`). A group marked done shows **Done**; the
-  list filters **Open** / **Done** (`GET /tasks/groups?status=`), and a
+  (`POST /tasks/groups/review`). A group shows **Submitted** or **Done**;
+  the list filters **Submitted** / **In progress** / **Done**, each with
+  its count (Submitted while any group is, until one is picked), and a
   group's page has **Mark done** or **Reopen**, with a reason if given
   (`POST /tasks/groups/status`).
 - **One answer** (`task=<id>`), in the order a person asks: what was asked
@@ -3285,7 +3286,7 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/review { task, worker?, verdict, why? }` | `PUT /tasks/:id/review` | `{ task, worker, lease, review, earning? }` |
 | `staff/groups { type?, group?, status?, limit? }` | `GET /tasks/groups` | `{ groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }] }`, the one with the newest task first |
 | `staff/review-group { group, type?, verdict, why? }` | `POST /tasks/groups/review` | `{ reviewed, more }`: the verdict on every answer in the group with none yet, one `review` each; a verdict given stays |
-| `staff/group-status { type, group, status, why? }` | `POST /tasks/groups/status` | the group as `staff/groups` lists it: its status `open` or `done`, every change kept with who and when |
+| `staff/group-status { type, group, status, why? }` | `POST /tasks/groups/status` | the group as `staff/groups` lists it: its status `open`, `submitted` or `done`, every change kept with who and when |
 | `staff/tests { type?, retired? }` | `GET /tasks/tests` | `{ tests }` |
 | `staff/test { id }` | `GET /tasks/tests/:id` | `{ test, instances }` |
 | `staff/save-test { id?, type?, show?, files?, expected?, grade? }` | `POST /tasks/tests`, or with `id` `PUT /tasks/tests/:id` | `{ test }` |
@@ -6613,7 +6614,7 @@ kept as a run (`worker: true` on the step's definition). The app must name
 the step in `grants.steps`. The worker's calls of the task store reach that
 call alone: no other step, workflow, agent tool or proposal finds them on
 `ctx.services.tasks`, which carries the `human` step's `ensure` and
-`task/reply`'s `reply` alone, each held to the run that calls it
+`task/reply`'s `reply` and `task/group-status`'s `groupStatus` alone, each held to the run that calls it
 (`plans/human-steps.md` §9.2); the staff's calls are the routes below.
 
 | Step | Config | Answers |
@@ -6624,6 +6625,7 @@ call alone: no other step, workflow, agent tool or proposal finds them on
 | `task/file` | `{ lease, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }` (`truncated: true` past 10 MB), as `run/files` answers |
 | `task/me` | `{ all?, invite? }` | `{ actor, status, types: [{ name, title?, app, payMsat, qualifying, standing, waiting }], holding?: { type, expires, lease }, balance: { heldMsat, withdrawableMsat, totalMsat, nextReleaseAt? }, pendingMsat?, payout: { on, why?, minMsat, dayLeftMsat, maxMsat, out? }, rate?: { perBtc, at, source }, xp?: { sats, level, fromSats, toSats? } }`: `xp`, their XP and level (plans/worker-progress.md, src/tasks/levels.ts) — everything they ever earned here in whole sats, accepted less taken back, which withdrawing never lowers; Level 1 at 1k sats, 2 at 2.5k, 3 at 5k, then from 10k at Level 4 round steps (12k, 15k, 20k, 25k, 30k, 40k, 50k, 60k, 80k) and ten times as much every ten levels (1 BTC at Level 44), the last level, 118, at 21M BTC; `toSats` absent at the top; absent with no ledger; `rate`, the exchange rate this server trusts (`GET /rate`'s, src/payments/rate.ts), units of each currency per bitcoin by ISO 4217 code (`perBtc.USD`, `perBtc.EUR`, …), for a page to show fiat beside sats — sats are what is paid; absent when no rate can be read (waited on at most 1.5 s; the kit's `fiatOfMsat(msat, rate, "EUR")`); `pendingMsat`, what their answers on types that pay on ok will earn once OK'd (not in `balance`; absent when nothing waits) |
 | `task/history` | `{ all?, group?, groups? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it) ("A run's reply", §22) |
+| `task/group-submit` | `{ type, group, status?, why? }` | their own `TaskGroup` (no `workers`, no `statusBy`): the group moved to `submitted` (the default) or back to `open`; `404 unknown_group` unless they answered in it, `409 group_done` for a done group ("A group" in "A run's reply", §22) |
 | `task/withdraw` | `{ msat }` | `{ state, key, msat, feeMsat, maxFeeMsat, error? }` ("Withdraw" below) |
 
 - **`task/next`** leases the oldest open task of a type the worker holds a
@@ -6768,7 +6770,7 @@ server whose task store is its host's (which answers none of them).
 | `PUT /tasks/:id/review` | `{ worker?, verdict, why? }` → `{ task, worker, lease, review: LeaseReview, earning? }`: a person's VERDICT on one answer ("Review" below), `ok` or `rejected` (which says `why`). `worker` only when the task has several answers (`400` otherwise: say whose); `404 no_answer` when it has none (or none by `worker`); `400` for a test instance's. `409 final` to change one once the answer's hold has ended |
 | `GET /tasks/groups?type=&group=&status=&limit=` | `{ groups: TaskGroup[] }`: the groups the runs named with `task/reply`'s `group`, one row a type and group, the one with the newest task first, 100 a page (`limit` at most 1,000): `{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }` — its real tasks, their answers and verdicts, who answered, when its first task was made and its newest answered, and the status staff set (`open` until set; when, by whom and why from the newest change). `group` one group's rows; `status=open\|done` only those, filtered before the page. `501 not_available` on a host's own store |
 | `POST /tasks/groups/review` | `{ group, type?, verdict, why? }` → `{ reviewed, more }`: the verdict ("Review" below) on every answer in the group (of `type`, when given) that has none yet, one review each, oldest first; a verdict given stays. A rejection says `why`. At most 1,000 tasks a call: `more` when there may be others |
-| `POST /tasks/groups/status` | `{ type, group, status, why? }` → `TaskGroup`: the group's status, `open` or `done`, with `why` if given; every change is kept with who set it and when, and the newest is the status. A mark: nothing is refused for a done group. `400 bad_request` for another status, `404 unknown_group` for a group with no task of `type` |
+| `POST /tasks/groups/status` | `{ type, group, status, why? }` → `TaskGroup`: the group's status, `open`, `submitted` or `done`, with `why` if given; every change is kept with who set it and when, and the newest is the status. A mark: no task, reply or review is refused for a done group (a worker's or a run's change of its status is, `group_done`). A move into `submitted` launches the type's `onGroupSubmit`, as a worker's or a run's does. `400 bad_request` for another status, `404 unknown_group` for a group with no task of `type` |
 
 ```jsonc
 // TaskType
@@ -6791,6 +6793,7 @@ server whose task store is its host's (which answers none of them).
   },
   // "standing": { "workflow": "…" }  — absent, as here: a human step makes its tasks (see "Standing task types")
   // "round": { "workflow": "…" }     — a ROUND type: that workflow's runs make its tasks, one for each item (Send a round)
+  // "onGroupSubmit": { "workflow": "…" } — launched detached, input { type, group, status: "submitted", by, at }, whenever a group of this type moves into submitted
   "changedAt": 1762948800000, "changedBy": "admin-1"
 }
 // The answer schema is a subset strut checks itself (src/tasks/answer-schema.ts,
@@ -7388,7 +7391,12 @@ an `image` step drew from their photo):
   (`POST /tasks/groups/status`, `staff/group-status`); the worker reads their
   groups, each with its status and why, and each answer's verdict and why
   (`task/history { groups, group }`), so their app can show what they handed
-  in and what was sent back.
+  in and what was sent back. A group is `open`, `submitted` or `done`: the
+  worker hands one in (`task/group-submit`) and a run moves one between
+  `open` and `submitted` (`task/group-status { type, group, status, why? }`,
+  a step of a run alone, by `workflow:<name>`); `done` is staff's alone
+  (`409 group_done`). Each move into `submitted` launches the type's
+  `onGroupSubmit` workflow, if it names one.
 
 - **Only the run that asked.** A workflow's step (`effect: "write"`, on the
   shared bag): the store reads the CALLING run off the step's run control

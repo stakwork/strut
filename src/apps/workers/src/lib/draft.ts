@@ -251,6 +251,8 @@ export function saveOf(d: Draft, shown: { pay: boolean; tests: boolean; copies: 
     if ("problem" in check) return check;
     input["check"] = check;
   }
+  // Preserved across saves: not edited in the form yet, so a whole-type PUT never drops it.
+  if (was?.onGroupSubmit) input["onGroupSubmit"] = was.onGroupSubmit;
   return { input };
 }
 

@@ -1,7 +1,7 @@
 // The Workers app's pure parts (plans/human-steps.md §9.5): where a deep link
 // opens, what the Queue warns of, which parts the server answers for (§9.7),
 // and how things read. No React here: src/apps/workers.test.ts tests them.
-import type { Balance, Books, Grant, Invite, InvitesAnswer, InviteStatus, Lease, Payout, SentFile, Standing, SupportConversation, SupportFilter, SupportMessage, Task, TaskStats, TaskStatus, TaskType, TypeShare, Verdict, Worker, WorkerStatus } from "./types";
+import type { Balance, Books, Grant, GroupStatus, Invite, InvitesAnswer, InviteStatus, Lease, Payout, SentFile, Standing, SupportConversation, SupportFilter, SupportMessage, Task, TaskGroup, TaskStats, TaskStatus, TaskType, TypeShare, Verdict, Worker, WorkerStatus } from "./types";
 import { localText } from "@strut/kit/folds";
 
 export const TABS = ["queue", "types", "workers", "tasks", "groups", "tests", "payouts", "support"] as const;
@@ -441,6 +441,30 @@ export function reviewText(r: NonNullable<Lease["review"]>, now = Date.now()): s
 
 /** A group's tasks read at once: the routes' page at its largest. */
 export const GROUP_TASKS = 1000;
+
+/** A group's normalized lifecycle status (`open` when unset on an older server). */
+export function groupStatusOf(g: Pick<TaskGroup, "status">): GroupStatus {
+  return g.status ?? "open";
+}
+
+/** Counts of groups in each lifecycle status. */
+export function groupStatusCounts(groups: ReadonlyArray<Pick<TaskGroup, "status">>): Record<GroupStatus, number> {
+  const counts: Record<GroupStatus, number> = { submitted: 0, open: 0, done: 0 };
+  for (const g of groups) counts[groupStatusOf(g)]++;
+  return counts;
+}
+
+/** Label for a group's status transition line on its detail page. */
+export function groupStatusVerb(status: GroupStatus | undefined): string {
+  return status === "done" ? "Done" : status === "submitted" ? "Submitted" : "Reopened";
+}
+
+/** How an actor (worker, staff, or `workflow:<name>`) reads in a line. */
+export function actorLabel(actor: string, byActor?: ReadonlyMap<string, Pick<Worker, "actor" | "note" | "name">>): string {
+  if (actor.startsWith("workflow:")) return `workflow: ${actor.slice("workflow:".length)}`;
+  const w = byActor?.get(actor);
+  return w ? whoOf(w) : shortActor(actor);
+}
 
 /** A key as a label: `posted_by` → "Posted by". */
 export function labelOf(key: string): string {

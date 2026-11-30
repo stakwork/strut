@@ -16,8 +16,8 @@ import { useStrutClient } from "@strut/kit";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { answerLine, captionOf, fmtWhen, GROUP_TASKS, pictureOf, reviewable, type Place } from "../lib/view";
-import type { Task, TaskGroup } from "../lib/types";
+import { answerLine, captionOf, fmtWhen, GROUP_TASKS, groupStatusCounts, groupStatusOf, groupStatusVerb, pictureOf, reviewable, type Place } from "../lib/view";
+import type { GroupStatus, Task, TaskGroup } from "../lib/types";
 import { Chip, Crumbs, Empty, ErrorLine, Loading, Note, ReasonButton, useAct } from "./bits";
 import type { AnswersProps } from "./Answers";
 import { AnswersHead, TypeSelect } from "./AnswersHead";
@@ -29,8 +29,26 @@ const STRIP = 3;
 /** Which answers show: the ones with no verdict, the rejected, the OK, all. */
 type Show = "none" | "rejected" | "ok" | "all";
 
-/** Which groups show by their status: open, done, or either (""). */
-type Status = "" | "open" | "done";
+/** Which groups show by their status: submitted, in progress (open), done, or all (""). */
+type Status = "" | GroupStatus;
+
+const STATUS_CHIPS: ReadonlyArray<{ value: GroupStatus; label: string }> = [
+  { value: "submitted", label: "Submitted" },
+  { value: "open", label: "In progress" },
+  { value: "done", label: "Done" },
+];
+
+function GroupStatusBadge({ status }: { status?: GroupStatus | undefined }) {
+  if (status === "submitted") {
+    return (
+      <Badge variant="outline" className="border-transparent bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+        Submitted
+      </Badge>
+    );
+  }
+  if (status === "done") return <Badge variant="secondary">Done</Badge>;
+  return null;
+}
 
 interface Verdicts {
   ok: number;
@@ -80,23 +98,27 @@ const has = (n: Verdicts, show: Show) => show === "all" || (show === "none" ? n.
 export function GroupList(props: AnswersProps) {
   const client = useStrutClient();
   const [type, setType] = useState(props.place.type ?? "");
-  /** What shows; until picked, what is left to review when there is any. */
+  /** What shows; until picked, what is left to review (every submitted group on Submitted). */
   const [picked, setPicked] = useState<Show | null>(null);
-  const [status, setStatus] = useState<Status>("");
+  /** Which status shows; until picked, Submitted while any group is, else every one. */
+  const [pickedStatus, setPickedStatus] = useState<Status | null>(null);
   const q = useQuery({
-    queryKey: ["staff", "groups", type, status],
-    queryFn: () => client.run<{ groups: TaskGroup[] }>("staff/groups", { ...(type ? { type } : {}), ...(status ? { status } : {}), limit: 500 }),
+    queryKey: ["staff", "groups", type],
+    queryFn: () => client.run<{ groups: TaskGroup[] }>("staff/groups", { ...(type ? { type } : {}), limit: 500 }),
   });
   const who = useWho(props.workers);
   const groups = q.data?.groups ?? [];
+  const counts = groupStatusCounts(groups);
+  const status: Status = pickedStatus ?? (counts.submitted > 0 ? "submitted" : "");
+  const byStatus = status ? groups.filter((g) => groupStatusOf(g) === status) : groups;
   const n: Verdicts = { ok: 0, rejected: 0, unreviewed: 0 };
-  for (const g of groups) {
+  for (const g of byStatus) {
     n.ok += g.ok;
     n.rejected += g.rejected;
     n.unreviewed += g.unreviewed;
   }
-  const show: Show = picked ?? (props.shown.review && n.unreviewed > 0 ? "none" : "all");
-  const shown = groups.filter((g) => has(g, show));
+  const show: Show = picked ?? (props.shown.review && status !== "submitted" && n.unreviewed > 0 ? "none" : "all");
+  const shown = byStatus.filter((g) => has(g, show));
 
   return (
     <section className="flex flex-col gap-3">
@@ -106,9 +128,9 @@ export function GroupList(props: AnswersProps) {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {props.shown.review && <ShowChips show={show} set={setPicked} n={n} />}
         <div className="flex flex-wrap items-center gap-2">
-          {(["open", "done"] as const).map((s) => (
-            <Chip key={s} on={status === s} onClick={() => setStatus(status === s ? "" : s)}>
-              {s === "open" ? "Open" : "Done"}
+          {STATUS_CHIPS.map((c) => (
+            <Chip key={c.value} on={status === c.value} count={counts[c.value]} onClick={() => setPickedStatus(status === c.value ? "" : c.value)}>
+              {c.label}
             </Chip>
           ))}
         </div>
@@ -119,9 +141,9 @@ export function GroupList(props: AnswersProps) {
       ) : !q.data ? (
         <Loading>Reading the groups…</Loading>
       ) : groups.length === 0 ? (
-        <Empty>{status ? "No group here." : "No group yet. A workflow names one with its task/reply step's group."}</Empty>
+        <Empty>No group yet. A workflow names one with its task/reply step's group.</Empty>
       ) : shown.length === 0 ? (
-        <Empty>{show === "none" ? "Nothing left to review: every answer in a group has its verdict." : "No group here."}</Empty>
+        <Empty>{byStatus.length > 0 && show === "none" ? "Nothing left to review: every answer in a group has its verdict." : "No group here."}</Empty>
       ) : (
         <ul className="flex flex-col gap-2">
           {shown.map((g) => (
@@ -135,7 +157,7 @@ export function GroupList(props: AnswersProps) {
                 <span className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold break-words">{g.group}</span>
-                    {g.status === "done" && <Badge variant="secondary">Done</Badge>}
+                    <GroupStatusBadge status={g.status} />
                   </span>
                   <span className="text-sm text-muted-foreground">
                     {g.answers} answer{g.answers === 1 ? "" : "s"}
@@ -235,7 +257,7 @@ export function GroupPage(props: AnswersProps & { group: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xl font-semibold break-words">{props.group}</h2>
             {type && <Badge variant="outline">{type}</Badge>}
-            {done && <Badge variant="secondary">Done</Badge>}
+            <GroupStatusBadge status={row?.status} />
           </div>
           <p className="text-sm text-muted-foreground">
             {answers.length} answer{answers.length === 1 ? "" : "s"}
@@ -244,7 +266,7 @@ export function GroupPage(props: AnswersProps & { group: string }) {
           </p>
           {row?.statusAt !== undefined && (
             <p className="text-sm text-muted-foreground">
-              {done ? "Done" : "Reopened"} {fmtWhen(row.statusAt)}
+              {groupStatusVerb(row.status)} {fmtWhen(row.statusAt)}
               {row.statusBy ? ` by ${who(row.statusBy)}` : ""}
               {row.why ? `: ${row.why}` : ""}
             </p>

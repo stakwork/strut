@@ -159,6 +159,7 @@ function TypeCard(props: { type: TaskType; row?: TypeStats | undefined; shown: S
           />
         )}
         <Fact label="Checking" value={checks[0] ?? (shown.review ? "Reviewed by hand" : "No check")} note={[...checks.slice(1), review].filter(Boolean).join(" · ") || undefined} />
+        {t.onGroupSubmit && <Fact label="On group submit" value={t.onGroupSubmit.workflow} note="Runs when a group is submitted" />}
         <Fact
           label="Today"
           value={day ? `${day.answered.toLocaleString("en-US")} answered` : "—"}
@@ -331,6 +332,7 @@ function TypeEditor(props: Props & { type?: TaskType; missing?: string; openTask
       {was && <TypeInvite type={was} types={props.types} tasks={props.tasks} />}
       {was?.standing && <Note>Standing: a worker starts one whenever they ask, and each answer starts the workflow {was.standing.workflow}.</Note>}
       {was?.round && <RoundNote type={was} />}
+      {was?.onGroupSubmit && <Note>On group submit: submitting a group starts the workflow {was.onGroupSubmit.workflow}.</Note>}
 
       <div className="grid gap-4 md:grid-cols-2">
         {!was && (
