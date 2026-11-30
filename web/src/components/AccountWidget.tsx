@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { workerOf, type CreditView, type PlacementController, type WorkerView } from "../account-widget";
-import type { AccountApi } from "../app-host";
+import { hostWallet, type AccountApi } from "../app-host";
 import { signOutVisitor, visitorInfo } from "../visitor-signin";
 import { satsWithFiat } from "@strut/kit/folds";
 import { fmt, words } from "../words";
@@ -37,10 +37,22 @@ export function AccountWidget(props: {
   const [worker, setWorker] = useState<WorkerView | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [walletName, setWalletName] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let on = true;
+    hostWallet(window).then(
+      (w) => on && setWalletName(w?.cap.wallet?.trim() || undefined),
+      () => on && setWalletName(undefined),
+    );
+    return () => {
+      on = false;
+    };
+  }, []);
 
   const readWorker = async () => {
     try {
-      setWorker(api.run ? workerOf(await api.run("task/me", {}), words, fmt) : null);
+      setWorker(api.run ? workerOf(await api.run("task/me", {}), words, fmt, walletName) : null);
     } catch {
       setWorker(null);
     }
@@ -66,7 +78,7 @@ export function AccountWidget(props: {
     return () => {
       on = false;
     };
-  }, [open, actor, props.tick]);
+  }, [open, actor, props.tick, walletName]);
   // A collapse by the app closes the panel.
   useEffect(() => {
     if (state.collapsed) setOpen(false);
@@ -93,7 +105,7 @@ export function AccountWidget(props: {
     setNote(null);
     try {
       const r = (await api.run("task/withdraw", { msat: worker.maxMsat })) as { state?: string; error?: string };
-      setNote(r.state === "failed" ? r.error ?? words.withdrawFailed : r.state === "pending" ? words.withdrawPending : words.withdrawn);
+      setNote(r.state === "failed" ? r.error ?? words.withdrawFailed : r.state === "pending" ? words.withdrawPending(walletName) : words.withdrawn(walletName));
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err));
     } finally {
@@ -171,9 +183,12 @@ export function AccountWidget(props: {
                     <span class="account-num">{satsWithFiat(worker.withdrawableMsat, worker.rate, fmt)}</span>
                   </div>
                   {worker.canWithdraw ? (
-                    <button type="button" class="btn btn-primary" disabled={busy} onClick={() => void withdraw()}>
-                      {words.withdraw(fmt.sats(worker.maxMsat))}
-                    </button>
+                    <>
+                      <button type="button" class="btn btn-primary" disabled={busy} onClick={() => void withdraw()}>
+                        {words.withdraw(fmt.sats(worker.maxMsat))}
+                      </button>
+                      <div class="account-note" data-testid="withdraw-hint">{words.withdrawHint(walletName)}</div>
+                    </>
                   ) : (
                     worker.blocked && <div class="account-note" data-testid="withdraw-blocked">{worker.blocked}</div>
                   )}

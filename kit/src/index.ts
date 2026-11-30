@@ -10,7 +10,7 @@ export {
   type AppIdentity, type PaymentRequired, type PublicResults, type StrutClient, type ToolCaller, type ToolResult,
 } from "./client.js";
 export {
-  BridgeHost, StaticHost, createStaticHost, DEFAULT_HOST_STATE,
+  BridgeHost, StaticHost, createStaticHost, DEFAULT_HOST_STATE, HOST_WALLET_CONTEXT,
   type BridgeApp, type DisplayMode, type HostContext, type HostState, type StrutHost, type Theme,
 } from "./host.js";
 export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, type StrutProviderProps } from "./provider.js";

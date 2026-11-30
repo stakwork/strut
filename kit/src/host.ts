@@ -8,6 +8,17 @@
 export type Theme = "light" | "dark";
 export type DisplayMode = "inline" | "fullscreen" | "pip";
 
+/** The host context key a host puts its native wallet's name under (e.g.
+ *  `"Peel"` from `host_capability`), so apps can tell the person where
+ *  withdrawals go without hardcoding a client name. */
+export const HOST_WALLET_CONTEXT = "strut/hostWallet";
+
+/** A host's native wallet name out of its context: a non-empty string, else none. */
+export function hostWalletOf(context: Record<string, unknown> | undefined): string | undefined {
+  const wallet = context?.[HOST_WALLET_CONTEXT];
+  return typeof wallet === "string" ? wallet.trim() || undefined : undefined;
+}
+
 /** The host context the kit reads — MCP Apps' `McpUiHostContext`, open to
  *  whatever else the host sends. */
 export interface HostContext {
