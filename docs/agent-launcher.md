@@ -9,12 +9,19 @@ index. A change in this area updates this file, not AGENTS.md.
 
 ## Status
 
-The first half of work item 2 of `plans/agent-containers.md`: the module and
-its tests. **Nothing in strut calls it yet.** The second half wires it into
-runs: `STRUT_AGENT_LAUNCHER`, a sandbox for each run (Decided 20) set as the
-run's `startProgram` and removed when the run ends, `no_sandbox:`, the owner
-hand-off and link helpers, the SSH agent's socket. The launcher container and
-its socket protocol are work item 5.
+Work item 2 of `plans/agent-containers.md` is built: the module (#952),
+the link rule (#955, docs/security.md "Links") and container mode in
+strut's own process (`STRUT_AGENT_LAUNCHER=docker`, below). Not yet:
+
+- **The agent programs volume** and an ACP agent really running in a sandbox
+  (item 3). `acp/prompt` already starts its agent through the run's
+  sandbox, which has no agents in it yet.
+- **Custom steps in the sandbox** (item 4). Until then a custom step's code
+  runs in strut's own process in container mode too. Nothing gates it
+  (Decided 18).
+- **The launcher container**, its socket protocol and `STRUT_API_KEY`
+  required (item 5). Container mode in process is for a machine where
+  strut's folders are real folders on Docker's host: a laptop.
 
 ## Files
 
@@ -22,10 +29,12 @@ its socket protocol are work item 5.
 | --- | --- |
 | `shape.ts` | Pure. `LauncherSettings`, `sandboxCreate` (the create call for a run's sandbox), `sandboxProblems` (the shape check), `cwdProblem`, `homeVolume` |
 | `docker.ts` | Docker's API over its Unix socket with `node:http` and `socketPath`: `docker(socketPath)` gives `call` (JSON) and `upgrade` (the connection `exec/start` hands over). `demux` splits Docker's frames. Every path is under `/v1.45` |
-| `launcher.ts` | `createLauncher(settings).sandbox({ run, job?, person? })` makes and starts a sandbox: `{ name, folders, start, remove }`. `startIn` is the `StartProgram` (src/shell.ts) behind `start` |
+| `launcher.ts` | `createLauncher(settings).sandbox({ run, job?, person? })` makes and starts a sandbox: `{ name, folders, start, remove }`. `startIn` is the `StartProgram` (src/shell.ts) behind `start`. `sweep()` removes what a dead process left |
+| `runs.ts` | Container mode in a run. `launcherMode` (`STRUT_AGENT_LAUNCHER`), `launcherSettings` (from the environment), `sandboxRule` (the bag's `sandboxFor`: a sandbox for each run), `handToSandbox` (the owner hand-off). Light: steps import it, and it loads no launcher |
 
-No Docker CLI and no dependency. Settings come in as an argument: the module
-reads no environment variable and no file but the folders it mounts.
+No Docker CLI and no dependency. The launcher's settings come in as an
+argument: it reads no environment variable and no file but the folders it
+mounts. `runs.ts` reads the environment, through `bootEnv()`.
 
 ## Settings
 
@@ -158,6 +167,87 @@ everything in it; the throwaway home volume; the socket folder. A sandbox
 Docker is already removing (`AutoRemove`, answered with 409) is waited out;
 one already gone is done. A failed `sandbox()` removes what it made.
 
+## Container mode in a run
+
+`STRUT_AGENT_LAUNCHER=docker` (docs/environment.md) turns it on; unset is
+`local`, and any other value stops the boot. createStrut then makes one
+launcher (`launcherSettings`: Docker's socket from `DOCKER_HOST` when it is
+`unix://…`, else `/var/run/docker.sock`; `STRUT_SANDBOX_IMAGE`, default
+`ghcr.io/stakwork/strut:stable`; the `bridge` network; 1024 processes,
+4 GiB and 2 CPUs for every sandbox; `<dataDir>/steps/custom`, made at boot)
+and puts `sandboxRule(launcher)` in the services bag as `sandboxFor`. The
+runner asks it for each run (docs/engine.md "Shell").
+
+**A sandbox for each run** (`sandboxRule`). The rule hands back the run's
+folders and `start` at once, and makes nothing. The first program makes
+the sandbox: the job's folder first when it is missing (Docker mounts only
+what exists), then `launcher.sandbox`, then `chown -R` of the run's folder
+and the job's (below), then the program. `StartProgram` is synchronous, so
+`start` hands back a `Program` at once whose streams are passed on once
+the sandbox is there; a stop asked for before then is sent when it starts.
+A program whose working directory is outside the folders throws at once.
+A sandbox that can't be made (the shape check, or any error from Docker)
+is `no_sandbox: <why>` for every program of the run, and the run fails with
+it. `remove` waits for a sandbox being made, removes it, and refuses any
+program after.
+
+**The run's folder** is `<dataDir>/artifacts/<run>`: where
+`services.artifacts.dir(runId)` puts it (`fileArtifactsCapability`, rooted
+at `<dataDir>/artifacts`), with `dataDir` made absolute. The plan's
+`<workspace>/artifacts/<runId>` is the same folder: the workspace is the
+data folder.
+
+**Owners** (`handToSandbox`, §2.3). strut runs as root in its image, and a
+sandbox's programs as 1000. What strut writes into a folder a sandbox mounts
+goes to that user with `chown -hR 1000:1000` (links handed over, never
+followed): every `exec` folder and script, `git/checkout`'s cache folder,
+`app/checkout`, `app/init`, `app/build`'s `dist/`, a launch's attachments,
+the SSH agent's socket. And the run's and the job's folders whole, before
+the run's first program, for what earlier runs left. Nothing in `local`
+mode, or when strut isn't root. On Docker Desktop for Mac a bind mount's
+files read as the sandbox's user anyway (VirtioFS), so a laptop needs none;
+on Linux strut must run as root or as 1000.
+
+**The boot sweep** (`launcher.sweep()`). A run's socket folder is made
+before its sandbox and removed after it, so one left in
+`<dataDir>/sandboxes/` names a run a dead process left. At boot createStrut
+removes each one's sandbox, throwaway home and folder, and every hand-over
+container that ended. No sandbox is made until the sweep is done: a resumed
+run makes one with the same name. Only this data folder's: another strut on
+the same Docker keeps its own.
+
+**The SSH agent's socket** (§4). The agent stays in strut's process. In
+container mode its socket is `<dataDir>/sandboxes/<run>/ssh-<8 hex>.sock`,
+handed to 1000, and `bash` gets its path. Docker Desktop for Mac can't carry
+a Unix socket through a bind mount (`connect` fails `ENOTSUP`), so on a Mac
+`sshKeys` works in `local` mode only.
+
+**git** (§4). Every `git/*` command starts in the run's sandbox. The shared
+cache under `<dataDir>/repos/` isn't mounted in any sandbox, and a worktree's
+`.git` points back into its cache, so in container mode `git/checkout`
+keeps a remote's cache in the folder its working copy is in
+(`<root>/.git-cache/<host>/<owner>/<name>.git`, `cacheFor`): the job's for a
+kept copy, the run's otherwise (removed with the working copy at the run's
+end). A job's first checkout clones from the remote; later ones fetch. The
+job sweep and `DELETE /jobs/:id` remove such a cache with its working copy
+and run no git on it (`removeJobRepo`), in strut's own container.
+`git/push` takes a working copy whose cache is there. A kept working copy
+made in `local` mode points at the shared cache, and fails in container
+mode until the sweep removes it.
+
+**The builder's `bash`** (src/ai/tools.ts). The chat and the MCP door call
+`runShell`, not a run. In container mode each call gets a sandbox of its
+own, removed after it, on the person's builder folder
+(`<dataDir>/artifacts/builder-<sha256(person), 16 hex>`), which stays, so a
+repository one call clones is there for the next. One call at a time per
+person. Not one per turn: the MCP door has no turn's end to remove it at.
+
+**Steps strut runs outside a run** (`inOwnSandbox`, src/shell.ts): a
+proposal's apply, a follow-up's look, a hold's release. Each gets a sandbox
+of its own, named after it (`proposal:<id>` is `proposal-<id>`). A program
+there may start in the job's folder or that sandbox's own; `exec`'s default
+folder (`artifacts/proposal:<id>`) is outside both and is refused.
+
 ## Tests
 
 - `shape.test.ts`: the shape check, offline. It refuses `..` and every other
@@ -172,6 +262,20 @@ one already gone is done. A failed `sandbox()` removes what it made.
   `STRUT_TEST_DOCKER=1` (`npm run test:docker`, docs/running.md). It uses
   strut's image when one is local, otherwise `node:22-bookworm-slim`, and
   says which.
+- `runs.test.ts`: container mode in a run, offline, over a fake launcher:
+  none for a run with no program, one for each run and each child run (same
+  job and person), removed on success, error and cancel, `no_sandbox:` with
+  nothing started locally, the working directory and the agent step's `cwd`
+  refused outside the folders; `STRUT_AGENT_LAUNCHER`; git's cache in the
+  job's folder and the sweep that removes it with no git.
+- `runs.live.test.ts`: real runs in real sandboxes (`npm run test:docker`):
+  `exec`, the agent's `bash`, a child run's `exec` through `meta/run-step`
+  in a sandbox of its own that is gone when it ends, no `secrets.json`, no
+  other job's folder and no Docker socket in a sandbox, `no_sandbox:`, the
+  boot sweep, and `ssh-add -L` listing the person's key with no key file.
+  `npm run test:docker:linux` (scripts/test-docker-linux.sh) runs it with
+  strut in a container of its image, as root, its data in a volume: the
+  owner hand-off, subpath mounts and the SSH case, which a Mac skips.
 
 **Measured** with `npm run test:docker` on 2026-11-28: a Mac (M4 Max,
 Docker Desktop 29.6.2), strut's `stable` image, a person's home already
@@ -192,3 +296,19 @@ slow ones were the load. A bare `DELETE` of a container with no mounts took
 180 to 260 ms at the busiest. On
 Docker Desktop a bind mount's files show on the Mac as the Mac's user;
 inside the sandbox they are 1000's. A Linux box is not measured.
+
+**Measured through real runs** on 2026-11-29, the same Mac, busy again (load
+15 to 38; plain `docker run -d` with no mounts took 195 to 320 ms at the same
+moment). Ten each, medians:
+
+| What | strut in its image, data in a volume | strut on the Mac, bind mounts |
+| --- | --- | --- |
+| Make and start, a person's home already made | 322 ms | 538 ms (322 to 2151) |
+| Make and start, no person | 558 ms | 1063 ms |
+| A run's first `exec` (local: 3 to 11 ms) | 277 ms | 684 ms (260 to 4005) |
+| An agent's first `bash` (local: 3 to 5 ms) | 294 ms | 532 ms |
+| A program in a running sandbox | 47 ms | 24 to 33 ms |
+| Remove | 192 ms | 223 ms |
+
+The Mac's bind mounts (VirtioFS) are most of the difference: three of them
+alone took 0.12 to 2.5 s to start on 2026-11-29, against 0.06 s with none.

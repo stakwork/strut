@@ -9,6 +9,7 @@ import { reachPolicyOf, withinReach } from "./reach.js";
 import type { JobUpdateInput } from "./jobs.js";
 import { bindGraph } from "./graph-writes.js";
 import { bindBranch, type BranchesCapability } from "./branches.js";
+import { inOwnSandbox } from "./shell.js";
 import type { Scope } from "./auth.js";
 import { buildCard, type ProposalCard } from "./proposal-card.js";
 import { fenceRefused } from "./packages/fence.js";
@@ -820,7 +821,8 @@ async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: s
     proposal: { id: p.id, by: { workflow: p.by.workflow, runId: p.by.runId } },
   };
   try {
-    return await def.run(input, withinReach(p.step, input, ctx));
+    // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
+    return await inOwnSandbox(ctx, ctx.runId, (c) => def.run(input, withinReach(p.step, input, c)));
   } finally {
     await reporter?.flush();
   }

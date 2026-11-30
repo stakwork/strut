@@ -279,7 +279,11 @@ index. A change in this area updates this file, not AGENTS.md.
     strut can load is skipped. Not on Windows. The `job` workflow sets
     `sshKeys: [SSH_KEY]`. Verified 2026-11-19 against OpenSSH 10.3 (`ssh`
     into a local `sshd`) and the image's 9.2 (`ssh-add -L`, `ssh-keygen -Y
-    sign`).
+    sign`). In container mode the socket is in the run's socket folder,
+    `<dataDir>/sandboxes/<run>/ssh-<8 hex>.sock`, which the run's sandbox
+    mounts, handed to the sandbox's user: `ssh` in the sandbox signs with
+    the person's key and no key file is ever in it (docs/agent-launcher.md;
+    not on Docker Desktop for Mac, which can't carry the socket).
   - **Every tool call emits a nested run event** (`wrapToolsWithEmit`, applied
     to built-ins AND `agentTools` with one shared counter): a
     `step.start`/`step.end` (or `step.error`) at `<agentPath>/NNN-<tool>` with
@@ -321,7 +325,12 @@ index. A change in this area updates this file, not AGENTS.md.
     `stakgraph` and `git ls-files` the search tools run, start through the
     run's `ctx.startProgram` (`shell.ts` `StartProgram`; docs/engine.md
     "Shell"), `startLocal` when the run has none: never a step config's
-    choice.
+    choice. In container mode that is the run's own sandbox, and a `cwd`
+    outside its folders (the run's, its job's) fails the step at once:
+    `input.cwd` naming a host's own checkout is refused (§2.3). The edit
+    tool stays strut's code, on the same folder. `file_summary` is offered
+    when `stakgraph` is on strut's `PATH`, not the sandbox's (the same image
+    on a box).
   - **A `bash` command is one unit of run control.** The tool runs the line
     through `runShellProcess` (`shell.ts`: `runProcess` under the platform
     shell — its own PROCESS GROUP) and watches `ctx.control.state` while it
@@ -470,7 +479,7 @@ a turn's door (plans/agent-containers.md §8): `createTurnDoors(base)` → `capa
 
 ### `src/ssh-agent.ts`
 
-the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serveSshAgent(keys)` → `{ socket, close }` — REQUEST_IDENTITIES and SIGN_REQUEST over the keys `keys()` gives at each request (Ed25519, `crypto.sign`), FAILURE for every other message, frames over 256 KiB drop the connection; `newSshKey` (Ed25519, PKCS#8 PEM), `loadSshKey` (`ssh_key:` for anything else), `sshPublicKey` (the `authorized_keys` line, comment `strut`, and the `SHA256:` fingerprint), `SSH_KEY_SECRET`. Tests talk to it over the raw protocol and, where OpenSSH is on PATH, through `ssh-add` and `ssh-keygen -Y sign` — async only, since the agent answers on the same event loop
+the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serveSshAgent(keys, { dir? })` → `{ socket, close }` (with `dir`, the run's socket folder in container mode, a socket of its own there handed to the sandbox's user; `close` removes the socket and leaves the folder) — REQUEST_IDENTITIES and SIGN_REQUEST over the keys `keys()` gives at each request (Ed25519, `crypto.sign`), FAILURE for every other message, frames over 256 KiB drop the connection; `newSshKey` (Ed25519, PKCS#8 PEM), `loadSshKey` (`ssh_key:` for anything else), `sshPublicKey` (the `authorized_keys` line, comment `strut`, and the `SHA256:` fingerprint), `SSH_KEY_SECRET`. Tests talk to it over the raw protocol and, where OpenSSH is on PATH, through `ssh-add` and `ssh-keygen -Y sign` — async only, since the agent answers on the same event loop
 
 ### `src/steps/lib/acp/`
 

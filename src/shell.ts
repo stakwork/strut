@@ -24,6 +24,7 @@
 
 import { spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import type { StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 
 /** Allowlisted env vars a shell needs to behave normally (run tools from
@@ -90,6 +91,53 @@ export interface Program {
  *  holds its own (`StepContext.startProgram`). May throw for a request it
  *  cannot even try. */
 export type StartProgram = (req: ProgramRequest) => Program;
+
+/** A run's sandbox in container mode (plans/agent-containers.md §2.2): where
+ *  its programs start. It is made when the run first starts a program, so a
+ *  run that starts none has none, and removed when the run ends. */
+export interface RunSandbox {
+  start: StartProgram;
+  /** The folders a program may start in, the run's own folder first. */
+  folders: readonly string[];
+  /** The run's socket folder: a socket strut serves the sandbox goes here
+   *  (the SSH agent's). */
+  sockets: string;
+  /** Removes it, with everything still running in it. Nothing when it was
+   *  never made. Safe to call twice. */
+  remove(): Promise<void>;
+}
+
+/** The deployment's rule for a run's programs in container mode: a sandbox
+ *  for each run, a child run's included (Decided 20). `onFailure` hears a
+ *  sandbox that could not start, once: the run fails with it (`no_sandbox:`).
+ *  Absent from the services bag: `local` mode, a child of this process. */
+export type SandboxFor = (run: { run: string; job?: string; person?: string; onFailure?: (err: Error) => void }) => RunSandbox;
+
+/** A step strut runs outside any run (a proposal's apply, a follow-up's
+ *  look, a hold's release): in container mode in a sandbox of its own, as a
+ *  run is, named after `id`, and removed when `body` is done. Its
+ *  `services.shell`, `startProgram` and `sandbox` are the sandbox's. In
+ *  `local` mode `ctx` as it is. */
+export async function inOwnSandbox<T>(ctx: StepContext<unknown>, id: string, body: (ctx: StepContext<unknown>) => Promise<T>): Promise<T> {
+  const sandboxFor = (ctx.services as { sandboxFor?: SandboxFor } | null | undefined)?.sandboxFor;
+  if (!sandboxFor) return body(ctx);
+  let failure: Error | undefined;
+  const box = sandboxFor({
+    // A name Docker takes: `proposal:<id>` is `proposal-<id>`.
+    run: id.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[^A-Za-z0-9]+/, ""),
+    ...(ctx.job ? { job: ctx.job } : {}),
+    ...(ctx.actor ? { person: ctx.actor } : {}),
+    onFailure: (err) => (failure = err),
+  });
+  try {
+    const shell = (req: ProcessRequest) => runProcess(req, box.start);
+    const out = await body({ ...ctx, services: { ...(ctx.services as object), shell }, startProgram: box.start, sandbox: { folders: box.folders, sockets: box.sockets } });
+    if (failure) throw failure;
+    return out;
+  } finally {
+    await box.remove().catch((err: unknown) => console.error(`[sandbox] ${id}: not removed:`, err));
+  }
+}
 
 /** Today's spawn: a child of this process with the scrubbed env, in a
  *  process group of its own (`detached`, non-Windows), so `kill` reaches the

@@ -250,7 +250,7 @@ export function sandboxProblems(create: { name: string; body: unknown }, s: Laun
 
 /** Why a program may not start in `cwd`, or null: it must be a plain
  *  absolute path inside one of the sandbox's mounted folders (§3). */
-export function cwdProblem(cwd: string, folders: string[]): string | null {
+export function cwdProblem(cwd: string, folders: readonly string[]): string | null {
   if (!posix.isAbsolute(cwd) || posix.normalize(cwd) !== cwd) return `working directory "${cwd}" is not a plain absolute path`;
   return folders.some((f) => cwd === f || cwd.startsWith(`${f}/`)) ? null : `working directory "${cwd}" is not inside a mounted folder`;
 }

@@ -1344,7 +1344,10 @@ export function buildTools(deps: AiDeps): ToolSet {
       ? {
           bash: tool({
             description:
-              "Execute a bash command in the server's data directory — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo into scratch/ to inspect a data format, check a CLI exists, read a run's file outputs under artifacts/<runId>/. Commands run under a scrubbed environment (no server API keys — use placeholder values when probing an authed API, or author the step and run_step it with the real secret). This tool is NOT how production workflows reach the outside world: steps you author must still use ctx.services.http + ctx.services.secrets so runs stay recordable and secrets scrubbed. Output is captured with a cap; default timeout 30s (raise timeoutMs up to 10 min for clones/installs).",
+              (deps.shell.sandbox
+                ? "Execute a bash command in a sandbox: a container that sees one folder of its own, kept between calls (under artifacts/ in the data directory, where the file tool reaches it), and nothing else of the server — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo to inspect a data format, check a CLI exists."
+                : "Execute a bash command in the server's data directory — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo into scratch/ to inspect a data format, check a CLI exists, read a run's file outputs under artifacts/<runId>/.") +
+              " Commands run under a scrubbed environment (no server API keys — use placeholder values when probing an authed API, or author the step and run_step it with the real secret). This tool is NOT how production workflows reach the outside world: steps you author must still use ctx.services.http + ctx.services.secrets so runs stay recordable and secrets scrubbed. Output is captured with a cap; default timeout 30s (raise timeoutMs up to 10 min for clones/installs).",
             inputSchema: z.object({
               command: z.string().describe("The bash command to execute"),
               timeoutMs: z
@@ -1356,10 +1359,12 @@ export function buildTools(deps: AiDeps): ToolSet {
                 .describe("Kill the command after this long (default 30s, max 10 min)."),
             }),
             execute: async ({ command, timeoutMs }) => {
-              const { cwd } = deps.shell!;
+              const { cwd, sandbox } = deps.shell!;
               try {
                 // Lazy so embedders that never call bash don't load the module.
                 const { runShell } = await import("../shell.js");
+                // Container mode: in a sandbox for this call, in its own folder.
+                if (sandbox) return { output: await sandbox((box) => runShell(command, box.folders[0]!, timeoutMs, 20_000, undefined, box.start)) };
                 const { mkdir } = await import("node:fs/promises");
                 const { join } = await import("node:path");
                 // scratch/ always exists — the advertised home for clones and

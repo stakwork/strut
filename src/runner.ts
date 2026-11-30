@@ -38,7 +38,7 @@ import { bindBranch, branchOfServices, type BranchesCapability } from "./branche
 import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
 import { shellCapability } from "./capabilities.js";
-import type { StartProgram } from "./shell.js";
+import type { RunSandbox, SandboxFor, StartProgram } from "./shell.js";
 import { ParkedError, isParkedError, mergeParked, parkPrefix, type ParkingCapability } from "./park.js";
 
 type JobsRecordRun = JobsCapability["recordRun"];
@@ -144,11 +144,6 @@ export interface RunOptions<TServices = unknown> {
    *  only carries them. */
   actor?: string;
   principal?: string;
-  /** How the run starts a program (`StepContext.startProgram`, src/shell.ts):
-   *  handed to every step, the run's `services.shell` is built over it
-   *  (`bindProgram`), and a run it starts gets it (`RunCaller`). Nothing
-   *  records it. Absent: `startLocal`. */
-  startProgram?: StartProgram;
   /** The job the run is launched under (plans/jobs.md §1). Recorded on
    *  `run.start` and the summary, handed to every step as `ctx.job` and to
    *  templates as `$job`, and — through `services.jobs.recordRun`, when the
@@ -399,12 +394,13 @@ function bindPublic<TServices>(services: TServices, origin: RunOrigin | undefine
 
 /** What a run started from inside this one carries of it: the launch fields
  *  this run's views of the bag are made of (`bindPublic`, `bindHost`,
- *  `bindPeer`, `bindApp`, `bindProgram`), its app (`ctx.app`, its reader of
- *  the graph), its cost cap and how it starts a program (`startProgram`, so
- *  `meta/run-step { type: exec }` runs where the caller's own `exec` would).
- *  A check's origin (`verify`) or a schedule's bounds nothing, so neither is
- *  carried. */
-export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app" | "startProgram">;
+ *  `bindPeer`, `bindApp`), its app (`ctx.app`, its reader of the graph) and
+ *  its cost cap. Not where it starts programs: in container mode the child
+ *  gets a sandbox of its own from the bag's rule (`services.sandboxFor`), on
+ *  the same job and person (plans/agent-containers.md §1, Decided 16 and
+ *  20). A check's origin (`verify`) or a schedule's bounds nothing, so
+ *  neither is carried. */
+export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app">;
 
 const CARRIED_ORIGINS: ReadonlySet<RunOrigin> = new Set<RunOrigin>(["peer", "host", "public", "app"]);
 
@@ -418,14 +414,13 @@ function callerOf(opts: RunOptions | undefined): RunCaller {
     ...(opts?.continues ? { continues: opts.continues } : {}),
     ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
     ...(opts?.app ? { app: opts.app } : {}),
-    ...(opts?.startProgram ? { startProgram: opts.startProgram } : {}),
   };
 }
 
-/** A run with its own `startProgram` gets a `shell` built over it, whatever
- *  shell the bag holds: `exec`, git and every other step that shells out
- *  start their programs the run's way. A per-run view like `bindPeer`'s; the
- *  consumer's bag is not mutated. */
+/** A run with its own `startProgram` (its sandbox's) gets a `shell` built
+ *  over it, whatever shell the bag holds: `exec`, git and every other step
+ *  that shells out start their programs the run's way. A per-run view like
+ *  `bindPeer`'s; the consumer's bag is not mutated. */
 function bindProgram<TServices>(services: TServices, start: StartProgram | undefined): TServices {
   if (!start || services == null || typeof services !== "object") return services;
   return { ...(services as object), shell: shellCapability(start) } as TServices;
@@ -483,6 +478,8 @@ interface Exec {
   principal?: string;
   /** How the run starts a program (`StepContext.startProgram`). */
   startProgram?: StartProgram;
+  /** The run's sandbox (`StepContext.sandbox`), in container mode. */
+  sandbox?: { folders: readonly string[]; sockets: string };
   job?: string;
   /** The job whose budget the run spends (`StepContext.budgetJob`). */
   budgetJob?: string;
@@ -695,11 +692,29 @@ async function executeRun<TServices = unknown>(
   // run's job and kept in the deployment's change feed.
   // On a Concept branch its Concepts are the branch's (bindBranch); on any
   // run, a conversation stays on its first turn's branch.
+  // In container mode the run starts its programs in a sandbox of its own
+  // (plans/agent-containers.md §2.2), from the bag's rule: made when it first
+  // starts one, removed when it ends. A child run is a run, so it gets its
+  // own, on the same job and person. A sandbox that cannot start fails the
+  // run with `no_sandbox:`, never a local spawn (Decided 19): the run is
+  // cancelled at its next checkpoint and ends with that error.
+  let sandboxFailure: Error | undefined;
+  const sandboxFor = (opts?.services as { sandboxFor?: SandboxFor } | null | undefined)?.sandboxFor;
+  const box: RunSandbox | undefined = sandboxFor?.({
+    run: runId,
+    ...(opts?.job ? { job: opts.job } : {}),
+    // A public run is a stranger's: never a person's home (§2.2).
+    ...(opts?.actor && opts.origin !== "public" ? { person: opts.actor } : {}),
+    onFailure: (err) => {
+      sandboxFailure = err;
+      opts?.controller?.cancel();
+    },
+  });
   const { services, reporter: graphReports } = bindGraph(
     bindNodeFiles(bindTrial(bindBranch(
       bindApp(
         bindPeer(
-          bindHost(bindPublic(bindAuthoring(bindProgram(bindPrincipal((opts?.services ?? ({} as TServices)) as TServices, opts?.principal, budgetJob), opts?.startProgram), callerOf(opts)), opts?.origin, opts?.credit ?? runId), opts?.origin, opts?.host),
+          bindHost(bindPublic(bindAuthoring(bindProgram(bindPrincipal((opts?.services ?? ({} as TServices)) as TServices, opts?.principal, budgetJob), box?.start), callerOf(opts)), opts?.origin, opts?.credit ?? runId), opts?.origin, opts?.host),
           opts?.origin,
           opts?.peerPerson ? opts.actor : undefined,
           opts?.continues,
@@ -894,7 +909,7 @@ async function executeRun<TServices = unknown>(
     journal: opts?.journal,
     actor: opts?.actor,
     principal: opts?.principal,
-    ...(opts?.startProgram ? { startProgram: opts.startProgram } : {}),
+    ...(box ? { startProgram: box.start, sandbox: { folders: box.folders, sockets: box.sockets } } : {}),
     job: opts?.job,
     ...(budgetJob ? { budgetJob } : {}),
     ...(branch ? { branch } : {}),
@@ -921,6 +936,9 @@ async function executeRun<TServices = unknown>(
 
   try {
     const output = await executeFlow(workflow, parsedInput, exec, wfName, opts?.params);
+    // A step that swallowed the sandbox's failure (an agent's bash reads it as
+    // a tool result) does not make the run a success.
+    if (sandboxFailure) throw sandboxFailure;
 
     const finishedAt = new Date().toISOString();
     await emit({ type: "run.end", path: wfName, output });
@@ -966,10 +984,12 @@ async function executeRun<TServices = unknown>(
       });
       return { runId, status: "waiting", waitingOn: err.on };
     }
-    const cancelled = parkedOn !== undefined || isCancelledError(err);
+    // A sandbox that could not start is the run's error, whatever stopped it.
+    const failed = sandboxFailure ?? err;
+    const cancelled = !sandboxFailure && (parkedOn !== undefined || isCancelledError(err));
     const error = {
-      message: err instanceof Error ? err.message : String(err),
-      stack: err instanceof Error ? err.stack : undefined,
+      message: failed instanceof Error ? failed.message : String(failed),
+      stack: failed instanceof Error ? failed.stack : undefined,
     };
     const finishedAt = new Date().toISOString();
     // Cancellation is a DISTINCT outcome, never conflated with error
@@ -1042,6 +1062,9 @@ async function executeRun<TServices = unknown>(
     } catch (teardownErr) {
       console.error(`[runner] onRunEnd hook failed for run ${runId}:`, teardownErr);
     }
+    // The sandbox last: a disposer above may still start a program in it
+    // (git/checkout's clean-up). Its removal ends what the run left running.
+    await box?.remove().catch((err: unknown) => console.error(`[runner] the sandbox of run ${runId} was not removed:`, err));
   }
 }
 
@@ -1503,6 +1526,7 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     ...(exec.actor ? { actor: exec.actor } : {}),
     ...(exec.principal ? { principal: exec.principal } : {}),
     ...(exec.startProgram ? { startProgram: exec.startProgram } : {}),
+    ...(exec.sandbox ? { sandbox: exec.sandbox } : {}),
     ...(exec.job ? { job: exec.job } : {}),
     ...(exec.budgetJob ? { budgetJob: exec.budgetJob } : {}),
     ...(exec.branch ? { branch: exec.branch } : {}),

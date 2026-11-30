@@ -41,7 +41,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { postCallback } from "./callback.js";
 import { roomsFor } from "./rooms.js";
@@ -55,6 +55,7 @@ import { writeNewFile, type Attachment } from "./ai/attachments.js";
 import { bootEnv } from "./env.js";
 import { pathInside } from "./links.js";
 import { withLock } from "./lock.js";
+import { inOwnSandbox } from "./shell.js";
 import { LiveFeed, type FeedRead } from "./live-feed.js";
 
 export interface JobRecord {
@@ -1003,7 +1004,8 @@ export function releaseWith(registry: StepRegistry | undefined, services: unknow
       registry,
       job,
     };
-    await def.run(def.input.parse(hold.release.input), ctx);
+    // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
+    await inOwnSandbox(ctx, `release-${job}-${hold.id}`, (c) => def.run(def.input.parse(hold.release.input), c));
   };
 }
 
@@ -1118,8 +1120,23 @@ export function jobTtlMs(): number {
 
 /** Remove one of a job's working copies: the worktree from its cache (when
  *  the cache still exists), then the directory. Under the cache's lock, so
- *  a checkout of the same repository never interleaves. */
+ *  a checkout of the same repository never interleaves. A cache in the
+ *  job's own folder (container mode, git/checkout's `cacheFor`) goes with
+ *  it, and no git runs: its config is the sandbox's to write, and this runs
+ *  in strut's own container (plans/agent-containers.md §4). */
 export async function removeJobRepo(shell: ShellCapability, dir: string, cache: string): Promise<void> {
+  const root = dirname(dir);
+  if (cache.startsWith(root + sep)) {
+    await withLock(cache, async () => {
+      await rm(dir, { recursive: true, force: true });
+      await rm(cache, { recursive: true, force: true });
+      // The folders it was in, while empty, so an emptied job can go.
+      for (let d = dirname(cache); d !== root && d.startsWith(root + sep); d = dirname(d)) {
+        if (!(await rmdir(d).then(() => true, () => false))) break;
+      }
+    });
+    return;
+  }
   await withLock(cache, async () => {
     if (existsSync(join(cache, "HEAD"))) {
       const git = (args: string[]) =>

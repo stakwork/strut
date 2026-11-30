@@ -6,7 +6,7 @@
  * argument; nothing here reads the environment. docs/agent-launcher.md.
  */
 
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { StartProgram } from "../shell.js";
@@ -20,6 +20,7 @@ import {
   homeVolume,
   sandboxCreate,
   sandboxFolders,
+  sandboxName,
   sandboxProblems,
   throwawayHome,
   type LauncherSettings,
@@ -42,6 +43,12 @@ export interface Launcher {
   /** Makes a run's sandbox and starts it. Refuses one the shape check
    *  refuses, before anything reaches Docker. */
   sandbox(req: SandboxRequest): Promise<Sandbox>;
+  /** Removes what a dead process left of strut's data folder: for each run
+   *  that still has a socket folder (made before its sandbox, removed after
+   *  it), the sandbox, its throwaway home and the folder; and every
+   *  hand-over container that ended. Before the first sandbox: a resumed
+   *  run makes one by the same name. Returns those runs. */
+  sweep(): Promise<string[]>;
 }
 
 export function createLauncher(s: LauncherSettings): Launcher {
@@ -139,6 +146,19 @@ export function createLauncher(s: LauncherSettings): Launcher {
   };
 
   return {
+    async sweep() {
+      const base = `${s.dataDir}/sandboxes`;
+      const runs = await readdir(base).catch(() => [] as string[]);
+      for (const run of runs) {
+        await removeContainer(sandboxName(run));
+        await removeVolume(throwawayHome(run));
+        await rm(`${base}/${run}`, { recursive: true, force: true });
+      }
+      const filters = encodeURIComponent(JSON.stringify({ label: [`${LABEL}=hand-over`], status: ["exited", "dead"] }));
+      const ended = await api.call<{ Id: string }[]>("GET", `/containers/json?all=true&filters=${filters}`);
+      for (const c of ended) await removeContainer(c.Id).catch(() => {});
+      return runs;
+    },
     async sandbox(req) {
       const create = sandboxCreate(req, s);
       const problems = sandboxProblems(create, s);

@@ -1,6 +1,8 @@
+import { join } from "node:path";
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { handToSandbox } from "../../../agent-launcher/runs.js";
 import { requireApps, resolveAppPath } from "./_shared.js";
 
 /** Build an app directory in place: what the builder runs before
@@ -19,6 +21,8 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const dir = await resolveAppPath(ctx, cfg.path);
-    return requireApps(ctx.services).build(dir, cfg.name ? { name: cfg.name } : undefined);
+    const out = await requireApps(ctx.services).build(dir, cfg.name ? { name: cfg.name } : undefined);
+    await handToSandbox(join(dir, "dist")); // container mode: the run's sandbox may build it again
+    return out;
   },
 });

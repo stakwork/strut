@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
+import { handToSandbox } from "../agent-launcher/runs.js";
 import type { ArtifactsCapability } from "../capabilities.js";
 import type { RunAttachment } from "../core.js";
 
@@ -223,11 +224,15 @@ export async function saveRunAttachments(
 ): Promise<RunAttachment[]> {
   const taken = new Set<string>();
   const saved: RunAttachment[] = [];
+  let written: string | undefined;
   for (const a of list) {
     const path = `attachments/${freeName(a.name, taken)}`;
-    await artifacts.write(runId, path, a.bytes);
+    written = await artifacts.write(runId, path, a.bytes);
     saved.push({ name: a.name, mediaType: a.mediaType, size: a.bytes.length, path });
   }
+  // Container mode: the run's sandbox user's, like every file strut writes
+  // into a folder a sandbox mounts (plans/agent-containers.md §2.3).
+  if (written) await handToSandbox(dirname(written));
   return saved;
 }
 

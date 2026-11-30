@@ -47,7 +47,8 @@ export default defineStep({
     const cancel = cancelSignal(ctx);
     try {
       const res = await git(shellOf(ctx), ["ls-remote", "--symref", r.url, "HEAD"], {
-        cwd: tmpdir(),
+        // In container mode git runs in the run's sandbox: in its folder.
+        cwd: ctx.sandbox?.folders[0] ?? tmpdir(),
         timeoutMs: cfg.timeoutMs,
         signal: cancel.signal,
         ...access,

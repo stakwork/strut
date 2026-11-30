@@ -76,6 +76,7 @@ export { buildRegistryTools, expandAgentTools, holdSubAgent, maskDeep, missingRe
 // shared with the chat builder's bash tool.
 
 import { runCmd, runShellProcess, killGroups, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
+import { cwdProblem } from "../../agent-launcher/shape.js";
 /** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
  *  here because it is part of the agent step's tested surface. */
 export { maskSecretValues } from "../../shell.js";
@@ -1241,6 +1242,10 @@ const agentStep = defineStep({
     const artifacts = (ctx?.services as { artifacts?: ArtifactsCapability } | undefined)?.artifacts;
     if (!cfg.cwd && !(artifacts && ctx?.runId)) throw new Error("agent: no artifacts capability in ctx.services — set `cwd`");
     const cwd = cfg.cwd || (await artifacts!.dir(ctx!.runId));
+    // Container mode: the run's sandbox mounts the run's folder and its
+    // job's, nothing else, so a host's own checkout is refused (§2.3).
+    const outside = ctx?.sandbox ? cwdProblem(cwd, ctx.sandbox.folders) : null;
+    if (outside) throw new Error(`agent: ${outside}: in container mode an agent works in its run's or its job's folder`);
 
     if (cfg.session !== undefined) {
       const problem = idProblem(cfg.session);
@@ -1347,8 +1352,11 @@ const agentStep = defineStep({
     if (cfg.sshKeys.length && process.platform !== "win32") {
       const secrets = (ctx?.services as { secrets?: SecretsCapability } | undefined)?.secrets;
       if (!secrets) throw new Error("agent: sshKeys requires the secrets capability (ctx.services.secrets)");
-      const sshAgent = await serveSshAgent(async () =>
-        (await Promise.all(cfg.sshKeys.map((name: string) => secrets.get(name)))).filter((v): v is string => !!v),
+      // In container mode its socket is in the run's socket folder, which the
+      // sandbox mounts (plans/agent-containers.md §4).
+      const sshAgent = await serveSshAgent(
+        async () => (await Promise.all(cfg.sshKeys.map((name: string) => secrets.get(name)))).filter((v): v is string => !!v),
+        ctx?.sandbox ? { dir: ctx.sandbox.sockets } : {},
       );
       ctx?.onRunEnd?.(() => sshAgent.close());
       bashEnv["SSH_AUTH_SOCK"] = sshAgent.socket;

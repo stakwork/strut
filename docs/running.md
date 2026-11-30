@@ -54,8 +54,14 @@ STRUT_TEST_S3_ENDPOINT=http://localhost:9100 STRUT_TEST_S3_BUCKET=strut-test STR
 # socket or /var/run/docker.sock. Skipped unless STRUT_TEST_DOCKER=1. It uses
 # strut's image when one is local (ghcr.io/stakwork/strut:*), otherwise
 # node:22-bookworm-slim (pulled when missing), says which, logs its timings,
-# and removes every sandbox and volume it made.
+# and removes every sandbox and volume it made. Also container mode's runs
+# (runs.live.test.ts): exec, bash, a child run, the walls, the boot sweep.
 npm run test:docker
+# The same runs with strut in a container of its own image, as root, its data
+# in a volume, as on a box: the owner hand-off and the SSH agent's socket,
+# which Docker Desktop can't carry from a Mac. This checkout's src/ over the
+# image's (STRUT_SANDBOX_IMAGE, default ghcr.io/stakwork/strut:stable).
+npm run test:docker:linux
 
 # Speech-to-text live test — needs the sherpa addon (optionalDependency,
 # installed by `npm install` on supported platforms) and downloads the 57 MB

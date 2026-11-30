@@ -1,0 +1,323 @@
+import { after, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { buildAuthoringCapability } from "../authoring.js";
+import { createStrut } from "../createStrut.js";
+import { WorkspaceManager } from "../workspace.js";
+import { fileArtifactsCapability, shellCapability, type ShellCapability } from "../capabilities.js";
+import { defineStep, flow, step, type StepRegistry } from "../core.js";
+import { jobRoot, removeJobRepo } from "../jobs.js";
+import { RunController } from "../run-control.js";
+import { runWorkflow } from "../runner.js";
+import { startLocal } from "../shell.js";
+import { cacheFor, cachePath, parseRepo } from "../steps/lib/git/_shared.js";
+import { createRegistry } from "../steps/registry.js";
+import { MemoryRunStore } from "../store.js";
+import type { Launcher } from "./launcher.js";
+import { launcherMode, launcherSettings, sandboxRule } from "./runs.js";
+import type { LauncherSettings, SandboxRequest } from "./shape.js";
+
+/**
+ * Container mode in the run (plans/agent-containers.md §2.2), offline: the
+ * rule over a fake launcher whose "sandbox" starts its programs as local
+ * children. What Docker does is the live suite's (runs.live.test.ts).
+ */
+
+/** A launcher that records each sandbox it is asked for and each program
+ *  started in one, or refuses with `fail`. */
+function fakeLauncher(fail?: string) {
+  const made: SandboxRequest[] = [];
+  const removed: string[] = [];
+  const started: Array<{ run: string; cmd: string; cwd: string }> = [];
+  const launcher: Launcher = {
+    async sandbox(req) {
+      made.push(req);
+      if (fail) throw new Error(fail);
+      return {
+        name: `strut-sandbox-${req.run}`,
+        folders: [],
+        start: (p) => {
+          started.push({ run: req.run, cmd: p.cmd, cwd: p.cwd });
+          return startLocal(p);
+        },
+        remove: async () => void removed.push(req.run),
+      };
+    },
+    async sweep() {
+      return [];
+    },
+  };
+  return { launcher, made, removed, started };
+}
+
+const noop = defineStep({ type: "test/noop", input: z.any(), output: z.any(), async run() {
+  return 1;
+} });
+const boom = defineStep({ type: "test/boom", input: z.any(), output: z.any(), async run() {
+  throw new Error("boom");
+} });
+/** Reads the shell's failure as a result, as an agent's bash does. */
+const swallow = defineStep({ type: "test/swallow", input: z.any(), output: z.any(), async run(_cfg, ctx) {
+  const shell = (ctx.services as { shell: ShellCapability }).shell;
+  return shell({ cmd: "true", cwd: ctx.sandbox!.folders[0]! }).then(
+    () => "ran",
+    (e: Error) => `swallowed: ${e.message}`,
+  );
+} });
+let afterSwallow = 0;
+const counted = defineStep({ type: "test/counted", input: z.any(), output: z.any(), async run() {
+  afterSwallow++;
+  return afterSwallow;
+} });
+/** Cancels its own run, as a person's cancel would. */
+let cancelWith: RunController | undefined;
+const cancel = defineStep({ type: "test/cancel", input: z.any(), output: z.any(), async run(_cfg, ctx) {
+  cancelWith!.cancel();
+  await ctx.control?.checkpoint();
+  return 1;
+} });
+
+const echo = (id: string) => step(id, "exec", { cmd: "sh", args: ["-c", "pwd"] });
+
+describe("STRUT_AGENT_LAUNCHER", () => {
+  it("unset is local mode, docker is container mode, anything else is refused", () => {
+    assert.equal(launcherMode({}), "local");
+    assert.equal(launcherMode({ STRUT_AGENT_LAUNCHER: "" }), "local");
+    assert.equal(launcherMode({ STRUT_AGENT_LAUNCHER: " docker " }), "docker");
+    assert.throws(() => launcherMode({ STRUT_AGENT_LAUNCHER: "/run/strut/launcher.sock" }), /not a mode.*socket is not supported yet/);
+    assert.throws(() => launcherMode({ STRUT_AGENT_LAUNCHER: "podman" }), /not a mode/);
+  });
+
+  it("the launcher's settings: Docker's Unix socket, strut's image, the custom steps folder", () => {
+    const s = launcherSettings("/data", {});
+    assert.equal(s.socketPath, "/var/run/docker.sock");
+    assert.equal(s.image, "ghcr.io/stakwork/strut:stable");
+    assert.equal(s.stepsDir, "/data/steps/custom");
+    assert.equal(launcherSettings("/data", { DOCKER_HOST: "unix:///run/user/1000/docker.sock" }).socketPath, "/run/user/1000/docker.sock");
+    assert.equal(launcherSettings("/data", { STRUT_SANDBOX_IMAGE: "ghcr.io/stakwork/strut:abc123" }).image, "ghcr.io/stakwork/strut:abc123");
+    assert.throws(() => launcherSettings("/data", { DOCKER_HOST: "tcp://10.0.0.1:2375" }), /Unix socket/);
+  });
+});
+
+describe("a sandbox for each run (container mode, a fake launcher)", () => {
+  let dir: string;
+  let registry: StepRegistry;
+  let settings: LauncherSettings;
+  before(async () => {
+    registry = await createRegistry([noop, boom, swallow, counted, cancel]);
+  });
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "strut-runs-"));
+    settings = launcherSettings(join(dir, "data"), {});
+  });
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const bag = (launcher: Launcher) => ({
+    shell: shellCapability(),
+    artifacts: fileArtifactsCapability(join(settings.dataDir, "artifacts")),
+    dataDir: settings.dataDir,
+    sandboxFor: sandboxRule(launcher, settings),
+  });
+
+  it("a run that starts no program has none", async () => {
+    const fake = fakeLauncher();
+    const res = await runWorkflow(flow("no-programs", { input: z.any(), steps: [step("a", "test/noop", {})] }), {}, registry, { services: bag(fake.launcher) });
+    assert.equal(res.status, "success");
+    assert.deepEqual(fake.made, []);
+  });
+
+  it("its programs start in its own sandbox, made once on its job and person, removed when it ends", async () => {
+    const fake = fakeLauncher();
+    const services = bag(fake.launcher);
+    const res = await runWorkflow(flow("two-programs", { input: z.any(), steps: [echo("a"), echo("b")] }), {}, registry, {
+      services,
+      job: "review/42",
+      actor: "ann@example.com",
+    });
+    assert.equal(res.status, "success", JSON.stringify(res.error));
+    assert.deepEqual(fake.made, [{ run: res.runId, job: "review/42", person: "ann@example.com" }]);
+    assert.deepEqual(fake.started.map((s) => s.run), [res.runId, res.runId]);
+    assert.deepEqual(fake.removed, [res.runId]);
+    // The launcher's run folder is where the run's artifacts are.
+    const runFolder = await services.artifacts.dir(res.runId);
+    assert.equal(fake.started[0]!.cwd, runFolder);
+    assert.equal(runFolder, join(settings.dataDir, "artifacts", res.runId));
+    // Docker mounts only what exists: the job's folder is made.
+    assert.ok(existsSync(jobRoot(settings.dataDir, "review/42")));
+  });
+
+  it("a public run gets no person's home", async () => {
+    const fake = fakeLauncher();
+    await runWorkflow(flow("public", { input: z.any(), steps: [echo("a")] }), {}, registry, { services: bag(fake.launcher), actor: "visitor:abc", origin: "public" });
+    assert.equal(fake.made[0]!.person, undefined);
+  });
+
+  it("is removed however the run ends: an error, a cancel", async () => {
+    const fake = fakeLauncher();
+    const failed = await runWorkflow(flow("fails", { input: z.any(), steps: [echo("a"), step("b", "test/boom", {})] }), {}, registry, { services: bag(fake.launcher) });
+    assert.equal(failed.status, "error");
+    cancelWith = new RunController("c1", "cancels");
+    const cancelled = await runWorkflow(flow("cancels", { input: z.any(), steps: [echo("a"), step("b", "test/cancel", {})] }), {}, registry, {
+      runId: "c1",
+      services: bag(fake.launcher),
+      controller: cancelWith,
+    });
+    assert.equal(cancelled.status, "cancelled");
+    assert.deepEqual(fake.removed, [failed.runId, "c1"]);
+  });
+
+  it("one that can't start fails the run with no_sandbox:, and nothing starts locally", async () => {
+    const fake = fakeLauncher("docker POST /containers/create: 404 No such image: ghcr.io/stakwork/strut:stable");
+    const res = await runWorkflow(flow("no-image", { input: z.any(), steps: [echo("a")] }), {}, registry, { services: bag(fake.launcher) });
+    assert.equal(res.status, "error");
+    assert.match(res.error!.message, /^no_sandbox: docker POST \/containers\/create: 404 No such image/);
+    assert.deepEqual(fake.started, []);
+  });
+
+  it("a step that reads the failure as a result still fails the run, which stops at its next checkpoint", async () => {
+    const fake = fakeLauncher("docker POST /containers/create: 500 the daemon is down");
+    afterSwallow = 0;
+    const res = await runWorkflow(
+      flow("swallows", { input: z.any(), steps: [step("a", "test/swallow", {}), step("b", "test/counted", {})] }),
+      {},
+      registry,
+      { runId: "s1", services: bag(fake.launcher), controller: new RunController("s1", "swallows") },
+    );
+    assert.equal(res.status, "error");
+    assert.match(res.error!.message, /^no_sandbox: .*the daemon is down/);
+    assert.equal(afterSwallow, 0, "the run was stopped before its next step");
+  });
+
+  it("a child run gets a sandbox of its own, on the same job and person, gone when it ends", async () => {
+    const fake = fakeLauncher();
+    const services: Record<string, unknown> = bag(fake.launcher);
+    services["authoring"] = buildAuthoringCapability({ workspace: undefined as never, store: new MemoryRunStore(), getRegistry: async () => registry, services });
+    const res = await runWorkflow(
+      flow("parent", {
+        input: z.any(),
+        steps: [echo("own"), step("child", "meta/run-step", { type: "exec", config: { cmd: "sh", args: ["-c", "pwd"] } })],
+      }),
+      {},
+      registry,
+      { services, job: "review/42", actor: "ann@example.com" },
+    );
+    assert.equal(res.status, "success", JSON.stringify(res.error));
+    assert.equal(fake.made.length, 2);
+    const child = fake.made[1]!;
+    assert.notEqual(child.run, res.runId);
+    assert.deepEqual({ job: child.job, person: child.person }, { job: "review/42", person: "ann@example.com" });
+    assert.deepEqual(fake.removed, [child.run, res.runId], "the child's goes when the child ends");
+    assert.equal(fake.started[1]!.cwd, join(settings.dataDir, "artifacts", child.run), "in its own run folder");
+  });
+
+  it("a program may start only in the sandbox's folders", async () => {
+    const fake = fakeLauncher();
+    const res = await runWorkflow(flow("outside", { input: z.any(), steps: [step("a", "exec", { cmd: "pwd", cwd: dir })] }), {}, registry, { services: bag(fake.launcher) });
+    assert.equal(res.status, "error");
+    assert.match(res.error!.message, /is not inside a mounted folder/);
+    assert.deepEqual(fake.made, []);
+  });
+
+  it("the agent step refuses a working directory outside them (a host's own checkout)", async () => {
+    const fake = fakeLauncher();
+    const res = await runWorkflow(
+      flow("agent-outside", { input: z.any(), steps: [step("a", "agent", { cwd: dir, system: "sys", prompt: "go", model: "claude-sonnet-4-5" })] }),
+      {},
+      registry,
+      { services: bag(fake.launcher) },
+    );
+    assert.equal(res.status, "error");
+    assert.match(res.error!.message, /agent: working directory .* is not inside a mounted folder: in container mode an agent works in its run's or its job's folder/);
+  });
+
+  it("a stop asked for before the sandbox is there reaches the program; none starts after the run's end", async () => {
+    const fake = fakeLauncher();
+    const box = sandboxRule(fake.launcher, settings)({ run: "r1" });
+    mkdirSync(box.folders[0]!, { recursive: true });
+    const p = box.start({ cmd: "sleep", args: ["30"], cwd: box.folders[0]! });
+    p.kill("SIGKILL");
+    assert.deepEqual(await p.exit, { code: null, signal: "SIGKILL" });
+    await box.remove();
+    assert.throws(() => box.start({ cmd: "true", args: [], cwd: box.folders[0]! }), /^Error: no_sandbox: the run has ended/);
+    assert.deepEqual(fake.removed, ["r1"]);
+  });
+});
+
+describe("git in container mode", () => {
+  it("git/checkout keeps a remote's cache in the folder its working copy is in", () => {
+    const r = parseRepo("https://github.com/stakwork/strut");
+    const root = "/data/jobs/review%2F42";
+    assert.equal(cacheFor({ sandbox: { folders: [], sockets: "" } } as never, "/data", root, r), `${root}/.git-cache/github.com/stakwork/strut.git`);
+    assert.equal(cacheFor({} as never, "/data", root, r), cachePath("/data", r));
+  });
+
+  it("the job sweep removes such a cache with its working copy and runs no git", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-git-"));
+    try {
+      const root = join(dir, "jobs", "review");
+      const cache = join(root, ".git-cache", "github.com", "stakwork", "strut.git");
+      mkdirSync(join(root, "strut"), { recursive: true });
+      mkdirSync(cache, { recursive: true });
+      writeFileSync(join(cache, "HEAD"), "ref: refs/heads/main\n");
+      writeFileSync(join(root, "notes.md"), "kept\n");
+      const calls: unknown[] = [];
+      await removeJobRepo(async (req) => (calls.push(req), { code: 0, signal: null, stdout: "", stderr: "", truncated: false, timedOut: false, durationMs: 0 }), join(root, "strut"), cache);
+      assert.deepEqual(calls, []);
+      assert.equal(existsSync(join(root, "strut")), false);
+      assert.equal(existsSync(join(root, ".git-cache")), false, "its empty folders go too");
+      assert.equal(existsSync(join(root, "notes.md")), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("createStrut in container mode", () => {
+  const withEnv = async (env: Record<string, string>, body: () => Promise<void>) => {
+    const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    try {
+      await body();
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+  const boot = (dir: string) =>
+    createStrut({ workspace: new WorkspaceManager(dir), dataDir: dir, serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, job: false, orchestrator: false, builder: false, autoResume: false });
+
+  it("a value it doesn't know stops the boot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-boot-"));
+    try {
+      await withEnv({ STRUT_AGENT_LAUNCHER: "podman" }, () => assert.rejects(boot(dir), /STRUT_AGENT_LAUNCHER="podman" is not a mode/));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("puts the rule in the bag: a run's exec asks Docker, and fails no_sandbox: when it isn't there, never a local spawn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-boot-"));
+    const marker = join(dir, "spawned-locally");
+    try {
+      await withEnv({ STRUT_AGENT_LAUNCHER: "docker", DOCKER_HOST: `unix://${join(dir, "no-docker.sock")}` }, async () => {
+        const strut = await boot(dir);
+        try {
+          assert.equal(typeof (strut.services as { sandboxFor?: unknown }).sandboxFor, "function");
+          const res = await strut.run(flow("boot-exec", { input: z.any(), steps: [step("x", "exec", { cmd: "touch", args: [marker] })] }), {});
+          assert.equal(res.status, "error");
+          assert.match(res.error!.message, /^no_sandbox: .*no-docker\.sock/);
+          assert.equal(existsSync(marker), false);
+        } finally {
+          await strut.close();
+        }
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

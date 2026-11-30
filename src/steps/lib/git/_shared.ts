@@ -28,6 +28,7 @@ import type { StepContext } from "../../../core.js";
 import { withLock } from "../../../jobs.js";
 import { gitLocalOf, gitTokens, gitVia, shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability, type ShellResult, type StrutCapabilities } from "../../../capabilities.js";
 import { tokenHost } from "../../../git-hosts.js";
+import { handToSandbox } from "../../../agent-launcher/runs.js";
 
 // One writer per cache: the same in-process lock the job directory uses
 // (jobs.ts) — two runs of one repository fetch and add worktrees one after
@@ -133,6 +134,20 @@ export function parseRepo(raw: string): RepoRef {
  *  `<dataDir>/repos/<host>/<owner>/<name>.git`. */
 export function cachePath(dataDir: string, r: RepoRef): string {
   return join(dataDir, "repos", r.host, r.owner, `${r.name}.git`);
+}
+
+/** Where a run's sandbox keeps a remote's cache: in the folder the working
+ *  copy is made in (`<root>/.git-cache/<host>/<owner>/<name>.git`). */
+export const SANDBOX_CACHE_DIR = ".git-cache";
+
+/** The cache git/checkout uses for `r`, its working copy made in `root`:
+ *  the shared one under `<dataDir>/repos/`, or, in container mode, one in
+ *  `root` itself. There git runs in the run's sandbox, which mounts `root`
+ *  and nothing of strut's own, and a worktree's `.git` points at its cache.
+ *  A cache two people's runs shared would also let one plant a hook that
+ *  runs in the other's (plans/agent-containers.md §4). */
+export function cacheFor(ctx: GitCtx, dataDir: string, root: string, r: RepoRef): string {
+  return ctx.sandbox ? join(root, SANDBOX_CACHE_DIR, r.host, r.owner, `${r.name}.git`) : cachePath(dataDir, r);
 }
 
 /** Where a run's working copies live when the bag has no `artifacts`
@@ -301,7 +316,9 @@ async function trackRemoteBranches(shell: ShellCapability, cacheDir: string, url
  *  and its tags. `--prune` drops what the remote deleted — under origin/,
  *  never a branch an agent made. Run it under the cache's lock. */
 export async function fetchCache(shell: ShellCapability, cacheDir: string, url: string, o: Omit<GitOpts, "cwd">): Promise<void> {
-  await mkdir(dirname(cacheDir), { recursive: true });
+  // In container mode git, in the run's sandbox, makes the cache in it.
+  const made = await mkdir(dirname(cacheDir), { recursive: true });
+  if (made) await handToSandbox(made);
   if (!existsSync(join(cacheDir, "HEAD"))) {
     await rm(cacheDir, { recursive: true, force: true }); // a half-made cache
     await gitOk(shell, ["init", "--bare", "--quiet", cacheDir], { cwd: dirname(cacheDir), ...o });
