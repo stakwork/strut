@@ -1,6 +1,7 @@
 # A box's Jamie: deliverables as cards in a tribe
 
-> **Status (2026-11-30): proposed. Nothing is built.**
+> **Status (2026-11-30): proposed. Built: work item 1, `base` on
+> `PUT /hosts/me` (stakwork/strut#965); items 2–4 are not.**
 >
 > - **Written against:** strut `main` @229626b2, stakwork/sphinx `master`
 >   @1399ca7d, stakwork/peel `main` @efdd5fb7, stakwork/peel-android
