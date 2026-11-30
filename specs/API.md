@@ -1551,6 +1551,18 @@ one rule holds for files, jobs and proposals (plans/proposal-links.md). The
 plain `peer` scope decides none (`403`) and sees none, by id (`404`) or in a
 list. A repeat decide is still `409` with the record.
 
+A **host key** (`host`, §13.4) sees the proposals made in its OWN
+conversations: those whose `by.conversation` (else `by.session`) is under
+`host/<its name>/` — by id, in `GET /proposals` and on `GET
+/proposals/changes`, with or without an `x-strut-account`. They are the ones
+it decides as their person, and its turns' `run.end` already carries their
+briefs. It follows them to tell the people in its conversation how one ended
+wherever it was decided: by a reply there, with the person's own token (Peel)
+or in the Jamie app (stakwork/peel `docs/box-proposals.md` §3). Another
+host's, a person's or one made in no conversation it never sees (`404` by
+id, left out of a list and the feed). Deciding is unchanged: as the person
+the proposal was made for, only in its own conversations.
+
 **Only an admin accepts some** (`approver: "admin"`, plans/member-rights.md).
 A step may say that only an ADMIN of this strut accepts a proposal of it
 (`StepDef.approver`; `package/install` says it: installing a package is an
@@ -1590,9 +1602,9 @@ lines).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[] }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own) |
-| GET    | `/proposals/changes?cursor=&wait=&limit=` | `{ cursor, reset?, more?, events: [{ event: "created" \| "decided" \| "applied" \| "failed", id, status, kind: "tool" \| "step", title, summary?, actor?, at }] }` — what happened to proposals after a cursor (`plans/live-feeds.md`, "Proposal feed"; the `proposal/changes` step is the same read), for a reader that would otherwise poll the list: one event per change, oldest first, never folded — `decided` is an accept or a reject (`status` says which), then `applied` or `failed`. The envelope only: title and summary cut at 200 chars, never the input, rationale, card or result — read the record by id. `actor` is the proposer on `created`, the decider after. Scoped like the list: the deployment key every event, a person token its own threads', the plain peer key none. The last 1 000 events, in memory. `cursor` (`since` also accepted), `wait` (at most 55 000) and `reset` as `GET /jobs/:id/updates`; `limit` at most 200 (`more: true`, read again from `cursor`) |
-| GET    | `/proposals/:id` | one record (a person token: any, by its id); 404 |
+| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[] }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own; a host key: its own conversations') |
+| GET    | `/proposals/changes?cursor=&wait=&limit=` | `{ cursor, reset?, more?, events: [{ event: "created" \| "decided" \| "applied" \| "failed", id, status, kind: "tool" \| "step", title, summary?, actor?, at }] }` — what happened to proposals after a cursor (`plans/live-feeds.md`, "Proposal feed"; the `proposal/changes` step is the same read), for a reader that would otherwise poll the list: one event per change, oldest first, never folded — `decided` is an accept or a reject (`status` says which), then `applied` or `failed`. The envelope only: title and summary cut at 200 chars, never the input, rationale, card or result — read the record by id. `actor` is the proposer on `created`, the decider after. Scoped like the list: the deployment key every event, a person token its own threads', a host key its own conversations', the plain peer key none. The last 1 000 events, in memory. `cursor` (`since` also accepted), `wait` (at most 55 000) and `reset` as `GET /jobs/:id/updates`; `limit` at most 200 (`more: true`, read again from `cursor`) |
+| GET    | `/proposals/:id` | one record (a person token: any, by its id; a host key: one of its own conversations'); 404 |
 | GET    | `/workflows/:name/runs/:runId/proposals` | `{ workflow, runId, proposals: [{ id, step, title, summary?, card?, approver?, status, url, rationale?, createdAt, decidedAt? }] }` — what the run proposed, the `run.end` field's twin (`CALLBACKS.md` §6) |
 | POST   | `/proposals/:id/decide` | `{ action: "accept" \| "reject", input?: object, reason?: string }` → the record after the decision. `accept` merges `input` (one level) onto the proposal's, re-parses with the step's schema (400, still pending, when it does not fit), records the decision, runs the step under a minimal context (the decider — the request's actor — as `ctx.actor`, the proposing run's principal binding its secrets, its job, the registry), and records `result`. `reject` records `reason`, runs nothing. 403 `admin_required:`, still pending, for an `accept` of a proposal only an admin accepts (`approver: "admin"`) by anything but full scope. 409 with the record once decided (`failed` may be accepted again); 409 too, still pending, while a proposal its step waits for (`StepDef.after`: `meta/set-automation` waits for a pending `meta/publish-workflow` of its workflow) is pending; 400 for a step no longer in the registry; 404 |
 
@@ -1937,6 +1949,7 @@ reads included.
 | ------ | ---- | ------- | ----------- |
 | POST   | `/workflows/:name/run` | a linked person | A turn of a CONVERSATION workflow (one with `params.wake`) on the host's own conversation: `input.session` under `host/<name>/`. With `input`, `wake`, `callback` and `attachments` alone: `params`, `paramOverrides`, `runId`, `settings`, `conversation`, `branch`, `job`, `title`, `mcp` and `jobCallback` are `403`. `run.start` records `origin: "host"` and `host: "<name>"`; strut wakes it like a person's turn (§9.1). Never an admin's: a step only an admin accepts proposes nothing in it (`admin_required:`), nor in the jobs and wakes it starts. Its agents' sessions open under `host/<name>/` |
 | GET    | `/conversations/item?id=` | — | One of the host's own conversations (`host/<name>/…`), whoever spoke in it; any other id is `404` (§9.1) |
+| GET    | `/proposals`, `/proposals/:id`, `/proposals/changes` | — | The proposals made in the host's own conversations (`by.conversation`, else `by.session`, under `host/<name>/`), whoever they were made for: listed, by id, and on the feed, as §12 reads them. Any other proposal is `404` by id and left out of the list and the feed. How the host learns a proposal it posted was decided elsewhere (with the person's own token, or in the Jamie app) |
 | POST   | `/proposals/:id/decide` | a linked person | A proposal made in one of the host's conversations, decided as the person it was made for (anyone else `403`, a proposal elsewhere `404`), never as an admin |
 | PUT    | `/hosts/me` | — | `{ account, hook }` → `200 { name, account, at, base? }`: who the host is on its medium (`account`, its own key, bare or as `<kind>:<key>` of its own kind; handed to Peel with each place, `POST /people/places`) and where strut nudges it when its places change and hands it a workflow's post in one (`hook`, an http(s) URL of at most 2,000 characters; "Posts in a place", below). Kept in `people.db`; the latest wins. `base` is strut's public address for the host to link back to: `STRUT_PUBLIC_URL` without its trailing `/`, the `url` a link challenge names (so it equals the address Peel is linked to). Without `STRUT_PUBLIC_URL` there is none, never the request's origin: a host reaches strut on the box network (`plans/tribe-cards-from-a-box.md` §1). `400` for an account or hook that is not one. The Sphinx daemon sends it at every start |
 | GET    | `/hosts/places` | — | `{ places: Place[] }`: the host's places, every linker's, the oldest first, each with `linkerName` (below) |

@@ -277,7 +277,8 @@ container in the compose (strut and any service that registers steps).
   warning) gives each host a token; a request carrying one is scope `host`
   (`scopeFromKey`, and createStrut's `resolveScope` before a host hook, as a
   member's session is). The gate passes it `HOST_ROUTES` alone — `POST
-  /workflows/:name/run`, `GET /conversations/item`, `POST
+  /workflows/:name/run`, `GET /conversations/item`, `GET /proposals`, `GET
+  /proposals/:id`, `GET /proposals/changes`, `POST
   /proposals/:id/decide`, `PUT /hosts/me`, `GET /hosts/places` and `DELETE
   /hosts/places/:key` ("Linked places" below), and `POST /mcp` (below) —
   and 403s every other route, reads included
@@ -295,7 +296,15 @@ container in the compose (strut and any service that registers steps).
   `origin: "host"` and so for the jobs and wakes it starts, and
   `decideProposal` takes `host` like a person token — only the proposal's
   own person decides, `admin` false; the decide route first holds the
-  proposal to a conversation under the host's namespace. A host's
+  proposal to a conversation under the host's namespace. It READS those
+  same proposals, and no others (proposals.ts `visibleTo` for scope `host`,
+  its name from `hostCalls` as `opts.host`): a proposal whose thread
+  (`by.conversation`, else `by.session`) is under `host/<name>/`, by id, in
+  a list and on the feed, with or without an account named. Their briefs
+  already ride its turns' `run.end`; the feed is how it learns of a
+  decision made with the person's own token (Peel) or in the Jamie app, to
+  post the outcome where it was asked (stakwork/peel
+  `docs/box-proposals.md` §3). A host's
   conversation is continued by it alone: `continuesFor` and the app door's
   job-turn check refuse `host/…` with `conversation_hosted:`, and the
   conversation index gives such an id no owner (an actor named `host` owns

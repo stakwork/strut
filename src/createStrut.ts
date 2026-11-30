@@ -3091,14 +3091,16 @@ export async function createStrut<TServices = unknown>(
   const visitorMay = (method: string, path: string) =>
     VISITOR_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
   /** What a HOST key may call (plans/jamie-in-tribes.md §5.1): a turn of
-   *  one of its own conversations, as the person it names, read back; a
-   *  proposal made there, decided as that person; who and where it is, and
-   *  its places (§5.4); and the tools an app's `hosts:` lets it call, on
-   *  `POST /mcp` (plans/people-and-hosts.md §3). No other read, no
-   *  publishing, no secret, no other session. */
+   *  one of its own conversations, as the person it names, read back; the
+   *  proposals made there, read (by id, listed, followed on the feed:
+   *  `visibleTo` keeps them to its own) and decided as that person; who and
+   *  where it is, and its places (§5.4); and the tools an app's `hosts:`
+   *  lets it call, on `POST /mcp` (plans/people-and-hosts.md §3). No other
+   *  read, no publishing, no secret, no other session. */
   const HOST_ROUTES: Array<[method: string, path: RegExp]> = [
     ["POST", /^\/workflows\/[^/]+\/run$/],
     ["GET", /^\/conversations\/item$/],
+    ["GET", /^\/proposals(?:\/[^/]+)?$/],
     ["POST", PROPOSAL_DECIDE],
     ["PUT", /^\/hosts\/me$/],
     ["GET", /^\/hosts\/places$/],
@@ -3145,7 +3147,7 @@ export async function createStrut<TServices = unknown>(
     const host = hostOf(c);
     if (host) {
       if (!hostMay(c.req.method, path)) {
-        return c.json({ error: "forbidden: a host key launches turns of its own conversations as the person it names, reads them, decides their proposals, says who it is and reads its places, and calls the tools an app lets it call (POST /mcp) — nothing else" }, 403);
+        return c.json({ error: "forbidden: a host key launches turns of its own conversations as the person it names, reads them and their proposals, decides those proposals, says who it is and reads its places, and calls the tools an app lets it call (POST /mcp) — nothing else" }, 403);
       }
       const raw = c.req.header(ACCOUNT_HEADER);
       const account = raw === undefined ? undefined : parseAccount(raw);
@@ -7196,9 +7198,18 @@ export async function createStrut<TServices = unknown>(
   // A gated tool call's record, and the person's door onto it. Reads list
   // the records; `decide` applies the step in code (never a model turn).
   // The actor of the decide request is recorded as who decided. A person
-  // token's lists are its own; by id it reads any (`visibleTo`).
+  // token's lists are its own; by id it reads any (`visibleTo`). A host
+  // key reads, by id, in a list and on the feed, those of its own
+  // conversations (`host/<name>/…`), the ones it decides.
 
   const proposalsDir = proposalsRoot(dataDir);
+  /** Who reads proposals here (`visibleTo`): the scope, the actor, and a
+   *  host key's name, read by the gate (`hostCalls`). */
+  const proposalViewer = async (c: Context): Promise<{ scope: Scope; actor?: string; host?: string }> => {
+    const actor = await resolveActor(c);
+    const host = hostCalls.get(c.req.raw)?.host;
+    return { scope: await scopeOf(c), ...(actor ? { actor } : {}), ...(host ? { host } : {}) };
+  };
   const STATUSES: ReadonlySet<string> = new Set(["pending", "accepted", "rejected", "applied", "failed"]);
   /** A person's decision, applied in code: the route's, and `proposal/decide`'s
    *  (a first-party page's, plans/jamie-app.md §3) through the bag. */
@@ -7218,12 +7229,11 @@ export async function createStrut<TServices = unknown>(
     if (status !== undefined && !STATUSES.has(status)) return c.json({ error: `status must be one of ${[...STATUSES].join(", ")}` }, 400);
     const limitQ = c.req.query("limit");
     if (limitQ !== undefined && !/^[1-9]\d*$/.test(limitQ)) return c.json({ error: "limit must be a positive integer" }, 400);
-    const scope = await scopeOf(c);
-    const actor = await resolveActor(c);
     // What this request may see is decided on the index, before the limit
-    // and before any file is read: a person token's poll reads its own.
+    // and before any file is read: a person token's poll reads its own, a
+    // host's its own conversations'.
     const proposals = await listProposals(proposalsDir, {
-      viewer: { scope, ...(actor ? { actor } : {}) },
+      viewer: await proposalViewer(c),
       limit: limitQ !== undefined ? Number(limitQ) : PROPOSAL_LIST_DEFAULT,
       ...(c.req.query("job") !== undefined ? { job: c.req.query("job") } : {}),
       ...(c.req.query("session") !== undefined ? { session: c.req.query("session") } : {}),
@@ -7242,8 +7252,7 @@ export async function createStrut<TServices = unknown>(
     const limit = Number(c.req.query("limit"));
     return c.json(
       await proposalChanges.read({
-        scope: await scopeOf(c),
-        actor: await resolveActor(c),
+        ...(await proposalViewer(c)),
         cursor: c.req.query("cursor") ?? c.req.query("since"),
         ...(wait > 0 ? { wait } : {}),
         ...(limit > 0 ? { limit: Math.min(limit, PROPOSAL_FEED_READ_MAX) } : {}),
@@ -7254,7 +7263,8 @@ export async function createStrut<TServices = unknown>(
 
   app.get("/proposals/:id", async (c) => {
     const p = await readProposal(proposalsDir, c.req.param("id"));
-    return p && visibleTo(await scopeOf(c), await resolveActor(c), p, { byId: true }) ? c.json(p) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
+    const viewer = await proposalViewer(c);
+    return p && visibleTo(viewer.scope, viewer.actor, p, { byId: true, host: viewer.host }) ? c.json(p) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
   });
 
   app.post("/proposals/:id/decide", async (c) => {
