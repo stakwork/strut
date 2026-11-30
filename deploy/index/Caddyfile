@@ -1,15 +1,18 @@
 # TLS for the package index (docker-compose.yml). Caddy fetches and
 # renews each host's certificate itself; a `*.localhost` host gets one from
-# Caddy's own CA instead.
+# Caddy's own CA instead. After a move, each site answers on its old
+# hostname too (STRUT_INDEX_OLD_SITE, PKARR_RELAY_OLD_SITE: ", <old>", or
+# empty), as it is: no redirect, which a strut's fetch or a relay client's PUT
+# may not follow.
 
-{$STRUT_INDEX_HOST} {
+{$STRUT_INDEX_HOST}{$STRUT_INDEX_OLD_SITE} {
 	reverse_proxy strut:3000 {
 		# Run tails and the chat are SSE: pass every chunk on at once.
 		flush_interval -1
 	}
 }
 
-{$PKARR_RELAY_HOST} {
+{$PKARR_RELAY_HOST}{$PKARR_RELAY_OLD_SITE} {
 	# Caddy sets X-Forwarded-For from the connection, ignoring a client's
 	# own, which is what the relay's behind_proxy rate limiting trusts.
 	reverse_proxy pkarr-relay:6881

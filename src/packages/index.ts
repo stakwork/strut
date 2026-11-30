@@ -524,6 +524,23 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     return cards.put(sealCard(next, privateKey, "index") as unknown as Catalog);
   };
 
+  // The card names where it is served (`urls`, STRUT_INDEX_URLS), so a reader
+  // that holds it follows a move. A row's change seals them in; an index told
+  // other addresses than its card names (it moved) seals them in once, as its
+  // card is next asked for.
+  let resealing: Promise<CatalogFile> | undefined;
+  const currentCard = async (): Promise<CatalogFile | undefined> => {
+    const cur = await cards.current();
+    const named = (cur?.card as unknown as IndexCatalog | undefined)?.urls ?? [];
+    if (!cur || JSON.stringify(named) === JSON.stringify(deps.urls ?? [])) return cur;
+    resealing ??= base()
+      .then(seal)
+      .finally(() => {
+        resealing = undefined;
+      });
+    return resealing;
+  };
+
   // ── the crawl ──────────────────────────────────────────────────────────
   const readState = async (prefix: string): Promise<CrawlState | undefined> => {
     try {
@@ -1008,7 +1025,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const words = q.trim();
       return words ? searchSteps(items.map((i) => ({ type: i.name, description: [i.title, i.description, i.publisher].filter(Boolean).join(" "), i })), words).map((m) => m.i) : items;
     },
-    catalog: (digest) => (digest ? cards.get(digest) : cards.current()),
+    catalog: (digest) => (digest ? cards.get(digest) : currentCard()),
     async crawl(filter = {}) {
       const all = await rows();
       const picked = Object.entries(all).filter(([prefix, row]) => (!filter.key || row.key === filter.key) && (!filter.prefix || prefix === filter.prefix));

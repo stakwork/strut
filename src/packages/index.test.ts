@@ -385,6 +385,37 @@ describe("the package index", () => {
 });
 
 
+describe("the index card's addresses", () => {
+  it("are sealed into the card again, once, when the index is told others: a moved index's readers follow it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "strut-index-urls-"));
+    try {
+      const secrets = new MemorySecretStore();
+      const at = (urls: string[]) =>
+        createPackageIndex({ secrets, dir: join(root, "index"), cache: new PackageCache(join(root, "cache")), urls, fetch: (async () => new Response("no", { status: 404 })) as typeof fetch });
+      const before = "https://index.old.example/index/catalog";
+      const moved = "https://index.new.example/index/catalog";
+      const row = { key: "y".repeat(52), urls: ["https://acme.example/packages/catalog"] };
+      await at([before]).setRow("acme", row, { crawl: false });
+      const sealed = (await at([before]).catalog())!.card as unknown as IndexCatalog;
+      assert.deepEqual(sealed.urls, [before], "told the addresses its card names: the card as it is");
+      assert.equal((await at([before]).catalog())!.card.seq, sealed.seq, "and not sealed again");
+
+      const index = at([moved, before]);
+      const [first, second] = await Promise.all([index.catalog(), index.catalog()]);
+      const card = first!.card as unknown as IndexCatalog;
+      assert.deepEqual(card.urls, [moved, before], "the new address first, the old one kept");
+      assert.ok(card.seq > sealed.seq);
+      assert.deepEqual(card.publishers, { acme: row }, "its rows as they were");
+      assert.equal(second!.card.seq, card.seq, "two reads at once seal it once");
+      assert.equal((await index.catalog())!.card.seq, card.seq, "once: the next read serves it as it is");
+      assert.deepEqual((await index.info())!.urls, [moved, before]);
+      assert.deepEqual(readCard(first!.bytes, { key: (await index.info())!.key, kind: "index" }).card.urls, [moved, before], "sealed by the index key, as any reader checks it");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a live row's Concept trees, and a read that fails", () => {
   let root: string;
   beforeEach(async () => {

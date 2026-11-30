@@ -10,7 +10,7 @@
     {
       "name": "store",
       "runtimeExecutable": "env",
-      "runtimeArgs": ["STRUT_DEV_INDEX=https://index.stakwork.ai", "npm", "--prefix", "web", "run", "dev", "--", "--port", "5183", "--strictPort"],
+      "runtimeArgs": ["STRUT_DEV_INDEX=https://index.stadeum.ai", "npm", "--prefix", "web", "run", "dev", "--", "--port", "5183", "--strictPort"],
       "port": 5183
     }
   ]

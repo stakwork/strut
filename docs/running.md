@@ -89,7 +89,7 @@ npm run dev                 # Vite on :5173, proxies API to :3000
 
 # The store front (`?store=1`) of this checkout over a deployed index's open reads
 # (web/vite.config.ts proxies `/index` there; `.claude/launch.json`'s `store` runs it on :5183):
-cd strut/web && STRUT_DEV_INDEX=https://index.stakwork.ai npm run dev   # → http://localhost:5173/?store=1
+cd strut/web && STRUT_DEV_INDEX=https://index.stadeum.ai npm run dev   # → http://localhost:5173/?store=1
 
 # Web UI (production build, served by engine)
 cd strut/web && npm run build  # outputs web/dist/
@@ -361,7 +361,7 @@ overlay: strut built from this checkout (`build: .`, `strut:local`) — for work
 
 ### `deploy/index/`
 
-a package INDEX alone (plans/marketplace.md §7, §13), run from this folder (`.env` beside it, from env.example): docker-compose.yml — the published strut image with the index role (`STRUT_INDEX=1`, fs backend, `STRUT_INDEX_URLS` from `STRUT_INDEX_HOST`) + Pkarr's own relay image (`synonymsoft/pkarr-relay`, its DHT node on UDP 6881) behind Caddy for TLS, two hostnames, compose project `strut-index`; no Neo4j, no browser, no lab — the box that holds the index key every strut's defaults name. Caddyfile (one site per hostname; SSE flushed), pkarr-relay.toml (cache on its volume, rate limits `behind_proxy` since only Caddy reaches its HTTP side)
+a package INDEX alone (plans/marketplace.md §7, §13), run from this folder (`.env` beside it, from env.example): docker-compose.yml — the published strut image with the index role (`STRUT_INDEX=1`, fs backend, `STRUT_INDEX_URLS` from `STRUT_INDEX_HOST`) + Pkarr's own relay image (`synonymsoft/pkarr-relay`, its DHT node on UDP 6881) behind Caddy for TLS, two hostnames, compose project `strut-index`; no Neo4j, no browser, no lab — the box that holds the index key every strut's defaults name. Caddyfile (one site per hostname, each also on its old hostname after a move: `STRUT_INDEX_OLD_HOST`, `PKARR_RELAY_OLD_HOST`, served as they are, and the catalog's `STRUT_INDEX_URLS` lists both; SSE flushed), pkarr-relay.toml (cache on its volume, rate limits `behind_proxy` since only Caddy reaches its HTTP side). Stakwork's runs at index.stadeum.ai and relay.stadeum.ai, index.stakwork.ai and relay.stakwork.ai kept (2026-11-30)
 
 ### `deploy/voice/`
 

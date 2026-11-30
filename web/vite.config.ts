@@ -12,7 +12,7 @@ const sseConfigure = (proxy: any) => {
   });
 };
 
-// `STRUT_DEV_INDEX=https://index.stakwork.ai npm run dev`: the store front
+// `STRUT_DEV_INDEX=https://index.stadeum.ai npm run dev`: the store front
 // (`?store=1`) of this checkout over a deployed index's open reads.
 const index = process.env.STRUT_DEV_INDEX;
 
