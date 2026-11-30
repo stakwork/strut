@@ -5,6 +5,7 @@ import { cancelOnPeer, launchOnPeer, tailPeerRun, type PeerRunHandle, type Peers
 import { requireApproval } from "../../../proposals.js";
 import { artifactEntriesOf } from "../../../artifact-refs.js";
 import { runInput } from "../run/_shared.js";
+import { STATUS_STEP_TYPES, statusUpdate } from "../job/status.js";
 
 const EXAMPLE = `- id: ask
   type: strut/run-workflow
@@ -67,8 +68,10 @@ export function tagArtifacts(output: unknown, peer: string, job: string | undefi
  * only against the graph that recorded it, so no reader here resolves one
  * locally. The deliverables the peer's output lists (`artifacts`) come back
  * tagged the same way, with the job they live under there (`tagArtifacts`).
- * And the handle is journaled right after the launch, so a resume of this
- * run (the caller restarted) reattaches instead of relaunching.
+ * The peer run's `job/status` lines are said again on THIS run's job, so a
+ * card here shows the build as it goes. And the handle is journaled right
+ * after the launch, so a resume of this run (the caller restarted)
+ * reattaches instead of relaunching.
  */
 export default defineStep({
   type: "strut/run-workflow",
@@ -192,9 +195,22 @@ export default defineStep({
     // when launched on its peer key — where the run's files are there.
     const touched = new Map<string, AccessedNode>();
     let peerJob: string | undefined;
+    // Progress (plans/live-feeds.md): each `job/status` call on the peer's
+    // run — a step's, the agent's tool's — is the line and checklist its
+    // job shows THERE. Said again on this run's job as this run's own line,
+    // marked with the peer, so the card here shows the build while it runs.
+    // The feed only: a notification, never this run's record. A reattach
+    // reads the log from its start, and a later line replaces an earlier
+    // one (one per run), so a restart neither loses nor repeats it. Only
+    // what the peer's job showed: nothing when the run there has no job.
+    const notify = ctx.job ? ctx.services?.jobs?.notify : undefined;
     const onEvent = (e: RunEvent) => {
       if (e.type === "run.start" && typeof e.job === "string") peerJob = e.job;
       foldAccessedNodes(touched, e, cfg.peer);
+      if (notify && peerJob && e.type === "step.start" && e.stepType && STATUS_STEP_TYPES.has(e.stepType)) {
+        const update = statusUpdate(e.input, ctx.runId);
+        if (update) notify(ctx.job!, { ...update, peer: cfg.peer });
+      }
     };
 
     try {
