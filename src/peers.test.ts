@@ -16,6 +16,9 @@ import { MemoryRunStore } from "./store.js";
 import { MemorySecretStore, FileSecretStore } from "./secret-store.js";
 import { defineStep, withAccessedNodes, type RunEvent, type RunSummary } from "./core.js";
 import { createRegistry } from "./steps/registry.js";
+import { buildRegistryTools, wrapToolsWithEmit } from "./agent-tools.js";
+import type { JobUpdatesRead } from "./jobs.js";
+import { liveStrip } from "./apps/jamie/src/lib/jobs.js";
 import { z } from "zod";
 import listPeers from "./steps/lib/strut/list-peers.js";
 import runWorkflowStep from "./steps/lib/strut/run-workflow.js";
@@ -542,9 +545,28 @@ describe("strut/run-workflow across two struts", () => {
     "not an entry",
   ];
 
+  // Gates a peer run waits at (`test/gate { name }`), opened by the test:
+  // what holds a build mid-way while the caller is read.
+  let gates: Map<string, { open: () => void; opened: Promise<void> }>;
+  /** Set when a test ends: every gate is open from then on, so a run the
+   *  test left waiting finishes before the servers close. */
+  let gatesOpen = false;
+  const gate = (name: string) => {
+    let g = gates.get(name);
+    if (!g && gatesOpen) return { open: () => {}, opened: Promise.resolve() };
+    if (!g) {
+      let open!: () => void;
+      const opened = new Promise<void>((r) => (open = r));
+      gates.set(name, (g = { open, opened }));
+    }
+    return g;
+  };
+
   beforeEach(async () => {
     savedKey = process.env["STRUT_API_KEY"];
     process.env["STRUT_API_KEY"] = KEY;
+    gates = new Map();
+    gatesOpen = false;
     dirs = [0, 1].map(() => join(tmpdir(), `strut-peer-e2e-${randomUUID()}`));
     await Promise.all(dirs.map((d) => mkdir(d, { recursive: true })));
 
@@ -562,10 +584,35 @@ describe("strut/run-workflow across two struts", () => {
         ]);
       },
     });
+    // The builder agent's `job/status` calls, as its tool wrapper makes them
+    // (`tool:job_status` on the run's log): each of `calls` in order.
+    const narrate = defineStep({
+      type: "test/narrate",
+      description: "calls job/status as an agent's tool",
+      input: z.object({ calls: z.array(z.unknown()) }),
+      output: z.any(),
+      async run(cfg, ctx) {
+        const tools = buildRegistryTools(["job/status"], ctx.registry, ctx, (def) => def) as Record<string, any>;
+        wrapToolsWithEmit(tools, ctx);
+        const out: unknown[] = [];
+        for (const [i, call] of cfg.calls.entries()) out.push(await tools["job_status"].execute(call, { toolCallId: `call-${i}` }));
+        return out;
+      },
+    });
+    const hold = defineStep({
+      type: "test/gate",
+      description: "waits until the test opens the gate",
+      input: z.object({ name: z.string() }),
+      output: z.any(),
+      async run(cfg) {
+        await gate(cfg.name).opened;
+        return { opened: cfg.name };
+      },
+    });
     peer = await createStrut({
       workspace: new WorkspaceManager(dirs[0]!),
       store: new MemoryRunStore(),
-      registry: await createRegistry([touch]),
+      registry: await createRegistry([touch, narrate, hold]),
       serveUi: false,
       enableChat: false,
       scheduler: false,
@@ -611,6 +658,15 @@ describe("strut/run-workflow across two struts", () => {
   });
 
   afterEach(async () => {
+    gatesOpen = true;
+    for (const g of gates.values()) g.open();
+    // A run a failed test left at a gate ends before the servers close: else
+    // the caller's tail retries a closed peer for minutes.
+    for (let i = 0; gates.size && caller && i < 200; i++) {
+      const active = (await (await caller.app.request("/runs/active", { headers: auth })).json()) as unknown[];
+      if (active.length === 0) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
     await caller?.close();
     await peer?.close();
     if (savedKey === undefined) delete process.env["STRUT_API_KEY"];
@@ -961,6 +1017,149 @@ describe("strut/run-workflow across two struts", () => {
     const b = await settled(caller, "missing", await launch("missing", { input: {} }));
     assert.equal(b.status, "error");
     assert.match(b.error?.message ?? "", /peer "cloud" refused POST \/workflows\/nope\/run \(404\): .*not found/);
+  });
+
+  // ── a build's progress, relayed from the peer's job to the caller's ──
+
+  /** A three-step checklist with step `doing` under way. */
+  const LIST = (doing: number) =>
+    ["Read the plan", "Write the workflow", "Test it"].map((text, i) => ({ text, state: i < doing ? "done" : i === doing ? "doing" : "todo" }));
+  /** The peer's stand-in `builder`, narrating as the real one does: a line
+   *  and its checklist from YAML, then the agent's own calls (the second
+   *  one refused there: no such state), a gate the test opens, one more
+   *  line, a second gate, the reply. */
+  const narratingBuilder = () =>
+    peer.workspace.publishWorkflow("builder", "v2", {
+      steps: [
+        { id: "plan", type: "job/status", config: { title: "Reading the plan", items: LIST(0) } },
+        { id: "agent", type: "test/narrate", config: { calls: [{ title: "Writing the workflow", items: LIST(1) }, { title: "Refused there", items: [{ text: "x", state: "maybe" }] }] } },
+        { id: "one", type: "test/gate", config: { name: "one" } },
+        { id: "test", type: "job/status", config: { title: "Testing it", items: LIST(2) } },
+        { id: "two", type: "test/gate", config: { name: "two" } },
+        { id: "result", type: "pack", config: { text: "Built." } },
+      ],
+      peer: true,
+    });
+  /** The peer's run of `builder` once it is waiting at gate `name`. */
+  const peerAt = async (name: string, ms = 10_000): Promise<string> => {
+    const until = Date.now() + ms;
+    for (;;) {
+      for (const id of await peer.store.listRuns("builder")) {
+        const events = await peer.store.getRunEvents("builder", id);
+        if (events.some((e) => e.type === "step.start" && e.path === `builder/${name}`) && !events.some((e) => e.type === "run.end")) return id;
+      }
+      if (Date.now() > until) throw new Error(`no run of builder on the peer reached ${name} in ${ms}ms`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  const updatesOf = async (job: string, query = ""): Promise<JobUpdatesRead> => {
+    const res = await caller.app.request(`/jobs/${encodeURIComponent(job)}/updates${query}`, { headers: auth });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text) as JobUpdatesRead;
+  };
+  /** The caller's job feed once it says `title` — the relay lands a moment
+   *  after the peer's event does. */
+  const saying = async (job: string, title: string, ms = 5_000): Promise<JobUpdatesRead> => {
+    const until = Date.now() + ms;
+    for (;;) {
+      const read = await updatesOf(job);
+      if (read.updates.some((u) => u.kind === "status" && u.title === title)) return read;
+      if (Date.now() > until) assert.fail(`the caller's job ${job} never said "${title}": ${JSON.stringify(read.updates)}`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+
+  it("a build on the peer shows its line and checklist in the caller's job feed while it runs, as the job card draws them", async () => {
+    await narratingBuilder();
+    const runId = await launch("builder", { job: "build-1", input: { prompt: "Build hello on cloud", peer: "cloud" } }, "alice-1");
+    const theirs = await peerAt("one");
+    assert.equal((await peer.store.getRunEvents("builder", theirs)).find((e) => e.type === "run.start")?.job, "build-1");
+
+    // The agent's newest line, not the YAML one before it nor the call the peer refused.
+    const read = await saying("build-1", "Writing the workflow");
+    const status = read.updates.filter((u) => u.kind === "status");
+    assert.equal(status.length, 1, JSON.stringify(status));
+    assert.deepEqual({ ...status[0], at: undefined }, {
+      event: "job.update",
+      job: "build-1",
+      at: undefined,
+      kind: "status",
+      id: runId,
+      runId,
+      peer: "cloud",
+      title: "Writing the workflow",
+      detail: { items: LIST(1) },
+    });
+    // Jamie's job card reads it as its own run's line (src/apps/jamie/src/lib/jobs.ts).
+    assert.deepEqual(liveStrip(read.updates, runId), { status: "Writing the workflow", items: LIST(1), tally: [] });
+
+    // The next line replaces it; a reader waiting on the cursor wakes with it.
+    const next = updatesOf("build-1", `?since=${encodeURIComponent(read.cursor)}&wait=10000`);
+    gate("one").open();
+    const woke = await next;
+    assert.deepEqual(woke.updates.map((u) => [u.kind, u.title, u.runId]), [["status", "Testing it", runId]]);
+    gate("two").open();
+    const summary = await settled(caller, "builder", runId);
+    assert.equal(summary.status, "success", JSON.stringify(summary.error));
+    assert.equal((summary.output as { text?: string }).text, "Built.");
+
+    // A notification, never the record: nothing of the peer's lines is in the caller's log.
+    const log = JSON.stringify(await caller.store.getRunEvents("builder", runId));
+    for (const said of ["Reading the plan", "Writing the workflow", "Testing it"]) assert.ok(!log.includes(said), said);
+  });
+
+  it("a caller that restarts mid-build reattaches and shows the newest line once — none lost, none repeated", async () => {
+    await narratingBuilder();
+    // The build the caller launched before it went down, under its job.
+    const res = await peer.app.request("/workflows/builder/run", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ job: "build-2", input: { prompt: "p" } }),
+    });
+    assert.equal(res.status, 202, await res.clone().text());
+    const theirs = ((await res.json()) as { runId: string }).runId;
+    assert.equal(await peerAt("one"), theirs);
+
+    // The caller's log, cut off while it waited on that run, resumed.
+    const stale = "1700000000002";
+    const workflowHash = await caller.workspace.getWorkflowHash("builder");
+    const at = (i: number) => new Date(Date.now() - 10_000 + i).toISOString();
+    const ev = (i: number, e: Partial<RunEvent> & { type: RunEvent["type"] }): RunEvent => ({ ts: at(i), runId: stale, path: "builder", ...e });
+    await caller.store.append("builder", stale, ev(0, { type: "run.start", job: "build-2", input: { prompt: "p", peer: "cloud" }, ...(workflowHash ? { workflowHash } : {}) }));
+    await caller.store.append("builder", stale, ev(1, { type: "step.start", path: "builder/remote", stepType: "strut/run-workflow", input: { peer: "cloud", workflow: "builder" } }));
+    await caller.store.append("builder", stale, ev(2, {
+      type: "step.end",
+      path: "builder/remote#launch",
+      output: { peer: "cloud", workflow: "builder", runId: theirs, launchedAt: Date.now() - 5000 },
+    }));
+    const resumed = await caller.app.request(`/workflows/builder/runs/${stale}/resume`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" });
+    assert.equal(resumed.status, 202, await resumed.text());
+
+    // The reattached tail reads the peer's log from its start: the line
+    // said before the restart is back, once.
+    const read = await saying("build-2", "Writing the workflow");
+    assert.deepEqual(read.updates.filter((u) => u.kind === "status").map((u) => [u.title, u.runId, u.peer]), [["Writing the workflow", stale, "cloud"]]);
+    gate("one").open();
+    await saying("build-2", "Testing it");
+    gate("two").open();
+    const summary = await settled(caller, "builder", stale);
+    assert.equal(summary.status, "success", JSON.stringify(summary.error));
+    assert.equal((summary.output as { text?: string }).text, "Built.");
+    assert.deepEqual((await updatesOf("build-2")).updates.filter((u) => u.kind === "status").map((u) => [u.title, u.runId]), [["Testing it", stale]]);
+    assert.equal((await peer.store.listRuns("builder")).length, 1, "nothing was launched again");
+  });
+
+  it("nothing is relayed when the peer's run has no job of its own: the peer showed it to no one", async () => {
+    await narratingBuilder();
+    await caller.workspace.publishWorkflow("nojob", "v1", { steps: [{ id: "far", type: "strut/run-workflow", config: { peer: "cloud", workflow: "builder", input: { prompt: "p" } } }] });
+    const runId = await launch("nojob", { input: {}, job: "callers-job" });
+    const theirs = await peerAt("one");
+    assert.equal((await peer.store.getRunEvents("builder", theirs)).find((e) => e.type === "run.start")?.job, undefined);
+    gate("one").open();
+    gate("two").open();
+    assert.equal((await settled(caller, "nojob", runId)).status, "success");
+    assert.deepEqual((await updatesOf("callers-job")).updates, []);
   });
 });
 
