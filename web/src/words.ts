@@ -69,15 +69,13 @@ const en = {
   held: "Held",
   withdrawable: "Withdrawable",
   withdraw: (sats: string) => `Withdraw ${sats}`,
-  withdrawHint: (wallet?: string) => (wallet ? `Withdraws to your ${wallet} balance.` : "Withdraws to your Sphinx wallet."),
+  withdrawHint: (wallet?: string) => `Withdraws to your ${wallet || "Peel"} balance.`,
   withdrawFailed: "The withdrawal failed.",
-  withdrawPending: (wallet?: string) => (wallet ? `On its way to your ${wallet} balance.` : "On its way to your wallet."),
-  withdrawn: (wallet?: string) => (wallet ? `Sent to your ${wallet} balance.` : "Sent to your wallet."),
+  withdrawPending: (wallet?: string) => `On its way to your ${wallet || "Peel"} balance.`,
+  withdrawn: (wallet?: string) => `Sent to your ${wallet || "Peel"} balance.`,
   // Why there is no Withdraw (account-widget.ts workerOf).
   onTheWay: (sats: string, wallet?: string) =>
-    wallet
-      ? `${sats} on the way to your ${wallet} balance. You can withdraw again once it arrives.`
-      : `${sats} on the way to you. You can withdraw again once it arrives.`,
+    `${sats} on the way to your ${wallet || "Peel"} balance. You can withdraw again once it arrives.`,
   noAddress: "Sign in with Peel to withdraw: your sign-in gave no Sphinx address to pay.",
   payoutsOff: "Withdrawals are off on this server for now.",
   cannotPay: "This server can't pay out right now.",
@@ -139,14 +137,12 @@ const es: HostWords = {
   held: "Retenido",
   withdrawable: "Para retirar",
   withdraw: (sats) => `Retirar ${sats}`,
-  withdrawHint: (wallet) => (wallet ? `Se retira a tu saldo de ${wallet}.` : "Se retira a tu billetera de Sphinx."),
+  withdrawHint: (wallet) => `Se retira a tu saldo de ${wallet || "Peel"}.`,
   withdrawFailed: "El retiro falló.",
-  withdrawPending: (wallet) => (wallet ? `Va en camino a tu saldo de ${wallet}.` : "Va en camino a tu billetera."),
-  withdrawn: (wallet) => (wallet ? `Enviado a tu saldo de ${wallet}.` : "Enviado a tu billetera."),
+  withdrawPending: (wallet) => `Va en camino a tu saldo de ${wallet || "Peel"}.`,
+  withdrawn: (wallet) => `Enviado a tu saldo de ${wallet || "Peel"}.`,
   onTheWay: (sats, wallet) =>
-    wallet
-      ? `Tu retiro de ${sats} va en camino a tu saldo de ${wallet}. Podrás retirar de nuevo cuando llegue.`
-      : `Tu retiro de ${sats} va en camino. Podrás retirar de nuevo cuando llegue.`,
+    `Tu retiro de ${sats} va en camino a tu saldo de ${wallet || "Peel"}. Podrás retirar de nuevo cuando llegue.`,
   noAddress: "Inicia sesión con Peel para retirar: tu sesión no dio una dirección de Sphinx a la que pagar.",
   payoutsOff: "Los retiros están desactivados en este servidor por ahora.",
   cannotPay: "Este servidor no puede pagar en este momento.",
