@@ -681,7 +681,8 @@ for Support.
   problem (ruling 6, overruled 2026-11-20).
 - **Peel:** marking the account to see senders from the same Jamie row
   (sphinx-chat's `show-senders` does it today), so each linked speaker's
-  turn runs as them; drawing `metadata.strut` cards from a box.
+  turn runs as them; drawing `metadata.strut` cards from a box (planned:
+  `tribe-cards-from-a-box.md`).
 - **The Jamie app** lists a person's places and removes one, beside their
   linked accounts on Connect. Until then, Peel's row and the tribe itself
   are where a place is removed.
