@@ -245,8 +245,16 @@ index. A change in this area updates this file, not AGENTS.md.
   §14.3, "One file alone"). Those paths only; served under this
   strut's artifact headers (no scripts: the peer's file is untrusted
   content on this origin; a host frames a document's text); `?key=` never
-  forwarded. Not yet: the rest of read-through (a peer's runs and
-  workflows), a Peers dialog.
+  forwarded. An AGENT's read tools reach a peer without any of that
+  (`src/peer-reads.ts`, 2026-11-29): `peer` on `meta/get-run`,
+  `meta/list-runs`, `meta/search-runs`, `meta/get-workflow`,
+  `meta/list-workflows`, `meta/get-step`, `meta/list-steps` and
+  `graph/graph-get` makes the same read on that peer, off its GET routes —
+  so a run `strut/run-workflow { wait: false }` started there, or one the
+  peer's builder launched, is read with no launch and no model turn on
+  the peer. A workflow sealed there keeps its runs from these tools, as
+  from the peer's own. Not yet: the rest of read-through over HTTP (a
+  peer's runs and workflows in the UI), a Peers dialog.
 
 ## Files
 
@@ -291,6 +299,10 @@ the EVENTS SINK (`STRUT_EVENTS_SINK`, `createStrut({ eventsSink: { url } })`): e
 ### `src/peers.ts`
 
 PEERS (plans/federation.md §2.2, §3): the other struts this one may call — `{ id, baseUrl, token, label? }` in a fourth encrypted file, peers.json (`P_<hex(id)>`), behind PUT/DELETE/GET /peers (GET: ids, labels, base URLs — never a token) + `STRUT_PEERS` / `createStrut({ peers })`, the paste door for a strut nobody pushes to. `ctx.services.peers` names a peer and makes a request with its token injected (readable by nothing; what a step can do through it is the token's scope on the peer). The client the step and the builder's `peer` tools share: launchOnPeer (POST …/run, `x-strut-actor: ctx.principal`), tailPeerRun (the peer's SSE tail, reattached with `?skip=N` after a drop — reader-initiated, so a strut behind NAT can call a cloud one), cancelOnPeer, runOnPeer, listPeerWorkflows / readPeerWorkflow
+
+### `src/peer-reads.ts`
+
+What an agent's READ tools show of a peer: `peer` on the meta reads and on graph/graph-get lands here (a peer's workflows are peers.ts's `listPeerWorkflows` / `readPeerWorkflow`, the builder chat's). Only GETs, which any peer credential opens — the plain peer key is enough — and nothing runs on the peer. `peerRuns(peers, peer)` serves the three reads a run store gives (`listRuns` from `GET /workflows/:name/runs?limit=`, each summary kept from that answer; `getRunSummary`; `getRunEvents`, an agent session there a `transcript` link), so `listPeerRuns`, `readPeerRun` and `searchPeerRuns` are authoring.ts's own `listRunSummaries`, `readRun` (the run view, run-view.ts) and `searchRunEvents` over it: a peer's run comes back in the local shape, tagged `peer`. A search fetches each run's log whole and matches here. SEALED (src/sealed.ts): `sealedOnPeer` refuses a workflow whose active version on the peer says `sealed: true` (`GET /workflows/:name/flow`) and a step's own runs (`step:<type>`) sealed by this strut's namespaces or by the peer's listing (`GET /steps` carries `sealed: true` for a def that seals itself) — a rule of these tools, as the local one is: the peer's routes still serve a sealed run to a peer credential (a peer reads every GET route, ruled 2026-10-09 and 10-22), so a custom step with `ctx.services.peers.fetch` is not held by it. `listPeerSteps` walks the same paths as meta/list-steps from the peer's one listing; `readPeerStep` gives `{ peer, type, description?, origin, input, source? }` with `input` the config's FIELDS as the peer's form lists them (`GET /steps/:type/schema`: a peer serves no JSON Schema and no output schema). The tier is `custom` from the peer's label or its workspace list, else by the name — no namespace is core, `<namespace>/<name>` is lib — because a peer whose host built the registry labels every type `core`. `readPeerNode`: one graph node by `ref_id` or by `node_type` + `name`, with `children` its table of contents and where it sits — ONE call to the peer's `GET /graph/get`, which runs the peer's own graph/graph-get on a view pinned to the reader list it keeps for the caller (`graphView(graph, graphReaders, "peers" | "ui")`: a peer may run no step there, so the route runs it for it; always 200, `{ node }` or `{ message }`), so the answer is the local shape — `properties`, `edges`, `children`, `paths` — tagged `peer`, and graph/graph-get reports the node as accessed under the peer (`AccessedNode.peer`), so nothing resolves the ref against this graph. `owner`, `namespace` and `include_deleted` stay local. A 404 is a peer from before the route (2026-11-29) and is said so: for the graph alone, the SERVING strut needs this version too. A string when it cannot be resolved, as the local step answers.
 
 ### `src/steps/lib/strut/`
 

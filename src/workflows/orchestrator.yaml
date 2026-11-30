@@ -373,6 +373,11 @@ params:
     - job/read
     - strut/list-peers
     - strut/run-workflow
+    # One run read as a tree, here or with `peer` on another server — a run
+    # strut/run-workflow started there, or one a job's reply names — so
+    # "how did that run go?" is answered inside the turn, with no job here
+    # and no model turn there. A read.
+    - meta/get-run
     # A Concept page of this server, opened by name: a kind's under the
     # two lists that close the prompt (their `tool`), when what it says is
     # needed to talk the person through a request of that kind. A read.

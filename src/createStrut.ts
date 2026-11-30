@@ -7335,6 +7335,26 @@ export async function createStrut<TServices = unknown>(
     return c.json({ ref_id: node.ref_id, node_type: node.node_type ?? null, name: node.name ?? null, title: node.title ?? null, properties: node.properties });
   });
 
+  // One node as `graph/graph-get` resolves it: its content, its `edges`
+  // counts and, with `children=<EDGE_TYPE>`, where it sits and its table of
+  // contents — for ANOTHER strut's graph/graph-get (`peer`,
+  // src/peer-reads.ts), which may run no step here. `?ref_id=`, or
+  // `?node_type=&name=`. It is the step itself, on a view pinned to the
+  // caller's reader list (a peer strut's, or a person's), so a node outside
+  // the list reads as not found and the two can never differ. Always 200:
+  // `{ node }`, or `{ message }` when it cannot be resolved (the step's own
+  // words) — a 404 here means a strut from before this route. Read-only.
+  // 501 without a graph.
+  app.get("/graph/get", async (c) => {
+    const step = registry["graph/graph-get"];
+    if (!graph || !step) return c.json({ error: "this deployment has no graph" }, 501);
+    const q = (k: string) => c.req.query(k)?.trim() || undefined;
+    const cfg = step.input.parse({ ref_id: q("ref_id"), node_type: q("node_type"), name: q("name"), children: q("children") });
+    const view = graphView(graph, opts.graphReaders, await graphRouteKind(c));
+    const out: unknown = await step.run(cfg, { services: { graph: view } } as never);
+    return c.json(typeof out === "string" ? { message: out } : { node: out });
+  });
+
   // The names of one type's nodes a typed fragment matches — the Run
   // popover's typeahead for an input a step resolves by name (an input that
   // lands in graph/graph-get's `name`; web/src/run-inputs.ts). A read over
@@ -8240,6 +8260,9 @@ export async function createStrut<TServices = unknown>(
   const declaredStepMeta = (def: AnyStepDef | undefined) => ({
     ...(Array.isArray(def?.secrets) && def.secrets.every((n) => typeof n === "string") ? { secrets: def.secrets } : {}),
     ...(def?.effect === "read" || def?.effect === "write" ? { effect: def.effect } : {}),
+    // A grader by its own def (src/sealed.ts): what another strut's read
+    // tools go by before they read this step's runs (src/peer-reads.ts).
+    ...(def?.sealed === true ? { sealed: true } : {}),
   });
   app.get("/steps", async (c) => {
     const allSteps = Object.keys(registry).map((type) => ({

@@ -70,6 +70,13 @@ export default defineStep({
       .boolean()
       .optional()
       .describe("Also resolve a deleted node (and, with `children`, deleted children and links), marked `deleted_at`. Default: a deleted node is not found. A LadybugDB graph only."),
+    peer: z
+      .string()
+      .optional()
+      .describe(
+        "Read the node from THAT server's graph instead of this one: a peer's id, as strut/list-peers gives it (@acme-web → acme-web). " +
+          "With ref_id, or node_type + name, and `children` as here: the same answer, tagged `peer`. Not with owner, namespace or include_deleted.",
+      ),
     required: z
       .boolean()
       .default(false)
@@ -104,7 +111,7 @@ async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?
   }
 }
 
-type Lookup = { ref_id?: string; owner?: boolean; node_type?: string; name?: string; namespace?: string; children?: string; include_deleted?: boolean };
+type Lookup = { ref_id?: string; owner?: boolean; node_type?: string; name?: string; namespace?: string; children?: string; include_deleted?: boolean; peer?: string };
 
 const edgeName = (type: string) => type.trim().toUpperCase().replace(/ /g, "_");
 
@@ -204,8 +211,25 @@ async function shipped(cfg: Lookup, ctx: StepContext<StrutCapabilities> | undefi
   return { ...out, ...(paths.length ? { paths } : {}), children, ...(page.children.length > CHILD_CAP ? { children_truncated: true } : {}) };
 }
 
+/** The node as ANOTHER strut's graph holds it (src/peer-reads.ts): the
+ *  peer's own graph/graph-get, run by its `GET /graph/get` under the reader
+ *  list it keeps for this strut's credential. Reported as accessed under the
+ *  peer, so nothing here resolves the ref against this graph
+ *  (`AccessedNode.peer`). */
+async function fromPeer(cfg: Lookup, c: StepContext<StrutCapabilities> | undefined): Promise<unknown> {
+  const peers = c?.services?.peers;
+  if (!peers) return "`peer` needs the peers capability (ctx.services.peers): this server has none.";
+  const local = (["owner", "namespace", "include_deleted"] as const).find((k) => cfg[k]);
+  if (local) return `\`${local}\` is not read from a peer: with \`peer\`, pass ref_id, or node_type + name, and \`children\` if wanted.`;
+  const { readPeerNode } = await import("../../../peer-reads.js");
+  const node = await readPeerNode(peers, cfg.peer!, cfg);
+  if (typeof node === "string") return node;
+  return withAccessedNodes(node, [{ ref_id: node.ref_id, ...(node.node_type ? { node_type: node.node_type } : {}), ...(node.name ? { name: node.name } : {}), peer: node.peer }]);
+}
+
 async function resolve(cfg: Lookup, ctx: unknown): Promise<unknown> {
   const c = ctx as StepContext<StrutCapabilities> | undefined;
+  if (cfg.peer) return fromPeer(cfg, c);
   // No graph on this server: a page strut ships is its file, with no
   // connection attempt (graphCtx would open one from env).
   if (!c?.services?.graph) {
