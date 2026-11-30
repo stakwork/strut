@@ -70,7 +70,8 @@ const files = defineStep({
     const artifacts = (ctx.services as { artifacts: { write(runId: string, p: string, c: string): Promise<unknown> } }).artifacts;
     await artifacts.write(ctx.runId, "out.txt", "the output");
     await artifacts.write(ctx.runId, "notes/secret.txt", "not declared");
-    return { artifacts: [{ id: "out", title: "Out", path: "out.txt" }, { id: "site", title: "Site", url: "https://example.com/x" }] };
+    // `site` names no id: its url is its id.
+    return { artifacts: [{ id: "out", title: "Out", path: "out.txt" }, { title: "Site", url: "https://example.com/x" }] };
   },
 });
 
@@ -353,7 +354,7 @@ describe("free public runs", () => {
     const view = await out.ended("files", r.runId, r.token);
     assert.deepEqual(view.artifacts, [
       { id: "out", title: "Out", url: `/public/workflows/files/runs/${r.runId}/files/out.txt` },
-      { id: "site", title: "Site", url: "https://example.com/x" },
+      { id: "https://example.com/x", title: "Site", url: "https://example.com/x" },
     ]);
     const t = `?t=${r.token}`;
     assert.equal((await out.read("files", r.runId, `/files/out.txt${t}`)).status, 200);

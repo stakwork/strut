@@ -1188,6 +1188,20 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.deepEqual(await delivered(RUN2), ["plan"]);
   });
 
+  it("job artifacts: an entry declared with no id is keyed as the job index keys it (its path), so its run still gets DELIVERED", async () => {
+    const hash = (await ws.getWorkflowHash(WF))!;
+    for (const e of sampleEvents(hash)) await store.append(WF, RUN, { ...e, runId: RUN, ...(e.type === "run.start" ? { job: "j-n" } : {}) });
+    await store.finalize(WF, RUN, { runId: RUN, workflow: WF, startedAt: ts(0), finishedAt: ts(9), durationMs: 9000, status: "success", input: {}, output: { artifacts: [{ title: "Report", path: "report.md" }] }, job: "j-n" });
+    const view = {
+      job: "j-n", title: "Job", usedAt: ts(9), holds: [], urls: {}, repos: [], files: [], sessions: [],
+      runs: [{ workflow: WF, runId: RUN, at: ts(0), status: "success" as const }],
+      artifacts: [{ id: "report.md", kind: "markdown", title: "Report", url: "/jobs/j-n/files/report.md", runId: RUN, path: "report.md" }],
+    } as JobView;
+    await projectRun(backend, store, WF, RUN, undefined, { get: async () => view });
+    const delivered = await backend.query(`MATCH ${d().node("r", "StrutRun", { run_id: "$r" })}-[:DELIVERED]->${d().node("a", "StrutArtifact")} RETURN a.artifact_id AS id`, { r: RUN });
+    assert.deepEqual(delivered.map((x) => x["id"]), ["report.md"]);
+  });
+
   it("job artifacts: `from` is a DERIVED_FROM edge to each node it names that the graph holds; another graph's ref is skipped; a re-projection adds none", async () => {
     await seedConceptSchema(backend);
     const [rule] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "NDA drafting rules", description: "How an NDA is drafted here" } }], "create");

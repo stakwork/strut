@@ -1245,6 +1245,20 @@ describe("jobs — the index (plans/job-index.md)", () => {
     assert.equal(listed, 1, "the server's sessions were read once");
   });
 
+  it("GET /jobs/:id keeps a deliverable declared with no id, keyed by its path or url as run.end keys it: a later one at the same path replaces it", async () => {
+    const { api, turn } = await boot();
+    const r1 = await turn("j-noid", { name: "report.md", text: "v1", reply: "first", artifacts: [{ title: "Report", path: "report.md" }, { title: "Pod", url: "https://pod.example/" }] });
+    const r2 = await turn("j-noid", { name: "report.md", text: "v2", reply: "second", artifacts: [{ title: "Report, revised", path: "report.md" }] });
+    const v = (await api("/jobs/j-noid")).json;
+    assert.deepEqual(
+      v.artifacts.map((a: any) => [a.id, a.title, a.runId]),
+      [
+        ["report.md", "Report, revised", r2],
+        ["https://pod.example/", "Pod", r1],
+      ],
+    );
+  });
+
   it("GET /jobs/:id resolves a published app by name through the server's apps, as run.end does — never `no apps here`", async () => {
     const { api, turn } = await boot();
     await turn("j-app", { name: "notes.md", text: "x", reply: "built", artifacts: [{ id: "visits", kind: "app", title: "Visits", app: "visits" }] }, { title: "App" });

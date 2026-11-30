@@ -161,7 +161,8 @@ index. A change in this area updates this file, not AGENTS.md.
   read it all back — runs with status, threads, holds, files, and the
   job's CURRENT deliverables folded from its runs' outputs (the "same id =
   newer version" rule of §3 made real: newest run first, first id wins,
-  nothing stored) — and `job/list` / `job/get` / `job/read` are the same
+  an entry with none keyed by its path, url, app or title as `run.end`
+  keys it (`artifactIdOf`), nothing stored) — and `job/list` / `job/get` / `job/read` are the same
   reads as steps the job seed grants, so a turn can find an earlier job by
   words, see what it produced, look at a screenshot it took, and learn the
   thread id to continue. On a graph workspace the projector stamps `job` on
