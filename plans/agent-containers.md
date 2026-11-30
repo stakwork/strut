@@ -315,7 +315,9 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   one that leaves the folder. One helper, and a test for each caller: the
   artifact route, the `agent` step's edit tool, `app/build` and
   `app/publish` (every file under `public/` goes into the document),
-  `job/read`.
+  `job/read`. **Built** (stakwork/strut#955): `pathInside` in
+  src/links.ts, in both modes; docs/security.md "Links" lists every
+  caller.
 
 ### 2.4 The person's home folder
 
