@@ -3,8 +3,9 @@
  * strut's UI showing an app that lives on a PEER (`?app=@<peer>/<name>`,
  * how Peel shows an org's apps) uses that app's channels, which live on the
  * peer. Its host opens its socket HERE, as for any app; this strut opens a
- * socket to the peer's `GET /channels?app=<name>@<version>` with the peer
- * record's token in `Authorization` (a person token, so the peer stamps the
+ * socket to the peer's `GET /channels?app=<name>@<version>` with the
+ * viewer's own token for the peer, else the box's, in `Authorization` (a
+ * person token, so the peer stamps the
  * person), trusting the record's `ca` and `servername` as every request to
  * that peer does, and pipes frames both ways. The web view only ever talks
  * to its own strut; the token and the peer's URL never reach the page.
@@ -16,14 +17,14 @@
  * it. One hop.
  */
 import { WebSocket } from "ws";
-import type { Peer } from "./peers.js";
+import type { ReachedPeer } from "./peers.js";
 import { CHANNEL_PING_MS } from "./channels.js";
 
 /** Frames kept for the peer while its socket opens. */
 export const PEER_PIPE_QUEUE_MAX = 256;
 
 /** The peer's channel socket for `app`, with the client id to come back as. */
-export function peerChannelUrl(peer: Pick<Peer, "baseUrl">, app: { name: string; version: string }, client?: string): string {
+export function peerChannelUrl(peer: Pick<ReachedPeer, "baseUrl">, app: { name: string; version: string }, client?: string): string {
   const url = new URL(`${peer.baseUrl}/channels`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("app", `${app.name}@${app.version}`);
@@ -37,7 +38,7 @@ const errorFrame = (error: string) => JSON.stringify({ op: "error", error });
 /** Pipe the page's socket to the peer's. `connect` is for tests. */
 export function pipeChannelToPeer(
   local: WebSocket,
-  peer: Peer,
+  peer: ReachedPeer,
   app: { name: string; version: string },
   opts: { client?: string; pingMs?: number; connect?: (url: string, options: ConstructorParameters<typeof WebSocket>[2]) => WebSocket } = {},
 ): void {

@@ -427,6 +427,14 @@ describe("the fence holds a package's step to its run's person", () => {
     assert.deepEqual(peers, [["peers.fetch", {}]]);
   });
 
+  it("takes `forPrincipal` off peers: a package's step reaches a peer with its run's person's own token, never another's", async () => {
+    let rebind: unknown = "unset";
+    const step = { type: `${PKG}/rebind`, run: async (_c: unknown, ctx?: StepContext<any>) => ((rebind = (ctx!.services as any).peers.forPrincipal), null) } as unknown as AnyStepDef;
+    const peers = { list: async () => [], self: async () => undefined, fetch: async () => new Response("{}"), forPrincipal: () => assert.fail("never a package step's") };
+    await fenceStep(step, { package: PKG, secrets: [] }).run({}, { runId: "r0", path: "s", actor: "alice", principal: "alice", services: { peers } } as unknown as StepContext<any>);
+    assert.equal(rebind, undefined);
+  });
+
   it("asks for a follow-up on its own run and job, looking with its package's own steps alone", async () => {
     const asks: unknown[] = [];
     const jobs = { followUp: async (a: unknown) => (asks.push(a), { id: "x", until: "t" }) };

@@ -785,8 +785,8 @@ export async function decideProposal(root: string, id: string, decision: Decisio
   return { status: 200, body: p };
 }
 
-/** The step run once, outside any run: the bag (secrets bound to the
- *  proposing run's principal), the registry, the job, the decider as actor. */
+/** The step run once, outside any run: the bag (secrets and peers bound to
+ *  the proposing run's principal), the registry, the job, the decider as actor. */
 async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: string | undefined, deps: DecideDeps): Promise<unknown> {
   const all = (deps.services ?? {}) as Record<string, unknown>;
   // Made on a Concept branch: applied on it, while it exists (src/branches.ts).
@@ -794,11 +794,16 @@ async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: s
     throw new Error(`no_branch: this proposal was made on Concept branch "${p.by.branch}", which is gone — nothing applied`);
   }
   const bag = p.by.branch ? bindBranch(all, p.by.branch) : all;
-  const secrets = bag["secrets"] as { forPrincipal?: (principal: string) => unknown } | undefined;
+  // The proposer's secrets, and their own token for a peer (src/peers.ts).
+  const person: Record<string, unknown> = {};
+  for (const name of ["secrets", "peers"]) {
+    const cap = bag[name] as { forPrincipal?: (principal: string) => unknown } | undefined;
+    if (p.by.principal && cap?.forPrincipal) person[name] = cap.forPrincipal(p.by.principal);
+  }
   // Its graph writes are heard like a run's (plans/live-feeds.md §2): the
   // proposing job's host reads the canvas again when a person's yes lands.
   const { services: bound, reporter } = bindGraph(
-    p.by.principal && secrets?.forPrincipal ? { ...bag, secrets: secrets.forPrincipal(p.by.principal) } : bag,
+    Object.keys(person).length ? { ...bag, ...person } : bag,
     { id: `proposal:${p.id}`, ...(p.by.job ? { job: p.by.job } : {}), ...(by ? { actor: by } : {}) },
   );
   const mcp = deps.mcpOf ? await deps.mcpOf(p.by.workflow, p.by.runId).catch(() => null) : null;

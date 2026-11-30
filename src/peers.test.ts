@@ -19,6 +19,7 @@ import { createRegistry } from "./steps/registry.js";
 import { buildRegistryTools, wrapToolsWithEmit } from "./agent-tools.js";
 import type { JobUpdatesRead } from "./jobs.js";
 import { liveStrip } from "./apps/jamie/src/lib/jobs.js";
+import { bindPrincipal } from "./runner.js";
 import { z } from "zod";
 import listPeers from "./steps/lib/strut/list-peers.js";
 import runWorkflowStep from "./steps/lib/strut/run-workflow.js";
@@ -89,8 +90,8 @@ describe("peer records", () => {
 
     const listed = await store.list();
     assert.deepEqual(listed, [
-      { id: "acme-web", baseUrl: "https://acme.example:3355/lab", label: "Acme web" },
-      { id: "Beta_1", baseUrl: "http://beta.local" },
+      { id: "acme-web", baseUrl: "https://acme.example:3355/lab", token: true, label: "Acme web" },
+      { id: "Beta_1", baseUrl: "http://beta.local", token: true },
     ]);
     assert.ok(!JSON.stringify(listed).includes("swarm-key"));
     // Never in the secret store's own listing by a readable name either.
@@ -107,10 +108,56 @@ describe("peer records", () => {
     await assert.rejects(store.set({ id: "-lead", baseUrl: "http://x", token: "t" }), /peer id/);
     await assert.rejects(store.set({ id: "a/b", baseUrl: "http://x", token: "t" }), /peer id/);
     await assert.rejects(store.set({ id: "ok", baseUrl: "ftp://x", token: "t" }), /http\(s\)/);
-    await assert.rejects(store.set({ id: "ok", baseUrl: "http://x", token: "" }), /token/);
+    await assert.rejects(store.set({ id: "ok", baseUrl: "http://x", token: "" }), /token must be a non-empty string/);
+    // No token at all is a record only people hold their own for.
+    await store.set({ id: "ok", baseUrl: "http://x" });
+    assert.deepEqual(await store.get("ok"), { id: "ok", baseUrl: "http://x" });
     assert.equal(peerIdProblem("a".repeat(64)), null);
     assert.match(peerIdProblem("a".repeat(65)) ?? "", /at most 64/);
     assert.match(peerIdProblem("") ?? "", /empty/);
+  });
+
+  it("a person's own token sits beside the box's: reached before it, removed alone, and gone with the record", async () => {
+    const secrets = new MemorySecretStore();
+    const store = peerStore(secrets);
+    assert.equal(await store.setPerson("cloud", "alice", "alice-tok"), false, "no record on file");
+    await store.set({ id: "cloud", baseUrl: "http://cloud", token: "box-tok" });
+    // An id whose hex starts the same: its people are its own.
+    await store.set({ id: "cloudy", baseUrl: "http://cloudy" });
+    assert.equal(await store.setPerson("cloud", "alice", "alice-tok"), true);
+    assert.equal(await store.setPerson("cloudy", "bob", "bob-tok"), true);
+
+    assert.equal((await store.reach("cloud", "alice"))?.token, "alice-tok");
+    assert.equal((await store.reach("cloud", "bob"))?.token, "box-tok");
+    assert.equal((await store.reach("cloud"))?.token, "box-tok");
+    assert.equal(await store.reach("cloudy", "alice"), undefined, "neither token: not there for alice");
+    assert.equal((await store.reach("cloudy", "bob"))?.token, "bob-tok");
+    assert.equal(await store.reach("cloudy"), undefined, "no box token: not there for nobody");
+    assert.equal((await store.get("cloud"))?.token, "box-tok", "the record holds the box's, never a person's");
+    assert.deepEqual((await store.reachable("bob")).map((p) => p.id), ["cloud", "cloudy"]);
+    assert.deepEqual((await store.reachable("alice")).map((p) => p.id), ["cloud"]);
+    assert.deepEqual((await store.reachable()).map((p) => p.id), ["cloud"]);
+    assert.deepEqual(await store.list(), [
+      { id: "cloud", baseUrl: "http://cloud", token: true },
+      { id: "cloudy", baseUrl: "http://cloudy" },
+    ]);
+    assert.ok((await secrets.list()).every((s) => /^[PT]_[0-9a-f_]+$/.test(s.name)), "no readable name in the file either");
+
+    // Putting the record again replaces it and the box's token, never the people's.
+    await store.set({ id: "cloud", baseUrl: "http://cloud2" });
+    assert.deepEqual(await store.reach("cloud", "alice"), { id: "cloud", baseUrl: "http://cloud2", token: "alice-tok" });
+    assert.equal(await store.reach("cloud", "bob"), undefined, "the box's token went with the put that left it out");
+
+    assert.equal(await store.deletePerson("cloud", "alice"), true);
+    assert.equal(await store.deletePerson("cloud", "alice"), false);
+    assert.equal(await store.reach("cloud", "alice"), undefined);
+
+    // The record's people go with it: an id put again for another box never carries them there.
+    await store.setPerson("cloud", "alice", "alice-tok");
+    assert.equal(await store.delete("cloud"), true);
+    await store.set({ id: "cloud", baseUrl: "http://elsewhere" });
+    assert.equal(await store.reach("cloud", "alice"), undefined);
+    assert.equal((await store.reach("cloudy", "bob"))?.token, "bob-tok", "another record's people are untouched");
   });
 
   it("the file store keeps them encrypted beside secrets.json", async () => {
@@ -138,7 +185,8 @@ describe("peer records", () => {
     ]);
     assert.throws(() => parsePeersEnv("{"), /not JSON/);
     assert.throws(() => parsePeersEnv('{"id":"a"}'), /JSON array/);
-    assert.throws(() => parsePeersEnv('[{"id":"a","baseUrl":"http://a"}]'), /STRUT_PEERS\[0\]: token/);
+    assert.deepEqual(parsePeersEnv('[{"id":"a","baseUrl":"http://a"}]'), [{ id: "a", baseUrl: "http://a" }]);
+    assert.throws(() => parsePeersEnv('[{"id":"a","baseUrl":"http://a","token":""}]'), /STRUT_PEERS\[0\]: token/);
   });
 });
 
@@ -158,6 +206,39 @@ describe("the peers capability", () => {
     assert.deepEqual(calls[0]!.init?.headers, { accept: "application/json", authorization: "Bearer tok-cloud" });
     await assert.rejects(cap.fetch("nope", "/workflows"), /peer_unknown: no peer "nope" — the peers on file: cloud/);
     assert.deepEqual(await cap.list(), [{ id: "cloud", baseUrl: "http://cloud.test" }]);
+  });
+
+  it("bound to a person: their own token, else the box's; with neither the peer is not there for them", async () => {
+    const sent: string[] = [];
+    const { store, cap, ready } = capabilityOver(async (_url, init) => {
+      sent.push(init?.headers?.["authorization"] ?? "");
+      return json({});
+    });
+    await ready;
+    await store.set({ id: "solo", baseUrl: "http://solo.test" });
+    await store.setPerson("cloud", "alice", "tok-alice");
+    await store.setPerson("solo", "alice", "tok-alice-solo");
+    const alice = cap.forPrincipal!("alice");
+    const bob = cap.forPrincipal!("bob");
+    await alice.fetch("cloud", "/x");
+    await bob.fetch("cloud", "/x");
+    await cap.fetch("cloud", "/x");
+    await alice.fetch("solo", "/x");
+    assert.deepEqual(sent, ["Bearer tok-alice", "Bearer tok-cloud", "Bearer tok-cloud", "Bearer tok-alice-solo"]);
+    await assert.rejects(bob.fetch("solo", "/x"), /^Error: peer_unknown: no peer "solo" — the peers on file: cloud$/);
+    await assert.rejects(cap.fetch("solo", "/x"), /^Error: peer_unknown: no peer "solo" — the peers on file: cloud$/);
+    assert.deepEqual(await alice.list(), [
+      { id: "cloud", baseUrl: "http://cloud.test" },
+      { id: "solo", baseUrl: "http://solo.test" },
+    ], "never which token");
+    assert.deepEqual(await bob.list(), [{ id: "cloud", baseUrl: "http://cloud.test" }]);
+    // Re-binding replaces the person, as `secrets` does.
+    await alice.forPrincipal!("bob").fetch("cloud", "/x");
+    assert.equal(sent.at(-1), "Bearer tok-cloud");
+    // A run's bag is bound to its principal (runner.ts), and with none it is the box's.
+    await bindPrincipal({ peers: cap }, "alice").peers.fetch("cloud", "/x");
+    assert.equal(sent.at(-1), "Bearer tok-alice");
+    assert.equal(bindPrincipal({ peers: cap }, undefined).peers, cap);
   });
 
   it("strut/list-peers shows what each peer holds, never a token or URL", async () => {
@@ -406,18 +487,26 @@ describe("/peers routes", () => {
     assert.equal((await put(strut, "acme-web", { baseUrl: "http://acme/", token: "k1", label: "Acme" })).status, 200);
     assert.equal((await put(strut, "-bad", { baseUrl: "http://x", token: "k" })).status, 400);
     assert.equal((await put(strut, "ok", { baseUrl: "nota url", token: "k" })).status, 400);
-    assert.equal((await put(strut, "ok", { baseUrl: "http://x" })).status, 400);
-    assert.match(((await (await put(strut, "ok", { baseUrl: "http://x" })).json()) as { error: string }).error, /token/);
+    assert.equal((await put(strut, "ok", { baseUrl: "http://x", token: "" })).status, 400);
+    assert.match(((await (await put(strut, "ok", { baseUrl: "http://x", token: "" })).json()) as { error: string }).error, /token/);
+    // No box token: a record only people hold their own tokens for.
+    assert.deepEqual(await (await put(strut, "solo", { baseUrl: "http://solo" })).json(), { ok: true, id: "solo", baseUrl: "http://solo" });
 
     const list = await strut.app.request("/peers");
     assert.equal(list.status, 200);
     const text = await list.text();
-    assert.deepEqual(JSON.parse(text), { peers: [{ id: "acme-web", baseUrl: "http://acme", label: "Acme" }] });
+    assert.deepEqual(JSON.parse(text), {
+      peers: [
+        { id: "acme-web", baseUrl: "http://acme", token: true, label: "Acme" },
+        { id: "solo", baseUrl: "http://solo" },
+      ],
+    });
     assert.ok(!text.includes("k1"));
 
     assert.equal((await strut.app.request("/peers/acme-web", { method: "DELETE" })).status, 200);
     assert.equal((await strut.app.request("/peers/acme-web", { method: "DELETE" })).status, 404);
     assert.equal((await strut.app.request("/peers/-bad", { method: "DELETE" })).status, 400);
+    assert.equal((await strut.app.request("/peers/solo", { method: "DELETE" })).status, 200);
     assert.deepEqual(await (await strut.app.request("/peers")).json(), { peers: [] });
   });
 
@@ -434,6 +523,7 @@ describe("/peers routes", () => {
       ok: true,
       id: "sphinx-apps",
       baseUrl: "http://apps",
+      token: true,
       label: "Sphinx Apps",
       description: "The Sphinx mobile and desktop apps",
       repos: ["https://github.com/stakwork/sphinx-kotlin"],
@@ -445,6 +535,7 @@ describe("/peers routes", () => {
       {
         id: "sphinx-apps",
         baseUrl: "http://apps",
+        token: true,
         label: "Sphinx Apps",
         description: "The Sphinx mobile and desktop apps",
         repos: ["https://github.com/stakwork/sphinx-kotlin"],
@@ -457,8 +548,8 @@ describe("/peers routes", () => {
     const strut = await boot([{ id: "opt-peer", baseUrl: "http://opt", token: "o", label: "Opt" }]);
     assert.deepEqual(await (await strut.app.request("/peers")).json(), {
       peers: [
-        { id: "env-peer", baseUrl: "http://env" },
-        { id: "opt-peer", baseUrl: "http://opt", label: "Opt" },
+        { id: "env-peer", baseUrl: "http://env", token: true },
+        { id: "opt-peer", baseUrl: "http://opt", token: true, label: "Opt" },
       ],
     });
     process.env["STRUT_PEERS"] = "[{}]";
@@ -1362,6 +1453,236 @@ describe("a peer with a CA of its own", { skip: !openssl && "openssl is not inst
     } finally {
       server.close();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ── a person's own link (plans/peer-person-links.md) ──────────────────────
+
+describe("a person's own link to a peer, across two struts (plans/peer-person-links.md)", () => {
+  const KEY = "person-link-key";
+  const PEER_KEY = "person-link-peer-key";
+  const saved = { api: process.env["STRUT_API_KEY"], peer: process.env["STRUT_PEER_KEY"] };
+  const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  const quiet = { serveUi: false, enableChat: false, enableMcp: true, scheduler: false, job: false, orchestrator: false, builder: false } as const;
+  let dirs: string[];
+  /** B: the other box, whose people tokens name its own people. */
+  let there: Strut;
+  /** A: the box whose people link B. */
+  let here: Strut;
+  let baseUrl: string;
+  /** Person tokens B minted: `alice@b`, and `ops@b`, the box's link. */
+  const tokens: Record<"alice" | "ops", string> = { alice: "", ops: "" };
+  /** Every answer A gave here, and every event of every run it ran: no token may be in any. */
+  const seen: string[] = [];
+
+  /** A request to A: the deployment key by default, made by `as` when given. */
+  const req = async (path: string, o: { method?: string; as?: string; key?: string; body?: unknown; headers?: Record<string, string> } = {}) => {
+    const res = await here.app.request(path, {
+      method: o.method ?? "GET",
+      headers: {
+        authorization: `Bearer ${o.key ?? KEY}`,
+        ...(o.body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(o.as ? { "x-strut-actor": o.as } : {}),
+        ...o.headers,
+      },
+      ...(o.body !== undefined ? { body: typeof o.body === "string" ? o.body : JSON.stringify(o.body) } : {}),
+    });
+    const text = await res.text();
+    seen.push(text);
+    return { status: res.status, text, json: () => JSON.parse(text) };
+  };
+  const settled = async (strut: Strut, wf: string, runId: string): Promise<RunSummary> => {
+    for (let i = 0; i < 600; i++) {
+      const s = await strut.store.getRunSummary(wf, runId);
+      if (s) return s;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`run ${wf}/${runId} did not settle`);
+  };
+  /** Run `wf` on A as `as` (nobody when absent) and its summary. */
+  const runHere = async (wf: string, input: Record<string, unknown>, as?: string): Promise<RunSummary> => {
+    const launched = await req(`/workflows/${wf}/run`, { method: "POST", as, body: { input } });
+    assert.equal(launched.status, 202, launched.text);
+    const runId = (launched.json() as { runId: string }).runId;
+    const summary = await settled(here, wf, runId);
+    seen.push(JSON.stringify(await here.store.getRunEvents(wf, runId)));
+    return summary;
+  };
+  /** Who B ran `echo` as, when A's `call` reached `peer` for `as`. */
+  const whoThere = async (peer: string, as?: string): Promise<string | undefined> => {
+    const summary = await runHere("call", { peer, name: "x" }, as);
+    assert.equal(summary.status, "success", JSON.stringify(summary.error));
+    const far = summary.output as { runId: string; output: unknown };
+    assert.equal(far.output, "hi x");
+    return (await settled(there, "echo", far.runId)).actor;
+  };
+  /** The peer ids `strut/list-peers` shows a run of `as`. */
+  const listed = async (as?: string): Promise<string[]> => {
+    const summary = await runHere("listing", {}, as);
+    assert.equal(summary.status, "success", JSON.stringify(summary.error));
+    return (summary.output as { peers: Array<{ id: string }> }).peers.map((p) => p.id);
+  };
+  /** A JSON-RPC call through A to `path`, as `as`: the status and the tool names or the result. */
+  const rpc = async (path: string, method: string, params: unknown, as?: string) => {
+    const r = await req(path, { method: "POST", as, headers: MCP_HEADERS, body: { jsonrpc: "2.0", id: 1, method, params } });
+    const line = r.text.split("\n").find((l) => l.startsWith("data: "));
+    return { status: r.status, text: r.text, body: r.status === 200 ? JSON.parse(line ? line.slice(6) : r.text) : undefined };
+  };
+  const toolNames = async (peer: string, as?: string) => {
+    const r = await rpc(`/peers/${peer}/mcp`, "tools/list", {}, as);
+    return r.status === 200 ? (r.body.result.tools as Array<{ name: string }>).map((t) => t.name) : r.status;
+  };
+  const mint = async (actor: string): Promise<string> => {
+    const res = await there.app.request("/peers/tokens", { method: "POST", headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" }, body: JSON.stringify({ actor }) });
+    assert.equal(res.status, 200);
+    return ((await res.json()) as { token: string }).token;
+  };
+
+  before(async () => {
+    process.env["STRUT_API_KEY"] = KEY;
+    process.env["STRUT_PEER_KEY"] = PEER_KEY;
+    dirs = [0, 1].map(() => join(tmpdir(), `strut-person-link-${randomUUID()}`));
+    await Promise.all(dirs.map((d) => mkdir(d, { recursive: true })));
+    there = await createStrut({ workspace: new WorkspaceManager(dirs[0]!), store: new MemoryRunStore(), ...quiet });
+    await there.workspace.publishWorkflow("echo", "v1", { steps: [{ id: "g", type: "log", config: { message: "hi {{ input.name }}" } }], peer: true });
+    tokens.alice = await mint("alice@b");
+    tokens.ops = await mint("ops@b");
+    baseUrl = `http://127.0.0.1:${await there.listen(0, "127.0.0.1")}`;
+
+    // The box's link: an admin connected it as ops on B, for everyone here.
+    here = await createStrut({ workspace: new WorkspaceManager(dirs[1]!), store: new MemoryRunStore(), ...quiet, peers: [{ id: "cloud", baseUrl, token: tokens.ops, label: "Cloud" }] });
+    await here.workspace.publishWorkflow("call", "v1", {
+      steps: [{ id: "far", type: "strut/run-workflow", config: { peer: "{{ input.peer }}", workflow: "echo", input: { name: "{{ input.name }}" } } }],
+    });
+    await here.workspace.publishWorkflow("listing", "v1", { steps: [{ id: "l", type: "strut/list-peers" }] });
+  });
+
+  after(async () => {
+    await here?.close();
+    await there?.close();
+    await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
+    for (const [name, value] of [["STRUT_API_KEY", saved.api], ["STRUT_PEER_KEY", saved.peer]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it("a person with their own token runs on the peer as themselves; a person without one, and a run for nobody, use the box's", async () => {
+    assert.deepEqual((await req("/peers/cloud/people/alice", { method: "PUT", body: { token: tokens.alice } })).json(), { ok: true, id: "cloud", actor: "alice" });
+    assert.equal(await whoThere("cloud", "alice"), "alice@b");
+    assert.equal(await whoThere("cloud", "bob"), "ops@b");
+    assert.equal(await whoThere("cloud"), "ops@b");
+    // An actor id as a host writes it, percent-encoded in the path.
+    assert.equal((await req(`/peers/cloud/people/${encodeURIComponent("peel:02ab@x")}`, { method: "PUT", body: { token: tokens.alice } })).status, 200);
+    assert.equal(await whoThere("cloud", "peel:02ab@x"), "alice@b");
+    assert.equal((await req(`/peers/cloud/people/${encodeURIComponent("peel:02ab@x")}`, { method: "DELETE" })).status, 200);
+  });
+
+  it("a proposal's apply (a gated strut/run-workflow) reaches the peer as its proposer", async () => {
+    await req("/peers/cloud/people/alice", { method: "PUT", body: { token: tokens.alice } });
+    const proposals = (here.services as { proposals: { propose(p: unknown): Promise<{ id: string }> } }).proposals;
+    const p = await proposals.propose({
+      step: "strut/run-workflow",
+      input: { peer: "cloud", workflow: "echo", input: { name: "approved" } },
+      title: "Run a workflow on another strut.",
+      by: { workflow: "orchestrator", runId: "r-orch", path: "orchestrator/turn/001-strut_run_workflow", actor: "alice", principal: "alice" },
+    });
+    const decided = (await req(`/proposals/${p.id}/decide`, { method: "POST", body: { action: "accept" } })).json() as { status: string; result?: { output?: { runId: string; output: unknown } } };
+    assert.equal(decided.status, "applied", JSON.stringify(decided.result));
+    assert.equal(decided.result?.output?.output, "hi approved");
+    assert.equal((await settled(there, "echo", decided.result!.output!.runId)).actor, "alice@b");
+    await req("/peers/cloud/people/alice", { method: "DELETE" });
+  });
+
+  it("removing a person's token: their runs reach the peer with the box's", async () => {
+    await req("/peers/cloud/people/alice", { method: "PUT", body: { token: tokens.alice } });
+    assert.deepEqual((await req("/peers/cloud/people/alice", { method: "DELETE" })).json(), { ok: true, id: "cloud", actor: "alice" });
+    assert.equal((await req("/peers/cloud/people/alice", { method: "DELETE" })).status, 404);
+    assert.equal(await whoThere("cloud", "alice"), "ops@b");
+  });
+
+  it("a record with no box token is there only for the people who hold their own: list-peers leaves it out, a run is peer_unknown", async () => {
+    assert.deepEqual((await req("/peers/solo", { method: "PUT", body: { baseUrl, label: "Solo" } })).json(), { ok: true, id: "solo", baseUrl, label: "Solo" });
+    await req("/peers/solo/people/alice", { method: "PUT", body: { token: tokens.alice } });
+
+    assert.deepEqual(await listed("alice"), ["cloud", "solo"]);
+    assert.deepEqual(await listed("bob"), ["cloud"]);
+    assert.deepEqual(await listed(), ["cloud"]);
+    assert.equal(await whoThere("solo", "alice"), "alice@b");
+    for (const as of ["bob", undefined]) {
+      const refused = await runHere("call", { peer: "solo", name: "x" }, as);
+      assert.equal(refused.status, "error");
+      assert.equal(refused.error?.message, 'peer_unknown: no peer "solo" — the peers on file: cloud');
+    }
+    // The builder's tools reach peers as the chat's person.
+    const peersOf = async (as: string) => {
+      const r = await rpc("/mcp/builder", "tools/call", { name: "list_peers", arguments: {} }, as);
+      assert.equal(r.status, 200, r.text);
+      const result = r.body.result;
+      return ((result.structuredContent ?? JSON.parse(result.content[0].text)) as { peers: Array<{ id: string }> }).peers.map((p) => p.id);
+    };
+    assert.deepEqual(await peersOf("alice"), ["cloud", "solo"]);
+    assert.deepEqual(await peersOf("bob"), ["cloud"]);
+
+    // The box's view says which records have the box's token, and nothing of people.
+    assert.deepEqual((await req("/peers")).json(), {
+      peers: [
+        { id: "cloud", baseUrl, token: true, label: "Cloud" },
+        { id: "solo", baseUrl, label: "Solo" },
+      ],
+    });
+    // A peer's credential learns what it did before: the box's records, unmarked.
+    assert.deepEqual((await req("/peers", { key: PEER_KEY, as: "alice" })).json(), { peers: [{ id: "cloud", baseUrl, label: "Cloud" }] });
+  });
+
+  it("the read-through and /peers/:id/mcp go by the request's actor: their token, else the box's, else not there", async () => {
+    await req("/peers/solo", { method: "PUT", body: { baseUrl, label: "Solo" } });
+    await req("/peers/solo/people/alice", { method: "PUT", body: { token: tokens.alice } });
+    assert.equal((await req("/peers/solo/apps", { as: "alice" })).status, 200);
+    for (const as of ["bob", undefined]) {
+      const r = await req("/peers/solo/apps", { as });
+      assert.equal(r.status, 404);
+      assert.match(r.text, /peer_unknown/);
+    }
+    // On B a person token gets an app's step_run alone on /mcp; the deployment key, the whole door.
+    assert.deepEqual(await toolNames("solo", "alice"), ["step_run"]);
+    assert.equal(await toolNames("solo", "bob"), 404);
+
+    // The box's link added: bob reaches B with it, and alice still with her own.
+    await req("/peers/solo", { method: "PUT", body: { baseUrl, label: "Solo", token: KEY } });
+    const bobs = await toolNames("solo", "bob");
+    assert.ok(Array.isArray(bobs) && bobs.includes("run_workflow"), JSON.stringify(bobs));
+    assert.deepEqual(await toolNames("solo", "alice"), ["step_run"], "the box's put kept alice's token");
+    assert.equal((await req("/peers/solo/apps", { as: "bob" })).status, 200);
+  });
+
+  it("a person's token: full scope only, on a record on file, never read back, and gone with the record", async () => {
+    const missing = await req("/peers/nope/people/alice", { method: "PUT", body: { token: tokens.alice } });
+    assert.equal(missing.status, 404);
+    assert.match(missing.text, /put the record first/);
+    assert.equal((await req("/peers/cloud/people/alice", { method: "PUT", body: {} })).status, 400);
+    assert.equal((await req("/peers/cloud/people/al%0Aice", { method: "PUT", body: { token: "t" } })).status, 400);
+    assert.equal((await req("/peers/-bad/people/alice", { method: "PUT", body: { token: "t" } })).status, 400);
+    // A peer's credential sets and removes nothing here.
+    assert.equal((await req("/peers/cloud/people/alice", { method: "PUT", key: PEER_KEY, body: { token: "t" } })).status, 403);
+    assert.equal((await req("/peers/cloud/people/alice", { method: "DELETE", key: PEER_KEY })).status, 403);
+    // Nor does a person token B minted, should this strut take it.
+    assert.equal((await req("/peers/cloud/people/alice@b", { method: "PUT", key: tokens.alice, body: { token: "t" } })).status, 403);
+
+    await req("/peers/solo", { method: "PUT", body: { baseUrl, label: "Solo" } });
+    await req("/peers/solo/people/alice", { method: "PUT", body: { token: tokens.alice } });
+    assert.equal((await req("/peers/solo", { method: "DELETE" })).status, 200);
+    await req("/peers/solo", { method: "PUT", body: { baseUrl, label: "Solo" } });
+    assert.deepEqual(await listed("alice"), ["cloud"], "alice's token went with the record");
+    await req("/peers/solo", { method: "DELETE" });
+  });
+
+  it("no token is in any answer, run output or run event", () => {
+    assert.ok(seen.length > 40, `${seen.length} answers`);
+    for (const [name, token] of [["alice's", tokens.alice], ["the box's", tokens.ops], ["the deployment key", KEY]] as const) {
+      const where = seen.findIndex((text) => text.includes(token));
+      assert.equal(where, -1, `${name} token in answer ${where}: ${seen[where]?.slice(0, 200)}`);
     }
   });
 });
