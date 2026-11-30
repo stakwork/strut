@@ -40,6 +40,7 @@ import { summarizeFromEvents } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import type { ArtifactsCapability } from "./capabilities.js";
 import type { BuildInfo } from "./apps/build.js";
+import { artifactIdOf } from "./artifact-refs.js";
 import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
 import { declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
@@ -335,8 +336,11 @@ function launcherArtifacts(name: string, runId: string, output: unknown): Array<
   for (const e of list) {
     if (!e || typeof e !== "object") continue;
     const r = e as Record<string, unknown>;
-    if (typeof r["id"] !== "string" || typeof r["title"] !== "string") continue;
-    const entry: Record<string, unknown> = { id: r["id"], title: r["title"] };
+    if (typeof r["title"] !== "string") continue;
+    // Its own id, else its path, url, app or title, as every reader keys it.
+    const id = artifactIdOf(r);
+    if (!id) continue;
+    const entry: Record<string, unknown> = { id, title: r["title"] };
     for (const k of ["kind", "label", "summary"]) if (typeof r[k] === "string") entry[k] = r[k];
     const path = relativeFile(r["path"]);
     if (path) entry["url"] = link(path);

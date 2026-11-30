@@ -12,8 +12,11 @@ import { attachmentsField, handedOn, launchOnce, launchOutput, requireJobLaunch 
  * (`turnOf`, jobs.ts — a builder job stays a builder job, and one on a peer
  * carries that turn's `input.peer` along), so the caller names only the
  * job. The job's `kind` comes along the same way, unless the caller names
- * another (a plan the person approved, now a Code Change); a builder job
- * takes none, so code met after a build began is a new job. Refused
+ * another (a plan the person approved, now a Code Change), and so does the
+ * coding agent its turns run on over ACP (`CARRIED_INPUTS`, jobs.ts), which
+ * a caller never names: the model would be choosing a command line strut
+ * runs. A builder job takes no kind, so code met after a build began is a
+ * new job. Refused
  * (`job_busy:`) while a run of the job is in flight, and for a job not on
  * file.
  */

@@ -792,6 +792,28 @@ describe("job/start and job/continue on a resume", () => {
     assert.equal(other.launched.length, 1, "a changed job is a fresh launch");
   });
 
+  it("a coding agent's turn (ctx.acpAgent) starts its jobs on that agent; strut's own agent's turn and a build on a peer name none; a workflow's step passes `agent`, a tool call can't", async () => {
+    const acp = ctxFor("orch/work/001-job_start", true);
+    acp.ctx.acpAgent = "claude";
+    await jobStart.run({ prompt: "p", title: "t" } as any, acp.ctx);
+    assert.equal(acp.launched[0]!.input["agent"], "claude");
+    const own = ctxFor("orch/work/001-job_start", true);
+    await jobStart.run({ prompt: "p", title: "t" } as any, own.ctx);
+    assert.equal(own.launched[0]!.input["agent"], undefined);
+    const peer = ctxFor("orch/work/001-job_start", true);
+    peer.ctx.acpAgent = "claude";
+    await jobStart.run({ prompt: "p", title: "t", peer: "acme-web" } as any, peer.ctx);
+    assert.equal(peer.launched[0]!.input["agent"], undefined, "a command line is never another server's to run");
+    // A workflow's own step passes its launch's; a tool call never names one.
+    const step = ctxFor("orch/started", false);
+    await jobStart.run({ prompt: "p", title: "t", agent: "codex" } as any, step.ctx);
+    assert.equal(step.launched[0]!.input["agent"], "codex");
+    const named = ctxFor("orch/work/001-job_start", true);
+    named.ctx.acpAgent = "claude";
+    await assert.rejects(jobStart.run({ prompt: "p", title: "t", agent: "rm -rf /" } as any, named.ctx), /agent: a tool call names no agent/);
+    assert.equal(named.launched.length, 0);
+  });
+
   it("a turn an APP launched starts its jobs in the app's namespace and continues only those", async () => {
     const app = { name: "canvas", version: "v3" };
     const start = ctxFor("orch/work/001-job_start", true);

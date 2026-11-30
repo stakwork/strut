@@ -39,7 +39,7 @@ describe("the builder workflow strut ships", () => {
     assert.equal(flow.peer, true, "open to other struts");
     assert.equal(flow.sealed, undefined);
     assert.equal(flow.inputBlock?.["prompt"]?.required ?? true, true);
-    for (const k of ["workspace", "session", "peer"]) assert.equal(flow.inputBlock?.[k]?.required, false, `${k} is optional`);
+    for (const k of ["workspace", "session", "agent", "peer"]) assert.equal(flow.inputBlock?.[k]?.required, false, `${k} is optional`);
 
     // The gate and its two branches: the agent here, the peer's builder there.
     const [, , gate, build, remote] = flow.steps as Array<{ id: string; depends?: unknown; when?: unknown; config: Record<string, unknown> }>;
@@ -52,6 +52,8 @@ describe("the builder workflow strut ships", () => {
     assert.equal(remote!.config["job"], "{{ $job }}");
     assert.equal(build!.config["toolFilter"], "{{ params.builtins }}");
     assert.equal(build!.config["session"], "{{ input.session || $job }}");
+    // A launch that names an agent hands it the build (plans/agent-containers.md §9.1).
+    assert.equal(build!.config["agent"], "{{ input.agent }}");
 
     const { tools, builtins, concept } = paramsOf(text);
     assert.deepEqual(builtins, ["web_search", "web_fetch", "str_replace_based_edit_tool", "repo_overview", "fulltext_search"], "the web tools and the editor family; never bash (plans/apps.md §8)");

@@ -37,12 +37,15 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     const flow = flowFromYaml(JOB_WORKFLOW, "v1", text);
     assert.deepEqual(
       flow.steps.map((s) => s.type),
-      ["job/dir", "foreach", "context/concept", "context/concept", "context/recent", "if", "agent", "acp/prompt", "pack"],
-      "job/dir → checkouts → the Job page → the kind's page → Recent Work → strut's agent, or a local one over ACP → pack",
+      ["job/dir", "foreach", "context/concept", "context/concept", "context/recent", "agent", "pack"],
+      "job/dir → checkouts → the Job page → the kind's page → Recent Work → one agent step (strut's own, or the launch's over ACP) → pack",
     );
     // Recent Work needs nothing before it, so it runs beside the checkouts; the agent waits for both.
     assert.deepEqual(flow.steps.find((s) => s.id === "recent")!.depends, []);
-    assert.deepEqual(flow.steps.find((s) => s.id === "own")!.depends, ["kindPage", "recent"]);
+    const work = flow.steps.find((s) => s.id === "work")!;
+    assert.deepEqual(work.depends, ["kindPage", "recent"]);
+    // The launch names the agent, and the step reads it from its config alone.
+    assert.equal((work.config as Record<string, unknown>)["agent"], "{{ input.agent }}");
     assert.equal(flow.inputBlock?.["prompt"]?.required ?? true, true);
     for (const k of ["workspace", "kind", "session", "repos", "agent", "mode", "model", "cwd"]) assert.equal(flow.inputBlock?.[k]?.required, false, `${k} is optional`);
 

@@ -84,8 +84,11 @@ export function perRunCapUsd(item: Pick<PublicRunnable, "capUsd" | "dailyCapUsd"
 }
 
 /** Built-ins an `agent` step gets with no `toolFilter`; `bash` among them is
- *  a shell for whoever wrote the agent's input. */
+ *  a shell for whoever wrote the agent's input. So is an `agent` it hands
+ *  the turn to: a coding agent with its own shell, by a command line the
+ *  launch may name (`agent: "{{ input.agent }}"`). */
 function agentHasShell(cfg: Record<string, unknown> | undefined): boolean {
+  if (typeof cfg?.["agent"] === "string" && cfg["agent"].trim()) return true;
   const filter = cfg?.["toolFilter"];
   if (!Array.isArray(filter) || filter.length === 0) return true;
   return filter.some((b) => typeof b !== "string" || b.includes("{{") || b === "bash");

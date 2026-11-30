@@ -65,7 +65,8 @@
 import { DOCUMENT_FILE } from "./apps/build.js";
 
 export interface ArtifactEntry {
-  /** Stable across turns: the same id later is a newer version of the same thing. */
+  /** Stable across turns: the same id later is a newer version of the same
+   *  thing. Optional as declared: `artifactIdOf` gives one left out. */
   id: string;
   kind?: string;
   title: string;
@@ -237,6 +238,14 @@ function refsOf(v: unknown): string[] | undefined {
   return out.length ? out : undefined;
 }
 
+/** An entry's id: its own, else where it is (its `path`, `url` or `app`),
+ *  else its title. A model often leaves the id out, and a file's path is
+ *  already the same thing next turn. kit/src/folds/work-products.ts keeps
+ *  its own copy of this rule. */
+export function artifactIdOf(raw: Record<string, unknown>): string | undefined {
+  return text(raw["id"]) ?? text(raw["path"]) ?? text(raw["url"]) ?? text(raw["app"]) ?? text(raw["title"]);
+}
+
 /** At most this many entries ride on a tool call's `step.end`. */
 const LIFTED_MAX = 50;
 
@@ -244,8 +253,8 @@ const LIFTED_MAX = 50;
  * The artifacts a STEP declared in its output, for its `step.end` event —
  * what an agent's tool call cannot otherwise carry, since the log keeps
  * only a preview of a tool's result (plans/work-products.md §3). The raw
- * entries with an `id` and a `title`, a `content` over the inline cap left
- * out; undefined when there are none. Never resolved: the page reads files
+ * entries with a `title`, each with its id (`artifactIdOf`), a `content`
+ * over the inline cap left out; undefined when there are none. Never resolved: the page reads files
  * through `run/files`, and the run's own output is the record.
  */
 export function liftedArtifacts(output: unknown): Record<string, unknown>[] | undefined {
@@ -253,23 +262,24 @@ export function liftedArtifacts(output: unknown): Record<string, unknown>[] | un
   if (!entries) return undefined;
   const out: Record<string, unknown>[] = [];
   for (const raw of entries) {
-    if (!isRecord(raw) || !text(raw["id"]) || !text(raw["title"])) continue;
-    const c = raw["content"];
+    if (!isRecord(raw) || !text(raw["title"])) continue;
+    const entry = text(raw["id"]) ? raw : { ...raw, id: artifactIdOf(raw) };
+    const c = entry["content"];
     const size = c === undefined ? 0 : typeof c === "string" ? c.length : (JSON.stringify(c) ?? "").length;
     if (size > ARTIFACT_CONTENT_MAX_CHARS) {
-      const { content: _dropped, ...rest } = raw;
+      const { content: _dropped, ...rest } = entry;
       out.push(rest);
-    } else out.push(raw);
+    } else out.push(entry);
     if (out.length >= LIFTED_MAX) break;
   }
   return out.length ? out : undefined;
 }
 
 /**
- * Resolve a run's declared artifacts. Entries with no `id` or `title` are
- * dropped (nothing to key or name them by); every other entry comes back,
- * with a `url` and/or `content`, or an `error`. Undefined when the output
- * declares none.
+ * Resolve a run's declared artifacts. Entries with no `title` are dropped
+ * (nothing to name them by); every other entry comes back, its id given
+ * when it has none (`artifactIdOf`), with a `url` and/or `content`, or an
+ * `error`. Undefined when the output declares none.
  */
 export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsAt): Promise<ArtifactRef[] | undefined> {
   const entries = artifactEntriesOf(output);
@@ -283,12 +293,12 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
   const out: ArtifactRef[] = [];
   for (const raw of entries) {
     if (!isRecord(raw)) continue;
-    const id = text(raw["id"]);
     const title = text(raw["title"]);
-    if (!id || !title) {
-      console.warn(`[run ${at.runId}] artifacts: an entry without an id and a title was dropped`);
+    if (!title) {
+      console.warn(`[run ${at.runId}] artifacts: an entry without a title was dropped`);
       continue;
     }
+    const id = artifactIdOf(raw)!;
     const ref: ArtifactRef = {
       id,
       kind: text(raw["kind"]) ?? "url",

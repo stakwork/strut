@@ -2,9 +2,12 @@ import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import type { ArtifactsCapability } from "../../../capabilities.js";
 import { defineStep, type StepContext } from "../../../core.js";
-import { encodeId, idProblem } from "../../../session-store.js";
+import { isImageType, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../../ai/attachments.js";
+import { encodeId, idProblem, threadAttachments, type SessionsCapability } from "../../../session-store.js";
 import { startLocal } from "../../../shell.js";
 import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-tools.js";
 import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
@@ -28,17 +31,35 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *   the refusals come back as `denied` plus an `ask`, so a host can offer
  *   to rerun the turn with more room.
  * - `agentTools`, `approve`: strut's own tools, built as the `agent` step
- *   builds them (src/agent-tools.ts) with the run's MCP servers, and served
- *   to the agent over MCP for this turn (src/turn-doors.ts): they run in
- *   strut, as the run's person; those in `approve` record a proposal.
+ *   builds them (src/agent-tools.ts) with the run's MCP servers (unless
+ *   `mcp: false`), and served to the agent over MCP for this turn
+ *   (src/turn-doors.ts): they run in strut, as the run's person; those in
+ *   `approve` record a proposal. With `session`, they may hand on the files
+ *   strut's thread of that name carried in earlier turns, as strut's own
+ *   agent's tools do. A job they start runs on this agent (`ctx.acpAgent`).
  * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
  *   what the agent last called it with.
+ * - `system`: the thread's system prompt. An agent that takes one
+ *   (`sessionCapabilities.systemPrompt`, Claude's adapter) gets it as its
+ *   own, after its built-in one, on every session/new and session/load:
+ *   the agent process starts afresh each turn and keeps none, so the
+ *   thread's FIRST `system`, kept in the session record, goes every turn,
+ *   as strut's own agent replays its first. Any other agent has it head
+ *   the thread's first message.
  * - `opening`: what a thread starts from, before the first turn's prompt,
  *   and again when `openingKey` changes.
+ * - `attachments`: the files on the prompt, after its text, picked as the
+ *   agent step's are. Each is a `resource_link` to where strut saved it
+ *   (`file://`, which every ACP agent takes and opens with its own tools),
+ *   and an image comes as an `image` block before its link when the agent
+ *   takes images (`promptCapabilities.image`), so its model sees it.
  *
  * Each tool call is a `step.start`/`step.end` under this step's path, and
  * each stretch of the agent's prose a `message` pair, so a run's event
  * stream reads as the conversation as it happens.
+ *
+ * The `agent` step runs this step's `run` when it is handed an `agent`
+ * (plans/agent-containers.md §9.1): one turn's code for both.
  */
 
 /** Pinned adapter versions: an unpinned `npx -y` reuses whatever is cached. */
@@ -101,8 +122,9 @@ export function decidePermission(mode: Mode, req: PermissionRequest): Permission
 }
 
 /** `cost`: the session total the agent last reported (ACP usage is cumulative), so a turn reports only its own.
- *  `openingKey`: the key of the opening the thread was last sent. */
-type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string };
+ *  `openingKey`: the key of the opening the thread was last sent.
+ *  `system`: the thread's system prompt, its first turn's. */
+type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string; system?: string };
 
 /** What the agent reads of one of strut's tools' results, at most: about the
  *  25,000 tokens Claude Code takes from one MCP tool by default. Cut where it
@@ -129,6 +151,28 @@ const textOf = (content: unknown): string => {
 
 const clip = (s: string, n = 4000) => (s.length > n ? `${s.slice(0, n)}… (${s.length - n} more)` : s);
 
+/** The files a turn puts on its prompt (`attachments`), read from the run's
+ *  artifacts as the agent step reads them: the run's launch files, or the
+ *  ones listed, held to the same caps. None for a step called as a tool:
+ *  the files stay with its caller. */
+async function promptFiles(want: boolean | ListedFile[], ctx: StepContext): Promise<Array<{ name: string; mediaType: string; bytes: Buffer; savedAt: string }>> {
+  const list = ctx.agentTool ? [] : Array.isArray(want) ? want : want ? (ctx.attachments ?? []) : [];
+  if (!list.length) return [];
+  const artifacts = (ctx.services as { artifacts?: ArtifactsCapability } | undefined)?.artifacts;
+  if (!artifacts) throw new Error("acp/prompt: attachments are files of the run, and this run has no artifacts capability to read them from");
+  try {
+    return Array.isArray(want) ? await loadListedFiles(artifacts, ctx.runId, want) : await loadRunAttachments(artifacts, ctx.runId, ctx.attachments ?? []);
+  } catch (err) {
+    throw new Error(`acp/prompt: attachments: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** One file as ACP prompt blocks: its link, after its image when the agent shows images. */
+function fileBlocks(f: { name: string; mediaType: string; bytes: Buffer; savedAt: string }, images: boolean): unknown[] {
+  const link = { type: "resource_link", uri: pathToFileURL(f.savedAt).href, name: f.name, mimeType: f.mediaType, size: f.bytes.length };
+  return images && isImageType(f.mediaType) ? [{ type: "image", mimeType: f.mediaType, data: f.bytes.toString("base64") }, link] : [link];
+}
+
 const EXAMPLE = `- id: work
   type: acp/prompt
   config:
@@ -143,7 +187,7 @@ export default defineStep({
   description:
     "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP. " +
     "The agent uses its own login, model and tools in `cwd`. `session` continues a thread across turns. `mode`: plan = look only, edit = edit files (commands only inside the agent's own sandbox), auto = anything; " +
-    "what the mode refuses comes back in `denied` with an `ask`. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. " +
+    "what the mode refuses comes back in `denied` with an `ask`. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. The run's files go on the prompt (`attachments`) as links, an image shown too when the agent takes images. " +
     "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost? }\n\n" +
     EXAMPLE,
   input: z.object({
@@ -171,10 +215,18 @@ export default defineStep({
       .array(z.string())
       .default([])
       .describe("those among agentTools the person decides first, as the agent step's `approve`: a call records a proposal and does not run"),
+    mcp: z
+      .boolean()
+      .default(true)
+      .describe("the run's MCP servers (the caller's, `POST …/run { mcp }`) among strut's tools for the agent, as the agent step's `mcp`; `false` leaves them out, for the agent and for what it launches through its tools"),
     schema: z
       .any()
       .optional()
       .describe("a JSON Schema for the reply: it becomes the `final_answer` tool's input, and `object` is what the agent last called it with (absent when it never did: then `text`)"),
+    system: z
+      .string()
+      .optional()
+      .describe("the thread's system prompt: an agent that takes one (Claude's) gets it as its own, after its built-in one, every turn — the thread's first, kept with the session; any other has it head the thread's first message"),
     opening: z
       .string()
       .optional()
@@ -183,6 +235,12 @@ export default defineStep({
       .string()
       .optional()
       .describe("with `opening`: it is sent again on the turn this differs from the key of the turn that last sent it (a job's kind)"),
+    attachments: z
+      .union([z.boolean(), z.array(listedFileSchema)])
+      .default(true)
+      .describe(
+        "the files on the prompt, after its text, as the agent step's `attachments`: `true`, the files the run was launched with; `false`, none; a LIST, those files of the run's artifacts (at most 10, 5 MB an image, 15 MB together). Each is a link to where strut saved it, which the agent opens with its own tools; an image is also shown to its model when the agent takes images. Called as a tool, the step sends none",
+      ),
   }),
   output: z.object({
     text: z.string(),
@@ -205,6 +263,8 @@ export default defineStep({
       if (problem) throw new Error(`acp/prompt: session ${problem}`);
     }
     const mode = cfg.mode as Mode;
+    // Read before the agent starts, so a file that is not the run's fails the step at once.
+    const files = await promptFiles(cfg.attachments, ctx);
     const dataDir = (ctx.services as { dataDir?: string } | undefined)?.dataDir ?? join(tmpdir(), "strut");
     const sessionsDir = join(dataDir, "acp", "sessions");
     const sessionFile = cfg.session ? join(sessionsDir, `${encodeId(cfg.session)}.json`) : null;
@@ -333,7 +393,7 @@ export default defineStep({
     let door: TurnDoor | undefined;
     let closeMcp: (() => Promise<void>) | undefined;
     const serveTools = async (http: boolean): Promise<unknown[]> => {
-      if (!cfg.agentTools.length && !ctx.mcp?.length && cfg.schema == null) return [];
+      if (!cfg.agentTools.length && !(cfg.mcp && ctx.mcp?.length) && cfg.schema == null) return [];
       const doors = (ctx.services as { turnDoors?: TurnDoorsCapability } | undefined)?.turnDoors;
       if (!http) {
         console.warn(`[acp/prompt] ${cmd} takes no HTTP MCP server (mcpCapabilities.http): it gets none of strut's tools`);
@@ -343,10 +403,19 @@ export default defineStep({
         console.warn("[acp/prompt] this run has no turn doors (ctx.services.turnDoors): the agent gets none of strut's tools");
         return [];
       }
-      const granted = await grantTools({ agentTools: cfg.agentTools, approve: cfg.approve, mcp: true, ...(cfg.session ? { session: cfg.session } : {}) }, ctx, {
+      const granted = await grantTools({ agentTools: cfg.agentTools, approve: cfg.approve, mcp: cfg.mcp, ...(cfg.session ? { session: cfg.session } : {}) }, ctx, {
         maxChars: () => TOOL_RESULT_MAX_CHARS,
         step: "acp/prompt",
       });
+      // The files strut's thread of this name carried in earlier turns (the
+      // agent step's ACP turns record theirs) are in the agent's own thread,
+      // so its tools may hand them on (job/start), after this run's: as
+      // strut's own agent's do. Not on the prompt again: the agent has them.
+      const sessions = cfg.session ? (ctx.services as { sessions?: SessionsCapability } | undefined)?.sessions : undefined;
+      const earlier = sessions ? threadAttachments(await sessions.turns(cfg.session!)) : [];
+      if (granted.toolCtx && earlier.length) granted.toolCtx.attachments = [...(granted.toolCtx.attachments ?? []), ...earlier];
+      // A job this turn starts runs on this agent too (job/start).
+      if (granted.toolCtx) granted.toolCtx.acpAgent = cfg.agent;
       const tools: Record<string, any> = { ...granted.tools };
       if (cfg.schema != null) {
         const { tool, jsonSchema } = await import("ai");
@@ -393,6 +462,11 @@ export default defineStep({
         clientInfo: { name: "strut", version: "1" },
       });
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
+      const takesSystem = Boolean(init?.agentCapabilities?.sessionCapabilities?.systemPrompt);
+      // The agent's own system prompt, with strut's after it (an unstable ACP field, from an RFD).
+      const systemPrompt = (text: string | undefined) => (takesSystem && text ? { systemPrompt: { mode: "append", content: [{ type: "text", text }] } } : {});
+      const given = cfg.system?.trim() || undefined;
+      const images = Boolean(init?.agentCapabilities?.promptCapabilities?.image);
       const mcpServers = await serveTools(Boolean(init?.agentCapabilities?.mcpCapabilities?.http));
 
       const saved = sessionFile ? await readSession(sessionFile) : null;
@@ -401,7 +475,8 @@ export default defineStep({
       if (saved && saved.agent === cfg.agent && canLoad) {
         loading = true;
         try {
-          const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers });
+          // The thread keeps its first system prompt; one from before it was kept takes this turn's.
+          const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers, ...systemPrompt(saved.system ?? given) });
           sessionId = saved.sessionId;
           modes = res?.modes;
           models = res?.models;
@@ -414,8 +489,9 @@ export default defineStep({
       }
       // A thread the agent starts afresh: no session, a new one, or one it lost.
       const fresh = !sessionId;
+      const system = fresh ? given : (saved?.system ?? given);
       if (!sessionId) {
-        const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers });
+        const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers, ...systemPrompt(system) });
         sessionId = res.sessionId;
         modes = res?.modes;
         models = res?.models;
@@ -424,7 +500,10 @@ export default defineStep({
       const save = async (total?: number) => {
         if (!sessionFile) return;
         await mkdir(sessionsDir, { recursive: true });
-        await writeFile(sessionFile, JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}) } satisfies SessionRecord));
+        await writeFile(
+          sessionFile,
+          JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}), ...(system ? { system } : {}) } satisfies SessionRecord),
+        );
       };
       await save();
 
@@ -436,10 +515,13 @@ export default defineStep({
       }
 
       // The opening: the thread's first turn, and the turn its key changes.
+      // An agent that takes no system prompt has the system head it.
       const opening = cfg.opening?.trim();
       const open = !!opening && (fresh || saved?.openingKey !== cfg.openingKey);
-      const text = open ? `${opening}\n\n${cfg.prompt}` : cfg.prompt;
-      const result = await client.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+      const head = [fresh && !takesSystem ? system : undefined, open ? opening : undefined].filter(Boolean);
+      const text = [...head, cfg.prompt].join("\n\n");
+      const prompt = [{ type: "text", text }, ...files.flatMap((f) => fileBlocks(f, images))];
+      const result = await client.request("session/prompt", { sessionId, prompt });
       await queue;
       await flush();
       // A turn the run cancelled is not a result: checkpoint() raises the

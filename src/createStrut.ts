@@ -232,7 +232,7 @@ import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
 import { briefOf, decideProposal, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
-import { JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import { createFollowUps } from "./follow-ups.js";
 import { createJobIndex, holdUrls } from "./job-index.js";
@@ -1692,8 +1692,9 @@ export async function createStrut<TServices = unknown>(
   /** One turn of a job that strut sends as a person (pr-checks,
    *  follow-ups): the job's own workflow, naming the conversation with
    *  `wake: true`, so its end wakes it (src/wake.ts). It carries the job's
-   *  `kind` and `peer` from its newest turn, as `job/continue` does, so it
-   *  opens with the kind's page and that page's claims judge it. Refused
+   *  `CARRIED_INPUTS` from its newest turn, as `job/continue` does, so it
+   *  opens with the kind's page, that page's claims judge it, and a job on
+   *  a coding agent stays on it. Refused
    *  `job_budget_spent:` once the job has spent its budget, as every door
    *  is, and `job_busy:` while a run of the job is in flight, checked with
    *  nothing awaited between it and the launch, as `job/start`'s is. */
@@ -1705,7 +1706,7 @@ export async function createStrut<TServices = unknown>(
     if (spent) throw new Error(spent);
     const last = turnOf(record?.runs);
     const was = last ? ((await store.getRunStart(last.workflow, last.runId).catch(() => null))?.input as Record<string, unknown> | undefined) : undefined;
-    const carried = Object.fromEntries((["kind", "peer"] as const).flatMap((k) => (typeof was?.[k] === "string" ? [[k, was[k]]] : [])));
+    const carried = Object.fromEntries(CARRIED_INPUTS.flatMap((k) => (typeof was?.[k] === "string" ? [[k, was[k]]] : [])));
     if (jobBusy(o.job)) throw new Error(`job_busy: job "${o.job}" has a run in flight`);
     return launchDetached(
       flow,
@@ -9085,9 +9086,10 @@ export async function createStrut<TServices = unknown>(
       // Which job-shaped workflow runs the turn (plans/builder-job.md §2):
       // the launch's (job/start), else the one the job's newest turn ran
       // (job/continue: a builder job stays a builder job), else `job`. A
-      // builder turn on a peer carries `input.peer`, a code job its `kind`;
-      // a continue inherits each from that turn's `run.start` unless it
-      // names its own, so the caller names only the job.
+      // builder turn on a peer carries `input.peer`, a code job its `kind`,
+      // a job on a coding agent its `agent` (`CARRIED_INPUTS`); a continue
+      // inherits each from that turn's `run.start` unless it names its own,
+      // so the caller names only the job.
       // The job's budget (stadeum plans/experiments.md): the one the person
       // named on this launch goes on the record first — raised, it lets a
       // spent job go on — then a job that has spent its budget starts
@@ -9105,7 +9107,7 @@ export async function createStrut<TServices = unknown>(
       if (!wanted && workflow === "builder" && typeof input["kind"] === "string") {
         throw new Error(`kind: job "${job}" builds a workflow or an app (workflow: builder), and a continue keeps a job's workflow; code in a repository is a new job: job/start with its repos and its kind`);
       }
-      const carried = (["peer", "kind"] as const).filter((k) => input[k] === undefined);
+      const carried = CARRIED_INPUTS.filter((k) => input[k] === undefined);
       if (last && carried.length) {
         const start = (await store.getRunEvents(last.workflow, last.runId)).find((e) => e.type === "run.start") as { input?: unknown } | undefined;
         const was = start?.input as Record<string, unknown> | undefined;

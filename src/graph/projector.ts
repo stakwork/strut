@@ -79,7 +79,7 @@ import { executedWorkflowHash } from "../journal.js";
 import { countUsage, stepTypeOfRunKey, type RunStore } from "../store.js";
 import type { ChatMeta, ChatStore, StoredMessage } from "../chat-store.js";
 import { hostSessionId, idProblem, peerSessionId, publicSessionId } from "../session-store.js";
-import { artifactEntriesOf } from "../artifact-refs.js";
+import { artifactEntriesOf, artifactIdOf } from "../artifact-refs.js";
 import type { JobIndex, JobView } from "../job-index.js";
 import type { ConversationRecord, Conversations } from "../conversations.js";
 import type { Proposal, ProposalsCapability } from "../proposals.js";
@@ -536,11 +536,14 @@ export function artifactNode(job: string, a: JobView["artifacts"][number], at?: 
 }
 
 /** The artifact ids a run's output declares, as the fold reads them (an
- *  entry with a string `id` and `title`). */
+ *  entry with a string `title`, keyed by `artifactIdOf`: its `id`, else its
+ *  path, url, app or title). */
 function declaredArtifactIds(output: unknown): string[] {
   return (artifactEntriesOf(output) ?? []).flatMap((e) => {
     const r = e as Record<string, unknown> | null;
-    return r && typeof r === "object" && typeof r["id"] === "string" && typeof r["title"] === "string" ? [r["id"]] : [];
+    if (!r || typeof r !== "object" || typeof r["title"] !== "string") return [];
+    const id = artifactIdOf(r);
+    return id ? [id] : [];
   });
 }
 

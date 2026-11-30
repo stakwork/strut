@@ -40,6 +40,14 @@ import { attachmentsField, handedOn, launchOnce, launchOutput, requireJobLaunch 
  * `peer` the build on that server. What a job IS, once started, is its
  * record's (`turnOf`): a builder job started before this stays one.
  *
+ * A job runs on the agent of the turn that starts it, and its next turns
+ * keep it (`CARRIED_INPUTS`). As a tool, the turn's: a coding agent's turn
+ * over ACP sets `ctx.acpAgent` on its tools (acp/prompt), strut's own sets
+ * none. As a workflow's step, `agent`: the orchestrator passes its launch's
+ * to the step that starts its reply's job. A tool call never names one:
+ * the model would be choosing a command line strut runs. A build on a peer
+ * gets none.
+ *
  * `budgetUsd` is the job's budget (stadeum plans/experiments.md, "A budget
  * on a job"): the person's own figure, passed on by their conversation, set
  * on the job's record before its first run (src/jobs.ts `budgetUsd`).
@@ -86,6 +94,10 @@ export default defineStep({
         "The job's budget in dollars: a cap on what its model calls may spend, it and everything it runs, kept by the server — the job stops when it is spent. Only the amount the PERSON gave in this conversation (\"$100\"), never one you chose; leave it out when they named none.",
       ),
     attachments: attachmentsField,
+    agent: z
+      .string()
+      .optional()
+      .describe("Leave it out: the job runs on the agent this turn runs on. Only a workflow's own job/start step passes one (its launch's `agent`); a tool call that names one is refused."),
   }),
   output: launchOutput,
   async run(cfg, ctx: StepContext) {
@@ -103,6 +115,10 @@ export default defineStep({
     // Here, every kind of work is a job's: `workflow: builder` from a caller
     // that still sends it is a job of the build's kind.
     const kind = remote ? undefined : (cfg.kind ?? (cfg.workflow === "builder" ? BUILD_KIND : undefined));
+    // The agent is the launch's, never the model's: a workflow's own step
+    // passes its launch's, a tool call takes its turn's (`ctx.acpAgent`).
+    if (ctx.agentTool && cfg.agent) throw new Error("agent: a tool call names no agent — the job runs on the agent this turn runs on; leave agent out");
+    const agent = ctx.agentTool ? ctx.acpAgent : cfg.agent;
     const attachments = await handedOn(ctx, cfg.attachments);
     return launchOnce(ctx, launch, {
       // A turn an APP launched starts its jobs in the app's namespace, where
@@ -116,6 +132,8 @@ export default defineStep({
         ...(cfg.repos?.length ? { repos: cfg.repos } : {}),
         ...(cfg.peer ? { peer: cfg.peer } : {}),
         ...(kind ? { kind } : {}),
+        // Not on a peer's build: a command line is never another server's to run.
+        ...(agent && !remote ? { agent } : {}),
       },
       ...(attachments ? { attachments } : {}),
       ...(cfg.budgetUsd !== undefined ? { budgetUsd: cfg.budgetUsd } : {}),

@@ -379,15 +379,20 @@ export interface StepContext<TServices = unknown> {
    *  under the run's artifacts: an `agent` step of the workflow puts them on
    *  its prompt (`attachments`, default true), and job/start / job/continue
    *  hand the ones the model names on to the job. An agent with a `session`
-   *  hands its tools the files its thread's earlier turns carried too, after
-   *  these, newest turn first, each with the `runId` that holds it. Absent on
-   *  a run launched without. */
+   *  (strut's own, or one over ACP) hands its tools the files its thread's
+   *  earlier turns carried too, after these, newest turn first, each with
+   *  the `runId` that holds it. Absent on a run launched without. */
   attachments?: RunAttachment[];
   /** The agent session whose turn this tool call is (`turn` 0-based): set
    *  by an `agent` step with a `session` on the context its tools get, so
    *  a fact a tool saves can say which conversation and turn it came from.
    *  Absent outside such a turn. */
   agentTurn?: { session: string; turn: number };
+  /** The coding agent whose turn this tool call is (acp/prompt's `agent`:
+   *  a preset or a command line), set by an ACP turn on the context its
+   *  tools get, so a job its job/start launches runs on the same agent. The
+   *  launch named it, never the model. Absent on strut's own agent's tools. */
+  acpAgent?: string;
   /** The run's own cost cap in dollars, when it has one below its
    *  workflow's (a public run's, plans/paid-runs.md §7): `stepAuth` hands it
    *  to `llmAuth`, and the Mothership's run link carries the smaller of the

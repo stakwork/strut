@@ -33,9 +33,10 @@
  * (`<peer>/<runId>` for another strut's).
  *
  * The turn is one run of the conversation's workflow on its session, `input:
- * { prompt, session, context }`: the prompt is the workflow's own
+ * { prompt, session, context, agent? }`: the prompt is the workflow's own
  * `params.wake` filled with the ends (`wakePrompt`), the context the latest
  * person's turn's `where` and `timeZone` with the time now (`wakeContext`),
+ * on the coding agent that turn ran on over ACP (its `input.agent`), if any,
  * on that turn's `params.model`, as the job run's actor and principal, with
  * the callbacks of the latest person's turn that has them. The run is marked
  * `wake` (`run.start`, `ctx.wake`, and so its session turn line).
@@ -294,7 +295,9 @@ export function artifactsOf(list: unknown): WakeEnd["artifacts"] {
 // ── the queue ──────────────────────────────────────────────────────────────
 
 export interface WakeLaunch {
-  input: { prompt: string; session: string; context: Record<string, unknown> };
+  /** `agent`: the coding agent the person's latest turn ran on over ACP,
+   *  so the wake is a turn of the same thread. */
+  input: { prompt: string; session: string; context: Record<string, unknown>; agent?: string };
   params?: { model: string };
   actor?: string;
   principal?: string;
@@ -430,6 +433,9 @@ export function createWakes(deps: WakeDeps): Wakes {
       const launching = local ? await startOf(local.workflow, local.runId) : undefined;
       const model = (launching?.params?.["model"] ?? anchor.start?.params?.["model"]) as unknown;
       const ctx = (anchor.start?.input as Record<string, unknown> | undefined)?.["context"];
+      // A conversation a coding agent holds over ACP stays on it: its thread
+      // is the agent's, and strut's own agent has none of it.
+      const agent = (anchor.start?.input as Record<string, unknown> | undefined)?.["agent"];
       // Who asked for the job; an end from another strut names nobody here,
       // so the person's latest turn's.
       const who: { actor?: string; principal?: string } = first.actor ? first : (anchor.start ?? {});
@@ -437,7 +443,7 @@ export function createWakes(deps: WakeDeps): Wakes {
       // turn's, else (none committed yet) the job's starting turn's.
       const branch = anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
       const runId = deps.launch(flow, {
-        input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()) },
+        input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent } : {}) },
         ...(typeof model === "string" && model ? { params: { model } } : {}),
         ...(who.actor ? { actor: who.actor } : {}),
         ...(who.principal ? { principal: who.principal } : {}),

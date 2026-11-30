@@ -26,7 +26,7 @@ import { RunArchiveError } from "./run-archive.js";
 import type { RunStore } from "./store.js";
 import type { SessionInfo, SessionStore } from "./session-store.js";
 import { idProblem, sessionInfo } from "./session-store.js";
-import { artifactEntriesOf, artifactKind, resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
+import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { jobBudgetOf, jobFilePath, jobHolder, jobRoot, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
 import { searchWorkflows } from "./search.js";
@@ -328,8 +328,12 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       const output = summary.output;
       if (text === undefined && isRecord(output) && typeof output["text"] === "string") text = output["text"];
       for (const raw of artifactEntriesOf(output) ?? []) {
-        if (!isRecord(raw) || typeof raw["id"] !== "string" || typeof raw["title"] !== "string" || seen.has(raw["id"])) continue;
-        seen.add(raw["id"]);
+        if (!isRecord(raw) || typeof raw["title"] !== "string") continue;
+        // An entry with no id is keyed by its path, url, app or title, as
+        // resolveArtifactRefs keys it.
+        const id = artifactIdOf(raw);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
         kept.push({ raw, runId: run.runId });
       }
     }
