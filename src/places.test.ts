@@ -46,6 +46,17 @@ describe("linked places (plans/jamie-in-tribes.md §5.4)", () => {
     for (let i = 0; i < 200 && nudges.length < n; i++) await new Promise((r) => setTimeout(r, 10));
     assert.equal(nudges.length, n, "nudges");
   };
+  const boot = (ws: string, publicUrl?: string) =>
+    createStrut({
+      workspace: new WorkspaceManager(join(dir, ws)),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      scheduler: false,
+      autoResume: false,
+      views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
+      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+      ...(publicUrl ? { publicUrl } : {}),
+    });
 
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-places-"));
@@ -60,15 +71,7 @@ describe("linked places (plans/jamie-in-tribes.md §5.4)", () => {
     });
     await new Promise<void>((r) => hook.listen(0, "127.0.0.1", r));
     hookUrl = `http://127.0.0.1:${(hook.address() as AddressInfo).port}/strut/places?token=t1`;
-    strut = await createStrut({
-      workspace: new WorkspaceManager(join(dir, "ws")),
-      store: new MemoryRunStore(),
-      serveUi: false,
-      scheduler: false,
-      autoResume: false,
-      views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
-      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
-    });
+    strut = await boot("ws");
     await strut.people.link({ kind: "sphinx", key: ADA }, "ada");
     await strut.people.setName("ada", "Ada", "host");
     await strut.people.link({ kind: "sphinx", key: BOB }, "bob");
@@ -92,8 +95,20 @@ describe("linked places (plans/jamie-in-tribes.md §5.4)", () => {
     const me = await call("PUT", "/hosts/me", host, { account: `sphinx:${BOX}`, hook: hookUrl });
     assert.equal(me.status, 200, JSON.stringify(me.body));
     assert.deepEqual([me.body["name"], me.body["account"], "hook" in me.body], ["sphinx", `sphinx:${BOX}`, false]);
+    assert.equal("base" in me.body, false, "no STRUT_PUBLIC_URL, no base: never the request's origin");
     assert.deepEqual((await call("GET", "/people/places", peel("ada", ADA))).body["hosts"], [{ host: "sphinx", account: `sphinx:${BOX}` }]);
     assert.equal(nudges.length, 0, "saying who it is changes no place");
+  });
+
+  it("a host is answered strut's public address, as a link challenge names it (plans/tribe-cards-from-a-box.md §1)", async () => {
+    const box = await boot("ws-public", "https://strut.box.example/");
+    try {
+      const res = await box.app.request("/hosts/me", { method: "PUT", headers: { ...json, ...host }, body: JSON.stringify({ account: BOX, hook: hookUrl }) });
+      assert.equal(res.status, 200);
+      assert.equal(((await res.json()) as Record<string, unknown>)["base"], "https://strut.box.example");
+    } finally {
+      await box.close?.().catch(() => {});
+    }
   });
 
   it("a person links a place; the host is nudged and reads it, with its linker", async () => {

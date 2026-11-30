@@ -360,7 +360,9 @@ container in the compose (strut and any service that registers steps).
   and DELETE these, past a peer's routes. A host's routes: `PUT /hosts/me {
   account, hook }` (`hosts (name, account, hook, at)`: its own account,
   handed to Peel to approve its join of a private tribe, and an http(s)
-  hook), `GET /hosts/places` (every linker's, with `linkerName`, the
+  hook; answered `base`, `STRUT_PUBLIC_URL` without its trailing `/`, the
+  address its posts link back to, and none without it, never the request's
+  origin, which on a box is the box network's), `GET /hosts/places` (every linker's, with `linkerName`, the
   linker's name as strut shows it), `DELETE /hosts/places/:key`. Each change
   to a host's places (a link that moves, a removal, an account's unlink,
   which takes its places with it) calls `createPeople`'s `onPlaces`, which

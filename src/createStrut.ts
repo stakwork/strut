@@ -3296,7 +3296,10 @@ export async function createStrut<TServices = unknown>(
 
   // Who the host is on its medium (handed to Peel, which approves its join
   // of a private tribe), and the hook a change to its places is nudged on.
-  // The daemon sends it at every start.
+  // The daemon sends it at every start. It is answered strut's public
+  // address (`base`, the `url` a link challenge hands Peel) to link back
+  // to: never the request's origin, since a host reaches strut on the
+  // box network (plans/tribe-cards-from-a-box.md §1).
   app.put("/hosts/me", async (c) => {
     const host = hostRoute(c);
     if (host instanceof Response) return host;
@@ -3311,7 +3314,7 @@ export async function createStrut<TServices = unknown>(
     }
     if (!hook || hook.length > 2_000) return c.json({ error: "hook is an http(s) URL, at most 2,000 characters: where strut tells this host its places changed" }, 400);
     const self = await people.setHost(host, { kind: host, key }, hook);
-    return c.json({ name: self.name, account: self.account, at: self.at });
+    return c.json({ name: self.name, account: self.account, at: self.at, ...(opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, "") } : {}) });
   });
 
   // Its places, every linker's: the host joins each and leaves the rest.
