@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { createStrut, type Strut } from "../createStrut.js";
 import { hostConfigFromEnv } from "../server.js";
-import { MemoryRunStore } from "../store.js";
+import { MemoryRunStore, summarizeFromEvents } from "../store.js";
 import { FileWorkspaceStore, WorkspaceManager } from "../workspace.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { appIdentity } from "../auth.js";
@@ -28,7 +28,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, NOT_SHARED_NOTICE, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, livePicture, liveStrip, openSlot, parseCaptcha, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canMerge, checksLine, fixPrompt, prKey, prLive, prOf, prPill } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
@@ -262,6 +262,26 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(jobRunWorkflow("r2", undefined, view), "browser-captcha", "the run's own line");
     assert.equal(jobRunWorkflow("r9", undefined, { runs: [] }), "job");
     assert.equal(jobRunWorkflow("r9", undefined, null), "job", "no record");
+  });
+
+  it("a job card names the server a build ran on when it is another one, from the run's start", () => {
+    // In flight: run/get answers with the summary the log gives so far, whose input is run.start's.
+    const start = { type: "run.start", path: "builder", ts: "2026-11-29T10:00:00Z", input: { prompt: "Make a dashboard", peer: "openlaw-1" } };
+    const running = summarizeFromEvents("builder", "r1", [start] as Parameters<typeof summarizeFromEvents>[2], "running");
+    assert.equal(runPeer(running ?? undefined), "openlaw-1", "the launch names it before any step ends");
+    assert.equal(jobTag("builder", runPeer(running ?? undefined)), "build on @openlaw-1");
+    // Ended: the input still names it, and so does the reply.
+    const done = { status: "success", input: { prompt: "x", peer: "openlaw-1" }, output: { text: "Built it.", peer: "openlaw-1" } };
+    assert.equal(jobTag("builder", runPeer(done)), "build on @openlaw-1");
+    assert.equal(runPeer({ output: { text: "x", peer: " openlaw-1 " } }), "openlaw-1", "the reply's, when the input does not say");
+    // Here: nothing beside the title but what was there before.
+    for (const local of [{ input: { prompt: "x" }, output: { text: "x" } }, { input: { prompt: "x", peer: "" }, output: { peer: null } }, { input: "x" }, undefined]) {
+      assert.equal(runPeer(local), undefined, JSON.stringify(local));
+    }
+    assert.equal(runPeer({ input: { prompt: "x", workspace: "openlaw-1" } }), undefined, "the peer's own run of the build is local there");
+    assert.equal(jobTag("builder", undefined), "build");
+    assert.equal(jobTag("job", undefined), undefined);
+    assert.equal(jobTag(undefined, undefined), undefined, "the workflow is still being read");
   });
 
   it("a build that asks for a secret: its NAME, the turn that says it is stored, and when the question is answered", () => {
