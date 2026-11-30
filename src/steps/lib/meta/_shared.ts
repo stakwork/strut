@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AuthoringCapability } from "../../../authoring.js";
 import { isAncestorRun, type RunControl } from "../../../run-control.js";
+import type { PeersCapability } from "../../../peers.js";
 
 /** `edits` on meta/edit-workflow and meta/edit-step — the chat's own
  *  (src/ai/tools.ts): exact-string replacements over the active version. */
@@ -49,4 +50,26 @@ export function requireAuthoring(services: unknown): AuthoringCapability {
     );
   }
   return authoring;
+}
+
+/**
+ * `peer` on a meta READ (list/get a workflow, a step, a run; search runs):
+ * the same read made on another strut, off its GET routes, with nothing run
+ * there (src/peer-reads.ts; a workflow's by peers.ts). Writes and launches
+ * take no `peer`: a build on a peer is that peer's `builder`, a run there is
+ * strut/run-workflow.
+ */
+export const peerField = z
+  .string()
+  .optional()
+  .describe(
+    "Read this on THAT server instead of here: a peer's id, as strut/list-peers gives it (@acme-web → acme-web). Only a read: nothing runs there.",
+  );
+
+export function requirePeers(services: unknown): PeersCapability {
+  const peers = (services as { peers?: PeersCapability } | undefined)?.peers;
+  if (!peers) {
+    throw new Error("`peer` needs the peers capability (ctx.services.peers) — the standard strut server provides it; a bare runWorkflow bag does not");
+  }
+  return peers;
 }

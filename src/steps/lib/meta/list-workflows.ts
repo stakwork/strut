@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import { requireAuthoring } from "./_shared.js";
+import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 
 export default defineStep({
   type: "meta/list-workflows",
@@ -12,9 +12,11 @@ export default defineStep({
       .optional()
       .describe("Keywords to filter by — every word must hit the name, category or description. Omit to list everything (up to limit)."),
     limit: z.number().int().positive().optional().describe("Max workflows to return (default 100)."),
+    peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
+    if (cfg.peer) return (await import("../../../peers.js")).listPeerWorkflows(requirePeers(ctx.services), cfg.peer, cfg.query, cfg.limit);
     return requireAuthoring(ctx.services).listWorkflows(cfg.query, cfg.limit);
   },
 });

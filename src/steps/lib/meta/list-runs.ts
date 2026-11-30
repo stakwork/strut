@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import { requireAuthoring } from "./_shared.js";
+import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 
 export default defineStep({
   type: "meta/list-runs",
@@ -9,9 +9,11 @@ export default defineStep({
   input: z.object({
     name: z.string().describe("Workflow name whose runs to list (a sealed workflow is refused)"),
     limit: z.number().int().positive().default(20).describe("Max number of recent runs to return (default 20)."),
+    peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
+    if (cfg.peer) return (await import("../../../peer-reads.js")).listPeerRuns(requirePeers(ctx.services), cfg.peer, cfg.name, cfg.limit);
     return requireAuthoring(ctx.services).listRuns(cfg.name, cfg.limit);
   },
 });

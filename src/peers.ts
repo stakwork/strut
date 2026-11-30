@@ -345,7 +345,7 @@ export interface PeerRunResult extends PeerRunHandle {
 const runPath = (h: { workflow: string; runId: string }): string =>
   `/workflows/${encodeURIComponent(h.workflow)}/runs/${encodeURIComponent(h.runId)}`;
 
-async function errorText(res: Response): Promise<string> {
+export async function errorText(res: Response): Promise<string> {
   const text = await res.text().catch(() => "");
   try {
     const j = JSON.parse(text) as { error?: unknown };

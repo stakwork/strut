@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import { requireAuthoring } from "./_shared.js";
+import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 
 export default defineStep({
   type: "meta/get-step",
@@ -12,9 +12,13 @@ export default defineStep({
       .boolean()
       .default(false)
       .describe("also return the step's TypeScript source (lib/custom steps only)"),
+    peer: peerField.describe(
+      "Read the step on THAT server instead of here: a peer's id, as strut/list-peers gives it (@acme-web → acme-web). There `input` is the config's fields as that server's form lists them (name, type, required, description), with no output schema. Only a read: nothing runs there.",
+    ),
   }),
   output: z.any(),
   async run(cfg, ctx) {
+    if (cfg.peer) return (await import("../../../peer-reads.js")).readPeerStep(requirePeers(ctx.services), cfg.peer, cfg.type, { source: cfg.source });
     return requireAuthoring(ctx.services).getStep(cfg.type, { source: cfg.source });
   },
 });
