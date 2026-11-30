@@ -1029,7 +1029,7 @@ describe("the task store in a strut", () => {
     async run(cfg, ctx?: StepContext<StrutCapabilities>) {
       const tasks = ctx!.services.tasks!;
       assert.ok(Object.isFrozen(tasks), "the capability is frozen");
-      assert.deepEqual(Object.keys(tasks), ["ensure", "reply"], "the human step's and task/reply's calls alone (§9.2)");
+      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus"], "the human step's, task/reply's, and task/group-status's calls alone (§9.2)");
       const { task, created } = await tasks.ensure({ type: cfg.type, workflow: workflowOf(ctx!), runId: ctx!.runId, path: ctx!.path, show: { hi: 1 } });
       return { id: task.id, created };
     },
@@ -1185,7 +1185,7 @@ for (const impl of impls) {
       await assert.rejects(tell({ show: { note: "x" } }, run("r1", "other")), refused("unknown_task"));
       await assert.rejects(tasks().reply({ task: "nope", show: { note: "x" } }, { control: here }), refused("unknown_task"));
       // What a reply may hold.
-      await assert.rejects(tell({}), refused("bad_request", /show, files, a group or a verdict/));
+      await assert.rejects(tell({}), refused("bad_request", /show, files, a group, a groupStatus or a verdict/));
       await assert.rejects(tell({ show: ["x"] }), refused("bad_request", /JSON object/));
       await assert.rejects(tell({ show: { big: "x".repeat(256 * 1024) } }), refused("bad_request", /at most 262144/));
       await assert.rejects(tell({ files: [{ ...REMIX, path: "../up.png" }] }), refused("bad_request", /not a path under the run's files/));

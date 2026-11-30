@@ -68,11 +68,15 @@ import {
   type NewTask,
   type SettleResult,
   type RoundRule,
+  type OnGroupSubmitRule,
   type CheckRule,
   type StandingRule,
   type LimitRule,
   type LeaseTotals,
+  type GroupStatus,
   type GroupStatusChange,
+  type GroupStatusRecord,
+  type SetGroupStatusResult,
   type TaskGroup,
   type TaskGroupQuery,
   type TaskListQuery,
@@ -130,6 +134,21 @@ create table if not exists ${name} (
 /** Version 1's columns of `tasks`: what a rebuild copies. */
 const TASKS_V1_COLUMNS = "seq, id, type, workflow, run_id, path, show, files, root, job, status, created, due, settled_at, answer, by";
 
+/** The `task_group_status` table with 3-state status (`open | submitted | done`)
+ *  and `launched_at` for crash-safe `onGroupSubmit` dispatch. */
+const TASK_GROUP_STATUS_TABLE = (name: string) => `
+create table if not exists ${name} (
+  type text not null,
+  group_key text not null,
+  status text not null check (status in ('open', 'submitted', 'done')),
+  why text,
+  by text,
+  at integer not null,
+  launched_at integer
+) strict;`;
+
+const TASK_GROUP_STATUS_V1_COLUMNS = "type, group_key, status, why, by, at";
+
 const SCHEMA = `
 create table if not exists task_types (
   name text primary key,
@@ -148,6 +167,7 @@ create table if not exists task_types (
   attachments text,
   standing text,
   round_rule text,
+  on_group_submit text,
   title text,
   limits text,
   check_rule text,
@@ -200,14 +220,7 @@ create table if not exists reviews (
   primary key (task, worker)
 ) strict, without rowid;
 
-create table if not exists task_group_status (
-  type text not null,
-  group_key text not null,
-  status text not null check (status in ('open', 'done')),
-  why text,
-  by text,
-  at integer not null
-) strict;
+${TASK_GROUP_STATUS_TABLE("task_group_status")}
 `;
 
 /** Columns added to a table that has the rest: pay's (§8.1, #664, version 1
@@ -228,12 +241,14 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["tasks", "standing", "integer"],
   ["tasks", "launched_at", "integer"],
   ["task_types", "round_rule", "text"],
+  ["task_types", "on_group_submit", "text"],
   ["tasks", "reply", "text"],
   ["tasks", "group_key", "text"],
   ["task_types", "title", "text"],
   ["task_types", "limits", "text"],
   ["task_types", "check_rule", "text"],
   ["task_types", "pay_on", "text"],
+  ["task_group_status", "launched_at", "integer"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -261,6 +276,7 @@ create index if not exists reviews_rejected on reviews(worker) where verdict = '
 create index if not exists tasks_unlaunched on tasks(settled_at) where standing = 1 and status = 'settled' and launched_at is null;
 create index if not exists tasks_group on tasks(group_key, type) where group_key is not null;
 create index if not exists task_group_status_key on task_group_status(type, group_key);
+create index if not exists task_group_status_unlaunched on task_group_status(at) where status = 'submitted' and launched_at is null;
 `;
 
 /** The task side's tables brought to version 2, inside the file's one
@@ -274,6 +290,13 @@ export function taskSchema(db: TaskDb): void {
     db.exec(`insert into tasks_v2 (${TASKS_V1_COLUMNS}) select ${TASKS_V1_COLUMNS} from tasks`);
     db.exec("drop table tasks");
     db.exec("alter table tasks_v2 rename to tasks");
+  }
+  const oldGroupStatus = (db.prepare("select sql from sqlite_master where type = 'table' and name = 'task_group_status'").get() as Row | undefined)?.sql as string | undefined;
+  if (oldGroupStatus !== undefined && !oldGroupStatus.includes("'submitted'")) {
+    db.exec(TASK_GROUP_STATUS_TABLE("task_group_status_v2"));
+    db.exec(`insert into task_group_status_v2 (${TASK_GROUP_STATUS_V1_COLUMNS}) select ${TASK_GROUP_STATUS_V1_COLUMNS} from task_group_status order by rowid`);
+    db.exec("drop table task_group_status");
+    db.exec("alter table task_group_status_v2 rename to task_group_status");
   }
   db.exec(SCHEMA);
   for (const [table, column, type] of ADDED) {
@@ -307,12 +330,12 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, title, limits, check_rule, pay_on)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, limits, check_rule, pay_on)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
-           invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, title = excluded.title, limits = excluded.limits, check_rule = excluded.check_rule,
+           invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, limits = excluded.limits, check_rule = excluded.check_rule,
            pay_on = excluded.pay_on`,
       ),
       deleteType: p("delete from task_types where name = ?"),
@@ -468,7 +491,18 @@ export class SqliteTaskStore implements TaskStore {
       ),
       launched: p("update tasks set launched_at = ? where id = ? and standing = 1 and launched_at is null"),
       unlaunched: p("select * from tasks where standing = 1 and status = 'settled' and launched_at is null order by settled_at limit ?"),
-      setGroupStatus: p("insert into task_group_status (type, group_key, status, why, by, at) values (?, ?, ?, ?, ?, ?)"),
+      latestGroupStatus: p("select status, launched_at from task_group_status where type = ? and group_key = ? order by rowid desc limit 1"),
+      setGroupStatus: p("insert into task_group_status (type, group_key, status, why, by, at, launched_at) values (?, ?, ?, ?, ?, ?, ?)"),
+      groupSubmitLaunched: p("update task_group_status set launched_at = ? where rowid = ? and status = 'submitted' and launched_at is null"),
+      unlaunchedGroupSubmits: p(
+        `select s.rowid as id, s.type, s.group_key, s.status, s.why, s.by, s.at
+           from task_group_status s
+           join task_types k on k.name = s.type and k.on_group_submit is not null
+          where s.status = 'submitted' and s.launched_at is null
+            and s.rowid = (select max(rowid) from task_group_status where type = s.type and group_key = s.group_key)
+          order by s.at, s.rowid
+          limit ?`,
+      ),
       reply: p("update tasks set reply = coalesce(?, reply), group_key = coalesce(?, group_key) where id = ? and status = 'settled' and test is null"),
       // §7.2's takeTest: the tests this worker may be served, least-served first.
       servable: p(
@@ -585,6 +619,7 @@ export class SqliteTaskStore implements TaskStore {
         t.attachments ? JSON.stringify(t.attachments) : null,
         t.standing ? JSON.stringify(t.standing) : null,
         t.round ? JSON.stringify(t.round) : null,
+        t.onGroupSubmit ? JSON.stringify(t.onGroupSubmit) : null,
         t.title === undefined ? null : typeof t.title === "string" ? t.title : JSON.stringify(t.title),
         t.limits ? JSON.stringify(t.limits) : null,
         t.check ? JSON.stringify(t.check) : null,
@@ -998,8 +1033,39 @@ export class SqliteTaskStore implements TaskStore {
     });
   }
 
-  async setGroupStatus(c: GroupStatusChange): Promise<void> {
-    this.db.tx(() => this.s.setGroupStatus.run(c.type, c.group, c.status, c.why ?? null, c.by ?? null, c.at));
+  async setGroupStatus(c: GroupStatusChange & { launchedAt?: number }): Promise<SetGroupStatusResult> {
+    return this.db.tx(() => {
+      const prev = this.s.latestGroupStatus.get(c.type, c.group) as Row | undefined;
+      const previous = (opt<string>(prev?.status) ?? "open") as GroupStatus;
+      const launchedAt =
+        c.status === "submitted"
+          ? previous === "submitted"
+            ? (opt<number>(prev?.launched_at) ?? c.launchedAt ?? null)
+            : (c.launchedAt ?? null)
+          : null;
+      const res = this.s.setGroupStatus.run(c.type, c.group, c.status, c.why ?? null, c.by ?? null, c.at, launchedAt);
+      return { id: Number(res.lastInsertRowid), previous, needsLaunch: c.status === "submitted" && launchedAt === null };
+    });
+  }
+
+  async groupSubmitLaunched(id: number, at: number): Promise<void> {
+    this.db.tx(() => this.s.groupSubmitLaunched.run(at, id));
+  }
+
+  async unlaunchedGroupSubmits(limit: number): Promise<GroupStatusRecord[]> {
+    return (this.s.unlaunchedGroupSubmits.all(Math.max(0, Math.floor(limit))) as Row[]).map((r) => {
+      const why = opt<string>(r.why);
+      const by = opt<string>(r.by);
+      return {
+        id: Number(r.id),
+        type: r.type as string,
+        group: r.group_key as string,
+        status: r.status as GroupStatus,
+        ...(why !== undefined ? { why } : {}),
+        ...(by !== undefined ? { by } : {}),
+        at: Number(r.at),
+      };
+    });
   }
 
   async putTest(t: NewTest): Promise<TestRecord> {
@@ -1190,6 +1256,8 @@ function typeOf(r: Row): TaskType {
   if (standing !== undefined) t.standing = JSON.parse(standing) as StandingRule;
   const round = opt<string>(r.round_rule);
   if (round !== undefined) t.round = JSON.parse(round) as RoundRule;
+  const onGroupSubmit = opt<string>(r.on_group_submit);
+  if (onGroupSubmit !== undefined) t.onGroupSubmit = JSON.parse(onGroupSubmit) as OnGroupSubmitRule;
   const check = opt<string>(r.check_rule);
   if (check !== undefined) t.check = JSON.parse(check) as CheckRule;
   if (opt<string>(r.pay_on) === "ok") t.payOn = "ok";

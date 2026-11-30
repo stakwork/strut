@@ -140,6 +140,12 @@ export interface RoundRule {
   workflow: string;
 }
 
+/** A group-submission hook: the workflow launched detached whenever a group
+ *  of this task type transitions into `submitted`. */
+export interface OnGroupSubmitRule {
+  workflow: string;
+}
+
 /** A type's CHECK (plans/human-steps.md §5.6.7, option c): a SEALED registry
  *  step in the grader's contract that `submit` runs on each answer and its
  *  files before it is accepted. A fail refuses the answer: the worker keeps
@@ -221,6 +227,9 @@ export interface TaskType {
    *  item, and staff send a round of it (`POST /tasks/types/:name/round`).
    *  Absent: no workflow named (a `human` step anywhere makes its tasks). */
   round?: RoundRule;
+  /** Workflow launched detached whenever a group of this type transitions
+   *  into `submitted`. Absent: none. */
+  onGroupSubmit?: OnGroupSubmitRule;
   /** Its check before an answer is accepted (§5.6.7 c); absent: none, every
    *  answer that fits the schema and the files rule is accepted. */
   check?: CheckRule;
@@ -309,9 +318,12 @@ export interface TaskGroup {
   why?: string;
 }
 
-/** A group's status as staff set it (`POST /tasks/groups/status`). */
-export const GROUP_STATUSES = ["open", "done"] as const;
+/** A group's status: `open`, `submitted`, or `done` (`done` is staff-only). */
+export const GROUP_STATUSES = ["open", "submitted", "done"] as const;
 export type GroupStatus = (typeof GROUP_STATUSES)[number];
+/** Group statuses that non-staff callers (workers, workflows) may set. */
+export const NON_STAFF_GROUP_STATUSES = ["open", "submitted"] as const;
+export type NonStaffGroupStatus = (typeof NON_STAFF_GROUP_STATUSES)[number];
 
 /** Which groups: of these types, of one name, with one status, and only
  *  those `worker` answered in. */
@@ -331,6 +343,20 @@ export interface GroupStatusChange {
   why?: string;
   by?: string;
   at: number;
+}
+
+/** A persisted `task_group_status` row with its row id and optional launch timestamp. */
+export interface GroupStatusRecord extends GroupStatusChange {
+  id: number;
+  launchedAt?: number;
+}
+
+/** Outcome of `setGroupStatus`: the inserted row's id, the status before it,
+ *  and whether `onGroupSubmit` should be launched for this row. */
+export interface SetGroupStatusResult {
+  id: number;
+  previous: GroupStatus;
+  needsLaunch: boolean;
 }
 
 /** A run's reply to the workers who answered its task (`task/reply`): a
@@ -736,8 +762,15 @@ export interface TaskStore {
   /** The groups of tasks (`TaskRecord.group`), the one with the newest task
    *  first, `TASK_LIST_PAGE` at a time. Never a test instance. */
   groups(q?: TaskGroupQuery): Promise<TaskGroup[]>;
-  /** A change of a group's status, added to those before. */
-  setGroupStatus(c: GroupStatusChange): Promise<void>;
+  /** A change of a group's status, added to those before. When `launchedAt`
+   *  is omitted on a `submitted` transition from a non-`submitted` state,
+   *  the row is left unlaunched (`needsLaunch: true`) for `onGroupSubmit`. */
+  setGroupStatus(c: GroupStatusChange & { launchedAt?: number }): Promise<SetGroupStatusResult>;
+  /** Records that `onGroupSubmit` launched for a `task_group_status` row. Once. */
+  groupSubmitLaunched(id: number, at: number): Promise<void>;
+  /** Latest `submitted` group status rows whose `onGroupSubmit` hook has not
+   *  launched yet (on types that have `onGroupSubmit` set), oldest first. */
+  unlaunchedGroupSubmits(limit: number): Promise<GroupStatusRecord[]>;
 
   putTest(t: NewTest): Promise<TestRecord>;
   test(id: string): Promise<TestRecord | undefined>;
@@ -811,7 +844,8 @@ export class MemoryTaskStore implements TaskStore {
   private readonly notes = new Map<string, string>();
   /** The verdicts (§9.6), by task and worker. */
   private readonly reviewRows = new Map<string, ReviewRecord>();
-  private readonly groupStatusRows: GroupStatusChange[] = [];
+  private readonly groupStatusRows: GroupStatusRecord[] = [];
+  private groupStatusSeq = 0;
   private seq = 0;
 
   async types(): Promise<TaskType[]> {
@@ -1317,8 +1351,41 @@ export class MemoryTaskStore implements TaskStore {
       .map(({ seq: _seq, who, ...g }) => ({ ...g, workers: [...who] }));
   }
 
-  async setGroupStatus(c: GroupStatusChange): Promise<void> {
-    this.groupStatusRows.push(clone(c));
+  async setGroupStatus(c: GroupStatusChange & { launchedAt?: number }): Promise<SetGroupStatusResult> {
+    let prev: GroupStatusRecord | undefined;
+    for (let i = this.groupStatusRows.length - 1; i >= 0; i--) {
+      const r = this.groupStatusRows[i]!;
+      if (r.type === c.type && r.group === c.group) {
+        prev = r;
+        break;
+      }
+    }
+    const previous: GroupStatus = prev?.status ?? "open";
+    const launchedAt =
+      c.status === "submitted"
+        ? previous === "submitted"
+          ? (prev?.launchedAt ?? c.launchedAt)
+          : c.launchedAt
+        : undefined;
+    const id = ++this.groupStatusSeq;
+    const { launchedAt: _ignored, ...rest } = c;
+    this.groupStatusRows.push({ ...clone(rest), id, ...(launchedAt !== undefined ? { launchedAt } : {}) });
+    return { id, previous, needsLaunch: c.status === "submitted" && launchedAt === undefined };
+  }
+
+  async groupSubmitLaunched(id: number, at: number): Promise<void> {
+    const row = this.groupStatusRows.find((r) => r.id === id);
+    if (row && row.status === "submitted" && row.launchedAt === undefined) row.launchedAt = at;
+  }
+
+  async unlaunchedGroupSubmits(limit: number): Promise<GroupStatusRecord[]> {
+    const latest = new Map<string, GroupStatusRecord>();
+    for (const r of this.groupStatusRows) latest.set(`${r.type}\0${r.group}`, r);
+    return [...latest.values()]
+      .filter((r) => r.status === "submitted" && r.launchedAt === undefined && this.kinds.get(r.type)?.onGroupSubmit !== undefined)
+      .sort((a, b) => a.at - b.at || a.id - b.id)
+      .slice(0, Math.max(0, limit))
+      .map(clone);
   }
 
   async putTest(t: NewTest): Promise<TestRecord> {

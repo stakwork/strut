@@ -771,6 +771,140 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.match((await call(w.token, "task/next", {}, otherIdentity)).error ?? "", /not_active: you are suspended/);
   });
 
+  it("group submission end to end: task/group-submit, task/group-status, and onGroupSubmit detached hook", async () => {
+    // Publish a hook workflow that echoes its input so we can inspect the detached run.
+    const hookYaml = `name: on-submit-hook
+steps:
+  - id: echo
+    type: pack
+    config:
+      type: "{{ input.type }}"
+      group: "{{ input.group }}"
+      status: "{{ input.status }}"
+      by: "{{ input.by }}"
+      at: "{{ input.at }}"
+`;
+    await strut.workspace.publishWorkflowByContent("on-submit-hook", hookYaml);
+    // Validation on PUT /tasks/types/:name: missing workflow refused; disabled workflow refused.
+    const badMissing = await staff("PUT", "/tasks/types/grp-type", { app: "other", answer: { type: "object", properties: {} }, onGroupSubmit: { workflow: "no-such-wf" } });
+    assert.equal(badMissing.status, 400);
+    await strut.workspace.setWorkflowDisabled("on-submit-hook", true);
+    const badDisabled = await staff("PUT", "/tasks/types/grp-type", { app: "other", answer: { type: "object", properties: {} }, onGroupSubmit: { workflow: "on-submit-hook" } });
+    assert.equal(badDisabled.status, 400);
+    await strut.workspace.setWorkflowDisabled("on-submit-hook", false);
+
+    // Valid onGroupSubmit saves and persists.
+    const put = await staff("PUT", "/tasks/types/grp-type", { app: "other", answer: { type: "object", properties: {} }, onGroupSubmit: { workflow: "on-submit-hook" } });
+    assert.equal(put.status, 200, await put.clone().text());
+    assert.deepEqual(((await put.json()) as { type: { onGroupSubmit?: unknown } }).type.onGroupSubmit, { workflow: "on-submit-hook" });
+
+    // Workflow that asks a task and assigns it to a group.
+    await strut.workspace.publishWorkflowByContent(
+      "ask-grouped",
+      `name: ask-grouped
+steps:
+  - id: ask
+    type: human
+    config:
+      task: grp-type
+      show:
+        page: 1
+  - id: tag
+    type: task/reply
+    depends: [ask]
+    config:
+      task: "{{ ask.task }}"
+      group: "Book One"
+`,
+    );
+    // Separate workflow using task/group-status (any workflow may call it).
+    await strut.workspace.publishWorkflowByContent(
+      "move-group",
+      `name: move-group
+steps:
+  - id: move
+    type: task/group-status
+    config:
+      type: grp-type
+      group: "{{ input.group }}"
+      status: "{{ input.status }}"
+      why: "{{ input.why }}"
+`,
+    );
+
+    const runRes = await req("/workflows/ask-grouped/run", { method: "POST", headers: auth, body: JSON.stringify({ input: {} }) });
+    assert.equal(runRes.status, 202, await runRes.clone().text());
+    const { runId } = (await runRes.json()) as { runId: string };
+    const waitRun = async (wf: string, id: string, want: string) => {
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        const s = await strut.store.getRunSummary(wf, id);
+        if (s?.status === want) return s;
+        if (Date.now() > deadline) throw new Error(`${wf}/${id} never ${want}: ${JSON.stringify(s?.status)}`);
+        await sleep(10);
+      }
+    };
+    await waitRun("ask-grouped", runId, "waiting");
+
+    const w1 = await signIn();
+    const w2 = await signIn();
+    const got = (await call(w1.token, "task/next", { type: "grp-type", wait: 1 }, otherIdentity)).result as { lease: string };
+    assert.deepEqual(await call(w1.token, "task/submit", { lease: got.lease, answer: {} }, otherIdentity), { result: { ok: true } });
+    await waitRun("ask-grouped", runId, "success");
+
+    // A new worker (not active) is refused with not_active; an active worker with no submitted lease in Book One is refused with unknown_group.
+    assert.match((await call(w2.token, "task/group-submit", { type: "grp-type", group: "Book One" }, otherIdentity)).error ?? "", /not_active/);
+    await staff("PUT", `/tasks/workers/${encodeURIComponent(w2.actor)}`, { status: "active" });
+    assert.match((await call(w2.token, "task/group-submit", { type: "grp-type", group: "Book One" }, otherIdentity)).error ?? "", /unknown_group/);
+
+    // Worker submits Book One via task/group-submit -> launches on-submit-hook detached!
+    const submitted = (await call(w1.token, "task/group-submit", { type: "grp-type", group: "Book One", why: "finished" }, otherIdentity)).result as Record<string, unknown>;
+    assert.equal(submitted["status"], "submitted");
+    assert.equal("workers" in submitted, false);
+    assert.equal("statusBy" in submitted, false);
+
+    // Wait for the detached on-submit-hook run to complete and verify its input.
+    const waitHookCount = async (expected: number) => {
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        const ids = await strut.store.listRuns("on-submit-hook");
+        const summaries = await Promise.all(ids.map((id) => strut.store.getRunSummary("on-submit-hook", id)));
+        if (summaries.length >= expected && summaries.every((r) => r?.status === "success")) return summaries.map((r) => r!);
+        if (Date.now() > deadline) throw new Error(`expected ${expected} on-submit-hook runs, got ${JSON.stringify(summaries)}`);
+        await sleep(20);
+      }
+    };
+    const hookRuns1 = await waitHookCount(1);
+    const hookOut1 = hookRuns1[0]!.output as { type: string; group: string; status: string; by: string; at: number };
+    assert.deepEqual([hookOut1.type, hookOut1.group, hookOut1.status, hookOut1.by], ["grp-type", "Book One", "submitted", w1.actor]);
+    assert.equal(typeof hookOut1.at, "number");
+
+    // Workflow reopens Book One via task/group-status, then re-submits -> triggers hook a second time.
+    const rOpen = await strut.run("move-group", { group: "Book One", status: "open", why: "needs retake" });
+    assert.equal(rOpen.status, "success", JSON.stringify(rOpen.error));
+    assert.equal((rOpen.output as { status: string; statusBy: string }).status, "open");
+    assert.equal((rOpen.output as { statusBy: string }).statusBy, "workflow:move-group");
+
+    const rSub = await strut.run("move-group", { group: "Book One", status: "submitted", why: "retake done" });
+    assert.equal(rSub.status, "success", JSON.stringify(rSub.error));
+    const hookRuns2 = await waitHookCount(2);
+    const bys = hookRuns2.map((r) => (r.output as { by: string }).by).sort();
+    assert.deepEqual(bys, [w1.actor, "workflow:move-group"].sort());
+
+    // Staff marks done -> both worker task/group-submit and workflow task/group-status are refused with group_done.
+    const doneRes = await staff("POST", "/tasks/groups/status", { type: "grp-type", group: "Book One", status: "done" });
+    assert.equal(doneRes.status, 200);
+    assert.match((await call(w1.token, "task/group-submit", { type: "grp-type", group: "Book One", status: "open" }, otherIdentity)).error ?? "", /group_done/);
+    const rDone = await strut.run("move-group", { group: "Book One", status: "open", why: "nope" });
+    assert.equal(rDone.status, "error");
+    assert.match(rDone.error?.message ?? "", /group_done/);
+
+    // Clearing onGroupSubmit with null works.
+    const cleared = await staff("PUT", "/tasks/types/grp-type", { app: "other", answer: { type: "object", properties: {} }, onGroupSubmit: null });
+    assert.equal(cleared.status, 200);
+    assert.equal("onGroupSubmit" in ((await cleared.json()) as { type: Record<string, unknown> }).type, false);
+  });
+
   it("an active worker's requests are counted per worker; a new one's per address", async () => {
     const active = await signIn();
     await staff("PUT", `/tasks/workers/${encodeURIComponent(active.actor)}/grants/${TYPE}`);

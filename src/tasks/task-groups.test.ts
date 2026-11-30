@@ -81,7 +81,7 @@ for (const impl of ["SQLite", "memory"] as const) {
       for (const bad of ["", "   ", "a\nb", "x".repeat(201)]) {
         await assert.rejects(tasks().reply({ task: p.task, group: bad }, { control: here }), refused("bad_request", /group is a name/), JSON.stringify(bad));
       }
-      await assert.rejects(tasks().reply({ task: p.task }, { control: here }), refused("bad_request", /show, files, a group or a verdict/));
+      await assert.rejects(tasks().reply({ task: p.task }, { control: here }), refused("bad_request", /show, files, a group, a groupStatus or a verdict/));
       // Only the run that asked, as for any reply.
       await assert.rejects(tasks().reply({ task: p.task, group: "other" }, { control: new RunController("r2", "scan").forUnit() }), refused("unknown_task"));
       assert.equal((await tasks().task(p.task))!.group, "Taliesin · John");
@@ -181,11 +181,11 @@ for (const impl of ["SQLite", "memory"] as const) {
       assert.deepEqual([open.status, open.statusAt, open.statusBy, "why" in open], ["open", T0 + 5 * MIN, "bea", false], "the newest change's why, not an earlier one's");
       assert.deepEqual(await tasks().groups!({ status: "done" }), []);
 
-      await assert.rejects(svc.setGroupStatus({ type: "page", group: "Taliesin", status: "closed" as never }), refused("bad_request", /status is open or done/));
+      await assert.rejects(svc.setGroupStatus({ type: "page", group: "Taliesin", status: "closed" as never }), refused("bad_request", /status is open or submitted or done/));
       await assert.rejects(svc.setGroupStatus({ type: "page", group: "Nope", status: "done" }), refused("unknown_group"));
       await assert.rejects(svc.setGroupStatus({ type: "label", group: "Taliesin", status: "done" }), refused("unknown_group"), "a group is of one type");
       await assert.rejects(svc.setGroupStatus({ type: "page", group: " ", status: "done" }), refused("bad_request", /group is a name/));
-      await assert.rejects(tasks().groups!({ status: "closed" as never }), refused("bad_request", /status is open or done/));
+      await assert.rejects(tasks().groups!({ status: "closed" as never }), refused("bad_request", /status is open or submitted or done/));
     });
 
     it("a worker's groups carry the status staff set and why, never who set it", async () => {
@@ -203,6 +203,136 @@ for (const impl of ["SQLite", "memory"] as const) {
       const all = await tasks().history("ann", { app: "scanner", group: "Long book" });
       assert.equal(all.items.length, 55);
       assert.equal(all.items.at(-1)!.lease, first.lease);
+    });
+
+    it("open ↔ submitted via worker groupSubmit, workflow groupStatus, and task/reply groupStatus; done is staff-only; reply without groupStatus keeps submitted", async () => {
+      const p1 = await page("ann", "Book A");
+      const p2 = await page("ann", undefined);
+
+      // Worker submits Book A (default status = submitted); view strips workers & statusBy.
+      clock += MIN;
+      const sub = await tasks().groupSubmit!("ann", { type: "page", group: "Book A", app: "scanner", why: "all scanned" });
+      assert.deepEqual([sub.status, sub.statusAt, sub.why, "workers" in sub, "statusBy" in sub], ["submitted", clock, "all scanned", false, false]);
+      const staffView = (await tasks().groups!({ type: "page", group: "Book A" }))[0]!;
+      assert.deepEqual([staffView.status, staffView.statusBy, staffView.why], ["submitted", "ann", "all scanned"]);
+      assert.deepEqual((await tasks().groups!({ status: "submitted" })).map((g) => g.group), ["Book A"]);
+
+      // Worker without a submitted lease in Book A is refused; wrong app is refused.
+      await assert.rejects(tasks().groupSubmit!("bob", { type: "page", group: "Book A", app: "scanner" }), refused("unknown_group"));
+      await assert.rejects(tasks().groupSubmit!("ann", { type: "page", group: "Book A", app: "other" }), refused("wrong_app"));
+      await assert.rejects(tasks().groupSubmit!("ann", { type: "page", group: "Book A", status: "done" as never, app: "scanner" }), refused("bad_request"));
+
+      // A new task/reply on a task in Book A without groupStatus leaves it submitted.
+      await tasks().reply({ task: p2.task, group: "Book A", show: { page: 2 } }, { control: here });
+      assert.equal((await tasks().groups!({ type: "page", group: "Book A" }))[0]!.status, "submitted");
+
+      // Workflow reopens via task/group-status (any workflow, not just the asking one).
+      clock += MIN;
+      const otherRun = new RunController("r99", "ledger-flow").forUnit();
+      const reopened = await tasks().groupStatus!({ type: "page", group: "Book A", status: "open", why: "retake p2" }, { control: otherRun });
+      assert.deepEqual(reopened, { type: "page", group: "Book A", status: "open", statusAt: clock, statusBy: "workflow:ledger-flow", why: "retake p2" });
+      await assert.rejects(tasks().groupStatus!({ type: "page", group: "Book A", status: "submitted" }, {}), refused("refused"));
+      await assert.rejects(tasks().groupStatus!({ type: "page", group: "Book A", status: "done" as never }, { control: otherRun }), refused("bad_request"));
+
+      // task/reply with groupStatus applies to cfg.group ?? task.groupKey; refuses if neither is set.
+      const p3 = await page("ann", undefined);
+      await assert.rejects(tasks().reply({ task: p3.task, groupStatus: "submitted" }, { control: here }), refused("bad_request", /requires group/));
+      clock += MIN;
+      await tasks().reply({ task: p1.task, groupStatus: "submitted" }, { control: here });
+      const afterReplySubmit = (await tasks().groups!({ type: "page", group: "Book A" }))[0]!;
+      assert.deepEqual([afterReplySubmit.status, afterReplySubmit.statusBy], ["submitted", "workflow:scan"]);
+
+      // Worker can also reopen submitted -> open.
+      clock += MIN;
+      const workerReopen = await tasks().groupSubmit!("ann", { type: "page", group: "Book A", status: "open", app: "scanner" });
+      assert.equal(workerReopen.status, "open");
+
+      // Staff marks Book A done -> non-staff transitions are refused with group_done.
+      clock += MIN;
+      await svc.setGroupStatus({ type: "page", group: "Book A", status: "done", by: "ada" });
+      await assert.rejects(tasks().groupSubmit!("ann", { type: "page", group: "Book A", status: "open", app: "scanner" }), refused("group_done"));
+      await assert.rejects(tasks().groupSubmit!("ann", { type: "page", group: "Book A", status: "submitted", app: "scanner" }), refused("group_done"));
+      await assert.rejects(tasks().groupStatus!({ type: "page", group: "Book A", status: "open" }, { control: otherRun }), refused("group_done"));
+      await assert.rejects(tasks().reply({ task: p1.task, groupStatus: "open" }, { control: here }), refused("group_done"));
+
+      // Staff can still move done -> submitted or open.
+      clock += MIN;
+      const staffBack = await svc.setGroupStatus({ type: "page", group: "Book A", status: "submitted", by: "ada" });
+      assert.equal(staffBack.status, "submitted");
+    });
+
+    it("onGroupSubmit: fires on transition into submitted, idempotent on repeated submitted, re-triggers after open, retries on sweep", async () => {
+      const launched: Array<{ workflow: string; runId: string; input: unknown }> = [];
+      let failNext = false;
+      await svc.close();
+      svc = createTasks({
+        ...(impl === "SQLite" ? { open: () => openTaskStores({ dataDir: dir }), exists: () => existsSync(tasksPath(dir)) } : { open: async () => memoryTaskStores() }),
+        now: () => clock,
+        ledger: async () => ledger,
+        ledgerIfAny: async () => ledger,
+        principal: "client",
+        onGroupSubmit: async (_type, wf) => (wf === "missing" ? "no workflow missing here" : undefined),
+        launchGroupSubmit: async (o) => {
+          if (failNext) {
+            failNext = false;
+            throw new Error("draining");
+          }
+          launched.push(o);
+        },
+      });
+      await assert.rejects(
+        tasks().setType("page", { app: "scanner", answer: NONE, open: false, onGroupSubmit: { workflow: "missing" } }, "staff"),
+        refused("bad_request", /onGroupSubmit: no workflow missing here/),
+      );
+      const saved = await tasks().setType("page", { app: "scanner", answer: NONE, open: false, onGroupSubmit: { workflow: "approve-book" } }, "staff");
+      assert.deepEqual(saved.onGroupSubmit, { workflow: "approve-book" });
+      await tasks().grant("ann", "page", "staff");
+
+      await page("ann", "Dune");
+      const wfCtrl = new RunController("r2", "book-ledger").forUnit();
+
+      // Transition open -> submitted fires once.
+      clock += MIN;
+      await tasks().groupStatus!({ type: "page", group: "Dune", status: "submitted" }, { control: wfCtrl });
+      assert.equal(launched.length, 1);
+      assert.equal(launched[0]!.workflow, "approve-book");
+      assert.deepEqual(launched[0]!.input, { type: "page", group: "Dune", status: "submitted", by: "workflow:book-ledger", at: clock });
+
+      // Idempotent submitted -> submitted does NOT double-launch.
+      clock += MIN;
+      await tasks().groupStatus!({ type: "page", group: "Dune", status: "submitted" }, { control: wfCtrl });
+      assert.equal(launched.length, 1);
+
+      // Reopen submitted -> open -> submitted re-triggers launch.
+      clock += MIN;
+      await tasks().groupStatus!({ type: "page", group: "Dune", status: "open" }, { control: wfCtrl });
+      clock += MIN;
+      await tasks().groupSubmit!("ann", { type: "page", group: "Dune", app: "scanner" });
+      assert.equal(launched.length, 2);
+      assert.deepEqual(launched[1]!.input, { type: "page", group: "Dune", status: "submitted", by: "ann", at: clock });
+
+      // Crash/failure on launch: sweep retries and launches once.
+      await page("ann", "Foundation");
+      failNext = true;
+      clock += MIN;
+      await tasks().groupSubmit!("ann", { type: "page", group: "Foundation", app: "scanner" });
+      assert.equal(launched.length, 2, "failed launch left unlaunched");
+      const swept1 = await svc.sweep();
+      assert.equal(swept1.launched, 1);
+      assert.equal(launched.length, 3);
+      assert.deepEqual(launched[2]!.input, { type: "page", group: "Foundation", status: "submitted", by: "ann", at: clock });
+      // Second sweep does not relaunch.
+      assert.equal((await svc.sweep()).launched, 0);
+
+      // If reopened before sweep runs, sweep does NOT launch the stale submitted row.
+      await page("ann", "Hyperion");
+      failNext = true;
+      clock += MIN;
+      await tasks().groupSubmit!("ann", { type: "page", group: "Hyperion", app: "scanner" });
+      clock += MIN;
+      await tasks().groupSubmit!("ann", { type: "page", group: "Hyperion", status: "open", app: "scanner" });
+      assert.equal((await svc.sweep()).launched, 0);
+      assert.equal(launched.length, 3);
     });
   });
 }
@@ -235,6 +365,63 @@ describe("groups of tasks: a tasks.db from before a group's status", () => {
       assert.deepEqual(rows, [
         { type: "page", group_key: "Taliesin", status: "done", why: "all in", by: "ada", at: T0 },
         { type: "page", group_key: "Taliesin", status: "open", why: null, by: "bea", at: T0 },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rebuilds a 2-state task_group_status table (open | done, no launched_at) in place, preserving rows and allowing submitted", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-task-groups-mig-"));
+    try {
+      const make = () => createTasks({ open: () => openTaskStores({ dataDir: dir }), exists: () => existsSync(tasksPath(dir)), now: () => T0 });
+      let svc = make();
+      await svc.capability.setType("page", { app: "scanner", answer: NONE, open: false }, "staff");
+      await svc.capability.grant("ann", "page", "staff");
+      const t = (await svc.capability.ensure({ type: "page", workflow: "scan", runId: "r1", path: "scan/ask" })).task;
+      const l = (await svc.capability.next("ann", { app: "scanner", type: "page" })) as WorkerTask;
+      await svc.capability.submit("ann", { lease: l.lease, answer: {} });
+      await svc.capability.reply({ task: t.id, group: "Taliesin" }, { control: new RunController("r1", "scan").forUnit() });
+      await svc.close();
+
+      // Replace task_group_status with the pre-migration 2-state schema (no 'submitted', no launched_at).
+      const db = new DatabaseSync(tasksPath(dir));
+      db.exec(`
+        drop index if exists task_group_status_unlaunched;
+        drop index if exists task_group_status_key;
+        drop table task_group_status;
+        create table task_group_status (
+          type text not null,
+          group_key text not null,
+          status text not null check (status in ('open', 'done')),
+          why text,
+          by text,
+          at integer not null
+        ) strict;
+        insert into task_group_status (type, group_key, status, why, by, at)
+        values ('page', 'Taliesin', 'done', 'first pass', 'ada', ${T0 - 2000}),
+               ('page', 'Taliesin', 'open', 'reopened', 'bea', ${T0 - 1000});
+      `);
+      db.close();
+
+      // Reopen: migration rebuilds the table, preserves existing rows in order, and allows 'submitted'.
+      svc = make();
+      const before = (await svc.capability.groups!({ type: "page", group: "Taliesin" }))[0]!;
+      assert.deepEqual([before.status, before.statusBy, before.why], ["open", "bea", "reopened"]);
+      const sub = await svc.capability.groupSubmit!("ann", { type: "page", group: "Taliesin", app: "scanner", why: "ready" });
+      assert.equal(sub.status, "submitted");
+      await svc.close();
+
+      const verify = new DatabaseSync(tasksPath(dir));
+      const ddl = (verify.prepare("select sql from sqlite_master where type = 'table' and name = 'task_group_status'").get() as { sql: string }).sql;
+      assert.ok(ddl.includes("'submitted'"), "CHECK constraint updated to include 'submitted'");
+      assert.ok(ddl.includes("launched_at"), "launched_at column added");
+      const rows = verify.prepare("select type, group_key, status, why, by, at, launched_at from task_group_status order by rowid").all().map((r) => ({ ...r }));
+      verify.close();
+      assert.deepEqual(rows, [
+        { type: "page", group_key: "Taliesin", status: "done", why: "first pass", by: "ada", at: T0 - 2000, launched_at: null },
+        { type: "page", group_key: "Taliesin", status: "open", why: "reopened", by: "bea", at: T0 - 1000, launched_at: null },
+        { type: "page", group_key: "Taliesin", status: "submitted", why: "ready", by: "ann", at: T0, launched_at: T0 },
       ]);
     } finally {
       await rm(dir, { recursive: true, force: true });

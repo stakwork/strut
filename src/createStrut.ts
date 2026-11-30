@@ -2052,6 +2052,19 @@ export async function createStrut<TServices = unknown>(
       if (!flow) return `no workflow ${workflow} here`;
       return roundProblem(flow, type);
     },
+    // Group submission hook: the workflow launched detached when a group
+    // transitions into `submitted`. Must exist, not be disabled, and have a
+    // billable owner/publisher when `principalRequired()`.
+    onGroupSubmit: async (_type, workflow) => {
+      const flow = await workspace.getWorkflow(workflow).catch(() => null);
+      if (!flow) return `no workflow ${workflow} here`;
+      const disabled = await workflowDisabled(workspace, workflow);
+      if (disabled) return disabled;
+      if (principalRequired() && !(await standingPayer(workflow))) {
+        return `workflow "${workflow}" has no owner and its active version no publisher, so its runs would have nobody to bill; claim the workflow first`;
+      }
+      return undefined;
+    },
     launch: async (t) => {
       if (controllers.has(`${t.workflow}/${t.runId}`) || (await store.logWrittenAt(t.workflow, t.runId)) !== null) return;
       const draining = drain.refusal();
@@ -2063,6 +2076,16 @@ export async function createStrut<TServices = unknown>(
       const owner = await principalFor(t.workflow);
       const payer = owner ? undefined : await standingPayer(t.workflow);
       launchDetached(await workspace.getWorkflow(t.workflow), { runId: t.runId, input: {} }, payer ? { principal: payer } : undefined);
+    },
+    launchGroupSubmit: async ({ workflow, runId, input }) => {
+      if (controllers.has(`${workflow}/${runId}`) || (await store.logWrittenAt(workflow, runId)) !== null) return;
+      const draining = drain.refusal();
+      if (draining) throw new Error(draining);
+      const disabled = await workflowDisabled(workspace, workflow);
+      if (disabled) throw new Error(disabled);
+      const owner = await principalFor(workflow);
+      const payer = owner ? undefined : await standingPayer(workflow);
+      launchDetached(await workspace.getWorkflow(workflow), { runId, input }, payer ? { principal: payer } : undefined);
     },
     runId: generateRunId,
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
@@ -2088,6 +2111,7 @@ export async function createStrut<TServices = unknown>(
           file: hostTasks.file.bind(hostTasks),
           me: hostTasks.me.bind(hostTasks),
           ...(typeof hostTasks.history === "function" ? { history: hostTasks.history.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
         })
       : undefined;
   /** A worker step's own bag on an app door (§5.2): the worker's calls, and
