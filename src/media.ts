@@ -20,6 +20,7 @@ import { workflowOf, type StepContext } from "./core.js";
 import type { StrutCapabilities } from "./capabilities.js";
 import { jobRoot } from "./jobs.js";
 import { jobFileUrl } from "./artifact-refs.js";
+import { pathInside } from "./links.js";
 
 /** A media file a step wrote. */
 export interface SavedMedia {
@@ -71,8 +72,9 @@ export async function saveMedia(
   const path = `${file.folder}/${file.name}.${extensionFor(file.mediaType)}`;
   if (ctx?.job) {
     const root = jobRoot(ctx.services?.dataDir ?? join(tmpdir(), "strut"), ctx.job);
-    await mkdir(dirname(join(root, path)), { recursive: true });
-    await writeFile(join(root, path), file.data);
+    const at = pathInside(root, path); // never through a link out (src/links.ts)
+    await mkdir(dirname(at), { recursive: true });
+    await writeFile(at, file.data);
     const url = jobFileUrl(ctx.job, path);
     const jobs = ctx.services?.jobs;
     jobs?.notify?.(ctx.job, { runId: ctx.runId, kind: file.kind, url, state: "done", title: path });

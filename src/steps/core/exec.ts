@@ -9,6 +9,7 @@ import {
   type StrutCapabilities,
 } from "../../capabilities.js";
 import { maskSecretValues, killGroups, type Leftover } from "../../shell.js";
+import { pathInside } from "../../links.js";
 
 const EXAMPLE = `- id: download
   type: exec
@@ -152,6 +153,7 @@ export default defineStep({
       if (cwd !== base && !cwd.startsWith(base + sep)) {
         throw new Error(`exec: relative cwd escapes the run's artifact dir: ${cfg.cwd}`);
       }
+      pathInside(base, cwd); // nor through a link (src/links.ts)
     }
     await mkdir(cwd, { recursive: true });
 
@@ -161,10 +163,11 @@ export default defineStep({
       if (isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
         throw new Error(`exec: scriptFile must be a relative path inside the working dir: ${file}`);
       }
-      const abs = join(cwd, file);
-      await mkdir(dirname(abs), { recursive: true });
-      await writeFile(abs, cfg.script);
-      args.push(abs);
+      // Written at its real path, never through a link out of the working dir (src/links.ts).
+      const real = pathInside(cwd, file);
+      await mkdir(dirname(real), { recursive: true });
+      await writeFile(real, cfg.script);
+      args.push(join(cwd, file));
     }
 
     const env: Record<string, string> = {};

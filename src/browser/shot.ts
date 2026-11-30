@@ -24,6 +24,7 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { jobFileUrl } from "../artifact-refs.js";
+import { pathInside } from "../links.js";
 import type { ArtifactsCapability } from "../capabilities.js";
 import type { JobUpdateInput } from "../jobs.js";
 
@@ -81,10 +82,11 @@ export async function saveShot(sink: ShotSink, png: Buffer, name?: string): Prom
   let dir: string;
   let url: string;
   if (sink.job) {
-    const shotsDir = join(sink.job.root, SHOTS);
+    // Real paths, never through a link out of the job's folder (src/links.ts).
+    const shotsDir = pathInside(sink.job.root, SHOTS);
     const file = fileName(await countJobShots(shotsDir), name);
     await mkdir(shotsDir, { recursive: true });
-    await writeFile(join(shotsDir, file), png);
+    await writeFile(pathInside(sink.job.root, `${SHOTS}/${file}`), png);
     path = `${SHOTS}/${file}`;
     dir = sink.job.root;
     url = jobFileUrl(sink.job.name, path);

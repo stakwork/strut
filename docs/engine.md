@@ -30,7 +30,10 @@ services bag can override it, same as `http`/`secrets`).
   to each other.
 - **Isolation:** paths are guarded per run — a relPath cannot escape its
   run's directory (so one run can't reach another's files). Invalid runIds
-  (path separators, `..`) are rejected.
+  (path separators, `..`) are rejected. Nor can a link: `read` and `write`
+  open the real path and refuse one out of the run's folder, and `list`
+  never enters a link (docs/security.md "Links"). `exec` writes its script,
+  and takes a relative `cwd`, under the same rule.
 - **Retention:** artifacts survive the run (they're part of its record);
   `onRunEnd` does not touch them, and neither does run retention (below):
   eviction (`src/retention.ts`) removes a run's event log and run directory

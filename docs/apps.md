@@ -37,7 +37,12 @@ index. A change in this area updates this file, not AGENTS.md.
   `installAppFiles`, which wraps the page's `fetch` (a GET or HEAD of a path
   in the table fetches its data URL, kit/src/files.ts) and backs
   `appFileUrl`. `/x`, `x` and `./x` all mean `public/x`. No `public/`, no
-  table and no wrapper; the 6 MB warning names what `public/` added. **Versions are TREE HASHES**
+  table and no wrapper; the 6 MB warning names what `public/` added. **Links**
+  (docs/security.md "Links"): the app's folder, and every file the build
+  reads or writes in it, is taken at its real path, and a link out of the
+  folder fails the build (under `public/` that file would be in the
+  document). A link to a file inside works and is shipped as that file; a
+  link to a folder is not entered. A publish copies no link into the version. **Versions are TREE HASHES**
   (`treeHash`, `src/version.ts`: `<path>\0<sha256>\n` per file, sorted;
   `dist/` and `data.db` left out, the kit never in it — the same function
   `marketplace.md` uses for a package digest): `publishApp` follows

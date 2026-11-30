@@ -1,6 +1,6 @@
 import { after, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -792,7 +792,8 @@ describe("step_run — the app door", () => {
     for (const name of ["app_list", "app_get", "app_init", "app_checkout", "app_build", "app_publish", "str_replace_based_edit_tool", "bash"]) assert.ok(builder[name], name);
     const run = async (name: string, input: unknown) => (await (builder[name] as any).execute(input, { toolCallId: "t", messages: [] })) as any;
     const made = await run("app_init", { path: "scratch/apps/mini" });
-    assert.equal(made.path, join(dataDir, "scratch", "apps", "mini"), "an app path resolves against the data directory with no run");
+    // Its real path (macOS's tmpdir is behind a link).
+    assert.equal(made.path, await realpath(join(dataDir, "scratch", "apps", "mini")), "an app path resolves against the data directory with no run");
     const viewed = await run("str_replace_based_edit_tool", { command: "view", path: "scratch/apps/mini/app.yaml" });
     assert.match(viewed, /title: New app/);
     const listed = await run("str_replace_based_edit_tool", { command: "view", path: "scratch/apps/mini" });

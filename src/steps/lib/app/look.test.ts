@@ -5,7 +5,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import look, { saveShot } from "./look.js";
@@ -38,6 +38,15 @@ describe("app/look saveAs", () => {
       assert.match(JSON.stringify(await saveShot(shot, app, "public/b.png", { rendered: true, hostError: "no such app" })), /the host could not show the app \(no such app\)/);
       assert.match(JSON.stringify(await saveShot(shot, app, "public/b.png", { rendered: true, stopped: { message: "no element" } })), /stopped on a step \(no element\)/);
       await assert.rejects(readFile(join(app, "public/b.png")), "nothing written for a look that showed nothing");
+
+      // Never through a link out of the app (the link rule); a link inside works.
+      await mkdir(join(root, "outside"));
+      await symlink(join(root, "outside"), join(app, "public", "out"));
+      assert.match(JSON.stringify(await saveShot(shot, app, "public/out/c.png", drew)), /not saved: .*leads outside the folder through a link/);
+      assert.deepEqual(await readdir(join(root, "outside")), []);
+      await symlink("screenshots", join(app, "public", "shots"));
+      assert.deepEqual(await saveShot(shot, app, "public/shots/d.png", drew), { saved: "public/shots/d.png" });
+      assert.equal(await readFile(join(app, "public/screenshots/d.png"), "utf8"), "PNG");
 
       await writeFile(shot, Buffer.alloc(SCREENSHOT_MAX_BYTES + 1));
       const big = await saveShot(shot, app, "public/big.png", drew);

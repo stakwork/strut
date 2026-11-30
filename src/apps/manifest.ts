@@ -26,7 +26,7 @@
  * no `connectDomains` — it talks to the world through a workflow.
  */
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { pathInside } from "../links.js";
 import { z } from "zod";
 import { loadYaml } from "../yaml.js";
 
@@ -314,8 +314,14 @@ export function parseManifest(text: string): ManifestResult {
 /** Read and check the manifest in an app directory. */
 export async function readManifest(dir: string): Promise<ManifestResult> {
   let text: string;
+  let path: string;
   try {
-    text = await readFile(join(dir, MANIFEST_FILE), "utf-8");
+    path = pathInside(dir, MANIFEST_FILE);
+  } catch (err) {
+    return { ok: false, errors: [`${MANIFEST_FILE}: ${err instanceof Error ? err.message : String(err)}`] };
+  }
+  try {
+    text = await readFile(path, "utf-8");
   } catch (err: any) {
     if (err?.code === "ENOENT") return { ok: false, errors: [`${MANIFEST_FILE}: not found — an app is a directory with an app.yaml at its top`] };
     throw err;

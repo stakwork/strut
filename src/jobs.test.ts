@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -11,7 +11,7 @@ import { runWorkflow } from "./runner.js";
 import { MemoryRunStore } from "./store.js";
 import { fileArtifactsCapability, shellCapability, standardServices, type StrutCapabilities } from "./capabilities.js";
 import { readRunStart } from "./journal.js";
-import { holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, releaseWith, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
+import { deleteJobUpload, holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, releaseWith, saveJobUpload, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
 import { RunController } from "./run-control.js";
 import { artifactKind, jobFileUrl, liftedArtifacts, resolveArtifactRefs } from "./artifact-refs.js";
 import { productKind } from "@strut/kit/folds";
@@ -965,6 +965,40 @@ describe("jobs — over HTTP", () => {
     assert.equal((await api("/jobs/j-files/files/nope.txt")).status, 404);
     assert.equal((await api("/jobs/never/files")).status, 404);
     assert.equal((await api("/jobs/%2Freview/files")).status, 400);
+    // The link rule: no file through a link out of the job's folder; a link inside is served.
+    await symlink(join(tempDir, "secret.txt"), join(tempDir, "jobs", "j-files", "leak.txt"));
+    await symlink(tempDir, join(tempDir, "jobs", "j-files", "data"));
+    await symlink("a.txt", join(tempDir, "jobs", "j-files", "alias.txt"));
+    for (const path of ["leak.txt", "data/secret.txt"]) {
+      const res = await strut.app.request(`/jobs/j-files/files/${path}`);
+      assert.equal(res.status, 400, path);
+      assert.match(await res.text(), /leads outside the folder/);
+    }
+    const alias = await strut.app.request("/jobs/j-files/files/alias.txt");
+    assert.equal([alias.status, await alias.text()].join(" "), "200 a");
+  });
+
+  it("an upload is never written or removed through a link out of the job's folder (the link rule)", async () => {
+    const root = jobRoot(tempDir, "j-up");
+    await mkdir(join(tempDir, "elsewhere"), { recursive: true });
+    await mkdir(root, { recursive: true });
+    await writeFile(join(tempDir, "elsewhere", "keep.txt"), "keep");
+    await symlink(join(tempDir, "elsewhere"), join(root, "uploads"));
+    await assert.rejects(() => saveJobUpload(root, "j-up", { name: "a.txt", bytes: Buffer.from("a") }), /leads outside the folder/);
+    await assert.rejects(() => deleteJobUpload(root, "j-up", "uploads/keep.txt"), /leads outside the folder/);
+    assert.equal(await readFile(join(tempDir, "elsewhere", "keep.txt"), "utf8"), "keep");
+    assert.equal(existsSync(join(tempDir, "elsewhere", "a.txt")), false);
+    // A link inside the folder works; removing a link takes the link, not its file.
+    await rm(join(root, "uploads"));
+    await mkdir(join(root, "files"));
+    await symlink("files", join(root, "uploads"));
+    assert.equal(await saveJobUpload(root, "j-up", { name: "a.txt", bytes: Buffer.from("a") }), "uploads/a.txt");
+    assert.equal(await readFile(join(root, "files", "a.txt"), "utf8"), "a");
+    await rm(join(root, "uploads"));
+    await mkdir(join(root, "uploads"));
+    await symlink(join(root, "files", "a.txt"), join(root, "uploads", "pointer.txt"));
+    assert.equal(await deleteJobUpload(root, "j-up", "uploads/pointer.txt"), true);
+    assert.equal(await readFile(join(root, "files", "a.txt"), "utf8"), "a");
   });
 
   it("a job's updates are kept for a reader with no callback: GET /jobs/:id/updates and job/updates, a cursor, a wait (plans/live-feeds.md §1)", async () => {
@@ -1371,6 +1405,14 @@ describe("jobs — the index (plans/job-index.md)", () => {
     assert.equal(JSON.stringify(shot).includes("data"), false, "the bytes ride on the marker, not the output");
     await assert.rejects(() => jobRead.run({ job: "j-c", path: "../j-b/plan.md" }, ctx), /escapes/);
     await assert.rejects(() => jobRead.run({ job: "j-c", path: "nope.md" }, ctx), /No file/);
+    // The link rule: a link out of the job's folder is refused, one inside reads.
+    await writeFile(join(tempDir, "secrets.json"), '{"KEY":"s3cret"}');
+    await symlink(join(tempDir, "secrets.json"), join(tempDir, "jobs", "j-c", "leak.md"));
+    await symlink(tempDir, join(tempDir, "jobs", "j-c", "data"));
+    await symlink("notes.md", join(tempDir, "jobs", "j-c", "latest.md"));
+    await assert.rejects(() => jobRead.run({ job: "j-c", path: "leak.md" }, ctx), /leads outside the folder/);
+    await assert.rejects(() => jobRead.run({ job: "j-c", path: "data/secrets.json" }, ctx), /leads outside the folder/);
+    assert.equal(((await jobRead.run({ job: "j-c", path: "latest.md" }, ctx)) as any).text, "# notes");
   });
 });
 

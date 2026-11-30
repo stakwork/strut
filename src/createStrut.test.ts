@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -201,6 +201,31 @@ describe("createStrut", () => {
     assert.equal((await strut.app.request("/artifacts/run-1/audio")).status, 404);
     const list = (await (await strut.app.request("/artifacts/run-1")).json()) as unknown;
     assert.deepEqual(list, { runId: "run-1", files: ["audio/track.wav", "blob.bin", "clip.mp4"] });
+  });
+
+  it("serves no artifact through a link out of the run's folder; a link inside is served (the link rule)", async () => {
+    const strut = await createStrut({
+      workspace: new WorkspaceManager(tempDir),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      enableChat: false,
+    });
+    const artifacts = (strut.services as { artifacts: { dir(r: string): Promise<string>; write(r: string, p: string, c: string): Promise<string> } }).artifacts;
+    const run = await artifacts.dir("run-1");
+    await writeFile(join(tempDir, "secrets.json"), '{"KEY":"s3cret"}');
+    await artifacts.write("run-1", "report.md", "# report");
+    await symlink(join(tempDir, "secrets.json"), join(run, "leak.json"));
+    await symlink(tempDir, join(run, "data"));
+    await symlink("report.md", join(run, "latest.md"));
+    for (const path of ["leak.json", "data/secrets.json"]) {
+      const res = await strut.app.request(`/artifacts/run-1/${path}`);
+      assert.equal(res.status, 400, path);
+      assert.doesNotMatch(await res.text(), /s3cret/);
+    }
+    const inside = await strut.app.request("/artifacts/run-1/latest.md");
+    assert.equal(inside.status, 200);
+    assert.equal(await inside.text(), "# report");
+    assert.deepEqual(((await (await strut.app.request("/artifacts/run-1")).json()) as { files: string[] }).files, ["report.md"]);
   });
 
   it("serves an artifact sandboxed: a file a step wrote never acts as strut's origin", async () => {

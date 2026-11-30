@@ -7,8 +7,9 @@
  * version is never a 20 MB graph property. This module is the paths and
  * the copies; `materializeAppVersion` (the store's) names the directory.
  */
-import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
+import { pathInside } from "../links.js";
 import { treeFiles } from "../version.js";
 
 /** `<dataDir>/apps` — where every workspace app's versions live. */
@@ -66,15 +67,17 @@ export function appVersionDir(root: string, name: string, version: string): stri
   return join(appDir(root, name), version);
 }
 
-/** An absolute path inside a version's directory, or a throw: the file
- *  routes' guard, as `jobFilePath` is the job routes'. `root` may be
- *  relative (a data dir of `./workspace`): it is resolved before the
- *  comparison, or every file under it would read as escaping. */
+/** The real path inside a version's directory, or a throw: the file
+ *  routes' guard, as `jobFilePath` is the job routes'. A preview's
+ *  directory is a job's, so a link out of it is refused too (the link
+ *  rule, src/links.ts). `root` may be relative (a data dir of
+ *  `./workspace`): it is resolved before the comparison, or every file
+ *  under it would read as escaping. */
 export function appFilePath(root: string, relPath: string): string {
   const base = resolve(root);
   const abs = resolve(base, relPath);
   if (abs !== base && !abs.startsWith(base + sep)) throw new Error(`apps: path escapes the app directory: ${relPath}`);
-  return abs;
+  return pathInside(base, abs);
 }
 
 /** What never travels with an app's files: a dependency tree, the database. */
@@ -89,19 +92,29 @@ export function listAppFiles(dir: string): Promise<string[]> {
 }
 
 /** Copy an app directory (`node_modules/` and `data.db` never; `dist/` only
- *  when asked). Replaces `to` when it exists. */
+ *  when asked). Replaces `to` when it exists. A link is copied as the file
+ *  it names when that file is in the directory, and left out otherwise (a
+ *  link out, a link to a folder: the link rule, src/links.ts), so no copy
+ *  holds a link. */
 export async function copyAppDir(from: string, to: string, opts: { dist: boolean }): Promise<void> {
   const base = resolve(from);
   await rm(to, { recursive: true, force: true });
   await mkdir(dirname(to), { recursive: true });
   await cp(base, to, {
     recursive: true,
-    filter: (src) => {
+    dereference: true,
+    filter: async (src) => {
       const rel = src === base ? "" : src.slice(base.length + 1);
       if (!rel) return true;
       const top = rel.split(sep)[0]!;
       if (!opts.dist && top === "dist") return false;
-      return !rel.split(sep).some(copyExcluded);
+      if (rel.split(sep).some(copyExcluded)) return false;
+      if (!(await lstat(src)).isSymbolicLink()) return true;
+      try {
+        return (await stat(pathInside(base, rel))).isFile();
+      } catch {
+        return false;
+      }
     },
   });
 }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { pathInside } from "./links.js";
 
 /**
  * Content hash for a workflow or step version, used purely as an internal
@@ -40,7 +41,10 @@ export function treeExcluded(relPath: string, name: string): boolean {
 }
 
 /** Every file under `dir` the tree hash covers, as sorted `/`-joined
- *  relative paths. `[]` for a directory that does not exist. */
+ *  relative paths. `[]` for a directory that does not exist. A link is
+ *  listed as the file it names when that file is inside `dir`, and a throw
+ *  when it leads out (the link rule, src/links.ts); a link to a folder is
+ *  never entered. */
 export async function treeFiles(dir: string, excluded: (relPath: string, name: string) => boolean = treeExcluded): Promise<string[]> {
   const out: string[] = [];
   const walk = async (rel: string): Promise<void> => {
@@ -56,6 +60,7 @@ export async function treeFiles(dir: string, excluded: (relPath: string, name: s
       if (excluded(relPath, e.name)) continue;
       if (e.isDirectory()) await walk(relPath);
       else if (e.isFile()) out.push(relPath);
+      else if (e.isSymbolicLink() && (await stat(pathInside(dir, relPath)).catch(() => null))?.isFile()) out.push(relPath);
     }
   };
   await walk("");

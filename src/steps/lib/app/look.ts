@@ -1,11 +1,12 @@
 import { copyFile, mkdir, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { z } from "zod";
 import { defineStep, withMedia, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { browserOf, LOOK_VERBS, shotSinkOf } from "../browser/_shared.js";
 import { SCREENSHOT_MAX_BYTES, screenshotPathProblem } from "../../../apps/manifest.js";
 import { requireApps, resolveAppPath } from "./_shared.js";
+import { pathInside } from "../../../links.js";
 
 /**
  * Look at a published app the way a person opening it would: strut's own UI
@@ -128,7 +129,7 @@ export default defineStep({
         .filter((e) => e.version === app.version && e.at >= since)
         .map((e) => ({ message: e.message, ...(e.stack ? { stack: e.stack } : {}), ...(e.componentStack ? { componentStack: e.componentStack } : {}) }));
       const out: Record<string, unknown> = { name: app.name, version: app.version, ...looked, appErrors };
-      if (cfg.saveAs && dir) Object.assign(out, await saveShot(join(looked.dir, looked.path), dir, cfg.saveAs, looked));
+      if (cfg.saveAs && dir) Object.assign(out, await saveShot(pathInside(looked.dir, looked.path), dir, cfg.saveAs, looked));
       return withMedia(out, [{ mediaType: "image/png", data: small, filename: looked.path }]);
     } finally {
       if (!ctx.runId) await browser.dispose(runId);
@@ -161,7 +162,13 @@ export async function saveShot(
 ): Promise<{ saved: string; warning?: string } | { saveError: string }> {
   const why = shotProblem(looked);
   if (why) return { saveError: `not saved: ${why}` };
-  const to = join(dir, saveAs);
+  // At its real path, never through a link out of the app (src/links.ts).
+  let to: string;
+  try {
+    to = pathInside(dir, saveAs);
+  } catch (err) {
+    return { saveError: `not saved: ${err instanceof Error ? err.message : String(err)}` };
+  }
   await mkdir(dirname(to), { recursive: true });
   await copyFile(from, to);
   const size = (await stat(to)).size;

@@ -1,6 +1,6 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, realpath, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -81,6 +81,33 @@ describe("exec (core)", () => {
     const bad = await runExec({ cmd: "sh", script: "echo x", scriptFile: "../evil.sh" });
     assert.equal(bad.status, "error");
     assert.match(errText(bad), /scriptFile must be a relative path/);
+  });
+
+  it("never writes its script, nor takes a relative cwd, through a link out of its folder; a link inside works (the link rule)", async () => {
+    const outside = await mkdtemp(join(tmpdir(), "strut-exec-out-"));
+    try {
+      const work = join(root, "work");
+      await mkdir(join(work, "real"), { recursive: true });
+      await symlink(outside, join(work, "out"));
+      await symlink(join(outside, "made.sh"), join(work, "run.sh"));
+      await symlink("real", join(work, "alias"));
+      for (const scriptFile of ["out/hi.sh", "run.sh"]) {
+        const r = await runExec({ cmd: "sh", script: "echo x", scriptFile, cwd: work });
+        assert.equal(r.status, "error", scriptFile);
+        assert.match(errText(r), /leads outside the folder through a link/);
+      }
+      assert.deepEqual(await readdir(outside), [], "nothing written there");
+      const ok = await runExec({ cmd: "sh", script: "echo ok", scriptFile: "alias/hi.sh", cwd: work });
+      assert.equal((ok.output as Out).stdout, "ok\n");
+      assert.equal(await readFile(join(work, "real", "hi.sh"), "utf8"), "echo ok");
+      // A link the run's own program made, then a relative cwd through it.
+      const wf = flow("exec-cwd-link", { input: z.object({}), steps: [step("a", "exec", { cmd: "ln", args: ["-s", outside, "out"] }), step("b", "exec", { cmd: "pwd", cwd: "out" })] });
+      const r = await runWorkflow(wf, {}, coreRegistry(), { store: new MemoryRunStore(), services: services() });
+      assert.equal(r.status, "error");
+      assert.match(errText(r), /leads outside the folder through a link/);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   it("pipes stdin (JSON for non-strings) and parses JSON stdout", async () => {
