@@ -22,6 +22,7 @@ import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
 import { KINDS, modelOf, modelProblem, newField, parseOptions, schemaOf, withKind, type AnswerModel, type FieldModel } from "./workers/src/lib/schema.js";
 import {
   anyOpenWork, inviteWorkOf, answerFiles, fmtWhen, grantedBy, inviteChoices, inviteWorkText, isPicture, inputOf, leaseOutcome, liveTypesText, mostByOneWorkerToday, openPayHint, owedLine, payoutCover, payoutState, placeOf, shortAddress, needsYou, navOf, toReviewOf, moneyOf, captionOf, answerLine, answerFields, emptyFields, pictureOf, tookText, happenings, reviewSummary, reviewText, shortActor, shownOf, standingLow, standingText, testsAnswerOf, typeNameProblem, whoElse, whoOf, workersInOrder,
+  actorLabel, defaultGroupFilter, groupStatusCounts, groupStatusOf, groupStatusVerb,
   INVITE_WORDS, acceptedBy, inviteBadge, inviteExpiry, sortInvites, inviteOpen, invitesReadMs, inviteSatsOf, inviteWhyText, whatsappUrl, inviteBatchCost, inviteBatchResult, inviteCountOf, inviteCsv, inviteLabelOf, groupInvites,
   fmtBytes, initialsOf, messageLine, paymentLine, supportName, textPieces,
   fitWithin,
@@ -149,6 +150,11 @@ describe("strut/workers: the type editor's draft", () => {
     const round = { ...type, round: { workflow: "shop-visits" } };
     assert.deepEqual([draftOf(round).when, draftOf(round).workflow], ["round", "shop-visits"]);
     assert.deepEqual((saveOf(draftOf(round), all, round) as { input: Record<string, unknown> }).input["round"], { workflow: "shop-visits" });
+    // onGroupSubmit is preserved on save even when editing unrelated fields.
+    const hooked = { ...type, onGroupSubmit: { workflow: "approve-book" } };
+    assert.deepEqual((saveOf({ ...draftOf(hooked), leaseMinutes: "20" }, all, hooked) as { input: Record<string, unknown> }).input["onGroupSubmit"], { workflow: "approve-book" });
+    assert.deepEqual((saveOf(draftOf(hooked), { pay: false, tests: false, copies: false }, hooked) as { input: Record<string, unknown> }).input["onGroupSubmit"], { workflow: "approve-book" });
+    assert.equal("onGroupSubmit" in (saveOf(draftOf(type), all, type) as { input: Record<string, unknown> }).input, false);
   });
 
   it("When there is work: sent names no workflow; any time and rounds name the one picked, and ask for one", () => {
@@ -521,6 +527,42 @@ describe("strut/workers: the Queue, deep links, and what shows", () => {
     assert.deepEqual(workersInOrder([{ status: "active" as const, a: 1 }, { status: "new" as const, a: 2 }]).map((w) => w.a), [2, 1]);
   });
 
+  it("groups: 3-state status counts, default filter (Submitted when any exist), status verbs, and workflow actor formatting", () => {
+    assert.equal(groupStatusOf({}), "open");
+    assert.equal(groupStatusOf({ status: "submitted" }), "submitted");
+    assert.equal(groupStatusOf({ status: "done" }), "done");
+    const mixed = [
+      { status: "submitted" as const, unreviewed: 0 },
+      { status: "open" as const, unreviewed: 2 },
+      { status: undefined, unreviewed: 1 },
+      { status: "done" as const, unreviewed: 0 },
+    ];
+    assert.deepEqual(groupStatusCounts(mixed), { submitted: 1, open: 2, done: 1 });
+    assert.deepEqual(defaultGroupFilter(mixed, true), { status: "submitted", show: "all" }, "Submitted wins whenever any submitted group exists");
+    assert.deepEqual(defaultGroupFilter(mixed, false), { status: "submitted", show: "all" });
+    assert.deepEqual(
+      defaultGroupFilter([{ status: "open", unreviewed: 2 }, { status: "done", unreviewed: 0 }], true),
+      { status: "", show: "none" },
+      "no submitted groups: fall back to To review when unreviewed answers exist",
+    );
+    assert.deepEqual(
+      defaultGroupFilter([{ status: "open", unreviewed: 2 }, { status: "done", unreviewed: 0 }], false),
+      { status: "", show: "all" },
+      "no review mode: Everything",
+    );
+    assert.deepEqual(
+      defaultGroupFilter([{ status: "open", unreviewed: 0 }, { status: "done", unreviewed: 0 }], true),
+      { status: "", show: "all" },
+      "no submitted and nothing unreviewed: Everything",
+    );
+    assert.deepEqual([groupStatusVerb("submitted"), groupStatusVerb("done"), groupStatusVerb("open"), groupStatusVerb(undefined)], ["Submitted", "Done", "Reopened", "Reopened"]);
+    const byActor = new Map([["secp:3fa2d0e1c9b87a6591c", { actor: "secp:3fa2d0e1c9b87a6591c", name: "Ada L." }]]);
+    assert.equal(actorLabel("workflow:book-ledger", byActor), "workflow: book-ledger");
+    assert.equal(actorLabel("workflow:very-long-workflow-name-here", byActor), "workflow: very-long-workflow-name-here", "workflow names are never shortened");
+    assert.equal(actorLabel("secp:3fa2d0e1c9b87a6591c", byActor), "Ada L.");
+    assert.equal(actorLabel("secp:99990000111122223333", byActor), "secp:9999…333");
+  });
+
   it("a task's verdicts in a cell and one verdict in words (§9.6)", () => {
     const lease = (worker: string, review?: { verdict: "ok" | "rejected" }) => ({
       id: worker, task: "t", worker, type: "pets", taken: 0, expires: 0, status: "submitted" as const,
@@ -803,7 +845,9 @@ describe("strut/workers — seeded, an admin's, and its page's calls", () => {
     assert.deepEqual((await admin("staff/review-group", { group: "Book one", verdict: "ok" })).result, { reviewed: 0, more: false });
     assert.match((await admin("staff/review-group", { group: "Book one", verdict: "rejected" })).error ?? "", /bad_request: a rejection says why/);
     assert.deepEqual((await admin("staff/groups", { status: "done" })).result, { groups: [] });
+    assert.deepEqual((await admin("staff/groups", { status: "submitted" })).result, { groups: [] });
     assert.match((await admin("staff/group-status", { type: "pets", group: "Book one", status: "done" })).error ?? "", /unknown_group/);
+    assert.match((await admin("staff/group-status", { type: "pets", group: "Book one", status: "submitted" })).error ?? "", /unknown_group/);
     assert.equal((await strut.store.getRunEvents("pets", runId)).length, events, "the run is not touched");
     assert.deepEqual(await strut.store.getRunSummary("pets", runId), summary);
   });

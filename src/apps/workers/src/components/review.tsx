@@ -7,17 +7,14 @@ import { AlignLeft, Check, FileText, Image as ImageIcon, X } from "lucide-react"
 import { useStrutClient } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { fmtWhen, isPicture, reviewerName, shortActor, whoOf } from "../lib/view";
+import { actorLabel, fmtWhen, isPicture, reviewerName } from "../lib/view";
 import type { Lease, TaskFile, Verdict, Worker } from "../lib/types";
 import { ErrorLine, Loading, Note, Picture } from "./bits";
 
-/** A worker's name here, from the list read. */
+/** A worker's name here, from the list read (and `workflow:<name>` formatted cleanly). */
 export function useWho(workers: Worker[] | undefined) {
   const byActor = useMemo(() => new Map((workers ?? []).map((w) => [w.actor, w])), [workers]);
-  return (actor: string) => {
-    const w = byActor.get(actor);
-    return w ? whoOf(w) : shortActor(actor);
-  };
+  return (actor: string) => actorLabel(actor, byActor);
 }
 
 /** Whether the element has come into view, once (`on` false: never asked).

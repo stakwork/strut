@@ -5,6 +5,7 @@
 import type { AnswerSchema, LocalText } from "@strut/kit/folds";
 
 export type TaskStatus = "open" | "settled" | "expired" | "cancelled" | "disputed";
+export type GroupStatus = "open" | "submitted" | "done";
 export type WorkerStatus = "new" | "active" | "suspended" | "banned";
 export type GradeRule = "equal" | { step: string; config?: Record<string, unknown> };
 
@@ -58,6 +59,9 @@ export interface TaskType {
   /** A ROUND type: this workflow's runs make its tasks, one for each item,
    *  and Send a round launches it (`staff/send-round`). */
   round?: { workflow: string };
+  /** A workflow launched automatically whenever a group of this type
+   *  transitions to `submitted`. */
+  onGroupSubmit?: { workflow: string };
   /** Its check before an answer is accepted (plans/human-steps.md §5.6.7
    *  c): a sealed step; one that fails is refused, and earns nothing. */
   check?: { step: string; config?: Record<string, unknown> };
@@ -284,8 +288,8 @@ export interface TaskGroup {
   workers: string[];
   first: number;
   last: number;
-  /** Staff's status of it (`staff/group-status`): open until set. */
-  status?: "open" | "done";
+  /** The group's lifecycle status: open (in progress), submitted, or done. */
+  status?: GroupStatus;
   statusAt?: number;
   statusBy?: string;
   why?: string;
