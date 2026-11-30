@@ -3,7 +3,7 @@
 > **Status (2026-11-29): proposed. Built: work items 1, the seam
 > (stakwork/strut#947), 2, the launcher module, the link rule and container
 > mode in process (stakwork/strut#952, stakwork/strut#955,
-> stakwork/strut#PR), 6, strut's tools over MCP (stakwork/strut#949), and
+> stakwork/strut#958), 6, strut's tools over MCP (stakwork/strut#949), and
 > 8, any agent turn on an ACP agent (stakwork/strut#951); the rest is
 > not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
@@ -287,7 +287,7 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   | Remove a sandbox | about 0.12 s |
 
   Measured again on 2026-11-29 through strut's own launcher and real runs
-  (stakwork/strut#PR), on the same Mac, which other test suites kept busy
+  (stakwork/strut#958), on the same Mac, which other test suites kept busy
   (load 15 to 38; plain `docker run -d` with no mounts took 0.2 to 0.3 s at
   the same moment). Ten each, medians:
 
@@ -934,7 +934,7 @@ isn't protected before it.
    `exec`, a link out of the folder. Docs: `docs/engine.md`,
    `docs/agent-step.md`, `docs/environment.md`. **Built**
    (stakwork/strut#952, the module; stakwork/strut#955, the link rule;
-   stakwork/strut#PR, container mode).
+   stakwork/strut#958, container mode).
 3. **The ACP agent in the sandbox.** The agent programs volume and its
    pins (install scripts approved, Gemini's `--acp`), home folder volumes
    handed to the sandbox's user, the grant. Gateway grants only. The live
