@@ -454,17 +454,6 @@ export function groupStatusCounts(groups: ReadonlyArray<Pick<TaskGroup, "status"
   return counts;
 }
 
-/** Default status and review filter on the Groups list when neither was picked:
- *  Submitted whenever any submitted groups exist, else To review when any
- *  answer lacks a verdict, else Everything. */
-export function defaultGroupFilter(
-  groups: ReadonlyArray<Pick<TaskGroup, "status" | "unreviewed">>,
-  review: boolean,
-): { status: GroupStatus | ""; show: "none" | "all" } {
-  if (groups.some((g) => groupStatusOf(g) === "submitted")) return { status: "submitted", show: "all" };
-  return { status: "", show: review && groups.some((g) => g.unreviewed > 0) ? "none" : "all" };
-}
-
 /** Label for a group's status transition line on its detail page. */
 export function groupStatusVerb(status: GroupStatus | undefined): string {
   return status === "done" ? "Done" : status === "submitted" ? "Submitted" : "Reopened";

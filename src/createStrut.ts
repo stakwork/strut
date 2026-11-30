@@ -1934,6 +1934,32 @@ export async function createStrut<TServices = unknown>(
       throw err;
     }
   };
+  /** A workflow a task type launches on its own (standing, onGroupSubmit):
+   *  there, on, and with someone to bill — or why not. */
+  const launchable = async (workflow: string): Promise<{ flow: Flow } | { problem: string }> => {
+    const flow = await workspace.getWorkflow(workflow).catch(() => null);
+    if (!flow) return { problem: `no workflow ${workflow} here` };
+    const disabled = await workflowDisabled(workspace, workflow);
+    if (disabled) return { problem: disabled };
+    if (principalRequired() && !(await standingPayer(workflow))) {
+      return { problem: `workflow "${workflow}" has no owner and its active version no publisher, so its runs would have nobody to bill; claim the workflow first` };
+    }
+    return { flow };
+  };
+  /** Such a workflow launched detached under `runId`, as an automation's fire
+   *  launches: no actor, billed to its owner by the principal rule, an
+   *  ownerless one to whoever published its active version. Nothing when a
+   *  run is on file under that id already; throws when it cannot launch now. */
+  const launchOnce = async (workflow: string, runId: string, input: unknown): Promise<void> => {
+    if (controllers.has(`${workflow}/${runId}`) || (await store.logWrittenAt(workflow, runId)) !== null) return;
+    const draining = drain.refusal();
+    if (draining) throw new Error(draining);
+    const disabled = await workflowDisabled(workspace, workflow);
+    if (disabled) throw new Error(disabled);
+    const owner = await principalFor(workflow);
+    const payer = owner ? undefined : await standingPayer(workflow);
+    launchDetached(await workspace.getWorkflow(workflow), { runId, input }, payer ? { principal: payer } : undefined);
+  };
   const tasks = createTasks({
     open: () => (store instanceof MemoryRunStore ? Promise.resolve(memoryTaskStores()) : openTaskStores({ dataDir })),
     exists: () => !(store instanceof MemoryRunStore) && existsSync(tasksPath(dataDir)),
@@ -2035,14 +2061,8 @@ export async function createStrut<TServices = unknown>(
     // to the workflow's owner, input `{}`. A run on file under that id is
     // launched already (a crash between the launch and its record).
     standing: async (type, workflow) => {
-      const flow = await workspace.getWorkflow(workflow).catch(() => null);
-      if (!flow) return { problem: `no workflow ${workflow} here` };
-      const disabled = await workflowDisabled(workspace, workflow);
-      if (disabled) return { problem: disabled };
-      if (principalRequired() && !(await standingPayer(workflow))) {
-        return { problem: `workflow "${workflow}" has no owner and its active version no publisher, so its runs would have nobody to bill; claim the workflow first` };
-      }
-      return standingTask(flow, type);
+      const ok = await launchable(workflow);
+      return "problem" in ok ? ok : standingTask(ok.flow, type);
     },
     // Round types (Workers' Send a round): the workflow a round
     // runs must make tasks of the type — a `human` step of it, in a
@@ -2052,41 +2072,14 @@ export async function createStrut<TServices = unknown>(
       if (!flow) return `no workflow ${workflow} here`;
       return roundProblem(flow, type);
     },
-    // Group submission hook: the workflow launched detached when a group
-    // transitions into `submitted`. Must exist, not be disabled, and have a
-    // billable owner/publisher when `principalRequired()`.
+    // A group's hook (`onGroupSubmit`): launched, input the submission, when
+    // a group of the type moves into `submitted`.
     onGroupSubmit: async (_type, workflow) => {
-      const flow = await workspace.getWorkflow(workflow).catch(() => null);
-      if (!flow) return `no workflow ${workflow} here`;
-      const disabled = await workflowDisabled(workspace, workflow);
-      if (disabled) return disabled;
-      if (principalRequired() && !(await standingPayer(workflow))) {
-        return `workflow "${workflow}" has no owner and its active version no publisher, so its runs would have nobody to bill; claim the workflow first`;
-      }
-      return undefined;
+      const ok = await launchable(workflow);
+      return "problem" in ok ? ok.problem : undefined;
     },
-    launch: async (t) => {
-      if (controllers.has(`${t.workflow}/${t.runId}`) || (await store.logWrittenAt(t.workflow, t.runId)) !== null) return;
-      const draining = drain.refusal();
-      if (draining) throw new Error(draining);
-      const disabled = await workflowDisabled(workspace, t.workflow);
-      if (disabled) throw new Error(disabled);
-      // Billed to the owner by the principal rule; an ownerless workflow to
-      // whoever published its active version.
-      const owner = await principalFor(t.workflow);
-      const payer = owner ? undefined : await standingPayer(t.workflow);
-      launchDetached(await workspace.getWorkflow(t.workflow), { runId: t.runId, input: {} }, payer ? { principal: payer } : undefined);
-    },
-    launchGroupSubmit: async ({ workflow, runId, input }) => {
-      if (controllers.has(`${workflow}/${runId}`) || (await store.logWrittenAt(workflow, runId)) !== null) return;
-      const draining = drain.refusal();
-      if (draining) throw new Error(draining);
-      const disabled = await workflowDisabled(workspace, workflow);
-      if (disabled) throw new Error(disabled);
-      const owner = await principalFor(workflow);
-      const payer = owner ? undefined : await standingPayer(workflow);
-      launchDetached(await workspace.getWorkflow(workflow), { runId, input }, payer ? { principal: payer } : undefined);
-    },
+    launch: (t) => launchOnce(t.workflow, t.runId, {}),
+    launchGroupSubmit: ({ workflow, runId, input }) => launchOnce(workflow, runId, input),
     runId: generateRunId,
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
   });

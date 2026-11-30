@@ -74,9 +74,7 @@ import {
   type LimitRule,
   type LeaseTotals,
   type GroupStatus,
-  type GroupStatusChange,
   type GroupStatusRecord,
-  type SetGroupStatusResult,
   type TaskGroup,
   type TaskGroupQuery,
   type TaskListQuery,
@@ -491,7 +489,6 @@ export class SqliteTaskStore implements TaskStore {
       ),
       launched: p("update tasks set launched_at = ? where id = ? and standing = 1 and launched_at is null"),
       unlaunched: p("select * from tasks where standing = 1 and status = 'settled' and launched_at is null order by settled_at limit ?"),
-      latestGroupStatus: p("select status, launched_at from task_group_status where type = ? and group_key = ? order by rowid desc limit 1"),
       setGroupStatus: p("insert into task_group_status (type, group_key, status, why, by, at, launched_at) values (?, ?, ?, ?, ?, ?, ?)"),
       groupSubmitLaunched: p("update task_group_status set launched_at = ? where rowid = ? and status = 'submitted' and launched_at is null"),
       unlaunchedGroupSubmits: p(
@@ -1033,19 +1030,8 @@ export class SqliteTaskStore implements TaskStore {
     });
   }
 
-  async setGroupStatus(c: GroupStatusChange & { launchedAt?: number }): Promise<SetGroupStatusResult> {
-    return this.db.tx(() => {
-      const prev = this.s.latestGroupStatus.get(c.type, c.group) as Row | undefined;
-      const previous = (opt<string>(prev?.status) ?? "open") as GroupStatus;
-      const launchedAt =
-        c.status === "submitted"
-          ? previous === "submitted"
-            ? (opt<number>(prev?.launched_at) ?? c.launchedAt ?? null)
-            : (c.launchedAt ?? null)
-          : null;
-      const res = this.s.setGroupStatus.run(c.type, c.group, c.status, c.why ?? null, c.by ?? null, c.at, launchedAt);
-      return { id: Number(res.lastInsertRowid), previous, needsLaunch: c.status === "submitted" && launchedAt === null };
-    });
+  async setGroupStatus(c: Omit<GroupStatusRecord, "id">): Promise<number> {
+    return this.db.tx(() => Number(this.s.setGroupStatus.run(c.type, c.group, c.status, c.why ?? null, c.by ?? null, c.at, c.launchedAt ?? null).lastInsertRowid));
   }
 
   async groupSubmitLaunched(id: number, at: number): Promise<void> {

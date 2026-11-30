@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { listedFileSchema, loadListedFiles } from "../../../ai/attachments.js";
-import { GROUP_MAX, NON_STAFF_GROUP_STATUSES, SHOW_MAX_BYTES, VERDICTS } from "../../../tasks/tasks.js";
+import { GROUP_MAX, SHOW_MAX_BYTES, VERDICTS } from "../../../tasks/tasks.js";
 import { TEST_FILE_MAX_BYTES } from "../../../tasks/test-files.js";
 
 /**
@@ -53,7 +53,6 @@ export default defineStep({
     show: z.record(z.string(), z.unknown()).optional().describe(`What the worker sees: a JSON object, at most ${SHOW_MAX_BYTES} bytes.`),
     files: z.array(listedFileSchema).optional().describe(`Files of this run the worker can open: paths under the run's artifacts, or entries { path, name?, mediaType? }; at most 10, each at most ${TEST_FILE_MAX_BYTES} bytes.`),
     group: z.string().min(1).max(GROUP_MAX).optional().describe("The deliverable the task is part of (a book, a batch): kept until another is named."),
-    groupStatus: z.enum(NON_STAFF_GROUP_STATUSES).optional().describe("Optional shorthand to transition the task's group (`group` or its existing group) to `open` or `submitted` after recording the reply (refused if `done` or no group is set)."),
     verdict: z
       .preprocess((v) => (v === "" ? undefined : v), z.enum(VERDICTS).optional())
       .describe("The run's verdict on the answer: `ok`, or `rejected` (with `why`); empty: none, left for staff. On a type that pays on ok, what the answer earns by."),
@@ -76,7 +75,6 @@ export default defineStep({
         ...(cfg.show ? { show: cfg.show } : {}),
         ...(files ? { files } : {}),
         ...(cfg.group ? { group: cfg.group } : {}),
-        ...(cfg.groupStatus ? { groupStatus: cfg.groupStatus } : {}),
         ...(cfg.verdict ? { verdict: cfg.verdict } : {}),
         // An ok's empty why (a template that names one only on a rejection) is none.
         ...(cfg.verdict && cfg.why?.trim() ? { why: cfg.why } : {}),

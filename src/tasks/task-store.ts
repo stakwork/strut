@@ -351,14 +351,6 @@ export interface GroupStatusRecord extends GroupStatusChange {
   launchedAt?: number;
 }
 
-/** Outcome of `setGroupStatus`: the inserted row's id, the status before it,
- *  and whether `onGroupSubmit` should be launched for this row. */
-export interface SetGroupStatusResult {
-  id: number;
-  previous: GroupStatus;
-  needsLaunch: boolean;
-}
-
 /** A run's reply to the workers who answered its task (`task/reply`): a
  *  JSON object and files of the run (under its artifacts, the shape of an
  *  answer's `attachments`), and when it was made. */
@@ -762,10 +754,9 @@ export interface TaskStore {
   /** The groups of tasks (`TaskRecord.group`), the one with the newest task
    *  first, `TASK_LIST_PAGE` at a time. Never a test instance. */
   groups(q?: TaskGroupQuery): Promise<TaskGroup[]>;
-  /** A change of a group's status, added to those before. When `launchedAt`
-   *  is omitted on a `submitted` transition from a non-`submitted` state,
-   *  the row is left unlaunched (`needsLaunch: true`) for `onGroupSubmit`. */
-  setGroupStatus(c: GroupStatusChange & { launchedAt?: number }): Promise<SetGroupStatusResult>;
+  /** A change of a group's status, added to those before; its row id. A
+   *  `submitted` row without `launchedAt` waits for its `onGroupSubmit`. */
+  setGroupStatus(c: Omit<GroupStatusRecord, "id">): Promise<number>;
   /** Records that `onGroupSubmit` launched for a `task_group_status` row. Once. */
   groupSubmitLaunched(id: number, at: number): Promise<void>;
   /** Latest `submitted` group status rows whose `onGroupSubmit` hook has not
@@ -1351,26 +1342,10 @@ export class MemoryTaskStore implements TaskStore {
       .map(({ seq: _seq, who, ...g }) => ({ ...g, workers: [...who] }));
   }
 
-  async setGroupStatus(c: GroupStatusChange & { launchedAt?: number }): Promise<SetGroupStatusResult> {
-    let prev: GroupStatusRecord | undefined;
-    for (let i = this.groupStatusRows.length - 1; i >= 0; i--) {
-      const r = this.groupStatusRows[i]!;
-      if (r.type === c.type && r.group === c.group) {
-        prev = r;
-        break;
-      }
-    }
-    const previous: GroupStatus = prev?.status ?? "open";
-    const launchedAt =
-      c.status === "submitted"
-        ? previous === "submitted"
-          ? (prev?.launchedAt ?? c.launchedAt)
-          : c.launchedAt
-        : undefined;
+  async setGroupStatus(c: Omit<GroupStatusRecord, "id">): Promise<number> {
     const id = ++this.groupStatusSeq;
-    const { launchedAt: _ignored, ...rest } = c;
-    this.groupStatusRows.push({ ...clone(rest), id, ...(launchedAt !== undefined ? { launchedAt } : {}) });
-    return { id, previous, needsLaunch: c.status === "submitted" && launchedAt === undefined };
+    this.groupStatusRows.push({ ...clone(c), id });
+    return id;
   }
 
   async groupSubmitLaunched(id: number, at: number): Promise<void> {

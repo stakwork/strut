@@ -81,7 +81,7 @@ for (const impl of ["SQLite", "memory"] as const) {
       for (const bad of ["", "   ", "a\nb", "x".repeat(201)]) {
         await assert.rejects(tasks().reply({ task: p.task, group: bad }, { control: here }), refused("bad_request", /group is a name/), JSON.stringify(bad));
       }
-      await assert.rejects(tasks().reply({ task: p.task }, { control: here }), refused("bad_request", /show, files, a group, a groupStatus or a verdict/));
+      await assert.rejects(tasks().reply({ task: p.task }, { control: here }), refused("bad_request", /show, files, a group or a verdict/));
       // Only the run that asked, as for any reply.
       await assert.rejects(tasks().reply({ task: p.task, group: "other" }, { control: new RunController("r2", "scan").forUnit() }), refused("unknown_task"));
       assert.equal((await tasks().task(p.task))!.group, "Taliesin · John");
@@ -205,8 +205,8 @@ for (const impl of ["SQLite", "memory"] as const) {
       assert.equal(all.items.at(-1)!.lease, first.lease);
     });
 
-    it("open ↔ submitted via worker groupSubmit, workflow groupStatus, and task/reply groupStatus; done is staff-only; reply without groupStatus keeps submitted", async () => {
-      const p1 = await page("ann", "Book A");
+    it("open ↔ submitted via worker groupSubmit and workflow groupStatus; done is staff-only; a reply keeps submitted", async () => {
+      await page("ann", "Book A");
       const p2 = await page("ann", undefined);
 
       // Worker submits Book A (default status = submitted); view strips workers & statusBy.
@@ -234,13 +234,10 @@ for (const impl of ["SQLite", "memory"] as const) {
       await assert.rejects(tasks().groupStatus!({ type: "page", group: "Book A", status: "submitted" }, {}), refused("refused"));
       await assert.rejects(tasks().groupStatus!({ type: "page", group: "Book A", status: "done" as never }, { control: otherRun }), refused("bad_request"));
 
-      // task/reply with groupStatus applies to cfg.group ?? task.groupKey; refuses if neither is set.
-      const p3 = await page("ann", undefined);
-      await assert.rejects(tasks().reply({ task: p3.task, groupStatus: "submitted" }, { control: here }), refused("bad_request", /requires group/));
+      // The asking workflow submits it again.
       clock += MIN;
-      await tasks().reply({ task: p1.task, groupStatus: "submitted" }, { control: here });
-      const afterReplySubmit = (await tasks().groups!({ type: "page", group: "Book A" }))[0]!;
-      assert.deepEqual([afterReplySubmit.status, afterReplySubmit.statusBy], ["submitted", "workflow:scan"]);
+      const resubmitted = await tasks().groupStatus!({ type: "page", group: "Book A", status: "submitted" }, { control: here });
+      assert.deepEqual([resubmitted.status, resubmitted.statusAt, resubmitted.statusBy], ["submitted", clock, "workflow:scan"]);
 
       // Worker can also reopen submitted -> open.
       clock += MIN;
@@ -253,7 +250,6 @@ for (const impl of ["SQLite", "memory"] as const) {
       await assert.rejects(tasks().groupSubmit!("ann", { type: "page", group: "Book A", status: "open", app: "scanner" }), refused("group_done"));
       await assert.rejects(tasks().groupSubmit!("ann", { type: "page", group: "Book A", status: "submitted", app: "scanner" }), refused("group_done"));
       await assert.rejects(tasks().groupStatus!({ type: "page", group: "Book A", status: "open" }, { control: otherRun }), refused("group_done"));
-      await assert.rejects(tasks().reply({ task: p1.task, groupStatus: "open" }, { control: here }), refused("group_done"));
 
       // Staff can still move done -> submitted or open.
       clock += MIN;
@@ -333,6 +329,22 @@ for (const impl of ["SQLite", "memory"] as const) {
       await tasks().groupSubmit!("ann", { type: "page", group: "Hyperion", status: "open", app: "scanner" });
       assert.equal((await svc.sweep()).launched, 0);
       assert.equal(launched.length, 3);
+
+      // Staff submitting launches it too, at once.
+      await page("ann", "Emma");
+      clock += MIN;
+      await svc.setGroupStatus({ type: "page", group: "Emma", status: "submitted", by: "ada" });
+      assert.equal(launched.length, 4);
+      assert.deepEqual(launched[3]!.input, { type: "page", group: "Emma", status: "submitted", by: "ada", at: clock });
+
+      // A group submitted while its type names no hook is not launched when one is named later.
+      await tasks().setType("page", { app: "scanner", answer: NONE, open: false, onGroupSubmit: null }, "staff");
+      await page("ann", "Middlemarch");
+      clock += MIN;
+      await svc.setGroupStatus({ type: "page", group: "Middlemarch", status: "submitted", by: "ada" });
+      await tasks().setType("page", { app: "scanner", answer: NONE, open: false, onGroupSubmit: { workflow: "approve-book" } }, "staff");
+      assert.equal((await svc.sweep()).launched, 0);
+      assert.equal(launched.length, 4);
     });
   });
 }

@@ -16,7 +16,7 @@ import { useStrutClient } from "@strut/kit";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { answerLine, captionOf, defaultGroupFilter, fmtWhen, GROUP_TASKS, groupStatusCounts, groupStatusOf, groupStatusVerb, pictureOf, reviewable, type Place } from "../lib/view";
+import { answerLine, captionOf, fmtWhen, GROUP_TASKS, groupStatusCounts, groupStatusOf, groupStatusVerb, pictureOf, reviewable, type Place } from "../lib/view";
 import type { GroupStatus, Task, TaskGroup } from "../lib/types";
 import { Chip, Crumbs, Empty, ErrorLine, Loading, Note, ReasonButton, useAct } from "./bits";
 import type { AnswersProps } from "./Answers";
@@ -98,9 +98,9 @@ const has = (n: Verdicts, show: Show) => show === "all" || (show === "none" ? n.
 export function GroupList(props: AnswersProps) {
   const client = useStrutClient();
   const [type, setType] = useState(props.place.type ?? "");
-  /** What shows; until picked, what is left to review (or all submitted when submitted groups exist). */
+  /** What shows; until picked, what is left to review (every submitted group on Submitted). */
   const [picked, setPicked] = useState<Show | null>(null);
-  /** Status filter picked explicitly; null = default to Submitted when any exist, else all. */
+  /** Which status shows; until picked, Submitted while any group is, else every one. */
   const [pickedStatus, setPickedStatus] = useState<Status | null>(null);
   const q = useQuery({
     queryKey: ["staff", "groups", type],
@@ -109,8 +109,7 @@ export function GroupList(props: AnswersProps) {
   const who = useWho(props.workers);
   const groups = q.data?.groups ?? [];
   const counts = groupStatusCounts(groups);
-  const defaults = defaultGroupFilter(groups, props.shown.review);
-  const status: Status = pickedStatus ?? defaults.status;
+  const status: Status = pickedStatus ?? (counts.submitted > 0 ? "submitted" : "");
   const byStatus = status ? groups.filter((g) => groupStatusOf(g) === status) : groups;
   const n: Verdicts = { ok: 0, rejected: 0, unreviewed: 0 };
   for (const g of byStatus) {
@@ -118,7 +117,7 @@ export function GroupList(props: AnswersProps) {
     n.rejected += g.rejected;
     n.unreviewed += g.unreviewed;
   }
-  const show: Show = picked ?? (pickedStatus === null ? defaults.show : props.shown.review && n.unreviewed > 0 ? "none" : "all");
+  const show: Show = picked ?? (props.shown.review && status !== "submitted" && n.unreviewed > 0 ? "none" : "all");
   const shown = byStatus.filter((g) => has(g, show));
 
   return (
@@ -144,7 +143,7 @@ export function GroupList(props: AnswersProps) {
       ) : groups.length === 0 ? (
         <Empty>No group yet. A workflow names one with its task/reply step's group.</Empty>
       ) : shown.length === 0 ? (
-        <Empty>{byStatus.length === 0 ? "No group here." : show === "none" ? "Nothing left to review: every answer in a group has its verdict." : "No group here."}</Empty>
+        <Empty>{byStatus.length > 0 && show === "none" ? "Nothing left to review: every answer in a group has its verdict." : "No group here."}</Empty>
       ) : (
         <ul className="flex flex-col gap-2">
           {shown.map((g) => (

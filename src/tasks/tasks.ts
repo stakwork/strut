@@ -1002,10 +1002,6 @@ export interface ReplyInput {
   files?: RunAttachment[];
   /** The group the task is part of (`TaskRecord.group`): kept when absent. */
   group?: string;
-  /** Optional shorthand to transition the task's group (`group ?? task.group`)
-   *  to `open` or `submitted` after recording the reply. Refused if the group
-   *  is `done` (`group_done`) or no group is set. */
-  groupStatus?: NonStaffGroupStatus;
   /** The run's verdict on the answer the task settled with (§9.6, as staff
    *  give one: `review`, by `workflow:<name>`): what a type that pays on ok
    *  pays by. A rejection says `why`, which the worker reads. */
@@ -1790,33 +1786,18 @@ export function createTasks(deps: TasksDeps): TasksService {
       launchingGroupSubmits.delete(r.id);
     }
   };
-  /** Record a group status change and, when transitioning into `submitted` on
-   *  a type with `onGroupSubmit`, launch the hook detached (retried on sweep
-   *  if launch fails). */
-  const applyGroupStatus = async (s: TaskStores, o: { type: string; group: string; status: GroupStatus; why?: string; by?: string }): Promise<{ at: number }> => {
-    const kind = await s.tasks.type(o.type);
-    const at = now();
-    const res = await s.tasks.setGroupStatus({
-      type: o.type,
-      group: o.group,
-      status: o.status,
-      ...(o.why ? { why: o.why } : {}),
-      ...(o.by !== undefined ? { by: o.by } : {}),
-      at,
-      ...(o.status === "submitted" && !kind?.onGroupSubmit ? { launchedAt: at } : {}),
-    });
-    if (res.needsLaunch && kind?.onGroupSubmit) {
-      await launchGroupSubmit(s, {
-        id: res.id,
-        type: o.type,
-        group: o.group,
-        status: "submitted",
-        ...(o.why ? { why: o.why } : {}),
-        ...(o.by !== undefined ? { by: o.by } : {}),
-        at,
-      });
-    }
-    return { at };
+  /** A group of `type` named `group`, as it stands (only `worker`'s answers counted, given one). */
+  const groupNamed = async (s: TaskStores, type: string, group: string, worker?: string): Promise<TaskGroup | undefined> =>
+    (await s.tasks.groups({ types: [type], group, ...(worker !== undefined ? { worker } : {}), limit: 1 }))[0];
+  /** A change of group `g`'s status recorded. Moving into `submitted` on a
+   *  type with `onGroupSubmit` launches it (the sweep retries a failed
+   *  launch); `submitted` again changes nothing, so it runs once a submission. */
+  const applyGroupStatus = async (s: TaskStores, g: TaskGroup, o: { status: GroupStatus; why?: string; by?: string }): Promise<void> => {
+    if (o.status === "submitted" && g.status === "submitted") return;
+    const hook = o.status === "submitted" && (await s.tasks.type(g.type))?.onGroupSubmit !== undefined;
+    const row = { type: g.type, group: g.group, status: o.status, ...(o.why ? { why: o.why } : {}), ...(o.by !== undefined ? { by: o.by } : {}), at: now() };
+    const id = await s.tasks.setGroupStatus({ ...row, ...(o.status === "submitted" && !hook ? { launchedAt: row.at } : {}) });
+    if (hook) await launchGroupSubmit(s, { ...row, id });
   };
 
   const capability: TasksCapability = {
@@ -1892,16 +1873,10 @@ export function createTasks(deps: TasksDeps): TasksService {
         if (f.size > TEST_FILE_MAX_BYTES) throw new TaskError("bad_request", `files: ${f.path} is ${f.size} bytes; a worker's page reads at most ${TEST_FILE_MAX_BYTES} a file`);
       }
       const group = input.group === undefined ? undefined : groupOf(input.group);
-      const groupStatus = input.groupStatus;
-      if (groupStatus !== undefined && !NON_STAFF_GROUP_STATUSES.includes(groupStatus)) {
-        throw new TaskError("bad_request", `groupStatus is ${NON_STAFF_GROUP_STATUSES.join(" or ")}`);
-      }
       const verdict = input.verdict;
       if (verdict !== undefined && !VERDICTS.includes(verdict)) throw new TaskError("bad_request", `verdict is ${VERDICTS.join(" or ")}`);
       if (input.why !== undefined && verdict === undefined) throw new TaskError("bad_request", "why goes with a verdict");
-      if (show === undefined && !files.length && group === undefined && verdict === undefined && groupStatus === undefined) {
-        throw new TaskError("bad_request", "a reply has show, files, a group, a groupStatus or a verdict");
-      }
+      if (show === undefined && !files.length && group === undefined && verdict === undefined) throw new TaskError("bad_request", "a reply has show, files, a group or a verdict");
       // The task's run is the CALLING run, read off its control — never an
       // input — so no other run, page or step names another run's task.
       const run = runLineage(o?.control)[0];
@@ -1909,12 +1884,6 @@ export function createTasks(deps: TasksDeps): TasksService {
       const t = s && run ? await s.tasks.task(id) : undefined;
       if (!t || t.test !== undefined || t.runId !== run!.runId || t.workflow !== run!.workflow) throw new TaskError("unknown_task", `no task ${id} asked by this run`);
       if (t.status !== "settled") throw new TaskError("not_answered", `task ${id} is ${t.status}: a reply goes only to a task its worker answered`);
-      const targetGroup = groupStatus !== undefined ? (group ?? t.group) : undefined;
-      if (groupStatus !== undefined) {
-        if (!targetGroup) throw new TaskError("bad_request", "groupStatus requires group on this reply or on the task");
-        const existingGroup = (await s!.tasks.groups({ types: [t.type], group: targetGroup, limit: 1 }))[0];
-        if (existingGroup?.status === "done") throw new TaskError("group_done", `group ${targetGroup} of ${t.type} is done and can only be changed by staff`);
-      }
       const at = now();
       // A group alone names the group and leaves the reply as it was.
       const reply: TaskReply | undefined =
@@ -1926,9 +1895,6 @@ export function createTasks(deps: TasksDeps): TasksService {
       // task settled with (a copies task's agreed answer), by its workflow.
       if (verdict !== undefined) {
         await review({ task: id, ...(t.by ? { worker: t.by } : {}), verdict, ...(input.why !== undefined ? { why: input.why } : {}), by: `${RUN_REVIEWER_PREFIX}${t.workflow}` });
-      }
-      if (groupStatus !== undefined && targetGroup) {
-        await applyGroupStatus(s!, { type: t.type, group: targetGroup, status: groupStatus, by: `${RUN_REVIEWER_PREFIX}${t.workflow}` });
       }
       return { task: id, at };
     },
@@ -1944,12 +1910,12 @@ export function createTasks(deps: TasksDeps): TasksService {
       const run = runLineage(o?.control)[0];
       if (!run) throw new TaskError("refused", "task/group-status runs only as a workflow step");
       const s = await storesIfAny();
-      const existing = s ? (await s.tasks.groups({ types: [type], group, limit: 1 }))[0] : undefined;
+      const existing = s && (await groupNamed(s, type, group));
       if (!existing) throw new TaskError("unknown_group", `no task of ${type} is in the group ${group}`);
       if (existing.status === "done") throw new TaskError("group_done", `group ${group} of ${type} is done and can only be changed by staff`);
-      const statusBy = `${RUN_REVIEWER_PREFIX}${run.workflow}`;
-      const { at } = await applyGroupStatus(s!, { type, group, status: input.status, ...(why ? { why } : {}), by: statusBy });
-      return { type, group, status: input.status, statusAt: at, statusBy, ...(why ? { why } : {}) };
+      await applyGroupStatus(s!, existing, { status: input.status, ...(why ? { why } : {}), by: `${RUN_REVIEWER_PREFIX}${run.workflow}` });
+      const g = (await groupNamed(s!, type, group))!;
+      return { type, group, status: g.status as NonStaffGroupStatus, statusAt: g.statusAt!, statusBy: g.statusBy!, ...(g.why ? { why: g.why } : {}) };
     },
 
     async next(actor, o = {}) {
@@ -2231,12 +2197,11 @@ export function createTasks(deps: TasksDeps): TasksService {
       const kind = await s.tasks.type(type);
       if (!kind) throw new TaskError("unknown_type", `no task type ${type} here`);
       if (o.app !== undefined && kind.app !== o.app) throw new TaskError("wrong_app", `task type ${type} is drawn by another app`);
-      const mine = async () => (await s.tasks.groups({ types: [type], group, worker: w.actor, limit: 1 }))[0];
-      const existing = await mine();
+      const existing = await groupNamed(s, type, group, w.actor);
       if (!existing) throw new TaskError("unknown_group", `you have no answered task of ${type} in the group ${group}`);
       if (existing.status === "done") throw new TaskError("group_done", `group ${group} of ${type} is done and can only be changed by staff`);
-      await applyGroupStatus(s, { type, group, status, ...(why ? { why } : {}), by: w.actor });
-      const { workers: _w, statusBy: _b, ...view } = (await mine())!;
+      await applyGroupStatus(s, existing, { status, ...(why ? { why } : {}), by: w.actor });
+      const { workers: _w, statusBy: _b, ...view } = (await groupNamed(s, type, group, w.actor))!;
       return view;
     },
 
@@ -2653,10 +2618,10 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (!GROUP_STATUSES.includes(o.status)) throw new TaskError("bad_request", `status is ${GROUP_STATUSES.join(" or ")}`);
     const why = o.why === undefined || o.why === null ? undefined : text("why", o.why).trim() || undefined;
     const s = await storesIfAny();
-    const one = async () => (s ? (await s.tasks.groups({ types: [type], group, limit: 1 }))[0] : undefined);
-    if (!(await one())) throw new TaskError("unknown_group", `no task of ${type} is in the group ${group}`);
-    await s!.tasks.setGroupStatus({ type, group, status: o.status, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}), at: now() });
-    return (await one())!;
+    const existing = s && (await groupNamed(s, type, group));
+    if (!existing) throw new TaskError("unknown_group", `no task of ${type} is in the group ${group}`);
+    await applyGroupStatus(s!, existing, { status: o.status, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
+    return (await groupNamed(s!, type, group))!;
   };
 
   // ── the queue: grading (§7.4) and deciding copies (§7.6) ──────────────

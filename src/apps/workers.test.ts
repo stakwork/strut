@@ -22,7 +22,7 @@ import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
 import { KINDS, modelOf, modelProblem, newField, parseOptions, schemaOf, withKind, type AnswerModel, type FieldModel } from "./workers/src/lib/schema.js";
 import {
   anyOpenWork, inviteWorkOf, answerFiles, fmtWhen, grantedBy, inviteChoices, inviteWorkText, isPicture, inputOf, leaseOutcome, liveTypesText, mostByOneWorkerToday, openPayHint, owedLine, payoutCover, payoutState, placeOf, shortAddress, needsYou, navOf, toReviewOf, moneyOf, captionOf, answerLine, answerFields, emptyFields, pictureOf, tookText, happenings, reviewSummary, reviewText, shortActor, shownOf, standingLow, standingText, testsAnswerOf, typeNameProblem, whoElse, whoOf, workersInOrder,
-  actorLabel, defaultGroupFilter, groupStatusCounts, groupStatusOf, groupStatusVerb,
+  actorLabel, groupStatusCounts, groupStatusOf, groupStatusVerb,
   INVITE_WORDS, acceptedBy, inviteBadge, inviteExpiry, sortInvites, inviteOpen, invitesReadMs, inviteSatsOf, inviteWhyText, whatsappUrl, inviteBatchCost, inviteBatchResult, inviteCountOf, inviteCsv, inviteLabelOf, groupInvites,
   fmtBytes, initialsOf, messageLine, paymentLine, supportName, textPieces,
   fitWithin,
@@ -527,7 +527,7 @@ describe("strut/workers: the Queue, deep links, and what shows", () => {
     assert.deepEqual(workersInOrder([{ status: "active" as const, a: 1 }, { status: "new" as const, a: 2 }]).map((w) => w.a), [2, 1]);
   });
 
-  it("groups: 3-state status counts, default filter (Submitted when any exist), status verbs, and workflow actor formatting", () => {
+  it("groups: 3-state status counts, status verbs, and workflow actor formatting", () => {
     assert.equal(groupStatusOf({}), "open");
     assert.equal(groupStatusOf({ status: "submitted" }), "submitted");
     assert.equal(groupStatusOf({ status: "done" }), "done");
@@ -538,23 +538,6 @@ describe("strut/workers: the Queue, deep links, and what shows", () => {
       { status: "done" as const, unreviewed: 0 },
     ];
     assert.deepEqual(groupStatusCounts(mixed), { submitted: 1, open: 2, done: 1 });
-    assert.deepEqual(defaultGroupFilter(mixed, true), { status: "submitted", show: "all" }, "Submitted wins whenever any submitted group exists");
-    assert.deepEqual(defaultGroupFilter(mixed, false), { status: "submitted", show: "all" });
-    assert.deepEqual(
-      defaultGroupFilter([{ status: "open", unreviewed: 2 }, { status: "done", unreviewed: 0 }], true),
-      { status: "", show: "none" },
-      "no submitted groups: fall back to To review when unreviewed answers exist",
-    );
-    assert.deepEqual(
-      defaultGroupFilter([{ status: "open", unreviewed: 2 }, { status: "done", unreviewed: 0 }], false),
-      { status: "", show: "all" },
-      "no review mode: Everything",
-    );
-    assert.deepEqual(
-      defaultGroupFilter([{ status: "open", unreviewed: 0 }, { status: "done", unreviewed: 0 }], true),
-      { status: "", show: "all" },
-      "no submitted and nothing unreviewed: Everything",
-    );
     assert.deepEqual([groupStatusVerb("submitted"), groupStatusVerb("done"), groupStatusVerb("open"), groupStatusVerb(undefined)], ["Submitted", "Done", "Reopened", "Reopened"]);
     const byActor = new Map([["secp:3fa2d0e1c9b87a6591c", { actor: "secp:3fa2d0e1c9b87a6591c", name: "Ada L." }]]);
     assert.equal(actorLabel("workflow:book-ledger", byActor), "workflow: book-ledger");
