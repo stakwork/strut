@@ -4,6 +4,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import type { AppsCapability } from "../../../apps/apps.js";
 import { jobRoot } from "../../../jobs.js";
 import { idProblem } from "../../../session-store.js";
+import { pathInside } from "../../../links.js";
 
 /**
  * The `app/*` steps are thin over the apps capability (`src/apps/apps.ts`)
@@ -65,8 +66,11 @@ export async function resolveAppPath(ctx: StepContext<StrutCapabilities>, path: 
   const abs = resolve(base, path);
   const where = jobId ? "job's" : ctx.runId ? "run's" : "data";
   if (abs !== base && !abs.startsWith(base + sep)) throw new Error(`"${path}" leaves the ${where} directory (${base})`);
-  if (abs === base && !opts?.root) {
+  // The real path, refused when a link leads out (the link rule,
+  // src/links.ts): every read and write of the app is under it.
+  const real = pathInside(base, abs);
+  if (real === pathInside(base, "") && !opts?.root) {
     throw new Error(`"${path}" is the ${where} directory itself — an app lives in a folder of its own inside it (app/init { path: "app" }): everything in its folder is part of each version`);
   }
-  return abs;
+  return real;
 }

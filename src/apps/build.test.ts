@@ -1,9 +1,9 @@
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildApp, cspFor, lintAppSource, readBuildInfo, TOKEN_PLACEHOLDER, withPublicIdentity, withToken, withoutTokenMeta, zodNamespaceImports, type BuildDeps } from "./build.js";
 import { ACCOUNT_CORNERS, ACCOUNT_STYLES, APP_PERMISSIONS, DECLARED_PERMISSIONS, EVERY_APP_PERMISSIONS, parseManifest, SCREENSHOT_MAX_BYTES, WALLET_NOTIFICATION_TYPES, WALLET_RENEWAL_PERIODS, WALLET_REQUESTABLE_METHODS } from "./manifest.js";
@@ -145,6 +145,55 @@ describe("the app build", () => {
     // base64, or percent-encoded when that is shorter (esbuild's choice)
     assert.equal(html.match(/data:[^"]*?(?:Z2xURgIAAAA=|glTF%02%00%00%00)/g)?.length, 4, "four files, four data URLs");
     assert.ok(html.includes("OrbitControls"));
+  });
+
+  it("the link rule: a link that leads out of the app is refused (public/, a source, app.yaml, dist/, a stylesheet's import); a link inside works", async () => {
+    const outside = join(root, `outside-${++n}`);
+    await mkdir(outside, { recursive: true });
+    await writeFile(join(outside, "secrets.json"), '{ "KEY": "s3cret" }\n');
+    const leaks = (r: Awaited<ReturnType<typeof buildApp>>) => JSON.stringify(r).includes("s3cret");
+
+    // A file under public/ goes into the document: a link there to a file outside is refused.
+    const pub = await writeApp(fresh(), { ...minimal(), "public/logo.txt": "logo" });
+    await symlink(join(outside, "secrets.json"), join(pub, "public", "leak.json"));
+    const refused = await build(pub);
+    assert.match(errorsOf(refused).join("\n"), /"public\/leak.json" leads outside the folder through a link/);
+    assert.ok(!leaks(refused) && !existsSync(join(pub, "dist", "index.html")), "nothing read, nothing written");
+    await rm(join(pub, "public", "leak.json"));
+    await symlink("logo.txt", join(pub, "public", "alias.txt"));
+    const ok = await build(pub);
+    assert.ok(ok.ok, errorsOf(ok).join("\n"));
+    assert.ok((await readFile(join(pub, "dist", "index.html"), "utf8")).includes('"/alias.txt"'), "a link inside public/ is shipped as its file");
+    assert.deepEqual(await treeFiles(pub), ["app.yaml", "public/alias.txt", "public/logo.txt", "src/App.tsx"]);
+
+    // A source imported through a link out; an alias that climbs out.
+    const src = await writeApp(fresh(), minimal('import s from "./s.json";', using("s")));
+    await symlink(join(outside, "secrets.json"), join(src, "src", "s.json"));
+    const viaLink = await build(src);
+    assert.match(errorsOf(viaLink).join("\n"), /"src\/s.json" leads outside the folder/);
+    assert.ok(!leaks(viaLink));
+    const climb = await build(await writeApp(fresh(), minimal(`import s from "@/../../${relative(root, outside)}/secrets.json";`, using("s"))));
+    assert.equal(climb.ok, false);
+    assert.ok(!leaks(climb));
+
+    // The manifest, and the document's own folder.
+    const yaml = await writeApp(fresh(), { "src/App.tsx": minimal()["src/App.tsx"] });
+    await symlink(join(outside, "secrets.json"), join(yaml, "app.yaml"));
+    const noYaml = await build(yaml);
+    assert.match(errorsOf(noYaml).join("\n"), /app.yaml: "app.yaml" leads outside the folder/);
+    assert.ok(!leaks(noYaml));
+    const dist = await writeApp(fresh(), minimal());
+    await symlink(outside, join(dist, "dist"));
+    assert.match(errorsOf(await build(dist)).join("\n"), /"dist\/index.html" leads outside the folder/);
+    assert.ok(!existsSync(join(outside, "index.html")) && !existsSync(join(outside, "build.json")), "nothing written through it");
+    assert.equal(await readBuildInfo(dist), null);
+
+    // A stylesheet's relative import reaches Tailwind's and the kit's files only.
+    const kitCss = dirname(loadKit(kit).baseCssPath);
+    const css = await writeApp(fresh(), { ...minimal(), "src/app.css": `@import "./${relative(kitCss, join(outside, "secrets.json"))}";\n` });
+    const cssOut = await build(css);
+    assert.match(errorsOf(cssOut).join("\n"), /stylesheet import not resolvable in an app/);
+    assert.ok(!leaks(cssOut));
   });
 
   it("every file of public/ is the page's by path, once each, imported or not; a .json by path is its bytes; a listed screenshot and a dotfile stay out; no public/, no table", async () => {

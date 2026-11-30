@@ -29,10 +29,11 @@
  * it queued, or names it in a wake turn that has not ended). A child run is
  * not asked: its parent waited on it, so the parent's end covers it.
  */
-import { appendFile, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, stat } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import type { RunEvent, RunSummary } from "./core.js";
 import { JOB_WORKFLOWS } from "./jobs.js";
+import { pathInside } from "./links.js";
 import { encodeId } from "./session-store.js";
 import type { RunStore } from "./store.js";
 import { wakeFilePath, type WakeFile } from "./wake.js";
@@ -453,13 +454,13 @@ export function workCapability(work: Work): WorkCapability {
       if (target !== resolve(root) && !target.startsWith(resolve(root) + sep)) throw new Error(`"${path}" is outside the work's files`);
       let real: string;
       try {
-        real = await realpath(target);
+        real = pathInside(root, target);
       } catch {
-        throw new Error(`no file or folder "${path}"`);
+        throw new Error(`"${path}" leads outside the work's files`);
       }
-      const realRoot = await realpath(root);
-      if (real !== realRoot && !real.startsWith(realRoot + sep)) throw new Error(`"${path}" leads outside the work's files`);
-      const st = await stat(real);
+      const st = await stat(real).catch(() => {
+        throw new Error(`no file or folder "${path}"`);
+      });
       if (st.isDirectory()) {
         const entries = (await readdir(real, { withFileTypes: true }))
           .filter((e) => !e.name.startsWith("."))

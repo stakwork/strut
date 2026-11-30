@@ -881,9 +881,67 @@ instead of baked into env at deploy time.
   (mcp) should own the OAuth dance and deposit/refresh tokens *into* this store;
   strut's `secrets` capability stays generic and provider-agnostic.
 
+## Links
+
+In container mode, code in a run's sandbox writes into the run's folder
+(`artifacts/<runId>`) and the job's folder (`<dataDir>/jobs/<job>`), and can
+leave a link there that points anywhere. strut reads and writes those
+folders as itself. So a link to strut's `secrets.json` under an app's
+`public/`, or fetched through the artifact route, would hand the sandbox what
+the wall keeps from it (plans/agent-containers.md §2.3).
+
+**The rule.** Every read or write strut makes under such a folder, by a path
+it did not choose, goes through `pathInside(root, path)` (src/links.ts). It
+returns the real path of the target, and throws when that leaves the folder.
+The caller opens the path it returned, never the one it was given.
+
+- A link that stays inside works (`node_modules/.bin`).
+- A new file is checked at its nearest existing parent. A link to nothing is
+  followed to where it points, so a write through it is checked where it
+  would land.
+- `..` is taken as written, before any link: `a/../b` is `b`.
+- A walk never enters a link to a folder (Node's own `readdir({ recursive })`
+  does, so the artifact listing walks by hand).
+
+**Both modes.** The rule holds in `local` mode too: one code path, tested by
+`npm test` with no Docker. What it changes there:
+
+- The `agent` step's editor refuses a file reached through a link out of its
+  `cwd`: a host's own checkout (`input.cwd`) with a link to a sibling in a
+  monorepo, a package manager's store, an `npm link`. `bash` still follows
+  them.
+- An app with a link to a file outside its folder fails its build; a link to
+  a folder is left out of a version, as it always was.
+
+**What it does not cover.** A sandbox that swaps a folder for a link between
+strut's check and its open. Node has no `openat` that stays beneath a folder,
+so the check and the open are two calls.
+
+**The callers.**
+
+- The artifacts capability (`fileArtifactsCapability`, src/capabilities.ts):
+  `read`, `write`, and `list`, which never enters a link. So the artifact
+  route, run attachments, `run/files` and every step that reads a run's files.
+- `jobFilePath` (src/jobs.ts): the job file route, `job/read`, `docx/*`,
+  `run/files` on a job, a task's files. Job uploads, written and removed.
+- The `agent` step's editor, `textEdit` (and the builder chat's).
+- `exec`: a relative `cwd`, and the script it writes.
+- The app steps' folder (`resolveAppPath`), the app build (`app.yaml`, every
+  source, `public/`, screenshots, `dist/`, a stylesheet's `@import`), the tree
+  walk (`treeFiles`), the copy into a version (`copyAppDir`), a version's or a
+  preview's files (`appFilePath`), the migrations, `app/look`'s `saveAs`.
+- Files strut writes into a job's folder: images (src/media.ts), browser
+  shots, walkthroughs and captcha rounds.
+- A `human` step's files (src/tasks/files.ts), and a work's files
+  (src/work.ts).
+
 ## Files
 
 What each file and folder in this area is, in the order of the tree.
+
+### `src/links.ts`
+
+THE LINK RULE ("Links" above): `pathInside(root, path)`, the real path of a path under a folder a sandbox can write, or a throw when it leaves it.
 
 ### `src/auth.ts`
 

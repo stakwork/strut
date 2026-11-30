@@ -40,6 +40,7 @@ import {
 } from "node:path";
 import { runProcess, startLocal, type ProcessRequest, type ProcessResult, type StartProgram } from "./shell.js";
 import { bootEnv, hiddenFromSteps } from "./env.js";
+import { pathInside } from "./links.js";
 import { isValidSecretName } from "./secret-store.js";
 import { strutGitSecret, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import type { LightningCapability } from "./payments/lightning.js";
@@ -533,29 +534,40 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
       await mkdir(d, { recursive: true });
       return d;
     },
+    // Read and written at the real path, never through a link out of the
+    // run's folder (the link rule, src/links.ts).
     async write(runId, relPath, content) {
       const abs = artifactPath(root, runId, relPath);
-      await mkdir(pathDirname(abs), { recursive: true });
-      await writeFile(abs, content);
+      const real = pathInside(artifactPath(root, runId), abs);
+      await mkdir(pathDirname(real), { recursive: true });
+      await writeFile(real, content);
       return abs;
     },
     async read(runId, relPath) {
       const abs = artifactPath(root, runId, relPath);
-      return new Uint8Array(await readFile(abs));
+      return new Uint8Array(await readFile(pathInside(artifactPath(root, runId), abs)));
     },
     async list(runId) {
       const d = artifactPath(root, runId);
-      let entries;
-      try {
-        entries = await readdir(d, { recursive: true, withFileTypes: true });
-      } catch (err: any) {
-        if (err?.code === "ENOENT") return [];
-        throw err;
-      }
-      return entries
-        .filter((e) => e.isFile())
-        .map((e) => pathRelative(d, pathJoin(e.parentPath, e.name)))
-        .sort();
+      const out: string[] = [];
+      // A link is never entered: `readdir`'s own `recursive` walks into a
+      // folder a link names, wherever it is.
+      const walk = async (dir: string): Promise<void> => {
+        let entries;
+        try {
+          entries = await readdir(dir, { withFileTypes: true });
+        } catch (err: any) {
+          if (err?.code === "ENOENT" || err?.code === "ENOTDIR") return;
+          throw err;
+        }
+        for (const e of entries) {
+          const abs = pathJoin(dir, e.name);
+          if (e.isDirectory()) await walk(abs);
+          else if (e.isFile()) out.push(pathRelative(d, abs));
+        }
+      };
+      await walk(d);
+      return out.sort();
     },
   };
 }

@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import http from "node:http";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "../../capabilities.js";
@@ -733,6 +733,38 @@ describe("textEdit (str_replace_based_edit_tool handler)", () => {
   it("refuses absolute path outside all roots (e.g. /etc/passwd)", () => {
     const out = textEdit({ command: "view", path: "/etc/passwd" }, [cwd, tmpdir()]);
     assert.match(out, /escapes the working directory/);
+  });
+
+  it("never reads or writes through a link out of the working dir; a link inside works (the link rule)", () => {
+    const outside = mkdtempSync(join(tmpdir(), "strut-textedit-out-"));
+    try {
+      writeFileSync(join(outside, "secrets.json"), "s3cret");
+      mkdirSync(join(cwd, "node_modules", "tool"), { recursive: true });
+      writeFileSync(join(cwd, "node_modules", "tool", "cli.js"), "run()");
+      mkdirSync(join(cwd, "node_modules", ".bin"));
+      symlinkSync("../tool/cli.js", join(cwd, "node_modules", ".bin", "tool"));
+      symlinkSync(join(outside, "secrets.json"), join(cwd, "leak.txt"));
+      symlinkSync(outside, join(cwd, "data"));
+      symlinkSync(join(outside, "made.txt"), join(cwd, "to-nothing.txt"));
+      for (const input of [
+        { command: "view" as const, path: "leak.txt" },
+        { command: "view" as const, path: "data" },
+        { command: "view" as const, path: "data/secrets.json" },
+        { command: "str_replace" as const, path: "leak.txt", old_str: "s3cret", new_str: "x" },
+        { command: "insert" as const, path: "leak.txt", insert_line: 0, insert_text: "x" },
+        { command: "create" as const, path: "data/new.txt", file_text: "x" },
+        { command: "create" as const, path: "to-nothing.txt", file_text: "x" },
+      ]) {
+        assert.match(textEdit(input, [cwd, tmpdir()]), /^Error: .* leads outside the folder through a link/, `${input.command} ${input.path}`);
+      }
+      assert.equal(readFileSync(join(outside, "secrets.json"), "utf-8"), "s3cret");
+      assert.ok(!existsSync(join(outside, "new.txt")) && !existsSync(join(outside, "made.txt")));
+      assert.equal(textEdit({ command: "view", path: "node_modules/.bin/tool" }, cwd), "1: run()");
+      textEdit({ command: "str_replace", path: "node_modules/.bin/tool", old_str: "run()", new_str: "go()" }, cwd);
+      assert.equal(readFileSync(join(cwd, "node_modules", "tool", "cli.js"), "utf-8"), "go()");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 

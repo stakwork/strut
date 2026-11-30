@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "./capabilities.js";
@@ -73,6 +73,27 @@ describe("fileArtifactsCapability (per-run artifact files)", () => {
     await a.write("run2", "x.txt", "two");
     await assert.rejects(() => a.read("run1", "/artifacts/run2/x.txt"), /escapes the artifact root/);
     await assert.rejects(() => a.read("run1", "/artifacts/run1/../run2/x.txt"), /escapes the artifact root/);
+  });
+
+  it("never reads, writes or lists through a link out of the run's folder; a link inside works (the link rule)", async () => {
+    const a = fileArtifactsCapability(root);
+    const run = await a.dir("run1");
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "secrets.json"), "{}");
+    await a.write("run1", "src/a.txt", "a");
+    symlinkSync(join(root, "outside", "secrets.json"), join(run, "leak.json"));
+    symlinkSync(join(root, "outside"), join(run, "out"));
+    symlinkSync(join(root, "outside", "made.txt"), join(run, "to-nothing"));
+    symlinkSync("src/a.txt", join(run, "alias.txt"));
+    await assert.rejects(() => a.read("run1", "leak.json"), /leads outside the folder/);
+    await assert.rejects(() => a.read("run1", "out/secrets.json"), /leads outside the folder/);
+    await assert.rejects(() => a.write("run1", "out/secrets.json", "x"), /leads outside the folder/);
+    await assert.rejects(() => a.write("run1", "to-nothing", "x"), /leads outside the folder/);
+    assert.equal(readFileSync(join(root, "outside", "secrets.json"), "utf8"), "{}");
+    assert.equal(Buffer.from(await a.read("run1", "alias.txt")).toString(), "a");
+    await a.write("run1", "alias.txt", "b");
+    assert.equal(readFileSync(join(run, "src", "a.txt"), "utf8"), "b");
+    assert.deepEqual(await a.list("run1"), [join("src", "a.txt")], "a link is never listed, nor a folder it names");
   });
 
   it("rejects relPaths that escape the run dir", async () => {

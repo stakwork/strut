@@ -106,7 +106,8 @@ index. A change in this area updates this file, not AGENTS.md.
   with no artifacts capability) with built-in general tools (`repo_overview` — adaptive, token-capped
   dir tree with build/dep/migration dirs collapsed; `fulltext_search`;
   `bash`; `str_replace_based_edit_tool` — view/create/str_replace/insert
-  files, sandboxed to `cwd` (the anthropic provider-defined text-editor
+  files, sandboxed to `cwd`, a link out of it refused (docs/security.md
+  "Links") (the anthropic provider-defined text-editor
   tool, with a generic-`tool()` fallback for other providers; pure handler
   `textEdit()` is unit-tested offline); + `web_search` + `web_fetch` on
   every provider (aieo: native on anthropic; elsewhere — and everywhere when

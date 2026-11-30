@@ -116,7 +116,9 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
 - **Screenshots** land under the run's artifacts, or the job's directory on a
   job run (so a host can read a child run's shot by the job), and each tells
   a listening host (`jobCallback`) as it lands. `sharp` makes the 0.6× copy
-  a model is shown; the record keeps the full frame.
+  a model is shown; the record keeps the full frame. In a job's directory,
+  shots, walkthroughs and captcha rounds are written at their real paths,
+  never through a link out of it (docs/security.md "Links").
 
 ## Files
 

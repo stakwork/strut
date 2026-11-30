@@ -23,6 +23,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { jobFileUrl } from "../artifact-refs.js";
+import { pathInside } from "../links.js";
 import type { ShotSink } from "./shot.js";
 
 export const CAPTCHA_MODES = ["tap", "text", "either"] as const;
@@ -118,10 +119,11 @@ export async function writeCaptcha(sink: ShotSink, manifest: CaptchaManifest): P
   const path = captchaFiles(manifest.round).path;
   const text = JSON.stringify(manifest, null, 2);
   if (sink.job) {
-    const abs = join(sink.job.root, path);
-    await mkdir(dirname(abs), { recursive: true });
-    await writeFile(`${abs}.tmp`, text);
-    await rename(`${abs}.tmp`, abs);
+    // Each at its real path, the temp file too: never through a link out (src/links.ts).
+    const tmp = pathInside(sink.job.root, `${path}.tmp`);
+    await mkdir(dirname(tmp), { recursive: true });
+    await writeFile(tmp, text);
+    await rename(tmp, pathInside(sink.job.root, path));
   } else {
     await sink.artifacts.write(sink.runId, path, text);
   }
@@ -132,7 +134,7 @@ export async function writeCaptcha(sink: ShotSink, manifest: CaptchaManifest): P
 export async function readCaptcha(sink: ShotSink, round: number): Promise<CaptchaManifest | null> {
   const path = captchaFiles(round).path;
   try {
-    const bytes = sink.job ? await readFile(join(sink.job.root, path)) : await sink.artifacts.read(sink.runId, path);
+    const bytes = sink.job ? await readFile(pathInside(sink.job.root, path)) : await sink.artifacts.read(sink.runId, path);
     return JSON.parse(Buffer.from(bytes).toString("utf-8")) as CaptchaManifest;
   } catch {
     return null;

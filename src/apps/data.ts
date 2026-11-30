@@ -40,6 +40,7 @@ import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { appDir, appsRoot, validateAppName } from "./files.js";
+import { pathInside } from "../links.js";
 
 /** The file's name, in the app's folder (and never a version's: files.ts). */
 export const APP_DB_FILE = "data.db";
@@ -305,7 +306,9 @@ export interface Migration {
 
 /** `dir/db/*.sql`, in name order. None when there is no `db/`. */
 export async function readMigrations(dir: string): Promise<Migration[]> {
-  const at = join(dir, MIGRATIONS_DIR);
+  // The folder at its real path, never through a link out of the app (the
+  // link rule, src/links.ts); a link among its files is not read.
+  const at = pathInside(dir, MIGRATIONS_DIR);
   const names = (await readdir(at, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile() && e.name.endsWith(".sql")).map((e) => e.name).sort();
   const out: Migration[] = [];
   for (const name of names) {

@@ -30,6 +30,7 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import type { Message, OnResolveResult } from "esbuild";
 import { treeFiles, treeHash } from "../version.js";
+import { pathInside } from "../links.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { kitOf, type Kit, type KitLocation } from "./kit.js";
 import { readManifest, SCREENSHOT_MAX_BYTES, type AppManifest } from "./manifest.js";
@@ -354,6 +355,18 @@ const require = createRequire(import.meta.url);
  *  its own files, and no modules at all (`@plugin` / `@config`). */
 function tailwindOptions(base: string) {
   const twDir = dirname(require.resolve("tailwindcss/package.json"));
+  /** A stylesheet's real path when it is Tailwind's or the kit's: an app's
+   *  own `@import "../…"` reaches nothing else on strut's disk. */
+  const allowed = (path: string): string | null => {
+    for (const dir of [twDir, base]) {
+      try {
+        return pathInside(dir, path);
+      } catch {
+        // not in this one
+      }
+    }
+    return null;
+  };
   return {
     base,
     async loadStylesheet(id: string, from: string) {
@@ -362,8 +375,9 @@ function tailwindOptions(base: string) {
         : id.startsWith("tailwindcss/") ? join(twDir, id.slice("tailwindcss/".length))
         : id.startsWith(".") ? join(from, id)
         : null;
-      if (!path) throw new Error(`stylesheet import not resolvable in an app: ${id}`);
-      return { path, base: dirname(path), content: await readFile(path, "utf8") };
+      const real = path && allowed(path);
+      if (!real) throw new Error(`stylesheet import not resolvable in an app: ${id}`);
+      return { path: real, base: dirname(real), content: await readFile(real, "utf8") };
     },
     async loadModule(id: string): Promise<never> {
       throw new Error(`an app's stylesheet loads no module (@plugin / @config): ${id}`);
@@ -432,6 +446,16 @@ async function resolveFile(base: string): Promise<string | null> {
 
 const inside = (root: string, abs: string) => abs === root || abs.startsWith(root + sep);
 
+/** `file`'s real path when it is inside `dir`, else null: the link rule
+ *  (src/links.ts), for every file the bundle reads. */
+const realIn = (dir: string, file: string): string | null => {
+  try {
+    return pathInside(dir, file);
+  } catch {
+    return null;
+  }
+};
+
 /** The error a bare import outside the kit gets (§2.1). */
 function notInKit(spec: string, kit: Kit, installed: string[]): string {
   const available = [...Object.keys(kit.manifest.packages), "three/addons/<path>.js", "@/components/ui/<name>", "@/lib/utils", "@strut/kit"].join(", ");
@@ -453,8 +477,13 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
   if (!read.ok) return { ok: false, errors: read.errors, warnings };
   const manifest = read.manifest;
 
-  // The files, within the limits.
-  const files = await treeFiles(root, buildExcluded);
+  // The files, within the limits. A link out of the directory is an error.
+  let files: string[];
+  try {
+    files = await treeFiles(root, buildExcluded);
+  } catch (e) {
+    return { ok: false, errors: [e instanceof Error ? e.message : String(e)], warnings };
+  }
   if (files.length > MAX_FILES) return { ok: false, errors: [`${files.length} files — an app has at most ${MAX_FILES}`], warnings };
   let total = 0;
   for (const f of files) total += (await stat(join(root, f))).size;
@@ -472,12 +501,14 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
   }
   // Screenshots are files here, within the size a store serves.
   for (const [i, shot] of (manifest.screenshots ?? []).entries()) {
-    const size = await stat(join(root, shot.file)).then((s) => (s.isFile() ? s.size : undefined), () => undefined);
+    const at = realIn(root, shot.file);
+    const size = at ? await stat(at).then((s) => (s.isFile() ? s.size : undefined), () => undefined) : undefined;
     if (size === undefined) errors.push(`screenshots[${i}]: "${shot.file}" is not a file in the app`);
     else if (size > SCREENSHOT_MAX_BYTES) errors.push(`screenshots[${i}]: "${shot.file}" is ${(size / 1e6).toFixed(1)} MB — a screenshot is at most ${SCREENSHOT_MAX_BYTES / 1024 / 1024} MB`);
   }
-  const entryAbs = await resolveFile(resolve(root, manifest.entry));
-  if (!entryAbs || !inside(root, entryAbs)) errors.push(`entry: "${manifest.entry}" is not a file in the app (its default export is the root component)`);
+  const entryFound = await resolveFile(resolve(root, manifest.entry));
+  const entryAbs = entryFound && realIn(root, entryFound);
+  if (!entryAbs) errors.push(`entry: "${manifest.entry}" is not a file in the app (its default export is the root component)`);
   if (errors.length || !entryAbs) return { ok: false, errors, warnings };
 
   const byPath = publicFiles(files, manifest);
@@ -557,7 +588,8 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
         roots.push(appRoot);
       }
       const sub = segs.slice(n).join("/");
-      const file = await resolveFile(join(appRoot.dir, "src", sub || "index"));
+      const found = await resolveFile(join(appRoot.dir, "src", sub || "index"));
+      const file = found && realIn(appRoot.dir, found);
       if (!file) return err(`"${spec}": the installed app ${label(appRoot)} has no src/${sub || "index.ts"}`);
       return ownModule(file, appRoot);
     }
@@ -574,8 +606,9 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
         if (spec === PUBLIC_FILES) return { path: join(root, `${PUBLIC_DIR}.files.js`), namespace: PUBLIC_NS };
         if (spec.startsWith(BYTES_PREFIX) && args.namespace === PUBLIC_NS) {
           const abs = resolve(root, spec.slice(BYTES_PREFIX.length));
-          if (!inside(join(root, PUBLIC_DIR), abs)) return err(`"${spec}": not a file of ${PUBLIC_DIR}/`);
-          return { path: abs, namespace: BYTES_NS };
+          const real = inside(join(root, PUBLIC_DIR), abs) && realIn(root, abs);
+          if (!real) return err(`"${spec}": not a file of ${PUBLIC_DIR}/`);
+          return { path: real, namespace: BYTES_NS };
         }
         if (/^https?:/i.test(spec)) return err(`"${spec}": URL imports are refused — every library is the kit's, compiled in`);
         // Inside the kit's module tree every import was resolved by the kit's
@@ -596,12 +629,15 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
           if (top === "dist" || top === "node_modules" || top === "db" || top === "data.db" || top.startsWith(".")) {
             return err(`"${spec}" from ${rel(from, args.importer)}: ${top} is not part of the build`);
           }
-          const file = await resolveFile(abs);
-          if (!file) return err(`"${spec}" from ${rel(from, args.importer)}: no such file`);
+          const found = await resolveFile(abs);
+          if (!found) return err(`"${spec}" from ${rel(from, args.importer)}: no such file`);
+          const file = realIn(from.dir, found);
+          if (!file) return err(`"${spec}" from ${rel(from, args.importer)}: a link out of the app's directory`);
           return ownModule(file, from);
         }
         if (spec.startsWith("@/")) {
-          const own = await resolveFile(join(from.dir, "src", spec.slice(2)));
+          const found = await resolveFile(join(from.dir, "src", spec.slice(2)));
+          const own = found && realIn(from.dir, found);
           if (own) return ownModule(own, from);
           const kitFile = kit.imports[spec];
           if (kitFile) return vendorModule(kitFile);
@@ -758,9 +794,18 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     ...(manifest.account ? { account: manifest.account } : {}),
     ...(manifest.permissions?.length ? { permissions: manifest.permissions } : {}),
   };
-  await mkdir(join(root, "dist"), { recursive: true });
-  await writeFile(join(root, DOCUMENT_FILE), html, "utf8");
-  await writeFile(join(root, BUILD_FILE), JSON.stringify(info, null, 2) + "\n", "utf8");
+  // Written at the real path, never through a link out (the link rule).
+  let documentAt: string;
+  let infoAt: string;
+  try {
+    documentAt = pathInside(root, DOCUMENT_FILE);
+    infoAt = pathInside(root, BUILD_FILE);
+  } catch (e) {
+    return { ok: false, errors: [e instanceof Error ? e.message : String(e)], warnings };
+  }
+  await mkdir(dirname(documentAt), { recursive: true });
+  await writeFile(documentAt, html, "utf8");
+  await writeFile(infoAt, JSON.stringify(info, null, 2) + "\n", "utf8");
   return { ok: true, manifest, hash, bytes, warnings, imports };
 }
 
@@ -774,7 +819,7 @@ function formatMessage(m: Message, root: string): string {
 /** `dist/build.json`, or null when the directory was never built. */
 export async function readBuildInfo(dir: string): Promise<BuildInfo | null> {
   try {
-    return JSON.parse(await readFile(join(dir, BUILD_FILE), "utf8")) as BuildInfo;
+    return JSON.parse(await readFile(pathInside(dir, BUILD_FILE), "utf8")) as BuildInfo;
   } catch (err: any) {
     if (err?.code === "ENOENT") return null;
     return null;

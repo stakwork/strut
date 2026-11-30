@@ -11,8 +11,9 @@ import { SYSTEM_WRITER } from "../../system-workflows.js";
 import { grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
-import { join, resolve, dirname, isAbsolute, sep } from "node:path";
+import { join, resolve, dirname, isAbsolute, relative, sep } from "node:path";
 import os from "node:os";
+import { pathInside } from "../../links.js";
 
 // strut's tools for an agent moved to src/agent-tools.ts (shared with
 // acp/prompt); what callers and tests import from here still resolves.
@@ -313,14 +314,15 @@ function binaryFile(target: string): string | null {
 
 /** Resolve a tool-supplied path against one or more allowed roots and refuse
  *  anything that escapes all of them (directory-traversal / absolute-path guard).
- *  Relative paths are resolved against the primary root (`roots[0]`). */
+ *  Relative paths are resolved against the primary root (`roots[0]`). The
+ *  result is the REAL path, and a link out of the root it is in is refused
+ *  (the link rule, src/links.ts): the edits open what was checked. */
 function resolveInCwd(p: string, roots: string | string[]): string {
   const rootList = (Array.isArray(roots) ? roots : [roots]).map((r) => resolve(r));
   const target = resolve(isAbsolute(p) ? p : join(rootList[0], p));
-  if (!rootList.some((root) => target === root || target.startsWith(root + sep))) {
-    throw new Error(`path "${p}" escapes the working directory`);
-  }
-  return target;
+  const root = rootList.find((root) => target === root || target.startsWith(root + sep));
+  if (!root) throw new Error(`path "${p}" escapes the working directory`);
+  return pathInside(root, relative(root, target));
 }
 
 /**

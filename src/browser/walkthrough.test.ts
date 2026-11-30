@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "../capabilities.js";
@@ -16,6 +16,27 @@ async function frame(color = "#336699"): Promise<Buffer> {
   const { default: sharp } = await import("sharp");
   return sharp({ create: { width: 40, height: 20, channels: 3, background: color } }).png().toBuffer();
 }
+
+test("on a job no recording is listed or written through a link out of its folder (the link rule)", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "strut-walk-link-"));
+  try {
+    const root = jobRoot(dataDir, "j");
+    await mkdir(root, { recursive: true });
+    await mkdir(join(dataDir, "outside"));
+    const sink = { artifacts: fileArtifactsCapability(join(dataDir, "artifacts")), runId: "r", job: { name: "j", root } };
+    await symlink(join(dataDir, "outside"), join(root, "walkthroughs"));
+    await assert.rejects(() => Recording.start(sink, { url: "https://a.example" }), /leads outside the folder through a link/);
+    await rm(join(root, "walkthroughs"));
+    await mkdir(join(root, "walkthroughs"));
+    const rec = await Recording.start(sink, { url: "https://a.example" });
+    await symlink(join(dataDir, "outside"), join(root, rec.dir));
+    const png = await frame();
+    await assert.rejects(() => rec.addFrame(png, { url: "https://a.example", action: "open" } as never), /leads outside the folder through a link/);
+    assert.deepEqual(await readdir(join(dataDir, "outside")), [], "nothing written there");
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
 
 test("on a job: walkthroughs/001/ with numbered frames and walkthrough.json, rewritten and told after every frame; the next recording is 002", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "strut-walk-job-"));

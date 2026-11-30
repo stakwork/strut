@@ -1,6 +1,6 @@
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,7 +44,9 @@ let kit: KitLocation;
 let root: string;
 before(async () => {
   kit = await kitForTests();
-  root = await mkdtemp(join(tmpdir(), "strut-apps-"));
+  // Its real path: an app step answers the real path of the app's folder,
+  // and macOS's tmpdir is behind a link (/var → /private/var).
+  root = await realpath(await mkdtemp(join(tmpdir(), "strut-apps-")));
 });
 
 let n = 0;
@@ -569,6 +571,61 @@ describe("the app/* steps", () => {
     await assert.rejects(appInit.run({ path: "relative" }, bare), /must be absolute/);
     assert.equal(((await appInit.run({ path: fresh("abs") }, bare)) as { template: string }).template, "default");
     await assert.rejects(appList.run({}, { services: {} } as unknown as StepContext<StrutCapabilities>), /need the apps capability/);
+  });
+});
+
+describe("the link rule in the app/* steps (src/links.ts)", () => {
+  const ctxFor = (apps: AppsCapability, dataDir: string, job: string) =>
+    ({ runId: "run-1", path: "wf/s", emit: async () => {}, services: { apps, dataDir }, actor: "bot", job }) as unknown as StepContext<StrutCapabilities>;
+
+  it("an app folder that is a link out of the job's folder is refused; one inside works", async () => {
+    const { apps, dataDir } = setup();
+    const ctx = ctxFor(apps, dataDir, "job-1");
+    const jobDir = join(dataDir, "jobs", "job-1");
+    const outside = fresh("outside");
+    await mkdir(join(jobDir, "apps"), { recursive: true });
+    await mkdir(outside, { recursive: true });
+    await symlink(outside, join(jobDir, "apps", "out"));
+    await assert.rejects(appInit.run({ path: "apps/out" }, ctx), /leads outside the folder through a link/);
+    await assert.rejects(appInit.run({ path: "apps/out/sub" }, ctx), /leads outside the folder through a link/);
+    assert.deepEqual(await readdir(outside), [], "nothing written there");
+    await symlink(".", join(jobDir, "here"));
+    await assert.rejects(appInit.run({ path: "here" }, ctx), /is the job's directory itself/);
+    await mkdir(join(jobDir, "real"));
+    await symlink("../real", join(jobDir, "apps", "in"));
+    const made = (await appInit.run({ path: "apps/in" }, ctx)) as { path: string };
+    assert.equal(made.path, join(jobDir, "real"));
+    assert.equal(((await appBuild.run({ path: "apps/in" }, ctx)) as { ok: boolean }).ok, true);
+  });
+
+  it("a publish copies no link: one inside becomes its file, one out is refused, or left out where the build never reads", async () => {
+    const { apps, dataDir } = setup();
+    const ctx = ctxFor(apps, dataDir, "job-2");
+    const jobDir = join(dataDir, "jobs", "job-2");
+    await appInit.run({ path: "apps/site" }, ctx);
+    await writeFile(join(dataDir, "secrets.json"), '{"KEY":"s3cret"}');
+    const site = join(jobDir, "apps", "site");
+    await mkdir(join(site, "notes"));
+    await writeFile(join(site, "notes", "plan.md"), "plan");
+    await symlink("plan.md", join(site, "notes", "latest.md"));
+    await symlink("notes", join(site, "docs"));
+    await symlink(join(dataDir, "secrets.json"), join(site, ".env"));
+    const published = (await appPublish.run({ name: "site", path: "apps/site" }, ctx)) as { ok: boolean; version: string; errors?: string[] };
+    assert.ok(published.ok, published.errors?.join("\n"));
+    const at = (await apps.versionDir("site"))!.path;
+    assert.equal(await readFile(join(at, "notes", "latest.md"), "utf8"), "plan");
+    assert.equal((await lstat(join(at, "notes", "latest.md"))).isSymbolicLink(), false, "copied as its file");
+    for (const gone of [".env", "docs"]) assert.ok(!existsSync(join(at, gone)), `${gone} is left out`);
+    // A link out anywhere the build reads refuses the publish, and nothing of it is read.
+    for (const where of [["notes", "leak.json"], ["public", "leak.json"]]) {
+      await mkdir(join(site, where[0]!), { recursive: true });
+      await symlink(join(dataDir, "secrets.json"), join(site, ...where));
+      const refused = (await appPublish.run({ name: "site", path: "apps/site" }, ctx)) as { ok: boolean; errors: string[] };
+      assert.equal(refused.ok, false);
+      assert.match(refused.errors.join("\n"), new RegExp(`"${where.join("/")}" leads outside the folder through a link`));
+      assert.ok(!JSON.stringify(refused).includes("s3cret"));
+      await rm(join(site, ...where));
+    }
   });
 });
 

@@ -15,8 +15,9 @@
  * a host's own) reads the manifest by its name (`walkthrough.json`) and scrubs.
  */
 import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import { WALKTHROUGH_MANIFEST, jobFileUrl } from "../artifact-refs.js";
+import { pathInside } from "../links.js";
 import { modelCopy, type ShotSink } from "./shot.js";
 
 const ROOT = "walkthroughs";
@@ -76,7 +77,7 @@ export class Recording {
     let names: string[];
     if (sink.job) {
       try {
-        names = await readdir(join(sink.job.root, ROOT));
+        names = await readdir(pathInside(sink.job.root, ROOT));
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
         names = [];
@@ -114,9 +115,10 @@ export class Recording {
   private async save(): Promise<void> {
     const text = JSON.stringify(this.manifest, null, 2);
     if (this.sink.job) {
-      const abs = join(this.sink.job.root, this.path);
-      await writeFile(`${abs}.tmp`, text);
-      await rename(`${abs}.tmp`, abs);
+      // Each at its real path, the temp file too: never through a link out (src/links.ts).
+      const tmp = pathInside(this.sink.job.root, `${this.path}.tmp`);
+      await writeFile(tmp, text);
+      await rename(tmp, pathInside(this.sink.job.root, this.path));
     } else {
       await this.sink.artifacts.write(this.sink.runId, this.path, text);
     }
@@ -131,9 +133,9 @@ export class Recording {
 
   private async write(file: string, bytes: Buffer): Promise<void> {
     if (this.sink.job) {
-      const dir = join(this.sink.job.root, this.dir);
-      await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, file), bytes);
+      const at = pathInside(this.sink.job.root, `${this.dir}/${file}`);
+      await mkdir(dirname(at), { recursive: true });
+      await writeFile(at, bytes);
     } else {
       await this.sink.artifacts.write(this.sink.runId, `${this.dir}/${file}`, bytes);
     }

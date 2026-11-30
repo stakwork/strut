@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mediaOf, usageOf } from "../../core.js";
@@ -367,6 +367,17 @@ describe("image step", () => {
     assert.equal(out.url, "/jobs/j1/files/images/r9-hero.png");
     assert.ok(existsSync(join(jobRoot(dir, "j1"), "images", "r9-hero.png")));
     assert.deepEqual(heard, [{ job: "j1", runId: "r9", kind: "image", url: out.url, state: "done", title: "images/r9-hero.png" }]);
+  });
+
+  it("on a job run no file is written through a link out of the job's folder (the link rule)", async () => {
+    stub = stubFetch(() => ({ data: [{ b64_json: PNG }], usage: { cost_in_usd_ticks: 200_000_000 } }));
+    const root = jobRoot(dir, "j-link");
+    const outside = join(dir, "outside");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, join(root, "images"));
+    await assert.rejects(() => image.run({ prompt: "a fox", model: "xai/grok-imagine-image" }, ctx({ job: "j-link", runId: "r9" })), /leads outside the folder through a link/);
+    assert.deepEqual(readdirSync(outside), [], "nothing written there");
   });
 
   it("names a file by the author's name, else the step's place in the run", () => {

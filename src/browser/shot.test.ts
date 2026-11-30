@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "../capabilities.js";
@@ -35,6 +35,31 @@ test("on a plain run the PNG goes under the run's artifacts, counted per run, na
     assert.equal((await saveShot({ artifacts, runId: "r2" }, png)).path, "shots/001.png", "the counter is the run's");
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("under a job no shot is written through a link out of its folder; a link inside works (the link rule)", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "strut-shot-link-"));
+  try {
+    const root = jobRoot(dataDir, "j");
+    const outside = join(dataDir, "outside");
+    await mkdir(root, { recursive: true });
+    await mkdir(outside);
+    const sink = { artifacts: fileArtifactsCapability(join(dataDir, "artifacts")), runId: "r", job: { name: "j", root } };
+    const png = await frame();
+    await symlink(outside, join(root, "shots"));
+    await assert.rejects(() => saveShot(sink, png), /leads outside the folder through a link/);
+    await rm(join(root, "shots"));
+    await mkdir(join(root, "shots"));
+    await symlink(join(outside, "planted.png"), join(root, "shots", "named.png"));
+    await assert.rejects(() => saveShot(sink, png, "named"), /leads outside the folder through a link/);
+    assert.deepEqual(await readdir(outside), [], "nothing written there");
+    await mkdir(join(root, "keep"));
+    await symlink("../keep/inside.png", join(root, "shots", "inside.png"));
+    await saveShot(sink, png, "inside");
+    assert.equal((await readFile(join(root, "keep", "inside.png"))).length, png.length);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
   }
 });
 

@@ -53,6 +53,7 @@ import type { JobIndex } from "./job-index.js";
 import type { LedgerClaim } from "./ledger.js";
 import { writeNewFile, type Attachment } from "./ai/attachments.js";
 import { bootEnv } from "./env.js";
+import { pathInside } from "./links.js";
 import { withLock } from "./lock.js";
 import { LiveFeed, type FeedRead } from "./live-feed.js";
 
@@ -1247,14 +1248,15 @@ export async function deleteJob(
 
 // ── serving (plans/jobs.md §2.2) ──────────────────────────────────────────
 
-/** Resolve a relative path inside a job's directory, refusing one that
- *  escapes it. */
+/** The real path of a relative path inside a job's directory, refusing one
+ *  that escapes it, as written or through a link (the link rule,
+ *  src/links.ts). Open the path it returns. */
 export function jobFilePath(root: string, relPath: string): string {
   const abs = resolve(root, relPath);
   if (abs !== root && !abs.startsWith(root + sep)) {
     throw new Error(`jobs: path escapes the job directory: ${relPath}`);
   }
-  return abs;
+  return pathInside(root, abs);
 }
 
 /** The folder of a job's directory that uploads go into (plans/apps.md §12). */
@@ -1266,17 +1268,20 @@ export const JOB_UPLOADS_DIR = "uploads";
  *  of the job is in flight. Returns the path relative to the job's
  *  directory, `uploads/<name>`. */
 export async function saveJobUpload(root: string, job: string, file: { name: string; bytes: Buffer }): Promise<string> {
-  const abs = await writeNewFile(join(root, JOB_UPLOADS_DIR), file.name, file.bytes);
+  const abs = await writeNewFile(pathInside(root, JOB_UPLOADS_DIR), file.name, file.bytes);
   await touchJob(root, job);
-  return relative(root, abs).split(sep).join("/");
+  return `${JOB_UPLOADS_DIR}/${basename(abs)}`;
 }
 
 /** Remove one upload: a file under the job's `uploads/` and nowhere else.
  *  False when there is no such file. */
 export async function deleteJobUpload(root: string, job: string, relPath: string): Promise<boolean> {
-  const abs = jobFilePath(root, relPath);
   const uploads = join(root, JOB_UPLOADS_DIR);
-  if (!abs.startsWith(uploads + sep)) throw new Error(`jobs: only a file under ${JOB_UPLOADS_DIR}/ is an upload: ${relPath}`);
+  const named = resolve(root, relPath);
+  if (!named.startsWith(uploads + sep)) throw new Error(`jobs: only a file under ${JOB_UPLOADS_DIR}/ is an upload: ${relPath}`);
+  // `rm` takes away a link itself, never what it names; the folder it is in
+  // is held to the link rule.
+  const abs = join(jobFilePath(root, dirname(named)), basename(named));
   try {
     await rm(abs);
   } catch (err) {

@@ -7,7 +7,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Browser } from "playwright-core";
@@ -113,6 +113,21 @@ test("a round's state is set on its manifest in place; a round never asked is nu
     assert.deepEqual(await readCaptcha(sink, 1), { ...m, state: "solved" });
     assert.equal(await markCaptcha(sink, 2, "failed"), null);
     assert.deepEqual(await readdir(join(root, "shots")), ["captcha-1.json"], "no temp file left behind");
+  });
+});
+
+test("a round's manifest is never read or written through a link out of the job's folder (the link rule)", async () => {
+  await withJob(async (sink, root) => {
+    const outside = join(root, "..", "..", "secrets.json");
+    await writeFile(outside, '{"KEY":"s3cret"}');
+    await mkdir(join(root, "shots"), { recursive: true });
+    await symlink(outside, join(root, "shots", "captcha-1.json"));
+    assert.equal(await readCaptcha(sink, 1), null);
+    assert.equal(await markCaptcha(sink, 1, "solved"), null, "nothing read, so nothing written back");
+    const m = captchaManifest({ round: 2, mode: "tap", site: "a.example", maxRounds: 5, expiresInMs: 1000, now: NOW });
+    await symlink(outside, join(root, "shots", "captcha-2.json.tmp"));
+    await assert.rejects(() => writeCaptcha(sink, m), /leads outside the folder through a link/);
+    assert.equal(await readFile(outside, "utf8"), '{"KEY":"s3cret"}');
   });
 });
 

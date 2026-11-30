@@ -16,6 +16,7 @@ import { readdir, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import type { ArtifactsCapability } from "../capabilities.js";
 import { jobRoot } from "../jobs.js";
+import { pathInside } from "../links.js";
 import { FILES_MAX } from "./tasks.js";
 
 /** Whether an entry is a pattern rather than a path. */
@@ -106,7 +107,8 @@ function segmentRe(seg: string): RegExp {
 function within(base: string, rel: string, where: string): string {
   const abs = resolve(base, rel);
   if (abs !== base && !abs.startsWith(base + sep)) throw new Error(`task_files: ${JSON.stringify(rel)} is not under ${where}`);
-  return abs;
+  // Nor through a link out (the link rule, src/links.ts).
+  return pathInside(base, abs);
 }
 
 async function isFile(abs: string): Promise<boolean> {
