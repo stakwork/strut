@@ -10263,18 +10263,21 @@ export async function createStrut<TServices = unknown>(
 
   // ── The builder's tools: what every door shares ──────────────────────────
 
-  /** Container mode: where the builder's `bash` runs (plans/agent-containers.md
-   *  §4). A sandbox for each call, removed after it, on the person's own
-   *  builder folder (`<dataDir>/artifacts/builder-<hash>`), which stays, so
-   *  a repository one call clones is there for the next. Not one for each
-   *  turn: the MCP door has no turn's end to remove it at. One call at a
-   *  time per person: the sandbox's name is the folder's. */
+  /** Container mode: where the builder's `bash` runs on the MCP door
+   *  (plans/agent-containers.md §4). A sandbox for each call, removed after
+   *  it, since the door has no turn's end to remove one at; on the person's
+   *  own builder folder (`<dataDir>/artifacts/builder-<hash>`), which stays,
+   *  so a repository one call clones is there for the next. One call at a
+   *  time per person: the sandbox's name is the folder's. A chat turn has one
+   *  sandbox for the whole turn instead (`launchChatTurn`). */
+  /** The bag's rule, as the runner reads it: a host's own wins. */
+  const bagSandboxFor = (services as { sandboxFor?: SandboxFor }).sandboxFor;
   const builderSandbox =
     (actor: string | undefined) =>
     <T>(use: (box: RunSandbox) => Promise<T>): Promise<T> => {
       const run = `builder-${createHash("sha256").update(actor ?? "").digest("hex").slice(0, 16)}`;
       return withLock(`sandbox:${run}`, async () => {
-        const box = sandboxFor!({ run, ...(actor ? { person: actor } : {}) });
+        const box = bagSandboxFor!({ run, ...(actor ? { person: actor } : {}) });
         try {
           return await use(box);
         } finally {
@@ -10302,7 +10305,7 @@ export async function createStrut<TServices = unknown>(
     // Build-time bash for the builder, cwd'd at the local data dir
     // (scrubbed env — see shell.ts). In container mode a sandbox for each
     // call instead, in the person's builder folder (`builderSandbox`).
-    shell: { cwd: dataDir, ...(sandboxFor ? { sandbox: builderSandbox(actor) } : {}) },
+    shell: { cwd: dataDir, ...(bagSandboxFor ? { sandbox: builderSandbox(actor) } : {}) },
     // Read-only graph_query (+ graph_get), when there is a graph backend.
     graph,
     // The claim tools + `claims` arg, and verify_run / add_evidence +
@@ -10409,6 +10412,11 @@ export async function createStrut<TServices = unknown>(
     ): void {
       void (async () => {
         let outcome: { status: "done" | "error"; text?: string; error?: { message: string }; stopped?: true } = { status: "done" };
+        // Container mode: the turn's `bash` runs in one sandbox, made at its
+        // first command and removed when the turn ends, on the chat's own
+        // folder (`<dataDir>/artifacts/chat-<chat>`), which stays between
+        // turns (plans/agent-containers.md §4). A chat has one turn at a time.
+        let turnSandbox: RunSandbox | undefined;
         // Synchronous (before any await): run-notifications arriving during
         // this turn must queue rather than launching a concurrent turn.
         notifier.turnStarted(chatId);
@@ -10438,6 +10446,7 @@ export async function createStrut<TServices = unknown>(
           // throws here and lands in the stream as chat.error, naming it.
           const meta = await chatStore.getMeta(chatId);
           const actor = meta?.actor;
+          if (bagSandboxFor) turnSandbox = bagSandboxFor({ run: `chat-${chatId.replace(/[^A-Za-z0-9_.-]+/g, "-")}`, ...(actor ? { person: actor } : {}) });
           const llm = await resolveModel({
             model: meta?.model ?? (await defaultModel(chatModel, secretsCap)),
             secrets: secretsCap,
@@ -10460,6 +10469,7 @@ export async function createStrut<TServices = unknown>(
 
           const deps = {
             ...builderDeps(actor),
+            ...(turnSandbox ? { shell: { cwd: dataDir, sandbox: <T>(use: (box: RunSandbox) => Promise<T>) => use(turnSandbox!) } } : {}),
             // A chat started over the assistant MCP door: its tool results
             // carry absolute links (an artifact's with its read token), so
             // the reply text the caller reads can be shared as it is.
@@ -10798,6 +10808,7 @@ export async function createStrut<TServices = unknown>(
           await chatStore.setMeta(chatId, { status: "error" });
         } finally {
           turnAborts.delete(chatId);
+          await turnSandbox?.remove().catch((err: unknown) => console.error(`[chat ${chatId}] turn ${turn}: its sandbox was not removed:`, err));
           // Drain run-notifications that queued during this turn — delivers
           // them all in ONE follow-up turn (launched via startTurn above).
           try {

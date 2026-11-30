@@ -1,10 +1,12 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { buildAuthoringCapability } from "../authoring.js";
+import { MemoryChatStore } from "../chat-store.js";
 import { createStrut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { fileArtifactsCapability, shellCapability, type ShellCapability } from "../capabilities.js";
@@ -12,7 +14,7 @@ import { defineStep, flow, step, type StepRegistry } from "../core.js";
 import { jobRoot, removeJobRepo } from "../jobs.js";
 import { RunController } from "../run-control.js";
 import { runWorkflow } from "../runner.js";
-import { startLocal } from "../shell.js";
+import { startLocal, type SandboxFor } from "../shell.js";
 import { cacheFor, cachePath, parseRepo } from "../steps/lib/git/_shared.js";
 import { createRegistry } from "../steps/registry.js";
 import { MemoryRunStore } from "../store.js";
@@ -296,6 +298,88 @@ describe("createStrut in container mode", () => {
     try {
       await withEnv({ STRUT_AGENT_LAUNCHER: "podman" }, () => assert.rejects(boot(dir), /STRUT_AGENT_LAUNCHER="podman" is not a mode/));
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a chat turn's bash: one sandbox for the turn, on the chat's own folder, removed when the turn ends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-chat-"));
+    // A model that runs `bash` twice, then answers; each turn the same.
+    const sse = (o: unknown) => `event: ${(o as { type: string }).type}\ndata: ${JSON.stringify(o)}\n\n`;
+    const start = (n: number) => sse({ type: "message_start", message: { id: `msg_${n}`, type: "message", role: "assistant", model: "claude-sonnet-4-5", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+    const bash = (n: number, command: string) =>
+      start(n) +
+      sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `toolu_${n}`, name: "bash", input: {} } }) +
+      sse({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command }) } }) +
+      sse({ type: "content_block_stop", index: 0 }) +
+      sse({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 5 } }) +
+      sse({ type: "message_stop" });
+    const text = (n: number) =>
+      start(n) +
+      sse({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
+      sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "done" } }) +
+      sse({ type: "content_block_stop", index: 0 }) +
+      sse({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } }) +
+      sse({ type: "message_stop" });
+    let calls = 0;
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        const n = calls++ % 3;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(n === 0 ? bash(calls, "echo one > one.txt") : n === 1 ? bash(calls, "cat one.txt") : text(calls));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    // A stand-in rule: records each sandbox asked for, starts its programs here.
+    const asked: string[] = [];
+    const removed: string[] = [];
+    const started: string[] = [];
+    const sandboxFor: SandboxFor = ({ run }) => {
+      asked.push(run);
+      const folder = join(dir, "artifacts", run);
+      return {
+        start: (p) => {
+          mkdirSync(folder, { recursive: true });
+          started.push(run);
+          return startLocal(p);
+        },
+        folders: [folder],
+        sockets: join(dir, "sandboxes", run),
+        remove: async () => void removed.push(run),
+      };
+    };
+    const chatStore = new MemoryChatStore();
+    try {
+      await withEnv({ ANTHROPIC_API_KEY: "test-key", ANTHROPIC_BASE_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, AI_SDK_LOG_WARNINGS: "false" }, async () => {
+        const strut = await createStrut({ workspace: new WorkspaceManager(dir), dataDir: dir, chatStore, chatModel: "anthropic/claude-sonnet-4-5", services: { sandboxFor }, serveUi: false, scheduler: false, systemWorkflows: false, job: false, orchestrator: false, builder: false, autoResume: false });
+        try {
+          const settled = async (chatId: string) => {
+            for (let i = 0; i < 400; i++) {
+              const m = await chatStore.getMeta(chatId);
+              if (m && m.status !== "live") return m.status;
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            throw new Error(`chat ${chatId} never settled`);
+          };
+          const post = (body: object) => strut.app.request("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const { chatId } = (await (await post({ message: "go" })).json()) as { chatId: string };
+          assert.equal(await settled(chatId), "done");
+          const run = `chat-${chatId}`;
+          assert.deepEqual(asked, [run], "one sandbox for the turn");
+          assert.deepEqual(started, [run, run], "both commands in it");
+          assert.deepEqual(removed, [run], "removed when the turn ended");
+          assert.equal(existsSync(join(dir, "artifacts", run, "one.txt")), true, "in the chat's own folder");
+          await post({ chatId, message: "again" });
+          assert.equal(await settled(chatId), "done");
+          assert.deepEqual(asked, [run, run], "the next turn, a new one on the same folder");
+          assert.deepEqual(removed, [run, run]);
+        } finally {
+          await strut.close();
+        }
+      });
+    } finally {
+      server.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

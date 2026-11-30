@@ -236,11 +236,17 @@ made in `local` mode points at the shared cache, and fails in container
 mode until the sweep removes it.
 
 **The builder's `bash`** (src/ai/tools.ts). The chat and the MCP door call
-`runShell`, not a run. In container mode each call gets a sandbox of its
-own, removed after it, on the person's builder folder
-(`<dataDir>/artifacts/builder-<sha256(person), 16 hex>`), which stays, so a
-repository one call clones is there for the next. One call at a time per
-person. Not one per turn: the MCP door has no turn's end to remove it at.
+`runShell`, not a run, and take the bag's `sandboxFor` as the runner does.
+In container mode:
+
+- **A chat turn** has one sandbox, made at its first command, shared by
+  every command of the turn and removed when the turn ends. Its folder is
+  the chat's own, `<dataDir>/artifacts/chat-<chat>`, which stays between
+  turns. A chat has one turn at a time.
+- **The MCP door** has no turn's end to remove one at, so each call gets a
+  sandbox of its own, removed after it, on the person's builder folder
+  (`<dataDir>/artifacts/builder-<sha256(person), 16 hex>`), which stays. One
+  call at a time per person.
 
 **Steps strut runs outside a run** (`inOwnSandbox`, src/shell.ts): a
 proposal's apply, a follow-up's look, a hold's release. Each gets a sandbox

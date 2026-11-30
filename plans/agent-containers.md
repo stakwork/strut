@@ -460,10 +460,11 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   other's sandbox), so in container mode each remote's cache is in the
   folder its working copy is in: a job's first checkout clones, later ones
   fetch (found while building item 2).
-- **The builder chat:** its `bash` starts in a sandbox for each call,
-  with the chatting person's home, on that person's builder folder, which
-  stays between calls. Not one for each turn: the MCP door has the same
-  `bash` and no turn's end to remove it at.
+- **The builder chat:** its `bash` starts in a sandbox for that chat
+  turn, with the chatting person's home, on the chat's own folder, which
+  stays between turns. The builder's MCP door has the same `bash` and no
+  turn's end to remove a sandbox at: there each call gets its own, on the
+  person's builder folder.
 - **A step strut runs outside any run** (a proposal's apply, a
   follow-up's look, a hold's release) gets a sandbox of its own, as a run
   does.
