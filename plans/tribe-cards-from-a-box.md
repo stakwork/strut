@@ -186,7 +186,7 @@ end-to-end check waits for all four.
 
 | Item | Repo | What | State |
 | --- | --- | --- | --- |
-| 1 | strut | `base` on `PUT /hosts/me` (§1), `specs/API.md`, a test | — |
+| 1 | strut | `base` on `PUT /hosts/me` (§1), `specs/API.md`, a test | Built (#965) |
 | 2 | sphinx | The daemon: keep `base`; `box` and the fuller entries on a reply (§2); fit by dropping entries from the end; the stand-in strut (`test/strutkit.ts`) answers `base`; README | — |
 | 3 | peel | §3, on Mac and iPhone; `docs/hive-tribes.md` | — |
 | 4 | peel-android | §4 | — |
