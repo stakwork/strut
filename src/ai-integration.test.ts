@@ -11,7 +11,7 @@ import { createRegistry } from "./steps/registry.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore, FileRunStore } from "./store.js";
 import { MemorySecretStore } from "./secret-store.js";
-import { lsSteps, searchSteps } from "./ai/stepHelpers.js";
+import { lsSteps, searchSteps, type StepExplorerDeps } from "./ai/stepHelpers.js";
 import { buildSystem } from "./ai/prompts.js";
 import { buildTools } from "./ai/tools.js";
 import { stepSchemas, zodToFields } from "./ai/schemaHelpers.js";
@@ -242,6 +242,28 @@ describe("AI tools see in-code registered steps", () => {
       1,
       `expected exactly one 'shared' entry, got: ${JSON.stringify(matches)}`,
     );
+  });
+});
+
+describe("list_steps stays under steps/lib", () => {
+  // The lib branch reads only LIB_DIR, never the workspace or the registry.
+  const deps = {} as StepExplorerDeps;
+
+  it("lists a real namespace", async () => {
+    const result = await lsSteps("steps/lib/http", deps);
+    assert.deepEqual(result, { entries: ["verify"] });
+  });
+
+  it("refuses a path that leaves LIB_DIR by ..", async () => {
+    for (const path of ["steps/lib/..", "steps/lib/../../..", "steps/lib/http/../../../../.."]) {
+      const result = await lsSteps(path, deps);
+      assert.deepEqual(result, { error: `Path "${path}" not found.` }, path);
+    }
+  });
+
+  it("still lists LIB_DIR itself through a .. that stays inside", async () => {
+    const result = (await lsSteps("steps/lib/http/..", deps)) as { entries?: string[] };
+    assert.ok(result.entries?.includes("http/"), JSON.stringify(result));
   });
 });
 

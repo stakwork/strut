@@ -407,7 +407,7 @@ the builder asks the user (plans/elicitation.md), the PURE half: ACP's flat sche
 
 ### `src/ai/stepHelpers.ts`
 
-lsSteps / searchSteps / readStepSource (filesystem-style browser)
+lsSteps / searchSteps / readStepSource (filesystem-style browser). The model writes the path, so `steps/lib/<path>` answers "not found" when its real path leaves LIB_DIR, by `..` or through a link (`libDirInside`)
 
 ### `src/ai/schemaHelpers.ts`
 
