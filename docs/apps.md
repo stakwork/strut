@@ -195,7 +195,9 @@ index. A change in this area updates this file, not AGENTS.md.
   linked calls only where the entry says `unlinked: true`, and what no
   caller of an app's tools does still holds (`grantRefusal` over the
   host's list: no paid or shell step, nothing sealed, `run/*` on
-  `grants.workflows`). It runs as `actorOf(x-strut-account)` — the linked
+  `grants.workflows`). An old name of a renamed app is its new one
+  (`host.app`, src/apps/renamed.ts): the Sphinx daemon still pushes to
+  `strut/staff`. It runs as `actorOf(x-strut-account)` — the linked
   person, or the Sphinx key's own `secp:` — on the SHARED bag alone (no
   admin door, no worker's calls, nothing that pays or sends), never
   first-party or an admin's, with `ctx.app` and **`ctx.host = { name,

@@ -377,8 +377,10 @@ export interface AppToolDeps {
    *  (`hostRefusal`), the step runs against `services` alone with `ctx.host`
    *  set, and the door keeps nothing. `actor` is the account's person, or
    *  its key's own actor when nobody linked it. `outcome` hears how each
-   *  call ended: the door's HTTP status says it. */
-  host?: { ref: HostRef; outcome?: (status: AppCallStatus) => void };
+   *  call ended: the door's HTTP status says it. `app` is the app a name
+   *  the host sends stands for (createStrut: an old name's new one,
+   *  ./renamed.ts); default the name itself. */
+  host?: { ref: HostRef; outcome?: (status: AppCallStatus) => void; app?: (name: string) => Promise<string> };
   /** A VISITOR's door (`POST /public/mcp`, plans/public-surface.md §5): the
    *  identity is the public view's (`publicAppOfIdentity`), every call is
    *  checked against the public view after the grants, nothing is kept,
@@ -562,9 +564,10 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
    *  its live version (never first-party, never an admin's). */
   const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string } | { error: string }> => {
     if (deps.host) {
-      const live = await deps.apps.manifestOf(identity).catch(() => null);
+      const name = deps.host.app ? await deps.host.app(identity) : identity;
+      const live = await deps.apps.manifestOf(name).catch(() => null);
       if (!live) return { error: `step_run: no app "${identity}" on this strut server — a host names the app by its name, such as strut/workers` };
-      return { app: { name: identity, version: live.version }, manifest: live.manifest };
+      return { app: { name, version: live.version }, manifest: live.manifest };
     }
     const named = deps.visitor ? deps.visitor.identity(identity) : appOfIdentity(identity);
     if (!named) return { error: "step_run: `app` is not a valid app identity — the token the served document carries in <meta name=\"strut-app-token\">; a token for a run's or a job's files, a forged or unsigned one, opens nothing" };
