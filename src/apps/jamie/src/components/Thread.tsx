@@ -73,10 +73,11 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
 
   useEffect(() => setRefusal(null), [session]);
   // The conversation's effort: picked before its first message, then its own.
+  // Until the view loads, the pick stands (a chat just sent from a draft).
   const [effortPick, setEffortPick] = useState(DEFAULT_EFFORT);
   useEffect(() => setEffortPick(DEFAULT_EFFORT), [session]);
   const effortFixed = effortLocked(draft, conv.view?.conversation.turns);
-  const effort = effortFixed ? (conv.view?.conversation.reasoning ?? DEFAULT_EFFORT) : effortPick;
+  const effort = effortFixed && conv.view ? (conv.view.conversation.reasoning ?? DEFAULT_EFFORT) : effortPick;
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
