@@ -132,11 +132,11 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
   };
   const thread = (pubkey: string) => rows(THREAD_SQL, { pubkey, limit: 500 }).then((r) => r.reverse());
   /** The daemon's call of `support/receive`, as one account. */
-  const host = async (records: unknown[], account: string, type = "support/receive") => {
+  const host = async (records: unknown[], account: string, type = "support/receive", app = WORKERS_APP) => {
     const res = await strut.app.request("/mcp", {
       method: "POST",
       headers: { authorization: `Bearer ${HOST}`, "x-strut-account": `sphinx:${account}`, ...json, accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { app: WORKERS_APP, type, config: { records } } } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { app, type, config: { records } } } }),
     });
     const body = (await res.json()) as { result?: { isError?: boolean; content: Array<{ text: string }> } };
     return { status: res.status, value: JSON.parse(body.result?.content[0]?.text ?? "null") };
@@ -187,6 +187,14 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     const chat = await host([{ seq: 2, id: "bob-hi", time: "2030-01-01T00:01:00Z", fromMe: false, peer: { pubkey: bob }, kind: "message", text: "hi" }], bob);
     assert.equal(chat.value.kept, 1);
     assert.equal(await at("invites"), before, "no new invites message for a text DM");
+  });
+
+  it("the daemon's push by strut/workers' old name, strut/staff (src/apps/renamed.ts), reaches strut/workers", async () => {
+    const cy = "03" + "c3".repeat(32);
+    const r = await host([{ seq: 1, id: "cy-hi", time: "2030-01-01T00:00:00Z", fromMe: false, peer: { pubkey: cy }, kind: "message", text: "hi from an older daemon" }], cy, "support/receive", "strut/staff");
+    assert.equal(r.status, 200, JSON.stringify(r.value));
+    assert.equal(r.value.kept, 1);
+    assert.deepEqual((await thread(cy)).map((m) => m.text), ["hi from an older daemon"]);
   });
 
   it("a record kept before changes nothing; another contact's record in the call is skipped, not the call", async () => {

@@ -11727,7 +11727,9 @@ export async function createStrut<TServices = unknown>(
         registry,
         services,
         actor: call.person.actor,
-        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s) },
+        // A renamed app answers by its old name (src/apps/renamed.ts): the
+        // Sphinx daemon still pushes Support's DMs to `strut/staff`.
+        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s), app: async (name) => renamedApp(name) },
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
