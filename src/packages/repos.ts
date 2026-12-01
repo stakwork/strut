@@ -55,7 +55,7 @@ import { fileText } from "../concept-sources.js";
 import { packageFiles, type BuildRequest, type WholeDeps } from "./build.js";
 import type { CachedPackage, PackageCache } from "./cache.js";
 import { PACKAGE_NAME } from "./format.js";
-import { exportGitTree, parseGitRef, type GitPackageRef } from "./git-source.js";
+import { exportGitTree, packageFolder, parseGitRef, type GitPackageRef } from "./git-source.js";
 import { widenTypeFiles } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
 import { listInstalledPackages, packageConcepts } from "./installed.js";
@@ -524,7 +524,7 @@ export function createRepos(deps: ReposDeps): Repos {
     return masked(auth?.token, async () => {
       const cacheDir = cachePath(deps.dataDir, asked.repo);
       const o = { ...access(auth), timeoutMs: GIT_TIMEOUT };
-      const { branch, commit, tree } = await withLock(cacheDir, async () => {
+      const { branch, commit, path, tree } = await withLock(cacheDir, async () => {
         try {
           await fetchCache(shell, cacheDir, asked.repo.url, o);
         } catch (err) {
@@ -534,11 +534,13 @@ export function createRepos(deps: ReposDeps): Repos {
         if (!branch) throw refusal("package_repo_empty", `${asked.repo.url} has no branch yet — Create repo pushes a package to an empty repository`);
         const commit = await commitOf(shell, cacheDir, [`refs/remotes/origin/${branch}`], o);
         if (!commit) throw refusal("package_repo_branch", `${branch} is not a branch of ${asked.repo.url}: a repo is opened on a branch, which Commit and Pull follow`);
-        return { branch, commit, tree: await treeOf(asked, commit, cacheDir) };
+        // No folder named: the root, or the one folder that holds strut.yaml, recorded on the repo.
+        const path = await packageFolder({ ref: asked, commit, cacheDir }, { shell, timeoutMs: GIT_TIMEOUT });
+        return { branch, commit, path, tree: await treeOf(path ? { ...asked, path } : asked, commit, cacheDir) };
       });
       const pkg = tree.manifest.package;
       if ((await readAll()).some((r) => r.package === pkg)) throw refusal("package_repo_open", `${pkg} is opened here already — one repo per package`);
-      const ref = `git+${asked.repo.url}@${branch}${asked.path ? `#${asked.path}` : ""}`;
+      const ref = `git+${asked.repo.url}@${branch}${path ? `#${path}` : ""}`;
       const work = workdirOf(pkg);
       const local = localBranch(pkg);
       await withLock(cacheDir, async () => {
@@ -554,7 +556,7 @@ export function createRepos(deps: ReposDeps): Repos {
         package: pkg,
         url: asked.repo.url,
         branch,
-        ...(asked.path ? { path: asked.path } : {}),
+        ...(path ? { path } : {}),
         ref,
         commit,
         digest: tree.digest,

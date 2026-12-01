@@ -310,7 +310,7 @@ function OpenRepo(props: { onOpened: () => void }) {
       </label>
       <label>
         Folder
-        <input type="text" value={path} placeholder="the root (or the folder holding strut.yaml)" onInput={(e) => setPath((e.target as HTMLInputElement).value)} />
+        <input type="text" value={path} placeholder="found when left empty" onInput={(e) => setPath((e.target as HTMLInputElement).value)} />
       </label>
       <div class="auto-hint">Fetched and pushed with your token for the repository's host (GITHUB_TOKEN for github.com), for that host alone.</div>
       <div class="repo-actions">

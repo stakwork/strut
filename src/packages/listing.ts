@@ -129,7 +129,7 @@ export function hostOf(url: string): string {
 }
 
 /** An auto host pattern as an operator writes it, checked: `*`, an exact
- *  `host[:port]`, or `*.domain[:port]` (one label in front). */
+ *  `host[:port]`, or `*.domain[:port]` (any host under the domain). */
 export function hostPatternProblem(pattern: unknown): string | undefined {
   if (typeof pattern !== "string" || !pattern) return "a host pattern is a string";
   if (pattern === "*") return undefined;
@@ -140,8 +140,9 @@ export function hostPatternProblem(pattern: unknown): string | undefined {
 }
 
 /** Whether a host (`hostOf`) matches a pattern. A pattern with no port
- *  matches the scheme's default port only; `*.domain` matches exactly one
- *  label in front of it. */
+ *  matches the scheme's default port only; `*.domain` matches every host
+ *  under the domain, however many labels in front (a Stadeum box's strut
+ *  is `strut.<box>.stadeum.ai`), never the domain itself. */
 export function hostMatches(pattern: string, host: string): boolean {
   const p = pattern.toLowerCase();
   const h = host.toLowerCase();
@@ -149,8 +150,8 @@ export function hostMatches(pattern: string, host: string): boolean {
   if (!p.startsWith("*.")) return p === h;
   const rest = p.slice(1); // ".domain[:port]"
   if (!h.endsWith(rest)) return false;
-  const label = h.slice(0, -rest.length);
-  return label.length > 0 && !label.includes(".") && !label.includes(":");
+  const labels = h.slice(0, -rest.length);
+  return labels.length > 0 && !labels.startsWith(".") && !labels.includes(":");
 }
 
 /** A request as received, checked for shape (not its seal), or the reason it is not one. */
