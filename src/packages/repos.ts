@@ -22,6 +22,10 @@
  *           fork any more.
  *           A page goes back to the file it has, in that file's form; only
  *           a page renamed here moves, and only a new page takes its key.
+ *           A graph type the package holds gains, in its file, what this
+ *           graph's type has that the file lacks (an attribute, an edge
+ *           rule), add-only as the install that reads it: so a type
+ *           widened here reaches every strut that installs the commit.
  *           Its message is the person's; the agents who made the edits
  *           save one (`package/commit-message`) for it to start from.
  *   Diff    what a Commit would write, staged in a scratch worktree at HEAD:
@@ -52,6 +56,7 @@ import { packageFiles, type BuildRequest, type WholeDeps } from "./build.js";
 import type { CachedPackage, PackageCache } from "./cache.js";
 import { PACKAGE_NAME } from "./format.js";
 import { exportGitTree, parseGitRef, type GitPackageRef } from "./git-source.js";
+import { widenTypeFiles } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
 import { listInstalledPackages, packageConcepts } from "./installed.js";
 
@@ -396,7 +401,8 @@ export function createRepos(deps: ReposDeps): Repos {
    *  A page is written back to the file it already has (`pageFile`), in that
    *  file's form (`fileText`, as an accepted page proposal writes it); a page
    *  the package does not hold yet, under one of its pages, is added under
-   *  its key. Returns what it found. */
+   *  its key. A type file the package holds gains what this graph's type
+   *  has that it lacks (`widenTypeFiles`). Returns what it found. */
   const writeEdits = async (rec: RepoRecord, dir = pkgDirOf(rec)): Promise<{ added: RepoItem[]; forked: RepoItem[]; deleted: RepoItem[]; warnings: string[] }> => {
     const found = await edits(rec);
     const changed = new Set([...found.added, ...found.forked].map((i) => `${i.kind}:${i.name}`));
@@ -434,6 +440,20 @@ export function createRepos(deps: ReposDeps): Repos {
       // A renamed page's new file may be its old one (a key that did not change).
       if (!written.has(at.path)) await remove(at.path);
       if (at.claims) await remove(at.claims);
+    }
+    // A type the package holds, widened on this graph: its file gains what was added.
+    const types = found.baseline?.items.filter((i) => i.kind === "type") ?? [];
+    if (deps.files.graph && types.length) {
+      const carried = new Set(types.map((i) => i.name));
+      for (const p of found.baseline!.manifest.requires?.packages ?? []) {
+        for (const i of (await deps.cache.get(p.digest).catch(() => undefined))?.items ?? []) if (i.kind === "type") carried.add(i.name);
+      }
+      const files: Array<{ type: string; path: string; text: string }> = [];
+      for (const i of types) {
+        const text = await readFile(join(dir, ...i.path.split("/")), "utf8").catch(() => undefined);
+        if (text !== undefined) files.push({ type: i.name, path: i.path, text });
+      }
+      for (const [path, text] of await widenTypeFiles(deps.files.graph, files, carried, out.warnings)) await writeFile(join(dir, ...path.split("/")), text);
     }
     return { added, forked: found.forked, deleted: found.deleted, warnings: out.warnings };
   };
