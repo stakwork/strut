@@ -5045,9 +5045,11 @@ export async function createStrut<TServices = unknown>(
     const full = (await scopeOf(c)) === "full";
     // The box's Workers app says so (`workers: true`): what strut's UI opens
     // a waiting task in (src/apps/workers-app.ts). An admin's, so listed to
-    // full scope alone.
-    const box = full ? await workersApp().catch(() => null) : null;
-    const listed = (await apps.list()).map((a) => (a.name === box ? { ...a, workers: true as const } : a));
+    // full scope alone. Without one, Tasks (`strut/tasks`, the workers' page)
+    // is left out of the list: a box with no workforce has no use for it. It
+    // is still seeded and served as before; the list alone leaves it out.
+    const box = await workersApp().catch(() => null);
+    const listed = (await apps.list()).filter((a) => box || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });
