@@ -8,6 +8,14 @@ import type { AnswerIssue, Lang } from "@strut/kit/folds";
 // What a task type says — its ask, its fields' titles, its choices — is the
 // admin's, in the language they wrote it in, and never here.
 
+/** What a withdrawal's confirmation says, each already formatted: the whole
+ *  balance, the most a routing fee may take of it, and what is sent. */
+export interface WithdrawAmounts {
+  balance: string;
+  fee: string;
+  receive: string;
+}
+
 const en = {
   // The page.
   title: "Tasks",
@@ -38,12 +46,12 @@ const en = {
   toLevel: (n: number) => `to Level ${n}`,
   topLevel: "The top level",
   balance: "Balance",
-  withdraw: "Withdraw all",
+  withdraw: "Withdraw",
   withdrawing: "Withdrawing…",
   cancel: "Cancel",
-  withdrawConfirmTitle: (sats: string) => `Withdraw all (${sats})?`,
-  withdrawConfirmBody: (sats: string, wallet?: string) =>
-    `This will withdraw your whole balance, ${sats}, directly to your ${wallet || "Peel"} balance. Any network fee comes out of it; whatever the fee doesn't use stays in your balance.`,
+  withdrawConfirmTitle: "Withdraw your balance?",
+  withdrawConfirmBody: (a: WithdrawAmounts, wallet?: string) =>
+    `You're withdrawing your balance minus a routing fee: ${a.balance} less up to ${a.fee}. You'll receive ${a.receive} in your ${wallet || "Peel"} balance. Whatever the fee doesn't use stays in your balance.`,
   withdrawSent: (wallet?: string) => `Sent to your ${wallet || "Peel"} balance.`,
   withdrawPending: (wallet?: string) => `On its way to your ${wallet || "Peel"} balance.`,
   withdrawFailed: "The withdrawal failed. Your sats are back in your balance.",
@@ -179,12 +187,12 @@ const es: WorkerWords = {
   toLevel: (n) => `para el nivel ${n}`,
   topLevel: "El nivel más alto",
   balance: "Saldo",
-  withdraw: "Retirar todo",
+  withdraw: "Retirar",
   withdrawing: "Retirando…",
   cancel: "Cancelar",
-  withdrawConfirmTitle: (sats) => `¿Retirar todo (${sats})?`,
-  withdrawConfirmBody: (sats, wallet) =>
-    `Esto retirará todo tu saldo, ${sats}, directamente a tu saldo de ${wallet || "Peel"}. Cualquier comisión de red sale de ahí; lo que no use se queda en tu saldo.`,
+  withdrawConfirmTitle: "¿Retirar tu saldo?",
+  withdrawConfirmBody: (a, wallet) =>
+    `Vas a retirar tu saldo menos una comisión de enrutamiento: ${a.balance} menos hasta ${a.fee}. Recibirás ${a.receive} en tu saldo de ${wallet || "Peel"}. Lo que la comisión no use se queda en tu saldo.`,
   withdrawSent: (wallet) => `Enviado a tu saldo de ${wallet || "Peel"}.`,
   withdrawPending: (wallet) => `Va en camino a tu saldo de ${wallet || "Peel"}.`,
   withdrawFailed: "El retiro falló. Tus sats volvieron a tu saldo.",

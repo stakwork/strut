@@ -8,25 +8,20 @@ describe("worker words", () => {
   });
 
   it("withdraw confirmation and status copy parameterize destination by host wallet name, defaulting to Peel (EN + ES)", () => {
-    assert.equal(WORKER_WORDS.en.withdrawConfirmTitle("5,000 sats"), "Withdraw all (5,000 sats)?");
-    assert.equal(WORKER_WORDS.es.withdrawConfirmTitle("5,000 sats"), "¿Retirar todo (5,000 sats)?");
+    const a = { balance: "5,000 sats", fee: "25 sats", receive: "4,975 sats" };
+    assert.equal(WORKER_WORDS.en.withdrawConfirmTitle, "Withdraw your balance?");
+    assert.equal(WORKER_WORDS.es.withdrawConfirmTitle, "¿Retirar tu saldo?");
 
     assert.equal(
-      WORKER_WORDS.en.withdrawConfirmBody("5,000 sats", "Sphinx"),
-      "This will withdraw your whole balance, 5,000 sats, directly to your Sphinx balance. Any network fee comes out of it; whatever the fee doesn't use stays in your balance.",
+      WORKER_WORDS.en.withdrawConfirmBody(a, "Sphinx"),
+      "You're withdrawing your balance minus a routing fee: 5,000 sats less up to 25 sats. You'll receive 4,975 sats in your Sphinx balance. Whatever the fee doesn't use stays in your balance.",
     );
+    assert.match(WORKER_WORDS.en.withdrawConfirmBody(a), /in your Peel balance/);
     assert.equal(
-      WORKER_WORDS.en.withdrawConfirmBody("5,000 sats"),
-      "This will withdraw your whole balance, 5,000 sats, directly to your Peel balance. Any network fee comes out of it; whatever the fee doesn't use stays in your balance.",
+      WORKER_WORDS.es.withdrawConfirmBody(a, "Sphinx"),
+      "Vas a retirar tu saldo menos una comisión de enrutamiento: 5,000 sats menos hasta 25 sats. Recibirás 4,975 sats en tu saldo de Sphinx. Lo que la comisión no use se queda en tu saldo.",
     );
-    assert.equal(
-      WORKER_WORDS.es.withdrawConfirmBody("5,000 sats", "Sphinx"),
-      "Esto retirará todo tu saldo, 5,000 sats, directamente a tu saldo de Sphinx. Cualquier comisión de red sale de ahí; lo que no use se queda en tu saldo.",
-    );
-    assert.equal(
-      WORKER_WORDS.es.withdrawConfirmBody("5,000 sats"),
-      "Esto retirará todo tu saldo, 5,000 sats, directamente a tu saldo de Peel. Cualquier comisión de red sale de ahí; lo que no use se queda en tu saldo.",
-    );
+    assert.match(WORKER_WORDS.es.withdrawConfirmBody(a), /saldo de Peel/);
 
     assert.equal(WORKER_WORDS.en.withdrawSent("Sphinx"), "Sent to your Sphinx balance.");
     assert.equal(WORKER_WORDS.en.withdrawSent(), "Sent to your Peel balance.");
