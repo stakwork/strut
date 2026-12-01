@@ -10,11 +10,13 @@
  *
  * A door is never on the shared services bag: the app door hands it to the
  * bag of ONE call, a first-party page's shown to an ADMIN (src/apps/tools.ts
- * `adminServices`). So these steps run for strut's own admin pages in front
- * of an admin, and nowhere else — not a workflow, an agent's tool, a
- * model-written page or a member's.
+ * `adminServices`), or the staff door alone to an installed package's own
+ * admin app shown to an admin (`packageAdminServices`: a package's Workers
+ * app, src/apps/workers-app.ts). So these steps run for an admin's page in
+ * front of an admin, and nowhere else — not a workflow, an agent's tool, a
+ * model-written page, a package's own step or a member's.
  */
-import { isFirstParty, type StepContext } from "../../core.js";
+import { isFirstParty, type AppRef, type StepContext } from "../../core.js";
 
 export interface DoorAnswer {
   ok: boolean;
@@ -28,15 +30,20 @@ export interface AdminDoor {
   call(method: string, path: string, body?: unknown, actor?: string): Promise<DoorAnswer>;
 }
 
+/** Is this an admin's page shown to an admin — strut's own, or an installed
+ *  package's own admin app (`AppRef.packageAdmin`)? Both marks are the app
+ *  door's alone, never a request's. */
+export const adminPage = (app: AppRef | undefined): boolean => app?.admin === true && (isFirstParty(app) || app.packageAdmin === true);
+
 /** The door `key` on this call's bag, or why this call may not use it:
- *  only strut's own page (`page`) shown to an admin of this server. */
+ *  only an admin's page (strut's own `page`, or for the staff door a
+ *  package's own admin app) shown to an admin of this server. */
 export function adminDoorOf(ctx: StepContext | undefined, type: string, key: string, page: string): AdminDoor {
-  const app = ctx?.app;
-  if (!app || !isFirstParty(app) || app.admin !== true) {
+  if (!adminPage(ctx?.app)) {
     throw new Error(`${type} is an admin's: only strut's own ${page} page, shown to an admin of this server, may call it (specs/API.md §14.14)`);
   }
   const door = (ctx?.services as Record<string, AdminDoor | undefined> | undefined)?.[key];
-  if (!door) throw new Error(`${type}: strut's ${page.toLowerCase()} door is not on this call (only strut's own app door hands it to an admin's page)`);
+  if (!door) throw new Error(`${type}: strut's ${page.toLowerCase()} door is not on this call (the app door hands it to an admin's page alone: strut's own, or for the staff door a package's own admin app)`);
   return door;
 }
 

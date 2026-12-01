@@ -79,6 +79,9 @@ steps:
       session: "{{ input.session || $job }}"
       cacheTtl: 1h
       model: "{{ params.model }}"
+      # How hard the model thinks: the conversation's effort when a turn of
+      # one started the job (src/conversations.ts), else `medium`.
+      reasoning: "{{ params.reasoning }}"
       maxSteps: "{{ params.maxSteps }}"
       # strut's prompt (with the host's section), then this server's page.
       system: |-
@@ -159,6 +162,7 @@ steps:
       peer: "{{ input.peer }}"
 params:
   model: claude-sonnet-5-5
+  reasoning: medium
   maxSteps: 200
   # The Concept whose page (and the kinds under it) closes the agent's
   # system prompt: `Workflow Builder` (src/concepts/Workflow Builder.md),

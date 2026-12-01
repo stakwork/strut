@@ -5,7 +5,7 @@ import { newerDay, recentOutput } from "../context/recent.js";
 import { requireApps } from "./_shared.js";
 
 /**
- * The `Apps` page of Recent Work (plans/recent-work.md §5): the apps this
+ * The `Recent Apps` page of Recent Work (plans/recent-work.md §5): the apps this
  * run's person opened lately (the monitor's call log: the last hour), then
  * the ones they made (`owner`), then every other app on the server — so a
  * person who never opened one still finds `strut/knowledge` by its title.
@@ -13,7 +13,7 @@ import { requireApps } from "./_shared.js";
 export default defineStep({
   type: "app/recent",
   description:
-    "The apps you most likely mean: { items: [{ name, what (its title, whose it is — you opened it, you made it, on this server —, where it comes from when not made here — strut's own, from <address>; package <name>; repo <address>, opened here — and its description), at? }] }, the ones you opened in the last hour first, then yours, then the rest, each by name. " +
+    "The apps you most likely mean: { items: [{ name, what (its title, whose it is — you opened it, you made it, on this server —, where it comes from when not made here — strut's own, from <address>; package <name>; repo <address>, opened here — and its description), at? }] }, the ones you opened in the last hour first, then yours, then the rest, each group by the day, then by name. " +
     "app/get for one, app/look to see it.",
   effect: "read",
   input: z.object({}),

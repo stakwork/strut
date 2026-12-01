@@ -5,8 +5,9 @@ import { dmOf, keepRecord, OUTBOX_WORKFLOW, RECEIVE_MAX_RECORDS, SUPPORT_CHANNEL
 
 /**
  * `support/receive` (plans/people-and-hosts.md §5): the Sphinx daemon hands
- * Support its DM records, through `strut/workers`'s `hosts:` (§3) — one
- * contact's at a time, the one `x-strut-account` names, in the feed's order.
+ * Support its DM records, through the Workers app's `hosts:` (§3;
+ * strut/workers, or the package's app that took its place) — one contact's
+ * at a time, the one `x-strut-account` names, in the feed's order.
  * Each is kept in one transaction: the conversation, the message (a new one,
  * or a change to one: a send's status, a deletion), a worker's file's bytes.
  * A record already kept changes nothing, so a retry is safe; a record that
@@ -24,7 +25,7 @@ export default defineStep({
   type: "support/receive",
   effect: "write",
   description:
-    "The Sphinx daemon's call (strut/workers's hosts:): keep these DM records of the contact x-strut-account names, in order, in one transaction. " +
+    "The Sphinx daemon's call (the Workers app's hosts:): keep these DM records of the contact x-strut-account names, in order, in one transaction. " +
     "Each is a record of the daemon's DM feed ({ seq, id, clientId?, time, fromMe, peer: { pubkey, alias? }, kind, text, replyTo, sats, deleted, mediaType, fileName, status?, error? }), a worker's file with its bytes as file: { data, name? } (or fileError). " +
     "A record kept before changes nothing. Answers { kept, skipped: [{ seq?, id?, error }] }.",
   input: z.object({
@@ -33,7 +34,7 @@ export default defineStep({
   output: z.object({ kept: z.number(), skipped: z.array(z.object({ seq: z.number().optional(), id: z.string().optional(), error: z.string() })) }),
   async run(cfg, ctx?: StepContext<StrutCapabilities>) {
     const account = /^sphinx:(0[23][0-9a-f]{64})$/.exec(ctx?.host?.account ?? "")?.[1];
-    if (!ctx?.host || !account) throw new Error("support/receive is the Sphinx daemon's call, as the contact the records are about (x-strut-account: sphinx:<pubkey>), through strut/workers's hosts:");
+    if (!ctx?.host || !account) throw new Error("support/receive is the Sphinx daemon's call, as the contact the records are about (x-strut-account: sphinx:<pubkey>), through the Workers app's hosts:");
     const db = await supportDb(ctx, "support/receive");
     const app = ctx.app!;
     const at = Date.now();

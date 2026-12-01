@@ -5,5 +5,5 @@ step: meta/recent-workflows
 parents:
   - Recent Work
 ---
-Every workflow: `meta_list_workflows`, with `query` to search. One
-workflow, its YAML and versions: `meta_get_workflow`.
+Every workflow: `meta/list-workflows`, with `query` to search. One
+workflow, its YAML and versions: `meta/get-workflow`.

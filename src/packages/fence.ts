@@ -19,7 +19,10 @@
  * from strut's own capability, out of a step's sight (`secretScopesOf`), so
  * no other step has them. And it takes `secretBlanks` off the step's bag: a
  * package's step writes a secret through its own scopes, or not at all, so
- * a member's call never sets the deployment's. The view has no
+ * a member's call never sets the deployment's. The admin doors and
+ * Support's `sphinx` come off too: an admin's page call carries them for
+ * strut's own `staff/*`, `earnings/*` and `support/*` steps (a package's
+ * Workers app calls those), never for a package's code. The view has no
  * `forPrincipal`: the runner binds the bag to the run's person before the
  * step runs, and a package's step works for that person alone — it never
  * reads or manages another person's value by re-binding.
@@ -168,8 +171,20 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // scheduler's API (a package's schedules are its `schedules:`), trials
   // (an admin's page starts them), and the `on:` dispatch, which names a
   // person (a package's `on:` is its manifest's; its writes are heard
-  // through the run's graph view, which holds it already).
-  const { secretBlanks: _blanks, automations: _automations, trials: _trials, onWrites: _onWrites, ...rest } = services;
+  // through the run's graph view, which holds it already). Nor the admin
+  // doors and Support's `sphinx` an admin's page call carries
+  // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
+  // `support/*` steps use them for the page, a package's code never.
+  const {
+    secretBlanks: _blanks,
+    automations: _automations,
+    trials: _trials,
+    onWrites: _onWrites,
+    staffAdmin: _staff,
+    earningsAdmin: _earnings,
+    sphinx: _sphinx,
+    ...rest
+  } = services;
   return {
     ...rest,
     ...(services.secrets

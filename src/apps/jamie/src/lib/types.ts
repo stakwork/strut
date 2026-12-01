@@ -26,6 +26,9 @@ export interface ConversationListItem {
   /** A host's conversation (a Sphinx tribe's, `host/sphinx/…`): the host's
    *  name. Read-only here: continued where the host is, or forked. */
   host?: string;
+  /** Its effort (`params.reasoning`), chosen by its first message: absent
+   *  on one from before efforts, which runs at medium. */
+  reasoning?: string;
 }
 
 /** An account on another medium linked to the viewer (`account/links`). */

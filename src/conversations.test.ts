@@ -133,6 +133,19 @@ describe("conversations: reads bounded by what is returned", () => {
   };
   const turn = (c: ReturnType<typeof index>, id: string, actor = "alice") => c.launched(id, { runId: `r-${id}-${Math.random()}`, workflow: "orchestrator", actor, prompt: `about ${id}` });
 
+  it("a conversation's effort is its first turn's, never a later one's, never none", async () => {
+    const c = index();
+    const launch = (id: string, reasoning: unknown) => c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning });
+    assert.equal(await launch("alice/e1", "high"), "high");
+    assert.equal(await launch("alice/e1", "low"), "high", "a later turn's knob is not the conversation's");
+    assert.equal((await c.record("alice/e1"))?.reasoning, "high");
+    assert.equal(await launch("alice/e2", "none"), undefined, "none is a launch's knob, never a conversation's");
+    assert.equal(await launch("alice/e2", "high"), undefined, "chosen by the first turn alone");
+    assert.equal(await turn(c, "alice/e3"), undefined);
+    const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/e1");
+    assert.equal(row?.reasoning, "high", "the list row says it");
+  });
+
   it("changed(since) opens the records written since, off the day logs; the log of older records is filled once", async () => {
     for (let i = 0; i < 30; i++) await older(`old-${i}`, 10 + (i % 5));
     const c = index();

@@ -553,10 +553,20 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   with no id, under its id), `support/delete`, `support/file` (3 MB
   pieces), `support/set-photo`, `support/send-due`. They send through the
   `sphinx` capability (src/payments/sphinx-dm.ts over the message token):
-  on an admin first-party page's bag (`adminServices`) and on a run an
-  admin first-party app launched (`sendsAsSupport` in `launchDetached`),
-  nowhere else. PAYOUT LINES: the withdrawals' `paid` hook calls
-  `payoutLine` with strut/workers's database and the capability. THE WELCOME
+  on an admin first-party page's bag (`adminServices`), on an installed
+  package's own admin app's (`packageAdminServices`), and on a run the
+  box's Workers app launched (`sendsAsSupport` in `launchDetached`),
+  nowhere else; never on a package's own step (the fence). PAYOUT LINES:
+  the withdrawals' `paid` hook calls `payoutLine` with the Workers app's
+  database and the capability. THE WORKERS APP (src/apps/workers-app.ts)
+  is where Support lives: strut/workers, or an installed package's
+  `admin: true` app whose manifest says `workers: true`, which takes its
+  place — its install moves strut/workers' database (Support's tables)
+  and viewers' state into it before its own migrations run, strut/workers
+  is deleted and no boot seeds it again. The daemon's push names
+  `strut/staff` (its name before 2026-11-25) or `strut/workers`; the host
+  door's `host.app` (createStrut `hostAppName`) maps either to the
+  Workers app. THE WELCOME
   BY ADDRESS (plans/support-chat.md §11): a worker who already had Peel
   never adds Support (Peel ignores an invite on an account it has; a Share
   link carries none), so no key exchange marks their welcome due. The task

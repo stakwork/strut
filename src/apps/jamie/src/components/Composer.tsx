@@ -1,12 +1,12 @@
 // The composer (Hive's `SidebarChatInput`): a growing textarea, files by the
-// paperclip, a drop or a paste, the model picker, "/" for a Concept, and
+// paperclip, a drop or a paste, the model and effort pickers, "/" for a Concept, and
 // Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, FileText, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, FileText, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { detectSlash, insertSlash, modelChoices, type SlashTrigger } from "../lib/chat";
+import { EFFORTS, detectSlash, insertSlash, modelChoices, type SlashTrigger } from "../lib/chat";
 import { useConcepts, useModelPick, useModels } from "../hooks";
 import { IconButton } from "./bits";
 
@@ -24,9 +24,11 @@ export interface ComposerProps {
   running?: { onStop: () => void; stopping: boolean } | null;
   disabled?: boolean;
   sending?: boolean;
+  /** The conversation's effort; no `onChange` once it is fixed. */
+  effort?: { value: string; onChange?: (v: string) => void };
 }
 
-export function Composer({ placeholder, onSend, running, disabled, sending }: ComposerProps) {
+export function Composer({ placeholder, onSend, running, disabled, sending, effort }: ComposerProps) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -225,6 +227,7 @@ export function Composer({ placeholder, onSend, running, disabled, sending }: Co
           <Paperclip />
         </IconButton>
         <ModelPicker value={model} onChange={setModel} />
+        {effort && <EffortPicker value={effort.value} onChange={effort.onChange} />}
         {fileError && <span className="truncate text-xs text-rose-600">{fileError}</span>}
         <div className="ml-auto">
           {running ? (
@@ -299,6 +302,49 @@ function ModelPicker({ value, onChange }: { value: string; onChange: (v: string)
             ))}
           </CommandList>
         </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The effort picker: how hard the model thinks, chosen per conversation
+ *  before its first message. Without `onChange` the conversation has one
+ *  already: shown, locked. */
+function EffortPicker({ value, onChange }: { value: string; onChange?: (v: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const name = EFFORTS.find((e) => e.value === value)?.name ?? value;
+  const chip = "flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground";
+  if (!onChange) {
+    return (
+      <span data-testid="effort-chip" data-locked="" title="Effort is set when a conversation starts" className={chip}>
+        <Lock className="size-3 shrink-0" />
+        <span>{name}</span>
+      </span>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label="Effort" title="Effort: how hard Jamie thinks. Fixed once the conversation starts." data-testid="effort-chip" className={cn(chip, "transition-colors hover:bg-muted hover:text-foreground")}>
+          <span>{name}</span>
+          <ChevronDown className="size-3 shrink-0" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" side="top" className="w-44 p-1">
+        {EFFORTS.map((e) => (
+          <button
+            key={e.value}
+            type="button"
+            onClick={() => {
+              onChange(e.value);
+              setOpen(false);
+            }}
+            className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-muted"
+          >
+            <Check className={cn("size-3.5 shrink-0", value !== e.value && "invisible")} />
+            {e.name}
+          </button>
+        ))}
       </PopoverContent>
     </Popover>
   );

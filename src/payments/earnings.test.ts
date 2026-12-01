@@ -440,7 +440,7 @@ describe("earnings and withdraw on a server", () => {
     }
   });
 
-  it("earnings/read: a first-party page's admin reads; another app, or a member on strut's own page, is refused", async () => {
+  it("earnings/read: a first-party page's admin reads, and a package's own admin app's; another app, or a member on strut's own page, is refused", async () => {
     const strut = await boot();
     try {
       await seed(await strut.ledger());
@@ -451,7 +451,10 @@ describe("earnings and withdraw on a server", () => {
       const week = (await readStep.run({ days: 7, by: "item", wallet: true }, ctx(jamie))) as EarningsView;
       assert.ok(week.from);
       assert.ok(week.wallet);
+      assert.ok(((await readStep.run({ by: "total" }, ctx({ name: "acme/staff/workers", version: "v1", packageAdmin: true, admin: true }))) as EarningsView).totals);
+      await assert.rejects(readStep.run({}, ctx({ name: "acme/staff/workers", version: "v1", packageAdmin: true })), /admin's read/);
       await assert.rejects(readStep.run({}, ctx({ name: "acme/dash", version: "v3" })), /admin's read/);
+      await assert.rejects(readStep.run({}, ctx({ name: "acme/dash", version: "v3", admin: true })), /admin's read/, "a model-written page shown to an admin");
       await assert.rejects(readStep.run({}, ctx({ name: "strut/jamie", version: "v1", firstParty: true })), /admin's read/);
       await assert.rejects(readStep.run({ days: 7, from: "2026-11-01" }, ctx()), /not both/);
       assert.equal(readStep.effect, "read");

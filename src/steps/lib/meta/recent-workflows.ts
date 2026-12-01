@@ -4,7 +4,7 @@ import { RECENT, newerDay, recentOutput } from "../context/recent.js";
 import { requireAuthoring } from "./_shared.js";
 
 /**
- * The `Workflows` page of Recent Work (plans/recent-work.md §5): the
+ * The `Recent Workflows` page of Recent Work (plans/recent-work.md §5): the
  * workflows this run's person owns, then the rest, newest run first.
  * Strut's own (the seeds: the orchestrator, the job, the builder) are left
  * out: a person does not mean them.

@@ -32,6 +32,10 @@
  * checks an app's `data.graph` gets: `checkAgainstGraph`). Registered first,
  * parents before children, add-only, and never removed: not by an
  * uninstall, not by a take-back. A type is the graph's, not the package's.
+ *
+ * A REPO's COMMIT (`widenTypeFiles`, src/packages/repos.ts): each type file
+ * the package holds gains what this graph's type has that it lacks, so a
+ * type widened on one strut reaches every strut that installs the commit.
  */
 import { z } from "zod";
 import { checkAgainstGraph, registerTypes, reservedAppType } from "../apps/graph-types.js";
@@ -247,6 +251,87 @@ export async function allTypeFiles(graph: GraphBackend, warnings: string[]): Pro
   }
   warnings.push(...left);
   return out;
+}
+
+/**
+ * A REPO's commit: the type files a package holds (`files`, as the working
+ * copy has them), each with what this graph's type has that the file lacks
+ * — an attribute of its own, and an edge rule from it to a type the package
+ * carries (`carried`: its own and its required packages'), one every strut
+ * has, or any (`*`). Add-only, as the install that reads the file is
+ * (`registerPackageTypes`): a setting changed here, or an attribute this
+ * graph lacks, stays as the file has it. Returns the files that change,
+ * path → text.
+ */
+export async function widenTypeFiles(
+  graph: GraphBackend,
+  files: Array<{ type: string; path: string; text: string }>,
+  carried: ReadonlySet<string>,
+  warnings: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!files.length) return out;
+  const { checkAttribute } = await import("../graph/schema-crud.js");
+  const { schemas, edges: ruled } = await graph.reader.listSchemas();
+  const byLower = new Map(schemas.map((s) => [s.type.toLowerCase(), s]));
+  const ends = new Set([...carried].map((t) => t.toLowerCase()));
+  for (const f of files) {
+    const env = byLower.get(f.type.toLowerCase());
+    if (!env) continue;
+    const t = parseTypeFile(f.type, f.path, f.text);
+    const attributes: Record<string, string> = {};
+    for (const [k, v] of Object.entries(env.attributes)) {
+      if (k in t.input.attributes || typeof v !== "string" || !ATTRIBUTE_TYPE.test(v)) continue;
+      try {
+        checkAttribute(f.type, k, v);
+        attributes[k] = v;
+      } catch {
+        warnings.push(`${f.path}: ${f.type}.${k} is left out — the writer keeps that name for itself`);
+      }
+    }
+    const has = new Set(t.edges.map(([e, to]) => `${e} ${to.toLowerCase()}`));
+    const edges: Array<[string, string]> = [];
+    for (const r of ruled) {
+      if (r.source_type !== env.type || r.edge_type === "CHILD_OF" || has.has(`${r.edge_type} ${r.target_type.toLowerCase()}`)) continue;
+      has.add(`${r.edge_type} ${r.target_type.toLowerCase()}`);
+      if (r.target_type === "*" || ends.has(r.target_type.toLowerCase()) || everywhere(r.target_type)) edges.push([r.edge_type, r.target_type]);
+      else warnings.push(`${f.path}: the edge ${env.type} -[${r.edge_type}]-> ${r.target_type} is left out — ${r.target_type} is not in the package`);
+    }
+    if (Object.keys(attributes).length || edges.length) out.set(f.path, widenedText(f.text, t, attributes, edges));
+  }
+  return out;
+}
+
+/** A type file with attributes and edges added: a line each at the end of
+ *  its block where the file writes the block a line an entry, so a commit
+ *  shows just them; else the whole file as a build writes it. */
+function widenedText(text: string, t: PackageType, attributes: Record<string, string>, edges: Array<[string, string]>): string {
+  const built = typeFileText({ type: t.type, input: { ...t.input, attributes: { ...t.input.attributes, ...attributes } }, edges: [...t.edges, ...edges] });
+  const lines = text.replace(/\n+$/, "").split("\n");
+  const add = (key: string, more: string[]): boolean => {
+    if (!more.length) return true;
+    const at = lines.indexOf(`${key}:`);
+    if (at < 0) {
+      if (lines.some((l) => l.startsWith(`${key}:`))) return false; // a flow block: `attributes: { … }`
+      lines.push(`${key}:`, ...more.map((m) => `  ${m}`));
+      return true;
+    }
+    let end = at + 1;
+    while (end < lines.length && /^\s+\S/.test(lines[end]!)) end++;
+    const indent = end > at + 1 ? lines[at + 1]!.match(/^\s+/)![0] : "  ";
+    lines.splice(end, 0, ...more.map((m) => `${indent}${m}`));
+    return true;
+  };
+  // `'?string'` where the file quotes them (as a build writes it), else bare.
+  const quoted = /:\s*'\?/.test(text);
+  if (!add("attributes", Object.entries(attributes).map(([k, v]) => `${k}: ${quoted && v.startsWith("?") ? `'${v}'` : v}`)) || !add("edges", edges.map(([e, to]) => `- [${e}, ${to === "*" ? '"*"' : to}]`))) return built;
+  const kept = `${lines.join("\n")}\n`;
+  // The file's own form only when it reads back as the widened type.
+  try {
+    return typeFileText(parseTypeFile(t.type, t.file, kept)) === built ? kept : built;
+  } catch {
+    return built;
+  }
 }
 
 /** One type as its `graph/<Type>.yaml`: the Schema as the ontology holds it
