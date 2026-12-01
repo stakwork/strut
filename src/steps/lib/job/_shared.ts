@@ -65,11 +65,19 @@ export const attachmentsField = z
  * the saved file's (`image-2.png`, when two had one name); the first match
  * wins, so a name attached twice is the newest. A name no message had is
  * refused with the ones the conversation has.
+ *
+ * A name that misses exactly is tried again loosely (`loose`): a model
+ * writes the spaces it sees as plain ones, and macOS names a screenshot
+ * "… at 10.59.07<U+202F>AM.png", a narrow no-break space (2026-12-01).
  */
 export async function handedOn(ctx: StepContext, names: string[] | undefined): Promise<Attachment[] | undefined> {
   if (!names?.length) return undefined;
   const all = ctx.attachments ?? [];
-  const named = (n: string) => all.find((a) => a.name === n) ?? all.find((a) => basename(a.path) === n);
+  const named = (n: string) =>
+    all.find((a) => a.name === n) ??
+    all.find((a) => basename(a.path) === n) ??
+    all.find((a) => loose(a.name) === loose(n)) ??
+    all.find((a) => loose(basename(a.path)) === loose(n));
   const unknown = names.filter((n) => !named(n));
   if (unknown.length) {
     const have = [...new Set(all.map((a) => a.name))];
@@ -82,6 +90,13 @@ export async function handedOn(ctx: StepContext, names: string[] | undefined): P
   if (!artifacts) throw new Error("attachments: no artifacts capability to read the conversation's files from");
   const loaded = await Promise.all(picked.map((a) => loadRunAttachments(artifacts, a.runId ?? ctx.runId, [a])));
   return loaded.flat().map(({ name, mediaType, bytes }) => ({ name, mediaType, bytes }));
+}
+
+/** A file name as a model could retype it: compatibility-normalized (a
+ *  no-break or narrow space is a space), each run of white space one
+ *  space, trimmed. */
+function loose(name: string): string {
+  return name.normalize("NFKC").replace(/\s+/g, " ").trim();
 }
 
 /** What a launch journals: the job and run it started, and the workflow
