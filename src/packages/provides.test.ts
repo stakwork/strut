@@ -255,7 +255,6 @@ describe("a package's steps manage the secrets it provides", () => {
       stt: false,
       jamie: false,
       earnings: false,
-      workersApp: false,
       tasksApp: false,
     });
     await install(HOOKS, "hooks");
@@ -322,8 +321,9 @@ describe("a package's steps manage the secrets it provides", () => {
     const refused = /no deployment scope on this call/;
     for (const op of ["get", "set", "delete"]) {
       const config = { scope: "deployment", op, name: "HOOK_SECRET", value: "member's" };
-      // A member's session on the admin app (its files are refused to them; a call with a leaked token has no `admin`).
-      assert.match((await manage("acme/hooks/admin", "ada", false, config)).error ?? "", refused);
+      // A member's session on the admin app (its files are refused to them; a
+      // call with a leaked token has no `admin`): an admin's app answers an admin alone.
+      assert.match((await manage("acme/hooks/admin", "ada", false, config)).error ?? "", /is an admin's app/);
       // An admin on the package's app that is not `admin: true`.
       assert.match((await manage("acme/hooks/people", "root", true, config)).error ?? "", refused);
       // An admin on another package's admin app, granted this package's step.
@@ -331,7 +331,7 @@ describe("a package's steps manage the secrets it provides", () => {
     }
     assert.equal(await secretStore.get("HOOK_SECRET"), "kept");
     // And no package step fills a blank of the deployment's around its scopes.
-    assert.deepEqual((await page("acme/hooks/admin", "ada", false)("acme/hooks/blanks", {})).result, { blanks: false });
+    assert.deepEqual((await page("acme/hooks/admin", "root", true)("acme/hooks/blanks", {})).result, { blanks: false });
   });
 
   it("never in a workflow run: one launched from the admin page, or run as a person", async () => {

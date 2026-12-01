@@ -3116,8 +3116,11 @@ token or a peer; `GET /apps/:name`, `GET /apps/:name/versions` and the
 version's files (`GET /apps/:name/:version/files[/…]`) answer those `403`.
 A file read by the version's FILE TOKEN (`?t=`) is served as for any app:
 only a full-scope listing mints one, and the framed document is read with
-it. The flag hides the app; what it may DO is its grants and its steps'
-own checks. `strut/earnings`, `strut/selling` and `strut/workers` (§14.15) say it; their
+it. The flag also closes its tools to anyone else: a page's call of an
+admin's app answers an admin alone (`is an admin's app`), its database
+(`sqlite/*`) included — a host still calls what its `hosts:` names.
+Within that, what it may DO is its grants and its steps' own checks.
+`strut/earnings`, `strut/selling` and the Workers app (§14.15) say it; their
 usage (`GET /apps/:name/usage`, §14.6) is an admin's too. A PACKAGE's
 `admin: true` app — its version installed by the package, under its
 prefix — shown on a full-scope connection gets the admin's scope for that
@@ -3151,161 +3154,50 @@ page or member's page reaches it, and each step refuses without both.
 
 Any other refusal is the step's error, the route's `code` first.
 
-### 14.15 `strut/workers` — Workers, for an admin (`plans/human-steps.md` §9)
+### 14.15 The Workers app — an installed package's admin app (`plans/human-steps.md` §9)
 
-The staff's `/tasks` routes (§22) as an app strut seeds on every server
-(`src/apps/workers/`, `src/apps/workers-seed.ts`, after `strut/views`: it
-imports `TaskForm`), titled "Workers" (named `strut/staff` until
-2026-11-25: an old name still opens it, below), `admin: true` as
-`strut/earnings` is (§14.14): listed to full scope alone, its files,
-versions and usage `403` to anyone else. Strut's UI lists it under Apps to
-an admin, and a waiting run's `task:<id>` (the run overview's "Waiting on",
-a parked step's flyout) opens it on that task; a host (Stadeum) frames
-`?app=strut/workers&solo=1` for a person it signed in as an admin.
-`createStrut({ workersApp: false })` or `STRUT_HOST_CONFIG`'s
-`"workersApp": false` seeds nothing. The page is only a face: the routes
-decide.
+The staff's `/tasks` routes (§22) as an admin's page. Strut ships none:
+it shipped `strut/workers` until 2026-12, and the page left with it. The
+box's WORKERS APP (`src/apps/workers-app.ts`) is an installed package's
+`admin: true` app whose `app.yaml` says `workers: true` — at a version the
+package installed (a fork's carried forward); with several, the first by
+name; `workers: true` on any other app means nothing. With none, a box has
+no Workers app: its human steps still run, and these routes serve an
+admin. Strut finds it in four places:
 
-Its manifest says `workers: true`: it is the box's WORKERS APP
-(`src/apps/workers-app.ts`) — where Support keeps its tables, what a
-waiting task opens, what the Sphinx daemon's push (naming `strut/workers`,
-or `strut/staff`) reaches — until an installed package's app takes its
-place. That is a package's own `admin: true` app whose `app.yaml` says
-`workers: true`: its install moves strut/workers' database and viewers'
-state into it when it has none of its own (so it carries strut/workers'
-`db/001-support.sql` as it is), strut/workers is deleted, and no boot
-seeds it again. `GET /apps` marks the Workers app `workers: true`. Such a
-page, shown to an admin, is answered by the `staff/*`, `support/*` and
-`earnings/read` steps it grants, as strut/workers is (`AppRef.packageAdmin`;
-its bag holds the staff door and `sphinx`, never the earnings door, and the
-package's own steps see neither).
+- **Support** keeps its tables in its SQLite (§22, "Support"): it carries
+  `db/001-support.sql`, the tables the `support/*` steps write (the test
+  package `src/apps/__fixtures__/workers-package/` has them). The payout
+  and welcome lines go there, and a run it launches carries `sphinx`.
+- **The Sphinx daemon's push** names `strut/workers` (or `strut/staff`,
+  §14.16): the host door reads either as the Workers app (`host.app`).
+- **`GET /apps`** marks it `workers: true` (full scope alone), and strut's
+  UI opens a waiting run's `task:<id>` in it.
+- **Its page, shown to an admin** (`AppRef.packageAdmin`), is answered by
+  the `staff/*`, `support/*` and `earnings/read` steps it grants: its bag
+  holds the staff door and `sphinx`, never the earnings door, and the
+  package's own steps see neither. Like every admin's app (§14.14), its
+  tools answer an admin alone.
 
-Six tabs, one a job: **Overview**, **Answers**, **Workers**, **Task
-types**, **Payouts**, **Support**. Every place is a deep link
-(`?app=strut/workers&input=…`), the same as before the tabs were regrouped:
-`tab=queue|types|workers|tasks|groups|tests|payouts|support`, `type=<name>`,
-`worker=<actor>`, `task=<id>`, `test=<id>`, `run=<workflow>/<runId>`,
-`group=<name>` (with `type=`: one group's page), `by=<actor>`,
-`review=none|ok|rejected` (the review queue; with `by`, that worker's),
-`tab=support&worker=<actor>` (a worker's conversation with Support).
-`tab=queue` is the Overview; `tasks` and `groups` are the two lists of
-Answers; `tests` opens under Task types. Each move goes back to the host as
-`ui/open-link`, so its address bar follows. The Answers tab carries the
-count of answers not reviewed (`toReview`, below), the Workers tab the
-people waiting to be let in, the Support tab the unread. **Invite a
-worker** is in the header, on every tab (the panel below).
-
-- **Overview** (`tab=queue`): `GET /tasks/stats`, read every 10 s while the
-  page is shown. First **Needs you**, each line with its one button: a
-  type whose app is missing or does not grant `task/next` and
-  `task/submit`, a type with tasks waiting and no worker who may take it,
-  a type turned off with open tasks, tasks due within the hour, people who
-  signed in and wait to be let in, and the answers not reviewed (the sum of
-  each type's `toReview`; said only where a verdict can be given). Then the
-  queue now (waiting, being worked on, workers online) and over the last 24
-  hours (answered, started and not finished, expired unanswered); with pay,
-  what workers are owed beside what the wallet holds (`earnings/read`,
-  §19); then one row a task type, one number a column.
-- **Answers** (`tab=tasks`, `tab=groups`): every task and what was
-  answered, with the verdict on each. **One by one**: newest first, 50 a
-  page, filtered by review (To review with its count, Rejected, OK,
-  Everything), type and who answered, and under More filters status,
-  tests, workflow and run. A row shows the answer's picture when it carried
-  one (the reply's first, else the answer's, read as it comes into view;
-  an answer of fields alone shows them in a line), what it is called (the
-  reply's `title` and `ask`, else the task's own), its group, who answered,
-  how long that took, the pay, and the verdict — **OK** and **Reject**
-  (the reason on a line in the page: an app frame has no `prompt`) given in
-  the row. **By group** (shown once a workflow named a group with
-  `task/reply`'s `group`): `GET /tasks/groups` by type — each group's
-  newest pictures (`GET /tasks?group=&type=&limit=3`, read as the row comes
-  into view), who answered, its answers and how far its review is, filtered
-  by what is left to review. A group's page reads its tasks (`GET
-  /tasks?group=&type=`) and draws them oldest first as tiles, each with its
-  verdict, a filter (to review, rejected, OK) and **Mark the others OK**
-  (`POST /tasks/groups/review`). A group shows **Submitted** or **Done**;
-  the list filters **Submitted** / **In progress** / **Done**, each with
-  its count (Submitted while any group is, until one is picked), and a
-  group's page has **Mark done** or **Reopen**, with a reason if given
-  (`POST /tasks/groups/status`).
-- **One answer** (`task=<id>`), in the order a person asks: what was asked
-  (the task's `show`: its words, its plain fields, its files), what the
-  worker sent (its pictures large, the fields with a value as a short list,
-  the ones left empty in a line; a copies task's agreed answer, then each
-  copy's), and what the run told them back (`task.reply`: its words and
-  files, its other fields folded). Beside it: the **verdict** — by whom,
-  when and until when it can change, Mark OK and Reject while it can —
-  then the worker, how long it took, the pay, the type, the group and the
-  run (its status now, Open the run); **what happened**, in order (made,
-  taken, answered or how the lease ended, replied, each verdict), with an
-  answer's earning and Take back inside its hold; "make a test from this
-  answer"; and, folded, the ids and the raw `show` and answer. In a group,
-  previous and next; **O** marks it OK and moves on, **R** opens the
-  reason, the arrow keys move through the group.
-- **Workers**: first the people waiting to be let in (`new`), each with
-  **Let in** (a grant of the kind of work picked) and Let all in; then the
-  workers, found by name: what each can do, when they joined, their
-  answers this week, standing, and what they are owed. Each
-  shown by the first line of the staff's note, else their name
-  (`people/names`, §13.3), else the key shortened, with the short key
-  beside a name. A worker's page: their status,
-  note, grants (revoked ones with when, who and why, an automatic revoke by
-  `standing` too), the week, the newest tasks they took with each answer's
-  verdict and links to their answers to review and their rejected ones,
-  standing (with how many of its window are rejected answers), and what
-  they earned, hold and may withdraw. Below the list, once there is one,
-  every invite the wallet keeps (`plans/human-steps.md` §5.8) with its
-  status, Copy and Cancel while it may be used (read every 3 s while one is
-  `sending`).
-- **Task types**: a card a type — on or off, who may take it, its pay, how
-  its answers are checked, today's answers — with See answers, Tests,
-  Invite someone and Edit. The editor writes the whole type. Its answer
-  shape is fields (text, number, whole number, yes or no, pick one, pick
-  several, numbers, group), JSON, and a preview in `TaskForm`; it writes
-  only what the store checks. Pay, Tests and Copies sections; the workers
-  who hold it, with Revoke and Grant. **Tests** (`tab=tests`, opened from a
-  type): a type's tests with their expected answers and counts; a test
-  with each instance served and what its grader said; new, change (before
-  it is served), its files, retire.
-- **Support** (`plans/support-chat.md`; `plans/people-and-hosts.md` §5;
-  §22 "Support"): the chat with workers, its tables the app's own SQLite,
-  shown when the wallet is a Sphinx daemon with its message token or
-  Support has a conversation. The tab carries the unread count. Every
-  read is SQL, read again when the app's channel `support` says a DM came
-  and every 30 s besides. Conversations on the left — each
-  worker's initials, name (their note's first line, else their own name,
-  `useNames`), last line, time and unread count, unread first, searchable, "Not
-  a worker here" for a contact who is none — and the thread on the right,
-  with the worker beside it on a wide screen (status, types, the task they
-  hold, the week's answers, what they are owed, their note, links to their
-  page, answers and payouts); on a phone the list opens a thread and Back
-  returns. An open thread with something unread is marked seen. A worker's photo shows inline (tap for full size), a
-  voice note plays, any other file downloads; a deleted message is
-  "Message deleted"; sats are a line; a task's id is a link to the task.
-  The composer: Enter sends, Shift+Enter adds a line, Reply quotes a
-  message above it; a reply shows a clock while it goes, ✓ once sent, and
-  ! with Retry when it failed. Every reply is from "Support". Item 2:
-  staff attach a photo or file (the paperclip), paste it or drop it on the
-  thread — a photo is shrunk in the page to 1,600 px as a JPEG, any other
-  file goes up to 2.5 MB — with the text as its caption; Delete (on
-  Support's own messages, asked in place) takes one back for both sides;
-  **Take it** / **Let go** and **Done** / **Reopen** in the thread's
-  header, and the list filters Open, Mine, Unassigned and Done (a row says
-  Yours, Taken, Done). The gear opens Support settings: Support's picture
-  (shrunk to 512 px), payout lines on or off, and the welcome's text. A
-  worker's page has **Message**, which opens their conversation. (tests, standing, copies), 5a (pay, earnings) and the
-verdict shows only when the server answers for it: a host's own task store
-answers no test route and no review, so the page shows no Tests and no
-verdict, review filter or count.
+TAKING strut/workers' PLACE. A box that ran strut's own keeps its database
+and viewers' state under `strut/workers`; a boot deletes that app's record
+alone. The package's install takes them before its own migrations run,
+when its app has none of its own — so the package carries
+`db/001-support.sql` as it is — and a boot copies the customers strut's
+task store kept (2026-12-01 until then: `customers`, `customer_deposits`,
+`customer_requests`, a type's `customer_id`) into the app's tables of the
+same names (and `customer_types`) once, while those are empty, leaving
+strut's own as they were. `STRUT_HOST_CONFIG`'s `"workersApp": false` is
+still taken, and changes nothing.
 
 **Its steps** go through the STAFF DOOR, `staffAdmin`
 (`src/steps/lib/staff/_door.ts`): one request to a `/tasks…`
 route — no other path — in process and in the admin's name (`inProcessRequest`), so a
 grant's `by`, a type's `changedBy`, a take-back's `takenBackBy` and a
 verdict's `by` name the admin. The door and its check are `src/steps/lib/_admin-door.ts`'s, which
-the `earnings/*` steps share: only strut's own page shown to an admin of
-this server, never a workflow, an agent's tool, a model-written page or a
-member's. A route's refusal is the step's error, its `code` first. None is
+the `earnings/*` steps share: only an admin's page shown to an admin of
+this server (strut's own, or the Workers app), never a workflow, an
+agent's tool, a model-written page, a package's own step or a member's. A route's refusal is the step's error, its `code` first. None is
 kept as a run, and a call through an admin door hands the deployment's
 `onRunEvent` no event (src/apps/tools.ts `adminBag`), so a test's expected
 answer and a grader's note, which the test steps read and write, stay
@@ -3346,27 +3238,12 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/cancel-invite { code }` | `POST /tasks/invites/:code/cancel` | `{ code, status }` |
 | `staff/tasks-online {}` | `POST /tasks/online` | `{ app, public: true }` |
 
-Beside them it grants `app/list` (the type editor's app picker, whose
-grants it checks with `taskAppProblem`), `earnings/read` (the Queue's
-line on what workers are owed) and `people/names` (the workers' names,
-§13.3). It launches nothing.
-
-**Bringing workers in.** One panel, "Invite a worker" (`BringWorkersIn`,
-components/Share.tsx): opened by Invite a worker in the page's header, and
-open on each type's page with that type picked ("Invite someone to this").
-First an INVITE (`plans/human-steps.md` §5.8): Work they'll do — "Anything
-open" or one type that is on, invite-only ones marked (`inviteChoices`) —
-and, under More, the starting sats (blank: the payout settings'
-`inviteSats`), making a one-use link shown with its QR code, Copy and Share
-in WhatsApp; a wallet that cannot invite says why; work answered in an app
-that is not in the public view says so, and makes none. Then, folded and
-only while some work is open, "Anyone with the link": Tasks' `peelLink`
-(`staff/types`' `tasks`, the share of `strut/tasks`) as a QR and a Copy
-button, open work only, for people who have Peel. While Tasks is not in the
-public view the panel offers "Put Tasks online" (`staff/tasks-online`)
-instead; it puts no other app online (the Public view dialog or
-`app/make-public`). The Workers tab lists the invites below, each with its
-work.
+A Workers app grants beside them `app/list` (a type editor's app picker,
+whose grants it checks with `taskAppProblem`), `earnings/read` (what
+workers are owed beside the wallet) and `people/names` (the workers'
+names, §13.3). `staff/invite` and `staff/tasks-online` are how it brings
+workers in: a one-use invite link with its QR code, and Tasks put in the
+public view (`staff/types`' `tasks`: the share of `strut/tasks`).
 
 ### 14.16 `strut/tasks` — the worker app every server has (`plans/human-steps.md` §5)
 
@@ -7103,7 +6980,7 @@ alone (anything else is refused). One withdrawal is one payment.
 | `maxMsat` | the most one withdrawal may ask now: the least of the largest amount whose fee cap fits in what is withdrawable, the worker's day left and the server's; 0 under `minMsat`, while one is out, or when not `on` |
 | `out` | `{ key, msat, maxFeeMsat, at, stale }`: the payout on its way |
 
-**The staff's side** (full scope, routes beside the rest, which `strut/workers`
+**The staff's side** (full scope, routes beside the rest, which the Workers app
 reaches through `staff/payouts`, `staff/save-payouts`, `staff/payout-read`
 and `staff/payout-resolve`; nothing else reaches the settings — no step on
 the shared bag, no proposal, no YAML, not `task/set-type`):
@@ -7172,7 +7049,7 @@ keeps the invites; strut notes only the kind of work each is for
 sent, and the task store keeps the grants an invite made. Open work (the
 default) lets anyone in on their first `task/next`.
 
-Full scope, beside the rest; `strut/workers` reaches them through
+Full scope, beside the rest; the Workers app reaches them through
 `staff/invite`, `staff/invites`, `staff/cancel-invite` and
 `staff/tasks-online` (§14.15):
 
@@ -7564,7 +7441,7 @@ says yes. Two steps, on every step's bag, over `ctx.services.taskTypes`:
   signed in earns from their first answer: the card's **Who can do it** says
   so as a danger, and the admin's accept saves it.
 - **What it cannot do.** It grants no worker, deletes no type and changes
-  no worker: those are an admin's, in `strut/workers` (§14.15).
+  no worker: those are an admin's, in the Workers app (§14.15).
 - **Seeds.** Only the `builder` workflow grants `task/types` and
   `task/set-type`, and lists `task/set-type` in `approve:`. The `job` and
   `orchestrator` seeds do not, nor the builder chat, which has no
@@ -7600,18 +7477,20 @@ it.
 ### Support — the staff's chat with workers (`plans/support-chat.md`; `plans/people-and-hosts.md` §5)
 
 Workers write to the treasury daemon's account, named "Support", from Peel,
-as to any contact; staff answer from the Support tab of `strut/workers`
+as to any contact; staff answer from the Workers app's Support tab
 (§14.15). Support is an APP: it has no route of its own. Its tables are
-`strut/workers`'s own SQLite (`src/apps/workers/db/001-support.sql`: `conversations`,
+the Workers app's own SQLite (its `db/001-support.sql`; the test package's
+`src/apps/__fixtures__/workers-package/apps/workers/db/001-support.sql`: `conversations`,
 `messages`, `files`, `settings`; §14.1's `sqlite/*`), the page reads and
 writes them with SQL, and six `support/*` tools do what touches the
 daemon. Strut no longer reads the daemon's DMs: the daemon hands each
-record to `support/receive` through `strut/workers`'s `hosts:` (§13.5).
+record to `support/receive` through the Workers app's `hosts:` (§13.5).
 
 **The daemon's call.** `POST /mcp` with the `sphinx` host key (§13.4),
 `x-strut-account: sphinx:<the contact's pubkey>` and the contact's alias in
 `x-strut-account-name` (which names them, §13.3), calling `step_run { app:
-"strut/workers", type: "support/receive", config: { records } }`. Each record
+"strut/workers", type: "support/receive", config: { records } }` (the name
+strut's own had; the host door reads it as the Workers app, §14.15). Each record
 is one of the daemon's DM feed (`specs/LIGHTNING.md`, "Support's DMs"),
 all of one contact, oldest first — a worker's file with its bytes (`file: {
 data, name? }`, or `fileError: "too_large"` over 25 MiB). The answer is `{
@@ -7624,7 +7503,7 @@ Support keeps the newest it saw per message, so an older one never undoes
 a newer one. Each call tells the app's channel `support` (a state, `key:
 "changed"`), and when a welcome is due starts `support-outbox`.
 
-| Tool (strut/workers's page unless said) | |
+| Tool (the Workers app's page unless said) | |
 | --- | --- |
 | `support/receive { records }` | The daemon's, above. Never a send: a host's bag has no `sphinx` |
 | `support/send { worker, text?, replyTo?, file?, retry? }` | `{ message }`: kept as `sending`, sent from "Support" (`POST /dm { id, to, text?, reply?, file? }`, `id` 64 hex strut made), kept `sent` or `failed` with `error`. `worker` is the worker's actor; `file` is `{ base64, type, name }`, at most 2.5 MiB, its bytes kept (a Retry sends them again), `text` then its caption; at most 32 KiB as the message's JSON with its quoted id (`bad_request: too long`). `retry: <key>` sends a failed one again under its id, or one still `sending` a minute on with no id; the daemon sends one id once. `no_conversation` for a worker who has not got Support as a contact |

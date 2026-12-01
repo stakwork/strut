@@ -1074,7 +1074,7 @@ function ReplyLine({ item, reply }: { item: Pick<WorkerHistoryItem, "lease">; re
  * pictures drawn and any other file named. Its files are read through the
  * answered lease (`useTaskFile(item, path)`); a page whose answers' replies
  * it shows grants `task/history` and `task/file`. A page that reads them
- * another way (strut/workers, through `staff/file`) passes `file`, which draws
+ * another way (the Workers app, through `staff/file`) passes `file`, which draws
  * each one, and no `item`.
  */
 export function TaskReplyView({ item, reply, file, className }: { item?: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; file?: (f: TaskReplyFile) => ReactNode; className?: string }) {

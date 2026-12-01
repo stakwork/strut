@@ -18,7 +18,7 @@
  *   which opens only for an ACCEPTED `task/set-type` proposal on disk for
  *   that name and that input, the admin's edits included, and saves the type
  *   with that admin as `changedBy`. It grants no worker, deletes no type and
- *   changes no worker: those are a person's, in `strut/workers`.
+ *   changes no worker: those are a person's, in the Workers app.
  * - `typeCard`: the card (`describe`). It reads a type's rules, never a
  *   test: no expected answer is on it.
  */
@@ -795,7 +795,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     value: !existing
       ? after.open
         ? "none yet: anyone signed in holds it from their first ask"
-        : "none yet: you give it to each worker in Workers (strut/workers)"
+        : "none yet: you give it to each worker in the Workers app"
       : workers === undefined
         ? "not counted on this server"
         : `${workers} hold it`,

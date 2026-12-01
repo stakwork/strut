@@ -38,8 +38,8 @@
  * (src/packages/fence.ts). No other step, call or run holds it. Such a
  * call's bag also carries the staff door and Support's `sphinx`
  * (`packageAdminServices`), so the `staff/*` and `support/*` steps the page
- * grants answer it as they answer strut/workers — a package's Workers app
- * (./workers-app.ts) — while the package's own steps never see them.
+ * grants answer it as they answer strut's own admin pages — a package's
+ * Workers app (./workers-app.ts) — while the package's own steps never see them.
  * Results are whole data, never trimmed for a model; past 5 MB they
  * are an error naming the cap. Every call of a known app — refused, failed
  * or run — is counted by the monitor (./monitor.ts): what an app costs the
@@ -362,7 +362,7 @@ export interface AppToolDeps {
   /** The admin doors added to the bag of a PACKAGE's own admin app's call
    *  shown to an admin (`packageAdminOf`): the staff door the `staff/*`
    *  steps go through and Support's `sphinx`, so a package's Workers app
-   *  (./workers-app.ts) works as strut/workers does — never the earnings
+   *  (./workers-app.ts) works — never the earnings
    *  door, which pays out of the wallet. The steps the page may call are
    *  still its grants; a package's own steps never see them (the fence,
    *  src/packages/fence.ts). */
@@ -498,6 +498,13 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     const fail = (error: string) => ({ out: { error }, status: "error" as const, bytes: 0 });
     const cfg = isRecord(config) ? config : {};
     const base = baseType(type);
+    // An ADMIN'S app (`admin: true`) answers an admin's page alone — its
+    // files are refused to anyone else, and a token that reached a member
+    // opens nothing: not its database (`sqlite/*`, Support's `support/*`),
+    // not a read. A host still calls what its `hosts:` list names.
+    if (manifest.admin === true && !deps.host && app.admin !== true) {
+      return refuse(`step_run refused: ${app.name} is an admin's app: its tools answer an admin of this server alone`);
+    }
     const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry);
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;

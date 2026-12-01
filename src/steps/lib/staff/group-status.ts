@@ -8,7 +8,7 @@ export default defineStep({
   type: "staff/group-status",
   effect: "write",
   description:
-    "Set a group of tasks (task/reply's group, of one type) done, or open again, with why if given (POST /tasks/groups/status): every change is kept with who set it and when. Answers the group as staff/groups lists it. Only strut's own Workers app, shown to an admin.",
+    "Set a group of tasks (task/reply's group, of one type) done, or open again, with why if given (POST /tasks/groups/status): every change is kept with who set it and when. Answers the group as staff/groups lists it. Only the box's Workers app (an installed package's admin app), shown to an admin.",
   input: z.object({ type: z.string().min(1), group: z.string().min(1), status: z.enum(GROUP_STATUSES), why: z.string().optional() }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

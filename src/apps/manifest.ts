@@ -245,9 +245,9 @@ export const manifestSchema = z
     admin: z.boolean().optional(),
     /** The box's WORKERS APP (./workers-app.ts): the admin's page over the
      *  task store, where Support keeps its tables and a waiting task opens.
-     *  Honoured on an `admin: true` app strut seeded (`strut/workers`) or a
-     *  package installed, which then takes strut's place; on any other app
-     *  it means nothing. */
+     *  Honoured on an installed package's `admin: true` app, which takes
+     *  the place of `strut/workers` (strut's own until 2026-12); on any
+     *  other app it means nothing. */
     workers: z.boolean().optional(),
     /** The entry module; its default export is the root component. */
     entry: z.string().min(1).default("src/App.tsx"),

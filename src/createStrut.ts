@@ -146,8 +146,7 @@ import { carryRenamedRecords, retireRenamedApps } from "./apps/renamed-boot.js";
 import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
 import { seedEarningsApp } from "./apps/earnings-seed.js";
 import { seedSellingApp } from "./apps/selling-seed.js";
-import { seedWorkersApp, WORKERS_APP } from "./apps/workers-seed.js";
-import { mayBeWorkersApp, moveAppState, takesWorkersPlace, workersAppOf } from "./apps/workers-app.js";
+import { mayBeWorkersApp, moveAppState, takeCustomers, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./apps/workers-app.js";
 import { seedTasksApp, TASKS_APP } from "./apps/tasks-seed.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
@@ -641,11 +640,6 @@ export interface StrutOptions<TServices = unknown> {
    *  an admin — and its companion `strut/selling` (`src/apps/selling-seed.ts`):
    *  what anyone may run here and for how much. `false` seeds neither. */
   earnings?: false;
-  /** `strut/workers` (`src/apps/workers-seed.ts`, plans/human-steps.md §9):
-   *  task types, workers, the queue and what was answered, as a
-   *  first-party, ADMIN-ONLY app — the `/tasks` routes as a page. Seeded
-   *  after `strut/views` (it imports `TaskForm`). `false` seeds nothing. */
-  workersApp?: false;
   /** `strut/tasks` (`src/apps/tasks-seed.ts`, plans/human-steps.md §5): a
    *  worker app for any task type whose answer is a photo and plain fields
    *  (strut/views' `WorkerPage`). Seeded after `strut/views`; nobody outside
@@ -1661,9 +1655,9 @@ export async function createStrut<TServices = unknown>(
     if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
     await welcomeWorker(await appDb.open(at), sphinx, w);
   };
-  /** Does a run for this app carry `sphinx` (§4)? The box's Workers app's —
-   *  strut/workers at a version strut seeded, or the package's app that took
-   *  its place — so its `support-outbox`. No other run's. */
+  /** Does a run for this app carry `sphinx` (§4)? The box's Workers app's
+   *  (an installed package's, src/apps/workers-app.ts), so its
+   *  `support-outbox`. No other run's. */
   const sendsAsSupport = async (app: AppRef | undefined): Promise<boolean> => {
     if (!app || !mayBeWorkersApp(app.name, await apps.manifestOf(app.name, app.version).catch(() => null))) return false;
     return app.name === (await workersApp());
@@ -2638,26 +2632,16 @@ export async function createStrut<TServices = unknown>(
       console.warn(`[earnings] could not seed strut/selling:`, err instanceof Error ? err.message : err);
     }
   }
-  // `strut/workers` (src/apps/workers-seed.ts, plans/human-steps.md §9): the
-  // task store's staff routes as an admin-only first-party app, after
-  // strut/views (it imports TaskForm). A served box too, as strut/earnings.
-  // Not where an installed package's app took its place
-  // (src/apps/workers-app.ts): a strut/workers left there is deleted.
-  if (opts.workersApp !== false) {
-    try {
-      const at = await workersApp();
-      if (at && at !== WORKERS_APP) {
-        if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
-          await apps.delete(WORKERS_APP);
-          console.log(`[workers] ${WORKERS_APP} deleted: ${at} is this server's Workers app`);
-        }
-      } else {
-        const r = await seedWorkersApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
-        if (r?.changed) console.log(`[workers] seeded app: strut/workers @ ${r.version}`);
-      }
-    } catch (err) {
-      console.warn(`[workers] could not seed strut/workers:`, err instanceof Error ? err.message : err);
-    }
+  // `strut/workers`, strut's own Workers app until 2026-12: strut ships none
+  // now (src/apps/workers-app.ts: an installed package's app is the box's).
+  // One a box still has goes: its record alone (`workspace.deleteApp`, not
+  // `apps.delete`, which drops its viewers' state), so its database and
+  // state stay on disk for a package's Workers app to take.
+  if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
+    await workspace.deleteApp(WORKERS_APP).then(
+      () => console.log(`[workers] ${WORKERS_APP} deleted: strut no longer ships it (an installed package's app is the Workers app)`),
+      (err) => console.warn(`[workers] could not remove ${WORKERS_APP}:`, err instanceof Error ? err.message : err),
+    );
   }
   // `strut/tasks` (src/apps/tasks-seed.ts, plans/human-steps.md §5): the
   // worker app every server has, after strut/views (it is WorkerPage).
@@ -2702,6 +2686,29 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  // The customers strut's task store kept (2026-12-01 until strut stopped
+  // shipping its Workers app), copied once into the box's Workers app's own
+  // tables while those are empty (src/apps/workers-app.ts `takeCustomers`).
+  // A copy the app's schema refuses changes nothing and is tried again at
+  // the next boot.
+  if (!(store instanceof MemoryRunStore) && existsSync(tasksPath(dataDir))) {
+    try {
+      const at = await workersApp();
+      if (at) {
+        const { DatabaseSync } = await import("node:sqlite");
+        const from = new DatabaseSync(tasksPath(dataDir), { readOnly: true });
+        try {
+          const r = takeCustomers(from, await appDb.open(at));
+          if ("copied" in r) console.log(`[workers] customers copied into ${at}: ${Object.entries(r.copied).map(([k, n]) => `${n} ${k}`).join(", ")}`);
+          else if (r.skipped !== "none") console.warn(`[workers] the task store's customers were not copied into ${at}: ${r.skipped === "no_tables" ? "it has no customer tables" : "it has customers of its own"}`);
+        } finally {
+          from.close();
+        }
+      }
+    } catch (err) {
+      console.warn(`[workers] the task store's customers were not copied:`, err instanceof Error ? err.message : err);
+    }
+  }
   // Apps' history (src/apps/objects.ts): versions published before it get
   // their sources recorded once per file, and the directories no longer
   // kept (the active version and the newest few are) go.
@@ -5069,7 +5076,7 @@ export async function createStrut<TServices = unknown>(
   app.get("/apps/:name/usage", async (c) => {
     const at = appRoute(c);
     if (at instanceof Response) return at;
-    // An admin's app (strut/earnings, strut/workers): its calls are an admin's too.
+    // An admin's app (strut/earnings, the Workers app): its calls are an admin's too.
     const admin = await adminAppRefusal(c, at.name);
     if (admin) return admin;
     if (!(await workspace.getApp(at.name))) return c.json({ error: `App "${at.name}" not found` }, 404);
@@ -7682,7 +7689,7 @@ export async function createStrut<TServices = unknown>(
     // A person's take-back of an earning in its hold (§8.1), a verdict on
     // an answer (§9.6) and the tests (§7.1): the service's, never a
     // capability's. None with a host's own store.
-    ...(hostTasks ? {} : { takeBack: tasks.takeBack, review: tasks.review, reviewGroup: tasks.reviewGroup, setGroupStatus: tasks.setGroupStatus, tests: tasks.tests, customers: tasks.customers }),
+    ...(hostTasks ? {} : { takeBack: tasks.takeBack, review: tasks.review, reviewGroup: tasks.reviewGroup, setGroupStatus: tasks.setGroupStatus, tests: tasks.tests }),
     // Withdraw's settings and payouts (§8.2): the payer's, whatever task
     // store the routes hold.
     payouts,
@@ -7758,7 +7765,7 @@ export async function createStrut<TServices = unknown>(
   // The ADMIN DOORS (src/steps/lib/_admin-door.ts): the routes above as an
   // in-process request, the viewer's own, for the steps strut's own admin
   // apps call — `earnings/*` (`strut/earnings`: /earnings and /remote/credit),
-  // `staff/*` (`strut/workers`, plans/human-steps.md §9.3: /tasks) and
+  // `staff/*` (the box's Workers app, plans/human-steps.md §9.3: /tasks) and
   // `selling/*` (`strut/selling`: /public-view and the workflows list).
   // Handed to the app door's bag for a first-party page shown to an admin,
   // never to the shared one (src/apps/tools.ts `adminServices`). Each reaches
@@ -11501,7 +11508,7 @@ export async function createStrut<TServices = unknown>(
         ...(actor ? { actor } : {}),
         admin: scope === "full",
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
-        // sends from strut/workers's page. A package's own admin app gets the
+        // sends from the Workers app's page. A package's own admin app gets the
         // staff door and `sphinx` alone: a package's Workers app
         // (src/apps/workers-app.ts), never the wallet's door or the public
         // view's.
@@ -12325,7 +12332,7 @@ export async function createStrut<TServices = unknown>(
   tasks.start();
   // Support as it was first built kept its files in `<dataDir>/support/`
   // (and its tables in the task store's file, which its first open drops,
-  // src/tasks/tasks.ts): it is strut/workers's own now, in the app's SQLite,
+  // src/tasks/tasks.ts): it is the Workers app's own now, in the app's SQLite,
   // and nothing of it was copied (plans/people-and-hosts.md §5, ruling 7).
   if (!(store instanceof MemoryRunStore)) void rm(join(dataDir, "support"), { recursive: true, force: true }).catch((err) => console.warn(`[support] ${join(dataDir, "support")} could not be removed: ${err instanceof Error ? err.message : String(err)}`));
   // Withdrawals the wallet answered `pending` (on file from a past process

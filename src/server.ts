@@ -54,7 +54,7 @@ let strutInstance: Strut | null = null;
  *  Nothing when unset.
  *  A file that cannot be read or parsed fails the boot, rather than
  *  seeding the workflows without the host's tools. */
-export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "knowledge" | "earnings" | "workersApp" | "tasksApp" | "publicRuns" | "tasks"> {
+export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> {
   const file = env["STRUT_HOST_CONFIG"];
   if (!file) return {};
   let raw: unknown;
@@ -63,7 +63,7 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   } catch (err) {
     throw new Error(`STRUT_HOST_CONFIG: could not read ${file}: ${err instanceof Error ? err.message : err}`);
   }
-  const out: Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "knowledge" | "earnings" | "workersApp" | "tasksApp" | "publicRuns" | "tasks"> = {};
+  const out: Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> = {};
   for (const key of ["job", "orchestrator", "builder"] as const) {
     const delta = (raw as Record<string, unknown> | null)?.[key];
     if (delta === undefined) continue;
@@ -134,7 +134,8 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   if (earnings === false) out.earnings = false;
   const workersApp = (raw as Record<string, unknown> | null)?.["workersApp"];
   if (workersApp !== undefined && workersApp !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "workersApp" must be false`);
-  if (workersApp === false) out.workersApp = false;
+  // Strut ships no Workers app since 2026-12 (src/apps/workers-app.ts):
+  // `"workersApp": false` is still taken, and changes nothing.
   const tasksApp = (raw as Record<string, unknown> | null)?.["tasksApp"];
   if (tasksApp !== undefined && tasksApp !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "tasksApp" must be false`);
   if (tasksApp === false) out.tasksApp = false;

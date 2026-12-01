@@ -315,7 +315,6 @@ describe("an app's SQLite through a strut server", () => {
       jamie: false,
       knowledge: false,
       earnings: false,
-      workersApp: false,
       tasksApp: false,
     });
   });

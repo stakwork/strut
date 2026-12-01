@@ -5,8 +5,8 @@ import { dmOf, keepRecord, OUTBOX_WORKFLOW, RECEIVE_MAX_RECORDS, SUPPORT_CHANNEL
 
 /**
  * `support/receive` (plans/people-and-hosts.md §5): the Sphinx daemon hands
- * Support its DM records, through the Workers app's `hosts:` (§3;
- * strut/workers, or the package's app that took its place) — one contact's
+ * Support its DM records, through the Workers app's `hosts:` (§3; an
+ * installed package's app, src/apps/workers-app.ts) — one contact's
  * at a time, the one `x-strut-account` names, in the feed's order.
  * Each is kept in one transaction: the conversation, the message (a new one,
  * or a change to one: a send's status, a deletion), a worker's file's bytes.

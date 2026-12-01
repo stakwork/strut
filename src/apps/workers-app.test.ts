@@ -1,60 +1,64 @@
 /**
- * The box's WORKERS APP (./workers-app.ts): strut/workers, until an installed
- * package's app takes its place. The install moves strut/workers' database
- * and viewers' state into the package's app before its migrations run, and
- * strut/workers goes, at once and at every boot after. The Sphinx daemon's
- * push, which still names `strut/staff`, reaches whichever is the Workers
- * app. The package's page, shown to an admin, gets strut's staff door and
- * Support's `sphinx`, never the wallet's door; the package's own steps get
- * none of them.
+ * The box's WORKERS APP (./workers-app.ts): strut ships none; an installed
+ * package's app is it. On a box that ran strut's own `strut/workers`, a boot
+ * deletes that app (its database stays on disk), the package's install
+ * takes its database and viewers' state before its own migrations run, and
+ * a boot copies the customers strut's task store kept into the app's own
+ * tables, once. The Sphinx daemon's push, which names `strut/staff` or
+ * `strut/workers`, reaches the package's app. Its page, shown to an admin,
+ * gets strut's staff door and Support's `sphinx`, never the wallet's door;
+ * the package's own steps get none of them; and a member is refused every
+ * call of an admin's app.
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 
 import { createStrut, type Strut } from "../createStrut.js";
 import { appIdentity, signInTicket } from "../auth.js";
 import { FileRunStore } from "../store.js";
+import { tasksPath } from "../tasks/tasks.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { setEnv } from "../test-util/public-door.js";
+import { installWorkersPackage, PACKAGE_WORKERS_APP, WORKERS_PACKAGE_DIR } from "../test-util/workers-package.js";
 import { WorkspaceManager } from "../workspace.js";
 import type { AppVersionManifest } from "./apps.js";
-import { createAppDatabases, type AppDatabases } from "./data.js";
+import { createAppDatabases, migrateDb, readMigrations, type AppDatabases } from "./data.js";
 import type { AppManifest } from "./manifest.js";
 import { appStateFile, readAppState, updateAppState } from "./state.js";
 import { STEP_RUN_TOOL } from "./tools.js";
-import { mayBeWorkersApp, takesWorkersPlace, workersAppOf } from "./workers-app.js";
-import { WORKERS_APP, WORKERS_DIR } from "./workers-seed.js";
+import { seedBundledApp } from "./views-seed.js";
+import { mayBeWorkersApp, takeCustomers, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./workers-app.js";
 
+const HELLO = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "hello");
+const APP_DB = join(WORKERS_PACKAGE_DIR, "apps", "workers");
 const workers = (extra: Partial<AppManifest> = {}): AppManifest => ({ title: "W", admin: true, workers: true, entry: "src/App.tsx", grants: { workflows: [], steps: [], sqlite: true, automations: [] }, ...extra });
 
 describe("which app is the box's Workers app", () => {
   const found = (manifest: AppManifest, more: Partial<AppVersionManifest> = {}): AppVersionManifest => ({ version: "v1", manifest, seeded: false, ...more });
 
-  it("strut/workers at a seeded version, or a package's own admin app that says workers: true", () => {
-    assert.ok(mayBeWorkersApp(WORKERS_APP, found(workers(), { seeded: true })));
-    assert.ok(!mayBeWorkersApp(WORKERS_APP, found(workers())), "not seeded: never strut's");
+  it("a package's own admin app that says workers: true, and no other", () => {
     assert.ok(mayBeWorkersApp("acme/staff/workers", found(workers(), { package: "acme/staff" })));
+    assert.ok(!mayBeWorkersApp(WORKERS_APP, found(workers(), { seeded: true })), "strut's own is retired");
     assert.ok(!mayBeWorkersApp("mine", found(workers())), "an app made here (a model's) means nothing by it");
     assert.ok(!mayBeWorkersApp("acme/staff/workers", found(workers({ admin: false }), { package: "acme/staff" })), "an admin's app alone");
     assert.ok(!mayBeWorkersApp("acme/staff/workers", found(workers({ workers: false }), { package: "acme/staff" })));
-    assert.ok(!mayBeWorkersApp("strut/jamie", found(workers(), { seeded: true })), "strut's other apps are not");
     assert.ok(!mayBeWorkersApp("acme/staff/workers", null));
   });
 
-  it("a package's over strut's own, the first by name; none when none may be", async () => {
+  it("the first by name; none when none may be", async () => {
     const apps: Record<string, AppVersionManifest> = {
-      [WORKERS_APP]: found(workers(), { seeded: true }),
       "zeta/hr/workers": found(workers(), { package: "zeta/hr" }),
       "acme/staff/workers": found(workers(), { package: "acme/staff" }),
       mine: found(workers()),
     };
     const of = (names: string[]) => workersAppOf(names, async (n) => apps[n] ?? null);
-    assert.equal(await of([WORKERS_APP, "mine"]), WORKERS_APP);
-    assert.equal(await of([WORKERS_APP, "zeta/hr/workers", "acme/staff/workers"]), "acme/staff/workers");
+    assert.equal(await of(["zeta/hr/workers", "acme/staff/workers", "mine"]), "acme/staff/workers");
     assert.equal(await of(["mine"]), null);
     assert.equal(await of([]), null);
   });
@@ -95,32 +99,61 @@ describe("an app's database moved to another (AppDatabases.move)", () => {
   });
 });
 
+/** The customer tables strut's task store kept (2026-12-01), and a type's `customer_id`. */
+const OLD_CUSTOMERS = `
+CREATE TABLE IF NOT EXISTS customers (id text primary key, name text not null, status text not null, contact_name text, contact_email text, billing_address text, self_serve integer not null default 0, note text, created_at integer not null, changed_at integer not null, changed_by text) strict;
+CREATE TABLE IF NOT EXISTS customer_deposits (id text primary key, customer_id text not null, amount_msat integer not null, kind text not null, reference text, note text, created_at integer not null, created_by text) strict;
+CREATE TABLE IF NOT EXISTS customer_requests (id text primary key, customer_id text not null, title text not null, description text, status text not null, task_type text, budget_sats integer, created_at integer not null, changed_at integer not null, changed_by text) strict;
+`;
+const oldCustomers = (db: DatabaseSync, deposit = 5_000_000) => {
+  db.exec(OLD_CUSTOMERS);
+  db.prepare("INSERT INTO customers (id, name, status, self_serve, created_at, changed_at, changed_by) VALUES ('acme-corp', 'Acme Corp', 'active', 0, 1, 2, 'ada')").run();
+  db.prepare("INSERT INTO customer_deposits (id, customer_id, amount_msat, kind, created_at, created_by) VALUES ('dep_1', 'acme-corp', ?, 'deposit', 3, 'ada')").run(deposit);
+  db.prepare("INSERT INTO customer_requests (id, customer_id, title, status, task_type, budget_sats, created_at, changed_at) VALUES ('req_1', 'acme-corp', 'Label photos', 'open', 'pets', 500, 4, 5)").run();
+};
+const appTables = async () => {
+  const db = new DatabaseSync(":memory:");
+  const r = migrateDb(db, await readMigrations(APP_DB));
+  assert.ok(r.ok, r.errors?.join("; "));
+  return db;
+};
+const rowsOf = (db: DatabaseSync, sql: string) => db.prepare(sql).all().map((r) => ({ ...r }));
+
+describe("the task store's customers, copied into the Workers app (takeCustomers)", () => {
+  it("copies every row and a type's customer once, while the app's tables are empty", async () => {
+    const from = new DatabaseSync(":memory:");
+    from.exec("CREATE TABLE task_types (name TEXT PRIMARY KEY, changed_at INTEGER, changed_by TEXT, customer_id TEXT)");
+    from.exec("INSERT INTO task_types VALUES ('pets', 6, 'ada', 'acme-corp'), ('other', 7, 'bo', NULL)");
+    oldCustomers(from);
+    const to = await appTables();
+    assert.deepEqual(takeCustomers(from, to), { copied: { customers: 1, deposits: 1, requests: 1, types: 1 } });
+    assert.deepEqual(rowsOf(to, "SELECT id, name, status, created_at, changed_by FROM customers"), [{ id: "acme-corp", name: "Acme Corp", status: "active", created_at: 1, changed_by: "ada" }]);
+    assert.deepEqual(rowsOf(to, "SELECT id, amount_msat, kind FROM customer_deposits"), [{ id: "dep_1", amount_msat: 5_000_000, kind: "deposit" }]);
+    assert.deepEqual(rowsOf(to, "SELECT type, customer_id, changed_by FROM customer_types"), [{ type: "pets", customer_id: "acme-corp", changed_by: "ada" }]);
+    assert.deepEqual(takeCustomers(from, to), { skipped: "has_its_own" }, "never twice");
+  });
+
+  it("nothing to copy, no tables to copy into, and a row the app refuses: nothing changes", async () => {
+    assert.deepEqual(takeCustomers(new DatabaseSync(":memory:"), await appTables()), { skipped: "none" });
+    const from = new DatabaseSync(":memory:");
+    oldCustomers(from, 0);
+    assert.deepEqual(takeCustomers(from, new DatabaseSync(":memory:")), { skipped: "no_tables" });
+    const to = await appTables();
+    assert.throws(() => takeCustomers(from, to), /CHECK constraint failed/, "a deposit of nothing is refused");
+    assert.deepEqual(rowsOf(to, "SELECT id FROM customers"), [], "the whole copy rolled back");
+  });
+});
+
 const KEY = "workers-app-key";
 const HOST = "workers-app-host";
-const PKG_APP = "acme/staff/workers";
 const json = { "content-type": "application/json" };
 const quiet = { serveUi: false, enableChat: false, enableMcp: true, scheduler: false, autoResume: false, wakeDelayMs: 0 } as const;
-/** strut/views stays: strut/workers imports its TaskForm. */
-const seedsOff = { jamie: false, knowledge: false, earnings: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, tasksApp: false } as const;
+const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false } as const;
 const pubkey = (n: number) => `0${2 + (n % 2)}${n.toString(16).padStart(2, "0").repeat(32)}`;
 const ADA = pubkey(0xa1);
-const BO = pubkey(0xb2);
 const said = (seq: number, who: string, text: string) => ({ seq, id: `${who.slice(0, 8)}-${seq}`, time: "2030-01-01T00:00:00Z", fromMe: false, peer: { pubkey: who }, kind: "message", text });
 
-/** What a package's own step's bag holds. */
-const PEEK = `import { z, defineStep } from "strut";
-export default defineStep({
-  type: "acme/staff/peek",
-  input: z.object({}),
-  output: z.any(),
-  async run(_cfg, ctx) {
-    const s = ctx.services ?? {};
-    return { app: ctx.app?.name ?? null, staff: !!s.staffAdmin, earnings: !!s.earningsAdmin, sphinx: !!s.sphinx };
-  },
-});
-`;
-
-describe("a package's Workers app takes strut/workers' place", () => {
+describe("a box that ran strut/workers, once a package's app takes its place", () => {
   let root = "";
   let dataDir = "";
   let strut: Strut;
@@ -149,10 +182,10 @@ describe("a package's Workers app takes strut/workers' place", () => {
     return msg.result!.isError ? { error: value.error ?? JSON.stringify(value) } : { result: value.result ?? value };
   };
   /** The Sphinx daemon's call, naming the app as it does. */
-  const host = async (app: string, type: string, config: Record<string, unknown>, account = ADA) => {
+  const host = async (app: string, type: string, config: Record<string, unknown>) => {
     const res = await strut.app.request("/mcp", {
       method: "POST",
-      headers: { authorization: `Bearer ${HOST}`, "x-strut-account": `sphinx:${account}`, ...json, accept: "application/json, text/event-stream" },
+      headers: { authorization: `Bearer ${HOST}`, "x-strut-account": `sphinx:${ADA}`, ...json, accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { app, type, config } } }),
     });
     const body = (await res.json()) as { result?: { content: Array<{ text: string }> } };
@@ -161,11 +194,23 @@ describe("a package's Workers app takes strut/workers' place", () => {
   const listed = async () => ((await (await strut.app.request("/apps", { headers: { authorization: `Bearer ${KEY}` } })).json()) as { apps: Array<{ name: string; workers?: true }> }).apps;
   const texts = async (app: string) =>
     (await strut.services.appDb!.open(app)).prepare("SELECT text FROM messages WHERE kind = 'message' ORDER BY key").all().map((r) => (r as { text: string }).text);
+  const customersIn = async (app: string) => rowsOf(await strut.services.appDb!.open(app), "SELECT id FROM customers");
 
   before(async () => {
     restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_HOST_KEYS: `sphinx:${HOST}`, STRUT_PEER_KEY: undefined });
     root = await mkdtemp(join(tmpdir(), "strut-workers-app-"));
     dataDir = join(root, "data");
+    // What strut's own Workers app left on a box: its record, Support's
+    // tables with a message, a viewer's state.
+    const kit = await kitForTests();
+    await seedBundledApp({ workspace: new WorkspaceManager(dataDir), name: WORKERS_APP, dir: HELLO, kit });
+    const old = createAppDatabases({ dataDir });
+    const db = await old.open(WORKERS_APP);
+    assert.ok(migrateDb(db, (await readMigrations(APP_DB)).filter((m) => m.name === "001-support.sql")).ok);
+    db.prepare("INSERT INTO conversations (pubkey, actor, first_at) VALUES (?, ?, 1)").run(ADA, `secp:${ADA.slice(2)}`);
+    db.prepare("INSERT INTO messages (pubkey, id, from_me, kind, text, at) VALUES (?, 'old-1', 0, 'message', 'hi from before', 1)").run(ADA);
+    old.close();
+    await updateAppState(dataDir, WORKERS_APP, "ada-admin", { tab: "support" });
     strut = await boot();
     admin = await signIn("ada-admin", "admin");
     member = await signIn("bo-member", "member");
@@ -176,85 +221,69 @@ describe("a package's Workers app takes strut/workers' place", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("before: strut/workers is the Workers app, and the daemon's push reaches it by its old name too", async () => {
-    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [WORKERS_APP]);
-    for (const [name, seq] of [["strut/staff", 1], [WORKERS_APP, 2]] as const) {
-      const r = await host(name, "support/receive", { records: [said(seq, ADA, `hi from ${name}`)] });
-      assert.equal(r.status, 200, JSON.stringify(r.value));
-      assert.equal(r.value.result?.kept ?? r.value.kept, 1, JSON.stringify(r.value));
-    }
-    assert.deepEqual(await texts(WORKERS_APP), ["hi from strut/staff", "hi from strut/workers"]);
-    await updateAppState(dataDir, WORKERS_APP, "ada-admin", { tab: "support" });
+  it("a boot deletes strut/workers and keeps its database: no Workers app yet, the daemon's push is refused and held", async () => {
+    assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null);
+    assert.ok(existsSync(join(dataDir, "apps", "strut", "workers", "data.db")));
+    assert.deepEqual((await listed()).filter((a) => a.workers), []);
+    const r = await host("strut/staff", "support/receive", { records: [said(2, ADA, "held")] });
+    assert.notEqual(r.status, 200, "refused: the daemon keeps it and sends it again");
   });
 
-  it("the install moves strut/workers' database and viewers' state into the package's app, and strut/workers goes", async () => {
-    const src = join(root, "acme-staff");
-    const files: Record<string, string> = {
-      "strut.yaml": "package: acme/staff\nversion: 0.1.0\n",
-      "steps/peek.ts": PEEK,
-      "apps/workers/app.yaml": [
-        "title: Acme Workers",
-        "admin: true",
-        "workers: true",
-        "grants:",
-        "  sqlite: true",
-        "  steps: [staff/types, earnings/read, earnings/wallet, support/send, acme/staff/peek]",
-        "hosts:",
-        "  sphinx:",
-        "    steps: [support/receive, acme/staff/peek]",
-        "    unlinked: true",
-        "",
-      ].join("\n"),
-      // strut/workers' migration as it is, then the package's own.
-      "apps/workers/db/001-support.sql": await readFile(join(WORKERS_DIR, "db", "001-support.sql"), "utf8"),
-      "apps/workers/db/002-customers.sql": "CREATE TABLE customers (id TEXT PRIMARY KEY, name TEXT NOT NULL);\n",
-      "apps/workers/src/App.tsx": "export default function App() { return <p>acme workers</p>; }\n",
-    };
-    for (const [rel, text] of Object.entries(files)) {
-      await mkdir(dirname(join(src, rel)), { recursive: true });
-      await writeFile(join(src, rel), text);
-    }
-    const res = await strut.app.request("/packages/install", { method: "POST", headers: { authorization: `Bearer ${KEY}`, ...json }, body: JSON.stringify({ ref: `file:${src}` }) });
-    assert.equal(res.status, 201, await res.clone().text());
-
-    assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null, "strut/workers is gone");
-    assert.deepEqual(await texts(PKG_APP), ["hi from strut/staff", "hi from strut/workers"], "Support's history came along");
-    const db = await strut.services.appDb!.open(PKG_APP);
-    assert.deepEqual(db.prepare("SELECT name FROM _strut_migrations ORDER BY name").all().map((r) => (r as { name: string }).name), ["001-support.sql", "002-customers.sql"]);
+  it("the install moves strut/workers' database and the viewers' state into the package's app", async () => {
+    // The task store as strut kept customers (2026-12-01): a type, and the rows.
+    assert.equal((await strut.app.request("/tasks/types/pets", { method: "PUT", headers: { authorization: `Bearer ${KEY}`, ...json }, body: JSON.stringify({ app: "acme/staff/workers", answer: { type: "boolean" } }) })).status, 200);
+    await strut.close();
+    const tasks = new DatabaseSync(tasksPath(dataDir));
+    tasks.exec("ALTER TABLE task_types ADD COLUMN customer_id text");
+    oldCustomers(tasks);
+    tasks.exec("UPDATE task_types SET customer_id = 'acme-corp' WHERE name = 'pets'");
+    tasks.close();
+    strut = await boot();
+    await installWorkersPackage((path, init) => strut.app.request(path, init), { authorization: `Bearer ${KEY}` });
+    assert.deepEqual(await texts(PACKAGE_WORKERS_APP), ["hi from before"], "Support's history came along");
     assert.ok(!existsSync(join(dataDir, "apps", "strut", "workers", "data.db")));
-    assert.deepEqual(await readAppState(dataDir, PKG_APP, "ada-admin"), { tab: "support" });
+    assert.deepEqual(await readAppState(dataDir, PACKAGE_WORKERS_APP, "ada-admin"), { tab: "support" });
     assert.ok(!existsSync(appStateFile(dataDir, WORKERS_APP, "ada-admin")));
-    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [PKG_APP]);
+    const db = await strut.services.appDb!.open(PACKAGE_WORKERS_APP);
+    assert.deepEqual(rowsOf(db, "SELECT name FROM _strut_migrations ORDER BY name").map((r) => r["name"]), ["001-support.sql", "002-customers.sql"]);
+    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [PACKAGE_WORKERS_APP]);
+    assert.deepEqual(await customersIn(PACKAGE_WORKERS_APP), [], "customers come at the next boot");
   });
 
-  it("the daemon's push, by either name, reaches the package's app", async () => {
-    const r = await host("strut/staff", "support/receive", { records: [said(3, ADA, "still here")] });
-    assert.equal(r.status, 200, JSON.stringify(r.value));
-    assert.deepEqual((await texts(PKG_APP)).at(-1), "still here");
+  it("the daemon's push, by either name, reaches the package's app; a host's bag holds no door", async () => {
+    for (const [name, seq] of [["strut/staff", 3], [WORKERS_APP, 4]] as const) {
+      const r = await host(name, "support/receive", { records: [said(seq, ADA, `by ${name}`)] });
+      assert.equal(r.status, 200, JSON.stringify(r.value));
+    }
+    assert.deepEqual((await texts(PACKAGE_WORKERS_APP)).slice(-2), ["by strut/staff", "by strut/workers"]);
     const peek = await host(WORKERS_APP, "acme/staff/peek", {});
-    assert.equal(peek.status, 200, JSON.stringify(peek.value));
-    assert.deepEqual(peek.value.result ?? peek.value, { app: PKG_APP, staff: false, earnings: false, sphinx: false }, "a host's bag holds no door");
+    assert.deepEqual(peek.value.result ?? peek.value, { app: PACKAGE_WORKERS_APP, staff: false, earnings: false, sphinx: false });
   });
 
-  it("its page, shown to an admin, has strut's staff door and Support's sphinx — never the wallet's; its own steps see none", async () => {
-    const types = await page(PKG_APP, "staff/types", {}, admin);
-    assert.equal(types.error, undefined, types.error);
-    const read = await page(PKG_APP, "earnings/read", { by: "total" }, admin);
-    assert.equal(read.error, undefined, read.error);
-    assert.match((await page(PKG_APP, "earnings/wallet", {}, admin)).error ?? "", /door is not on this call/);
-    assert.match((await page(PKG_APP, "support/send", { worker: "secp:nobody", text: "hello" }, admin)).error ?? "", /^no_conversation/, "sphinx is on the bag: the send got as far as the conversation");
-    const peek = await page(PKG_APP, "acme/staff/peek", {}, admin);
-    assert.deepEqual(peek.result, { app: PKG_APP, staff: false, earnings: false, sphinx: false });
-    // A member's session: no admin, so no door, whatever the page grants.
-    assert.match((await page(PKG_APP, "staff/types", {}, member)).error ?? "", /is an admin's/);
-    assert.match((await page(PKG_APP, "earnings/read", { by: "total" }, member)).error ?? "", /admin's read/);
+  it("its page, shown to an admin, has strut's staff door and Support's sphinx — never the wallet's; its own steps see none; a member gets nothing", async () => {
+    assert.equal((await page(PACKAGE_WORKERS_APP, "staff/types", {}, admin)).error, undefined);
+    assert.equal((await page(PACKAGE_WORKERS_APP, "earnings/read", { by: "total" }, admin)).error, undefined);
+    assert.match((await page(PACKAGE_WORKERS_APP, "earnings/wallet", {}, admin)).error ?? "", /door is not on this call/);
+    assert.match((await page(PACKAGE_WORKERS_APP, "support/send", { worker: "secp:nobody", text: "hello" }, admin)).error ?? "", /^no_conversation/, "sphinx is on the bag");
+    assert.deepEqual((await page(PACKAGE_WORKERS_APP, "acme/staff/peek", {}, admin)).result, { app: PACKAGE_WORKERS_APP, staff: false, earnings: false, sphinx: false });
+    // A member holding the app's token: an admin's app answers an admin alone,
+    // its database and Support's files included.
+    for (const [type, config] of [["staff/types", {}], ["sqlite/query", { sql: "SELECT text FROM messages" }], ["support/file", { key: 1 }], ["earnings/read", { by: "total" }]] as const) {
+      assert.match((await page(PACKAGE_WORKERS_APP, type, config, member)).error ?? "", /is an admin's app/, type);
+    }
   });
 
-  it("a restart seeds no strut/workers: the package's app stays the Workers app", async () => {
+  it("a restart copies the task store's customers in, once", async () => {
     await strut.close();
     strut = await boot();
-    assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null);
-    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [PKG_APP]);
-    assert.deepEqual((await texts(PKG_APP)).at(-1), "still here");
+    assert.deepEqual(await customersIn(PACKAGE_WORKERS_APP), [{ id: "acme-corp" }]);
+    const db = await strut.services.appDb!.open(PACKAGE_WORKERS_APP);
+    assert.deepEqual(rowsOf(db, "SELECT type, customer_id FROM customer_types"), [{ type: "pets", customer_id: "acme-corp" }]);
+    assert.deepEqual(rowsOf(db, "SELECT id FROM customer_deposits"), [{ id: "dep_1" }]);
+    await strut.close();
+    strut = await boot();
+    assert.deepEqual(await customersIn(PACKAGE_WORKERS_APP), [{ id: "acme-corp" }], "never twice");
+    assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null, "and no strut/workers comes back");
+    assert.ok((await readFile(tasksPath(dataDir))).byteLength > 0, "strut's own tables stay");
   });
 });

@@ -666,7 +666,12 @@ instead of baked into env at deploy time.
   answer strut's own admin pages (a package's Workers app,
   src/apps/workers-app.ts). Never the earnings door, which pays out of the
   wallet, and never to the package's own steps: the fence takes
-  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. The writers hang off strut's own
+  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. And an
+  admin's app (`admin: true`, strut's or a package's) answers an admin
+  alone: a page's call of one without `AppRef.admin` — a member holding
+  its token — is refused before its grants (`is an admin's app`,
+  src/apps/tools.ts), its database (`sqlite/*`) and Support's files
+  included; a host's call is held to its `hosts:` as before. The writers hang off strut's own
   capability in a module-private map (`secretScopesOf`), never on an object
   a step reads, and are not exported from strut's index: a step of strut's
   own or the workspace's has no scope, and a package's step has no

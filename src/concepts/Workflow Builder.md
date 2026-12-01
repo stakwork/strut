@@ -18,6 +18,6 @@ docs.
 ## When a workflow asks a person
 
 A `human` step asks a PERSON, and the run waits until a worker answers.
-Before you write one, open the `Worker Tasks` page under this one: the
-task type the step names, the worker app its tasks are answered in, a
-round, and work a worker starts are all there.
+Before you write one, open the `Worker Tasks` page under this one, where
+this server has one: the task type the step names, the worker app its
+tasks are answered in, a round, and work a worker starts are all there.

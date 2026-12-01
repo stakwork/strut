@@ -63,7 +63,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.match(promptOf(text), /open one yourself when you need what it says to talk with\s+the person/);
     // The question is shown apart, under the reply (Jamie's box, Hive's line): the reply never asks it too.
     assert.match(promptOf(text), /put\s+the question in `ask`\. It is shown under your reply, set apart, so\s+`text` leads up to it and never asks it too: what you need from the\s+person — a decision, names, a yes — is said once, in `ask`\./);
-    assert.match(promptOf(text), /open its page in the second list \(`Worker Tasks`\)/, "work by people: the page the person's decisions are on, before the build");
+    assert.match(promptOf(text), /open its page in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
     assert.equal(hosted.filter((t) => t === "graph/graph-get").length, 1);
