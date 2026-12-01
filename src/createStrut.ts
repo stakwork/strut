@@ -60,7 +60,7 @@ import { roundItems, roundProblem } from "./tasks/round.js";
 import { graderProblem, stepGrader } from "./tasks/grade-step.js";
 import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/earnings.js";
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
-import { EARNINGS_ROUTES, inProcessDoor, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
+import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
 import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
 import { createPayouts, walletBalanceMsat } from "./payments/payouts.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
@@ -145,6 +145,7 @@ import { renamedApp } from "./apps/renamed.js";
 import { carryRenamedRecords, retireRenamedApps } from "./apps/renamed-boot.js";
 import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
 import { seedEarningsApp } from "./apps/earnings-seed.js";
+import { seedSellingApp } from "./apps/selling-seed.js";
 import { seedWorkersApp, WORKERS_APP } from "./apps/workers-seed.js";
 import { mayBeWorkersApp, moveAppState, takesWorkersPlace, workersAppOf } from "./apps/workers-app.js";
 import { seedTasksApp, TASKS_APP } from "./apps/tasks-seed.js";
@@ -637,7 +638,8 @@ export interface StrutOptions<TServices = unknown> {
   /** `strut/earnings` (`src/apps/earnings-seed.ts`, specs/API.md §14.14):
    *  the Earnings tab — wallet, Add sats, Withdraw, what was earned, credit
    *  bought elsewhere — as a first-party, ADMIN-ONLY app a host frames for
-   *  an admin. `false` seeds nothing. */
+   *  an admin — and its companion `strut/selling` (`src/apps/selling-seed.ts`):
+   *  what anyone may run here and for how much. `false` seeds neither. */
   earnings?: false;
   /** `strut/workers` (`src/apps/workers-seed.ts`, plans/human-steps.md §9):
    *  task types, workers, the queue and what was answered, as a
@@ -2626,6 +2628,14 @@ export async function createStrut<TServices = unknown>(
       if (r?.changed) console.log(`[earnings] seeded app: strut/earnings @ ${r.version}`);
     } catch (err) {
       console.warn(`[earnings] could not seed strut/earnings:`, err instanceof Error ? err.message : err);
+    }
+    // `strut/selling` (src/apps/selling-seed.ts): what anyone may run here and
+    // for how much, its companion — the same switch turns both off.
+    try {
+      const r = await seedSellingApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
+      if (r?.changed) console.log(`[earnings] seeded app: strut/selling @ ${r.version}`);
+    } catch (err) {
+      console.warn(`[earnings] could not seed strut/selling:`, err instanceof Error ? err.message : err);
     }
   }
   // `strut/workers` (src/apps/workers-seed.ts, plans/human-steps.md §9): the
@@ -7747,8 +7757,9 @@ export async function createStrut<TServices = unknown>(
 
   // The ADMIN DOORS (src/steps/lib/_admin-door.ts): the routes above as an
   // in-process request, the viewer's own, for the steps strut's own admin
-  // apps call — `earnings/*` (`strut/earnings`: /earnings and /remote/credit)
-  // and `staff/*` (`strut/workers`, plans/human-steps.md §9.3: /tasks).
+  // apps call — `earnings/*` (`strut/earnings`: /earnings and /remote/credit),
+  // `staff/*` (`strut/workers`, plans/human-steps.md §9.3: /tasks) and
+  // `selling/*` (`strut/selling`: /public-view and the workflows list).
   // Handed to the app door's bag for a first-party page shown to an admin,
   // never to the shared one (src/apps/tools.ts `adminServices`). Each reaches
   // its own routes alone. A `Uint8Array` body goes as the raw bytes (a test's
@@ -7756,6 +7767,7 @@ export async function createStrut<TServices = unknown>(
   const sendInProcess = (req: Request, actor?: string) => Promise.resolve(app.fetch(inProcessRequest(req, actor)));
   const earningsAdminDoor: EarningsAdminDoor = inProcessDoor(sendInProcess, EARNINGS_ROUTES, "admin");
   const staffAdminDoor: AdminDoor = inProcessDoor(sendInProcess, STAFF_ROUTES, "staff");
+  const sellingAdminDoor: AdminDoor = inProcessDoor(sendInProcess, SELLING_ROUTES, "selling");
 
   // ── Credit held at other struts (plans/paid-runs.md §10; src/remote.ts) ──
   // What this strut bought where, and what is still being paid: an admin's
@@ -11491,9 +11503,10 @@ export async function createStrut<TServices = unknown>(
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
         // sends from strut/workers's page. A package's own admin app gets the
         // staff door and `sphinx` alone: a package's Workers app
-        // (src/apps/workers-app.ts), never the wallet's door.
+        // (src/apps/workers-app.ts), never the wallet's door or the public
+        // view's.
         ...(scope === "full"
-          ? { adminServices: { earningsAdmin: earningsAdminDoor, staffAdmin: staffAdminDoor, sphinx }, packageAdminServices: { staffAdmin: staffAdminDoor, sphinx } }
+          ? { adminServices: { earningsAdmin: earningsAdminDoor, staffAdmin: staffAdminDoor, sellingAdmin: sellingAdminDoor, sphinx }, packageAdminServices: { staffAdmin: staffAdminDoor, sphinx } }
           : {}),
         // A worker's step (plans/human-steps.md §5.2, §9.2): the worker's
         // calls of the task store on that call's bag alone. A member's
