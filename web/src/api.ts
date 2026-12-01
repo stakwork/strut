@@ -2148,6 +2148,9 @@ export interface AppListEntry {
   /** The peer the app lives on, for one listed through the read-through
    *  (`listPeerApps`; never on the wire). */
   peer?: string;
+  /** The box's Workers app (src/apps/workers-app.ts), listed to an admin:
+   *  what a waiting run's task opens in. */
+  workers?: true;
 }
 
 /** A page version made live with the versions it locks (plans/app-releases.md). */

@@ -1,17 +1,19 @@
 import { z } from "zod";
-import { defineStep, isFirstParty, type StepContext } from "../../../core.js";
+import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { EARNINGS_BY, checkEarningsQuery, daysBack } from "../../../payments/earnings.js";
+import { adminPage } from "../_admin-door.js";
 
 /**
  * What this server earned from public runs and calls (plans/paid-runs.md §8):
  * `GET /earnings` as a step, for the assistant ("what did we earn this
  * week?") — over `ctx.services.earnings`, reads only; nothing here pays.
  *
- * Under `ctx.app` only a FIRST-PARTY page's call or run, and only for a
- * viewer who is an ADMIN here (`AppRef.admin`): the routes are full scope, so
- * a model-written page, or strut's own page shown to a member, reads none
- * of it. Outside an app it is the run's, as any read step is: a workflow
+ * Under `ctx.app` only a FIRST-PARTY page's call or run, or an installed
+ * package's own admin app's (`AppRef.packageAdmin`: a package's Workers app,
+ * src/apps/workers-app.ts), and only for a viewer who is an ADMIN here
+ * (`AppRef.admin`): the routes are full scope, so a model-written page, or
+ * strut's own page shown to a member, reads none of it. Outside an app it is the run's, as any read step is: a workflow
  * that grants it vouches for whoever may launch it.
  */
 export default defineStep({
@@ -32,8 +34,8 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    if (ctx.app && (!isFirstParty(ctx.app) || ctx.app.admin !== true)) {
-      throw new Error("earnings/read is an admin's read: in an app, only strut's own page shown to an admin of this server may call it (plans/paid-runs.md §8)");
+    if (ctx.app && !adminPage(ctx.app)) {
+      throw new Error("earnings/read is an admin's read: in an app, only an admin's page (strut's own, or a package's own admin app) shown to an admin of this server may call it (plans/paid-runs.md §8)");
     }
     const earnings = (ctx.services as Partial<StrutCapabilities> | undefined)?.earnings;
     if (!earnings) throw new Error("earnings/read needs strut's earnings (ctx.services.earnings); the standard strut server provides them.");

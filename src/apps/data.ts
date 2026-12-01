@@ -33,7 +33,7 @@
  * with no stop) holds the server's event loop, as in the task store.
  */
 import { createHash } from "node:crypto";
-import { createReadStream, chmodSync, existsSync, mkdirSync } from "node:fs";
+import { createReadStream, chmodSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -376,6 +376,12 @@ export interface AppDatabases {
   /** A copy of the app's database as it is now (`VACUUM INTO`), streamed;
    *  the copy is removed once the stream ends. Null when it has none. */
   copy(app: string): Promise<{ stream: Readable; bytes: number } | null>;
+  /** `from`'s database made `to`'s, when `to` has none (./workers-app.ts:
+   *  a package's Workers app taking strut/workers' place): its connection
+   *  closed, then the file and a rollback journal a crash left renamed; in
+   *  memory, the open database handed over. False, with nothing changed,
+   *  when `from` has none or `to` has its own. */
+  move(from: string, to: string): Promise<boolean>;
   /** Closes every file. */
   close(): void;
 }
@@ -448,6 +454,25 @@ export function createAppDatabases(opts: { dataDir?: string; memory?: boolean; n
       const stream = createReadStream(file);
       stream.once("close", () => void rm(dir, { recursive: true, force: true }));
       return { stream, bytes: size };
+    },
+    async move(from, to) {
+      const has = (app: string) => open.has(app) || (!opts.memory && existsSync(fileOf(app)));
+      if (!has(from) || has(to)) return false;
+      const db = open.get(from);
+      if (opts.memory) {
+        open.delete(from);
+        open.set(to, db!);
+        return true;
+      }
+      open.delete(from);
+      const d = await db?.catch(() => null);
+      if (d?.isOpen) d.close();
+      // Synchronous from here: no other call opens either name in between.
+      const src = fileOf(from);
+      const dst = fileOf(to);
+      mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+      for (const suffix of ["", "-journal"]) if (existsSync(src + suffix)) renameSync(src + suffix, dst + suffix);
+      return true;
     },
     close() {
       for (const db of open.values()) {

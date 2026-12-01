@@ -2213,7 +2213,7 @@ components as an app other apps import (`import { RunTimeline } from
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `warnings` (§14.6) only when the active version has some from the last day |
+| GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `warnings` (§14.6) only when the active version has some from the last day |
 | GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads), `stale` (the document is older than the sources, or an imported kit moved), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
 | GET    | `/apps/:name/usage` | what the app's pages cost the server (§14.6): `{ app, since, lastCallAt?, hour, day, minutes, types, warnings }`; 404 for an unknown app |
 | GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet |
@@ -3143,8 +3143,23 @@ versions and usage `403` to anyone else. Strut's UI lists it under Apps to
 an admin, and a waiting run's `task:<id>` (the run overview's "Waiting on",
 a parked step's flyout) opens it on that task; a host (Stadeum) frames
 `?app=strut/workers&solo=1` for a person it signed in as an admin.
-`createStrut({ staff: false })` or `STRUT_HOST_CONFIG`'s `"staff": false`
-seeds nothing. The page is only a face: the routes decide.
+`createStrut({ workersApp: false })` or `STRUT_HOST_CONFIG`'s
+`"workersApp": false` seeds nothing. The page is only a face: the routes
+decide.
+
+Its manifest says `workers: true`: it is the box's WORKERS APP
+(`src/apps/workers-app.ts`) — where Support keeps its tables, what a
+waiting task opens, what the Sphinx daemon's push (naming `strut/workers`,
+or `strut/staff`) reaches — until an installed package's app takes its
+place. That is a package's own `admin: true` app whose `app.yaml` says
+`workers: true`: its install moves strut/workers' database and viewers'
+state into it when it has none of its own (so it carries strut/workers'
+`db/001-support.sql` as it is), strut/workers is deleted, and no boot
+seeds it again. `GET /apps` marks the Workers app `workers: true`. Such a
+page, shown to an admin, is answered by the `staff/*`, `support/*` and
+`earnings/read` steps it grants, as strut/workers is (`AppRef.packageAdmin`;
+its bag holds the staff door and `sphinx`, never the earnings door, and the
+package's own steps see neither).
 
 Six tabs, one a job: **Overview**, **Answers**, **Workers**, **Task
 types**, **Payouts**, **Support**. Every place is a deep link
