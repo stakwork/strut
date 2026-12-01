@@ -241,9 +241,13 @@ cache under `<dataDir>/repos/` isn't mounted in any sandbox, and a worktree's
 keeps a remote's cache in the folder its working copy is in
 (`<root>/.git-cache/<host>/<owner>/<name>.git`, `cacheFor`): the job's for a
 kept copy, the run's otherwise (removed with the working copy at the run's
-end). A job's first checkout clones from the remote; later ones fetch. The
-job sweep and `DELETE /jobs/:id` remove such a cache with its working copy
-and run no git on it (`removeJobRepo`), in strut's own container.
+end). A job's first checkout clones from the remote; later ones fetch.
+The sandbox writes that folder, so any folder on the way to a cache may be
+a link it left, and strut follows none (the link rule, §2.3): git, in the
+sandbox, makes the cache and its folders (`fetchCache`'s `sandboxRoot`),
+and the job sweep and `DELETE /jobs/:id` remove the working copy and the
+whole `.git-cache` folder, both right in the job's folder, with no git
+(`removeJobRepo`), in strut's own container.
 `git/push` takes a working copy whose cache is there. A kept working copy
 made in `local` mode points at the shared cache, and fails in container
 mode until the sweep removes it.

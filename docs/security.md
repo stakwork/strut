@@ -934,6 +934,11 @@ so the check and the open are two calls.
   shots, walkthroughs and captcha rounds.
 - A `human` step's files (src/tasks/files.ts), and a work's files
   (src/work.ts).
+- `git/checkout`'s cache in container mode, `<root>/.git-cache/…`, without
+  `pathInside`: strut opens no path in it. git, in the sandbox, makes it
+  (`fetchCache`), and strut removes only the working copy and `.git-cache`,
+  which are right in the folder (`removeJobRepo`), so it has no link to
+  follow, and no swap to race.
 
 ## Files
 

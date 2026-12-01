@@ -41,7 +41,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { postCallback } from "./callback.js";
 import { roomsFor } from "./rooms.js";
@@ -1118,22 +1118,27 @@ export function jobTtlMs(): number {
   return Number.isFinite(days) && days > 0 ? days * 86_400_000 : 0;
 }
 
+/** Where container mode keeps a job's or a run's git caches, in its own
+ *  folder (git/checkout's `cacheFor`): `<root>/.git-cache/<host>/<owner>/<name>.git`. */
+export const SANDBOX_CACHE_DIR = ".git-cache";
+
 /** Remove one of a job's working copies: the worktree from its cache (when
  *  the cache still exists), then the directory. Under the cache's lock, so
- *  a checkout of the same repository never interleaves. A cache in the
- *  job's own folder (container mode, git/checkout's `cacheFor`) goes with
- *  it, and no git runs: its config is the sandbox's to write, and this runs
- *  in strut's own container (plans/agent-containers.md §4). */
+ *  a checkout of the same repository never interleaves.
+ *
+ *  A cache in the job's own folder (container mode) is the sandbox's to
+ *  write: any folder on the way to it may be a link it left, and its config
+ *  may run anything. So strut runs no git there, and removes only what is
+ *  right in the job's folder: the working copy and the whole cache folder,
+ *  `SANDBOX_CACHE_DIR`. `rm` takes a link there away and never follows it
+ *  (plans/agent-containers.md §2.3, §4). Every cache of the job goes at
+ *  once: the sweep and a delete remove all its working copies. */
 export async function removeJobRepo(shell: ShellCapability, dir: string, cache: string): Promise<void> {
   const root = dirname(dir);
   if (cache.startsWith(root + sep)) {
     await withLock(cache, async () => {
       await rm(dir, { recursive: true, force: true });
-      await rm(cache, { recursive: true, force: true });
-      // The folders it was in, while empty, so an emptied job can go.
-      for (let d = dirname(cache); d !== root && d.startsWith(root + sep); d = dirname(d)) {
-        if (!(await rmdir(d).then(() => true, () => false))) break;
-      }
+      await rm(join(root, SANDBOX_CACHE_DIR), { recursive: true, force: true });
     });
     return;
   }

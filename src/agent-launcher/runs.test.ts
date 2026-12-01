@@ -1,6 +1,7 @@
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ import { jobRoot, removeJobRepo } from "../jobs.js";
 import { RunController } from "../run-control.js";
 import { runWorkflow } from "../runner.js";
 import { startLocal, type SandboxFor } from "../shell.js";
-import { cacheFor, cachePath, parseRepo } from "../steps/lib/git/_shared.js";
+import { cacheFor, cachePath, fetchCache, parseRepo } from "../steps/lib/git/_shared.js";
 import { createRegistry } from "../steps/registry.js";
 import { MemoryRunStore } from "../store.js";
 import type { Launcher } from "./launcher.js";
@@ -289,6 +290,110 @@ describe("git in container mode", () => {
       assert.equal(existsSync(join(root, "strut")), false);
       assert.equal(existsSync(join(root, ".git-cache")), false, "its empty folders go too");
       assert.equal(existsSync(join(root, "notes.md")), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** A shell that runs nothing and records what it was asked. */
+  const recording = () => {
+    const calls: Array<{ args: string[]; cwd: string }> = [];
+    const shell: ShellCapability = async (req) => (
+      calls.push({ args: req.args ?? [], cwd: req.cwd ?? "" }),
+      { code: 0, signal: null, stdout: "", stderr: "", truncated: false, timedOut: false, durationMs: 0 }
+    );
+    return { calls, shell };
+  };
+
+  it("the sweep follows no link the sandbox left on the way to a cache, or in a working copy's place", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-git-"));
+    try {
+      const root = join(dir, "jobs", "review");
+      // What the links lead to: another job's cache, strut's own files.
+      const elsewhere = join(dir, "elsewhere");
+      mkdirSync(join(elsewhere, "strut.git"), { recursive: true });
+      writeFileSync(join(elsewhere, "strut.git", "HEAD"), "ref: refs/heads/main\n");
+      mkdirSync(join(elsewhere, "copy"));
+      writeFileSync(join(elsewhere, "copy", "keep.md"), "kept\n");
+      mkdirSync(join(root, ".git-cache", "github.com"), { recursive: true });
+      symlinkSync(elsewhere, join(root, ".git-cache", "github.com", "stakwork"));
+      symlinkSync(join(elsewhere, "copy"), join(root, "strut"));
+      const { calls, shell } = recording();
+      await removeJobRepo(shell, join(root, "strut"), join(root, ".git-cache", "github.com", "stakwork", "strut.git"));
+      assert.deepEqual(calls, []);
+      assert.equal(existsSync(join(elsewhere, "strut.git", "HEAD")), true, "the cache a link leads to stays");
+      assert.equal(existsSync(join(elsewhere, "copy", "keep.md")), true, "what the working copy's link leads to stays");
+      assert.throws(() => lstatSync(join(root, ".git-cache")), /ENOENT/);
+      assert.throws(() => lstatSync(join(root, "strut")), /ENOENT/, "the link itself goes");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("git, in the sandbox, makes the cache: strut opens nothing on the way to it, where the sandbox may have left a link", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-git-"));
+    try {
+      const root = join(dir, "jobs", "review");
+      // No HEAD: strut's own clean-up of a half-made cache would remove it.
+      const elsewhere = join(dir, "elsewhere");
+      mkdirSync(join(elsewhere, "strut.git"), { recursive: true });
+      writeFileSync(join(elsewhere, "strut.git", "notes.md"), "not a cache\n");
+      mkdirSync(join(root, ".git-cache", "github.com"), { recursive: true });
+      symlinkSync(elsewhere, join(root, ".git-cache", "github.com", "stakwork"));
+      const cache = join(root, ".git-cache", "github.com", "stakwork", "strut.git");
+      const { calls, shell } = recording();
+      await fetchCache(shell, cache, "https://github.com/stakwork/strut", {}, root);
+      assert.equal(existsSync(join(elsewhere, "strut.git", "notes.md")), true);
+      assert.deepEqual(readdirSync(elsewhere), ["strut.git"]);
+      assert.deepEqual(calls[0]!.args.slice(-4), ["init", "--bare", "--quiet", cache]);
+      assert.equal(calls[0]!.cwd, root);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a kept checkout through the run's sandbox: its cache is made in the job's folder, and the next run fetches into it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-runs-git-"));
+    try {
+      const sh = (args: string[], cwd: string) => {
+        const r = spawnSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+        if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      const origin = join(dir, "origin");
+      mkdirSync(origin);
+      sh(["init", "-q", "-b", "main"], origin);
+      writeFileSync(join(origin, "README.md"), "# hello\n");
+      sh(["add", "-A"], origin);
+      sh(["commit", "-q", "-m", "init"], origin);
+      const url = `file://${origin}`;
+
+      const settings = launcherSettings(join(dir, "data"), {});
+      const fake = fakeLauncher();
+      const registry = await createRegistry([]);
+      const services = {
+        shell: shellCapability(),
+        artifacts: fileArtifactsCapability(join(settings.dataDir, "artifacts")),
+        dataDir: settings.dataDir,
+        sandboxFor: sandboxRule(fake.launcher, settings),
+      };
+      const co = flow("co", { input: z.any(), steps: [step("co", "git/checkout", { repo: url, workdir: "j" })] });
+      const root = jobRoot(settings.dataDir, "j");
+      const cache = cacheFor({ sandbox: { folders: [], sockets: "" } } as never, settings.dataDir, root, parseRepo(url));
+
+      const first = await runWorkflow(co, {}, registry, { services, job: "j" });
+      assert.equal(first.status, "success", JSON.stringify(first));
+      assert.equal(existsSync(join(cache, "HEAD")), true);
+      assert.equal(existsSync(join(root, "origin", "README.md")), true);
+      assert.ok(fake.started.length > 0 && fake.started.every((s) => s.run === first.runId), "every git command in the run's sandbox");
+      assert.ok(fake.started.some((s) => s.cmd === "git" && s.cwd === root), "git init, in the job's folder");
+
+      writeFileSync(join(origin, "more.md"), "more\n");
+      sh(["add", "-A"], origin);
+      sh(["commit", "-q", "-m", "more"], origin);
+      const second = await runWorkflow(co, {}, registry, { services, job: "j" });
+      assert.equal(second.status, "success", JSON.stringify(second));
+      assert.equal(sh(["--git-dir", cache, "rev-parse", "refs/remotes/origin/main"], dir), sh(["rev-parse", "HEAD"], origin));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

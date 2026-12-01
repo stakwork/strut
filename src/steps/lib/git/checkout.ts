@@ -5,9 +5,8 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import { shellCapability, type StrutCapabilities } from "../../../capabilities.js";
 import { idProblem } from "../../../session-store.js";
-import { holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
+import { SANDBOX_CACHE_DIR, holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
 import {
-  SANDBOX_CACHE_DIR,
   cacheFor,
   cancelSignal,
   commitOf,
@@ -143,7 +142,7 @@ export default defineStep({
     try {
       return await withLock(cacheDir, async () => {
         const o = { ...access, timeoutMs: cfg.timeoutMs, signal: cancel.signal };
-        await fetchCache(shell, cacheDir, r.url, o);
+        await fetchCache(shell, cacheDir, r.url, o, ctx.sandbox ? wtRoot : undefined);
         await ctx.control?.checkpoint();
 
         const branch = await remoteDefaultBranch(shell, cacheDir, o);

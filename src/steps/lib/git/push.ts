@@ -3,8 +3,8 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { ShellCapability, StrutCapabilities } from "../../../capabilities.js";
-import { jobRoot } from "../../../jobs.js";
-import { SANDBOX_CACHE_DIR, cancelSignal, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
+import { SANDBOX_CACHE_DIR, jobRoot } from "../../../jobs.js";
+import { cancelSignal, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
 
 const EXAMPLE = `- id: push
   type: git/push

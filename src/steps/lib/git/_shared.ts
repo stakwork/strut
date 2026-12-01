@@ -25,10 +25,9 @@ import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { StepContext } from "../../../core.js";
-import { withLock } from "../../../jobs.js";
+import { SANDBOX_CACHE_DIR, withLock } from "../../../jobs.js";
 import { gitLocalOf, gitTokens, gitVia, shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability, type ShellResult, type StrutCapabilities } from "../../../capabilities.js";
 import { tokenHost } from "../../../git-hosts.js";
-import { handToSandbox } from "../../../agent-launcher/runs.js";
 
 // One writer per cache: the same in-process lock the job directory uses
 // (jobs.ts) — two runs of one repository fetch and add worktrees one after
@@ -136,16 +135,13 @@ export function cachePath(dataDir: string, r: RepoRef): string {
   return join(dataDir, "repos", r.host, r.owner, `${r.name}.git`);
 }
 
-/** Where a run's sandbox keeps a remote's cache: in the folder the working
- *  copy is made in (`<root>/.git-cache/<host>/<owner>/<name>.git`). */
-export const SANDBOX_CACHE_DIR = ".git-cache";
-
 /** The cache git/checkout uses for `r`, its working copy made in `root`:
  *  the shared one under `<dataDir>/repos/`, or, in container mode, one in
- *  `root` itself. There git runs in the run's sandbox, which mounts `root`
- *  and nothing of strut's own, and a worktree's `.git` points at its cache.
- *  A cache two people's runs shared would also let one plant a hook that
- *  runs in the other's (plans/agent-containers.md §4). */
+ *  `root` itself (`<root>/.git-cache/<host>/<owner>/<name>.git`). There git
+ *  runs in the run's sandbox, which mounts `root` and nothing of strut's
+ *  own, and a worktree's `.git` points at its cache. A cache two people's
+ *  runs shared would also let one plant a hook that runs in the other's
+ *  (plans/agent-containers.md §4). */
 export function cacheFor(ctx: GitCtx, dataDir: string, root: string, r: RepoRef): string {
   return ctx.sandbox ? join(root, SANDBOX_CACHE_DIR, r.host, r.owner, `${r.name}.git`) : cachePath(dataDir, r);
 }
@@ -314,12 +310,20 @@ async function trackRemoteBranches(shell: ShellCapability, cacheDir: string, url
 /** Make the credential-free bare cache for `url` when it is not there (or
  *  move an old one over), then fetch the remote's branches into `origin/*`
  *  and its tags. `--prune` drops what the remote deleted — under origin/,
- *  never a branch an agent made. Run it under the cache's lock. */
-export async function fetchCache(shell: ShellCapability, cacheDir: string, url: string, o: Omit<GitOpts, "cwd">): Promise<void> {
-  // In container mode git, in the run's sandbox, makes the cache in it.
-  const made = await mkdir(dirname(cacheDir), { recursive: true });
-  if (made) await handToSandbox(made);
-  if (!existsSync(join(cacheDir, "HEAD"))) {
+ *  never a branch an agent made. Run it under the cache's lock.
+ *
+ *  `sandboxRoot`: container mode, where the cache is in that folder
+ *  (`cacheFor`), which the run's sandbox writes, so any folder on the way
+ *  to the cache may be a link it left. strut then opens nothing there
+ *  itself: git, in the sandbox, makes the cache and its folders, and
+ *  `git init` on a cache that is there keeps it (plans/agent-containers.md
+ *  §2.3, §4). */
+export async function fetchCache(shell: ShellCapability, cacheDir: string, url: string, o: Omit<GitOpts, "cwd">, sandboxRoot?: string): Promise<void> {
+  if (sandboxRoot !== undefined) {
+    await gitOk(shell, ["init", "--bare", "--quiet", cacheDir], { cwd: sandboxRoot, ...o });
+    await trackRemoteBranches(shell, cacheDir, url, o);
+  } else if (!existsSync(join(cacheDir, "HEAD"))) {
+    await mkdir(dirname(cacheDir), { recursive: true });
     await rm(cacheDir, { recursive: true, force: true }); // a half-made cache
     await gitOk(shell, ["init", "--bare", "--quiet", cacheDir], { cwd: dirname(cacheDir), ...o });
     await gitOk(shell, ["remote", "add", "origin", url], { cwd: cacheDir, ...o }); // fetches into TRACKING
