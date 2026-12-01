@@ -3089,6 +3089,25 @@ is an accepted `remote/buy-credit` proposal (§17, `plans/paid-runs.md`
 `?app=strut/earnings&solo=1`; `createStrut({ earnings: false })` or
 `STRUT_HOST_CONFIG`'s `earnings: false` seeds nothing.
 
+**`strut/selling`**, its companion (`src/apps/selling/`,
+`src/apps/selling-seed.ts`, seeded and turned off with it): what anyone may
+run here and for how much (§17.1's `runnable`), for the same host — Stadeum
+frames it on its Publishing page. Each workflow anyone may run shows its
+price per run and nothing else (empty: free); ⇄ adds a charge for usage
+(base + markup × cost), setting the per-run cap that needs; the row's
+settings hold the markup, the per-run and daily caps, the credit a buyer
+needs (derived), what a buyer gets back (`results`), files
+(`attachments`), whether anyone sees how it is built and its past runs, what
+running it reaches and what it earned; a switch makes it public or not, and
+"Make a workflow public" picks one, saying first when strangers' runs would
+act or run code. Who may sign in (`visitors`) is one card. Edits gather in
+a draft of the record, saved whole. Its steps, `selling/view`
+(`GET /public-view`), `selling/save` (`PUT /public-view`), `selling/item`
+(`GET /public-view/runnable?workflow=`) and `selling/workflows`
+(`GET /workflows`, names and descriptions), go through an admin door of
+their own as `earnings/*` do; it reads the books with `earnings/read` and
+the wallet with `earnings/wallet`.
+
 **Admin-only.** `admin: true` in an `app.yaml` makes an app an admin's:
 `GET /apps` lists it (with `admin: true`) only to FULL scope — the
 deployment key, an admin's session (`POST /auth/ticket { actor, role:
@@ -3098,7 +3117,7 @@ version's files (`GET /apps/:name/:version/files[/…]`) answer those `403`.
 A file read by the version's FILE TOKEN (`?t=`) is served as for any app:
 only a full-scope listing mints one, and the framed document is read with
 it. The flag hides the app; what it may DO is its grants and its steps'
-own checks. `strut/earnings` and `strut/workers` (§14.15) say it; their
+own checks. `strut/earnings`, `strut/selling` and `strut/workers` (§14.15) say it; their
 usage (`GET /apps/:name/usage`, §14.6) is an admin's too. A PACKAGE's
 `admin: true` app — its version installed by the package, under its
 prefix — shown on a full-scope connection gets the admin's scope for that
