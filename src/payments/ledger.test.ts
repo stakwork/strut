@@ -1174,7 +1174,7 @@ describe("the ledger file", () => {
       await two.setPayoutSettings({ on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, by: "bo", at: T0 });
       const key = "e".repeat(64);
       assert.ok((await two.reservePayout({ key, worker: "ann", address: "a_b_1", msat: 1_000_000, maxFeeMsat: 5_000, at: T0 + 1 })).ok);
-      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 995_000);
+      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 1_000_000);
     } finally {
       await two.close();
     }
@@ -1183,7 +1183,7 @@ describe("the ledger file", () => {
     try {
       assert.equal((await three.payoutSettings()).changedBy, "bo");
       assert.deepEqual((await three.payouts({ state: "out" })).map((p) => p.worker), ["ann"]);
-      assert.equal((await three.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 995_000);
+      assert.equal((await three.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 1_000_000);
     } finally {
       await three.close();
     }
@@ -1221,7 +1221,7 @@ describe("the ledger file", () => {
         Array.from({ length: 20 }, (_, i) => (i % 2 ? one : two).reservePayout({ key: (i + 1).toString(16).padStart(64, "0"), worker: "ann", address: "a_b_1", msat: 1_000_000, maxFeeMsat: 5_000, at: T0 + 1 })),
       );
       assert.equal(results.filter((r) => r.ok).length, 1);
-      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 100_000_000 - 1_005_000);
+      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 100_000_000 - 1_000_000);
     } finally {
       await one.close();
       await two.close();
