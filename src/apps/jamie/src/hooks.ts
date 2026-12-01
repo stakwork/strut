@@ -183,12 +183,12 @@ export function useConcepts(query: string | null) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; files?: readonly File[] }) => {
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; effort?: string; files?: readonly File[] }) => {
       const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
         input: { prompt: v.prompt, session: v.session, context: v.context },
-        ...modelParams(v.model ?? ""),
+        ...modelParams(v.model ?? "", v.effort ?? ""),
         ...(attachments ? { attachments } : {}),
       });
     },

@@ -8812,8 +8812,9 @@ export async function createStrut<TServices = unknown>(
       principal ??= await principalFor(flow.name, isPublic ? undefined : extra?.actor);
       // Once who pays is known: an automation's turn is its owner's. On
       // record before the run starts.
+      let effort: string | undefined;
       if (conversation) {
-        await conversations
+        effort = await conversations
           .launched(conversation, {
             runId,
             workflow: flow.name,
@@ -8822,15 +8823,28 @@ export async function createStrut<TServices = unknown>(
             ...(extra?.wake ? { wake: true } : {}),
             prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
+            reasoning: body.params?.["reasoning"],
           })
-          .catch((err) => console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err));
+          .catch((err) => {
+            console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err);
+            return undefined;
+          });
+      } else {
+        // A job run of a conversation: one its turn started
+        // (`startedBy.session`), or a job turn that wakes it (`conversation`).
+        const of = body.conversation ?? extra?.startedBy?.session;
+        if (of && !outsideConversations(of) && !idProblem(of)) effort = (await conversations.record(of).catch(() => null))?.reasoning;
       }
+      // The conversation's EFFORT (`ConversationRecord.reasoning`), chosen by
+      // its first turn: every run of it with a `reasoning` knob runs at it,
+      // whatever its launch sends — the lock is the server's, not the page's.
+      const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
       return runWorkflow(flow, body.input ?? {}, registry, {
         runId,
         store,
         workspace,
         services: bag,
-        params: body.params,
+        params,
         settings: body.settings,
         paramOverrides: body.paramOverrides,
         controller,

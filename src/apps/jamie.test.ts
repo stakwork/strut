@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, NOT_SHARED_NOTICE, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -170,6 +170,15 @@ describe("strut/jamie — the pure parts", () => {
     // What a message and a card's job turn carry: the pick, or nothing.
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5"), { params: { model: "anthropic/claude-opus-5-5" } });
     assert.deepEqual(modelParams(""), {}, "Default: the workflow's own model");
+    // A conversation's first message carries its effort; later ones none (locked).
+    assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
+    assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
+    assert.ok(!EFFORTS.some((e) => e.value === "none"), "never none: the default models cannot turn thinking off");
+    assert.ok(EFFORTS.some((e) => e.value === DEFAULT_EFFORT));
+    assert.equal(effortLocked(true, undefined), false, "a new chat picks");
+    assert.equal(effortLocked(false, 0), false, "a conversation with no turn yet picks");
+    assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
+    assert.equal(effortLocked(false, undefined), true, "locked while it is read");
   });
 
   it("where a deliverable shows: what strut/views draws inline, the rest handed to the host", () => {
@@ -732,8 +741,13 @@ describe("strut/jamie — its steps, as its viewer", () => {
 
   it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {
     const alice = page(JAMIE_APP, "alice");
+    // A launch answers before its run's first event lands: run/get waits on the run, then its log has `run.start`.
+    const startOf = async (runId: string) => {
+      await alice.ok("run/get", { workflow: "job", runId, wait: 20_000 });
+      return (await alice.ok("run/events", { workflow: "job", runId })).find((e: any) => e.type === "run.start");
+    };
     const { runId } = await alice.ok("run/launch", { workflow: "job", job: "alice-j1", input: { prompt: "[captcha-answer] {}" }, conversation: "alice/c1" });
-    const start = (await alice.ok("run/events", { workflow: "job", runId })).find((e: any) => e.type === "run.start");
+    const start = await startOf(runId);
     assert.deepEqual([start.conversation, start.job, start.wakeAsked], ["alice/c1", "alice-j1", true]);
     assert.match((await alice.call("run/launch", { workflow: "job", job: "alice-j2", input: { prompt: "x" }, conversation: "bob/c1" })).error!, /conversation_not_yours: "bob\/c1"/);
     // A conversation she took a turn in under a bare id (a Hive one: launched with the key) is hers to name (plans/jamie-app.md §2.2).
@@ -746,7 +760,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const hiveRun = ((await hive.json()) as { runId: string }).runId;
     assert.equal((await alice.ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId: hiveRun, wait: 20_000 })).status, "success");
     const named = await alice.ok("run/launch", { workflow: "job", job: "alice-j3", input: { prompt: "x" }, conversation: "c-hive-1" });
-    assert.equal((await alice.ok("run/events", { workflow: "job", runId: named.runId })).find((e: any) => e.type === "run.start").conversation, "c-hive-1");
+    assert.equal((await startOf(named.runId)).conversation, "c-hive-1");
     assert.match((await page(JAMIE_APP, "bob").call("run/launch", { workflow: "job", job: "bob-j1", input: { prompt: "x" }, conversation: "c-hive-1" })).error!, /conversation_not_yours/, "never one bob had no turn in");
     assert.match((await alice.call("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "x", session: "alice/c3" }, conversation: "alice/c1" })).error!, /a JOB turn belongs to/);
 

@@ -222,13 +222,36 @@ export function sentModel(pick: string, catalog: ModelCatalog | undefined): stri
   return catalog.models.some((m) => m.available && m.name === pick) ? pick : "";
 }
 
-/** What a turn the page launches carries for its model: `{ params: { model }
- *  }`, or nothing for Default. A person's message and the job turns the cards
- *  send (Fix, a captcha's answer, a stored secret) alike — and the jobs a
- *  message starts get its model from strut — so a conversation and its jobs
- *  run on one model. */
-export function modelParams(model: string): { params?: { model: string } } {
-  return model ? { params: { model } } : {};
+/** What a turn the page launches carries: `{ params: { model, reasoning }
+ *  }`, each when set — no model for Default, and an effort only on a
+ *  conversation's first message (`effortLocked`). A person's message and the
+ *  job turns the cards send (Fix, a captcha's answer, a stored secret) alike
+ *  — and the jobs a message starts get its model from strut — so a
+ *  conversation and its jobs run on one model. */
+export function modelParams(model: string, effort = ""): { params?: { model?: string; reasoning?: string } } {
+  const params = { ...(model ? { model } : {}), ...(effort ? { reasoning: effort } : {}) };
+  return Object.keys(params).length ? { params } : {};
+}
+
+// ── the composer's effort picker ───────────────────────────────────────────
+
+/** The efforts a conversation may run at (strut's `CONVERSATION_EFFORTS`):
+ *  how hard the model thinks before each call. Never `none`: the default
+ *  models cannot turn thinking off. */
+export const EFFORTS: ReadonlyArray<{ value: string; name: string }> = [
+  { value: "low", name: "Low" },
+  { value: "medium", name: "Medium" },
+  { value: "high", name: "High" },
+  { value: "xhigh", name: "Extra high" },
+];
+/** A new conversation's, and the one a conversation from before efforts runs at. */
+export const DEFAULT_EFFORT = "medium";
+
+/** The effort is a conversation's, chosen with its first message and fixed
+ *  after (strut holds it to that too): locked once it has a turn, and while
+ *  an open conversation is still being read. */
+export function effortLocked(draft: boolean, turns: number | undefined): boolean {
+  return !draft && turns !== 0;
 }
 
 /** Where a host's conversation is continued, as a person reads it: a Sphinx

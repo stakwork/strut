@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { ADMINS_READ, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { ADMINS_READ, DEFAULT_EFFORT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, WakeMark } from "../lib/types";
 import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -72,6 +72,12 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const [pinned, setPinned] = useState(true);
 
   useEffect(() => setRefusal(null), [session]);
+  // The conversation's effort: picked before its first message, then its own.
+  // Until the view loads, the pick stands (a chat just sent from a draft).
+  const [effortPick, setEffortPick] = useState(DEFAULT_EFFORT);
+  useEffect(() => setEffortPick(DEFAULT_EFFORT), [session]);
+  const effortFixed = effortLocked(draft, conv.view?.conversation.turns);
+  const effort = effortFixed && conv.view ? (conv.view.conversation.reasoning ?? DEFAULT_EFFORT) : effortPick;
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
@@ -138,6 +144,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         prompt: text || (files.length ? "See the attached files." : ""),
         context: turnContext(new Date(), host.timeZone),
         ...(model ? { model } : {}),
+        ...(effortFixed ? {} : { effort }),
         files,
       });
       if (draft) onStarted(session);
@@ -247,6 +254,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
               disabled={!session}
               sending={send.isPending}
               onSend={onSend}
+              effort={{ value: effort, onChange: effortFixed ? undefined : setEffortPick }}
               running={running ? { stopping: stop.isPending, onStop: () => stop.mutate({ workflow: running.workflow, runId: running.runId }) } : null}
             />
           )}
