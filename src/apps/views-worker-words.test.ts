@@ -8,20 +8,19 @@ describe("worker words", () => {
   });
 
   it("withdraw confirmation and status copy parameterize destination by host wallet name, defaulting to Peel (EN + ES)", () => {
-    const a = { balance: "5,000 sats", fee: "25 sats", receive: "4,975 sats" };
     assert.equal(WORKER_WORDS.en.withdrawConfirmTitle, "Withdraw your balance?");
     assert.equal(WORKER_WORDS.es.withdrawConfirmTitle, "¿Retirar tu saldo?");
 
     assert.equal(
-      WORKER_WORDS.en.withdrawConfirmBody(a, "Sphinx"),
-      "You're withdrawing your balance minus a routing fee: 5,000 sats less up to 25 sats. You'll receive 4,975 sats in your Sphinx balance. Whatever the fee doesn't use stays in your balance.",
+      WORKER_WORDS.en.withdrawConfirmBody("5,000 sats", "Sphinx"),
+      "You're withdrawing your whole balance, 5,000 sats, to your Sphinx balance. You'll receive all of it minus any routing fee, which is usually none.",
     );
-    assert.match(WORKER_WORDS.en.withdrawConfirmBody(a), /in your Peel balance/);
+    assert.match(WORKER_WORDS.en.withdrawConfirmBody("5,000 sats"), /to your Peel balance/);
     assert.equal(
-      WORKER_WORDS.es.withdrawConfirmBody(a, "Sphinx"),
-      "Vas a retirar tu saldo menos una comisión de enrutamiento: 5,000 sats menos hasta 25 sats. Recibirás 4,975 sats en tu saldo de Sphinx. Lo que la comisión no use se queda en tu saldo.",
+      WORKER_WORDS.es.withdrawConfirmBody("5,000 sats", "Sphinx"),
+      "Vas a retirar todo tu saldo, 5,000 sats, a tu saldo de Sphinx. Recibirás todo menos la comisión de enrutamiento, que normalmente es ninguna.",
     );
-    assert.match(WORKER_WORDS.es.withdrawConfirmBody(a), /saldo de Peel/);
+    assert.match(WORKER_WORDS.es.withdrawConfirmBody("5,000 sats"), /saldo de Peel/);
 
     assert.equal(WORKER_WORDS.en.withdrawSent("Sphinx"), "Sent to your Sphinx balance.");
     assert.equal(WORKER_WORDS.en.withdrawSent(), "Sent to your Peel balance.");

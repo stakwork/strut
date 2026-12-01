@@ -8,14 +8,6 @@ import type { AnswerIssue, Lang } from "@strut/kit/folds";
 // What a task type says — its ask, its fields' titles, its choices — is the
 // admin's, in the language they wrote it in, and never here.
 
-/** What a withdrawal's confirmation says, each already formatted: the whole
- *  balance, the most a routing fee may take of it, and what is sent. */
-export interface WithdrawAmounts {
-  balance: string;
-  fee: string;
-  receive: string;
-}
-
 const en = {
   // The page.
   title: "Tasks",
@@ -50,8 +42,8 @@ const en = {
   withdrawing: "Withdrawing…",
   cancel: "Cancel",
   withdrawConfirmTitle: "Withdraw your balance?",
-  withdrawConfirmBody: (a: WithdrawAmounts, wallet?: string) =>
-    `You're withdrawing your balance minus a routing fee: ${a.balance} less up to ${a.fee}. You'll receive ${a.receive} in your ${wallet || "Peel"} balance. Whatever the fee doesn't use stays in your balance.`,
+  withdrawConfirmBody: (sats: string, wallet?: string) =>
+    `You're withdrawing your whole balance, ${sats}, to your ${wallet || "Peel"} balance. You'll receive all of it minus any routing fee, which is usually none.`,
   withdrawSent: (wallet?: string) => `Sent to your ${wallet || "Peel"} balance.`,
   withdrawPending: (wallet?: string) => `On its way to your ${wallet || "Peel"} balance.`,
   withdrawFailed: "The withdrawal failed. Your sats are back in your balance.",
@@ -191,8 +183,8 @@ const es: WorkerWords = {
   withdrawing: "Retirando…",
   cancel: "Cancelar",
   withdrawConfirmTitle: "¿Retirar tu saldo?",
-  withdrawConfirmBody: (a, wallet) =>
-    `Vas a retirar tu saldo menos una comisión de enrutamiento: ${a.balance} menos hasta ${a.fee}. Recibirás ${a.receive} en tu saldo de ${wallet || "Peel"}. Lo que la comisión no use se queda en tu saldo.`,
+  withdrawConfirmBody: (sats, wallet) =>
+    `Vas a retirar todo tu saldo, ${sats}, a tu saldo de ${wallet || "Peel"}. Recibirás todo menos la comisión de enrutamiento, que normalmente es ninguna.`,
   withdrawSent: (wallet) => `Enviado a tu saldo de ${wallet || "Peel"}.`,
   withdrawPending: (wallet) => `Va en camino a tu saldo de ${wallet || "Peel"}.`,
   withdrawFailed: "El retiro falló. Tus sats volvieron a tu saldo.",

@@ -19,13 +19,15 @@
  *    `wallet_short`; a balance that cannot be read refuses
  *    (`wallet_unavailable`). A short wallet refuses every worker alike.
  * 4. The ledger's reserve (`reservePayout`), one guarded transaction: the
- *    switch again, the minimum, one payout on its way, `msat + maxFeeMsat`
- *    in what is withdrawable now, the worker's and the server's day.
+ *    switch again, the minimum, one payout on its way, `msat` in what is
+ *    withdrawable now, the worker's and the server's day.
  *
  * Then the keysend goes through `withdrawals.keysend`, as an admin's send
  * goes through `withdraw`: kept on file, read, resolved, and booked through
- * the ledger's hooks. The worker pays the routing fee, at most its cap
- * (`defaultMaxFeeMsat`), so a payout leaves the wallet's cover as it was.
+ * the ledger's hooks. A withdrawal is all of the balance: the routing fee, at
+ * most its cap (`defaultMaxFeeMsat`), is charged to what the worker has left
+ * (nothing, then) and otherwise covered by the wallet, which step 3 makes sure
+ * can afford it.
  *
  * Never on a services bag: createStrut hands it to the task service
  * (`deps.payouts`), whose worker's `withdraw` counts the call against the
@@ -227,7 +229,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       payouts_off: "withdrawing is turned off on this server",
       below_minimum: `the least one withdrawal may ask is ${sats(o.settings.minSats * 1000)}.${max}`,
       payout_out: `your withdrawal of ${sats(out?.msat ?? 0)} (payout ${out?.key ?? "?"}) is still on its way: one at a time${out?.stale ? "; it is over a day old, so it is being cancelled, and staff look at it if the wallet cannot say" : ""}`,
-      over_balance: `${sats(o.msat)} and a fee of up to ${sats(o.maxFeeMsat)} is more than you may withdraw now.${max}`,
+      over_balance: `${sats(o.msat)} is more than you may withdraw now.${max}`,
       over_worker_day: `that is over what one worker may withdraw in a day here.${max}`,
       over_server_day: `that is over what this server pays workers in a day.${max}`,
     };
@@ -268,12 +270,15 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const balance = await walletBalanceMsat(deps.lightning(), balanceMs);
       if (balance === undefined) throw new PayoutError("wallet_unavailable", "this server's wallet did not say what it holds: nothing is paid while that is not known");
       const owed = await ledger.owedToWorkers({ now: at });
-      if (balance < owed.owedMsat) {
-        throw new PayoutError("wallet_short", "this server's wallet holds less than its workers are owed: withdrawals wait until it is topped up");
+      // A worker withdrawing everything has nothing left to pay the routing fee
+      // from, so the wallet covers it: it must hold what workers are owed AND
+      // the most that fee may be, or the payout would leave it short.
+      const maxFeeMsat = defaultMaxFeeMsat(msat);
+      if (balance < owed.owedMsat + maxFeeMsat) {
+        throw new PayoutError("wallet_short", "this server's wallet holds less than its workers are owed, with room for a routing fee: withdrawals wait until it is topped up");
       }
       // 4. The reserve: the switch again, the minimum, one on its way, the
       // balance, the day's caps — and the payout is out of the balance.
-      const maxFeeMsat = defaultMaxFeeMsat(msat);
       const key = newKey();
       const r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, at });
       if (!r.ok) throw refusal(r.reason, { msat, maxFeeMsat, maxMsat: r.maxMsat, settings: r.settings, ...(r.out ? { out: r.out } : {}) });

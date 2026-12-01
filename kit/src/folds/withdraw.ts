@@ -22,36 +22,26 @@ export type WithdrawState =
   /** Nothing to withdraw, or a server that says nothing of payouts: no Withdraw, nothing said. */
   | { kind: "none" }
   /** A Withdraw-all for `maxMsat`, the most one may ask now: the whole balance
-   *  less the routing-fee headroom (`feeMsat`, at most), which is held while the
-   *  payment goes and only what the route really charged is taken. */
-  | { kind: "ready"; maxMsat: number; feeMsat: number }
+   *  (under the day's caps). No routing fee is held back: it is charged to what
+   *  is left, if anything, and else covered by the server's wallet. */
+  | { kind: "ready"; maxMsat: number }
   /** A withdrawal of `msat` on its way: none other until it lands. */
   | { kind: "out"; msat: number }
-  /** Something to withdraw, and why it can't go now; `minMsat` and `feeMsat` say the minimum when `below_min`. */
-  | { kind: "blocked"; why: WithdrawBlock; minMsat: number; feeMsat: number };
-
-/** The routing-fee cap a withdrawal is paid with: the Sphinx LSP's own limit,
- *  0.5% or 5 sats when that is more. The same figure as
- *  src/payments/fee.ts `defaultMaxFeeMsat` (a test holds them equal), which a
- *  page can't import. */
-export function withdrawFeeMsat(msat: number): number {
-  return Math.max(5000, Math.floor(msat * 0.005));
-}
+  /** Something to withdraw, and why it can't go now; `minMsat` says the minimum when `below_min`. */
+  | { kind: "blocked"; why: WithdrawBlock; minMsat: number };
 
 /** What a worker holding `freeMsat` past its hold can do with it now. The
  *  server's `maxMsat` decides whether a Withdraw is offered; when it is 0 on
- *  an open server, the day's cap or the minimum (with the fee on top, as
- *  `payoutMaxMsat` counts it) says why, else the server's own cap for the day. */
+ *  an open server, the day's cap or the minimum says why, else the server's own cap for the day. */
 export function withdrawState(freeMsat: number, p: PayoutRead | undefined): WithdrawState {
   if (!p) return { kind: "none" };
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   if (typeof p.out?.msat === "number") return { kind: "out", msat: p.out.msat };
   const maxMsat = num(p.maxMsat);
-  if (p.on === true && maxMsat > 0) return { kind: "ready", maxMsat, feeMsat: withdrawFeeMsat(maxMsat) };
+  if (p.on === true && maxMsat > 0) return { kind: "ready", maxMsat };
   if (!(freeMsat > 0)) return { kind: "none" };
   const minMsat = num(p.minMsat);
-  const feeMsat = withdrawFeeMsat(minMsat);
-  const blocked = (why: WithdrawBlock): WithdrawState => ({ kind: "blocked", why, minMsat, feeMsat });
+  const blocked = (why: WithdrawBlock): WithdrawState => ({ kind: "blocked", why, minMsat });
   switch (p.why) {
     case "no_address": return blocked("no_address");
     case "off": return blocked("off");
@@ -61,6 +51,6 @@ export function withdrawState(freeMsat: number, p: PayoutRead | undefined): With
   }
   if (p.on !== true) return { kind: "none" };
   if (num(p.dayLeftMsat) < minMsat) return blocked("day_limit");
-  if (freeMsat < minMsat + feeMsat) return blocked("below_min");
+  if (freeMsat < minMsat) return blocked("below_min");
   return blocked("paused");
 }

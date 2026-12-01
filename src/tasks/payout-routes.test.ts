@@ -178,7 +178,7 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     await turnOn();
     const open = await strut.tasks.worker.me(ACTOR, { address: ADDRESS });
     assert.equal(open.payout!.on, true);
-    assert.ok(open.payout!.maxMsat > 9_900_000 && open.payout!.maxMsat < 10_000_000, "the most whose fee cap still fits");
+    assert.equal(open.payout!.maxMsat, 10_000_000, "the whole balance: no fee is held back");
     assert.deepEqual((await strut.tasks.worker.me(ACTOR)).payout, { on: false, why: "no_address", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 });
     // The step: the address from the call's bag, never its input.
     const paid = await withdrawStep.run({ msat: 4_000_000 }, workerCtx(ACTOR, ADDRESS) as never);

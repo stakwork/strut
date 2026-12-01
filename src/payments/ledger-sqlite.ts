@@ -876,7 +876,7 @@ export class SqliteLedgerStore implements LedgerStore {
       const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, out, withdrawableMsat, workerTodayMsat, serverTodayMsat });
       if (r.reason) return { ok: false, reason: r.reason, maxMsat: r.maxMsat, ...(out ? { out } : {}), settings };
       this.s.insertPayout.run(i.key, i.worker, i.address, i.msat, i.maxFeeMsat, i.at, day);
-      this.s.payeeOut.run(i.msat + i.maxFeeMsat, i.worker);
+      this.s.payeeOut.run(i.msat, i.worker);
       return { ok: true, payout: payoutRow(this.s.payoutOf.get(i.key) as Row) };
     }, true);
   }
@@ -894,7 +894,10 @@ export class SqliteLedgerStore implements LedgerStore {
       if (p.state === "failed") throw new LedgerError("payout_failed", `payout ${p.key} failed (${p.why ?? "no reason"}): its reserve went back to the worker`);
       const seq = this.entry(at, "withdrawal", { msat: p.msat, feeMsat: input.feeMsat, ref: p.key, actor: p.worker, usd: input.usd, subject: "worker" });
       this.s.payoutPaid.run(input.feeMsat, input.paymentHash ?? null, at, input.by ?? null, p.key);
-      this.s.payeePaidOut.run(p.msat + p.maxFeeMsat, payoutChargeMsat(p, input.feeMsat), p.worker);
+      const w = this.s.payeeRow.get(p.worker) as Row;
+      // What is left once this amount has gone: the fee comes out of it, never past it.
+      const leftMsat = Number(w.accepted) - Number(w.taken_back) - Number(w.withdrawn) - Number(w.out);
+      this.s.payeePaidOut.run(p.msat, payoutChargeMsat(p, input.feeMsat, leftMsat), p.worker);
       return { payout: payoutRow(this.s.payoutOf.get(p.key) as Row), entry: entryOf(this.s.entry.get(seq) as Row) };
     }, true);
   }
@@ -909,7 +912,7 @@ export class SqliteLedgerStore implements LedgerStore {
       const p = payoutRow(row);
       if (p.state !== "out") return p;
       this.s.payoutFailed.run(input.why, at, input.by ?? null, p.key);
-      this.s.payeeOut.run(-(p.msat + p.maxFeeMsat), p.worker);
+      this.s.payeeOut.run(-p.msat, p.worker);
       return payoutRow(this.s.payoutOf.get(p.key) as Row);
     }, true);
   }

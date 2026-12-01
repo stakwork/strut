@@ -192,12 +192,12 @@ describe("the worker loop end to end (plans/human-steps.md §5, §8)", () => {
     const open = (await call(worker.token, "task/me")).result as { payout: { on: boolean; maxMsat: number } };
     assert.equal(open.payout.on, true);
     const msat = open.payout.maxMsat;
-    assert.ok(msat > 4_900_000 && msat < 5_000_000, `the most whose fee cap still fits: ${msat}`);
+    assert.equal(msat, 5_000_000, "the whole balance: no fee is held back");
     const out = await call(worker.token, "task/withdraw", { msat });
     const paid = out.result as { state: string; key: string; msat: number; feeMsat: number; maxFeeMsat: number };
     assert.equal(paid?.state, "settled", JSON.stringify(out));
     const fee = lspFeeFloorMsat(msat);
-    assert.deepEqual([paid.msat, paid.feeMsat], [msat, fee], "the LSP's fee, which the worker pays");
+    assert.deepEqual([paid.msat, paid.feeMsat], [msat, fee], "the LSP's fee, which the wallet covers: nothing is left to take it from");
     assert.ok(fee <= paid.maxFeeMsat);
 
     // ── It went through the daemon, to the worker's own address: both balances moved by amount and fee.
@@ -205,7 +205,7 @@ describe("the worker loop end to end (plans/human-steps.md §5, §8)", () => {
     assert.deepEqual([keysend.state, keysend.fee_msat], ["settled", fee]);
     assert.equal(await daemonBalance(), funded - msat - fee);
     const after = (await call(worker.token, "task/me")).result as { balance: Record<string, number>; payout: { out?: unknown } };
-    assert.deepEqual(after.balance, { totalMsat: 5_000_000 - msat - fee, heldMsat: 0, withdrawableMsat: 5_000_000 - msat - fee });
+    assert.deepEqual(after.balance, { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 });
     assert.equal(after.payout.out, undefined, "nothing on its way");
     const { payouts } = (await staff("GET", "/tasks/payouts")) as { payouts: Array<{ key: string; worker: string; address: string; state: string }> };
     assert.deepEqual(payouts.map((p) => [p.key, p.worker, p.address, p.state]), [[paid.key, worker.actor, worker.address, "paid"]]);
@@ -215,8 +215,8 @@ describe("the worker loop end to end (plans/human-steps.md §5, §8)", () => {
     assert.equal(books.wallet!.balance!.msat, funded - msat - fee);
     assert.equal(books.wallet!.differenceMsat, 0, JSON.stringify(books.wallet));
     assert.deepEqual([books.workers!.paidOut.count, books.workers!.paidOut.msat, books.workers!.paidOut.feeMsat], [1, msat, fee]);
-    assert.equal(books.wallet!.owedToWorkersMsat, 5_000_000 - msat - fee);
-    assert.equal(books.wallet!.coverMsat, funded - msat - fee - (5_000_000 - msat - fee));
+    assert.equal(books.wallet!.owedToWorkersMsat, 0);
+    assert.equal(books.wallet!.coverMsat, funded - msat - fee, "the wallet covered the fee: nobody is owed any more");
     assert.deepEqual([books.deposited.count, books.deposited.msat], [1, 20_000_000]);
   });
 });

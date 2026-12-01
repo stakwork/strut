@@ -659,19 +659,12 @@ export interface PayoutsToday {
   workerMsat?: number;
 }
 
-/** The most one withdrawal may ask now (plans/human-steps.md §8.2): the
- *  least of the largest amount whose fee cap still fits beside it in what is
- *  withdrawable, the worker's day left and the server's day left; 0 when
- *  that is under the minimum. */
+/** The most a worker may ask now (withdraw all): what is withdrawable, under
+ *  the worker's day left and the server's day left; 0 when that is under the
+ *  minimum. No routing fee is held back: it is charged out of what is left, if
+ *  any, and else covered by the wallet (`payoutChargeMsat`). */
 export function payoutMaxMsat(o: { withdrawableMsat: number; workerLeftMsat: number; serverLeftMsat: number; minMsat: number }): number {
-  let lo = 0;
-  let hi = Math.max(0, o.withdrawableMsat);
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (mid + defaultMaxFeeMsat(mid) <= o.withdrawableMsat) lo = mid;
-    else hi = mid - 1;
-  }
-  const max = Math.min(lo, Math.max(0, o.workerLeftMsat), Math.max(0, o.serverLeftMsat));
+  const max = Math.min(Math.max(0, o.withdrawableMsat), Math.max(0, o.workerLeftMsat), Math.max(0, o.serverLeftMsat));
   return max < o.minMsat ? 0 : max;
 }
 
@@ -718,7 +711,7 @@ export function payoutRefusal(o: {
       ? "below_minimum"
       : o.out
         ? "payout_out"
-        : o.msat + o.maxFeeMsat > o.withdrawableMsat
+        : o.msat > o.withdrawableMsat
           ? "over_balance"
           : o.msat > workerLeftMsat
             ? "over_worker_day"
@@ -729,9 +722,11 @@ export function payoutRefusal(o: {
 }
 
 /** What a paid payout takes from the worker's balance: the amount, and the
- *  fee the wallet was charged up to its cap (ruled: the worker pays it). */
-export function payoutChargeMsat(p: Pick<Payout, "msat" | "maxFeeMsat">, feeMsat: number): number {
-  return p.msat + Math.min(Math.max(0, feeMsat), p.maxFeeMsat);
+ *  fee the wallet was charged, up to its cap and to what is left of the balance
+ *  once the amount has gone (`leftMsat`). A worker withdrawing everything has
+ *  nothing left, so the wallet covers the fee; the mixer does the same. */
+export function payoutChargeMsat(p: Pick<Payout, "msat" | "maxFeeMsat">, feeMsat: number, leftMsat: number): number {
+  return p.msat + Math.min(Math.max(0, feeMsat), p.maxFeeMsat, Math.max(0, leftMsat));
 }
 
 /** A reserve's input checked. */
