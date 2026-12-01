@@ -405,7 +405,7 @@ view a step's run I/O (leaf: input/output; container: aggregate summary); a park
 
 ### `web/src/components/WaitingOn.tsx`
 
-what a waiting run (RunOverview's "Waiting on") or a parked step (StepRunFlyout) waits on: each `task:<id>` a button opening the box's Workers app on that task (`selectApp(<it>, "task=<id>")`, plans/human-steps.md §9.1; strut/workers, or a package's app that took its place, src/apps/workers-app.ts) for a viewer it is listed to — `workersApp`, the app `GET /apps` marks `workers: true` in app.tsx's list, so an admin; anyone else, or any other source, reads the text
+what a waiting run (RunOverview's "Waiting on") or a parked step (StepRunFlyout) waits on: each `task:<id>` a button opening the box's Workers app on that task (`selectApp(<it>, "task=<id>")`, plans/human-steps.md §9.1; an installed package's app, src/apps/workers-app.ts) for a viewer it is listed to — `workersApp`, the app `GET /apps` marks `workers: true` in app.tsx's list, so an admin; anyone else, or any other source, reads the text
 
 ### `web/src/waiting.ts`
 

@@ -171,7 +171,9 @@ export const STRUT_CONCEPTS: ConceptSet = {
   dir: fileURLToPath(new URL("./concepts/", import.meta.url)),
   prefix: "strut/concepts/",
   legacyPrefixes: ["lab/builder/concepts/", "lab/job/concepts/"],
-  retired: ["Workflow Build.md", "Job App.md"],
+  // `Worker Tasks`: work by people, strut's until 2026-12; the package
+  // that holds the Workers app ships it now (src/apps/workers-app.ts).
+  retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md"],
 };
 
 /** The root page's name (src/concepts/personal/Personal.md). */

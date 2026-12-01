@@ -5,12 +5,14 @@ People as a step of a workflow: the task store, workers, and the worker's steps.
 This file is the reference for one area of strut; [AGENTS.md](../AGENTS.md) is the
 index. A change in this area updates this file, not AGENTS.md.
 
-Two apps strut ships for this area, each named for its title:
-**`strut/workers`** ("Workers", `src/apps/workers/`), the admin's: task
-types, workers, answers, payouts, Support — it calls the `staff/*` steps;
-and **`strut/tasks`** ("Tasks", `src/apps/tasks/`), the worker's: take a
-task and answer it — it calls the `task/*` steps. They were `strut/staff`
-and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
+The apps for this area, each named for its title: strut ships
+**`strut/tasks`** ("Tasks", `src/apps/tasks/`), the worker's: take a
+task and answer it — it calls the `task/*` steps. The admin's side — task
+types, workers, answers, payouts, Support — is the box's WORKERS APP, an
+installed package's admin app that calls the `staff/*` steps
+(`src/apps/workers-app.ts`; strut shipped its own, `strut/workers`, until
+2026-12). Tasks was `strut/worker`, and strut's Workers app `strut/staff`,
+until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
 
 ## Key concepts
 
@@ -70,9 +72,10 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   takes back a disagreeing copy's earning (an open question).
 
 - **The Workers app and its reads** (`plans/human-steps.md` §9, item 6;
-  `src/apps/workers/`, `src/steps/lib/staff/`). The staff run task types and
-  workers in `strut/workers`, an admin-only first-party app over the `/tasks`
-  routes: the page is a face, the routes decide. It reads the QUEUE
+  `src/apps/workers-app.ts`, `src/steps/lib/staff/`). The staff run task
+  types and workers in the box's Workers app, an installed package's
+  admin-only app over the `/tasks` routes: the page is a face, the routes
+  decide. It reads the QUEUE
   (`GET /tasks/stats`: per type waiting, being worked, the oldest, due
   soon, granted, holding, asking, its answers not reviewed (`toReview`),
   and per hour, day and week what was
@@ -279,7 +282,7 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   round (the newest task's run and how many it made); `POST …/round
   { input? }` launches the workflow as the admin, with the items ticked or
   its defaults. `staff/round-items` and `staff/send-round` are those two
-  for strut/workers.
+  for the Workers app.
 - **Standing task types** (`plans/human-steps.md` §5.7, item 9, ruling 13;
   `standing` on the type, `pickUp` and `launchStanding` in tasks.ts,
   `takeStanding` in the store, `standing.ts`). For work a worker starts: a
@@ -383,9 +386,9 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   lease, path }` through a lease they answered serves exactly a path the
   reply lists, whatever their status now, and nothing else of the run (with
   no reply, `lease_closed` as before). Staff read it on `GET /tasks/:id`
-  (`task.reply`) and through `GET /tasks/:id/files/<path>`; `strut/workers`
+  (`task.reply`) and through `GET /tasks/:id/files/<path>`; the Workers app
   draws it on the task's page beside the answer, its pictures at once
-  (docs/apps.md, `src/apps/workers/`). A standing type
+  (the Workers app; docs/apps.md, `src/apps/workers-app.ts`). A standing type
   works the same: its run launches under the task's run id. Opt-in: a
   workflow that never calls it shows the worker nothing new. The worker page
   draws it (docs/apps.md, "The worker app"). Its `verdict` and `why` are
@@ -424,7 +427,7 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   src/public-join.ts, `staff/invite`, the `/tasks/invites` routes; reworked
   2026-11-19 for a first-time worker's sake). Staff send a worker ONE https
   link, for one person: `https://<public view>/public/join#<the daemon's
-  invite>&a=<Tasks' share link, encoded>`. "Invite a worker" (`strut/workers`,
+  invite>&a=<Tasks' share link, encoded>`. "Invite a worker" (the Workers app,
   below) asks the treasury daemon for a Sphinx invite through the PAYER (the
   daemon pays the mixer for it: the starting sats, the payout settings'
   `inviteSats` by default, and the mixer's price on top), and builds the
@@ -485,7 +488,7 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   `grantedBy("invite:<code>")`, the first) shows an invite that made a grant
   as `used`, with `takenBy`, whatever the daemon says (`ready`, `sending`,
   `cancelled`), and Cancel is not offered for it; Taken by names the worker
-  from their grant, else from `takenBy` (`acceptedBy`, strut/workers).
+  from their grant, else from `takenBy` (`acceptedBy`, the Workers app's).
   A token with no `t` (made before) gives every invite-only type of the app
   it opens, as it did. The daemon keeps the invites (code, sats, status);
   strut notes only each one's work (`InviteNotes`,
@@ -517,22 +520,23 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   the invite works for them too, and the ones sent still hold. The assistant (orchestrator) has
   `task/types`, `task/report` and `task/grant` (a proposal an admin
   accepts, `ctx.services.taskTypes.grant` checking the record; no `worker`:
-  the person who asked); the builder has `task/report`. The Concept pages
-  (`Worker Tasks`, "What is built in"; `App`, "Worker apps") say never to
-  build an admin app for any of it.
+  the person who asked); the builder has `task/report`. The `Worker Tasks`
+  Concept page ("What is built in"), which the Workers app's package
+  ships, says never to build an admin app for any of it.
 - **Support: the staff's chat with workers** (`plans/support-chat.md`;
   rebuilt as an app by `plans/people-and-hosts.md` §4, §5, item 5; specs/API.md
   §22 "Support"). Workers DM the treasury daemon's account, "Support", from
-  Peel; staff answer from the Support tab of `strut/workers`. Support has NO
-  service and no route: its tables are `strut/workers`'s own SQLite
-  (`src/apps/workers/db/001-support.sql`: `conversations` keyed by the
+  Peel; staff answer from the Workers app's Support tab. Support has NO
+  service and no route: its tables are the Workers app's own SQLite (its
+  `db/001-support.sql`; the test package's in
+  `src/apps/__fixtures__/workers-package/`: `conversations` keyed by the
   worker's pubkey, with the worker's actor `secp:` + the pubkey without its
   first byte, `seen_key`, `status`, `assignee`, `welcome_due`,
   `welcomed_at`; `messages` keyed by strut's own `key`, unique by Sphinx
   `id` and by `client_id` for Support's own sends, with the daemon's `seq`
   last applied; `files`, a message's bytes; `settings`, one row, with a
   trigger that keeps `welcome_since`, ruling 8). The DAEMON pushes each DM
-  record to `support/receive` through `strut/workers`'s `hosts: { sphinx: {
+  record to `support/receive` through the Workers app's `hosts: { sphinx: {
   steps: [support/receive], unlinked: true } }` (`plans/people-and-hosts.md`
   §3), as the contact the record is about; the sender's name comes on
   `x-strut-account-name` (§1). It keeps a batch of one contact's records
@@ -559,14 +563,14 @@ and `strut/worker` until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   nowhere else; never on a package's own step (the fence). PAYOUT LINES:
   the withdrawals' `paid` hook calls `payoutLine` with the Workers app's
   database and the capability. THE WORKERS APP (src/apps/workers-app.ts)
-  is where Support lives: strut/workers, or an installed package's
-  `admin: true` app whose manifest says `workers: true`, which takes its
-  place — its install moves strut/workers' database (Support's tables)
-  and viewers' state into it before its own migrations run, strut/workers
-  is deleted and no boot seeds it again. The daemon's push names
-  `strut/staff` (its name before 2026-11-25) or `strut/workers`; the host
-  door's `host.app` (createStrut `hostAppName`) maps either to the
-  Workers app. THE WELCOME
+  is where Support lives: an installed package's `admin: true` app whose
+  manifest says `workers: true`. On a box that ran strut's own
+  `strut/workers` (until 2026-12), a boot deletes that app's record alone,
+  and the package's install moves its database (Support's tables) and
+  viewers' state into the package's app before its own migrations run. The
+  daemon's push names `strut/staff` (its name before 2026-11-25) or
+  `strut/workers`; the host door's `host.app` (createStrut `hostAppName`)
+  maps either to the Workers app. THE WELCOME
   BY ADDRESS (plans/support-chat.md §11): a worker who already had Peel
   never adds Support (Peel ignores an invite on an account it has; a Share
   link carries none), so no key exchange marks their welcome due. The task
@@ -644,7 +648,7 @@ the TASK STORE (plans/human-steps.md §4, item 2a; the `human` step that parks o
 
 ### `src/steps/lib/support/`
 
-SUPPORT's tools (plans/people-and-hosts.md §5; "Support" above): `receive` (the Sphinx daemon's call, through strut/workers's `hosts:`), `send`, `send-due` (support-outbox's step), `delete`, `file`, `set-photo`, over strut/workers's own SQLite (`ctx.app`'s, `ctx.services.appDb`). `_shared.ts`: `dmOf` (a feed record, lenient on the time), `keepRecord` (inside the caller's transaction), `keepOwn` / `deliver` / `sendOwn` (kept before it goes, then the daemon's answer unless its record came first, by `seq`), `payoutLine` (the engine's hook), `welcomeWorker` (the welcome to a worker's address on their first time in Tasks, the engine's hook too), `tx` (never across an `await`).
+SUPPORT's tools (plans/people-and-hosts.md §5; "Support" above): `receive` (the Sphinx daemon's call, through the Workers app's `hosts:`), `send`, `send-due` (support-outbox's step), `delete`, `file`, `set-photo`, over the Workers app's own SQLite (`ctx.app`'s, `ctx.services.appDb`). `_shared.ts`: `dmOf` (a feed record, lenient on the time), `keepRecord` (inside the caller's transaction), `keepOwn` / `deliver` / `sendOwn` (kept before it goes, then the daemon's answer unless its record came first, by `seq`), `payoutLine` (the engine's hook), `welcomeWorker` (the welcome to a worker's address on their first time in Tasks, the engine's hook too), `tx` (never across an `await`).
 
 ### `src/steps/lib/task/`
 
@@ -652,7 +656,7 @@ the WORKER's door to the task store (plans/human-steps.md §5.1), thin over `ctx
 
 ### `src/steps/lib/staff/`
 
-the STAFF's door to the task store (plans/human-steps.md §9.3; specs/API.md §14.15), for `strut/workers` alone: each step is one `/tasks…` route made in process in the viewer's name through `ctx.services.staffAdmin` (createStrut's `staffAdminDoor`, `inProcessDoor` over `STAFF_ROUTES`: no other path), which the app door hands to the bag of ONE call — a first-party page's shown to an admin (src/apps/tools.ts `adminBag`, which also leaves the deployment's `onRunEvent` out) — and to nothing else; `_door.ts` `staffCall` refuses without it (`../_admin-door.ts` `adminDoorOf`, the check `earnings/*` shares) and throws a route's refusal with its `code` first. staff/stats, types, save-type, delete-type, round-items and send-round (Send a round: `GET`/`POST /tasks/types/:name/round`), type-workflows (the editor's When there is work: `GET /tasks/workflows?type=`, the rounds deps' `workflowsFor`), workers, worker, set-worker, grant, revoke, tasks (with `review`, the review queue, and `group`), task, file, take-back (5a), review (§9.6: `PUT /tasks/:id/review`), groups (`GET /tasks/groups`) and review-group (`POST /tasks/groups/review`) for the Groups tab, tests, test, save-test (a new test, or with `id` a change before it is served), test-file (base64 bytes, sent raw), test-from-task, retire-test (item 4), and item 5b's payouts (§8.2): staff/payouts (`GET /tasks/payouts`), staff/save-payouts (`PUT /tasks/payouts/settings`), staff/payout-read and staff/payout-resolve (`POST /tasks/payouts/:key/read` and `…/resolve`) — `strut/workers` grants them with its Payouts tab (item 5b's PR 3); staff/save-payouts takes `inviteSats` too. §5.8's invites: staff/invite { sats?, type? } (`POST /tasks/invites`; `effect: "write"` — the wallet pays the mixer; adds `qrSvg`, the link as a QR code, as staff/types' share), staff/invites {} (`GET /tasks/invites`), staff/tasks-online {} (`POST /tasks/online`, Tasks into the public view) and staff/cancel-invite { code } (`POST /tasks/invites/:code/cancel`), for the Invite a worker panel and the Workers tab's list. A route's in-process request is `http://strut.invalid`, so the invite routes take the base the share links use (`lastBase`, where the page's own request came, with any mount path). The ones that write an expected answer list `expected` in `redact`; none is kept as a run (`keptFromApp`). `effect` read or write, as their routes
+the STAFF's door to the task store (plans/human-steps.md §9.3; specs/API.md §14.15), for an admin's page alone (the Workers app; strut's own admin pages): each step is one `/tasks…` route made in process in the viewer's name through `ctx.services.staffAdmin` (createStrut's `staffAdminDoor`, `inProcessDoor` over `STAFF_ROUTES`: no other path), which the app door hands to the bag of ONE call — a first-party page's shown to an admin (src/apps/tools.ts `adminBag`, which also leaves the deployment's `onRunEvent` out) — and to nothing else; `_door.ts` `staffCall` refuses without it (`../_admin-door.ts` `adminDoorOf`, the check `earnings/*` shares) and throws a route's refusal with its `code` first. staff/stats, types, save-type, delete-type, round-items and send-round (Send a round: `GET`/`POST /tasks/types/:name/round`), type-workflows (the editor's When there is work: `GET /tasks/workflows?type=`, the rounds deps' `workflowsFor`), workers, worker, set-worker, grant, revoke, tasks (with `review`, the review queue, and `group`), task, file, take-back (5a), review (§9.6: `PUT /tasks/:id/review`), groups (`GET /tasks/groups`) and review-group (`POST /tasks/groups/review`) for the Groups tab, tests, test, save-test (a new test, or with `id` a change before it is served), test-file (base64 bytes, sent raw), test-from-task, retire-test (item 4), and item 5b's payouts (§8.2): staff/payouts (`GET /tasks/payouts`), staff/save-payouts (`PUT /tasks/payouts/settings`), staff/payout-read and staff/payout-resolve (`POST /tasks/payouts/:key/read` and `…/resolve`) — the Workers app grants them with its Payouts tab (item 5b's PR 3); staff/save-payouts takes `inviteSats` too. §5.8's invites: staff/invite { sats?, type? } (`POST /tasks/invites`; `effect: "write"` — the wallet pays the mixer; adds `qrSvg`, the link as a QR code, as staff/types' share), staff/invites {} (`GET /tasks/invites`), staff/tasks-online {} (`POST /tasks/online`, Tasks into the public view) and staff/cancel-invite { code } (`POST /tasks/invites/:code/cancel`), for the Invite a worker panel and the Workers tab's list. A route's in-process request is `http://strut.invalid`, so the invite routes take the base the share links use (`lastBase`, where the page's own request came, with any mount path). The ones that write an expected answer list `expected` in `redact`; none is kept as a run (`keptFromApp`). `effect` read or write, as their routes
 
 ### `src/steps/lib/grade/`
 

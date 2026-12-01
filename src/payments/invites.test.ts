@@ -17,7 +17,7 @@ import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
 import { inProcessRequest, inviteOf, inviteToken, signInTicket } from "../auth.js";
 import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
-import { WORKERS_APP } from "../apps/workers-seed.js";
+
 import { setEnv } from "../test-util/public-door.js";
 import { INVITE_PRICE_SATS, startFakeSphinxDaemon, type FakeSphinxDaemon } from "../../scripts/fake-sphinx-daemon.js";
 import { INVITE_PREVIEW } from "../invite-preview.js";
@@ -278,9 +278,9 @@ describe("worker invites on a server (§5.8)", () => {
     const traded = await req("/auth/session", { method: "POST", headers: { ...json, "x-strut-ui": "1" }, body: JSON.stringify({ ticket }) });
     return { cookie: traded.headers.get("set-cookie")!.split(";")[0]!, "x-strut-ui": "1", ...json };
   };
-  /** The staff's door as the app door hands it to strut/workers. */
+  /** The staff's door as the app door hands it to the Workers app (a package's). */
   const staffCtx = () => ({
-    app: { name: WORKERS_APP, version: "v1", firstParty: true, admin: true },
+    app: { name: "acme/staff/workers", version: "v1", packageAdmin: true, admin: true },
     actor: "admin-1",
     services: { staffAdmin: inProcessDoor((r, a) => Promise.resolve(strut.app.fetch(inProcessRequest(r, a))), STAFF_ROUTES, "staff") },
   });

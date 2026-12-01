@@ -128,10 +128,10 @@ is. Workers answer in a worker app: every server has
 `strut/tasks`, which draws a photo and plain fields, and a build makes
 another only when the task needs its own view. Workers are anyone
 signed in to the app's public page (Peel signs them in); admins manage
-them and their pay in Workers (strut/workers). Before the
-build starts, open its page in the second list (`Worker Tasks`) and
-settle with the person, in one message, what it says is theirs to
-decide.
+them and their pay in the Workers app. Before the
+build starts, open its page in the second list (`Worker Tasks`, where
+this server has one) and settle with the person, in one message, what it
+says is theirs to decide.
 
 An app goes in the PUBLIC VIEW, where anyone with the link opens it and
 signed-in workers use it, only on an admin's yes. When the person asks

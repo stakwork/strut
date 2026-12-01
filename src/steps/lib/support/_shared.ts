@@ -1,7 +1,7 @@
 /**
  * What the `support/*` tools share (plans/people-and-hosts.md §5): Support's
- * tables in the Workers app's own SQLite (`db/001-support.sql`: strut/workers,
- * or the package's app that took its place, src/apps/workers-app.ts), the
+ * tables in the Workers app's own SQLite (`db/001-support.sql`: an installed package's
+ * app, src/apps/workers-app.ts), the
  * daemon's DM records as Support keeps them, and a message from Support kept
  * before it goes.
  *

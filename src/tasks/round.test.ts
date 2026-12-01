@@ -109,7 +109,6 @@ describe("Send a round on a strut: the save's checks, the items, a round of all 
       orchestrator: false,
       builder: false,
       views: false,
-      workersApp: false,
       jamie: false,
       knowledge: false,
       earnings: false,
