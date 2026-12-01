@@ -26,6 +26,7 @@ export default defineStep({
     round: z.record(z.string(), z.any()).nullable().optional(),
     onGroupSubmit: z.record(z.string(), z.any()).nullable().optional(),
     check: z.record(z.string(), z.any()).nullable().optional(),
+    customerId: z.string().nullable().optional(),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

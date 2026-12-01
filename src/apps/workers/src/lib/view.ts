@@ -4,32 +4,40 @@
 import type { Balance, Books, Grant, GroupStatus, Invite, InvitesAnswer, InviteStatus, Lease, Payout, SentFile, Standing, SupportConversation, SupportFilter, SupportMessage, Task, TaskGroup, TaskStats, TaskStatus, TaskType, TypeShare, Verdict, Worker, WorkerStatus } from "./types";
 import { localText } from "@strut/kit/folds";
 
-export const TABS = ["queue", "types", "workers", "tasks", "groups", "tests", "payouts", "support"] as const;
+export const TABS = ["queue", "workers", "customers", "types", "tasks", "groups", "tests", "payouts", "support"] as const;
 export type Tab = (typeof TABS)[number];
 
-/** The tabs the bar shows, one a job: seeing what needs a person
- *  (`queue`), checking the answers (`tasks`, and `groups`, the same answers
- *  put together), the people, the kinds of work (`types`, and a type's
- *  `tests`), paying, talking. A place keeps its own tab, so every deep link
- *  from before opens where it did. */
-export const NAV = ["queue", "tasks", "workers", "types", "payouts", "support"] as const;
+/** The tabs the sidebar shows: Overview, Workers, Customers, Task Types
+ *  (which holds each type's Answers/Groups, Settings, and Tests), Payments,
+ *  and Support. A place keeps its own tab, so every deep link from before
+ *  opens where it did. */
+export const NAV = ["queue", "workers", "customers", "types", "payouts", "support"] as const;
 export type NavTab = (typeof NAV)[number];
-export const NAV_LABELS: Record<NavTab, string> = { queue: "Overview", tasks: "Answers", workers: "Workers", types: "Task types", payouts: "Payouts", support: "Support" };
+export const NAV_LABELS: Record<NavTab, string> = {
+  queue: "Overview",
+  workers: "Workers",
+  customers: "Customers",
+  types: "Task Types",
+  payouts: "Payments",
+  support: "Support",
+};
 
-/** The bar's tab a place is under. */
+/** The sidebar tab a place is under. */
 export function navOf(tab: Tab): NavTab {
-  return tab === "groups" ? "tasks" : tab === "tests" ? "types" : tab;
+  return tab === "tasks" || tab === "groups" || tab === "tests" ? "types" : tab;
 }
 
 /** Where the page is: a tab and what is open in it. */
 export interface Place {
   tab: Tab;
   type?: string;
-  /** On the Payouts tab: only this worker's payouts; on Support, their
+  /** On the Customers tab: one customer, by id. */
+  customer?: string;
+  /** On the Payments tab: only this worker's payouts; on Support, their
    *  conversation. */
   worker?: string;
   task?: string;
-  /** On the Payouts tab: one payout, by its key. */
+  /** On the Payments tab: one payout, by its key. */
   payout?: string;
   test?: string;
   /** Tasks of one run: `<workflow>/<runId>`. */
@@ -51,14 +59,14 @@ export type ReviewFilter = "none" | Verdict;
 export const REVIEW_FILTERS: readonly ReviewFilter[] = ["none", "ok", "rejected"];
 
 /**
- * Where a deep link opens (§9.1): `input` takes one of `tab=queue|types|
- * workers|tasks|tests|payouts`, `type=<name>`, `worker=<actor>`, `task=<id>`,
- * `test=<id>`, `payout=<key>` (one payout), `tab=payouts&worker=<actor>`
- * (that worker's payouts), `tab=support&worker=<actor>` (their conversation
- * with Support, plans/support-chat.md §3), `run=<workflow>/<runId>`, `by=<actor>` (the tasks they
- * answered), `review=none|ok|rejected` (the review queue, §9.6; with `by`,
- * that worker's), `reviewing=<actor>` (their Review over the Workers list).
- * A thing named opens its tab; with nothing named, the Queue.
+ * Where a deep link opens (§9.1): `input` takes one of `tab=queue|workers|
+ * customers|types|tasks|tests|payouts|support`, `type=<name>`, `customer=<id>`,
+ * `worker=<actor>`, `task=<id>`, `test=<id>`, `payout=<key>` (one payout),
+ * `tab=payouts&worker=<actor>` (that worker's payouts), `tab=support&worker=<actor>`
+ * (their conversation with Support, plans/support-chat.md §3), `run=<workflow>/<runId>`,
+ * `by=<actor>` (the tasks they answered), `review=none|ok|rejected` (the review
+ * queue, §9.6; with `by`, that worker's), `reviewing=<actor>` (their Review over
+ * the Workers list). A thing named opens its tab; with nothing named, the Overview.
  */
 export function placeOf(input: Record<string, unknown> | null | undefined): Place {
   const str = (k: string) => (typeof input?.[k] === "string" && (input[k] as string) ? (input[k] as string) : undefined);
@@ -66,17 +74,18 @@ export function placeOf(input: Record<string, unknown> | null | undefined): Plac
   const named = (TABS as readonly string[]).includes(tab ?? "") ? (tab as Tab) : undefined;
   const review = REVIEW_FILTERS.find((r) => r === str("review"));
   if (str("payout")) return { tab: "payouts", payout: str("payout")! };
+  if (str("customer")) return { tab: "customers", customer: str("customer")! };
   if (str("group")) return { tab: "groups", group: str("group")!, ...(str("type") ? { type: str("type")! } : {}) };
   if (named === "payouts") return { tab: "payouts", ...(str("worker") ? { worker: str("worker")! } : {}) };
   if (named === "support") return { tab: "support", ...(str("worker") ? { worker: str("worker")! } : {}) };
-  if (str("task")) return { tab: "tasks", task: str("task")! };
+  if (str("task")) return { tab: "tasks", task: str("task")!, ...(str("type") ? { type: str("type")! } : {}) };
   if (str("run")) return { tab: "tasks", run: str("run")! };
-  if (review) return { tab: "tasks", review, ...(str("by") ? { by: str("by")! } : {}) };
+  if (review) return { tab: "tasks", review, ...(str("by") ? { by: str("by")! } : {}), ...(str("type") ? { type: str("type")! } : {}) };
   if (str("by")) return { tab: "tasks", by: str("by")! };
   if (str("pending") === "true") return { tab: "workers", pending: true };
   if (str("reviewing")) return { tab: "workers", reviewing: str("reviewing")! };
   if (str("worker")) return { tab: "workers", worker: str("worker")! };
-  if (str("test")) return { tab: "tests", test: str("test")! };
+  if (str("test")) return { tab: "tests", test: str("test")!, ...(str("type") ? { type: str("type")! } : {}) };
   if (str("type")) return named === "tests" || named === "tasks" || named === "groups" ? { tab: named, type: str("type")! } : { tab: "types", type: str("type")! };
   return { tab: named ?? "queue" };
 }
@@ -84,17 +93,18 @@ export function placeOf(input: Record<string, unknown> | null | undefined): Plac
 /** A place as the app link's input, the inverse of `placeOf`. */
 export function inputOf(p: Place): Record<string, string> {
   if (p.payout) return { payout: p.payout };
+  if (p.customer) return { customer: p.customer };
   if (p.group) return { group: p.group, ...(p.type ? { type: p.type } : {}) };
   if (p.tab === "payouts") return { tab: "payouts", ...(p.worker ? { worker: p.worker } : {}) };
   if (p.tab === "support") return { tab: "support", ...(p.worker ? { worker: p.worker } : {}) };
-  if (p.task) return { task: p.task };
+  if (p.task) return { task: p.task, ...(p.type ? { type: p.type } : {}) };
   if (p.run) return { run: p.run };
-  if (p.review) return { review: p.review, ...(p.by ? { by: p.by } : {}) };
+  if (p.review) return { review: p.review, ...(p.by ? { by: p.by } : {}), ...(p.type ? { type: p.type } : {}) };
   if (p.by) return { by: p.by };
   if (p.reviewing) return { reviewing: p.reviewing };
   if (p.pending) return { tab: "workers", pending: "true" };
   if (p.worker) return { worker: p.worker };
-  if (p.test) return { test: p.test };
+  if (p.test) return { test: p.test, ...(p.type ? { type: p.type } : {}) };
   if (p.type) return p.tab === "types" ? { type: p.type } : { tab: p.tab, type: p.type };
   return p.tab === "queue" ? {} : { tab: p.tab };
 }
@@ -184,9 +194,18 @@ export interface Shown {
    *  (plans/people-and-hosts.md §5): the wallet is a Sphinx daemon with its
    *  message token, or Support already has a conversation. */
   support: boolean;
+  /** Customers tab: `/tasks/customers` answers (a host's own store answers `not_available`). */
+  customers: boolean;
 }
 
-export function shownOf(o: { types?: TaskType[]; workers?: Worker[]; testsAnswer: "yes" | "no" | "unknown"; payoutsAnswer?: "yes" | "no" | "unknown"; supportAnswer?: "yes" | "no" | "unknown" }): Shown {
+export function shownOf(o: {
+  types?: TaskType[];
+  workers?: Worker[];
+  testsAnswer: "yes" | "no" | "unknown";
+  payoutsAnswer?: "yes" | "no" | "unknown";
+  supportAnswer?: "yes" | "no" | "unknown";
+  customersAnswer?: "yes" | "no" | "unknown";
+}): Shown {
   const types = o.types ?? [];
   const workers = o.workers ?? [];
   const tests = o.testsAnswer === "yes";
@@ -200,6 +219,7 @@ export function shownOf(o: { types?: TaskType[]; workers?: Worker[]; testsAnswer
     open: types.every((t) => t.open !== undefined),
     payouts: o.payoutsAnswer === "yes",
     support: o.supportAnswer === "yes",
+    customers: o.customersAnswer !== "no",
     earnings: workers.some((w) => w.balance !== undefined) && (types.some((t) => (t.paySats ?? 0) > 0) || workers.some((w) => (w.balance?.totalMsat ?? 0) > 0)),
   };
 }

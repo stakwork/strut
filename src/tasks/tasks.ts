@@ -142,6 +142,19 @@ import { answerAttachments, attachmentRuleOf, type AttachmentRule } from "./answ
 import { levelOf, type Level } from "./levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
 import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant, type WorkerRecord, type WorkerStatus, type WorkerStore } from "./worker-store.js";
+import {
+  CUSTOMER_DEPOSIT_KINDS,
+  CUSTOMER_REQUEST_STATUSES,
+  CUSTOMER_STATUSES,
+  MemoryCustomerStore,
+  type CustomerDeposit,
+  type CustomerDepositKind,
+  type CustomerRecord,
+  type CustomerRequest,
+  type CustomerRequestStatus,
+  type CustomerStatus,
+  type CustomerStore,
+} from "./customer-store.js";
 
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
@@ -153,6 +166,8 @@ export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, NON_
 export { COPIES_MAX, DEFAULT_COPIES_RULE } from "./task-copies.js";
 export type { Grant, WorkerRecord, WorkerStatus } from "./worker-store.js";
 export { OPEN_GRANT_BY } from "./worker-store.js";
+export type { CustomerDeposit, CustomerDepositKind, CustomerRecord, CustomerRequest, CustomerRequestStatus, CustomerStatus, CustomerStore } from "./customer-store.js";
+export { CUSTOMER_DEPOSIT_KINDS, CUSTOMER_REQUEST_STATUSES, CUSTOMER_STATUSES } from "./customer-store.js";
 
 /** §4.2's defaults. */
 export const DEFAULT_LEASE_SECONDS = 600;
@@ -234,6 +249,7 @@ const TEXT_MAX = 2000;
 export interface TaskStores {
   tasks: TaskStore;
   workers: WorkerStore;
+  customers?: CustomerStore;
   /** Folds the file's WAL into it. */
   close(): Promise<void>;
 }
@@ -246,12 +262,13 @@ export function tasksPath(dataDir: string): string {
 /** Both sides on one file, its folder owner-only. `node:sqlite` is imported
  *  here, on first use, never at boot. */
 export async function openTaskStores(o: { dataDir: string } | { file: string }): Promise<TaskStores> {
-  const [db, { SqliteTaskStore }, { SqliteWorkerStore }] = await Promise.all([
+  const [db, { SqliteTaskStore }, { SqliteWorkerStore }, { SqliteCustomerStore }] = await Promise.all([
     openTaskDb("file" in o ? o.file : tasksPath(o.dataDir)),
     import("./task-store-sqlite.js"),
     import("./worker-store-sqlite.js"),
+    import("./customer-store-sqlite.js"),
   ]);
-  return { tasks: new SqliteTaskStore(db), workers: new SqliteWorkerStore(db), close: async () => db.close() };
+  return { tasks: new SqliteTaskStore(db), workers: new SqliteWorkerStore(db), customers: new SqliteCustomerStore(db), close: async () => db.close() };
 }
 
 /** A task store file in memory (`openTaskDb`, `TaskDb.open`). */
@@ -267,12 +284,18 @@ export const DROPPED_SUPPORT_TABLES = ["support_messages", "support_conversation
  *  made, or an older file's brought to version 2, in one transaction
  *  (plans/human-steps.md §7.7): both sides'. */
 export async function openTaskDb(file: string): Promise<TaskDb> {
-  const [{ TaskDb }, { taskSchema }, { workerSchema }] = await Promise.all([import("./db.js"), import("./task-store-sqlite.js"), import("./worker-store-sqlite.js")]);
+  const [{ TaskDb }, { taskSchema }, { workerSchema }, { customerSchema }] = await Promise.all([
+    import("./db.js"),
+    import("./task-store-sqlite.js"),
+    import("./worker-store-sqlite.js"),
+    import("./customer-store-sqlite.js"),
+  ]);
   const db = TaskDb.open(file);
   try {
     db.migrate(() => {
       taskSchema(db);
       workerSchema(db);
+      customerSchema(db);
       for (const t of DROPPED_SUPPORT_TABLES) db.exec(`DROP TABLE IF EXISTS ${t}`);
     });
   } catch (err) {
@@ -283,7 +306,7 @@ export async function openTaskDb(file: string): Promise<TaskDb> {
 }
 
 export function memoryTaskStores(): TaskStores {
-  return { tasks: new MemoryTaskStore(), workers: new MemoryWorkerStore(), close: async () => {} };
+  return { tasks: new MemoryTaskStore(), workers: new MemoryWorkerStore(), customers: new MemoryCustomerStore(), close: async () => {} };
 }
 
 // ── errors ──────────────────────────────────────────────────────────────────
@@ -316,7 +339,9 @@ export type TaskErrorCode =
   | "no_answer"
   | "final"
   | "not_answered"
-  | "limit_reached";
+  | "limit_reached"
+  | "unknown_customer"
+  | "unknown_request";
 
 /** A refusal the caller can act on; `code` first in the message, as a
  *  step's error is read. */
@@ -421,6 +446,8 @@ export interface TaskTypeInput {
    *  its files before accepting it — a fail refuses it and the worker keeps
    *  the task. Absent or null: none. */
   check?: { step: string; config?: Record<string, unknown> } | null;
+  /** Optional customer (company) funding/owning this task type; null clears it. */
+  customerId?: string | null;
 }
 
 /** §5.7: what a standing type's pick-up is made of — its workflow's first
@@ -891,6 +918,65 @@ export interface TasksCapability {
   taskFile(id: string, path: string): Promise<RunFile>;
 }
 
+export interface CustomerSummary {
+  depositedMsat: number;
+  spentMsat: number;
+  workingMsat: number;
+  availableMsat: number;
+  taskTypesCount: number;
+  openRequestsCount: number;
+}
+
+export interface CustomerView extends CustomerRecord {
+  summary: CustomerSummary;
+}
+
+export interface CustomerDetail {
+  customer: CustomerRecord;
+  summary: CustomerSummary;
+  deposits: CustomerDeposit[];
+  requests: CustomerRequest[];
+  taskTypes: TaskType[];
+}
+
+export interface CustomerInput {
+  id?: string;
+  name: string;
+  status?: CustomerStatus;
+  contactName?: string | null;
+  contactEmail?: string | null;
+  billingAddress?: string | null;
+  selfServe?: boolean;
+  note?: string | null;
+}
+
+export interface CustomerDepositInput {
+  amountSats?: number;
+  amountMsat?: number;
+  kind?: CustomerDepositKind;
+  reference?: string;
+  note?: string;
+}
+
+export interface CustomerRequestInput {
+  id?: string;
+  title: string;
+  description?: string | null;
+  status?: CustomerRequestStatus;
+  taskType?: string | null;
+  budgetSats?: number | null;
+}
+
+export interface CustomersAdmin {
+  list(q?: { status?: CustomerStatus }): Promise<CustomerView[]>;
+  get(id: string): Promise<CustomerDetail | undefined>;
+  save(input: CustomerInput, by?: string): Promise<CustomerRecord>;
+  delete(id: string): Promise<{ id: string; deleted: boolean }>;
+  addDeposit(customerId: string, input: CustomerDepositInput, by?: string): Promise<{ deposit: CustomerDeposit; summary: CustomerSummary }>;
+  saveRequest(customerId: string, input: CustomerRequestInput, by?: string): Promise<CustomerRequest>;
+  deleteRequest(customerId: string, requestId: string): Promise<{ id: string; deleted: boolean }>;
+}
+
 export interface TasksService {
   /** The actors holding a grant made by `by` (`invite:<code>`), first
    *  first; none when the store was never opened. The invites list's "who
@@ -954,6 +1040,8 @@ export interface TasksService {
   setGroupStatus(o: { type: string; group: string; status: GroupStatus; why?: string; by?: string }): Promise<TaskGroup>;
   /** §7.1: the staff's tests, for the test routes alone. */
   tests: TestAuthoring;
+  /** Customers: corporations funding tasks, depositing funds, and requesting skills. */
+  customers: CustomersAdmin;
   /** §7.9: every test instance graded. Returns the unsubscribe. */
   onGraded(listener: (graded: GradedTest) => void): () => void;
   /** §7.9: every copies task decided — settled by agreement, or disputed.
@@ -2238,7 +2326,11 @@ export function createTasks(deps: TasksDeps): TasksService {
       const onGroupSubmit = await onGroupSubmitRuleOf(name, input.onGroupSubmit);
       const check = ruled(() => checkRuleOf(input.check, graderProblem));
       if (standing && round) throw new TaskError("bad_request", "a task type is standing (a worker's ask makes its task) or sent in rounds (a workflow makes one for each item), never both");
+      const customerId = typeof input.customerId === "string" && input.customerId.trim() ? input.customerId.trim() : undefined;
       const s = await stores();
+      if (customerId && s.customers && !(await s.customers.getCustomer(customerId))) {
+        throw new TaskError("unknown_customer", `no customer ${customerId}`);
+      }
       const existed = await s.tasks.type(name);
       const changedBy = by ?? existed?.changedBy;
       // Ruling 12: whether a paid open type qualifies newcomers is the
@@ -2263,6 +2355,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(round ? { round } : {}),
         ...(onGroupSubmit ? { onGroupSubmit } : {}),
         ...(check ? { check } : {}),
+        ...(customerId ? { customerId } : {}),
         changedAt: now(),
         // A save that names nobody (a script's, on the API key alone) keeps
         // the last person who saved it: they still pay for its graders.
@@ -3118,6 +3211,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     reviewGroup,
     setGroupStatus,
     tests,
+    customers: createCustomersAdmin(stores, storesIfAny, now),
     onGraded(listener) {
       gradedListeners.add(listener);
       return () => void gradedListeners.delete(listener);
@@ -3329,3 +3423,288 @@ function filesOf(raw: unknown): string[] {
   }
   return out as string[];
 }
+
+// ── customers ───────────────────────────────────────────────────────────────
+
+const CUSTOMER_ID_RE = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+
+function slugifyCustomer(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return base && CUSTOMER_ID_RE.test(base) ? base : `cust-${randomBytes(4).toString("hex")}`;
+}
+
+function optTrim(v: unknown, max = 500): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string") throw new TaskError("bad_request", "expected a string");
+  const s = v.trim();
+  if (s.length > max) throw new TaskError("bad_request", `at most ${max} characters`);
+  return s || undefined;
+}
+
+function createCustomersAdmin(
+  stores: () => Promise<TaskStores>,
+  storesIfAny: () => Promise<TaskStores> | undefined,
+  now: () => number,
+): CustomersAdmin {
+  const fallback = new MemoryCustomerStore();
+  const storeOf = (s: TaskStores): CustomerStore => s.customers ?? fallback;
+
+  async function summarize(s: TaskStores, customerId: string, allTypes?: TaskType[]): Promise<CustomerSummary> {
+    const cs = storeOf(s);
+    const types = (allTypes ?? (await s.tasks.types())).filter((t) => t.customerId === customerId);
+    const typeNames = types.map((t) => t.name);
+    const [depositedMsat, totals, openCounts] = await Promise.all([
+      cs.depositedTotal(customerId),
+      typeNames.length ? s.tasks.totals({ types: typeNames, since: 0, now: now() }) : Promise.resolve([]),
+      cs.openRequestCounts(),
+    ]);
+    const spentMsat = totals.reduce((acc, r) => acc + r.payMsat, 0);
+    const workingMsat = totals.reduce((acc, r) => acc + r.openPayMsat, 0);
+    return {
+      depositedMsat,
+      spentMsat,
+      workingMsat,
+      availableMsat: depositedMsat - spentMsat - workingMsat,
+      taskTypesCount: types.length,
+      openRequestsCount: openCounts.get(customerId) ?? 0,
+    };
+  }
+
+  return {
+    async list(q) {
+      if (q?.status && !(CUSTOMER_STATUSES as readonly string[]).includes(q.status)) {
+        throw new TaskError("bad_request", `status is ${CUSTOMER_STATUSES.join(", ")}`);
+      }
+      const s = await storesIfAny();
+      if (!s) return [];
+      const cs = storeOf(s);
+      const [customers, allTypes, depositedMap, openRequestsMap] = await Promise.all([
+        cs.listCustomers(q?.status),
+        s.tasks.types(),
+        cs.depositedTotals(),
+        cs.openRequestCounts(),
+      ]);
+      const typesByCustomer = new Map<string, string[]>();
+      for (const t of allTypes) {
+        if (!t.customerId) continue;
+        const arr = typesByCustomer.get(t.customerId) ?? [];
+        arr.push(t.name);
+        typesByCustomer.set(t.customerId, arr);
+      }
+      const ownedTypeNames = [...new Set([...typesByCustomer.values()].flat())];
+      const leaseTotals = ownedTypeNames.length ? await s.tasks.totals({ types: ownedTypeNames, since: 0, now: now() }) : [];
+      const spentByType = new Map<string, { spent: number; working: number }>();
+      for (const r of leaseTotals) {
+        const cur = spentByType.get(r.type) ?? { spent: 0, working: 0 };
+        cur.spent += r.payMsat;
+        cur.working += r.openPayMsat;
+        spentByType.set(r.type, cur);
+      }
+      return customers.map((c) => {
+        const names = typesByCustomer.get(c.id) ?? [];
+        const depositedMsat = depositedMap.get(c.id) ?? 0;
+        let spentMsat = 0;
+        let workingMsat = 0;
+        for (const n of names) {
+          const st = spentByType.get(n);
+          if (st) {
+            spentMsat += st.spent;
+            workingMsat += st.working;
+          }
+        }
+        return {
+          ...c,
+          summary: {
+            depositedMsat,
+            spentMsat,
+            workingMsat,
+            availableMsat: depositedMsat - spentMsat - workingMsat,
+            taskTypesCount: names.length,
+            openRequestsCount: openRequestsMap.get(c.id) ?? 0,
+          },
+        };
+      });
+    },
+
+    async get(id) {
+      const s = await storesIfAny();
+      if (!s) return undefined;
+      const cs = storeOf(s);
+      const customer = await cs.getCustomer(id);
+      if (!customer) return undefined;
+      const allTypes = await s.tasks.types();
+      const taskTypes = allTypes.filter((t) => t.customerId === id);
+      const [summary, deposits, requests] = await Promise.all([
+        summarize(s, id, allTypes),
+        cs.listDeposits(id, 100),
+        cs.listRequests(id),
+      ]);
+      return { customer, summary, deposits, requests, taskTypes };
+    },
+
+    async save(input, by) {
+      const name = optTrim(input.name, 120);
+      if (!name) throw new TaskError("bad_request", "name is required");
+      const status = input.status ?? "active";
+      if (!(CUSTOMER_STATUSES as readonly string[]).includes(status)) {
+        throw new TaskError("bad_request", `status is ${CUSTOMER_STATUSES.join(", ")}`);
+      }
+      const s = await stores();
+      const cs = storeOf(s);
+      let id: string;
+      if (input.id !== undefined && input.id !== "") {
+        const trimmed = input.id.trim();
+        if (trimmed.length > 64 || !CUSTOMER_ID_RE.test(trimmed)) {
+          throw new TaskError("bad_request", "id must be lowercase letters, digits, '.', '_' or '-' (at most 64 chars)");
+        }
+        id = trimmed;
+      } else {
+        let candidate = slugifyCustomer(name);
+        if (await cs.getCustomer(candidate)) candidate = `${candidate.slice(0, 40)}-${randomBytes(3).toString("hex")}`;
+        id = candidate;
+      }
+      const existing = await cs.getCustomer(id);
+      const at = now();
+      const contactName = input.contactName === undefined ? existing?.contactName : optTrim(input.contactName, 120);
+      const contactEmail = input.contactEmail === undefined ? existing?.contactEmail : optTrim(input.contactEmail, 200);
+      const billingAddress = input.billingAddress === undefined ? existing?.billingAddress : optTrim(input.billingAddress, 300);
+      const note = input.note === undefined ? existing?.note : optTrim(input.note, 2000);
+      const selfServe = input.selfServe === undefined ? (existing?.selfServe ?? false) : Boolean(input.selfServe);
+      const record: CustomerRecord = {
+        id,
+        name,
+        status,
+        ...(contactName !== undefined ? { contactName } : {}),
+        ...(contactEmail !== undefined ? { contactEmail } : {}),
+        ...(billingAddress !== undefined ? { billingAddress } : {}),
+        selfServe,
+        ...(note !== undefined ? { note } : {}),
+        createdAt: existing?.createdAt ?? at,
+        changedAt: at,
+        ...(by ?? existing?.changedBy ? { changedBy: by ?? existing?.changedBy } : {}),
+      };
+      await cs.putCustomer(record);
+      return record;
+    },
+
+    async delete(id) {
+      const s = await storesIfAny();
+      if (!s) throw new TaskError("unknown_customer", `no customer ${id}`);
+      const cs = storeOf(s);
+      const existing = await cs.getCustomer(id);
+      if (!existing) throw new TaskError("unknown_customer", `no customer ${id}`);
+      const types = (await s.tasks.types()).filter((t) => t.customerId === id);
+      if (types.length > 0) {
+        throw new TaskError("in_use", `customer ${id} still owns ${types.length} task type(s); unassign them or archive the customer instead`);
+      }
+      const deposits = await cs.listDeposits(id, 1);
+      if (deposits.length > 0) {
+        throw new TaskError("in_use", `customer ${id} has deposit history; archive the customer instead of deleting`);
+      }
+      const deleted = await cs.deleteCustomer(id);
+      return { id, deleted };
+    },
+
+    async addDeposit(customerId, input, by) {
+      const s = await stores();
+      const cs = storeOf(s);
+      const customer = await cs.getCustomer(customerId);
+      if (!customer) throw new TaskError("unknown_customer", `no customer ${customerId}`);
+      const kind = input.kind ?? "deposit";
+      if (!(CUSTOMER_DEPOSIT_KINDS as readonly string[]).includes(kind)) {
+        throw new TaskError("bad_request", `kind is ${CUSTOMER_DEPOSIT_KINDS.join(", ")}`);
+      }
+      let amountMsat: number;
+      if (input.amountMsat !== undefined) {
+        if (typeof input.amountMsat !== "number" || !Number.isFinite(input.amountMsat) || input.amountMsat === 0) {
+          throw new TaskError("bad_request", "amountMsat must be a non-zero finite number");
+        }
+        amountMsat = Math.round(input.amountMsat);
+      } else if (input.amountSats !== undefined) {
+        if (typeof input.amountSats !== "number" || !Number.isFinite(input.amountSats) || input.amountSats === 0) {
+          throw new TaskError("bad_request", "amountSats must be a non-zero finite number");
+        }
+        amountMsat = Math.round(input.amountSats * 1000);
+      } else {
+        throw new TaskError("bad_request", "amountSats or amountMsat is required");
+      }
+      if (kind === "deposit" && amountMsat < 0) throw new TaskError("bad_request", "deposit amount must be positive");
+      if (kind === "refund" && amountMsat > 0) amountMsat = -amountMsat;
+      const reference = optTrim(input.reference, 200);
+      const note = optTrim(input.note, 500);
+      const deposit: CustomerDeposit = {
+        id: `dep_${randomBytes(8).toString("hex")}`,
+        customerId,
+        amountMsat,
+        kind,
+        ...(reference !== undefined ? { reference } : {}),
+        ...(note !== undefined ? { note } : {}),
+        createdAt: now(),
+        ...(by ? { createdBy: by } : {}),
+      };
+      await cs.addDeposit(deposit);
+      const summary = await summarize(s, customerId);
+      return { deposit, summary };
+    },
+
+    async saveRequest(customerId, input, by) {
+      const s = await stores();
+      const cs = storeOf(s);
+      const customer = await cs.getCustomer(customerId);
+      if (!customer) throw new TaskError("unknown_customer", `no customer ${customerId}`);
+      const title = optTrim(input.title, 160);
+      if (!title) throw new TaskError("bad_request", "title is required");
+      const status = input.status ?? "open";
+      if (!(CUSTOMER_REQUEST_STATUSES as readonly string[]).includes(status)) {
+        throw new TaskError("bad_request", `status is ${CUSTOMER_REQUEST_STATUSES.join(", ")}`);
+      }
+      const existing = input.id ? await cs.getRequest(input.id) : null;
+      if (input.id && (!existing || existing.customerId !== customerId)) {
+        throw new TaskError("unknown_request", `no request ${input.id} for customer ${customerId}`);
+      }
+      const description = input.description === undefined ? existing?.description : optTrim(input.description, 2000);
+      const taskType = input.taskType === undefined ? existing?.taskType : optTrim(input.taskType, 128);
+      let budgetSats = existing?.budgetSats;
+      if (input.budgetSats === null) {
+        budgetSats = undefined;
+      } else if (input.budgetSats !== undefined) {
+        if (typeof input.budgetSats !== "number" || !Number.isFinite(input.budgetSats) || input.budgetSats < 0) {
+          throw new TaskError("bad_request", "budgetSats must be a non-negative number");
+        }
+        budgetSats = Math.round(input.budgetSats);
+      }
+      const at = now();
+      const req: CustomerRequest = {
+        id: existing?.id ?? `req_${randomBytes(8).toString("hex")}`,
+        customerId,
+        title,
+        ...(description !== undefined ? { description } : {}),
+        status,
+        ...(taskType !== undefined ? { taskType } : {}),
+        ...(budgetSats !== undefined ? { budgetSats } : {}),
+        createdAt: existing?.createdAt ?? at,
+        changedAt: at,
+        ...(by ?? existing?.changedBy ? { changedBy: by ?? existing?.changedBy } : {}),
+      };
+      await cs.putRequest(req);
+      return req;
+    },
+
+    async deleteRequest(customerId, requestId) {
+      const s = await storesIfAny();
+      if (!s) throw new TaskError("unknown_request", `no request ${requestId}`);
+      const cs = storeOf(s);
+      const existing = await cs.getRequest(requestId);
+      if (!existing || existing.customerId !== customerId) {
+        throw new TaskError("unknown_request", `no request ${requestId} for customer ${customerId}`);
+      }
+      const deleted = await cs.deleteRequest(requestId);
+      return { id: requestId, deleted };
+    },
+  };
+}
+

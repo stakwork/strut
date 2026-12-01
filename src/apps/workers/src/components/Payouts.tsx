@@ -43,8 +43,8 @@ export function Payouts(props: { go: (p: Place) => void; place: Place; workers?:
     const one = payouts.find((p) => p.key === key);
     return (
       <div className="flex flex-col gap-4">
-        <Back onClick={() => props.go({ tab: "payouts" })}>Payouts</Back>
-        {one ? <PayoutTable payouts={[one]} go={props.go} names={names} full /> : <Empty>No payout {key} among the newest 500.</Empty>}
+        <Back onClick={() => props.go({ tab: "payouts" })}>Payments</Back>
+        {one ? <PayoutTable payouts={[one]} go={props.go} names={names} full /> : <Empty>No payment {key} among the newest 500.</Empty>}
       </div>
     );
   }
@@ -61,7 +61,7 @@ export function Payouts(props: { go: (p: Place) => void; place: Place; workers?:
         </p>
       )}
       <Section
-        title={worker ? `Payouts to ${shortActor(worker)}` : "Payouts"}
+        title={worker ? `Payments to ${shortActor(worker)}` : "Payments"}
         aside={
           <>
             {worker && (

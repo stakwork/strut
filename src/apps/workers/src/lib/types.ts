@@ -65,12 +65,77 @@ export interface TaskType {
   /** Its check before an answer is accepted (plans/human-steps.md §5.6.7
    *  c): a sealed step; one that fails is refused, and earns nothing. */
   check?: { step: string; config?: Record<string, unknown> };
+  /** Optional customer (company) funding/owning this task type. */
+  customerId?: string;
   changedAt: number;
   changedBy?: string;
   /** Where its workers answer it (§9.5): whether its app is in the public
    *  view, and then its links and a QR of the Peel one. Absent on a server
    *  whose public view has no share read. */
   share?: TypeShare;
+}
+
+export type CustomerStatus = "active" | "paused" | "archived";
+export type CustomerDepositKind = "deposit" | "adjustment" | "refund";
+export type CustomerRequestStatus = "open" | "in_progress" | "fulfilled" | "closed";
+
+export interface CustomerRecord {
+  id: string;
+  name: string;
+  status: CustomerStatus;
+  contactName?: string;
+  contactEmail?: string;
+  billingAddress?: string;
+  selfServe: boolean;
+  note?: string;
+  createdAt: number;
+  changedAt: number;
+  changedBy?: string;
+}
+
+export interface CustomerSummary {
+  depositedMsat: number;
+  spentMsat: number;
+  workingMsat: number;
+  availableMsat: number;
+  taskTypesCount: number;
+  openRequestsCount: number;
+}
+
+export interface CustomerView extends CustomerRecord {
+  summary: CustomerSummary;
+}
+
+export interface CustomerDeposit {
+  id: string;
+  customerId: string;
+  amountMsat: number;
+  kind: CustomerDepositKind;
+  reference?: string;
+  note?: string;
+  createdAt: number;
+  createdBy?: string;
+}
+
+export interface CustomerRequest {
+  id: string;
+  customerId: string;
+  title: string;
+  description?: string;
+  status: CustomerRequestStatus;
+  taskType?: string;
+  budgetSats?: number;
+  createdAt: number;
+  changedAt: number;
+  changedBy?: string;
+}
+
+export interface CustomerDetail {
+  customer: CustomerRecord;
+  summary: CustomerSummary;
+  deposits: CustomerDeposit[];
+  requests: CustomerRequest[];
+  taskTypes: TaskType[];
 }
 
 export interface TypeShare {

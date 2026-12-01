@@ -233,6 +233,8 @@ export interface TaskType {
   /** Its check before an answer is accepted (§5.6.7 c); absent: none, every
    *  answer that fits the schema and the files rule is accepted. */
   check?: CheckRule;
+  /** Optional customer (company) funding/owning this task type. */
+  customerId?: string;
   /** Epoch ms, and who, of the last save. */
   changedAt: number;
   changedBy?: string;

@@ -247,10 +247,15 @@ describe("strut/workers: the Queue, deep links, and what shows", () => {
     assert.deepEqual([toReviewOf(counted), toReviewOf(counted, "boxes"), toReviewOf(stats([row({})])), toReviewOf(undefined)], [5, 1, undefined, undefined]);
   });
 
-  it("six tabs, one a job: a group is under Answers and a test under Task types, and each place keeps its own link", () => {
-    assert.deepEqual([navOf("queue"), navOf("tasks"), navOf("groups"), navOf("types"), navOf("tests"), navOf("workers"), navOf("payouts"), navOf("support")], ["queue", "tasks", "tasks", "types", "types", "workers", "payouts", "support"]);
+  it("sidebar tabs: tasks, groups and tests live under Task Types, and each place keeps its own link", () => {
+    assert.deepEqual(
+      [navOf("queue"), navOf("workers"), navOf("customers"), navOf("types"), navOf("tasks"), navOf("groups"), navOf("tests"), navOf("payouts"), navOf("support")],
+      ["queue", "workers", "customers", "types", "types", "types", "types", "payouts", "support"],
+    );
     assert.deepEqual(placeOf({ group: "Order 12", type: "pets" }), { tab: "groups", group: "Order 12", type: "pets" });
     assert.deepEqual(placeOf(inputOf({ tab: "groups", type: "pets" })), { tab: "groups", type: "pets" });
+    assert.deepEqual(placeOf({ customer: "acme" }), { tab: "customers", customer: "acme" });
+    assert.deepEqual(placeOf(inputOf({ tab: "customers", customer: "acme" })), { tab: "customers", customer: "acme" });
   });
 
   it("an answer in a list: what it is called, its fields in a line, its picture, how long it took, what happened", () => {
@@ -313,13 +318,13 @@ describe("strut/workers: the Queue, deep links, and what shows", () => {
     const plain: TaskType = { name: "a", app: "w", answer: { type: "boolean" } as never, leaseSeconds: 600, withinHours: 72, enabled: true, changedAt: 0 };
     const worker: Worker = { actor: "w1", status: "active", firstSeen: 0, changedAt: 0, grants: [] };
     // A host's own store: no test routes, no pay on its types, no balance or standing on its workers, no open on its types.
-    assert.deepEqual(shownOf({ types: [plain], workers: [worker], testsAnswer: "no" }), { tests: false, standing: false, copies: false, pay: false, earnings: false, review: false, open: false, payouts: false, support: false });
+    assert.deepEqual(shownOf({ types: [plain], workers: [worker], testsAnswer: "no", customersAnswer: "no" }), { tests: false, standing: false, copies: false, pay: false, earnings: false, review: false, open: false, payouts: false, support: false, customers: false });
     // This strut, before anything is tested or paid: the sections, not the empty columns.
     const here = shownOf({ types: [{ ...plain, holdHours: 72, open: true }], workers: [{ ...worker, balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 }, standing: {} }], testsAnswer: "yes" });
-    assert.deepEqual(here, { tests: true, standing: false, copies: true, pay: true, earnings: false, review: true, open: true, payouts: false, support: false });
+    assert.deepEqual(here, { tests: true, standing: false, copies: true, pay: true, earnings: false, review: true, open: true, payouts: false, support: false, customers: true });
     // A tested, paid type: the columns too.
     const busy = shownOf({ types: [{ ...plain, holdHours: 72, open: false, paySats: 5, tests: { qualify: 1 } as never }], workers: [{ ...worker, balance: { totalMsat: 5000, heldMsat: 5000, withdrawableMsat: 0 }, standing: {} }], testsAnswer: "yes" });
-    assert.deepEqual(busy, { tests: true, standing: true, copies: true, pay: true, earnings: true, review: true, open: true, payouts: false, support: false });
+    assert.deepEqual(busy, { tests: true, standing: true, copies: true, pay: true, earnings: true, review: true, open: true, payouts: false, support: false, customers: true });
     assert.equal(shownOf({ types: [], workers: [], testsAnswer: "no", payoutsAnswer: "yes" }).payouts, true, "the Payouts tab: when /tasks/payouts answers");
     assert.equal(shownOf({ types: [], workers: [], testsAnswer: "yes" }).open, true, "no type yet: the choice is shown for the first");
     assert.equal(testsAnswerOf({ error: new Error("step_run: not_available: this server's task store is its host's") }), "no");
@@ -717,7 +722,7 @@ describe("strut/workers — seeded, an admin's, and its page's calls", () => {
   it("is seeded at boot: built, first-party, `admin: true`; a reboot is a no-op; `workersApp: false` and STRUT_HOST_CONFIG turn it off", async () => {
     const app = await strut.apps.get(WORKERS_APP);
     assert.ok(app, "seeded");
-    assert.deepEqual([app.version, app.publisher, app.versions[app.version]?.source, app.stale, app.manifest.admin, app.manifest.title], ["v1", "strut", "seed", false, true, "Workers"]);
+    assert.deepEqual([app.version, app.publisher, app.versions[app.version]?.source, app.stale, app.manifest.admin, app.manifest.title], ["v1", "strut", "seed", false, true, "Stakwork"]);
     assert.equal(app.hash, await treeHash(WORKERS_DIR));
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     assert.deepEqual(info.warnings, []);

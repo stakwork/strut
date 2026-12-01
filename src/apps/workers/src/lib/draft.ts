@@ -63,6 +63,8 @@ export interface Draft {
    *  accepted; never `equal`. */
   checkOn: boolean;
   check: GradeDraft;
+  /** Optional customer (company) funding/owning this task type; empty: none. */
+  customerId: string;
 }
 
 const s = (n: number | undefined) => (n === undefined ? "" : String(n));
@@ -127,6 +129,7 @@ export function draftOf(t?: TaskType): Draft {
     workflow: t?.standing?.workflow ?? t?.round?.workflow ?? "",
     checkOn: !!t?.check,
     check: t?.check ? gradeDraftOf(t.check) : { kind: "step", step: "grade/judge", config: "" },
+    customerId: t?.customerId ?? "",
   };
 }
 
@@ -253,6 +256,7 @@ export function saveOf(d: Draft, shown: { pay: boolean; tests: boolean; copies: 
   }
   // Preserved across saves: not edited in the form yet, so a whole-type PUT never drops it.
   if (was?.onGroupSubmit) input["onGroupSubmit"] = was.onGroupSubmit;
+  if (d.customerId.trim()) input["customerId"] = d.customerId.trim();
   return { input };
 }
 
