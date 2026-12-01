@@ -1,9 +1,10 @@
 /**
  * The ADMIN DOORS strut's own admin apps go through (specs/API.md §14.14):
  * `earnings/*` for `strut/earnings`, `staff/*` for `strut/workers`
- * (plans/human-steps.md §9.3). Each door is one request to its own routes,
- * in process and in the viewer's own name (createStrut's admin doors, auth.ts
- * `inProcessRequest`), so what the app does is what the route does, checked
+ * (plans/human-steps.md §9.3), `selling/*` for `strut/selling`. Each door is
+ * one request to its own routes, in process and in the viewer's own name
+ * (createStrut's admin doors, auth.ts `inProcessRequest`), so what the app
+ * does is what the route does, checked
  * and recorded the same way (a grant's `by`, a type's `changedBy`, a
  * withdrawal's actor).
  *
@@ -63,6 +64,12 @@ export function inProcessDoor(send: (req: Request, actor?: string) => Promise<Re
 export const STAFF_ROUTES = /^\/tasks(\/|\?|$)/;
 /** What the `earnings/*` door reaches: `/earnings…`, `/remote/credit`, `/remote/purchases`. */
 export const EARNINGS_ROUTES = /^\/(earnings|remote\/credit|remote\/purchases)(\/|\?|$)/;
+
+/** What the `selling/*` door reaches (strut/selling): the public view's
+ *  record (`/public-view`), what one workflow anyone may run reaches and
+ *  costs (`/public-view/runnable`), and the workflows to pick from
+ *  (`/workflows`, the list alone). */
+export const SELLING_ROUTES = /^\/(public-view(\/runnable)?|workflows)(\?|$)/;
 
 /** A route's answer, or its refusal as an error (its `code` first). */
 export function bodyOrThrow(a: DoorAnswer): Record<string, unknown> {
