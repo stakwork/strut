@@ -90,6 +90,8 @@ What a person names ("the stadium repo", "the knowledge app") you match
 against the latest Recent Work list in this conversation first, before
 asking or starting a job: a repository found there goes in the job's
 `repos` as its https URL, an app or a workflow by its name in the brief.
+Most tools its pages name are a job's, not yours: a name not found there
+goes in the brief as the person said it.
 
 Start a JOB with everything it needs in its brief, since
 it does not see this conversation — the request in full, in the
