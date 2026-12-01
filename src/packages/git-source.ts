@@ -4,7 +4,8 @@
  * root, or under `#path`) is a package. The repo URL is anything
  * `git/checkout` takes (`parseRepo`: http(s) or `file://`, no credentials in
  * it); `<ref>` is a branch, a tag or a commit (the remote's default branch
- * when left out); `#path` is the folder that holds `strut.yaml`.
+ * when left out); `#path` is the folder that holds `strut.yaml` — left out,
+ * the root, or the one folder that holds it when the root does not.
  *
  * Read through `git/checkout`'s own machinery: the credential-free bare
  * cache under `<dataDir>/repos/`, its per-cache lock, and the token only in
@@ -38,7 +39,8 @@ export interface GitPackageRef {
   repo: RepoRef;
   /** A branch, tag or commit; absent: the remote's default branch. */
   rev?: string;
-  /** The folder holding `strut.yaml`, `/`-separated; absent: the root. */
+  /** The folder holding `strut.yaml`, `/`-separated; absent: the root, or
+   *  the one folder that holds it (`packageFolder`). */
   path?: string;
 }
 
@@ -184,15 +186,39 @@ export async function fetchGitRef<T>(ref: string, opts: GitSourceOptions, then: 
   );
 }
 
-/** Write the package folder of `got`'s commit (its root, or `#path`) into
+/** The empty tree, which every git knows: a commit's files are its diff from it. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** The folder of `got`'s commit that holds the package: the ref's `#path`;
+ *  with none, the root when it holds `strut.yaml`, else the ONE folder in
+ *  the tree that does, so a repository is named by its address alone.
+ *  Absent: the root. Refuses a tree with no `strut.yaml`, or with several
+ *  and no `#path`. Call it inside `fetchGitRef`. */
+export async function packageFolder(got: GitFetched, opts: Pick<GitSourceOptions, "shell" | "timeoutMs">): Promise<string | undefined> {
+  const { ref, commit, cacheDir } = got;
+  if (ref.path) return ref.path;
+  const shell = opts.shell ?? shellCapability();
+  const timeoutMs = opts.timeoutMs ?? 600_000;
+  if ((await shell({ cmd: "git", args: ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`], cwd: cacheDir, timeoutMs })).code === 0) return undefined;
+  const r = await shell({ cmd: "git", args: ["diff", "--name-only", "-z", "--no-renames", EMPTY_TREE, commit, "--", `:(glob)**/${MANIFEST_FILE}`], cwd: cacheDir, timeoutMs });
+  if (r.code !== 0) throw new Error(`package_source_invalid: ${ref.ref}: could not list ${ref.repo.url} at ${commit}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+  const folders = r.stdout.split("\0").filter(Boolean).map((f) => f.slice(0, -`/${MANIFEST_FILE}`.length));
+  if (folders.length === 1) return folders[0];
+  if (!folders.length) throw new Error(`package_source_invalid: ${ref.ref}: ${ref.repo.url} at ${commit} holds no ${MANIFEST_FILE}`);
+  const named = folders.slice(0, 5).join(", ") + (folders.length > 5 ? ", …" : "");
+  throw new Error(`package_source_invalid: ${ref.ref}: the repository's root at ${commit} holds no ${MANIFEST_FILE} and ${folders.length} folders do (${named}): name one with #<folder> after the ref`);
+}
+
+/** Write the package folder of `got`'s commit (`packageFolder`) into
  *  `into`, which must not exist. Refuses a commit where that folder is
  *  missing or holds no `strut.yaml`. Call it inside `fetchGitRef`. */
 export async function exportGitTree(got: GitFetched, into: string, opts: Pick<GitSourceOptions, "shell" | "timeoutMs">): Promise<void> {
   const shell = opts.shell ?? shellCapability();
   const { ref, commit, cacheDir } = got;
   const timeoutMs = opts.timeoutMs ?? 600_000;
-  const where = ref.path ? `the folder ${ref.path}` : "the repository's root";
-  const tree = ref.path ? `${commit}:${ref.path}` : `${commit}^{tree}`;
+  const folder = await packageFolder(got, opts);
+  const where = folder ? `the folder ${folder}` : "the repository's root";
+  const tree = folder ? `${commit}:${folder}` : `${commit}^{tree}`;
   const kind = await shell({ cmd: "git", args: ["cat-file", "-t", tree], cwd: cacheDir, timeoutMs });
   if (kind.code !== 0 || kind.stdout.trim() !== "tree") {
     throw new Error(`package_source_invalid: ${ref.ref}: ${where} is not in ${ref.repo.url} at ${commit}`);
@@ -210,7 +236,7 @@ export async function exportGitTree(got: GitFetched, into: string, opts: Pick<Gi
     await rm(index, { force: true });
   }
   if (!existsSync(join(into, MANIFEST_FILE))) {
-    throw new Error(`package_source_invalid: ${ref.ref}: ${where} at ${commit} holds no ${MANIFEST_FILE}${ref.path ? "" : " — a package in a folder is named with #<folder> after the ref"}`);
+    throw new Error(`package_source_invalid: ${ref.ref}: ${where} at ${commit} holds no ${MANIFEST_FILE}`);
   }
 }
 
