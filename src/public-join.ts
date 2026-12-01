@@ -91,6 +91,10 @@ export const JOIN_SCRIPT = `(function () {
   // The invite, as the app takes it after "sphinx.chat://?".
   var q = location.hash.slice(1).replace(/^sphinx\\.chat:\\/\\/\\?/i, "");
   if (!/^action=i&/.test(q) || !/(^|&)d=[^&]+/.test(q) || /[#\\s]/.test(q)) { document.getElementById("card").hidden = true; show("bad"); return; }
+  // The invite may no longer be open: ask the server first, and show why instead of the card.
+  // Only a definite "cancelled", "used" or "expired" stops the page; an answer that does not come leaves it as it was.
+  var dm = /(?:^|&)d=([^&]+)/.exec(q);
+  var start = function () {
   // The page's language rides along into the worker app's link: the invite's single a= section is
   // that app's URL, whose locale is ?lang= else the browser's. A page in en leaves it to auto-detect.
   var lang = document.documentElement && document.documentElement.lang;
@@ -183,6 +187,27 @@ export const JOIN_SCRIPT = `(function () {
     };
     document.head.appendChild(s);
   }
+  };
+  var closed = function (status) {
+    var gone = document.getElementById("gone");
+    var words = gone && gone.getAttribute("data-" + status);
+    if (!words) return false;
+    gone.textContent = words;
+    gone.hidden = false;
+    document.getElementById("card").hidden = true;
+    return true;
+  };
+  var checked = false;
+  var once = function (status) {
+    if (checked) return;
+    checked = true;
+    if (!closed(status)) start();
+  };
+  if (typeof fetch !== "function") { start(); return; }
+  setTimeout(function () { once(""); }, 4000);
+  fetch("join/status?d=" + dm[1], { credentials: "omit", referrerPolicy: "no-referrer" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (b) { once((b && b.status) || ""); }, function () { once(""); });
 })();`;
 
 const STYLE = `
@@ -205,7 +230,7 @@ p { margin: 0; }
 #qr svg { width: 100%; height: auto; background: #fff; border-radius: 0.5rem; }
 .perf { border-top: 2px dashed var(--line); margin: 1.25rem -22px 1rem; }
 .meta { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.8rem; color: var(--muted); }
-#bad { text-align: center; }
+#bad, #gone { text-align: center; }
 #android, #ios { position: sticky; bottom: 0; margin-top: auto; padding: 2rem 0 1.25rem; text-align: center; background: linear-gradient(to bottom, transparent, var(--bg) 40%); display: flex; flex-direction: column; gap: 0.6rem; }
 .copy { display: block; width: 100%; margin-top: 1rem; padding: 12px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
 .copy + .muted { margin-top: 0.4rem; font-size: 0.8rem; }
@@ -235,6 +260,9 @@ const en = {
   scan: "Scan with your phone",
   qr: "A QR code of this invite's link",
   bad: "This link has no invite in it. Ask whoever sent it for a new one.",
+  cancelled: "This invite was cancelled, so it can't be used. Ask whoever sent it for a new one.",
+  used: "This invite has already been used. Ask whoever sent it for a new one.",
+  expired: "This invite has expired. Ask whoever sent it for a new one.",
   language: "Language",
   copyInvite: "Copy invite",
   pasteHint: "Then open Peel and paste it at Join with an invite.",
@@ -259,6 +287,9 @@ const es: JoinWords = {
   scan: "Escanea el código con tu teléfono",
   qr: "Un código QR del enlace de esta invitación",
   bad: "Este enlace no tiene ninguna invitación. Pídele uno nuevo a quien te lo envió.",
+  cancelled: "Esta invitación fue cancelada y no se puede usar. Pídele una nueva a quien te la envió.",
+  used: "Esta invitación ya fue usada. Pídele una nueva a quien te la envió.",
+  expired: "Esta invitación venció. Pídele una nueva a quien te la envió.",
   language: "Idioma",
   copyInvite: "Copiar invitación",
   pasteHint: "Luego abre Peel y pégala en Unirme con una invitación.",
@@ -321,6 +352,7 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <p class="muted">${w.pasteHint}</p>
 </div>
 <p id="bad" hidden>${w.bad}</p>
+<p id="gone" hidden data-cancelled="${w.cancelled}" data-used="${w.used}" data-expired="${w.expired}"></p>
 <div id="android" hidden>
 <a id="open" class="button" href="#">${w.open}</a>
 <p class="muted">${w.installs}</p>
@@ -354,7 +386,7 @@ export const JOIN_HEADERS: Readonly<Record<string, string>> = Object.freeze({
     "default-src 'none'",
     `script-src 'self' 'sha256-${createHash("sha256").update(JOIN_SCRIPT).digest("base64")}'`,
     "style-src 'unsafe-inline'",
-    `connect-src ${new URL(PEEL_ANDROID_LATEST_API).origin}`,
+    `connect-src 'self' ${new URL(PEEL_ANDROID_LATEST_API).origin}`,
     "img-src data:",
     "base-uri 'none'",
     "form-action 'none'",

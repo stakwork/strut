@@ -213,7 +213,11 @@ export interface Invites {
   cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
   /** The full join link a short code stands for, only while its invite is still open and its link valid; undefined otherwise. Reads the daemon, so a cancelled or used invite stops at once. */
   resolveShort(short: string, base: string): Promise<string | undefined>;
+  /** Where the invite whose join link carries `d=<d>` stands, for the join page: `open`, `used`, `cancelled`, `expired`, or `unknown` (no such invite, a failed one, or the daemon cannot say). */
+  statusByD(d: string, base: string): Promise<InviteLinkStatus>;
 }
+
+export type InviteLinkStatus = "open" | "used" | "cancelled" | "expired" | "unknown";
 
 /** A grant link's code begins so: strut's own, live without the daemon.
  *  Staff make none now (an invite works for someone who has Peel too); the
@@ -340,6 +344,25 @@ export function createInvites(deps: InvitesDeps): Invites {
       const inv = invites.find((i) => i.code === code);
       const open = inv && (inv.status === "ready" || inv.status === "sending");
       return open && inv.link && (!inv.expiresAt || Date.parse(inv.expiresAt) > Date.now()) ? inv.link : undefined;
+    },
+
+    async statusByD(d, base) {
+      if (typeof d !== "string" || !d || d.length > 2048) return "unknown";
+      let code: string | undefined;
+      try {
+        const raw = await (await payerOf()).invites();
+        const dOf = (link?: string) => (link ? new URLSearchParams(link.trim().replace(/^sphinx\.chat:\/\/\?/i, "")).get("d") : null);
+        code = raw.find((i) => dOf(i.link) === d)?.code;
+        if (!code) return "unknown";
+        const { invites } = await this.list({ base });
+        const inv = invites.find((i) => i.code === code);
+        if (!inv) return "unknown";
+        if (inv.status === "cancelled" || inv.status === "used") return inv.status;
+        if (inv.status !== "ready" && inv.status !== "sending") return "unknown";
+        return inv.expiresAt && Date.parse(inv.expiresAt) <= Date.now() ? "expired" : "open";
+      } catch {
+        return "unknown";
+      }
     },
 
     async cancel(code) {

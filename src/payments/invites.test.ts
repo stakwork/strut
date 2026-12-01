@@ -545,11 +545,14 @@ const JOIN_WORD_VALUES = (lang: "en" | "es"): string[] => {
 };
 
 /** The join page's script in a stand-in browser: what it shows and links. */
-async function runJoin(o: { hash: string; userAgent: string; release?: unknown; noClipboard?: boolean; platform?: string; touch?: number; search?: string; lang?: string; execOk?: boolean; rejectClipboard?: boolean }) {
+async function runJoin(o: { hash: string; userAgent: string; release?: unknown; noClipboard?: boolean; platform?: string; touch?: number; search?: string; lang?: string; execOk?: boolean; rejectClipboard?: boolean; status?: string }) {
   const el = (id: string) => ({ id, hidden: true, href: "#", innerHTML: "" });
   const els = Object.fromEntries(["android", "ios", "elsewhere", "bad", "open", "testflight", "open-ios", "qr", "card"].map((id) => [id, el(id)]));
   const copyBtn = { id: "copy", textContent: "Copy invite", onclick: undefined as undefined | (() => void), getAttribute: (n: string) => (n === "data-copied" ? "Copied" : null) };
   (els as Record<string, unknown>)["copy"] = copyBtn;
+  const goneWords: Record<string, string> = { "data-cancelled": "was cancelled", "data-used": "was used", "data-expired": "has expired" };
+  const gone = { id: "gone", hidden: true, textContent: "", getAttribute: (n: string) => goneWords[n] ?? null };
+  (els as Record<string, unknown>)["gone"] = gone;
   const execed: string[] = [];
   const timers: Array<() => void> = [];
   const appended: Array<Record<string, unknown>> = [];
@@ -572,6 +575,7 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
       body: { appendChild: () => {}, removeChild: () => {} },
       execCommand: (c: string) => { execed.push(c); return o.execOk ?? true; }, get cookie() { return doc.cookie; }, set cookie(v: string) { doc.cookie = v; }, querySelectorAll: () => switchers, getElementById: (id: string) => els[id], createElement: () => ({ style: {}, select() { execed.push("select"); } }), head: { appendChild: (s: Record<string, unknown>) => appended.push(s) } },
     fetch: async (url: string) => {
+      if (url.startsWith("join/status?")) return { ok: true, json: async () => ({ status: o.status ?? "open" }) };
       fetched.push(url);
       return { ok: o.release !== undefined, json: async () => o.release };
     },
@@ -583,6 +587,23 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
 }
 
 describe("the join page's script (§5.8)", () => {
+  it("a cancelled, used or expired invite: says so, hides the card and every way to accept; open or unknown leaves the page as it was", async () => {
+    const q = `#action=i&d=${D}&c=BBBB`;
+    for (const [status, words] of [["cancelled", "was cancelled"], ["used", "was used"], ["expired", "has expired"]] as const) {
+      const r = await runJoin({ hash: q, userAgent: "Mozilla/5.0 (Linux; Android 14) Chrome/131.0", status });
+      assert.equal(r.els["gone"]!.hidden, false, status);
+      assert.equal((r.els["gone"] as unknown as { textContent: string }).textContent, words);
+      assert.equal(r.els["card"]!.hidden, true);
+      for (const id of ["android", "ios", "elsewhere"]) assert.equal(r.els[id]!.hidden, true, `${status} ${id}`);
+    }
+    for (const status of ["open", "unknown"]) {
+      const r = await runJoin({ hash: q, userAgent: "Mozilla/5.0 (Linux; Android 14) Chrome/131.0", status });
+      assert.equal(r.els["gone"]!.hidden, true, status);
+      assert.equal(r.els["android"]!.hidden, false, status);
+    }
+    assert.match(joinPage(undefined, "en"), /id="gone" hidden data-cancelled="This invite was cancelled/);
+  });
+
   const ANDROID = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36";
   const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
   const app = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1");

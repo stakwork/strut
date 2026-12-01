@@ -4721,6 +4721,7 @@ export async function createStrut<TServices = unknown>(
   let inviteService: ReturnType<typeof createInvites> | undefined;
   const publicDoors = publicRoutes(app, {
     inviteLink: async (short, base) => inviteService?.resolveShort(short, base),
+    inviteStatus: async (d, base) => (await inviteService?.statusByD(d, base)) ?? "unknown",
     surface: publicSurface,
     baseOf: (c) => baseOfRequest(c),
     visitorAddress,
