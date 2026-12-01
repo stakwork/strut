@@ -16,6 +16,10 @@ description: >-
   support/receive.
 icon: users
 admin: true
+# The box's Workers app (src/apps/workers-app.ts): Support's tables, what a
+# waiting task opens, what the Sphinx daemon's push reaches. A package's app
+# that says the same takes this one's place.
+workers: true
 grants:
   workflows: []
   sqlite: true

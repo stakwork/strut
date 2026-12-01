@@ -621,6 +621,12 @@ export interface WorkspaceAppRef {
    *  every run the page launches. Such a page acts with its viewer's own
    *  rights: their sessions, jobs, runs and proposals. */
   firstParty?: true;
+  /** A PACKAGE's own `admin: true` app (src/apps/tools.ts `packageAdminOf`)
+   *  shown to an admin: what lets strut's `staff/*` steps and
+   *  `earnings/read` answer it as they answer strut's own admin pages (a
+   *  package's Workers app, src/apps/workers-app.ts). Set by the app door
+   *  alone, like `firstParty`, and carried by every run the page launches. */
+  packageAdmin?: true;
   /** The VIEWER is an ADMIN of this strut server (plans/member-rights.md):
    *  the page's calls came with its full scope — the deployment key, an
    *  admin's session. Never for a member's session, a person token or a

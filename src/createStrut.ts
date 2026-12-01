@@ -52,7 +52,7 @@ import { walletRoutes } from "./payments/wallet-routes.js";
 import { earningsRoutes } from "./payments/earnings-routes.js";
 import { taskRoutes } from "./tasks/routes.js";
 import { sphinxCapability, type SphinxDaemon } from "./payments/sphinx-dm.js";
-import { payoutLine, SUPPORT_APP, welcomeWorker } from "./steps/lib/support/_shared.js";
+import { payoutLine, welcomeWorker } from "./steps/lib/support/_shared.js";
 import { dirTestFiles, memoryTestFiles, testFilesRoot } from "./tasks/test-files.js";
 import { saveAnswerAttachments } from "./tasks/answer-files.js";
 import { standingTask } from "./tasks/standing.js";
@@ -135,7 +135,7 @@ import { stepStats } from "./step-stats.js";
 import { aiWroteVersion, buildAuthoringCapability } from "./authoring.js";
 import type { ReachPolicy } from "./reach.js";
 import { llmSummarizer } from "./apps/summary.js";
-import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishResult } from "./apps/apps.js";
+import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
 import { seedViewsApp } from "./apps/views-seed.js";
@@ -145,11 +145,12 @@ import { renamedApp } from "./apps/renamed.js";
 import { carryRenamedRecords, retireRenamedApps } from "./apps/renamed-boot.js";
 import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
 import { seedEarningsApp } from "./apps/earnings-seed.js";
-import { seedWorkersApp } from "./apps/workers-seed.js";
+import { seedWorkersApp, WORKERS_APP } from "./apps/workers-seed.js";
+import { mayBeWorkersApp, moveAppState, takesWorkersPlace, workersAppOf } from "./apps/workers-app.js";
 import { seedTasksApp, TASKS_APP } from "./apps/tasks-seed.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
-import { appsRoot, isFirstPartyName, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { packArchive, packTar } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -1630,31 +1631,40 @@ export async function createStrut<TServices = unknown>(
     return w?.provider === "sphinx" && w.messageToken ? { url: w.url, token: w.messageToken } : null;
   };
   const sphinx = sphinxCapability({ daemon: sphinxDaemon, ...(opts.sphinx?.fetch ? { fetch: opts.sphinx.fetch } : {}) });
+  /** The box's Workers app (src/apps/workers-app.ts): strut/workers, or the
+   *  installed package's app that took its place; null when there is none.
+   *  Support keeps its tables in its SQLite. */
+  const workersApp = async (): Promise<string | null> =>
+    workersAppOf(
+      (await workspace.listApps().catch(() => [])).filter((a) => a.admin).map((a) => a.name),
+      (name) => apps.manifestOf(name),
+    );
   /** A settled payout's line from Support, the engine's own (§4): to a
-   *  worker who is Support's contact, while strut/workers has its tables and
-   *  the daemon its message token. */
+   *  worker who is Support's contact, while the Workers app has its tables
+   *  and the daemon its message token. */
   const supportPayoutLine = async (p: { key: string; worker: string; msat: number }): Promise<void> => {
     try {
-      if (!appDb.has(SUPPORT_APP) || !(await sphinxDaemon())) return;
-      await payoutLine(await appDb.open(SUPPORT_APP), sphinx, p);
+      const at = await workersApp();
+      if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
+      await payoutLine(await appDb.open(at), sphinx, p);
     } catch (err) {
       console.warn(`[support] the payout's line could not be sent: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
   /** A worker's first time in Tasks: Support's welcome to their Sphinx
-   *  address (plans/support-chat.md §11), while strut/workers has its tables
-   *  and the daemon its message token. */
+   *  address (plans/support-chat.md §11), while the Workers app has its
+   *  tables and the daemon its message token. */
   const supportWelcome = async (w: { actor: string; address: string }): Promise<void> => {
-    if (!appDb.has(SUPPORT_APP) || !(await sphinxDaemon())) return;
-    await welcomeWorker(await appDb.open(SUPPORT_APP), sphinx, w);
+    const at = await workersApp();
+    if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
+    await welcomeWorker(await appDb.open(at), sphinx, w);
   };
-  /** Does a run for this app carry `sphinx` (§4)? An admin's first-party
-   *  app — a `strut/` name at a version strut seeded, its manifest
-   *  `admin: true` — so `strut/workers`'s `support-outbox`. No other run's. */
+  /** Does a run for this app carry `sphinx` (§4)? The box's Workers app's —
+   *  strut/workers at a version strut seeded, or the package's app that took
+   *  its place — so its `support-outbox`. No other run's. */
   const sendsAsSupport = async (app: AppRef | undefined): Promise<boolean> => {
-    if (!app || !isFirstPartyName(app.name)) return false;
-    const found = await apps.manifestOf(app.name, app.version).catch(() => null);
-    return !!found?.seeded && found.manifest.admin === true;
+    if (!app || !mayBeWorkersApp(app.name, await apps.manifestOf(app.name, app.version).catch(() => null))) return false;
+    return app.name === (await workersApp());
   };
   // GIT CREDENTIALS BY HOST (src/git-hosts.ts): which secret serves a
   // repository's host — strut's own entry and each installed package's
@@ -2459,6 +2469,8 @@ export async function createStrut<TServices = unknown>(
       dataDir,
       // Its migrations, applied at publish and tried at build (src/apps/data.ts).
       appDb,
+      // A package's Workers app takes strut/workers' tables first (below).
+      beforeMigrate: (name, manifest, o) => takeWorkersPlace(name, manifest, o),
       manifests: appVersions,
       // Whether an app's package is opened here as a repository: what
       // `origin` says of it (the repos are built further down).
@@ -2469,6 +2481,19 @@ export async function createStrut<TServices = unknown>(
       ...(graph ? { graph } : {}),
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  /** A package's Workers app, published by its install
+   *  (src/apps/workers-app.ts): with no database of its own yet, it takes
+   *  strut/workers' database and viewers' state before its migrations run,
+   *  and strut/workers goes. */
+  const takeWorkersPlace = async (name: string, manifest: AppManifest, o: AppPublishOptions): Promise<void> => {
+    if (!takesWorkersPlace(name, manifest, o.upstream)) return;
+    const moved = [...((await appDb.move(WORKERS_APP, name)) ? ["its database"] : []), ...((await moveAppState(dataDir, WORKERS_APP, name)) ? ["its viewers' state"] : [])];
+    if (moved.length) console.log(`[workers] ${name} takes the place of ${WORKERS_APP}: ${moved.join(" and ")} moved`);
+    if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
+      await apps.delete(WORKERS_APP);
+      console.log(`[workers] ${WORKERS_APP} deleted: ${name} is this server's Workers app`);
+    }
+  };
   let stepSources: StepSources = {};
   // `type@vN` pins load through the workspace's version archive (src/step-ref.ts).
   const loadStepVersion = (name: string, version: string) => workspace.materializeStepVersion(name, version);
@@ -2606,10 +2631,20 @@ export async function createStrut<TServices = unknown>(
   // `strut/workers` (src/apps/workers-seed.ts, plans/human-steps.md §9): the
   // task store's staff routes as an admin-only first-party app, after
   // strut/views (it imports TaskForm). A served box too, as strut/earnings.
+  // Not where an installed package's app took its place
+  // (src/apps/workers-app.ts): a strut/workers left there is deleted.
   if (opts.workersApp !== false) {
     try {
-      const r = await seedWorkersApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
-      if (r?.changed) console.log(`[workers] seeded app: strut/workers @ ${r.version}`);
+      const at = await workersApp();
+      if (at && at !== WORKERS_APP) {
+        if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
+          await apps.delete(WORKERS_APP);
+          console.log(`[workers] ${WORKERS_APP} deleted: ${at} is this server's Workers app`);
+        }
+      } else {
+        const r = await seedWorkersApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
+        if (r?.changed) console.log(`[workers] seeded app: strut/workers @ ${r.version}`);
+      }
     } catch (err) {
       console.warn(`[workers] could not seed strut/workers:`, err instanceof Error ? err.message : err);
     }
@@ -4990,8 +5025,12 @@ export async function createStrut<TServices = unknown>(
   // peer. Read by its file token, the document still opens: only a listing
   // a full-scope caller made mints one.
   app.get("/apps", async (c) => {
-    const listed = await apps.list();
     const full = (await scopeOf(c)) === "full";
+    // The box's Workers app says so (`workers: true`): what strut's UI opens
+    // a waiting task in (src/apps/workers-app.ts). An admin's, so listed to
+    // full scope alone.
+    const box = full ? await workersApp().catch(() => null) : null;
+    const listed = (await apps.list()).map((a) => (a.name === box ? { ...a, workers: true as const } : a));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });
@@ -11450,8 +11489,12 @@ export async function createStrut<TServices = unknown>(
         ...(actor ? { actor } : {}),
         admin: scope === "full",
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
-        // sends from strut/workers's page.
-        ...(scope === "full" ? { adminServices: { earningsAdmin: earningsAdminDoor, staffAdmin: staffAdminDoor, sphinx } } : {}),
+        // sends from strut/workers's page. A package's own admin app gets the
+        // staff door and `sphinx` alone: a package's Workers app
+        // (src/apps/workers-app.ts), never the wallet's door.
+        ...(scope === "full"
+          ? { adminServices: { earningsAdmin: earningsAdminDoor, staffAdmin: staffAdminDoor, sphinx }, packageAdminServices: { staffAdmin: staffAdminDoor, sphinx } }
+          : {}),
         // A worker's step (plans/human-steps.md §5.2, §9.2): the worker's
         // calls of the task store on that call's bag alone. A member's
         // session carries no Sphinx address: nothing to withdraw to (§8.2).
@@ -11707,6 +11750,13 @@ export async function createStrut<TServices = unknown>(
       });
       return createMcpDoor(() => toolsetServer({ tools: { ...tools, ...appTools }, instructions: assistantInstructions(publicUrl), meta: appMeta }), { maxBodyBytes: APP_DOOR_BODY_MAX_BYTES }).handle(c.req.raw);
     };
+    /** The app a host's name stands for: a renamed app's new name (the
+     *  Sphinx daemon still pushes to `strut/staff`, src/apps/renamed.ts), and
+     *  strut/workers the box's Workers app (src/apps/workers-app.ts). */
+    const hostAppName = async (name: string): Promise<string> => {
+      const now = renamedApp(name);
+      return now === WORKERS_APP ? ((await workersApp().catch(() => null)) ?? now) : now;
+    };
     /** A HOST key on `/mcp` (plans/people-and-hosts.md §3): `step_run`
      *  alone, the app named by its name, as the account `x-strut-account`
      *  names — its person, or the key's own actor where the app says
@@ -11727,9 +11777,7 @@ export async function createStrut<TServices = unknown>(
         registry,
         services,
         actor: call.person.actor,
-        // A renamed app answers by its old name (src/apps/renamed.ts): the
-        // Sphinx daemon still pushes Support's DMs to `strut/staff`.
-        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s), app: async (name) => renamedApp(name) },
+        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s), app: hostAppName },
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),

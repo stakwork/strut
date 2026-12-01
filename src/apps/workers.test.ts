@@ -597,8 +597,11 @@ describe("strut/workers: the door, outside its page", () => {
     await assert.rejects(() => run({}), /an admin's/);
     await assert.rejects(() => run({ app: { name: "acme/x", version: "v1", admin: true } }), /an admin's/, "a model-written page, even granted it");
     await assert.rejects(() => run({ app: { name: WORKERS_APP, version: "v1", firstParty: true } }), /an admin's/, "strut's own page shown to a member");
+    await assert.rejects(() => run({ app: { name: "acme/staff/workers", version: "v1", packageAdmin: true } }), /an admin's/, "a package's admin app shown to a member");
     await assert.rejects(() => statsStep.run({}, { app: { name: WORKERS_APP, version: "v1", firstParty: true, admin: true }, services: {} } as never), /door is not on this call/);
     assert.deepEqual(await run({ app: { name: WORKERS_APP, version: "v1", firstParty: true, admin: true } }), { types: [] });
+    // A package's own admin app shown to an admin (src/apps/workers-app.ts).
+    assert.deepEqual(await run({ app: { name: "acme/staff/workers", version: "v1", packageAdmin: true, admin: true } }), { types: [] });
   });
 
   it("the door reaches /tasks alone; a refusal comes back as the step's error, its code first", async () => {

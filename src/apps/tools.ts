@@ -35,7 +35,11 @@
  * the admin's scope for that package's steps: the call's `secrets` is bound
  * to it (`adminSecrets`, src/capabilities.ts), so those steps' fence hands
  * them `secrets.deployment` for the names the package provides
- * (src/packages/fence.ts). No other step, call or run holds it.
+ * (src/packages/fence.ts). No other step, call or run holds it. Such a
+ * call's bag also carries the staff door and Support's `sphinx`
+ * (`packageAdminServices`), so the `staff/*` and `support/*` steps the page
+ * grants answer it as they answer strut/workers — a package's Workers app
+ * (./workers-app.ts) — while the package's own steps never see them.
  * Results are whole data, never trimmed for a model; past 5 MB they
  * are an error naming the cap. Every call of a known app — refused, failed
  * or run — is counted by the monitor (./monitor.ts): what an app costs the
@@ -355,6 +359,14 @@ export interface AppToolDeps {
    *  which pays out of the wallet. Never on the shared bag, so no workflow,
    *  agent or other page's step reaches it. */
   adminServices?: Record<string, unknown>;
+  /** The admin doors added to the bag of a PACKAGE's own admin app's call
+   *  shown to an admin (`packageAdminOf`): the staff door the `staff/*`
+   *  steps go through and Support's `sphinx`, so a package's Workers app
+   *  (./workers-app.ts) works as strut/workers does — never the earnings
+   *  door, which pays out of the wallet. The steps the page may call are
+   *  still its grants; a package's own steps never see them (the fence,
+   *  src/packages/fence.ts). */
+  packageAdminServices?: Record<string, unknown>;
   /** Services added to the bag for a WORKER's step (`worker: true`, the
    *  `task/*` steps) and no other: the worker's calls of the task store
    *  (plans/human-steps.md §5.2, §9.2), `{ tasks }`. Never on the shared
@@ -378,8 +390,8 @@ export interface AppToolDeps {
    *  set, and the door keeps nothing. `actor` is the account's person, or
    *  its key's own actor when nobody linked it. `outcome` hears how each
    *  call ended: the door's HTTP status says it. `app` is the app a name
-   *  the host sends stands for (createStrut: an old name's new one,
-   *  ./renamed.ts); default the name itself. */
+   *  the host sends stands for (createStrut: an old name's new one, and
+   *  strut/workers the box's Workers app); default the name itself. */
   host?: { ref: HostRef; outcome?: (status: AppCallStatus) => void; app?: (name: string) => Promise<string> };
   /** A VISITOR's door (`POST /public/mcp`, plans/public-surface.md §5): the
    *  identity is the public view's (`publicAppOfIdentity`), every call is
@@ -501,7 +513,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         : app.firstParty && app.admin && deps.adminServices
           ? adminBag(deps.services, deps.adminServices)
           : packageAdmin
-            ? packageAdminBag(deps.services, packageAdmin)
+            ? deps.packageAdminServices
+              ? adminBag(packageAdminBag(deps.services, packageAdmin), deps.packageAdminServices)
+              : packageAdminBag(deps.services, packageAdmin)
             : deps.services;
     // A worker's call leaves nothing behind but its lease and answer: no
     // claims read, so nothing makes it a kept run. Its bag alone carries
@@ -579,6 +593,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) ? { firstParty: true as const } : {}),
       ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
     };
+    if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
     return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}) };
   };
 

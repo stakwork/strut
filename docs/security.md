@@ -659,7 +659,14 @@ instead of baked into env at deploy time.
   that (`packageAdminOf`, src/apps/tools.ts) from what it already knows — the
   connection's scope (`AppRef.admin`) and the app version's `upstream` — and
   binds that ONE call's `secrets` (`adminSecrets`); a run the page launches
-  takes the shared bag, so it has none. The writers hang off strut's own
+  takes the shared bag, so it has none. The same call is marked
+  `AppRef.packageAdmin` and its bag carries strut's staff door and
+  Support's `sphinx` (`packageAdminServices`): the `staff/*`,
+  `support/*` and `earnings/read` steps its page grants answer it as they
+  answer strut's own admin pages (a package's Workers app,
+  src/apps/workers-app.ts). Never the earnings door, which pays out of the
+  wallet, and never to the package's own steps: the fence takes
+  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. The writers hang off strut's own
   capability in a module-private map (`secretScopesOf`), never on an object
   a step reads, and are not exported from strut's index: a step of strut's
   own or the workspace's has no scope, and a package's step has no
