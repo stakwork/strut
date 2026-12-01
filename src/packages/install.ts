@@ -437,6 +437,9 @@ async function installSet(
       const plan = checked.plan.get(keyOf({ kind: "app", name: app.name }))!;
       const r = await deps.apps!.publish(app.dir, app.name, { surface: "person", ...options(app.member, plan, { kind: "app", name: app.name }) });
       if (!r.ok) throw new Error(`bad_package: the app ${app.name} — ${r.errors.join("; ")}`);
+      // What its publish warns of is the install's to say: a db/*.sql that
+      // changed since it was applied never runs again (src/apps/data.ts).
+      for (const w of r.warnings) warnings.push(`the app ${app.name}: ${w}`);
       done(app.member, "app", app.name, plan, r.version);
     }
     // Concepts, through the seeder: a set per package, stamped `pkg/<package>/`.

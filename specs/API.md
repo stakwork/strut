@@ -3424,7 +3424,8 @@ transaction, and recorded in the database's `_strut_migrations` (`name`,
 
 `app/build` runs them on an empty database in memory and reports the one
 that fails as a build error. A migration that ran is never run again: one
-whose file changed since is a publish WARNING, never a re-run. Rolling
+whose file changed since is a publish WARNING, never a re-run (on a
+package install, one of the install's `warnings`, under the app's name). Rolling
 the app back never rolls its schema back, so migrations are additive. A
 migration that commits or rolls back strut's transaction itself fails.
 
@@ -4073,7 +4074,9 @@ with types is refused (409).
     }
   ],
   "missing": { "secrets": ["LINEAR_API_KEY"], "binaries": [], "runtimes": [] },  // reported, never refused
-  "warnings": []                      // a step that reaches past ctx.services; claims that did not record
+  "warnings": []                      // a step that reaches past ctx.services; claims that did not record;
+                                      // each warning of an app's publish, "the app <name>: …" (a db/*.sql
+                                      // changed since it was applied, which never runs again)
 }
 ```
 

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { KitLocation } from "../apps/kit.js";
 import { seedConcepts, STRUT_CONCEPTS } from "../concept-seed.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { GraphBackend } from "../graph/backend.js";
@@ -15,6 +16,7 @@ import { seedStrutDomain } from "../graph/schema-seed.js";
 import { testBackends } from "../graph/test-util.js";
 import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { MemoryRunStore } from "../store.js";
+import { kitForTests } from "../test-util/app-kit.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { readPackage } from "./format.js";
 import type { InstallResult } from "./install.js";
@@ -576,6 +578,41 @@ describe("installing a package on a filesystem workspace", () => {
       ]);
       assert.equal((await strut.run("acme/linear/sync", {})).output, "2");
     });
+  });
+});
+
+describe("installing a package's app", () => {
+  let kit: KitLocation;
+  let strut: Strut;
+  before(async () => {
+    kit = await kitForTests();
+  });
+  beforeEach(async () => {
+    strut = await boot(new WorkspaceManager(join(root, "workspace")), { kit });
+  });
+  afterEach(async () => {
+    await strut.close?.();
+  });
+
+  it("says each warning of the app's publish, under the app's name: a db/*.sql changed since it was applied", async () => {
+    const RELEASE_1: Record<string, string> = {
+      "strut.yaml": "package: acme/notes\nversion: 1.0.0\n",
+      "apps/board/app.yaml": "title: Board\n",
+      "apps/board/src/App.tsx": "export default () => null;\n",
+      "apps/board/db/001.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);\n",
+    };
+    const first = await strut.packages.install(`file:${await writeTree(RELEASE_1, "r1")}`, { door: "distro" });
+    assert.deepEqual(first.warnings, []);
+    // 1.1 edits the migration 1.0 applied: it never runs again, and the install says so.
+    const RELEASE_2 = {
+      ...RELEASE_1,
+      "strut.yaml": RELEASE_1["strut.yaml"]!.replace("1.0.0", "1.1.0"),
+      "apps/board/db/001.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL, done INTEGER);\n",
+    };
+    const next = await strut.packages.install(`file:${await writeTree(RELEASE_2, "r2")}`, { door: "distro" });
+    assert.deepEqual(next.packages[0]!.items.map((i) => [i.kind, i.name, i.status]), [["app", "acme/notes/board", "updated"]]);
+    assert.equal(next.warnings.length, 1, next.warnings.join("\n"));
+    assert.match(next.warnings[0]!, /^the app acme\/notes\/board: db\/001\.sql changed since it was applied, and a migration runs once/);
   });
 });
 
