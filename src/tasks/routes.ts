@@ -121,7 +121,19 @@
 import type { Context, Hono } from "hono";
 import { TASK_STATUSES, VERDICTS, type GroupStatus, type TaskStatus, type Verdict } from "./task-store.js";
 import { WORKER_STATUSES, type WorkerStatus } from "./worker-store.js";
-import { TaskError, type PayOn, type TaskErrorCode, type TaskTypeInput, type TasksCapability, type TasksService } from "./tasks.js";
+import {
+  CUSTOMER_STATUSES,
+  TaskError,
+  type CustomerDepositInput,
+  type CustomerInput,
+  type CustomerRequestInput,
+  type CustomerStatus,
+  type PayOn,
+  type TaskErrorCode,
+  type TaskTypeInput,
+  type TasksCapability,
+  type TasksService,
+} from "./tasks.js";
 import { TEST_FILE_MAX_BYTES } from "./test-files.js";
 import { PAYOUT_STATES, type PayoutState } from "../payments/ledger.js";
 import { PayoutError, type PayoutErrorCode, type Payouts } from "../payments/payouts.js";
@@ -148,6 +160,9 @@ export interface TaskRoutesDeps {
   /** The staff's tests (§7.1): the service's, never on a capability.
    *  Absent (a host's own store): the test routes answer 501. */
   tests?: TasksService["tests"];
+  /** Customers: corporations funding tasks, depositing funds, and requesting skills.
+   *  Absent (a host's own store): the customer routes answer 501. */
+  customers?: TasksService["customers"];
   /** §9.4: what is wrong with the app a type names (`taskAppProblem`), for
    *  the queue. Absent: not checked. */
   appProblem?: (app: string) => Promise<string | undefined>;
@@ -191,6 +206,8 @@ const STATUS: Partial<Record<TaskErrorCode, 400 | 404 | 409>> = {
   unknown_type: 404,
   unknown_worker: 404,
   unknown_task: 404,
+  unknown_customer: 404,
+  unknown_request: 404,
   unknown_group: 404,
   group_done: 409,
   unknown_test: 404,
@@ -370,6 +387,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["round"] !== undefined ? { round: b["round"] as { workflow: string } | null } : {}),
         ...(b["onGroupSubmit"] !== undefined ? { onGroupSubmit: b["onGroupSubmit"] as { workflow: string } | null } : {}),
         ...(b["check"] !== undefined ? { check: b["check"] as { step: string; config?: Record<string, unknown> } | null } : {}),
+        ...(b["customerId"] !== undefined ? { customerId: b["customerId"] as string | null } : {}),
       };
       // The admin saving a new invite-only type holds it, to try it.
       const who = (await by(c)).by;
@@ -761,6 +779,83 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
       return (await tasks.taskFile(id, path)) as unknown as Record<string, unknown>;
     });
   });
+
+  // ── customers: corporations funding tasks, deposits, and skill requests ──
+  const customersAnswer = async (c: Context, fn: (cs: NonNullable<TaskRoutesDeps["customers"]>) => Promise<Record<string, unknown>>) => {
+    const refused = await refuse(c);
+    if (refused) return refused;
+    if (!deps.customers) return c.json({ error: "this server's task store is its host's: customers are not available here", code: "not_available" }, 501);
+    try {
+      return c.json(await fn(deps.customers));
+    } catch (err) {
+      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
+      throw err;
+    }
+  };
+
+  app.get("/tasks/customers", (c) =>
+    customersAnswer(c, async (cs) => {
+      const status = c.req.query("status") || undefined;
+      if (status && !(CUSTOMER_STATUSES as readonly string[]).includes(status)) {
+        throw new TaskError("bad_request", `status is ${CUSTOMER_STATUSES.join(", ")}`);
+      }
+      return { customers: await cs.list(status ? { status: status as CustomerStatus } : undefined) };
+    }),
+  );
+
+  app.post("/tasks/customers", (c) =>
+    customersAnswer(c, async (cs) => {
+      const b = await body(c);
+      const who = (await by(c)).by;
+      return { customer: await cs.save(b as unknown as CustomerInput, who) };
+    }),
+  );
+
+  app.get("/tasks/customers/:id", (c) =>
+    customersAnswer(c, async (cs) => {
+      const detail = await cs.get(c.req.param("id"));
+      if (!detail) throw new TaskError("unknown_customer", `no customer ${c.req.param("id")}`);
+      return detail as unknown as Record<string, unknown>;
+    }),
+  );
+
+  app.put("/tasks/customers/:id", (c) =>
+    customersAnswer(c, async (cs) => {
+      const b = await body(c);
+      const who = (await by(c)).by;
+      return { customer: await cs.save({ ...(b as unknown as CustomerInput), id: c.req.param("id") }, who) };
+    }),
+  );
+
+  app.delete("/tasks/customers/:id", (c) => customersAnswer(c, async (cs) => cs.delete(c.req.param("id"))));
+
+  app.post("/tasks/customers/:id/deposits", (c) =>
+    customersAnswer(c, async (cs) => {
+      const b = await body(c);
+      const who = (await by(c)).by;
+      return cs.addDeposit(c.req.param("id"), b as unknown as CustomerDepositInput, who);
+    }),
+  );
+
+  app.post("/tasks/customers/:id/requests", (c) =>
+    customersAnswer(c, async (cs) => {
+      const b = await body(c);
+      const who = (await by(c)).by;
+      return { request: await cs.saveRequest(c.req.param("id"), b as unknown as CustomerRequestInput, who) };
+    }),
+  );
+
+  app.put("/tasks/customers/:id/requests/:requestId", (c) =>
+    customersAnswer(c, async (cs) => {
+      const b = await body(c);
+      const who = (await by(c)).by;
+      return { request: await cs.saveRequest(c.req.param("id"), { ...(b as unknown as CustomerRequestInput), id: c.req.param("requestId") }, who) };
+    }),
+  );
+
+  app.delete("/tasks/customers/:id/requests/:requestId", (c) =>
+    customersAnswer(c, async (cs) => cs.deleteRequest(c.req.param("id"), c.req.param("requestId"))),
+  );
 
   app.get("/tasks/:id", async (c) => {
     const refused = await refuse(c);

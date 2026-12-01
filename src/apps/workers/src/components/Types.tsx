@@ -22,17 +22,20 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { answerOfDraft, draftOf, saveOf, shapeChanged, type Draft, type GradeDraft } from "../lib/draft";
 import { fmtDuration, liveTypes, OPEN_GRANT_BY, openPayHint, standingText, typeNameProblem, whoOf, type Place, type Shown } from "../lib/view";
-import type { TaskStats, TaskType, TypeNumbers, TypeShare, TypeStats, Worker } from "../lib/types";
+import type { CustomerView, TaskStats, TaskType, TypeNumbers, TypeShare, TypeStats, Worker } from "../lib/types";
 import { AnswerEditor } from "./AnswerEditor";
-import { Back, Empty, ErrorLine, Field, Label, Loading, Note, ReasonButton, Section, useAct } from "./bits";
+import { Back, Count, Empty, ErrorLine, Field, Label, Loading, Note, ReasonButton, Section, useAct } from "./bits";
 import { TypeInvite } from "./Share";
 import { RoundNote, SendRound } from "./SendRound";
+import { TaskTypeBar } from "./TaskTypeBar";
 
 interface Props {
   go: (p: Place) => void;
   place: Place;
   shown: Shown;
+  hasGroups: boolean;
   types?: TaskType[];
+  customers?: CustomerView[];
   /** Tasks' share (`staff/types`' `tasks`): every invite opens it. */
   tasks?: TypeShare;
   workers?: Worker[];
@@ -58,6 +61,7 @@ export function Types(props: Props) {
         key={editing?.name ?? "new"}
         {...props}
         type={editing}
+        stats={stats.data}
         missing={open && !editing ? open : undefined}
         openTasks={editing ? openOf(stats.data, editing.name) : 0}
         readyTests={editing ? stats.data?.types.find((t) => t.type === editing.name)?.readyTests : 0}
@@ -69,12 +73,13 @@ export function Types(props: Props) {
     );
   }
   const row = (name: string) => stats.data?.types.find((t) => t.type === name);
+  const customerById = new Map((props.customers ?? []).map((c) => [c.id, c]));
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
         <div className="flex min-w-0 flex-1 basis-96 flex-col gap-1">
-          <h2 className="text-base font-semibold">Task types</h2>
-          <Note>A task type is one kind of work: the app that shows it, what an answer looks like, who may take it and what it pays. A workflow's human step names the type.</Note>
+          <h2 className="text-base font-semibold">Task Types</h2>
+          <Note>A task type is one kind of work: the app that shows it, what an answer looks like, who may take it and what it pays. Open a task type to review its answers, settings, and tests.</Note>
         </div>
         <Button size="sm" onClick={() => setCreating(true)}>
           <Plus /> New type
@@ -85,7 +90,16 @@ export function Types(props: Props) {
       ) : (
         <ul className="flex flex-col gap-3">
           {props.types.map((t) => (
-            <TypeCard key={t.name} type={t} row={row(t.name)} shown={props.shown} go={props.go} {...(props.invite ? { invite: props.invite } : {})} />
+            <TypeCard
+              key={t.name}
+              type={t}
+              row={row(t.name)}
+              customer={t.customerId ? customerById.get(t.customerId) : undefined}
+              hasGroups={props.hasGroups}
+              shown={props.shown}
+              go={props.go}
+              {...(props.invite ? { invite: props.invite } : {})}
+            />
           ))}
         </ul>
       )}
@@ -95,17 +109,27 @@ export function Types(props: Props) {
 
 /** One kind of work at a glance: on or off, who may take it, its pay, how
  *  its answers are checked, and today. */
-function TypeCard(props: { type: TaskType; row?: TypeStats | undefined; shown: Shown; go: (p: Place) => void; invite?: (type: string) => void }) {
-  const { type: t, row, shown } = props;
+function TypeCard(props: {
+  type: TaskType;
+  row?: TypeStats | undefined;
+  customer?: CustomerView | undefined;
+  hasGroups: boolean;
+  shown: Shown;
+  go: (p: Place) => void;
+  invite?: (type: string) => void;
+}) {
+  const { type: t, row, customer, hasGroups, shown } = props;
   const day = row?.windows.day;
   const checks = [t.check && "Checked when handed in", t.tests && `Tested: ${Math.round(t.tests.rate * 100)}% of tasks`, t.copies && `${t.copies.agree} of up to ${t.copies.max} copies must agree`].filter(Boolean) as string[];
-  const review = shown.review && row?.toReview ? `${row.toReview.toLocaleString("en-US")} answer${row.toReview === 1 ? "" : "s"} to review` : "";
+  const toReview = shown.review ? (row?.toReview ?? 0) : 0;
+  const review = toReview > 0 ? `${toReview.toLocaleString("en-US")} answer${toReview === 1 ? "" : "s"} to review` : "";
+  const answersPlace: Place = { tab: hasGroups ? "groups" : "tasks", type: t.name };
   return (
     <li className="flex flex-col gap-4 rounded-lg border p-4">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-1 basis-72 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="text-left text-[17px] font-semibold break-words underline-offset-2 hover:underline" onClick={() => props.go({ tab: "types", type: t.name })}>
+            <button type="button" className="text-left text-[17px] font-semibold break-words underline-offset-2 hover:underline" onClick={() => props.go(answersPlace)}>
               {t.name}
             </button>
             {t.enabled ? (
@@ -114,6 +138,13 @@ function TypeCard(props: { type: TaskType; row?: TypeStats | undefined; shown: S
               </Badge>
             ) : (
               <Badge variant="secondary">Off</Badge>
+            )}
+            {customer && (
+              <button type="button" onClick={() => props.go({ tab: "customers", customer: customer.id })}>
+                <Badge variant="secondary" className="cursor-pointer hover:bg-accent">
+                  {customer.name}
+                </Badge>
+              </button>
             )}
             {t.standing && <Badge variant="outline">any time</Badge>}
             {t.round && <Badge variant="outline">rounds</Badge>}
@@ -129,8 +160,9 @@ function TypeCard(props: { type: TaskType; row?: TypeStats | undefined; shown: S
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="ghost" onClick={() => props.go({ tab: "tasks", type: t.name })}>
-            See answers
+          <Button size="sm" variant="outline" onClick={() => props.go(answersPlace)}>
+            Answers
+            {toReview > 0 && <Count n={toReview} label={`${toReview} to review`} />}
           </Button>
           {shown.tests && (
             <Button size="sm" variant="ghost" onClick={() => props.go({ tab: "tests", type: t.name })}>
@@ -142,8 +174,8 @@ function TypeCard(props: { type: TaskType; row?: TypeStats | undefined; shown: S
               <UserPlus /> Invite someone
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={() => props.go({ tab: "types", type: t.name })}>
-            Edit
+          <Button size="sm" variant="ghost" onClick={() => props.go({ tab: "types", type: t.name })}>
+            Settings
           </Button>
         </div>
       </div>
@@ -255,7 +287,7 @@ function WhenField(props: { d: Draft; set: (patch: Partial<Draft>) => void }) {
   );
 }
 
-function TypeEditor(props: Props & { type?: TaskType; missing?: string; openTasks: number; readyTests?: number; onDone: (name?: string) => void }) {
+function TypeEditor(props: Props & { type?: TaskType; stats?: TaskStats | undefined; missing?: string; openTasks: number; readyTests?: number; onDone: (name?: string) => void }) {
   const client = useStrutClient();
   const { act, busy, error } = useAct();
   const was = props.type;
@@ -310,9 +342,13 @@ function TypeEditor(props: Props & { type?: TaskType; missing?: string; openTask
 
   return (
     <div className="flex flex-col gap-5">
-      <Back onClick={() => props.onDone()}>Task types</Back>
+      {was ? (
+        <TaskTypeBar type={was.name} active="settings" hasGroups={props.hasGroups} shown={props.shown} stats={props.stats} go={props.go} />
+      ) : (
+        <Back onClick={() => props.onDone()}>Task Types</Back>
+      )}
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-base font-semibold">{was ? was.name : "New task type"}</h2>
+        <h2 className="text-base font-semibold">{was ? "Settings" : "New task type"}</h2>
         {was && !was.enabled && <Badge variant="outline">off</Badge>}
         {was && was.open === false && <Badge variant="outline">invite-only</Badge>}
         {was?.standing && <Badge variant="outline">standing</Badge>}
@@ -357,6 +393,21 @@ function TypeEditor(props: Props & { type?: TaskType; missing?: string; openTask
               ))}
           </NativeSelect>
         </Field>
+        {props.shown.customers && (
+          <Field label="Customer" htmlFor="type-customer" hint="Optional company funding or owning this task type.">
+            <NativeSelect id="type-customer" value={d.customerId} onChange={(e) => set({ customerId: e.target.value })}>
+              <NativeSelectOption value="">No customer</NativeSelectOption>
+              {d.customerId && !(props.customers ?? []).some((c) => c.id === d.customerId) && (
+                <NativeSelectOption value={d.customerId}>{d.customerId}</NativeSelectOption>
+              )}
+              {(props.customers ?? []).map((c) => (
+                <NativeSelectOption key={c.id} value={c.id}>
+                  {c.name}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+          </Field>
+        )}
         <Field label="Lease, minutes" htmlFor="type-lease" hint="How long one worker holds a task before it is free again.">
           <Input id="type-lease" type="number" min={1} max={1440} value={d.leaseMinutes} onChange={(e) => set({ leaseMinutes: e.target.value })} />
         </Field>

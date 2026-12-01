@@ -20,22 +20,33 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { gradeDraftOf, gradeOf, type GradeDraft } from "../lib/draft";
-import { fmtWhen, jsonLine, jsonText, parseJson, shortActor, STATUS_WORDS, type Place } from "../lib/view";
-import type { GradeRule, TaskType, Test, TestInstance } from "../lib/types";
+import { fmtWhen, jsonLine, jsonText, parseJson, shortActor, STATUS_WORDS, type Place, type Shown } from "../lib/view";
+import type { GradeRule, TaskStats, TaskType, Test, TestInstance } from "../lib/types";
 import { Back, Crumbs, Empty, ErrorLine, Field, JsonTree, Loading, Note, Section, useAct } from "./bits";
+import { TaskTypeBar } from "./TaskTypeBar";
 import { GradeEditor } from "./Types";
 
 interface Props {
   go: (p: Place) => void;
   place: Place;
   types?: TaskType[];
+  shown?: Shown;
+  hasGroups?: boolean;
+  stats?: TaskStats | undefined;
 }
 
 export function Tests(props: Props) {
   const [making, setMaking] = useState(false);
   if (props.place.test) return <TestDetail {...props} id={props.place.test} />;
-  if (making) return <NewTest {...props} onDone={(id) => { setMaking(false); if (id) props.go({ tab: "tests", test: id }); }} />;
-  return <TestList {...props} onNew={() => setMaking(true)} />;
+  if (making) return <NewTest {...props} onDone={(id) => { setMaking(false); if (id) props.go({ tab: "tests", test: id, ...(props.place.type ? { type: props.place.type } : {}) }); }} />;
+  return (
+    <div className="flex flex-col gap-5">
+      {props.place.type && props.shown && (
+        <TaskTypeBar type={props.place.type} active="tests" hasGroups={!!props.hasGroups} shown={props.shown} stats={props.stats} go={props.go} />
+      )}
+      <TestList {...props} onNew={() => setMaking(true)} />
+    </div>
+  );
 }
 
 const gradeWords = (g: GradeRule | undefined, type?: TaskType) => {

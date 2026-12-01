@@ -117,7 +117,7 @@ export function Overview(props: { go: (p: Place) => void; shown: Shown; hasGroup
             </div>
             {props.shown.payouts && (
               <Button size="sm" variant="ghost" onClick={() => props.go({ tab: "payouts" })}>
-                Payouts
+                Payments
               </Button>
             )}
           </div>
