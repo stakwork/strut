@@ -568,7 +568,8 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
     qrcode: () => ({ addData: (t: string) => drawn.push(t), make: () => {}, createSvgTag: () => "<svg>qr</svg>" }),
     location: { hash: o.hash, href, pathname: "/public/join", search: o.search ?? "", replace: (u: string) => replaced.push(u) },
     navigator: o.noClipboard ? { userAgent: o.userAgent, platform: o.platform, maxTouchPoints: o.touch } : { userAgent: o.userAgent, platform: o.platform, maxTouchPoints: o.touch, clipboard: { writeText: async (t: string) => { if (o.rejectClipboard) throw new Error("no"); copied.push(t); } } },
-    setTimeout: (f: () => void) => void timers.push(f),
+    // The status check's 4 s give-up timer is not a UI timer.
+    setTimeout: (f: () => void, ms?: number) => void (ms === 4000 || timers.push(f)),
     URL,
     document: {
       documentElement: { lang: o.lang ?? "en" },
