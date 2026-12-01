@@ -5,6 +5,6 @@ step: job/recent
 parents:
   - Recent Work
 ---
-Every job, by words: `job_list` with `q`. One job, what it delivered and
-its thread: `job_get`. A repository a job worked on is checked out again
-with `git_checkout`, by its URL.
+Every job, by words: `job/list` with `q`. One job, what it delivered and
+its thread: `job/get`. A repository a job worked on is checked out again
+with `git/checkout`, by its URL.
