@@ -765,8 +765,8 @@ function WalletCard({ info }: { info: WorkerInfo }) {
         <Dialog open={confirmOpen} onOpenChange={(o) => { if (!sending) setConfirmOpen(o); }}>
           <DialogContent data-testid="withdraw-confirm-dialog">
             <DialogHeader>
-              <DialogTitle>{w.withdrawConfirmTitle(fmt.sats(state.maxMsat))}</DialogTitle>
-              <DialogDescription>{w.withdrawConfirmBody(satsWithFiat(state.maxMsat, rate, fmt), walletName)}</DialogDescription>
+              <DialogTitle>{w.withdrawConfirmTitle(fmt.sats(free))}</DialogTitle>
+              <DialogDescription>{w.withdrawConfirmBody(satsWithFiat(free, rate, fmt), walletName)}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirmOpen(false)}>

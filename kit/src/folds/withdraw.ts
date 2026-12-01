@@ -21,8 +21,10 @@ export type WithdrawBlock = "no_address" | "off" | "cannot_pay" | "not_here" | "
 export type WithdrawState =
   /** Nothing to withdraw, or a server that says nothing of payouts: no Withdraw, nothing said. */
   | { kind: "none" }
-  /** A Withdraw for `maxMsat`, the most one may ask now. */
-  | { kind: "ready"; maxMsat: number }
+  /** A Withdraw-all for `maxMsat`, the most one may ask now: the whole balance
+   *  less the routing-fee headroom (`feeMsat`, at most), which is held while the
+   *  payment goes and only what the route really charged is taken. */
+  | { kind: "ready"; maxMsat: number; feeMsat: number }
   /** A withdrawal of `msat` on its way: none other until it lands. */
   | { kind: "out"; msat: number }
   /** Something to withdraw, and why it can't go now; `minMsat` and `feeMsat` say the minimum when `below_min`. */
@@ -45,7 +47,7 @@ export function withdrawState(freeMsat: number, p: PayoutRead | undefined): With
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
   if (typeof p.out?.msat === "number") return { kind: "out", msat: p.out.msat };
   const maxMsat = num(p.maxMsat);
-  if (p.on === true && maxMsat > 0) return { kind: "ready", maxMsat };
+  if (p.on === true && maxMsat > 0) return { kind: "ready", maxMsat, feeMsat: withdrawFeeMsat(maxMsat) };
   if (!(freeMsat > 0)) return { kind: "none" };
   const minMsat = num(p.minMsat);
   const feeMsat = withdrawFeeMsat(minMsat);

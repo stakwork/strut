@@ -8,7 +8,7 @@ const off = (why: string) => ({ on: false, why, minMsat: 1_000_000, dayLeftMsat:
 
 describe("withdraw", () => {
   it("a Withdraw only when one can go through, for the most it may ask", () => {
-    assert.deepEqual(withdrawState(9_000_000, { ...open, maxMsat: 8_990_000 }), { kind: "ready", maxMsat: 8_990_000 });
+    assert.deepEqual(withdrawState(9_000_000, { ...open, maxMsat: 8_990_000 }), { kind: "ready", maxMsat: 8_990_000, feeMsat: 44_950 });
   });
 
   it("nothing to withdraw, or a server that says nothing of payouts: nothing at all", () => {
