@@ -194,6 +194,29 @@ describe("a repo", () => {
     assert.equal(again.committed, false);
   });
 
+  it("opens by its address alone a repository whose package is in a folder, and commits into that folder", async () => {
+    const remote = await bareRemote();
+    const work = join(root, `seed-${n}`);
+    git(root, "clone", "--quiet", remote.url, work);
+    await write(work, { "README.md": "# Tools\n", "packages/moon/strut.yaml": "package: acme/moon\nversion: 0.1.0\n", "packages/moon/workflows/score.yaml": SCORE("acme/moon/score", "one") });
+    git(work, "add", ".");
+    git(work, "commit", "--quiet", "-m", "first");
+    git(work, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+
+    const opened = await req("/packages/repos", json({ url: remote.url }));
+    assert.equal(opened.status, 201, await opened.clone().text());
+    const view = (await opened.json()) as RepoView;
+    assert.deepEqual([view.package, view.path, view.ref], ["acme/moon", "packages/moon", `git+${remote.url}@main#packages/moon`]);
+    const meta = (await strut.workspace.getWorkflowMetadata("acme/moon/score"))!;
+    assert.equal(meta.versions[meta.active]?.upstream?.source.ref, view.ref);
+
+    await editScore('"one"', '"two"');
+    const done = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Say two", branch: "main" }))).json()) as CommitResult;
+    assert.equal(done.pushed, true);
+    assert.match(remoteFile(remote.dir, "main", "packages/moon/workflows/score.yaml"), /"two"/);
+    assert.equal(git(remote.dir, "ls-tree", "--name-only", "main"), "README.md\npackages");
+  });
+
   it("pulls: a conflict with the remote is named and installs nothing; resolved in the working copy, the next pull applies the merge", async () => {
     const remote = await moonRemote();
     const view = (await (await req("/packages/repos", json({ url: remote.url }))).json()) as RepoView;
