@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, NOT_SHARED_NOTICE, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -170,6 +170,15 @@ describe("strut/jamie — the pure parts", () => {
     // What a message and a card's job turn carry: the pick, or nothing.
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5"), { params: { model: "anthropic/claude-opus-5-5" } });
     assert.deepEqual(modelParams(""), {}, "Default: the workflow's own model");
+    // A conversation's first message carries its effort; later ones none (locked).
+    assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
+    assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
+    assert.ok(!EFFORTS.some((e) => e.value === "none"), "never none: the default models cannot turn thinking off");
+    assert.ok(EFFORTS.some((e) => e.value === DEFAULT_EFFORT));
+    assert.equal(effortLocked(true, undefined), false, "a new chat picks");
+    assert.equal(effortLocked(false, 0), false, "a conversation with no turn yet picks");
+    assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
+    assert.equal(effortLocked(false, undefined), true, "locked while it is read");
   });
 
   it("where a deliverable shows: what strut/views draws inline, the rest handed to the host", () => {

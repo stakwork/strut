@@ -96,6 +96,9 @@ steps:
       session: "{{ input.session || $job }}"
       cacheTtl: 1h
       model: "{{ input.agent ? input.model : params.model }}"
+      # How hard the model thinks: the conversation's effort when a turn of
+      # one started the job (src/conversations.ts), else `medium`.
+      reasoning: "{{ params.reasoning }}"
       maxSteps: "{{ params.maxSteps }}"
       # The mechanics (with the host's section), then the `Job` page: the
       # agent's instructions and the kinds of work.
@@ -163,6 +166,7 @@ steps:
       session: "{{ work.session }}"
 params:
   model: claude-sonnet-5-5
+  reasoning: medium
   maxSteps: 500
   # The Concept whose page (the agent's instructions) and the kinds under
   # it close the agent's system prompt: strut seeds `Job`

@@ -1164,6 +1164,7 @@ interface ConversationListItem {
   team?: true;           // listed because it is shared, not the viewer's yet; opening it makes it theirs
   startedBy?: string;    // who took its first turn (with `everyone`, for a row from before it was kept: the actor its id is under)
   host?: string;         // a host's conversation (`host/<name>/…`, §13.4): the host's name; continued by it alone
+  reasoning?: string;    // its effort: low | medium | high | xhigh, its first turn's `params.reasoning`; every later run of it runs at it
 }
 
 // A job as a row shows it. A conversation keeps its job ids, read from each
