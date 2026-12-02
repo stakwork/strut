@@ -275,6 +275,8 @@ export interface WalkthroughFrame {
 export interface Walkthrough {
   title?: string;
   url?: string;
+  /** The browser that took the frames (`Playwright · Chromium 142`). */
+  browser?: string;
   /** "recording" | "done" | "stopped" — passed through. */
   status?: string;
   frames: WalkthroughFrame[];
@@ -310,6 +312,7 @@ export function parseWalkthrough(text: string, manifestPath: string): Walkthroug
   return {
     ...(str(m["title"]) ? { title: m["title"] as string } : {}),
     ...(str(m["url"]) ? { url: m["url"] as string } : {}),
+    ...(str(m["browser"]) ? { browser: m["browser"] as string } : {}),
     ...(str(m["status"]) ? { status: m["status"] as string } : {}),
     frames,
     failed,

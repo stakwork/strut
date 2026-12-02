@@ -159,6 +159,11 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
         <div className="flex items-baseline gap-2 text-xs">
           <span className="min-w-0 truncate font-medium">{w.title ?? "Walkthrough"}</span>
           {host && <span className="min-w-0 truncate text-muted-foreground">{host}</span>}
+          {w.browser && (
+            <span data-testid="walkthrough-browser" className="min-w-0 truncate text-muted-foreground" title={w.browser}>
+              {w.browser}
+            </span>
+          )}
           {w.status && (
             <span data-testid="walkthrough-status" className={cn("ml-auto shrink-0 text-muted-foreground", w.status === "stopped" && "text-destructive")}>
               {statusText(w.status)}

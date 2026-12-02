@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { errorText } from "../lib/format";
+import { pngSource } from "../lib/png";
 import { dataUrl, relPath as rel, useRunFile, type RunFile } from "../lib/run-file";
 import { DocumentView } from "./DocumentView";
 import { WalkthroughPlayer } from "./WalkthroughPlayer";
@@ -58,12 +59,13 @@ export function ArtifactView({ workflow, runId, path, file: given, className }: 
 
 function Body({ kind, file, given, workflow, runId, path }: { kind: ReturnType<typeof artifactKind>; file: RunFile; given?: RunFile; workflow: string; runId: string; path: string }) {
   const blob = useBlobUrl(kind === "video" || kind === "audio" ? file : null);
+  const source = useMemo(() => (kind === "image" && file.base64 ? pngSource(file.base64) : undefined), [kind, file]);
   switch (kind) {
     case "markdown":
     case "html":
       return <DocumentView file={file} kind={kind} />;
     case "image":
-      return <ZoomImage src={dataUrl(file)} alt={rel(path)} />;
+      return <ZoomImage src={dataUrl(file)} alt={rel(path)} source={source} />;
     case "video":
       return blob ? <video src={blob} controls className="max-h-[70vh] w-full rounded-md border" /> : null;
     case "audio":

@@ -21,15 +21,19 @@
  * WHICH browser took the shot is the browser's to say, as it saves it
  * (`browser`: `unblockable-browser · Chromium 142`, `Playwright ·
  * Chromium 142`): the shot carries it, and so does its `job.update`
- * (`detail.browser`). Which browser a run's page is on is decided at run
- * time (`RunBrowser`), and a check always runs on strut's own, so nothing
- * else on the record says which one it was.
+ * (`detail.browser`), and so does the PNG itself: a `Source` text chunk
+ * (`withSource`), which a viewer that only holds the file reads — Jamie's
+ * image card shows it beside the size (strut/views' ZoomImage). Which
+ * browser a run's page is on is decided at run time (`RunBrowser`), and a
+ * check always runs on strut's own, so nothing else on the record says
+ * which one it was.
  *
  * `sharp` is a native module, imported lazily: a host where its binary is
  * missing fails the screenshot, not the boot.
  */
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { crc32 } from "node:zlib";
 import { jobFileUrl } from "../artifact-refs.js";
 import { pathInside } from "../links.js";
 import type { ArtifactsCapability } from "../capabilities.js";
@@ -86,7 +90,28 @@ async function countJobShots(shotsDir: string): Promise<number> {
   }
 }
 
-export async function saveShot(sink: ShotSink, png: Buffer, name?: string, browser?: string): Promise<Shot & { small: Buffer }> {
+/** The signature and the header chunk (13 bytes of data), which a PNG always starts with. */
+const PNG_HEAD = 8 + 4 + 4 + 13 + 4;
+
+/**
+ * The PNG with `source` in a `tEXt` chunk under PNG's own keyword for it,
+ * `Source` ("device used to create the image"), right after the header: a
+ * viewer holding the file reads it before any image data. Latin-1, as tEXt
+ * is (a host name and a version are ASCII; `·` is Latin-1). Bytes that do not
+ * start like a PNG come back as they are.
+ */
+export function withSource(png: Buffer, source: string): Buffer {
+  if (png.length < PNG_HEAD || png.toString("latin1", 12, 16) !== "IHDR" || png.readUInt32BE(8) !== 13) return png;
+  const typed = Buffer.from(`tEXtSource\0${source}`, "latin1");
+  const chunk = Buffer.alloc(typed.length + 8);
+  chunk.writeUInt32BE(typed.length - 4, 0);
+  typed.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(typed), typed.length + 4);
+  return Buffer.concat([png.subarray(0, PNG_HEAD), chunk, png.subarray(PNG_HEAD)]);
+}
+
+export async function saveShot(sink: ShotSink, shot: Buffer, name?: string, browser?: string): Promise<Shot & { small: Buffer }> {
+  const png = browser ? withSource(shot, browser) : shot;
   let path: string;
   let dir: string;
   let url: string;
@@ -106,7 +131,7 @@ export async function saveShot(sink: ShotSink, png: Buffer, name?: string, brows
     dir = await sink.artifacts.dir(sink.runId);
     url = `/artifacts/${sink.runId}/${path}`;
   }
-  return { path, dir, url, bytes: png.length, ...(browser ? { browser } : {}), ...(await modelCopy(png)) };
+  return { path, dir, url, bytes: png.length, ...(browser ? { browser } : {}), ...(await modelCopy(shot)) };
 }
 
 /** A frame's size, and the 0.6× copy the model is shown. */
