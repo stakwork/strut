@@ -924,8 +924,8 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
   );
 }
 
-/** One kind of work: its name, what an answer pays, and whether there is work
- *  of it now. `blocked` while a task of another kind is in their hand: the
+/** One kind of work: its name, then what an answer pays and whether there is
+ *  work of it now (under the name, so a phone never cuts the name for them). `blocked` while a task of another kind is in their hand: the
  *  server hands out no other until it is answered or skipped. */
 function TypeRow({ type, onStart, blocked = false, app }: { type: WorkerType; onStart: () => void; blocked?: boolean; app?: string }) {
   const w = useWorkerWords();
@@ -944,9 +944,13 @@ function TypeRow({ type, onStart, blocked = false, app }: { type: WorkerType; on
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</div>
-        {now && <div className={cn("mt-0.5 text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</div>}
+        {(now || type.payMsat > 0) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            {type.payMsat > 0 && <PayPill msat={type.payMsat} />}
+            {now && <span className={cn("text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>}
+          </div>
+        )}
       </div>
-      {type.payMsat > 0 && <PayPill msat={type.payMsat} className="shrink-0" />}
       {app ? <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
     </button>
   );
