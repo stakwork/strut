@@ -67,6 +67,7 @@ function RepoRow(props: { repo: api.RepoInfo; onChanged: () => void }) {
       <div class="auto-card-head">
         <span class="package-name" title={r.workdir}>{r.package}</span>
         <span class="badge" title={`Pull merges ${r.branch}; a straight commit pushes to it`}>{r.branch}</span>
+        {r.forkOf && <span class="badge" title={`A commit's pull request goes to ${r.forkOf}`}>fork of {r.forkOf}</span>}
       </div>
       <div class="auto-meta">
         <span class="package-url" title={r.ref}>{r.url}{r.path ? `#${r.path}` : ""}</span>
@@ -183,7 +184,9 @@ function CommitRepo(props: { repo: api.RepoInfo; onDone: () => void }) {
         )}
         <div class="auto-hint">
           {straight
-            ? `The commit goes onto ${r.branch} itself; a box serving it deploys it.`
+            ? r.forkOf
+              ? `The commit goes onto your fork's ${r.branch}, with no pull request.`
+              : `The commit goes onto ${r.branch} itself; a box serving it deploys it.`
             : r.forkOf
               ? `A new branch, with a pull request into ${r.forkOf}.`
               : `A new branch, with a pull request into ${r.branch} when the repository is on GitHub.`}

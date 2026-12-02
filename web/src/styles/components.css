@@ -4072,6 +4072,8 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 /* A repo this strut works on (plans/app-repos.md §3): its row, Commit and Pull. */
 .package-publish-actions > .listing-form,
 .package-publish-actions > .auto-card { flex-basis: 100%; }
+/* The name takes the head's free space, so the branch and a fork's badge sit together at the right. */
+.repo-card .auto-card-head .package-name { flex: 1; min-width: 0; }
 .repo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .repo-panel { display: flex; flex-direction: column; gap: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
 .repo-panel .dialog-field { margin-bottom: 0; }
