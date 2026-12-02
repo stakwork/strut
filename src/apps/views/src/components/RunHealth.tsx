@@ -41,7 +41,7 @@ export function RunHealth({ workflow, runId, live, events: given, onOpenStep, cl
     <div className={cn("flex flex-col gap-3 text-sm", className)} data-testid="run-health">
       {clean && (
         <p className="flex items-center gap-2 text-muted-foreground">
-          <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="size-4 text-success" />
           {h.status === "running" || h.status === "paused" ? "Nothing has gone wrong so far." : "Nothing went wrong."}
           {h.skipped.length > 0 && ` ${h.skipped.length} step${h.skipped.length === 1 ? "" : "s"} skipped by design.`}
         </p>

@@ -71,9 +71,9 @@ export function WalkthroughPlayer({ workflow, runId, path, mode = "full", onOpen
 const RANGE = cn(
   "relative block h-3 w-full cursor-pointer appearance-none rounded-full bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
   "[&::-webkit-slider-runnable-track]:h-3 [&::-webkit-slider-runnable-track]:bg-transparent",
-  "[&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-blue-500 [&::-webkit-slider-thumb]:bg-background [&::-webkit-slider-thumb]:shadow",
+  "[&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-primary [&::-webkit-slider-thumb]:bg-background [&::-webkit-slider-thumb]:shadow",
   "[&::-moz-range-track]:bg-transparent [&::-moz-range-progress]:bg-transparent",
-  "[&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-blue-500 [&::-moz-range-thumb]:bg-background [&::-moz-range-thumb]:shadow",
+  "[&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-primary [&::-moz-range-thumb]:bg-background [&::-moz-range-thumb]:shadow",
 );
 
 /** A click on the controls stays in the player, so a card it sits in does not open or fold. */
@@ -209,15 +209,15 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
             type="button"
             aria-label={playing ? "Pause" : "Play"}
             onClick={togglePlay}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-blue-600 hover:bg-muted dark:text-blue-400"
+            className="flex size-6 shrink-0 items-center justify-center rounded-full text-brand hover:bg-muted"
           >
             {playing ? <Pause className="size-3.5 fill-current" /> : <Play className="size-3.5 fill-current" />}
           </button>
           <div className="relative min-w-0 flex-1">
-            {/* A segment per step, two blues alternating, the ones still ahead faded; inset by the thumb's radius so its ends meet the first and last frame. */}
+            {/* A segment per step, two shades of the brand alternating, the ones still ahead faded; inset by the thumb's radius so its ends meet the first and last frame. */}
             <div data-testid="walkthrough-steps" aria-hidden className="pointer-events-none absolute inset-x-1.5 top-1/2 flex h-1.5 -translate-y-1/2 overflow-hidden rounded-full">
               {stepSegments(count, i).map((s, n) => (
-                <span key={n} className={cn("flex-1", s.dark ? "bg-blue-500" : "bg-blue-400", s.ahead && "opacity-40")} />
+                <span key={n} className={cn("flex-1", s.dark ? "bg-primary" : "bg-primary/70", s.ahead && "opacity-40")} />
               ))}
             </div>
             <input type="range" min={0} max={count - 1} value={i} aria-label="Frame" onChange={(e) => pick(Number(e.target.value))} className={RANGE} />

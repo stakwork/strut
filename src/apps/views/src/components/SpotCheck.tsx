@@ -160,7 +160,7 @@ function Marked({ text, marks }: { text: string; marks: string[] }) {
   return (
     <>
       {highlightPieces(text, ranges).map((piece, i) =>
-        typeof piece === "string" ? <Fragment key={i}>{piece}</Fragment> : <mark key={i} className="rounded-sm bg-amber-200 px-0.5 text-amber-950 dark:bg-amber-500/40 dark:text-amber-50">{piece.mark}</mark>,
+        typeof piece === "string" ? <Fragment key={i}>{piece}</Fragment> : <mark key={i} className="rounded-sm bg-warning/30 px-0.5 text-foreground">{piece.mark}</mark>,
       )}
     </>
   );

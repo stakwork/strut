@@ -165,23 +165,23 @@ export function TaskPhotos({ task, photos, onChange, title, className }: TaskPho
 
   return (
     <div className={cn("flex flex-col gap-3", className)} data-testid="task-photos">
-      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-3xl bg-zinc-950 text-zinc-50 ring-1 ring-black/5 dark:bg-zinc-900 dark:ring-white/10">
+      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-3xl bg-card text-card-foreground ring-1 ring-border">
         {current ? (
           <>
             {current.type.startsWith("image/") && urls[shown] ? (
               <img src={urls[shown]} alt={w.photo(shown + 1)} className="absolute inset-0 size-full object-cover" />
             ) : (
-              <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-zinc-300">{current.name}</div>
+              <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-muted-foreground">{current.name}</div>
             )}
             <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/75 to-transparent px-3 pt-10 pb-3">
               <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold", ACCENT_FILL)}>
                 <Check className="size-3.5" /> {w.added(images, shown + 1, photos.length)}
               </span>
               <div className="flex gap-2">
-                <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-sm font-medium backdrop-blur hover:bg-white/25" onClick={() => (camera.available ? void take(shown) : (drop(shown), choose()))}>
+                <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-sm font-medium text-white backdrop-blur hover:bg-white/25" onClick={() => (camera.available ? void take(shown) : (drop(shown), choose()))}>
                   <RotateCcw className="size-4" /> {w.retake}
                 </button>
-                <button type="button" aria-label={w.remove(images, shown + 1)} className="grid size-9 place-items-center rounded-full bg-white/15 backdrop-blur hover:bg-white/25" onClick={() => drop(shown)}>
+                <button type="button" aria-label={w.remove(images, shown + 1)} className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur hover:bg-white/25" onClick={() => drop(shown)}>
                   <X className="size-4" />
                 </button>
               </div>
@@ -195,13 +195,13 @@ export function TaskPhotos({ task, photos, onChange, title, className }: TaskPho
               <div className={cn("grid size-20 place-items-center rounded-3xl border", ACCENT_EDGE, ACCENT_TINT)}>
                 {images ? <Camera className="size-9" /> : <ImagePlus className="size-9" />}
               </div>
-              <p className="text-[15px] leading-snug text-zinc-300">{images ? w.fillFrame : w.addFile}</p>
+              <p className="text-[15px] leading-snug text-muted-foreground">{images ? w.fillFrame : w.addFile}</p>
               <Button type="button" className={cn("h-12 rounded-xl px-6 text-base font-semibold", ACCENT_BUTTON)} onClick={() => (camera.available && images ? void take() : choose())}>
                 {camera.available && images ? <Camera /> : <ImagePlus />}
                 {camera.available && images ? w.takePhoto : w.choose(images)}
               </Button>
               {camera.available && images && (
-                <button type="button" className="text-sm text-zinc-400 underline-offset-4 hover:underline" onClick={choose}>
+                <button type="button" className="text-sm text-muted-foreground underline-offset-4 hover:underline" onClick={choose}>
                   {w.orChoose}
                 </button>
               )}

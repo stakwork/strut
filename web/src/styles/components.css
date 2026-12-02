@@ -4961,6 +4961,39 @@ html.solo-light .app-solo {
   --solo-muted: var(--color-text-secondary, #737373);
   --solo-border: var(--color-border-primary, #e5e5e5);
 }
+/* Strut's own controls drawn over the app — the account widget and its dot,
+   the sign-in and payment sheets, the side panel — take the app's look too:
+   strut's tokens read the brand's variables here (a card, a muted surface,
+   its accent and the accent's text), else the kit's defaults, never strut's
+   own navy and blue. */
+.app-solo {
+  --surface: var(--color-background-tertiary, var(--color-background-secondary, #171717));
+  --surface-2: var(--color-background-secondary, #262626);
+  --border: var(--solo-border);
+  --border-strong: var(--solo-border);
+  --text: var(--solo-fg);
+  --text-muted: var(--solo-muted);
+  --text-dim: var(--solo-muted);
+  --accent: var(--color-background-inverse, var(--solo-fg));
+  --accent-strong: var(--accent);
+  --ok: var(--color-text-success, #22c55e);
+  --warning: var(--color-text-warning, #fbbf24);
+  --danger: var(--color-text-danger, #f87171);
+  --r-md: var(--border-radius-md, 6px);
+  --r-sm: calc(var(--r-md) * 0.6);
+  --r-lg: calc(var(--r-md) * 1.4);
+}
+html.solo-light .app-solo {
+  --surface: var(--color-background-tertiary, var(--color-background-secondary, #ffffff));
+  --surface-2: var(--color-background-secondary, #f5f5f5);
+  --ok: var(--color-text-success, oklch(0.527 0.154 150.069));
+  --warning: var(--color-text-warning, oklch(0.555 0.163 48.998));
+  --danger: var(--color-text-danger, oklch(0.577 0.245 27.325));
+}
+/* The primary button's text is the accent's own (strut's reads its page
+   color, `--bg`, which the frame leaves alone). */
+.app-solo .btn-primary { color: var(--color-text-inverse, var(--solo-bg)); }
+.app-solo .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .app-solo > .empty,
 .app-solo .app-host-overlay:not(.is-error),
 .app-solo .app-host.light .app-host-overlay:not(.is-error) {
@@ -5101,8 +5134,8 @@ html.solo-light .app-solo {
   border-radius: var(--r-sm);
   cursor: pointer;
 }
-.app-panel-version:hover { color: var(--text); background: rgba(110, 168, 255, 0.06); }
-.app-panel-version.is-current { color: var(--text); background: rgba(110, 168, 255, 0.1); }
+.app-panel-version:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.app-panel-version.is-current { color: var(--text); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .app-panel-version-name { font-size: 13px; font-weight: 600; min-width: 32px; }
 .app-panel-version-summary { order: 1; flex: 0 0 100%; min-width: 0; margin: 0 0 4px; font-size: 11px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.35; color: var(--text-dim); }
 .app-panel-version-when { margin-left: auto; font-size: 11px; color: var(--text-dim); white-space: nowrap; }
@@ -6391,18 +6424,28 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 
 /* The host's camera (components/CameraSheet.tsx): over the app's frame, which
    gets no camera of its own; the page gets only the photo "Use photo" hands it
-   (or the shutter itself, when the page asked with `review: false`). */
-.camera-sheet { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: #000; color: #fff; }
+   (or the shutter itself, when the page asked with `review: false`). Its
+   chrome takes the brand's colors where the frame carries them (SoloApp sets
+   the brand's variables on `.app-solo`): the bars fade from the brand's page
+   color, the shutter and Use photo are its accent with the accent's own text.
+   The live picture stays on black. Without a brand, black and white. */
+.camera-sheet {
+  --cam-chrome: var(--color-background-primary, #000);
+  --cam-fg: var(--color-text-primary, #fff);
+  --cam-accent: var(--color-background-inverse, #fff);
+  --cam-on-accent: var(--color-text-inverse, #000);
+  position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: var(--cam-chrome); color: var(--cam-fg);
+}
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
-.camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-6); background: linear-gradient(rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0)); font-size: 13px; }
-.camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: rgba(255, 255, 255, 0.85); }
-.camera-title { margin-top: 2px; color: #fff; font-size: 14px; font-weight: 600; }
-.camera-cancel { flex: none; padding: 6px 12px; border: 0; border-radius: 999px; background: rgba(0, 0, 0, 0.5); color: #fff; font: inherit; cursor: pointer; }
-.camera-error { position: relative; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(127, 29, 29, 0.9); font-size: 13px; }
-.camera-bar { position: relative; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, 0.75)); }
-.camera-shutter { width: 74px; height: 74px; padding: 0; border: 4px solid #fff; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 4px #000; cursor: pointer; }
+.camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-6); background: linear-gradient(color-mix(in srgb, var(--cam-chrome) 70%, transparent), transparent); font-size: 13px; }
+.camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: color-mix(in srgb, var(--cam-fg) 85%, transparent); }
+.camera-title { margin-top: 2px; color: var(--cam-fg); font-size: 14px; font-weight: 600; }
+.camera-cancel { flex: none; padding: 6px 12px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--cam-chrome) 50%, transparent); color: var(--cam-fg); font: inherit; cursor: pointer; }
+.camera-error { position: relative; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(127, 29, 29, 0.9); color: #fff; font-size: 13px; }
+.camera-bar { position: relative; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); background: linear-gradient(transparent, color-mix(in srgb, var(--cam-chrome) 75%, transparent)); }
+.camera-shutter { width: 74px; height: 74px; padding: 0; border: 4px solid var(--cam-accent); border-radius: 50%; background: var(--cam-accent); box-shadow: inset 0 0 0 4px var(--cam-chrome); cursor: pointer; }
 .camera-actions, .camera-actions-balance { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
-.camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid rgba(255, 255, 255, 0.7); border-radius: 999px; background: rgba(0, 0, 0, 0.45); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid color-mix(in srgb, var(--cam-fg) 70%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--cam-chrome) 45%, transparent); color: var(--cam-fg); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camera-shutter:active { transform: scale(0.94); }
 .camera-shutter:disabled { opacity: 0.4; cursor: default; }
 /* No square over the round shutter: Android's web view draws its tap highlight
@@ -6412,10 +6455,10 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 /* Each shot's flash (keyed per shot, so the animation runs again). */
 .camera-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; animation: camera-flash 220ms ease-out; }
 @keyframes camera-flash { from { opacity: 0.75; } to { opacity: 0; } }
-.camera-btn { min-width: 128px; height: 46px; padding: 0 var(--sp-4); border: 0; border-radius: 14px; background: rgba(255, 255, 255, 0.18); color: #fff; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
-.camera-btn.is-primary { background: #fff; color: #000; }
+.camera-btn { min-width: 128px; height: 46px; padding: 0 var(--sp-4); border: 0; border-radius: var(--r-lg); background: color-mix(in srgb, var(--cam-chrome) 70%, transparent); color: var(--cam-fg); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.camera-btn.is-primary { background: var(--cam-accent); color: var(--cam-on-accent); }
 .camera-btn.is-busy { display: inline-flex; align-items: center; justify-content: center; gap: 8px; opacity: 0.85; cursor: progress; }
-.camera-spinner { width: 16px; height: 16px; border: 2px solid rgba(0, 0, 0, 0.25); border-top-color: #000; border-radius: 50%; animation: camera-spin 0.8s linear infinite; }
+.camera-spinner { width: 16px; height: 16px; border: 2px solid color-mix(in srgb, var(--cam-on-accent) 25%, transparent); border-top-color: var(--cam-on-accent); border-radius: 50%; animation: camera-spin 0.8s linear infinite; }
 @keyframes camera-spin { to { transform: rotate(360deg); } }
 .public-sign-in-scope { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); border-left: 3px solid var(--accent); color: var(--text); font-size: 13px; font-weight: 500; }
 .public-pick { position: relative; flex: 1; min-width: 0; }

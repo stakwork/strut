@@ -192,8 +192,8 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
     <div ref={root} className={cn("flex flex-col text-sm", className)} data-testid="agent-trace">
       <div className="flex flex-wrap items-center gap-2 py-2">
         {s.running && (
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-            <span className="size-2 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-success">
+            <span className="size-2 rounded-full bg-success motion-safe:animate-pulse" />
             running
           </span>
         )}
