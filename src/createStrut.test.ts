@@ -1442,7 +1442,7 @@ describe("the API key gate", () => {
     const visitorDoor = "POST /public/mcp";
     // And anyone's call of a runnable step (§6, work item 6): open, by name,
     // and with nothing runnable it calls nothing.
-    const publicPosts = [visitorDoor, "POST /public/workflows/x/run", "POST /public/workflows/x/runs/x/cancel", "POST /public/steps/x/run", "POST /public/credit", "POST /public/credit/claim"];
+    const publicPosts = [visitorDoor, "POST /public/workflows/x/run", "POST /public/workflows/x/runs/x/cancel", "POST /public/steps/x/run", "POST /public/credit", "POST /public/credit/claim", "POST /public/buy"];
     const gated = routes.filter((r) => !publicReads.includes(r) && !publicPosts.includes(r));
     for (const r of publicPosts) assert.ok(routes.includes(r), r);
     assert.deepEqual(routes.filter((r) => r.startsWith("POST /public")).sort(), [...publicPosts].sort(), "no other POST under /public is open");
@@ -1522,12 +1522,12 @@ describe("the API key gate", () => {
     // And a host's places (plans/jamie-in-tribes.md §5.4): its key's alone; and a
     // person's, which need the token Peel holds for a box. And whether the
     // voice service joins group calls (src/voice.ts): a call is a person's.
-    const fullOnlyReads = ["GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /tasks/types/x/round", "GET /tasks/workflows", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/types", "GET /tasks/workers", "GET /tasks/workers/x", "GET /tasks", "GET /tasks/x", "GET /tasks/tests", "GET /tasks/tests/x", "GET /tasks/stats", "GET /tasks/numbers", "GET /tasks/x/files/*", "GET /tasks/payouts", "GET /tasks/invites", "GET /tasks/groups", "GET /branches", "GET /branches/x/compare"];
+    const fullOnlyReads = ["GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /tasks/types/x/round", "GET /tasks/workflows", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/types", "GET /tasks/workers", "GET /tasks/workers/x", "GET /tasks", "GET /tasks/x", "GET /tasks/tests", "GET /tasks/tests/x", "GET /tasks/stats", "GET /tasks/numbers", "GET /tasks/x/files/*", "GET /tasks/payouts", "GET /tasks/invites", "GET /tasks/groups", "GET /branches", "GET /branches/x/compare", "GET /packages/prices"];
     for (const r of fullOnlyReads) assert.ok(routes.includes(r), r);
     // So are anyone's launch, its cancel and a tool's call (plans/paid-runs.md §3).
-    const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;
+    const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|buy|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;
     const allowed = routes.filter((r) => (r.startsWith("GET ") && !fullOnlyReads.includes(r)) || peerPost.test(r) || publicPost.test(r));
-    assert.equal(allowed.filter((r) => r.startsWith("POST ")).length, 12, allowed.join(", "));
+    assert.equal(allowed.filter((r) => r.startsWith("POST ")).length, 13, allowed.join(", "));
     assert.ok(allowed.includes("GET /host/mounted"));
     assert.ok(routes.includes("POST /host/mounted") && !allowed.includes("POST /host/mounted"));
     for (const route of routes) {
@@ -1789,7 +1789,7 @@ describe("the API key gate", () => {
   };
   /** Open to anyone, whoever is signed in. */
   const openToAnyone = (r: string) =>
-    r === "GET /health" || r === "POST /auth/session" || r === "DELETE /auth/session" || /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/.test(r) || /^GET \/public(?:\/|$)/.test(r) || r === "GET /llms.txt" || SIGN_IN_ROUTES.includes(r);
+    r === "GET /health" || r === "POST /auth/session" || r === "DELETE /auth/session" || /^POST \/public\/(?:mcp|credit|credit\/claim|buy|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/.test(r) || /^GET \/public(?:\/|$)/.test(r) || r === "GET /llms.txt" || SIGN_IN_ROUTES.includes(r);
   const everyRoute = (strut: Awaited<ReturnType<typeof boot>>) => [...new Set(
     strut.app.routes
       .filter((r) => r.method !== "ALL" && r.path !== "*")
