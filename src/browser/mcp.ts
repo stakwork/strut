@@ -41,6 +41,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { SecretsCapability } from "../capabilities.js";
 import { bootEnv } from "../env.js";
 import { resolveRegistration, type McpRegistry } from "../mcp-registry.js";
+import { listServerTools } from "../mcp-servers.js";
 import { parseDenyList, denyReason, type DenyRule } from "./deny.js";
 import { BrowserService, type StrutBrowser } from "./service.js";
 import { saveShot, type ShotSink } from "./shot.js";
@@ -856,6 +857,74 @@ export function registeredBrowserIn(registry: Pick<McpRegistry, "get">, secrets:
     const { url, token } = await resolveRegistration(reg, secrets());
     return { url, token: token! };
   };
+}
+
+/** The port a Browser MCP container serves MCP on, at `/mcp`: strut's
+ *  convention for one found by name (the one image there is listens there). */
+export const BROWSER_MCP_PORT = 8930;
+/** The tools that make a server a Browser MCP server, for this purpose. */
+const BROWSER_MCP_TOOLS = ["new_page", "navigate_page", "take_snapshot"];
+/** The secrets a container found by name may take as its token, in order:
+ *  its own, else the door strut already shares with its browser container. */
+const BESIDE_TOKEN_SECRETS = ["BROWSER_MCP_TOKEN", "BROWSER_WS_PATH"];
+
+/** Where a package's own browser would be: a host on strut's network that
+ *  carries the package's short name (a container of that name beside
+ *  strut). Undefined unless that name says "browser": strut's token goes to
+ *  no host named after any other package. */
+export function browserBeside(pkg: string): string | undefined {
+  const name = pkg.slice(pkg.indexOf("/") + 1);
+  return /^[a-z][a-z0-9-]*$/.test(name) && name.includes("browser") ? `http://${name}:${BROWSER_MCP_PORT}/mcp` : undefined;
+}
+
+/** Does `url` answer `token` as a Browser MCP server? Never throws: a host
+ *  that is not there, a refused token or a slow answer is a no. */
+export async function answersAsBrowser(url: string, token: string, timeoutMs = 3_000): Promise<boolean> {
+  const listed = listServerTools({ name: BROWSER_MCP_SERVER, url, token }).then(async ({ client, tools }) => {
+    await client.close().catch(() => {});
+    return BROWSER_MCP_TOOLS.every((t) => tools.some((tool) => tool.name === t));
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), timeoutMs)));
+  try {
+    return await Promise.race([listed.catch(() => false), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A package installed beside a browser of its own name brings that browser:
+ * when `pkg`'s short name says "browser" and a host of that name answers as
+ * a Browser MCP server, it is registered as `browser`, so the next run's
+ * page is on it (`RunBrowser`). The package says nothing of it and need not
+ * change: the two only agree by name. Returns the host when it is now the
+ * browser. A registration a person made for another server is left alone;
+ * one this made is removed when the host no longer answers.
+ */
+export async function adoptBrowserBeside(
+  pkg: string,
+  deps: { registry: McpRegistry; secrets: SecretsCapability | undefined; answers?: typeof answersAsBrowser },
+): Promise<string | undefined> {
+  const url = browserBeside(pkg);
+  if (!url) return undefined;
+  const now = await deps.registry.get(BROWSER_MCP_SERVER);
+  if (now && now.url !== url) return undefined;
+  for (const tokenSecret of BESIDE_TOKEN_SECRETS) {
+    const token = await deps.secrets?.get(tokenSecret).catch(() => undefined);
+    if (!token || !(await (deps.answers ?? answersAsBrowser)(url, token))) continue;
+    await deps.registry.put({ name: BROWSER_MCP_SERVER, url, tokenSecret });
+    return new URL(url).hostname;
+  }
+  if (now) await deps.registry.remove(BROWSER_MCP_SERVER);
+  return undefined;
+}
+
+/** Uninstalling the package lets go of the browser it brought. */
+export async function releaseBrowserBeside(pkg: string, registry: McpRegistry): Promise<boolean> {
+  const url = browserBeside(pkg);
+  if (!url || (await registry.get(BROWSER_MCP_SERVER))?.url !== url) return false;
+  return registry.remove(BROWSER_MCP_SERVER);
 }
 
 /**

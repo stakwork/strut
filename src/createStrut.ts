@@ -243,7 +243,7 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
-import { RunBrowser, browserFromEnv, playwrightOf, registeredBrowserIn } from "./browser/mcp.js";
+import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
 import "./privacy/register.js";
@@ -5920,6 +5920,17 @@ export async function createStrut<TServices = unknown>(
     concepts: (q, o) => indexes.concepts(q, o),
     concept: (n, o) => indexes.concept(n, o),
   } satisfies PackagesCapability) as Record<string, unknown>;
+  /** A package installed beside a browser container of its own name brings
+   *  that browser (browser/mcp.ts `adoptBrowserBeside`): the install's
+   *  warnings say so. Only where strut built the browser a run is given. */
+  const withItsBrowser = async (res: InstallResult): Promise<InstallResult> => {
+    if (!ownBrowser) return res;
+    for (const p of res.packages) {
+      const host = await adoptBrowserBeside(p.package, { registry: mcpRegistry, secrets: secretsCap }).catch(() => undefined);
+      if (host) res.warnings.push(`Browser steps here now use the ${host} container.`);
+    }
+    return res;
+  };
   /** A bare name (`acme/linear`) → `pk:` through the first card that lists
    *  its publisher, the row's catalog URLs tried in order; any other ref as
    *  it came. */
@@ -5931,7 +5942,7 @@ export async function createStrut<TServices = unknown>(
           () => installPackage(packageDeps, r, { ...o, busy: busyWorkflow, forget: forgetWorkflow }),
           (res) => ({ cause: res ? `install ${res.package}@${res.digest}` : `install ${r}`, ...(o.actor ? { actor: o.actor } : {}) }),
         ),
-      );
+      ).then(withItsBrowser);
     if (!PACKAGE_NAME.test(ref)) return run(ref, rest);
     if (rest.url) throw new Error(`package_source_invalid: ${ref} is a name, looked up in an index; a url goes with a pk: ref`);
     const named = await indexes.resolveName(ref, which ? { index: which } : {});
@@ -5977,6 +5988,8 @@ export async function createStrut<TServices = unknown>(
             if (await packages.repos.isOpen(pkg)) throw repoOwned(pkg);
             const out = await uninstallPackage(packageDeps, pkg, { ...opts, busy: busyWorkflow, forget: forgetWorkflow });
             await rebuildRegistry();
+            // The browser it brought by name goes with it.
+            if (ownBrowser) await releaseBrowserBeside(pkg, mcpRegistry).catch(() => false);
             return out;
           },
           () => ({ cause: `uninstall ${pkg}` }),
@@ -6133,7 +6146,7 @@ export async function createStrut<TServices = unknown>(
             ...(o.adoptPages ? { adoptPages: true } : {}),
           }),
         (res) => ({ cause: res ? `repo ${res.package}@${o.commit.slice(0, 12)}` : `repo ${ref}`, ...(o.actor ? { actor: o.actor } : {}) }),
-      ),
+      ).then(withItsBrowser),
     ).done;
   const repos = createRepos({
     dataDir,

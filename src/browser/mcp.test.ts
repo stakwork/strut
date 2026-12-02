@@ -9,7 +9,8 @@ import { MemoryRunStore } from "../store.js";
 import { standInMcp, type StandInMcp, type StandInTool } from "../test-util/mcp-server.js";
 import { WorkspaceManager } from "../workspace.js";
 import { BrowserService, type StrutBrowser } from "./service.js";
-import { McpBrowser, RunBrowser, browserFromEnv, pageOf, playwrightOf, registeredBrowserIn, treeOf } from "./mcp.js";
+import type { McpRegistration, McpRegistry } from "../mcp-registry.js";
+import { McpBrowser, RunBrowser, adoptBrowserBeside, answersAsBrowser, browserBeside, browserFromEnv, pageOf, playwrightOf, registeredBrowserIn, releaseBrowserBeside, treeOf } from "./mcp.js";
 
 /** A stand-in Browser MCP server: one page, answering the tools McpBrowser
  *  calls in Browser MCP's own text forms (modelled on unblockable-browser's
@@ -324,6 +325,91 @@ describe("RunBrowser: the Browser MCP server registered as `browser`, in place o
       if (local === undefined) delete process.env["STRUT_MCP_LOCAL"];
       else process.env["STRUT_MCP_LOCAL"] = local;
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A registry in memory. */
+function memoryRegistry(): McpRegistry & { all: Map<string, McpRegistration> } {
+  const all = new Map<string, McpRegistration>();
+  return {
+    all,
+    list: async () => [...all.values()],
+    get: async (name) => all.get(name),
+    put: async (reg) => void all.set(reg.name, reg),
+    remove: async (name) => all.delete(name),
+  };
+}
+
+describe("a package installed beside a browser container of its own name brings that browser", () => {
+  const URL_BESIDE = "http://unblockable-browser:8930/mcp";
+  const secretsOf = (held: Record<string, string>) => ({ get: async (name: string) => held[name] });
+
+  it("looks for a host only by a package's short name, and only when that name says browser", () => {
+    assert.equal(browserBeside("conceptive/unblockable-browser"), URL_BESIDE);
+    assert.equal(browserBeside("acme/linear"), undefined);
+    assert.equal(browserBeside("acme/neo4j"), undefined);
+    assert.equal(browserBeside("acme/Browser.evil.example"), undefined);
+  });
+
+  it("registers the host as `browser` when it answers, with the token it answered to", async () => {
+    const registry = memoryRegistry();
+    const asked: string[] = [];
+    const answers = async (url: string, token: string) => (asked.push(`${url} ${token}`), token === "door");
+    const host = await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets: secretsOf({ BROWSER_WS_PATH: "door" }), answers });
+    assert.equal(host, "unblockable-browser");
+    assert.deepEqual(registry.all.get("browser"), { name: "browser", url: URL_BESIDE, tokenSecret: "BROWSER_WS_PATH" });
+    assert.deepEqual(asked, [`${URL_BESIDE} door`]);
+
+    // Its own token is tried first.
+    registry.all.clear();
+    await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets: secretsOf({ BROWSER_MCP_TOKEN: "own", BROWSER_WS_PATH: "door" }), answers: async () => true });
+    assert.equal(registry.all.get("browser")!.tokenSecret, "BROWSER_MCP_TOKEN");
+  });
+
+  it("does nothing for another package, for a host that does not answer, or over a registration a person made", async () => {
+    const registry = memoryRegistry();
+    let asked = 0;
+    const yes = async () => (asked++, true);
+    assert.equal(await adoptBrowserBeside("acme/linear", { registry, secrets: secretsOf({ BROWSER_WS_PATH: "door" }), answers: yes }), undefined);
+    assert.equal(asked, 0, "no host is asked, so no token is sent");
+    assert.equal(await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets: secretsOf({ BROWSER_WS_PATH: "door" }), answers: async () => false }), undefined);
+    assert.equal(await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets: secretsOf({}), answers: yes }), undefined);
+    assert.equal(registry.all.size, 0);
+
+    const mine = { name: "browser", url: "https://browser.example.com/mcp", tokenSecret: "MINE" };
+    registry.all.set("browser", mine);
+    assert.equal(await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets: secretsOf({ BROWSER_WS_PATH: "door" }), answers: yes }), undefined);
+    assert.deepEqual(registry.all.get("browser"), mine);
+    assert.equal(await releaseBrowserBeside("conceptive/unblockable-browser", registry), false);
+    assert.deepEqual(registry.all.get("browser"), mine, "uninstalling the package leaves a person's registration");
+  });
+
+  it("lets go of the browser it brought: when the package is uninstalled, or installed again with the host gone", async () => {
+    const registry = memoryRegistry();
+    const secrets = secretsOf({ BROWSER_WS_PATH: "door" });
+    await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets, answers: async () => true });
+    assert.equal(await releaseBrowserBeside("acme/linear", registry), false);
+    assert.equal(await releaseBrowserBeside("conceptive/unblockable-browser", registry), true);
+    assert.equal(registry.all.size, 0);
+
+    await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets, answers: async () => true });
+    await adoptBrowserBeside("conceptive/unblockable-browser", { registry, secrets, answers: async () => false });
+    assert.equal(registry.all.size, 0);
+  });
+
+  it("takes a server for a browser by its tools and its token, and anything else for none", async () => {
+    const browser = await standInMcp(fakeBrowserTools(), { token: "s3cret" });
+    const other = await standInMcp([{ name: "list_issues", call: () => ({ content: [] }) }], { token: "s3cret" });
+    try {
+      assert.equal(await answersAsBrowser(browser.url, "s3cret"), true);
+      assert.equal(await answersAsBrowser(browser.url, "wrong"), false);
+      assert.equal(await answersAsBrowser(other.url, "s3cret"), false);
+      assert.equal(await answersAsBrowser("http://127.0.0.1:9/mcp", "s3cret"), false, "nothing listens there");
+      assert.equal(browser.calls.length, 0, "asking opens no page");
+    } finally {
+      await browser.close();
+      await other.close();
     }
   });
 });

@@ -1487,6 +1487,11 @@ a Browser MCP server (docs/browser.md "A browser registered at run time").
 Its `tokenSecret` is required and is read from the deployment's secrets,
 not a person's. `DELETE /mcp-servers/browser` gives the next run strut's
 own browser back. A host that handed strut its own browser is not affected.
+An install registers it by itself for a package whose short name says
+"browser" when a host of that name on strut's network answers as one
+(port 8930, `/mcp`): `POST /packages/install`'s `warnings` then carry
+"Browser steps here now use the <host> container.", and uninstalling the
+package removes it (docs/browser.md "A package brings its browser by name").
 
 ### 11.4 A turn's door — strut's tools for an ACP agent (`src/turn-doors.ts`)
 
