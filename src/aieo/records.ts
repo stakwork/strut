@@ -28,7 +28,13 @@ export interface ProviderRecord {
   headers?: Record<string, string>;
   /** The context window when the host knows it; else a conservative default. */
   contextLimit?: number;
+  /** The per-call output cap when the host knows the model's limit; else
+   *  RECORD_MAX_OUTPUT_TOKENS (OpenAI-compatible hosts refuse a max_tokens
+   *  above the model's own). */
+  maxOutputTokens?: number;
 }
+
+export const RECORD_MAX_OUTPUT_TOKENS = 12_288;
 
 const ID = /^[a-z0-9][a-z0-9_-]*$/;
 
@@ -56,6 +62,7 @@ export function parseProviderRecords(raw: string | undefined): ProviderRecord[] 
       ...(r.baseUrl ? { baseUrl: r.baseUrl.replace(/\/$/, "") } : {}),
       ...(r.headers && typeof r.headers === "object" ? { headers: r.headers } : {}),
       ...(typeof r.contextLimit === "number" && r.contextLimit > 0 ? { contextLimit: r.contextLimit } : {}),
+      ...(typeof r.maxOutputTokens === "number" && r.maxOutputTokens > 0 ? { maxOutputTokens: r.maxOutputTokens } : {}),
     };
   });
 }

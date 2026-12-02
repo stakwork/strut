@@ -39,5 +39,15 @@ describe("provider records", () => {
     assert.equal(a.provider, "mistral");
     const b = await resolveModel({ model: "openai/gpt-5", providers });
     assert.equal(b.apiKey, "k2");
+    // Every record, a built-in id included, defaults to 12,288 (hosts refuse a max_tokens above the model's own).
+    assert.equal(a.maxOutputTokens, 12_288);
+    assert.equal(b.maxOutputTokens, 12_288);
+  });
+
+  it("takes the output cap from the record when it has one", async () => {
+    const providers = parseProviderRecords(JSON.stringify([{ ...mistral, maxOutputTokens: 4096 }]));
+    assert.equal(providers[0].maxOutputTokens, 4096);
+    assert.equal((await resolveModel({ model: "mistral/m", providers })).maxOutputTokens, 4096);
+    assert.equal(parseProviderRecords(JSON.stringify([{ ...mistral, maxOutputTokens: -1 }]))[0].maxOutputTokens, undefined);
   });
 });

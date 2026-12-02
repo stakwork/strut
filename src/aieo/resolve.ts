@@ -24,7 +24,7 @@
 // are added inside getModel and never surface).
 
 import type { LanguageModel } from "ai";
-import { findProviderRecord, recordModel, type ProviderRecord } from "./records.js";
+import { RECORD_MAX_OUTPUT_TOKENS, findProviderRecord, recordModel, type ProviderRecord } from "./records.js";
 import {
   API_KEY_ENV,
   BASE_URL_ENV,
@@ -289,7 +289,7 @@ export async function resolveModel(opts: ResolveOptions = {}): Promise<ResolvedM
       apiKey: record.apiKey,
       model: recordModel(record, modelId),
       contextLimit: record.contextLimit ?? (builtIn ? getContextLimit(modelId, record.id as Provider) : 128_000),
-      maxOutputTokens: maxOutputTokensFor(record.id, modelId),
+      maxOutputTokens: record.maxOutputTokens ?? RECORD_MAX_OUTPUT_TOKENS,
     };
   }
   const baseUrl = normalizeApiKey(opts.baseUrl);
