@@ -12,6 +12,7 @@ import type { ArtifactsCapability } from "../capabilities.js";
 import type { RunAttachment } from "../core.js";
 import { freeName, MAX_ATTACHMENTS, parseAttachments, type Attachment } from "../ai/attachments.js";
 import { RuleProblem } from "./task-tests.js";
+import type { TestFiles } from "./test-files.js";
 
 /** A task type's rule for the files an answer carries (§5.6.1). */
 export interface AttachmentRule {
@@ -105,6 +106,22 @@ export async function saveAnswerAttachments(artifacts: ArtifactsCapability, runI
   } finally {
     if (saving.get(key) === mine) saving.delete(key);
   }
+}
+
+/** A test instance's answer files written into `testFiles` under the instance's
+ *  own id, isolated from real run artifact directories and from the test
+ *  definition's prompt files. Returns the same `RunAttachment[]` shape recorded
+ *  on real leases (`tasks/<task id>/<name>`). */
+export async function saveTestAnswerAttachments(testFiles: TestFiles, task: string, list: Attachment[]): Promise<RunAttachment[]> {
+  const dir = `${answerFilesDir(task)}/`;
+  const taken = new Set<string>();
+  const saved: RunAttachment[] = [];
+  for (const a of list) {
+    const path = `${dir}${freeName(a.name, taken)}`;
+    await testFiles.put(task, path, a.bytes);
+    saved.push({ name: a.name, mediaType: a.mediaType, size: a.bytes.length, path });
+  }
+  return saved;
 }
 
 /** The rule in a line, for the `task/set-type` card: "1 to 4 files (image/*)". */
