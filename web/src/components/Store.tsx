@@ -13,6 +13,8 @@ import { Markdown } from "./Markdown";
 import { shortDigest } from "./PackagesPanel";
 import { ConfigField } from "./ConfigField";
 import { PaymentSheet } from "./PaymentSheet";
+import { BuySheet } from "./BuySheet";
+import { buyLabel } from "../store-buy";
 import { callPaying, formatSats, formatUsd, type ClaimEnd, type PayOutcome, type PaymentRequired } from "../visitor-pay";
 import { bodyOf, errorOf, httpCallResult, inputOf, newLaunchKey, priceBadge, priceNotes, priceWords, runEnded, runFields, runFileUrl, type LaunchedRun, type LiveRunnableItem } from "../store-run";
 import { payWith, storePurse } from "../store-purse";
@@ -195,23 +197,25 @@ function YourStrut(props: { target: string | null; onChange: (url: string | null
 }
 
 /** "Install into your strut": the link out, or the name to paste. */
-function InstallButton(props: { pkg: string; target: string | null; link: (pkg: string) => InstallLink; onNeedStrut: (url: string | null) => void; big?: boolean }) {
+function InstallButton(props: { pkg: string; target: string | null; link: (pkg: string) => InstallLink; onNeedStrut: (url: string | null) => void; big?: boolean; beside?: ComponentChildren }) {
   const [asking, setAsking] = useState(false);
   const [draft, setDraft] = useState("");
   const open = (url: string) => {
     location.href = installLink(url, props.link(props.pkg));
   };
+  /** The button, with what goes beside it (Buy). */
+  const row = (button: ComponentChildren) => (props.beside ? <div class="store-install-row">{button}{props.beside}</div> : button);
   if (props.target && !asking) {
-    return (
+    return row(
       <a class={`btn btn-primary${props.big ? " btn-lg" : " btn-sm"}`} href={installLink(props.target, props.link(props.pkg))} title={`Opens ${props.target} on this package. The install is checked there against the publisher's own catalog.`}>
         Install into your strut server
-      </a>
+      </a>,
     );
   }
   return (
     <div class="store-install-ask">
       {!asking ? (
-        <button class={`btn btn-primary${props.big ? " btn-lg" : " btn-sm"}`} onClick={() => setAsking(true)}>Install into your strut server</button>
+        row(<button class={`btn btn-primary${props.big ? " btn-lg" : " btn-sm"}`} onClick={() => setAsking(true)}>Install into your strut server</button>)
       ) : (
         <form class="store-strut-form" onSubmit={(e) => { e.preventDefault(); const url = normalizeStrutUrl(draft); if (url) { props.onNeedStrut(url); open(url); } }}>
           <input type="text" value={draft} placeholder="Where is your strut server? http://localhost:3000" onInput={(e) => setDraft((e.target as HTMLInputElement).value)} aria-label="Your strut server's address" autoFocus />
@@ -223,6 +227,20 @@ function InstallButton(props: { pkg: string; target: string | null; link: (pkg: 
         Or find <code>{props.pkg}</code> <CopyButton value={props.pkg} label="Copy the package name" /> in your strut server's Publish dialog, on the Store tab.
       </div>
     </div>
+  );
+}
+
+/** "Buy for N sats": pays the box that lists the package, from a sheet
+ *  over the page (./BuySheet). Install stays open to everyone. */
+function BuyButton(props: { pkg: string; publisher: string; buy: { at: string; sats: number }; big?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button class={`btn${props.big ? " btn-lg" : " btn-sm"}`} data-testid="store-buy" onClick={() => setOpen(true)} title={`Pays ${props.publisher}'s own server. Install stays open to everyone.`}>
+        {buyLabel(props.buy.sats)}
+      </button>
+      {open && <BuySheet pkg={props.pkg} publisher={props.publisher} at={props.buy.at} onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -697,14 +715,21 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
             {newest && <code class="package-digest" title={newest.digest}>{shortDigest(newest.digest)}</code>}
           </div>
         </div>
-        <div class="store-package-install">
+        <div class={`store-package-install${page.buy && !page.bundle ? " has-buy" : ""}`}>
           {page.bundle ? (
             <div class="store-paste">
               A bundle is followed, not installed: add its repository under Packages, From a repository.
               {page.source && <div><code class="store-wrap">{page.source}</code> <CopyButton value={page.source} label="Copy the repository's ref" /></div>}
             </div>
           ) : (
-            <InstallButton pkg={props.pkg} target={props.target} link={props.link} onNeedStrut={props.onNeedStrut} big />
+            <InstallButton
+              pkg={props.pkg}
+              target={props.target}
+              link={props.link}
+              onNeedStrut={props.onNeedStrut}
+              big
+              beside={page.buy && <BuyButton pkg={props.pkg} publisher={page.publisher} buy={page.buy} big />}
+            />
           )}
         </div>
       </header>

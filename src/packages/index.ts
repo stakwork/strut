@@ -29,7 +29,8 @@ import { resolvePackage, type PackageCache, type ResolvedPackage } from "./cache
 import { sameRepoFolder } from "./git-source.js";
 import { INSTALL_RECENT_DAYS, InstallCounts, installPingProblem, type InstallPing, type InstallStats, type InstallSummary } from "./index-installs.js";
 export type { InstallStats, InstallSummary } from "./index-installs.js";
-import { reposProblem } from "./listing.js";
+import { baseOfCatalogUrl, reposProblem } from "./listing.js";
+import { salesOfferOf } from "../payments/sales.js";
 import { CARD_VERSION, PUBLISHER_PREFIX, Z32_KEY, canonicalJson, keyFromSeed, releaseFor, sealCard, type Catalog, type CatalogRelease, type IndexCatalog, type IndexLiveRow, type IndexRow, type UnsignedIndexCatalog } from "./card.js";
 export type { IndexLiveRow, IndexRow } from "./card.js";
 import { derivePackageDetail, summarizeDetail, type ConceptDetail, type DetailSummary, type PackageDetail, type StepFacts } from "./detail.js";
@@ -221,6 +222,21 @@ export interface CrawlState {
   /** The packages the row lists from git (`IndexRow.repos`), and how many
    *  of those repositories the last crawl read. */
   repos?: { listed: number; read: number };
+  /** What the box behind the catalog sells, when the catalog is the box's own. */
+  buy?: BoxPrices;
+}
+
+/** What a box sells (`GET <base>/public/buy`, src/payments/sales.ts), as the
+ *  crawl last read it: a stranger's word, checked (`salesOfferOf`). The box
+ *  is the authority: the invoice it makes is what a buyer pays. */
+export interface BoxPrices {
+  /** The box's base: where a buyer asks it for an invoice. */
+  at: string;
+  /** It has a wallet to be paid into. A box lists its prices without one. */
+  on: boolean;
+  /** The packages of its accepted catalog that have a price, in sats. */
+  sats: Record<string, number>;
+  readAt: string;
 }
 
 /** One search hit: a package's newest public release, with where to get it. */
@@ -270,6 +286,10 @@ export interface IndexPackage {
   bundle?: string[];
   /** The installs the index counted (./index-installs.ts). */
   installs?: InstallStats;
+  /** For sale by the box that lists it, which has a wallet: where to ask it
+   *  for an invoice (`POST <at>/public/buy`) and the price it said. Buying
+   *  unlocks nothing; install stays open to everyone. */
+  buy?: { at: string; sats: number };
 }
 
 /** A package's page without its Concept pages' text: what a reader that
@@ -701,10 +721,44 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     await writeFileAtomic(stateFile(prefix), JSON.stringify(state));
     return state;
   };
+  /** What the box behind a catalog sells (`<base>/public/buy`), read only
+   *  when the catalog is the box's own (`<base>/packages/catalog?public=1`):
+   *  a catalog kept anywhere else, or a row with none (git alone), never has
+   *  a price. Only the catalog's own packages under the prefix keep one. A
+   *  box that answers no such route sells nothing; one that does not answer
+   *  keeps what was read before. */
+  const readPrices = async (prefix: string, card: Catalog, url: string, at: string, prev: BoxPrices | undefined): Promise<BoxPrices | undefined> => {
+    const base = baseOfCatalogUrl(url);
+    if (!base) return undefined;
+    const kept = prev?.at === base ? prev : undefined;
+    try {
+      const res = await (deps.fetch ?? fetch)(`${base}/public/buy`, { headers: { accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(LIVE_TIMEOUT_MS) });
+      if (res.status === 404) {
+        await res.body?.cancel();
+        return { at: base, on: false, sats: {}, readAt: at };
+      }
+      if (!res.ok) {
+        await res.body?.cancel();
+        return kept;
+      }
+      const offer = salesOfferOf(await res.json());
+      if (!offer) return kept;
+      const sats: Record<string, number> = {};
+      for (const p of offer.packages) if (underPrefix(prefix, p.package) && Object.hasOwn(card.packages, p.package)) sats[p.package] = p.sats;
+      return { at: base, on: offer.on, sats, readAt: at };
+    } catch {
+      return kept;
+    }
+  };
   const crawlCatalog = async (prefix: string, row: IndexRow): Promise<CrawlState> => {
     const prev = await readState(prefix);
     const at = new Date().toISOString();
-    const state: CrawlState = { prefix, key: row.key, ...(prev?.key === row.key && prev.accepted ? { accepted: prev.accepted, packages: prev.packages, ...(prev.derived !== undefined ? { derived: prev.derived } : {}) } : {}), checkedAt: at };
+    const state: CrawlState = {
+      prefix,
+      key: row.key,
+      ...(prev?.key === row.key && prev.accepted ? { accepted: prev.accepted, packages: prev.packages, ...(prev.derived !== undefined ? { derived: prev.derived } : {}), ...(prev.buy ? { buy: prev.buy } : {}) } : {}),
+      checkedAt: at,
+    };
     const failures: string[] = [];
     for (const url of row.urls) {
       try {
@@ -713,6 +767,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
         state.accepted = { seq: card.seq, digest, at, url };
         state.packages = Object.keys(card.packages).filter((pkg) => underPrefix(prefix, pkg)).length;
         delete state.error;
+        const buy = await readPrices(prefix, card, url, at, state.buy);
+        if (buy) state.buy = buy;
+        else delete state.buy;
         await writeFileAtomic(stateFile(prefix), JSON.stringify(state));
         state.derived = await derivePages(prefix, card, url);
         await writeFileAtomic(stateFile(prefix), JSON.stringify(state));
@@ -1082,6 +1139,8 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const release = releaseFor(card, name);
       const page = release ? await readPage(prefix, name) : undefined;
       const current = page && page.digest === release!.digest ? page : undefined;
+      // Offered only where the box can be paid: it lists its prices without a wallet too.
+      const sats = state.buy?.on && Object.hasOwn(state.buy.sats, name) ? state.buy.sats[name] : undefined;
       return {
         package: name,
         publisher: prefix,
@@ -1094,6 +1153,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
         ...(current?.detail ? { detail: current.detail } : {}),
         ...(current?.error ? { detailError: current.error } : !release ? { detailError: "every release is yanked" } : !current ? { detailError: "its archive has not been read yet" } : {}),
         installs: index.installs(name),
+        ...(sats !== undefined ? { buy: { at: state.buy!.at, sats } } : {}),
       };
     },
     async checkRepos(repos) {

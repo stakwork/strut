@@ -122,6 +122,20 @@ export function normalizeBase(base: string): string {
  *  which serves the public catalog and nothing else with that query. */
 export const catalogUrlOf = (base: string): string => `${normalizeBase(base)}/packages/catalog?public=1`;
 
+/** The base a catalog URL is strut's public catalog route of — the box
+ *  itself serves it, so its other `/public` routes are there too — or
+ *  undefined for a catalog kept anywhere else. */
+export function baseOfCatalogUrl(url: string): string | undefined {
+  const suffix = "/packages/catalog?public=1";
+  if (!url.endsWith(suffix)) return undefined;
+  try {
+    const base = normalizeBase(url.slice(0, -suffix.length));
+    return catalogUrlOf(base) === url ? base : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The host of a URL as patterns match it: the hostname, lowercase, and
  *  the port when it is not the scheme's default. */
 export function hostOf(url: string): string {

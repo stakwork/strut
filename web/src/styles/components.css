@@ -4904,6 +4904,10 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 .pay-sheet-note { margin: 0; color: var(--text); line-height: 1.45; font-size: 12px; }
 .pay-sheet-note.is-warning { color: var(--warning); }
 .pay-sheet-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+/* The store's Buy sheet (components/BuySheet.tsx): over the whole page. */
+.pay-sheet-backdrop.is-page { position: fixed; z-index: 100; }
+.buy-sheet-thanks { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.buy-sheet-thanks-title { font-size: 15px; font-weight: 600; color: var(--ok); }
 /* The visitor's sign-in sheet (SignInSheet.tsx): a method a row. */
 .sign-in-methods { display: flex; flex-direction: column; gap: var(--sp-2); }
 .sign-in-methods .btn { justify-content: center; }
@@ -5947,6 +5951,9 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 .store-package-chips { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .store-package-install { flex: 0 1 340px; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
 .store-install-ask { display: flex; flex-direction: column; gap: var(--sp-3); align-items: flex-start; }
+/* Install, and Buy beside it when the box that lists the package sells it. */
+.store-package-install.has-buy { flex-basis: 420px; }
+.store-install-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
 .store-paste { font-size: 12px; color: var(--text-dim); line-height: 1.5; }
 .store-paste .copy-btn { vertical-align: middle; }
 .store-package-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 40px; align-items: start; }

@@ -139,6 +139,25 @@ export function priceProblem(sats: unknown): string | undefined {
   return undefined;
 }
 
+/** The most packages read from another server's offer. */
+export const OFFER_MAX = 1000;
+
+/** Another server's `GET /public/buy` as a stranger's answer, checked:
+ *  `on` a boolean, and each package a name with a price `priceProblem`
+ *  accepts (the rest left out). Undefined when it is no offer at all. */
+export function salesOfferOf(raw: unknown): SalesOffer | undefined {
+  const o = raw as Record<string, unknown> | null | undefined;
+  if (!o || typeof o !== "object" || typeof o["on"] !== "boolean" || !Array.isArray(o["packages"])) return undefined;
+  const packages: SalesOffer["packages"] = [];
+  for (const p of (o["packages"] as unknown[]).slice(0, OFFER_MAX)) {
+    const item = p as Record<string, unknown> | null;
+    const pkg = item?.["package"];
+    const sats = item?.["sats"];
+    if (typeof pkg === "string" && pkg.length <= 200 && !priceProblem(sats)) packages.push({ package: pkg, sats: sats as number });
+  }
+  return { on: o["on"], packages };
+}
+
 export function createSales(deps: SalesDeps): Sales {
   const now = deps.now ?? Date.now;
   const perMinute = deps.invoicesPerMinute ?? SALE_INVOICES_PER_MINUTE;
