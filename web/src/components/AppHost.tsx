@@ -159,7 +159,11 @@ export function AppHost(props: {
   /** The input the open connection has (or sends at initialize). */
   const sentInput = useRef("");
   const messages = !!props.onMessage;
-  const theme = props.theme ?? "dark";
+  /** The brand's own theme, once read, when it holds every page to one
+   *  (src/brand.ts `scheme`): the page is handed it (app-host.ts
+   *  `hostContextFor`), and the frame around it matches. */
+  const [scheme, setScheme] = useState<"light" | "dark" | undefined>(undefined);
+  const theme = scheme ?? props.theme ?? "dark";
 
   useEffect(() => {
     if (!ready) return;
@@ -224,7 +228,10 @@ export function AppHost(props: {
           frame,
           ...(placement ? { account: placement, identity: appIdentityOf(html) } : {}),
           theme,
-          brand: await brand,
+          brand: await brand.then((b) => {
+            if (!cancelled) setScheme(b?.scheme);
+            return b;
+          }),
           ...(visitor ? { visitor: true, visitorApp: { name: app.name, version: app.version, title } } : {}),
           ...(from ? { from } : {}),
           ...(app.peer ? { base: api.peerBase(app.peer) } : {}),

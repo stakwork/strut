@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
-import { BRAND_FILE, brandProblem, brandStyles, normalizeBrand, readBrand, textOn, writeBrand } from "./brand.js";
+import { BRAND_FILE, brandProblem, brandStyles, contrast, normalizeBrand, readBrand, textOn, textOnColor, writeBrand } from "./brand.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -66,6 +66,69 @@ describe("the brand record", () => {
     assert.deepEqual(brandStyles({ radius: "0" })!.dark.variables, { "--border-radius-md": "0" });
   });
 
+  it("checks, keeps and sends a palette per theme", () => {
+    const palette = {
+      light: { background: "#F6F4EE", muted: "#ece8de", text: "#1b1a17", textMuted: "#5f5b52", border: "#e4e0d6", success: "#2f6b4f", warning: "#8a5a12", danger: "#9b3b2a" },
+      dark: { background: "#161513", text: "", border: null },
+    };
+    assert.equal(brandProblem({ palette }), undefined);
+    assert.equal(brandProblem({ palette: null }), undefined);
+    assert.match(brandProblem({ palette: [] })!, /palette is \{ light\?, dark\? \}/);
+    assert.match(brandProblem({ palette: { sepia: {} } })!, /unknown palette theme "sepia"/);
+    assert.match(brandProblem({ palette: { light: { accent: "#000000" } } })!, /unknown palette color "accent"/);
+    assert.match(brandProblem({ palette: { dark: { text: "white" } } })!, /palette\.dark\.text is a hex color/);
+    assert.match(brandProblem({ palette: { dark: { text: "#fff; x" } } })!, /palette\.dark\.text is a hex color/);
+
+    const brand = normalizeBrand({ palette });
+    assert.deepEqual(brand.palette!.dark, { background: "#161513" });
+    assert.equal(brand.palette!.light!.background, "#f6f4ee");
+    assert.deepEqual(normalizeBrand({ palette: { light: { text: "" } } }), {});
+
+    const s = brandStyles(brand)!;
+    assert.deepEqual(s.light.variables, {
+      "--color-background-primary": "#f6f4ee",
+      "--color-background-secondary": "#ece8de",
+      "--color-background-tertiary": "#ece8de",
+      "--color-text-primary": "#1b1a17",
+      "--color-text-secondary": "#5f5b52",
+      "--color-border-primary": "#e4e0d6",
+      "--color-text-success": "#2f6b4f",
+      "--color-text-warning": "#8a5a12",
+      "--color-text-danger": "#9b3b2a",
+    });
+    assert.deepEqual(s.dark.variables, { "--color-background-primary": "#161513" });
+  });
+
+  it("sends a card of its own as the tertiary background", () => {
+    const vars = brandStyles({ palette: { dark: { background: "#0d3b29", muted: "#21503c", card: "#1a4a35" } } })!.dark.variables;
+    assert.equal(vars["--color-background-secondary"], "#21503c");
+    assert.equal(vars["--color-background-tertiary"], "#1a4a35");
+    assert.equal(brandStyles({ palette: { dark: { card: "#1a4a35" } } })!.dark.variables["--color-background-tertiary"], "#1a4a35");
+  });
+
+  it("holds every page to one scheme when it is set, and refuses any other", () => {
+    assert.equal(brandProblem({ scheme: "dark" }), undefined);
+    assert.equal(brandProblem({ scheme: null }), undefined);
+    assert.match(brandProblem({ scheme: "sepia" })!, /scheme is "light" or "dark"/);
+    assert.match(brandProblem({ scheme: 1 })!, /scheme is a string/);
+    assert.deepEqual(normalizeBrand({ scheme: "dark", color: "" }), { scheme: "dark" });
+    assert.equal(brandStyles({ scheme: "dark" })!.scheme, "dark", "a scheme alone is a look");
+    assert.equal(brandStyles({ color: "#0f766e" })!.scheme, undefined);
+  });
+
+  it("writes on the brand's color in the page's own background when it reads there", () => {
+    // Open Work: dark green on lime.
+    const s = brandStyles({ color: "#d0ff4f", scheme: "dark", palette: { dark: { background: "#0d3b29" } } })!;
+    assert.equal(s.dark.variables["--color-text-inverse"], "#0d3b29");
+    // A light theme with no palette: black or white, as before.
+    assert.equal(s.light.variables["--color-text-inverse"], "#0a0a0a");
+    // A background too close to the color to read on it: black or white.
+    assert.equal(textOnColor("#0f766e", "#115e59"), "#ffffff");
+    assert.equal(textOnColor("#d0ff4f", "#0d3b29"), "#0d3b29");
+    assert.ok(contrast("#000000", "#ffffff") > 20);
+    assert.equal(contrast("#123456", "#123456"), 1);
+  });
+
   it("picks the text color that reads better", () => {
     assert.equal(textOn("#000000"), "#ffffff");
     assert.equal(textOn("#1e3a8a"), "#ffffff");
@@ -75,7 +138,8 @@ describe("the brand record", () => {
   });
 
   it("every variable it sends is one the MCP Apps client accepts and the kit's stylesheet reads", async () => {
-    const vars = brandStyles({ color: "#0f766e", radius: "4px", font: "Georgia" })!.light.variables;
+    const full = { background: "#ffffff", muted: "#eeeeee", card: "#f6f6f6", text: "#111111", textMuted: "#666666", border: "#dddddd", success: "#2f6b4f", warning: "#8a5a12", danger: "#9b3b2a" };
+    const vars = brandStyles({ color: "#0f766e", radius: "4px", font: "Georgia", palette: { light: full } })!.light.variables;
     // The client checks the host's variables against the spec's list, and
     // refuses the whole context over one name it does not know.
     const req = createRequire(join(ROOT, "kit", "package.json"));

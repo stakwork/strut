@@ -3386,15 +3386,16 @@ change shows the next time a page loads.
 
 ```
 GET /brand          any credential
-PUT /brand          full scope: { name?, color?, colorDark?, radius?, font? }
+PUT /brand          full scope: { name?, color?, colorDark?, radius?, font?, palette?, scheme? }
 GET /public/brand   no credential: { styles } (the look alone, for a visitor's page)
 ```
 
 A visitor's page has no credential, so strut's host reads `GET /public/brand`
 for it (`cache-control: public, max-age=60`) and sends it the same styles.
 The host draws its own frame around an app alone (`?solo=1`: the loading
-screen, the Back bar) in the brand's font on the kit's neutral surface, so the
-page reads as one from its first paint.
+screen, the Back bar) in the brand's font, on the palette's background (the
+kit's neutral surface without one), so the page reads as one from its first
+paint.
 
 Both answer `{ brand, styles }`. `PUT` replaces the whole brand: a field
 left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
@@ -3404,18 +3405,27 @@ left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 | Field | What | Sent as (light and dark) |
 |---|---|---|
 | `name` | who this server is to the people who use it — the employer a worker works for, the org: plain text, 1 to 60 characters. Not a style, so `styles` ignores it | each app document as it is served (`<meta name="strut-name">`, the kit's `useHost().name`): Tasks heads its page with it, "Tasks" under it; strut's host signs a visitor in, and a native host (Peel) keeps the connection, under it; the invite page (`/public/join`) says "‹name› invites you" |
-| `color` | `#rrggbb` (or `#rgb`): primary buttons, the selected item, focus rings | `--color-background-inverse`, `--color-ring-primary`, and `--color-text-inverse`: near-black or white, whichever reads better on it |
+| `color` | `#rrggbb` (or `#rgb`): primary buttons, the selected item, focus rings | `--color-background-inverse`, `--color-ring-primary`, and `--color-text-inverse`: the theme's palette `background` when that reads on it (4.5:1 — dark green on lime), else near-black or white, whichever reads better |
 | `colorDark` | the color in the dark theme; `color` when unset (and the reverse) | the same, in the dark theme |
 | `radius` | a length in `px`, `rem` or `em` (`0.5rem`) | `--border-radius-md` |
 | `font` | a font-family list (`"Avenir Next", system-ui, sans-serif`). An app's page loads no font from the network, so only fonts the viewer's machine has render | `--font-sans` |
+| `palette` | the page's colors, `{ light?, dark? }`, each `{ background?, muted?, card?, text?, textMuted?, border?, success?, warning?, danger? }` in `#rrggbb`. A theme or color left out keeps the kit's | `background` → `--color-background-primary`; `muted` (a choice to tap, a quiet fill) → `--color-background-secondary`; `card` → `--color-background-tertiary` (`muted` without one); `text` → `--color-text-primary`; `textMuted` → `--color-text-secondary`; `border` → `--color-border-primary`; `success` / `warning` / `danger` → `--color-text-success` / `-warning` / `-danger`, in that theme only |
+| `scheme` | `"light"` or `"dark"`: every page in this one theme, whatever its host asks for — a brand whose palette is drawn for one | `styles.scheme`; strut's host hands the page that theme and its variables (`hostContextFor`, web/src/app-host.ts) |
 
-`styles` is what a host sends: `{ light: { variables }, dark: { variables } }`,
+`styles` is what a host sends: `{ light: { variables }, dark: { variables }, scheme? }`,
 the standard names only. The MCP Apps client refuses a host context that
 carries a name the spec does not list, so `--primary` or `--chart-1` can
 never be sent this way. In the kit, the color is `bg-primary` /
-`text-primary-foreground`, `ring`, and the sidebar's primary; the radius is
-every `rounded-*`. An app that names a color of its own (`bg-blue-500`)
-keeps it. A visitor's page (§17) is not branded: it has no credential to
+`text-primary-foreground`, `ring`, and the sidebar's primary; `text-brand`
+is words in the color where it reads on the page (the kit sets
+`data-brand-text` on `<html>` when the color and the page's background are
+4.5:1 apart), the page's own text where it does not; the palette is
+`bg-background`, `bg-muted`, `bg-card`, `text-foreground`,
+`text-muted-foreground`, `border`, and `text-success` / `text-warning` /
+`text-destructive`; the radius is every `rounded-*`, `2xl` and `3xl` scaled
+with it. An app that names a color of its own (`bg-blue-500`) keeps it. A
+brand change needs no rebuild; a kit that maps more of the variables
+reaches an app the next time it is built. A visitor's page (§17) is not branded: it has no credential to
 read the brand with.
 
 ### 14.18 A look that streams — an app's page as video frames (`src/browser/look-stream.ts`)

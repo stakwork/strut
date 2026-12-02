@@ -5,12 +5,15 @@ import { dirname, join } from "node:path";
 // ── The BRAND (specs/API.md §14.12) ─────────────────────────────────────────
 //
 // What every app on this server looks like, set by a person, never built
-// into one: a color, a corner radius, a font. An app's page takes its
-// look from its HOST — the kit's stylesheet reads the MCP Apps style
-// variables (`--color-background-inverse`, `--border-radius-md`,
-// `--font-sans`, …) before its own defaults (kit/src/styles/base.css) — so
-// strut's host sends the brand as those variables (web/src/app-host.ts)
-// and every app, published or not, picks it up the next time it loads.
+// into one: a color, a corner radius, a font, and optionally a PALETTE — the
+// page's surfaces, text, borders and status colors per theme — and a SCHEME
+// that holds every page to one theme (a brand drawn on a dark green page is
+// never shown light). An app's page takes its look from its HOST — the kit's
+// stylesheet reads the MCP Apps style variables (`--color-background-inverse`,
+// `--color-background-primary`, `--border-radius-md`, `--font-sans`, …)
+// before its own defaults (kit/src/styles/base.css) — so strut's host sends
+// the brand as those variables (web/src/app-host.ts) and every app,
+// published or not, picks it up the next time it loads.
 //
 // Only STANDARD variable names: the MCP Apps client checks the host's
 // variables against the spec's list, and another host's page reads the
@@ -26,12 +29,15 @@ import { dirname, join } from "node:path";
 
 export const BRAND_FILE = "brand.json";
 
+export type Scheme = "light" | "dark";
+
 export interface Brand {
   /** The name people know this server by: the employer, the org. Plain
    *  text, 1 to 60 characters. */
   name?: string;
   /** The brand's color, `#rrggbb`: primary buttons, the selected item,
-   *  focus rings. Its text color is picked for contrast. */
+   *  focus rings. Its text color is the theme's palette background when that
+   *  reads on it, else picked for contrast. */
   color?: string;
   /** The color in the dark theme; `color` when unset. */
   colorDark?: string;
@@ -41,16 +47,66 @@ export interface Brand {
    *  fonts the viewer's machine has render: an app's page loads no font
    *  from the network. */
   font?: string;
+  /** The page's colors per theme, `#rrggbb` each; a theme or color left out
+   *  keeps the kit's own. */
+  palette?: { light?: Palette; dark?: Palette };
+  /** Every page in this one theme, whatever its host asks for: a brand
+   *  whose palette is drawn for one. Absent: the host's light or dark. */
+  scheme?: Scheme;
 }
+
+/** One theme's colors. Each is sent as the MCP Apps variable beside it. */
+export interface Palette {
+  /** The page: `--color-background-primary`. */
+  background?: string;
+  /** Quiet fills — a choice to tap, a hover, a checklist:
+   *  `--color-background-secondary` (and `-tertiary` with no `card`). */
+  muted?: string;
+  /** A card on the page: `--color-background-tertiary`; `muted` without it. */
+  card?: string;
+  /** Text: `--color-text-primary`. */
+  text?: string;
+  /** Secondary text: `--color-text-secondary`. */
+  textMuted?: string;
+  /** Hairlines: `--color-border-primary`. */
+  border?: string;
+  /** Status: `--color-text-success` / `-warning` / `-danger`. */
+  success?: string;
+  warning?: string;
+  danger?: string;
+}
+
+/** Each palette field and the standard variables it is sent as. */
+const PALETTE_VARS: Record<keyof Palette, readonly string[]> = {
+  background: ["--color-background-primary"],
+  muted: ["--color-background-secondary"],
+  card: ["--color-background-tertiary"],
+  text: ["--color-text-primary"],
+  textMuted: ["--color-text-secondary"],
+  border: ["--color-border-primary"],
+  success: ["--color-text-success"],
+  warning: ["--color-text-warning"],
+  danger: ["--color-text-danger"],
+};
+const PALETTE_FIELDS = Object.keys(PALETTE_VARS) as (keyof Palette)[];
 
 /** The variables a page is handed for one theme, standard names only. */
 export interface BrandStyles {
   variables: Record<string, string>;
 }
 
-const FIELDS = ["name", "color", "colorDark", "radius", "font"] as const;
+/** What a host sends: each theme's variables, and the one theme every page
+ *  is shown in when the brand holds it to one. */
+export interface BrandStyleSet {
+  light: BrandStyles;
+  dark: BrandStyles;
+  scheme?: Scheme;
+}
+
+const FIELDS = ["name", "color", "colorDark", "radius", "font", "palette", "scheme"] as const;
 /** The fields that are a look: what `brandStyles` maps. */
-const STYLE_FIELDS = ["color", "colorDark", "radius", "font"] as const;
+const STYLE_FIELDS = ["color", "colorDark", "radius", "font", "palette", "scheme"] as const;
+const SHAPE = "the brand is { name?, color?, colorDark?, radius?, font?, palette?, scheme? }";
 /** Plain text, no control characters. */
 const NAME = /^[^\p{Cc}]{1,60}$/u;
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -58,18 +114,41 @@ const LENGTH = /^(?:0|\d{1,3}(?:\.\d{1,3})?(?:px|rem|em))$/;
 /** Names, quotes, commas and spaces: nothing that could end the value. */
 const FONT = /^[\p{L}\p{N} "',._-]{1,200}$/u;
 
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
 /** Why `body` is not a brand, or undefined. An empty string or null clears
  *  a field. */
 export function brandProblem(body: unknown): string | undefined {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return "the brand is { name?, color?, colorDark?, radius?, font? }";
+  if (!isRecord(body)) return SHAPE;
   for (const [k, v] of Object.entries(body)) {
-    if (!(FIELDS as readonly string[]).includes(k)) return `unknown field "${k}" (the brand is { name?, color?, colorDark?, radius?, font? })`;
+    if (!(FIELDS as readonly string[]).includes(k)) return `unknown field "${k}" (${SHAPE})`;
     if (v === null || v === "") continue;
+    if (k === "palette") {
+      const problem = paletteProblem(v);
+      if (problem) return problem;
+      continue;
+    }
     if (typeof v !== "string") return `${k} is a string`;
     if ((k === "color" || k === "colorDark") && !HEX.test(v)) return `${k} is a hex color, #rrggbb`;
     if (k === "radius" && !LENGTH.test(v)) return "radius is a length in px, rem or em (0.5rem, 6px)";
     if (k === "font" && !FONT.test(v)) return "font is a font-family list (\"Avenir Next\", system-ui, sans-serif)";
     if (k === "name" && !NAME.test(v.trim())) return "name is plain text, 1 to 60 characters";
+    if (k === "scheme" && v !== "light" && v !== "dark") return `scheme is "light" or "dark"`;
+  }
+  return undefined;
+}
+
+function paletteProblem(v: unknown): string | undefined {
+  if (!isRecord(v)) return "palette is { light?, dark? }";
+  for (const [theme, colors] of Object.entries(v)) {
+    if (theme !== "light" && theme !== "dark") return `unknown palette theme "${theme}" (palette is { light?, dark? })`;
+    if (colors === null) continue;
+    if (!isRecord(colors)) return `palette.${theme} is { ${PALETTE_FIELDS.join("?, ")}? }`;
+    for (const [k, c] of Object.entries(colors)) {
+      if (!(PALETTE_FIELDS as string[]).includes(k)) return `unknown palette color "${k}" (${PALETTE_FIELDS.join(", ")})`;
+      if (c === null || c === "") continue;
+      if (typeof c !== "string" || !HEX.test(c)) return `palette.${theme}.${k} is a hex color, #rrggbb`;
+    }
   }
   return undefined;
 }
@@ -79,27 +158,66 @@ export function normalizeBrand(body: Record<string, unknown>): Brand {
   const out: Brand = {};
   for (const k of FIELDS) {
     const v = body[k];
+    if (k === "palette") {
+      const palette = normalizePalette(v);
+      if (palette) out.palette = palette;
+      continue;
+    }
     if (typeof v !== "string" || !v.trim()) continue;
-    out[k] = k === "color" || k === "colorDark" ? longHex(v) : v.trim();
+    if (k === "scheme") out.scheme = v.trim() as Scheme;
+    else out[k] = k === "color" || k === "colorDark" ? longHex(v) : v.trim();
   }
   return out;
 }
 
+function normalizePalette(v: unknown): Brand["palette"] | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: NonNullable<Brand["palette"]> = {};
+  for (const theme of ["light", "dark"] as const) {
+    const colors = v[theme];
+    if (!isRecord(colors)) continue;
+    const kept: Palette = {};
+    for (const k of PALETTE_FIELDS) {
+      const c = colors[k];
+      if (typeof c === "string" && c.trim()) kept[k] = longHex(c);
+    }
+    if (Object.keys(kept).length) out[theme] = kept;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** The variables for each theme, or null when the brand sets nothing. */
-export function brandStyles(brand: Brand): { light: BrandStyles; dark: BrandStyles } | null {
+export function brandStyles(brand: Brand): BrandStyleSet | null {
   if (!STYLE_FIELDS.some((k) => brand[k])) return null;
-  const forTheme = (color: string | undefined): BrandStyles => {
+  const forTheme = (color: string | undefined, palette: Palette | undefined): BrandStyles => {
     const v: Record<string, string> = {};
+    for (const k of PALETTE_FIELDS) {
+      const c = palette?.[k];
+      if (c) for (const name of PALETTE_VARS[k]) v[name] = c;
+    }
+    // No card of its own: a card is the quiet fill.
+    if (palette?.muted && !palette.card) v["--color-background-tertiary"] = palette.muted;
     if (color) {
       v["--color-background-inverse"] = color;
-      v["--color-text-inverse"] = textOn(color);
+      v["--color-text-inverse"] = textOnColor(color, palette?.background);
       v["--color-ring-primary"] = color;
     }
     if (brand.radius) v["--border-radius-md"] = brand.radius;
     if (brand.font) v["--font-sans"] = brand.font;
     return { variables: v };
   };
-  return { light: forTheme(brand.color ?? brand.colorDark), dark: forTheme(brand.colorDark ?? brand.color) };
+  return {
+    light: forTheme(brand.color ?? brand.colorDark, brand.palette?.light),
+    dark: forTheme(brand.colorDark ?? brand.color, brand.palette?.dark),
+    ...(brand.scheme ? { scheme: brand.scheme } : {}),
+  };
+}
+
+/** Text on the brand's color: the page's own background when it reads
+ *  there (dark green on lime, the page's color carried into its buttons),
+ *  else near-black or white, whichever reads better. */
+export function textOnColor(color: string, background?: string): string {
+  return background && contrast(color, background) >= 4.5 ? longHex(background) : textOn(color);
 }
 
 /** Near-black or white, whichever reads better on `hex` (WCAG contrast). */
@@ -107,6 +225,12 @@ export function textOn(hex: string): string {
   const l = luminance(hex);
   const dark = 0.0032; // #0a0a0a, the kit's foreground
   return (l + 0.05) / (dark + 0.05) >= 1.05 / (l + 0.05) ? "#0a0a0a" : "#ffffff";
+}
+
+/** The WCAG contrast ratio of two colors, 1 to 21. */
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
 }
 
 function luminance(hex: string): number {

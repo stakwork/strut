@@ -147,13 +147,23 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
   useEffect(() => {
     if (missing) reportReady();
   }, [missing]);
-  /** The brand's variables for the theme, on the frame around the app. */
+  /** The brand's variables for the theme, on the frame around the app —
+   *  the brand's own theme when it holds every page to one (`scheme`). */
   const [brand, setBrand] = useState<Record<string, string> | null>(null);
   useEffect(() => {
     if (from) return;
     let on = true;
     void api.getBrandStyles(visitor).then((styles) => {
-      if (on) setBrand(styles?.[props.theme ?? "dark"]?.variables ?? null);
+      if (!on) return;
+      const theme = styles?.scheme ?? props.theme ?? "dark";
+      setBrand(styles?.[theme]?.variables ?? null);
+      // index.html picked the page's class from the link before the brand
+      // was read: a brand held to one theme has the last word.
+      if (styles?.scheme) {
+        const html = document.documentElement;
+        html.classList.toggle("solo-light", theme === "light");
+        html.classList.toggle("solo", theme === "dark");
+      }
     });
     return () => {
       on = false;
