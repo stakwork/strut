@@ -1475,7 +1475,8 @@ describe("the API key gate", () => {
         assert.equal(res.status, 200, route);
         continue;
       }
-      if (!["/public", "/public/workflows", "/public/steps", "/public/concepts", "/public/apps"].includes(path)) assert.equal(res.status, 404, `${route} serves nothing on an empty surface`);
+      // The lists answer an empty list; what is for sale (src/payments/sales.ts) is one.
+      if (!["/public", "/public/workflows", "/public/steps", "/public/concepts", "/public/apps", "/public/buy"].includes(path)) assert.equal(res.status, 404, `${route} serves nothing on an empty surface`);
     }
     for (const route of publicPosts.filter((r) => r !== visitorDoor)) {
       const res = await strut.app.request(route.slice(5), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });

@@ -1199,7 +1199,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   };
   app.get("/public/buy", async (c) => c.json(deps.buy ? await deps.buy.offer() : { on: false, packages: [] }));
   app.post("/public/buy", async (c) => {
-    if (!deps.buy) return c.json({ error: "not_for_sale: nothing is for sale here", code: "not_for_sale" }, 404);
+    // A server that sells nothing answers so before it reads a body, as credit does.
+    if (!deps.buy || !(await deps.buy.offer()).packages.length) return c.json({ error: "not_for_sale: nothing is for sale here", code: "not_for_sale" }, 404);
     const raw = await c.req.text();
     if (Buffer.byteLength(raw) > 4096) return c.json({ error: "the body is over 4 KB" }, 413);
     let body: { package?: unknown };

@@ -5922,7 +5922,7 @@ CORS hold, and the POST is open by name in the gate (`PUBLIC_POST`).
 | Route | |
 | --- | --- |
 | `GET /public/buy` | `{ on, packages: [{ package, sats }] }`: `on`, whether this server has a wallet to be paid into; `packages`, its public packages that have a price |
-| `POST /public/buy` | `{ package: "publisher/name" }` → `{ invoice, payment_hash, sats, expires }`: a BOLT11 invoice made by this server's wallet for the price on file — never the caller's — described `Buy <publisher/name>`, ten minutes. `404 not_for_sale` (not public, or no price), `503 wallet_off` (no wallet) or `wallet_unavailable`, `429 too_many_invoices` (20 a minute an address) |
+| `POST /public/buy` | `{ package: "publisher/name" }` → `{ invoice, payment_hash, sats, expires }`: a BOLT11 invoice made by this server's wallet for the price on file — never the caller's — described `Buy <publisher/name>`, ten minutes. `404 not_for_sale` (not public, or no price; a server that sells nothing answers it before reading the body), `503 wallet_off` (no wallet) or `wallet_unavailable`, `429 too_many_invoices` (20 a minute an address) |
 | `GET /public/buy/:payment_hash` | `{ package, sats, state: "pending" \| "settled" \| "expired" }`; `404 unknown_sale`. The wallet is asked while the invoice is pending, and the sale is booked once it settled |
 
 ```bash
