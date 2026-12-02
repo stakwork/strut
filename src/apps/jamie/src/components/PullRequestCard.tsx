@@ -6,14 +6,14 @@
 // turn, told which, naming this conversation so its end wakes it. When
 // GitHub cannot be read, the card says so over what the job reported.
 import { createContext, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canMerge, checksLine, fixPrompt, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
+import { canMerge, checksLine, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { useModelPick } from "../hooks";
-import type { JobView } from "../lib/types";
+import type { ConversationPr, JobView } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { Notice, Pill, errorText } from "./bits";
 
@@ -23,16 +23,50 @@ export const ThreadPrs = createContext<ReadonlyMap<string, string>>(new Map());
 
 /** How often an open pull request is read again (Hive's). */
 const LIVE_MS = 30_000;
+/** How often an open pull request in the sidebar is refreshed in the background. */
+const SIDEBAR_LIVE_MS = 120_000;
+
+export const prQueryKey = (pr: Pick<PrRef, "repo" | "number">) => ["jamie", "pr", pr.repo.toLowerCase(), pr.number] as const;
 
 export function usePullRequest(pr: PrRef) {
   const client = useStrutClient();
   return useQuery({
-    queryKey: ["jamie", "pr", pr.repo, pr.number],
+    queryKey: prQueryKey(pr),
     queryFn: () => client.run<PrStatus>("github/pr-status", { repo: pr.repo, number: pr.number }),
     staleTime: 15_000,
     retry: false,
     refetchInterval: (q) => (q.state.error || !prLive(q.state.data?.state) ? false : LIVE_MS),
   });
+}
+
+/** Live PR statuses for a list of PRs (e.g. a sidebar row), sharing the
+ *  React Query cache with `PullRequestCard`. Settled PRs (merged/closed) stop
+ *  refetching; errors or pending reads leave the entry undefined. */
+export function usePullRequestStatuses(prs: readonly ConversationPr[]): ReadonlyMap<string, PrStatus | undefined> {
+  const client = useStrutClient();
+  const unique: ConversationPr[] = [];
+  const seen = new Set<string>();
+  for (const p of prs) {
+    const k = prKey(p);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    unique.push(p);
+  }
+  const results = useQueries({
+    queries: unique.map((p) => ({
+      queryKey: prQueryKey(p),
+      queryFn: () => client.run<PrStatus>("github/pr-status", { repo: p.repo, number: p.number }),
+      staleTime: (q: { state: { data?: PrStatus } }) => (q.state.data && !prLive(q.state.data.state) ? Infinity : 60_000),
+      retry: false,
+      refetchInterval: (q: { state: { error: unknown; data?: PrStatus } }) => (q.state.error || !prLive(q.state.data?.state) ? false : SIDEBAR_LIVE_MS),
+    })),
+  });
+  const map = new Map<string, PrStatus | undefined>();
+  for (let i = 0; i < unique.length; i++) {
+    const p = unique[i]!;
+    map.set(prKey(p), results[i]?.data);
+  }
+  return map;
 }
 
 /** A step's refusal as a person reads it: its code left out. */
@@ -62,7 +96,7 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
   });
   const merge = useMutation({
     mutationFn: () => client.run("github/merge-pr", { repo: pr.repo, number: pr.number, ...(s?.headSha ? { sha: s.headSha } : {}) }),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["jamie", "pr", pr.repo, pr.number] }),
+    onSettled: () => qc.invalidateQueries({ queryKey: prQueryKey(pr) }),
   });
   const fix = useMutation({
     mutationFn: () =>
@@ -84,7 +118,7 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
   return (
     <div className="rounded-lg border bg-card text-card-foreground" data-testid="pr-card" data-pr={`${pr.repo}#${pr.number}`} data-state={s?.state ?? ""}>
       <div className="flex items-center gap-2 px-3 pt-2.5">
-        <GitPullRequest className={cn("size-3.5 shrink-0", s?.state === "merged" ? "text-violet-600" : s?.state === "closed" ? "text-rose-600" : "text-emerald-600")} />
+        <GitPullRequest className={cn("size-3.5 shrink-0", prIconColor(s?.state))} />
         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={s?.title ?? title}>
           {s?.title ?? title ?? "Pull request"}
         </span>

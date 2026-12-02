@@ -30,7 +30,7 @@ import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, 
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canMerge, checksLine, fixPrompt, prKey, prLive, prOf, prPill } from "./jamie/src/lib/pr.js";
+import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
 
@@ -425,6 +425,31 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(prKey({ repo: "A/B", number: 5 }), prKey(at), "one card per pull request, whatever the case");
     assert.deepEqual(prPill("merged"), { label: "Merged", tone: "merged" });
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
+    assert.match(prIconColor("open"), /emerald/);
+    assert.match(prIconColor("merged"), /violet/);
+    assert.match(prIconColor("closed"), /rose/);
+    assert.equal(prIconColor("draft"), "text-muted-foreground");
+    assert.equal(prIconColor(undefined), "text-muted-foreground");
+    assert.equal(prSummaryState([]), undefined);
+    assert.equal(prSummaryState([undefined]), undefined);
+    assert.equal(prSummaryState(["closed"]), "closed");
+    assert.equal(prSummaryState(["closed", "merged"]), "merged");
+    assert.equal(prSummaryState(["merged", "draft"]), "draft");
+    assert.equal(prSummaryState(["merged", "open", "closed"]), "open");
+    assert.deepEqual(
+      prHoverItems(
+        [
+          { url: "https://github.com/a/b/pull/5", repo: "a/b", number: 5, title: "Old title", state: "open" },
+          { url: "https://github.com/A/B/pull/5", repo: "A/B", number: 5 },
+          { url: "https://github.com/a/b/pull/6", repo: "a/b", number: 6 },
+        ],
+        new Map([[prKey({ repo: "a/b", number: 5 }), { title: "Live title", state: "merged" }]]),
+      ),
+      [
+        { url: "https://github.com/a/b/pull/5", repo: "a/b", number: 5, title: "Live title", state: "merged" },
+        { url: "https://github.com/a/b/pull/6", repo: "a/b", number: 6, title: "Pull request", state: undefined },
+      ],
+    );
     assert.equal(checksLine({ passed: 2, failed: 1, running: 1, skipped: 0, total: 4 }), "2 of 4 checks passed · 1 failed · 1 running");
     assert.equal(checksLine({ passed: 0, failed: 0, running: 0, skipped: 0, total: 0 }), "");
     assert.equal(canMerge({ state: "open", mergeable: null }), true, "GitHub still checking: offered, it refuses a conflict itself");
