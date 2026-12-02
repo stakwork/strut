@@ -192,6 +192,8 @@ export interface IndexLiveItem {
   name: string;
   title?: string;
   description?: string;
+  /** An app's `icon`, a lucide name. */
+  icon?: string;
   /** An app's version; a workflow's runs being public; a Concept root's page count. */
   version?: string;
   runs?: boolean;
@@ -1005,7 +1007,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
           const { kind: _k, name: _n, description: _d, ...run } = r;
           return run;
         };
-        for (const a of l.apps) items.push({ ...at, kind: "app", name: a.name, title: a.title, ...(a.description ? { description: a.description } : {}), version: a.version });
+        // Its icon is a lucide NAME, read off a stranger's server: the store
+        // draws it from the index's own lucide (`GET /index/icons/:name`).
+        for (const a of l.apps) items.push({ ...at, kind: "app", name: a.name, title: a.title, ...(a.description ? { description: a.description } : {}), ...(typeof a.icon === "string" && /^[a-z0-9-]{1,64}$/.test(a.icon) ? { icon: a.icon } : {}), version: a.version });
         for (const w of l.workflows) {
           const run = runOf("workflow", w.name);
           items.push({ ...at, kind: "workflow", name: w.name, ...(w.description ? { description: w.description } : {}), runs: !!w.runs, ...(run ? { run } : {}) });

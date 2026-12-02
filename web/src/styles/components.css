@@ -5670,6 +5670,9 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
   color: #fff;
   background: linear-gradient(135deg, rgba(var(--glow), 0.55), rgba(94, 234, 212, 0.35));
 }
+/* An app's icon on its tile, white (`GET /index/icons/:name`), sized to the tile. */
+.store-app-tile .store-app-icon { width: 24px; height: 24px; }
+.store-app-shot .store-app-icon { width: 46%; height: 46%; object-fit: contain; }
 .store-app-shot-more {
   position: absolute;
   right: 5px;

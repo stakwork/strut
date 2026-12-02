@@ -1260,7 +1260,7 @@ export async function createStrut<TServices = unknown>(
    *  request its seal, the ping nothing (it only makes the index read a
    *  catalog it already lists). Budgeted per address. */
   const INDEX_POSTS = new Set(["/index/requests", "/index/ping", "/index/installs"]);
-  const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|live$|mcp$)/;
+  const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|icons\/|live$|mcp$)/;
   /** The index's MCP door (src/packages/index-tools.ts): the one POST the
    *  role opens, the three read tools over the same derived pages. */
   const INDEX_MCP = "/index/mcp";
@@ -6991,6 +6991,14 @@ export async function createStrut<TServices = unknown>(
       };
       if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
       return c.body(shot.bytes.buffer.slice(shot.bytes.byteOffset, shot.bytes.byteOffset + shot.bytes.byteLength) as ArrayBuffer, 200, headers);
+    });
+    // An app's `icon` (a lucide name) drawn white for the store's tiles, from
+    // strut's own lucide (the kit's) by name: never bytes a package or a
+    // live server supplies. 404 when the kit has no such icon.
+    app.get("/index/icons/:name", (c) => {
+      const svg = lucideIconSvg(opts.kit ?? {}, c.req.param("name"), "#fff");
+      if (!svg) return c.json({ error: `no lucide icon named ${c.req.param("name")}` }, 404);
+      return c.body(svg, 200, { "content-type": "image/svg+xml", "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "public, max-age=86400" });
     });
     // The Concept pages across every crawled package (plans/marketplace.md
     // §7, the store): the tree, and one page with its docs.

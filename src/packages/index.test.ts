@@ -27,6 +27,7 @@ import { packArchive } from "./archive.js";
 import { PackageCache } from "./cache.js";
 import { canonicalJson, keyFromSeed, sealCard, type Catalog } from "./card.js";
 import { MemorySecretStore } from "../secret-store.js";
+import { kitForTests } from "../test-util/app-kit.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -162,11 +163,28 @@ describe("the package index", () => {
     assert.deepEqual((await info()).live, {});
   });
 
+  it("draws an app's icon for the store's tiles: a lucide name, white, from strut's own kit, open to anyone", async () => {
+    const withKit = await boot(new WorkspaceManager(join(root, "icons")), { index: true, kit: await kitForTests() });
+    try {
+      const res = await withKit.app.request("/index/icons/mail");
+      assert.equal(res.status, 200, await res.clone().text());
+      assert.equal(res.headers.get("content-type"), "image/svg+xml");
+      assert.equal(res.headers.get("content-security-policy"), "sandbox");
+      assert.match(await res.text(), /^<svg [^>]*stroke="currentColor"[^>]*><style>svg\{color:#fff\}<\/style><path /);
+      // Only a name the kit's lucide has: nothing else is read.
+      assert.equal((await withKit.app.request("/index/icons/no-such-icon-anywhere")).status, 404);
+      assert.equal((await withKit.app.request(`/index/icons/${encodeURIComponent("../../package.json")}`)).status, 404);
+    } finally {
+      await withKit.close();
+    }
+  });
+
   it("is off unless asked for", async () => {
     const plain = await boot(new WorkspaceManager(join(root, "plain")));
     try {
       assert.equal(plain.index, null);
       assert.equal((await plain.app.request("/index/catalog")).status, 401, "no such route: the gate answers");
+      assert.equal((await plain.app.request("/index/icons/mail")).status, 401);
       assert.equal((await plain.app.request("/index", { headers: auth })).status, 404);
       // The MCP door is the role's too: without it the gate answers, and with the key there is no route.
       assert.equal((await plain.app.request("/index/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401);
@@ -452,6 +470,26 @@ describe("a live row's Concept trees, and a read that fails", () => {
     assert.match(kept.error!, /503/);
     assert.equal(kept.apps, 1, "the view read before is kept");
     assert.equal((await index.live()).length, 2);
+  });
+
+  it("carries a live app's icon as a lucide NAME, a stranger's string checked", async () => {
+    const fakeFetch = (async (input: string | URL | Request) =>
+      String(input) === "https://pub.example/public"
+        ? new Response(JSON.stringify({
+            workflows: [],
+            steps: [],
+            concepts: [],
+            apps: [
+              { name: "mail", version: "v1", title: "Mail", icon: "mail" },
+              { name: "plain", version: "v1", title: "Plain" },
+              { name: "odd", version: "v1", title: "Odd", icon: "<svg onload=x>" },
+              { name: "odder", version: "v1", title: "Odder", icon: { svg: "x" } },
+            ],
+          }), { status: 200 })
+        : new Response("missing", { status: 404 })) as typeof fetch;
+    const index = createPackageIndex({ secrets: new MemorySecretStore(), dir: join(root, "index"), cache: new PackageCache(join(root, "cache")), fetch: fakeFetch });
+    await index.setLive("acme", { url: "https://pub.example" });
+    assert.deepEqual((await index.live()).map((i) => [i.name, i.icon ?? null]), [["mail", "mail"], ["plain", null], ["odd", null], ["odder", null]]);
   });
 
   it("carries what anyone may RUN there with its price (plans/paid-runs.md §10): beside a public item, an item of its own when only runnable, a stranger's fields checked", async () => {

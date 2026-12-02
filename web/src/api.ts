@@ -3112,6 +3112,8 @@ export const storePackage = (pkg: string) => storeJSON<StorePackage>(`/index/pac
 /** One of a package's app screenshots, at that release (so cached for good). */
 export const storeScreenshotUrl = (pkg: string, path: string, digest: string) =>
   `${BASE}/index/packages/${pkg.split("/").map(encodeURIComponent).join("/")}/screenshot?path=${encodeURIComponent(path)}&digest=${encodeURIComponent(digest)}`;
+/** An app's `icon` (a lucide name) drawn white by the index, from strut's own lucide. */
+export const storeIconUrl = (name: string) => `${BASE}/index/icons/${encodeURIComponent(name)}`;
 export const storeConcepts = (q = "") => storeJSON<{ concepts: StoreConcept[] }>(`/index/concepts?q=${encodeURIComponent(q)}`).then((r) => r.concepts);
 export const storeConcept = (name: string) => storeJSON<StoreConceptPage>(`/index/concepts/${encodeURIComponent(name)}`);
 /** Where this index's card is served, for the link into a strut: what the
@@ -3321,6 +3323,8 @@ export interface StoreLiveItem {
   name: string;
   title?: string;
   description?: string;
+  /** An app's `icon`, a lucide name: drawn by `storeIconUrl`. */
+  icon?: string;
   version?: string;
   runs?: boolean;
   pages?: number;
