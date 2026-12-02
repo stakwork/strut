@@ -17,9 +17,12 @@
  *           copy, its package folder first put back to HEAD
  *           (`packageFiles(…, { under })`), committed with the actor's
  *           identity and pushed: a new branch and a pull request, or the
- *           followed branch when asked. Then the commit is applied through
- *           the repo door, which stamps each version with it: no item is a
- *           fork any more.
+ *           followed branch when asked. A GitHub FORK's pull request goes
+ *           to the repository it was forked from (`forkOf`, read at Open):
+ *           the branch is the fork's, so a person with no right to push to
+ *           a repository still sends it a change. Then the commit is
+ *           applied through the repo door, which stamps each version with
+ *           it: no item is a fork any more.
  *           A page goes back to the file it has, in that file's form; only
  *           a page renamed here moves, and only a new page takes its key.
  *           A graph type the package holds gains, in its file, what this
@@ -80,6 +83,9 @@ export interface RepoRecord {
   digest: string;
   openedAt: string;
   by?: string;
+  /** The repository this one is a GitHub fork of (`owner/name`), read when
+   *  it was opened: where a Commit's pull request goes. */
+  forkOf?: string;
   /** Create repo's: the bare items it was built from, offered for retirement. */
   originals?: RepoItem[];
   /** Set when a pull's merge stopped on a conflict: the commit that holds
@@ -134,8 +140,19 @@ export interface ReposDeps {
   /** Remove a bare original (a workflow, step or app). */
   retire?(item: RepoItem): Promise<void>;
   /** Open a pull request on GitHub (default: Octokit, as github/create-pr). */
-  pullRequest?(a: { owner: string; repo: string; head: string; base: string; title: string; body?: string }, token: string): Promise<{ url: string; number: number; created: boolean }>;
+  pullRequest?(a: PullRequestArgs, token: string): Promise<{ url: string; number: number; created: boolean }>;
   now?(): Date;
+}
+
+/** A pull request as GitHub takes it; `headOwner` when the branch is a fork's. */
+export interface PullRequestArgs {
+  owner: string;
+  repo: string;
+  head: string;
+  headOwner?: string;
+  base: string;
+  title: string;
+  body?: string;
 }
 
 export interface OpenInput {
@@ -219,6 +236,8 @@ export interface Repos {
 const localBranch = (pkg: string) => `repo/${pkg}`;
 const PATCH_MAX = 200_000;
 const GIT_TIMEOUT = 600_000;
+/** A GitHub repository's `owner/name`. */
+const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const refusal = (code: string, message: string) => new Error(`${code}: ${message}`);
 
 export function createRepos(deps: ReposDeps): Repos {
@@ -290,6 +309,25 @@ export function createRepos(deps: ReposDeps): Repos {
       }
     }
     return ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false"];
+  };
+
+  /** The repository a GitHub fork was forked from, as `owner/name`. None
+   *  for a repository that is no fork, one not on github.com, or a read
+   *  GitHub does not answer: a Commit's pull request then stays in the
+   *  repository opened. */
+  const forkOf = async (repo: RepoRef, token: string | undefined): Promise<string | undefined> => {
+    if (repo.host !== "github.com" || !deps.http) return undefined;
+    try {
+      const res = await deps.http(`https://api.github.com/repos/${repo.owner}/${repo.name}`, {
+        headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), accept: "application/vnd.github+json", "user-agent": "strut" },
+        timeout: 30_000,
+      });
+      const body = res.body as { fork?: unknown; parent?: { full_name?: unknown } } | undefined;
+      const parent = res.ok && body?.fork === true ? body.parent?.full_name : undefined;
+      return typeof parent === "string" && GITHUB_REPO.test(parent) ? parent : undefined;
+    } catch {
+      return undefined;
+    }
   };
 
   /** With no token, a person's own machine keeps its own credentials (`gitLocal`). */
@@ -541,6 +579,7 @@ export function createRepos(deps: ReposDeps): Repos {
       const pkg = tree.manifest.package;
       if ((await readAll()).some((r) => r.package === pkg)) throw refusal("package_repo_open", `${pkg} is opened here already — one repo per package`);
       const ref = `git+${asked.repo.url}@${branch}${path ? `#${path}` : ""}`;
+      const parent = await forkOf(asked.repo, auth?.token);
       const work = workdirOf(pkg);
       const local = localBranch(pkg);
       await withLock(cacheDir, async () => {
@@ -562,6 +601,7 @@ export function createRepos(deps: ReposDeps): Repos {
         digest: tree.digest,
         openedAt: (deps.now?.() ?? new Date()).toISOString(),
         ...(input.actor ? { by: input.actor } : {}),
+        ...(parent ? { forkOf: parent } : {}),
         ...(originals?.length ? { originals } : {}),
       };
       let install: InstallResult;
@@ -734,7 +774,24 @@ export function createRepos(deps: ReposDeps): Repos {
         if (done.pushed && !straight && input.pr !== false) {
           if (parsed.repo.host !== "github.com") prSkipped = `${rec.url} is not on GitHub: open the pull request there`;
           else if (!auth) prSkipped = `no token in ${secret ?? "a secret that serves github.com"} to open a pull request with`;
-          else pr = await (deps.pullRequest ?? githubPullRequest)({ owner: parsed.repo.owner, repo: parsed.repo.name, head: done.target!, base: rec.branch, title: message.split("\n")[0]!, body: message.split("\n").slice(1).join("\n").trim() || `From ${pkg}, committed in strut.` }, auth.token);
+          else {
+            const open = deps.pullRequest ?? githubPullRequest;
+            const a = { head: done.target!, base: rec.branch, title: message.split("\n")[0]!, body: message.split("\n").slice(1).join("\n").trim() || `From ${pkg}, committed in strut.` };
+            if (!rec.forkOf) pr = await open({ owner: parsed.repo.owner, repo: parsed.repo.name, ...a }, auth.token);
+            else {
+              // A fork's pull request goes to the repository it was forked
+              // from. The token that pushed to the fork may have no right to
+              // open one there: the branch is pushed either way, so that is
+              // a pull request not opened, never a commit that failed.
+              const [owner, repo] = rec.forkOf.split("/") as [string, string];
+              try {
+                pr = await open({ owner, repo, headOwner: parsed.repo.owner, ...a }, auth.token);
+              } catch (err) {
+                const why = (err instanceof Error ? err.message : String(err)).split(auth.token).join("***").replace(/^[a-z_]+: /, "");
+                prSkipped = `${why} — open it on ${rec.forkOf} from the branch ${done.target}`;
+              }
+            }
+          }
         }
         // The commit applied through the repo door: every item stamped with
         // it. The saved message described these edits: it goes.
@@ -848,7 +905,7 @@ export function createRepos(deps: ReposDeps): Repos {
 }
 
 /** Open (or find) a pull request with the token, as github/create-pr does. */
-async function githubPullRequest(a: { owner: string; repo: string; head: string; base: string; title: string; body?: string }, token: string) {
+async function githubPullRequest(a: PullRequestArgs, token: string) {
   const { Octokit } = await import("@octokit/rest");
   const { openPullRequest } = await import("../steps/lib/github/create-pr.js");
   const r = await openPullRequest(new Octokit({ auth: token }) as never, a);

@@ -381,6 +381,61 @@ describe("a repo", () => {
     }
   });
 
+  it("a GitHub fork's pull request goes to the repository it was forked from; one GitHub refuses there is a pull request not opened, never a failed commit", async () => {
+    // The fork is on "github.com" (its git reads the local remote). GitHub's
+    // API is a fake: `http` answers what strut reads itself (whose token it
+    // is, what the repository is a fork of), `fetch` what Octokit sends.
+    const remote = await moonRemote();
+    const url = "https://github.com/me/moon";
+    await strut.close?.();
+    const http = async (at: string) =>
+      at.endsWith("/repos/me/moon")
+        ? { status: 200, ok: true, headers: {}, body: { fork: true, parent: { full_name: "acme/moon" } } }
+        : { status: 200, ok: true, headers: {}, body: { login: "me", id: 1 } };
+    strut = await boot(join(root, "ws"), { services: { shell: insteadOf({ [url]: remote.url }), http } });
+    assert.equal((await req("/secrets/GITHUB_TOKEN", json({ value: TOKEN }, "PUT"))).status, 200);
+    const sent: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+    let refuse = false;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (u.hostname !== "api.github.com") return realFetch(input as never, init);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      sent.push({ method, path: decodeURIComponent(`${u.pathname}${u.search}`), ...(body ? { body } : {}) });
+      const answer = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+      if (method === "GET") return answer(200, []);
+      if (refuse) return answer(403, { message: "Resource not accessible by personal access token" });
+      return answer(201, { html_url: "https://github.com/acme/moon/pull/4", number: 4, head: { ref: "say-two", sha: "abc" }, base: { ref: "main" } });
+    }) as typeof fetch;
+    try {
+      const view = (await (await req("/packages/repos", json({ url }))).json()) as RepoView;
+      assert.equal(view.forkOf, "acme/moon", "read off GitHub when the repo was opened");
+
+      await editScore('"one"', '"two"');
+      const done = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Say two\n\nThe score says two.", branch: "say-two" }))).json()) as CommitResult;
+      assert.deepEqual(done.pr, { url: "https://github.com/acme/moon/pull/4", number: 4, created: true });
+      assert.match(remoteFile(remote.dir, "say-two", "workflows/score.yaml"), /"two"/, "the branch is pushed to the fork");
+      assert.deepEqual(sent, [
+        { method: "GET", path: "/repos/acme/moon/pulls?head=me:say-two&state=open&per_page=1" },
+        { method: "POST", path: "/repos/acme/moon/pulls", body: { head: "me:say-two", base: "main", title: "Say two", body: "The score says two." } },
+      ]);
+
+      // The token pushes to the fork and may open nothing on its parent.
+      refuse = true;
+      await editScore('"two"', '"three"');
+      const again = await req("/packages/repos/acme/moon/commit", json({ message: "Say three", branch: "say-three" }));
+      assert.equal(again.status, 201, await again.clone().text());
+      const skipped = (await again.json()) as CommitResult;
+      assert.deepEqual([skipped.committed, skipped.pushed, skipped.pr], [true, true, undefined]);
+      assert.match(skipped.prSkipped ?? "", /^GitHub refused to create the pull request \(HTTP 403: .*\) — open it on acme\/moon from the branch say-three$/);
+      assert.match(remoteFile(remote.dir, "say-three", "workflows/score.yaml"), /"three"/);
+      assert.deepEqual(((await (await req("/packages/repos/acme/moon")).json()) as RepoView).forked, [], "committed: nothing is a fork here");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("keeps the commit message an agent saved for the edits until a commit, or a pull's commit of them, takes it", async () => {
     const remote = await moonRemote();
     const view = (await (await req("/packages/repos", json({ url: remote.url }))).json()) as RepoView;
