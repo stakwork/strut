@@ -273,10 +273,11 @@ function lucideIconsDir(kit: KitLocation): string | undefined {
 /**
  * An app's manifest `icon` (a lucide name, `hand`) as a standalone SVG for a
  * favicon, read from the kit's copy of lucide — the icon the app's own build
- * draws. Black on a light tab, white on a dark one. Undefined when the kit
- * holds no such icon.
+ * draws. Black on a light tab, white on a dark one; `color` (strut's own,
+ * never a package's) draws it in that one colour instead, as the store's
+ * tiles do. Undefined when the kit holds no such icon.
  */
-export function lucideIconSvg(kit: KitLocation, name: string): string | undefined {
+export function lucideIconSvg(kit: KitLocation, name: string, color?: string): string | undefined {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return undefined;
   const dir = lucideIconsDir(kit);
   if (!dir) return undefined;
@@ -296,7 +297,7 @@ export function lucideIconSvg(kit: KitLocation, name: string): string | undefine
   if (!parts.length) return undefined;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` +
-    `<style>svg{color:#111}@media (prefers-color-scheme:dark){svg{color:#eee}}</style>${parts.join("")}</svg>`
+    `<style>${color ? `svg{color:${color}}` : "svg{color:#111}@media (prefers-color-scheme:dark){svg{color:#eee}}"}</style>${parts.join("")}</svg>`
   );
 }
 

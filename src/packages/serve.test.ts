@@ -162,6 +162,10 @@ describe("serve.yaml", () => {
     assert.match(svg ?? "", /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"[^>]*viewBox="0 0 24 24".*<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"\/>/);
     assert.equal(lucideIconSvg(await kitForTests(), "no-such-icon-anywhere"), undefined);
     assert.equal(lucideIconSvg(await kitForTests(), "../../etc/passwd"), undefined);
+    // In one colour (the store's white tiles): the light/dark switch goes.
+    const white = lucideIconSvg(await kitForTests(), "hand", "#fff") ?? "";
+    assert.match(white, /<style>svg\{color:#fff\}<\/style><path d="M18 11V6/);
+    assert.doesNotMatch(white, /prefers-color-scheme/);
   });
 });
 
