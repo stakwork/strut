@@ -28,7 +28,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
@@ -70,6 +70,15 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(withoutAsk(done, ask), done);
     assert.equal(withoutAsk(plan, ask), plan, "a list ends it: never cut");
     assert.equal(withoutAsk("Which repo?", ask), "Which repo?", "never an empty reply");
+  });
+
+  it("askMarkdown prefixes a job's ask inline for prose and on its own paragraph before a markdown block", () => {
+    assert.equal(askMarkdown("Which **repo**?"), "**Asks:** Which **repo**?");
+    assert.equal(askMarkdown("  Pick one:\n\n1. A\n2. B"), "**Asks:** Pick one:\n\n1. A\n2. B");
+    assert.equal(askMarkdown("1. **First**\n2. **Second**"), "**Asks:**\n\n1. **First**\n2. **Second**");
+    assert.equal(askMarkdown("- item one\n- item two"), "**Asks:**\n\n- item one\n- item two");
+    assert.equal(askMarkdown("> quoted"), "**Asks:**\n\n> quoted");
+    assert.equal(askMarkdown("## Choices\n- a"), "**Asks:**\n\n## Choices\n- a");
   });
 
   it("a turn's context: the time where the person is, then where the reply is read; UTC for a bad zone", () => {

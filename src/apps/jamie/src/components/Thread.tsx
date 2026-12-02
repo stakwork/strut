@@ -341,7 +341,11 @@ function Turn({ turn, conversation, carded, newest, onSecretStored }: { turn: Co
           <CopyButton text={turn.text} label="Copy reply" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
         </div>
       )}
-      {!working && turn.ask && <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">{turn.ask}</div>}
+      {!working && turn.ask && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
+          <Markdown text={turn.ask} />
+        </div>
+      )}
       {secret && onSecretStored && <SecretBox name={secret} tell={onSecretStored} />}
       {!working && <Deliverables items={delivered.filter(shownHere)} runs={runs} card={card} />}
       {turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>}

@@ -12,7 +12,7 @@ import { Bot, ChevronRight, Circle, CircleCheck, ExternalLink, LoaderCircle, Mon
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, type HoldLink, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, type HoldLink, type LiveItem, type LiveUpdate } from "../lib/jobs";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
@@ -111,7 +111,11 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
       </button>
       {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} />}
       {holds.map((h) => <HoldRow key={h.kind} link={h} />)}
-      {!open && ask && <p className="border-t px-3 py-2 text-sm"><span className="font-medium">Asks: </span>{ask}</p>}
+      {!open && ask && (
+        <div className="border-t px-3 py-2">
+          <Markdown text={askMarkdown(ask)} />
+        </div>
+      )}
       {!open && secretBox && <div className="px-3 pb-2">{secretBox}</div>}
       {!open && error && status === "error" && <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>}
       {!open && [...prs, ...captchas].map((a) => (
@@ -122,7 +126,11 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
       {open && (
         <div className="space-y-2 border-t px-3 py-2">
           {text ? <Markdown text={text} /> : <p className="text-xs text-muted-foreground">{running ? "Working…" : "No reply."}</p>}
-          {ask && <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-sm"><span className="font-medium">Asks: </span>{ask}</p>}
+          {ask && (
+            <div className="rounded-md bg-amber-500/10 px-2 py-1.5">
+              <Markdown text={askMarkdown(ask)} />
+            </div>
+          )}
           {secretBox}
           {error && <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
           <Deliverables
