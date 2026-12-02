@@ -196,6 +196,8 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   // The hook needs the provider before the model is built (the gateway path
   // is per provider), and aieo only resolves it inside resolveModel — so ask
   // the keyless placement first. Same errors as the resolve below.
+  const records = await providerRecords(secrets);
+  const named = aieo.findProviderRecord(records, opts.model, opts.provider);
   const placed = await modelProvider(opts.model, opts.provider, secrets);
   // Every provider is the hook's to route, Maple's, Numes' and Token
   // Factory's included: with a grant the call goes through the gateway,
@@ -203,7 +205,8 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   // endpoint, as on a host with no gateway (Peel), unless the hook refuses
   // (STRUT_MOTHERSHIP_REQUIRED).
   let grant: LlmAuthResult | undefined;
-  if (opts.llmAuth && opts.auth) grant = await opts.llmAuth({ ...opts.auth, provider: placed.provider });
+  // A provider the person configured (a record) is called with their own key, never a grant.
+  if (!named && opts.llmAuth && opts.auth) grant = await opts.llmAuth({ ...opts.auth, provider: placed.provider });
   if (placed.gatewayOnly && !grant?.baseUrl) {
     throw new Error(
       `Model "${opts.model}" is on "${placed.provider}", a provider only this deployment's gateway has, and this call goes to no gateway`,
@@ -216,6 +219,7 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   const r = await aieo.resolveModel({
     model: opts.model,
     provider: placed.gatewayOnly ? placed.provider : opts.provider,
+    providers: records,
     getSecret: secrets ? (name) => secrets.get(name) : undefined,
     ...(grant?.apiKey ? { apiKey: grant.apiKey } : {}),
     ...(grant?.baseUrl ? { baseUrl: grant.baseUrl } : {}),
@@ -629,12 +633,22 @@ export async function canonicalModelName(model?: string, provider?: string): Pro
  * through a grant. Any other name aieo cannot place throws aieo's error, so
  * the no-prefix trap ("moonshotai/kimi-k2.6") still says how to write it.
  */
+/** `STRUT_PROVIDERS`: the providers the host configured, a JSON array of
+ *  records (aieo/records.ts): endpoint, API style, key, headers. Read per
+ *  call through the secrets boundary, so a host changes them at run time. */
+async function providerRecords(secrets?: SecretsCapability): Promise<import("./aieo/records.js").ProviderRecord[]> {
+  const raw = await deploymentSetting("STRUT_PROVIDERS", secrets);
+  return raw ? (await loadAieo()).parseProviderRecords(raw) : [];
+}
+
 export async function modelProvider(
   model: string | undefined,
   provider: string | undefined,
   secrets?: SecretsCapability,
 ): Promise<{ provider: string; gatewayOnly: boolean }> {
   const aieo = await loadAieo();
+  const record = aieo.findProviderRecord(await providerRecords(secrets), model, provider);
+  if (record) return { provider: record.record.id, gatewayOnly: false };
   try {
     return { provider: aieo.canonicalModelName(model, provider).provider, gatewayOnly: false };
   } catch (err) {

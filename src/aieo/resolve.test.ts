@@ -85,8 +85,7 @@ async function test(label: string, fn: () => unknown | Promise<unknown>) {
 await test("listModels: one entry per alias, PROVIDERS order, defaults flagged", () => {
   const all = listModels();
   eq(all.map((m) => m.alias), ["sonnet", "opus", "haiku", "argon", "carbon", "neon", "hydrogen", "gpt", "kimi", "glm", "grok", "maple", "numes", "tokenfactory"], "aliases");
-  // "custom" lists no model: the caller names it ("custom/<id>").
-  eq(all.filter((m) => m.default).map((m) => m.provider), PROVIDERS.filter((p) => p !== "custom"), "exactly one default per provider");
+  eq(all.filter((m) => m.default).map((m) => m.provider), PROVIDERS, "exactly one default per provider");
   const sonnet = all.find((m) => m.alias === "sonnet")!;
   eq([sonnet.provider, sonnet.modelId, sonnet.default], ["anthropic", "claude-sonnet-5-5", true], "sonnet");
   eq(all.find((m) => m.alias === "opus")!.default, false, "opus is not the default");

@@ -24,6 +24,7 @@
 // are added inside getModel and never surface).
 
 import type { LanguageModel } from "ai";
+import { findProviderRecord, recordModel, type ProviderRecord } from "./records.js";
 import {
   API_KEY_ENV,
   BASE_URL_ENV,
@@ -245,6 +246,9 @@ export interface ResolveOptions {
    * NUMES_BASE_URL) when `baseUrl` is.
    */
   getSecret?: (envName: string) => Promise<string | undefined>;
+  /** Provider records (records.ts): a call naming one is built from it, with
+   *  its own endpoint, key and headers. */
+  providers?: ProviderRecord[];
   /** A gateway's root (Bifrost), for every provider, Maple and Numes
    *  included: see GetModelOptions.baseUrl. */
   baseUrl?: string;
@@ -273,6 +277,21 @@ export interface ResolvedModel extends Omit<ModelRef, "provider"> {
  * (`baseUrl`), which every provider then rides.
  */
 export async function resolveModel(opts: ResolveOptions = {}): Promise<ResolvedModel> {
+  const named = findProviderRecord(opts.providers, opts.model, opts.provider);
+  if (named) {
+    const { record, modelId } = named;
+    // Its own table for a built-in id, else a conservative window.
+    const builtIn = PROVIDERS.includes(record.id as Provider);
+    return {
+      provider: record.id,
+      modelId,
+      name: `${record.id}/${modelId}`,
+      apiKey: record.apiKey,
+      model: recordModel(record, modelId),
+      contextLimit: record.contextLimit ?? (builtIn ? getContextLimit(modelId, record.id as Provider) : 128_000),
+      maxOutputTokens: maxOutputTokensFor(record.id, modelId),
+    };
+  }
   const baseUrl = normalizeApiKey(opts.baseUrl);
   const ref: ResolvedModelRef =
     baseUrl && opts.provider && !PROVIDERS.includes(opts.provider as Provider)
