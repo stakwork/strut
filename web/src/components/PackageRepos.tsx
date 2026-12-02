@@ -182,7 +182,11 @@ function CommitRepo(props: { repo: api.RepoInfo; onDone: () => void }) {
           <input type="text" value={branch} placeholder="New branch (default: strut/…)" onInput={(e) => setBranch((e.target as HTMLInputElement).value)} />
         )}
         <div class="auto-hint">
-          {straight ? `The commit goes onto ${r.branch} itself; a box serving it deploys it.` : `A new branch, with a pull request into ${r.branch} when the repository is on GitHub.`}
+          {straight
+            ? `The commit goes onto ${r.branch} itself; a box serving it deploys it.`
+            : r.forkOf
+              ? `A new branch, with a pull request into ${r.forkOf}.`
+              : `A new branch, with a pull request into ${r.branch} when the repository is on GitHub.`}
         </div>
       </div>
       <div class="package-publish-actions">

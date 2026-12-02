@@ -249,7 +249,7 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   /** A package opened here as a git repo (src/packages/repos.ts): where it
    *  is, the commit installed, what the workspace changed since, and the
    *  commit message saved for those edits. */
-  repo?(pkg: string): Promise<{ url: string; branch: string; path?: string; commit: string; forked: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+  repo?(pkg: string): Promise<{ url: string; branch: string; path?: string; commit: string; forkOf?: string; forked: Array<{ kind: string; name: string }>; message?: string } | undefined>;
   /** `package/commit-message`'s door: save the commit message for a repo's
    *  edits (blank clears it). A note on file, nothing pushed. */
   saveMessage?(pkg: string, message: string): Promise<void>;

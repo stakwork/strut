@@ -317,6 +317,13 @@ describe("github/create-pr", () => {
     assert.deepEqual(calls.create, [{ owner: "o", repo: "r", head: "jamie/x", base: "main", title: "T", body: "B", draft: true }]);
   });
 
+  it("a fork's branch into the repository it was forked from: head names the fork's owner, to find the open PR and to open one", async () => {
+    const { api, calls } = fake({});
+    await openPullRequest(api, { ...args, headOwner: "me" });
+    assert.deepEqual(calls.list, [{ owner: "o", repo: "r", head: "me:jamie/x", state: "open", per_page: 1 }]);
+    assert.deepEqual(calls.create, [{ owner: "o", repo: "r", head: "me:jamie/x", base: "main", title: "T", body: "B" }]);
+  });
+
   it("maps GitHub's errors onto the contract's codes, never leaking a token", async () => {
     const forbidden = Object.assign(new Error("Resource not accessible by personal access token"), { status: 403 });
     await assert.rejects(openPullRequest(fake({ listError: forbidden }).api, args), { message: /^no_push_permission: .*403/ });

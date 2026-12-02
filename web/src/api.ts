@@ -2593,6 +2593,8 @@ export interface RepoInfo {
   digest: string;
   openedAt: string;
   by?: string;
+  /** The repository this one is a GitHub fork of (`owner/name`): where a Commit's pull request goes. */
+  forkOf?: string;
   /** Create repo's bare originals, offered for retirement. */
   originals?: RepoItem[];
   /** A pull's merge waits on a conflict (the commit holding the edits). */
