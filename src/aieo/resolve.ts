@@ -42,6 +42,7 @@ import {
   getProviderForModel,
   KEY_HEADER_ENV,
   keyHeaders,
+  llmFetch,
   normalizeApiKey,
   type MediaKind,
   type MediaModels,
@@ -280,15 +281,14 @@ export async function resolveModel(opts: ResolveOptions = {}): Promise<ResolvedM
   const named = findProviderRecord(opts.providers, opts.model, opts.provider);
   if (named) {
     const { record, modelId } = named;
-    // Its own table for a built-in id, else a conservative window.
-    const builtIn = PROVIDERS.includes(record.id as Provider);
     return {
       provider: record.id,
       modelId,
       name: `${record.id}/${modelId}`,
       apiKey: record.apiKey,
-      model: recordModel(record, modelId),
-      contextLimit: record.contextLimit ?? (builtIn ? getContextLimit(modelId, record.id as Provider) : 128_000),
+      model: recordModel(record, modelId, llmFetch(opts.timeoutMs, opts.abortSignal)),
+      // A window the host did not give: a conservative one.
+      contextLimit: record.contextLimit ?? 128_000,
       maxOutputTokens: record.maxOutputTokens ?? RECORD_MAX_OUTPUT_TOKENS,
     };
   }

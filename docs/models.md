@@ -207,6 +207,22 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   cards send their job turns (Fix, a captcha's answer, a stored secret) on
   the viewer's pick, so a conversation and its jobs run on one model.
 
+- **Provider records** (`STRUT_PROVIDERS`, `src/aieo/records.ts`). A host
+  adds a provider as data, with no release: a record names an id, an API
+  style (`openai` = Chat Completions, `anthropic`, `google`,
+  `openrouter`), an endpoint, a key and optional headers, and its models
+  are `<id>/<model>`. strut's `resolveModel` reads them per call through
+  the secrets boundary and builds a named record's model from it: its own
+  endpoint and key, never a Mothership grant (the person's provider is not
+  the gateway's to bill); the record's `contextLimit` else 128k; its
+  `maxOutputTokens` else 12,288, since OpenAI-compatible hosts refuse a
+  `max_tokens` above the model's own; the same first-response timeout as
+  every model call (`llmFetch`). A record never replaces a built-in
+  provider: an id like `anthropic` is refused, so no record can take a
+  built-in's calls off the gateway. A value that does not parse is
+  ignored whole with a warning, as `STRUT_MODELS` is, and every other
+  provider keeps working.
+
 - **`image` core step** (`src/steps/core/image.ts`, specs/SPEC.md §4.1.6a).
   ONE image from a prompt with any image model, through the AI SDK's
   `generateImage`: `{ prompt, model, size?, aspectRatio?, seed?,

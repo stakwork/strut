@@ -16,7 +16,7 @@
 // from it, aieo/). It stays lazy-imported through `loadAieo()`: its index
 // pulls every provider SDK at load.
 
-import type { MediaKind, Provider, TokenPricing } from "./aieo/index.js";
+import type { MediaKind, Provider, ProviderRecord, TokenPricing } from "./aieo/index.js";
 import type { SecretsCapability } from "./capabilities.js";
 import { workflowOf, type StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
@@ -198,7 +198,7 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   // the keyless placement first. Same errors as the resolve below.
   const records = await providerRecords(secrets);
   const named = aieo.findProviderRecord(records, opts.model, opts.provider);
-  const placed = await modelProvider(opts.model, opts.provider, secrets);
+  const placed = await modelProvider(opts.model, opts.provider, secrets, records);
   // Every provider is the hook's to route, Maple's, Numes' and Token
   // Factory's included: with a grant the call goes through the gateway,
   // billed and capped per person; without one they go to their own
@@ -625,29 +625,42 @@ export async function canonicalModelName(model?: string, provider?: string): Pro
   return aieo.canonicalModelName(model, provider).name;
 }
 
-/**
- * Keyless: the provider a model name runs on. aieo's rule, or — for a name
- * the host lists in `STRUT_MODELS` that aieo cannot place (`acme/llama-4`)
- * — its first segment, `gatewayOnly`: an OpenAI-compatible provider the
- * host's gateway holds (stadeum's "Other"), which a call reaches only
- * through a grant. Any other name aieo cannot place throws aieo's error, so
- * the no-prefix trap ("moonshotai/kimi-k2.6") still says how to write it.
- */
-/** `STRUT_PROVIDERS`: the providers the host configured, a JSON array of
- *  records (aieo/records.ts): endpoint, API style, key, headers. Read per
- *  call through the secrets boundary, so a host changes them at run time. */
-async function providerRecords(secrets?: SecretsCapability): Promise<import("./aieo/records.js").ProviderRecord[]> {
+/** `STRUT_PROVIDERS`: the providers the host added, a JSON array of records
+ *  (aieo/records.ts): endpoint, API style, key, headers. Read per call
+ *  through the secrets boundary, so a host changes them at run time. One
+ *  that does not parse is ignored with a warning (once per value), as
+ *  `STRUT_MODELS` is: every other provider keeps working. */
+async function providerRecords(secrets?: SecretsCapability): Promise<ProviderRecord[]> {
   const raw = await deploymentSetting("STRUT_PROVIDERS", secrets);
-  return raw ? (await loadAieo()).parseProviderRecords(raw) : [];
+  if (raw === undefined) return [];
+  try {
+    return (await loadAieo()).parseProviderRecords(raw);
+  } catch (err) {
+    if (raw !== warnedProviders) console.warn(`[llm] STRUT_PROVIDERS ignored: ${(err as Error).message}`);
+    warnedProviders = raw;
+    return [];
+  }
 }
+let warnedProviders: string | undefined;
 
+/**
+ * Keyless: the provider a model name runs on. A provider record's
+ * (`STRUT_PROVIDERS`, or `records` when the caller read them), aieo's rule,
+ * or — for a name the host lists in `STRUT_MODELS` that aieo cannot place
+ * (`acme/llama-4`) — its first segment, `gatewayOnly`: an OpenAI-compatible
+ * provider the host's gateway holds (stadeum's "Other"), which a call
+ * reaches only through a grant. Any other name aieo cannot place throws
+ * aieo's error, so the no-prefix trap ("moonshotai/kimi-k2.6") still says
+ * how to write it.
+ */
 export async function modelProvider(
   model: string | undefined,
   provider: string | undefined,
   secrets?: SecretsCapability,
+  records?: ProviderRecord[],
 ): Promise<{ provider: string; gatewayOnly: boolean }> {
   const aieo = await loadAieo();
-  const record = aieo.findProviderRecord(await providerRecords(secrets), model, provider);
+  const record = aieo.findProviderRecord(records ?? (await providerRecords(secrets)), model, provider);
   if (record) return { provider: record.record.id, gatewayOnly: false };
   try {
     return { provider: aieo.canonicalModelName(model, provider).provider, gatewayOnly: false };

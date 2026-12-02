@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { findProviderRecord, parseProviderRecords, recordModel } from "./records.js";
 import { resolveModel } from "./resolve.js";
@@ -19,6 +21,13 @@ describe("provider records", () => {
     assert.throws(() => parseProviderRecords(JSON.stringify([mistral, mistral])), /duplicate/);
   });
 
+  it("refuses a built-in provider's id: a record adds a provider, never replaces one", () => {
+    assert.throws(
+      () => parseProviderRecords(JSON.stringify([{ ...mistral, id: "anthropic" }])),
+      /"anthropic" is a built-in provider; set ANTHROPIC_API_KEY/,
+    );
+  });
+
   it("finds the record a name or provider hint names", () => {
     const records = parseProviderRecords(JSON.stringify([mistral]));
     assert.equal(findProviderRecord(records, "mistral/large")?.modelId, "large");
@@ -32,16 +41,31 @@ describe("provider records", () => {
     assert.equal(m.modelId, "m");
   });
 
-  it("resolves an added provider with no env key, and overrides a built-in's endpoint", async () => {
-    const providers = parseProviderRecords(JSON.stringify([mistral, { id: "openai", apiStyle: "openai", apiKey: "k2", baseUrl: "https://proxy/v1" }]));
+  it("resolves an added provider with no env key", async () => {
+    const providers = parseProviderRecords(JSON.stringify([mistral]));
     const a = await resolveModel({ model: "mistral/mistral-large-latest", providers });
     assert.equal(a.name, "mistral/mistral-large-latest");
     assert.equal(a.provider, "mistral");
-    const b = await resolveModel({ model: "openai/gpt-5", providers });
-    assert.equal(b.apiKey, "k2");
-    // Every record, a built-in id included, defaults to 12,288 (hosts refuse a max_tokens above the model's own).
+    assert.equal(a.apiKey, "k");
+    assert.equal(a.contextLimit, 128_000);
+    // Hosts refuse a max_tokens above the model's own: 12,288 unless the record says.
     assert.equal(a.maxOutputTokens, 12_288);
-    assert.equal(b.maxOutputTokens, 12_288);
+  });
+
+  it("bounds a record's call like any model's: a host that never answers times out", async () => {
+    const server = createServer(() => {}); // accepts, never responds
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const providers = parseProviderRecords(JSON.stringify([{ ...mistral, baseUrl: `http://127.0.0.1:${port}/v1` }]));
+      const { model } = await resolveModel({ model: "mistral/m", providers, timeoutMs: 50 });
+      const call = (model as any).doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] });
+      const hung = new Promise((_, fail) => setTimeout(() => fail(new Error("no timeout: the call hung")), 5_000).unref());
+      await assert.rejects(Promise.race([call, hung]), (err: Error) => !/the call hung/.test(err.message));
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it("takes the output cap from the record when it has one", async () => {

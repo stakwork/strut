@@ -1,17 +1,18 @@
 // Provider RECORDS: providers as data a host hands in, not code. A record
 // names an endpoint, an API style (which wire protocol it speaks), a key and
 // optional extra headers. Anything with an OpenAI-, Anthropic-, Google- or
-// OpenRouter-compatible API is then a provider, with no release: a record
-// whose id is one of aieo's own ("anthropic", "openai", ...) overrides that
-// provider's endpoint, key and headers; any other id adds a provider.
-// Models are the caller's: `<id>/<model>`, the model id as the host calls it
-// (an Azure deployment name included).
+// OpenRouter-compatible API is then a provider, with no release. A record
+// adds a provider; it never replaces one of aieo's own ("anthropic",
+// "openai", ...), whose calls a gateway may bill and cap: such an id is
+// refused. Models are the caller's: `<id>/<model>`, the model id as the host
+// calls it (an Azure deployment name included).
 
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import type { LanguageModel } from "ai";
+import { API_KEY_ENV, PROVIDERS, llmFetch, type Provider } from "./provider.js";
 
 export const API_STYLES = ["openai", "anthropic", "google", "openrouter"] as const;
 export type ApiStyle = (typeof API_STYLES)[number];
@@ -48,6 +49,9 @@ export function parseProviderRecords(raw: string | undefined): ProviderRecord[] 
     const r = item as Partial<ProviderRecord> | null;
     const at = `provider record ${r?.id ?? `#${i}`}`;
     if (!r || typeof r.id !== "string" || !ID.test(r.id)) throw new Error(`${at}: id must be lower case letters, digits, - or _`);
+    if (PROVIDERS.includes(r.id as Provider)) {
+      throw new Error(`${at}: "${r.id}" is a built-in provider; set ${API_KEY_ENV[r.id as Provider]} for it, or give this endpoint another id`);
+    }
     if (seen.has(r.id)) throw new Error(`${at}: duplicate id`);
     seen.add(r.id);
     if (!API_STYLES.includes(r.apiStyle as ApiStyle)) throw new Error(`${at}: apiStyle must be one of ${API_STYLES.join(", ")}`);
@@ -84,13 +88,14 @@ export function findProviderRecord(
   return { record, modelId };
 }
 
-/** The AI SDK model a record gives for `modelId`. */
-export function recordModel(record: ProviderRecord, modelId: string, fetchFn?: typeof fetch): LanguageModel {
+/** The AI SDK model a record gives for `modelId`, its calls bounded as every
+ *  model's are (`llmFetch`, unless the caller passes its own). */
+export function recordModel(record: ProviderRecord, modelId: string, fetchFn: typeof fetch = llmFetch()): LanguageModel {
   const settings = {
     apiKey: record.apiKey,
     ...(record.baseUrl && { baseURL: record.baseUrl }),
     ...(record.headers && { headers: record.headers }),
-    ...(fetchFn && { fetch: fetchFn }),
+    fetch: fetchFn,
   };
   switch (record.apiStyle) {
     case "anthropic":
