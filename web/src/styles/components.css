@@ -4961,6 +4961,33 @@ html.solo-light .app-solo {
   --solo-muted: var(--color-text-secondary, #737373);
   --solo-border: var(--color-border-primary, #e5e5e5);
 }
+/* Strut's own controls drawn over the app — the account widget and its dot,
+   the sign-in and payment sheets, the side panel — take the app's look too:
+   strut's tokens read the brand's variables here (a card, a muted surface,
+   its accent and the accent's text), else the kit's defaults, never strut's
+   own navy and blue. */
+.app-solo {
+  --surface: var(--color-background-tertiary, var(--color-background-secondary, #171717));
+  --surface-2: var(--color-background-secondary, #262626);
+  --border: var(--solo-border);
+  --border-strong: var(--solo-border);
+  --text: var(--solo-fg);
+  --text-muted: var(--solo-muted);
+  --text-dim: var(--solo-muted);
+  --accent: var(--color-background-inverse, var(--solo-fg));
+  --accent-strong: var(--accent);
+  --ok: var(--color-text-success, #22c55e);
+  --warning: var(--color-text-warning, #fbbf24);
+  --danger: var(--color-text-danger, #f87171);
+}
+html.solo-light .app-solo {
+  --surface: var(--color-background-tertiary, var(--color-background-secondary, #ffffff));
+  --surface-2: var(--color-background-secondary, #f5f5f5);
+}
+/* The primary button's text is the accent's own (strut's reads its page
+   color, `--bg`, which the frame leaves alone). */
+.app-solo .btn-primary { color: var(--color-text-inverse, var(--solo-bg)); }
+.app-solo .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .app-solo > .empty,
 .app-solo .app-host-overlay:not(.is-error),
 .app-solo .app-host.light .app-host-overlay:not(.is-error) {
