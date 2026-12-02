@@ -243,7 +243,7 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
-import { browserFromEnv } from "./browser/mcp.js";
+import { RunBrowser, browserFromEnv, playwrightOf, registeredBrowserIn } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
 import "./privacy/register.js";
@@ -2295,9 +2295,14 @@ export async function createStrut<TServices = unknown>(
   let ownBrowser: { close(): Promise<void> } | undefined;
   if (!(services as Record<string, unknown>)["browser"]) {
     try {
-      // BROWSER_MCP_URL: a Browser MCP server (browser/mcp.ts); else strut's Playwright service.
-      const browser = browserFromEnv();
+      // BROWSER_MCP_URL: a Browser MCP server (browser/mcp.ts); else strut's Playwright service. And for
+      // a run's page, the Browser MCP server registered as `browser` (PUT /mcp-servers/browser) in its
+      // place: asked at the run's first page, so registering one needs no restart.
       const bag = services as Record<string, unknown>;
+      const browser = new RunBrowser(
+        browserFromEnv(),
+        registeredBrowserIn(mcpRegistry, () => bag["secrets"] as SecretsCapability | undefined),
+      );
       const prior = (bag["onRunEnd"] as ((id: string, info?: RunEndInfo) => unknown) | undefined)?.bind(bag);
       bag["browser"] = browser;
       bag["onRunEnd"] = async (runId: string, info?: RunEndInfo) => {
@@ -8235,8 +8240,8 @@ export async function createStrut<TServices = unknown>(
     const version = c.req.query("version") || undefined;
     const found = await apps.get(name, version).catch(() => null);
     if (!found) return c.json({ error: version ? `App "${name}" has no version ${version}` : `App "${name}" not found` }, 404);
-    const browser = (services as Record<string, unknown>)["browser"];
-    if (!(browser instanceof BrowserService) || !serveUi || browser.cdp) {
+    const browser = playwrightOf((services as Record<string, unknown>)["browser"]);
+    if (!browser || !serveUi || browser.cdp) {
       return c.json({ error: "no browser here streams a look: it takes strut's own browser on a Playwright server or a local Chrome, and the UI served" }, 503);
     }
     const actor = await resolveActor(c);
@@ -11995,8 +12000,7 @@ export async function createStrut<TServices = unknown>(
     // `app/look`'s page (BrowserService `lookAtApp`): this UI hosting an
     // app, every request it makes answered here, in process, as the run's
     // actor — the browser needs no address for strut and holds no key.
-    const browser = (services as Record<string, unknown>)["browser"];
-    if (browser instanceof BrowserService) browser.serveStrut(async (req, actor) => app.fetch(inProcessRequest(req, actor)), channelSocketInProcess);
+    playwrightOf((services as Record<string, unknown>)["browser"])?.serveStrut(async (req, actor) => app.fetch(inProcessRequest(req, actor)), channelSocketInProcess);
   }
 
   // ── Programmatic run helper ──────────────────────────────────────────────

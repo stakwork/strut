@@ -1481,6 +1481,13 @@ may narrow an `mcp/` grant, never widen it; `mcp/` is no custom step's name.
 `mcp: false` on an agent stops the launcher's servers, not its registry
 grants.
 
+**The server named `browser`** is also the browser the `browser/*` steps
+drive, in place of strut's own, from the next run on and with no restart:
+a Browser MCP server (docs/browser.md "A browser registered at run time").
+Its `tokenSecret` is required and is read from the deployment's secrets,
+not a person's. `DELETE /mcp-servers/browser` gives the next run strut's
+own browser back. A host that handed strut its own browser is not affected.
+
 ### 11.4 A turn's door — strut's tools for an ACP agent (`src/turn-doors.ts`)
 
 What `acp/prompt` hands a local coding agent (Claude Code, Codex, goose)

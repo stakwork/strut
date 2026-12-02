@@ -3,9 +3,13 @@ import { after, before, describe, it } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
+import { createStrut } from "../createStrut.js";
+import { MemoryRunStore } from "../store.js";
 import { standInMcp, type StandInMcp, type StandInTool } from "../test-util/mcp-server.js";
-import { BrowserService } from "./service.js";
-import { McpBrowser, browserFromEnv, pageOf, treeOf } from "./mcp.js";
+import { WorkspaceManager } from "../workspace.js";
+import { BrowserService, type StrutBrowser } from "./service.js";
+import { McpBrowser, RunBrowser, browserFromEnv, pageOf, playwrightOf, registeredBrowserIn, treeOf } from "./mcp.js";
 
 /** A stand-in Browser MCP server: one page, answering the tools McpBrowser
  *  calls in Browser MCP's own text forms (modelled on unblockable-browser's
@@ -186,6 +190,140 @@ describe("McpBrowser: strut's verbs on a Browser MCP server over HTTP", () => {
     } finally {
       await b.close();
       await stateful.close();
+    }
+  });
+});
+
+/** strut's own browser, as the list of the calls it took. */
+function ownBrowser() {
+  const calls: string[] = [];
+  const verbs = ["open", "goto", "snapshot", "verify", "walkthrough", "lookAtApp", "closeKept", "dispose", "close"];
+  const own = Object.fromEntries(verbs.map((v) => [v, async (first: unknown) => void calls.push(`${v} ${String(first)}`)]));
+  return { own: own as unknown as StrutBrowser & { close(): Promise<void> }, calls };
+}
+
+describe("RunBrowser: the Browser MCP server registered as `browser`, in place of strut's own", () => {
+  let server: StandInMcp;
+  const named = (name: string) => server.calls.filter((c) => c.name === name);
+
+  before(async () => {
+    server = await standInMcp(fakeBrowserTools(), { token: "s3cret" });
+  });
+  after(() => server.close());
+
+  it("leaves every run on strut's own browser when none is registered", async () => {
+    const { own, calls } = ownBrowser();
+    const browser = new RunBrowser(own, async () => undefined, {});
+    await browser.open("run-1", { url: "https://example.com/" });
+    await browser.snapshot("run-1");
+    await browser.dispose("run-1");
+    assert.deepEqual(calls, ["open run-1", "snapshot run-1", "dispose run-1"]);
+    assert.equal(server.calls.length, 0);
+  });
+
+  it("opens a run's page on the registered browser from the run after it is registered, and on strut's own again once it is removed", async () => {
+    const { own, calls } = ownBrowser();
+    let registered: { url: string; token: string } | undefined;
+    const browser = new RunBrowser(own, async () => registered, {});
+    try {
+      await browser.open("run-1", { url: "https://example.com/" });
+      registered = { url: server.url, token: "s3cret" };
+      await browser.goto("run-1", { url: "https://example.com/next" });
+      assert.deepEqual(calls, ["open run-1", "goto run-1"], "a run stays on the browser it began on");
+
+      const opened = await browser.open("run-2", { url: "https://example.com/pricing" });
+      assert.equal(opened.title, "Title of /pricing");
+      assert.equal(named("new_page").at(-1)!.args.url, "https://example.com/pricing");
+      assert.ok(server.calls.every((c) => c.authorization === "Bearer s3cret"));
+      assert.deepEqual(calls, ["open run-1", "goto run-1"]);
+
+      const closed = named("close_page").length;
+      await browser.dispose("run-2");
+      assert.equal(named("close_page").length, closed + 1, "the run's end closes its window");
+      assert.equal(calls.at(-1), "dispose run-2", "and whatever session of its own the run had on strut's");
+
+      registered = undefined;
+      await browser.open("run-3", { url: "https://example.com/" });
+      assert.equal(calls.at(-1), "open run-3");
+    } finally {
+      await browser.close();
+    }
+    assert.equal(calls.at(-1), "close undefined");
+  });
+
+  it("keeps a check, a walkthrough, an app look and the job's kept pages on strut's own browser", async () => {
+    const { own, calls } = ownBrowser();
+    const browser = new RunBrowser(own, async () => ({ url: server.url, token: "s3cret" }), {});
+    const before = server.calls.length;
+    await browser.verify("run-1", { url: "https://example.com/" }, {} as never);
+    await browser.walkthrough("run-1", { url: "https://example.com/" }, {} as never);
+    await browser.lookAtApp("run-1", { name: "acme/app", version: "1" } as never, {} as never);
+    await browser.closeKept("job-1", "s");
+    assert.deepEqual(calls, ["verify run-1", "walkthrough run-1", "lookAtApp run-1", "closeKept job-1"]);
+    assert.equal(server.calls.length, before);
+    await browser.close();
+  });
+
+  it("fails the step when the registration cannot be read, and asks again on the run's next call", async () => {
+    const { own, calls } = ownBrowser();
+    let broken = true;
+    const browser = new RunBrowser(
+      own,
+      async () => {
+        if (broken) throw new Error('MCP server "browser": the secret BROWSER_TOKEN is not set');
+        return undefined;
+      },
+      {},
+    );
+    await assert.rejects(browser.open("run-1", { url: "https://example.com/" }), /the secret BROWSER_TOKEN is not set/);
+    broken = false;
+    await browser.open("run-1", { url: "https://example.com/" });
+    assert.deepEqual(calls, ["open run-1"]);
+  });
+
+  it("reads the server named `browser` from the registry, its token through the deployment's secrets", async () => {
+    let reg: { name: string; url: string; tokenSecret?: string } | undefined;
+    const held = new Map<string, string>();
+    const registered = registeredBrowserIn({ get: async (name) => (name === "browser" ? reg : undefined) }, () => ({ get: async (name) => held.get(name) }));
+    assert.equal(await registered(), undefined);
+    reg = { name: "browser", url: "https://browser.example.com/mcp" };
+    await assert.rejects(registered(), /names no tokenSecret/);
+    reg = { ...reg, tokenSecret: "BROWSER_TOKEN" };
+    await assert.rejects(registered(), /the secret BROWSER_TOKEN is not set/);
+    held.set("BROWSER_TOKEN", "s3cret");
+    assert.deepEqual(await registered(), { url: "https://browser.example.com/mcp", token: "s3cret" });
+  });
+
+  it("names strut's Playwright service behind it, for an app's in-process host and the look that streams", () => {
+    const own = new BrowserService();
+    assert.equal(playwrightOf(own), own);
+    assert.equal(playwrightOf(new RunBrowser(own, async () => undefined, {})), own);
+    assert.equal(playwrightOf(new RunBrowser(new McpBrowser({ url: "http://browser-mcp:3000/mcp", token: "t" }), async () => undefined, {})), undefined);
+    assert.equal(playwrightOf(undefined), undefined);
+  });
+
+  it("is what createStrut builds: PUT /mcp-servers/browser and a secret move the next run's page, with no restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-registered-browser-"));
+    // The stand-in listens on loopback, which a registration refuses unless opted in.
+    const local = process.env["STRUT_MCP_LOCAL"];
+    process.env["STRUT_MCP_LOCAL"] = "1";
+    const strut = await createStrut({ workspace: new WorkspaceManager(dir), dataDir: dir, serveUi: false, enableChat: false, scheduler: false, stt: false, store: new MemoryRunStore() });
+    try {
+      await strut.secretStore.set("BROWSER_TOKEN", "s3cret");
+      const put = await strut.app.request("/mcp-servers/browser", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: server.url, tokenSecret: "BROWSER_TOKEN" }) });
+      assert.equal(put.status, 200);
+      const opened = named("new_page").length;
+      const closed = named("close_page").length;
+      const run = await strut.run({ name: "read", input: z.any(), steps: [{ id: "open", type: "browser/open", config: { url: "https://example.com/pricing" } }, { id: "text", type: "browser/text", config: {} }] }, {});
+      assert.equal(run.status, "success");
+      assert.equal(named("new_page").length, opened + 1);
+      assert.equal(named("new_page").at(-1)!.args.url, "https://example.com/pricing");
+      assert.equal(named("close_page").length, closed + 1, "the run-end teardown closed its window");
+    } finally {
+      await strut.close();
+      if (local === undefined) delete process.env["STRUT_MCP_LOCAL"];
+      else process.env["STRUT_MCP_LOCAL"] = local;
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

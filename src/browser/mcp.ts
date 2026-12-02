@@ -31,9 +31,16 @@
  *     hold keys (keydown, keyup).
  *   - observe, state, tap, keydown, keyup, captcha, verify, walkthrough, app
  *     look and keep are refused, each with why.
+ *
+ * Two ways in: `BROWSER_MCP_URL` at boot (`browserFromEnv`: this is then
+ * strut's one browser), or a server registered as `browser` while strut
+ * runs (`RunBrowser`, at the end of this file: this browser for a run's
+ * page, strut's own for what this one refuses to open a session for).
  */
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { SecretsCapability } from "../capabilities.js";
 import { bootEnv } from "../env.js";
+import { resolveRegistration, type McpRegistry } from "../mcp-registry.js";
 import { parseDenyList, denyReason, type DenyRule } from "./deny.js";
 import { BrowserService, type StrutBrowser } from "./service.js";
 import { saveShot, type ShotSink } from "./shot.js";
@@ -818,12 +825,148 @@ export function browserFromEnv(env: Record<string, string | undefined> = bootEnv
   if (env["BROWSER_WS_URL"] || env["BROWSER_CDP_URL"]) {
     throw new Error("browser: set BROWSER_MCP_URL (a Browser MCP server) or BROWSER_WS_URL / BROWSER_CDP_URL, not both");
   }
+  return new McpBrowser({ ...limitsFromEnv(env), url, token: env["BROWSER_MCP_TOKEN"] ?? "" });
+}
+
+/** The timeouts and the deny list a Browser MCP browser takes from `BROWSER_*`. */
+function limitsFromEnv(env: Record<string, string | undefined>): Pick<McpBrowserOptions, "stepTimeoutMs" | "runBudgetMs" | "deny"> {
   const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
-  return new McpBrowser({
-    url,
-    token: env["BROWSER_MCP_TOKEN"] ?? "",
+  return {
     stepTimeoutMs: num(env["BROWSER_STEP_TIMEOUT_MS"], 15_000),
     runBudgetMs: num(env["BROWSER_RUN_BUDGET_MS"], 600_000),
     deny: env["BROWSER_URL_DENY"],
-  });
+  };
+}
+
+/** The name a Browser MCP server is registered under (`PUT /mcp-servers/browser`,
+ *  src/mcp-registry.ts) to be the browser the steps drive. */
+export const BROWSER_MCP_SERVER = "browser";
+
+/** Where the registered browser's server is, its token read; undefined when none is registered. */
+export type RegisteredBrowser = () => Promise<{ url: string; token: string } | undefined>;
+
+/** `RegisteredBrowser` over a registry: the server named `browser`, its token
+ *  read through `secrets` (the deployment's: the browser is the box's, not
+ *  one person's). Throws when it names no token or the secret is not set. */
+export function registeredBrowserIn(registry: Pick<McpRegistry, "get">, secrets: () => SecretsCapability | undefined): RegisteredBrowser {
+  return async () => {
+    const reg = await registry.get(BROWSER_MCP_SERVER);
+    if (!reg) return undefined;
+    if (!reg.tokenSecret) throw new Error(`browser: the MCP server registered as "${BROWSER_MCP_SERVER}" names no tokenSecret, and a browser's server takes no call without a token`);
+    const { url, token } = await resolveRegistration(reg, secrets());
+    return { url, token: token! };
+  };
+}
+
+/**
+ * The browser createStrut puts on `ctx.services`: strut's own (`own`, from
+ * `BROWSER_*`), and for a run's page the Browser MCP server registered as
+ * `browser` when there is one. `registered` is asked at each run's first
+ * call, so a registration, its removal or a new token takes effect on the
+ * next run with no restart; a run stays on the browser it began on.
+ *
+ * A check, a walkthrough and an app look each open a session of their own,
+ * which a Browser MCP browser refuses: strut's own answers those whatever
+ * is registered, and the job's kept pages are its alone.
+ */
+export class RunBrowser implements StrutBrowser {
+  /** A run → the browser its page is on, decided at its first call. */
+  private readonly runs = new Map<string, Promise<StrutBrowser>>();
+  private readonly on = new Map<string, StrutBrowser>();
+  private current?: { key: string; browser: McpBrowser };
+
+  constructor(
+    readonly own: StrutBrowser & { close(): Promise<void> },
+    private readonly registered: RegisteredBrowser,
+    private readonly env: Record<string, string | undefined> = bootEnv(),
+  ) {}
+
+  private of(runId: string): Promise<StrutBrowser> {
+    let picked = this.runs.get(runId);
+    if (!picked) {
+      const p = this.pick().then((b) => (this.on.set(runId, b), b));
+      // A lookup that failed (a secret not set) is asked again by the run's next call.
+      p.catch(() => this.runs.get(runId) === p && this.runs.delete(runId));
+      this.runs.set(runId, (picked = p));
+    }
+    return picked;
+  }
+
+  private async pick(): Promise<StrutBrowser> {
+    const reg = await this.registered();
+    const key = reg && `${reg.url}\n${reg.token}`;
+    if (this.current?.key !== key) {
+      const old = this.current?.browser;
+      this.current = reg && key ? { key, browser: new McpBrowser({ ...limitsFromEnv(this.env), url: reg.url, token: reg.token }) } : undefined;
+      if (old) void this.retire(old);
+    }
+    return this.current?.browser ?? this.own;
+  }
+
+  /** Closes a browser that is no longer the registered one, once no run's page is on it. */
+  private async retire(browser: McpBrowser): Promise<void> {
+    if (browser === this.current?.browser || [...this.on.values()].includes(browser)) return;
+    await browser.close().catch(() => {});
+  }
+
+  open: StrutBrowser["open"] = async (id, ...a) => (await this.of(id)).open(id, ...a);
+  goto: StrutBrowser["goto"] = async (id, ...a) => (await this.of(id)).goto(id, ...a);
+  back: StrutBrowser["back"] = async (id, ...a) => (await this.of(id)).back(id, ...a);
+  closeRun: StrutBrowser["closeRun"] = async (id) => (await this.of(id)).closeRun(id);
+  snapshot: StrutBrowser["snapshot"] = async (id) => (await this.of(id)).snapshot(id);
+  text: StrutBrowser["text"] = async (id, ...a) => (await this.of(id)).text(id, ...a);
+  evaluate: StrutBrowser["evaluate"] = async (id, ...a) => (await this.of(id)).evaluate(id, ...a);
+  screenshot: StrutBrowser["screenshot"] = async (id, ...a) => (await this.of(id)).screenshot(id, ...a);
+  state: StrutBrowser["state"] = async (id, ...a) => (await this.of(id)).state(id, ...a);
+  click: StrutBrowser["click"] = async (id, ...a) => (await this.of(id)).click(id, ...a);
+  tap: StrutBrowser["tap"] = async (id, ...a) => (await this.of(id)).tap(id, ...a);
+  fill: StrutBrowser["fill"] = async (id, ...a) => (await this.of(id)).fill(id, ...a);
+  type: StrutBrowser["type"] = async (id, ...a) => (await this.of(id)).type(id, ...a);
+  press: StrutBrowser["press"] = async (id, ...a) => (await this.of(id)).press(id, ...a);
+  keydown: StrutBrowser["keydown"] = async (id, ...a) => (await this.of(id)).keydown(id, ...a);
+  keyup: StrutBrowser["keyup"] = async (id, ...a) => (await this.of(id)).keyup(id, ...a);
+  select: StrutBrowser["select"] = async (id, ...a) => (await this.of(id)).select(id, ...a);
+  hover: StrutBrowser["hover"] = async (id, ...a) => (await this.of(id)).hover(id, ...a);
+  scroll: StrutBrowser["scroll"] = async (id, ...a) => (await this.of(id)).scroll(id, ...a);
+  wait: StrutBrowser["wait"] = async (id, ...a) => (await this.of(id)).wait(id, ...a);
+  capture: StrutBrowser["capture"] = async (id, ...a) => (await this.of(id)).capture(id, ...a);
+  captcha: StrutBrowser["captcha"] = async (id, ...a) => (await this.of(id)).captcha(id, ...a);
+  keep: StrutBrowser["keep"] = async (id, ...a) => (await this.of(id)).keep(id, ...a);
+  /** Not a promise: what the run's browser has seen, or strut's own before the run's first page. */
+  observe: StrutBrowser["observe"] = (id) => (this.on.get(id) ?? this.own).observe(id);
+
+  verify: StrutBrowser["verify"] = (...a) => this.own.verify(...a);
+  walkthrough: StrutBrowser["walkthrough"] = (...a) => this.own.walkthrough(...a);
+  lookAtApp: StrutBrowser["lookAtApp"] = (...a) => this.own.lookAtApp(...a);
+  closeKept: StrutBrowser["closeKept"] = (...a) => this.own.closeKept(...a);
+
+  /** The run's page on its browser, and whatever session of its own a check or a look opened on strut's. */
+  async dispose(runId: string): Promise<void> {
+    const picked = this.runs.get(runId);
+    this.runs.delete(runId);
+    const browser = await picked?.catch(() => undefined);
+    this.on.delete(runId);
+    try {
+      if (browser instanceof McpBrowser && browser !== this.own) {
+        await browser.dispose(runId);
+        await this.retire(browser);
+      }
+    } finally {
+      await this.own.dispose(runId);
+    }
+  }
+
+  async close(): Promise<void> {
+    const made = new Set([...this.on.values(), this.current?.browser]);
+    this.current = undefined;
+    for (const browser of made) if (browser instanceof McpBrowser && browser !== this.own) await browser.close().catch(() => {});
+    await this.own.close();
+  }
+}
+
+/** strut's Playwright service behind `browser`, when that is what it is: an
+ *  app's in-process host and the look that streams are its alone. */
+export function playwrightOf(browser: unknown): BrowserService | undefined {
+  const own = browser instanceof RunBrowser ? browser.own : browser;
+  return own instanceof BrowserService ? own : undefined;
 }
