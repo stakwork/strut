@@ -2411,8 +2411,9 @@ export async function fetchAppDocument(name: string, version: string, token: str
 }
 
 /** The style variables strut's brand sets for each theme (`GET /brand`,
- *  src/brand.ts): MCP Apps standard names, handed to every hosted page. */
-export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }>;
+ *  src/brand.ts): MCP Apps standard names, handed to every hosted page; and
+ *  `scheme`, the one theme every page is shown in when the brand holds it. */
+export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }> & { scheme?: "light" | "dark" };
 
 const brandOnce: { member?: Promise<BrandStyles | null>; visitor?: Promise<BrandStyles | null> } = {};
 

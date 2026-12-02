@@ -269,11 +269,14 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
 }
 
 /** The host context the page is handed at `ui/initialize`, and again on a
- *  theme change: the brand's variables for that theme with it, the page's
+ *  theme change: the brand's variables for that theme with it — the
+ *  brand's own theme in place of the one asked for when it holds every page
+ *  to one (`scheme`, src/brand.ts) — the page's
  *  address when it has one (`strut/page`, @strut/kit `PAGE_CONTEXT`), and
  *  the native host wallet's name when present (`strut/hostWallet`,
  *  @strut/kit `HOST_WALLET_CONTEXT`). */
-export function hostContextFor(theme: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string): McpUiHostContext {
+export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string): McpUiHostContext {
+  const theme = brand?.scheme ?? asked;
   // The spec types the variables as every standard name; the brand sets a
   // few, and the page reads a missing one as unset.
   const variables = brand?.[theme]?.variables as NonNullable<McpUiHostContext["styles"]>["variables"] | undefined;
@@ -515,7 +518,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   return {
     bridge,
     ...(accountApi ? { accountApi } : {}),
-    setTheme: (theme) => bridge.setHostContext({ ...hostContextFor(theme, opts.brand, opts.page, walletName), theme }),
+    setTheme: (theme) => bridge.setHostContext(hostContextFor(theme, opts.brand, opts.page, walletName)),
     setToolInput(args) {
       toolInput = args;
       if (initialized) void bridge.sendToolInput({ arguments: args ?? {} });

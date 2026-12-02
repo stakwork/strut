@@ -4939,14 +4939,14 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
    (plans/apps.md §7.4). */
 /* Drawn in the APP's look, not strut's (components/SoloApp.tsx): the kit's
    neutral surface and muted text (kit/src/styles/base.css's defaults), and
-   the brand's font and color, set on this element as the MCP Apps variables
-   the app itself is handed — so the loading screen, the Back bar and the
-   app read as one page. */
+   the brand's font, color and palette, set on this element as the MCP Apps
+   variables the app itself is handed — so the loading screen, the Back bar
+   and the app read as one page. */
 .app-solo {
-  --solo-bg: #0a0a0a;
-  --solo-fg: #fafafa;
-  --solo-muted: #a1a1a1;
-  --solo-border: rgb(255 255 255 / 10%);
+  --solo-bg: var(--color-background-primary, #0a0a0a);
+  --solo-fg: var(--color-text-primary, #fafafa);
+  --solo-muted: var(--color-text-secondary, #a1a1a1);
+  --solo-border: var(--color-border-primary, rgb(255 255 255 / 10%));
   display: flex;
   width: 100%;
   height: 100vh;
@@ -4956,10 +4956,10 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   font-family: var(--font-sans);
 }
 html.solo-light .app-solo {
-  --solo-bg: #ffffff;
-  --solo-fg: #0a0a0a;
-  --solo-muted: #737373;
-  --solo-border: #e5e5e5;
+  --solo-bg: var(--color-background-primary, #ffffff);
+  --solo-fg: var(--color-text-primary, #0a0a0a);
+  --solo-muted: var(--color-text-secondary, #737373);
+  --solo-border: var(--color-border-primary, #e5e5e5);
 }
 .app-solo > .empty,
 .app-solo .app-host-overlay:not(.is-error) {

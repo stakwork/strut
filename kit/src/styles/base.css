@@ -20,7 +20,9 @@
   --radius: var(--border-radius-md, 0.625rem);
   --background: var(--color-background-primary, oklch(1 0 0));
   --foreground: var(--color-text-primary, oklch(0.145 0 0));
-  --card: var(--color-background-primary, oklch(1 0 0));
+  /* A card is the host's tertiary surface when it sends one (a brand's
+     `card`, src/brand.ts), else the page. */
+  --card: var(--color-background-tertiary, var(--color-background-primary, oklch(1 0 0)));
   --card-foreground: var(--color-text-primary, oklch(0.145 0 0));
   --popover: var(--color-background-primary, oklch(1 0 0));
   --popover-foreground: var(--color-text-primary, oklch(0.145 0 0));
@@ -33,9 +35,16 @@
   --accent: var(--color-background-secondary, oklch(0.97 0 0));
   --accent-foreground: var(--color-text-primary, oklch(0.205 0 0));
   --destructive: var(--color-text-danger, oklch(0.577 0.245 27.325));
+  --success: var(--color-text-success, oklch(0.527 0.154 150.069));
+  --warning: var(--color-text-warning, oklch(0.555 0.163 48.998));
   --border: var(--color-border-primary, oklch(0.922 0 0));
   --input: var(--color-border-primary, oklch(0.922 0 0));
   --ring: var(--color-ring-primary, oklch(0.708 0 0));
+  /* Words in the brand's color: the accent where it reads on the page
+     (`data-brand-text`, set by apply-host-context.ts when the host's
+     `--color-background-inverse` and background are far enough apart), else
+     the page's own text — so `text-brand` is safe whatever the brand. */
+  --brand: var(--foreground);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -55,7 +64,7 @@
 [data-theme="dark"] {
   --background: var(--color-background-primary, oklch(0.145 0 0));
   --foreground: var(--color-text-primary, oklch(0.985 0 0));
-  --card: var(--color-background-primary, oklch(0.205 0 0));
+  --card: var(--color-background-tertiary, var(--color-background-primary, oklch(0.205 0 0)));
   --card-foreground: var(--color-text-primary, oklch(0.985 0 0));
   --popover: var(--color-background-primary, oklch(0.205 0 0));
   --popover-foreground: var(--color-text-primary, oklch(0.985 0 0));
@@ -68,6 +77,8 @@
   --accent: var(--color-background-secondary, oklch(0.269 0 0));
   --accent-foreground: var(--color-text-primary, oklch(0.985 0 0));
   --destructive: var(--color-text-danger, oklch(0.704 0.191 22.216));
+  --success: var(--color-text-success, oklch(0.792 0.209 151.711));
+  --warning: var(--color-text-warning, oklch(0.828 0.189 84.429));
   --border: var(--color-border-primary, oklch(1 0 0 / 10%));
   --input: var(--color-border-primary, oklch(1 0 0 / 15%));
   --ring: var(--color-ring-primary, oklch(0.556 0 0));
@@ -86,11 +97,19 @@
   --sidebar-ring: var(--color-ring-primary, oklch(0.556 0 0));
 }
 
+[data-brand-text] {
+  --brand: var(--primary);
+}
+
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  /* Tailwind's own 1rem and 1.5rem at the default radius, scaled with the
+     host's: a square brand's big cards are square too. */
+  --radius-2xl: calc(var(--radius) * 1.6);
+  --radius-3xl: calc(var(--radius) * 2.4);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -106,6 +125,9 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-brand: var(--brand);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
