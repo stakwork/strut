@@ -39,10 +39,10 @@ export function usePullRequest(pr: PrRef) {
   });
 }
 
-/** Live PR states for a list of PRs (e.g. a sidebar row), sharing the
+/** Live PR statuses for a list of PRs (e.g. a sidebar row), sharing the
  *  React Query cache with `PullRequestCard`. Settled PRs (merged/closed) stop
- *  refetching; errors or pending reads fall back to `p.state`. */
-export function usePullRequestStates(prs: readonly ConversationPr[]): ReadonlyMap<string, string | undefined> {
+ *  refetching; errors or pending reads leave the entry undefined. */
+export function usePullRequestStatuses(prs: readonly ConversationPr[]): ReadonlyMap<string, PrStatus | undefined> {
   const client = useStrutClient();
   const unique: ConversationPr[] = [];
   const seen = new Set<string>();
@@ -61,10 +61,10 @@ export function usePullRequestStates(prs: readonly ConversationPr[]): ReadonlyMa
       refetchInterval: (q: { state: { error: unknown; data?: PrStatus } }) => (q.state.error || !prLive(q.state.data?.state) ? false : SIDEBAR_LIVE_MS),
     })),
   });
-  const map = new Map<string, string | undefined>();
+  const map = new Map<string, PrStatus | undefined>();
   for (let i = 0; i < unique.length; i++) {
     const p = unique[i]!;
-    map.set(prKey(p), results[i]?.data?.state ?? p.state);
+    map.set(prKey(p), results[i]?.data);
   }
   return map;
 }

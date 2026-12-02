@@ -99,6 +99,38 @@ export function prSummaryState(states: readonly (PrStatus["state"] | string | un
   return best;
 }
 
+export interface PrHoverItem {
+  url: string;
+  repo: string;
+  number: number;
+  title: string;
+  state?: string;
+}
+
+/** Resolve sidebar PRs with live GitHub status when available, falling back to
+ *  the job's reported title and state. Deduplicates by `prKey`. */
+export function prHoverItems(
+  prs: readonly { url: string; repo: string; number: number; title?: string; state?: string }[],
+  statuses: ReadonlyMap<string, Pick<PrStatus, "title" | "state"> | undefined>,
+): PrHoverItem[] {
+  const out: PrHoverItem[] = [];
+  const seen = new Set<string>();
+  for (const p of prs) {
+    const k = prKey(p);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const live = statuses.get(k);
+    out.push({
+      url: p.url,
+      repo: p.repo,
+      number: p.number,
+      title: live?.title || p.title || "Pull request",
+      state: live?.state ?? p.state,
+    });
+  }
+  return out;
+}
+
 /** "2 of 3 checks passed", "1 failed", "running"; "" with none. */
 export function checksLine(c: PrStatus["counts"]): string {
   if (!c.total) return "";

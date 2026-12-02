@@ -13,16 +13,18 @@
 // server, whoever's, each with whose it is, searched with the rest; one
 // that is not theirs opens as a reader.
 import { useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
+import { useHost } from "@strut/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 import { groupByDay, hostPlace, ownerLabel, readsAsAdmin } from "../lib/chat";
-import { prIconColor, prKey, prSummaryState } from "../lib/pr";
+import { prHoverItems, prIconColor, prPill, prSummaryState, type PrStatus } from "../lib/pr";
 import type { ConversationJob, ConversationListItem, ConversationPr } from "../lib/types";
 import { PAGE, useConversationList, useUpdateConversation } from "../hooks";
 import { useViewer } from "../viewer";
-import { IconButton, Notice, errorText } from "./bits";
-import { usePullRequestStates } from "./PullRequestCard";
+import { IconButton, Notice, Pill, errorText } from "./bits";
+import { usePullRequestStatuses } from "./PullRequestCard";
 import { useShareChat } from "./Share";
 
 const TITLE_MAX = 200;
@@ -225,7 +227,7 @@ function Row({
   const renaming = useRef(false);
   const unread = item.unread && !active;
   const prs = (item.jobs ?? []).flatMap((j) => j.prs ?? []);
-  const prStates = usePullRequestStates(prs);
+  const prStatuses = usePullRequestStatuses(prs);
   return (
     <>
     <div
@@ -260,7 +262,7 @@ function Row({
       )}
       {item.host && !editing && <Hash className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label={`In ${hostPlace(item.host)}`} />}
       {item.shared && !editing && <Users className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label="Shared" />}
-      {prs.length > 0 && !editing && <PrCount prs={prs} states={prStates} />}
+      {prs.length > 0 && !editing && <PrHover prs={prs} statuses={prStatuses} showCount />}
       <span className="relative z-10 flex size-5 shrink-0 items-center justify-center">
         {(item.running || unread) && (
           <span
@@ -327,7 +329,7 @@ function Row({
         </span>
       </span>
     </div>
-    {item.jobs && item.jobs.length > 0 && <Jobs jobs={item.jobs} more={item.moreJobs ?? 0} prStates={prStates} onOpen={onOpen} />}
+    {item.jobs && item.jobs.length > 0 && <Jobs jobs={item.jobs} more={item.moreJobs ?? 0} prStatuses={prStatuses} onOpen={onOpen} />}
     </>
   );
 }
@@ -360,25 +362,77 @@ function EveryoneRow({ item, active, onOpen }: { item: ConversationListItem; act
   );
 }
 
-/** A conversation's pull requests, counted; each named in the tooltip. */
-function PrCount({ prs, states }: { prs: readonly ConversationPr[]; states: ReadonlyMap<string, string | undefined> }) {
-  const state = prSummaryState(prs.map((p) => states.get(prKey(p)) ?? p.state));
-  const tip = prs
-    .map((p) => {
-      const s = states.get(prKey(p)) ?? p.state;
-      return `${p.title ?? "Pull request"} — ${p.repo} #${p.number}${s ? ` (${s})` : ""}`;
-    })
-    .join("\n");
+/** PR icon (optionally with count) with a hover card listing each PR's
+ *  state-colored icon, title, repo#number, and clickable GitHub link. */
+function PrHover({
+  prs,
+  statuses,
+  showCount = false,
+}: {
+  prs: readonly ConversationPr[];
+  statuses: ReadonlyMap<string, PrStatus | undefined>;
+  showCount?: boolean;
+}) {
+  const host = useHost();
+  const items = prHoverItems(prs, statuses);
+  const state = prSummaryState(items.map((p) => p.state));
+  const label = `${items.length} pull request${items.length === 1 ? "" : "s"}${state ? ` (${state})` : ""}`;
   return (
-    <span
-      title={tip}
-      aria-label={`${prs.length} pull request${prs.length === 1 ? "" : "s"}${state ? ` (${state})` : ""}`}
-      data-pr-state={state ?? ""}
-      className="relative z-10 flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground"
-    >
-      <GitPullRequest className={cn("size-3", prIconColor(state))} />
-      {prs.length}
-    </span>
+    <HoverCard openDelay={200} closeDelay={150}>
+      <HoverCardTrigger asChild>
+        <button
+          type="button"
+          onClick={(e) => e.stopPropagation()}
+          aria-label={label}
+          data-testid="pr-hover-trigger"
+          data-pr-state={state ?? ""}
+          className="relative z-10 flex shrink-0 items-center gap-0.5 rounded px-0.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <GitPullRequest className={cn("size-3 shrink-0", prIconColor(state))} />
+          {showCount && items.length}
+        </button>
+      </HoverCardTrigger>
+      <HoverCardContent
+        side="right"
+        align="start"
+        sideOffset={8}
+        className="w-72 p-1.5"
+        data-testid="pr-hover-card"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex flex-col gap-0.5">
+          {items.map((p) => {
+            const pill = prPill(p.state);
+            return (
+              <button
+                key={`${p.repo.toLowerCase()}#${p.number}`}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void host.openLink(p.url);
+                }}
+                title={`Open ${p.repo}#${p.number} on GitHub`}
+                className="group/pr flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+              >
+                <GitPullRequest className={cn("mt-0.5 size-3.5 shrink-0", prIconColor(p.state))} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-1.5">
+                    <span className="line-clamp-2 text-xs font-medium leading-snug text-foreground">{p.title}</span>
+                    <ExternalLink className="mt-0.5 size-3 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover/pr:opacity-100" aria-hidden />
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="truncate">
+                      {p.repo}#{p.number}
+                    </span>
+                    {p.state && <Pill tone={pill.tone}>{pill.label}</Pill>}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </HoverCardContent>
+    </HoverCard>
   );
 }
 
@@ -386,12 +440,12 @@ function PrCount({ prs, states }: { prs: readonly ConversationPr[]; states: Read
 function Jobs({
   jobs,
   more,
-  prStates,
+  prStatuses,
   onOpen,
 }: {
   jobs: readonly ConversationJob[];
   more: number;
-  prStates: ReadonlyMap<string, string | undefined>;
+  prStatuses: ReadonlyMap<string, PrStatus | undefined>;
   onOpen: (job: string) => void;
 }) {
   const [all, setAll] = useState(false);
@@ -399,31 +453,26 @@ function Jobs({
   const hidden = jobs.length - shown.length + (all ? 0 : more);
   return (
     <div className="mb-0.5 ml-4 border-l pl-2" data-testid="chat-jobs">
-      {shown.map((j) => {
-        const jobPrState = j.prs?.length ? prSummaryState(j.prs.map((p) => prStates.get(prKey(p)) ?? p.state)) : undefined;
-        return (
+      {shown.map((j) => (
+        <div
+          key={j.job}
+          data-testid="chat-job"
+          data-job={j.job}
+          className="relative flex h-6 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+        >
+          <Bot className="size-3 shrink-0" />
           <button
-            key={j.job}
             type="button"
             onClick={() => onOpen(j.job)}
             title={j.title ?? j.job}
-            data-testid="chat-job"
-            data-job={j.job}
-            className="flex h-6 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+            className="min-w-0 flex-1 truncate text-left outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-1 focus-visible:after:ring-ring"
           >
-            <Bot className="size-3 shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{j.title ?? "Job"}</span>
-            {j.prs && j.prs.length > 0 && (
-              <GitPullRequest
-                className={cn("size-3 shrink-0", prIconColor(jobPrState))}
-                aria-label={jobPrState ? `Pull request (${jobPrState})` : "Pull request"}
-                data-pr-state={jobPrState ?? ""}
-              />
-            )}
-            {j.running && <span role="status" aria-label="Working" className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />}
+            {j.title ?? "Job"}
           </button>
-        );
-      })}
+          {j.prs && j.prs.length > 0 && <PrHover prs={j.prs} statuses={prStatuses} />}
+          {j.running && <span role="status" aria-label="Working" className="relative z-10 size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />}
+        </div>
+      ))}
       {hidden > 0 && (
         <button type="button" onClick={() => setAll(true)} className="h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground" disabled={all}>
           {hidden} more
