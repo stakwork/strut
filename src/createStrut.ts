@@ -66,6 +66,8 @@ import { createPayouts, walletBalanceMsat } from "./payments/payouts.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
+import { createSales, PRICES_FILE } from "./payments/sales.js";
+import { salesRoutes } from "./payments/sales-routes.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
 import type { Payer } from "./payments/payer.js";
@@ -2196,6 +2198,19 @@ export async function createStrut<TServices = unknown>(
     lightning: () => payments.lightning(),
     ledger,
     ...(store instanceof MemoryRunStore ? {} : { file: join(dataDir, DEPOSITS_FILE) }),
+  });
+  // This server's PUBLIC PACKAGES sold for a price in sats (src/payments/sales.ts):
+  // the prices on file beside the ledger, each invoice made by the wallet's
+  // receive side at the moment of Buy and recorded in the ledger, booked once
+  // it settled. A price change pings the indexes that list this server, as a
+  // save of the public view does.
+  const sales = createSales({
+    lightning: () => payments.lightning(),
+    ledger,
+    ledgerIfAny,
+    publicPackages: async () => Object.keys((await catalogDeps.publicCatalogs.current().catch(() => undefined))?.card.packages ?? {}),
+    ...(store instanceof MemoryRunStore ? {} : { file: join(dataDir, PRICES_FILE) }),
+    changed: () => viewChanged(),
   });
   // A strut that BUYS (plans/paid-runs.md §10, src/remote.ts): the credit
   // this strut holds at other struts' public doors, in an encrypted file of
@@ -4835,6 +4850,7 @@ export async function createStrut<TServices = unknown>(
     // `bindPublic`), its cap on the launch.
     credit,
     tools: publicTools,
+    buy: sales,
     launches: {
       runs: publicRuns,
       draining: () => drain.refusal(),
@@ -7660,7 +7676,7 @@ export async function createStrut<TServices = unknown>(
     walletInfo: async () => (payments.injected ? { provider: null, receive: !!payments.lightning(), pay: await payments.canPay() } : { ...(await payments.wallet()), pay: await payments.canPay() }),
     lightning: () => payments.lightning(),
     usdPerBtc: async () => (await payments.rate.read()).usdPerBtc,
-    settleDeposits: () => deposits.check(),
+    settle: () => Promise.all([deposits.check(), sales.check()]),
     // What workers are owed is held by the task store's clock
     // (plans/human-steps.md §8.1), so the Earnings tab and `task/me` agree.
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
@@ -7696,6 +7712,8 @@ export async function createStrut<TServices = unknown>(
     withdrawals,
     deposits,
   });
+  // The public packages' prices (src/payments/sales-routes.ts): an admin's.
+  salesRoutes(app, { isFull: async (c) => (await scopeOf(c)) === "full", sales });
 
   /** What is wrong with the app a task type names (§9.5's check): the
    *  queue's, and `task/set-type`'s card. */
@@ -12177,6 +12195,7 @@ export async function createStrut<TServices = unknown>(
     publicTools.close();
     withdrawals.stop();
     deposits.stop();
+    sales.stop();
     await remote.stop();
     await bootScan;
     await packages.booted;
@@ -12381,6 +12400,9 @@ export async function createStrut<TServices = unknown>(
   // Deposit invoices asked for (on file from a past process too) are read
   // every minute until they settle or expire.
   deposits.start();
+  // Package sales whose invoice was paid after the buyer's page closed are
+  // booked from what the wallet received, every minute.
+  sales.start();
   // Credit bought from another strut whose payment had not settled (on
   // file from a past process too) is claimed every minute until it does.
   remote.start();

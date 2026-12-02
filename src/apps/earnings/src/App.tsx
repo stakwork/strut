@@ -5,7 +5,8 @@
 // balance at the rate of the moment, Add sats and Withdraw, the credit still
 // owed as service, once any worker was paid what workers are owed for
 // accepted answers and whether the balance covers it (plans/human-steps.md
-// §8.1), the books' check and the sends still on their way. Then
+// §8.1), the books' check and the sends still on their way. Then the
+// public packages sold for sats, by package (src/payments/sales.ts). Then
 // earned, cost and margin over a range, by item and by day; the credit this
 // server bought at other strut servers; which wallet is set. Every call is
 // an `earnings/*` step, which answers only strut's own page shown to an admin.
@@ -129,7 +130,7 @@ export default function App() {
             </div>
             {wallet && (wallet.balance || wallet.expectedMsat !== 0) && (
               <p className={cn("text-sm text-muted-foreground", workers ? "sm:col-span-4" : "sm:col-span-3")}>
-                The books say it should hold {fmtSats(Math.max(0, wallet.expectedMsat))}: everything received and added, less everything sent and its fees
+                The books say it should hold {fmtSats(Math.max(0, wallet.expectedMsat))}: everything received, added and sold, less everything sent and its fees
                 {wallet.pendingMsat > 0 ? `, and less the ${fmtSats(wallet.pendingMsat)} still on its way` : ""}.
                 {wallet.differenceMsat !== undefined && wallet.differenceMsat !== 0 && (
                   <>
@@ -175,6 +176,29 @@ export default function App() {
             </p>
           )}
           {workers && workersOutLine(workers) && <p className="text-sm text-muted-foreground">{workersOutLine(workers)}</p>}
+          {view.sold?.count > 0 && (
+            <Section title="Packages sold">
+              <p className="text-sm text-muted-foreground">
+                {fmtSats(view.sold.msat)} from {view.sold.count} sale{view.sold.count === 1 ? "" : "s"} of your public packages, paid into this wallet.
+              </p>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Package</TableHead><TableHead className="text-right">Sales</TableHead><TableHead className="text-right">Sats</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {view.sold.packages.map((p) => (
+                    <TableRow key={p.package}>
+                      <TableCell className="max-w-64 truncate font-mono text-sm">{p.package}</TableCell>
+                      <TableCell className="text-right">{p.count}</TableCell>
+                      <TableCell className="text-right">{fmtSats(p.msat)}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Section>
+          )}
           {workers && workers.accepted.answers > 0 && (
             <p className="text-sm text-muted-foreground">In this range, {workersAcceptedLine(workers)} Worker pay is owed in sats, apart from what this server earned.</p>
           )}
@@ -261,8 +285,9 @@ function ByDay(props: { view: EarningsView; days: EarningsView | undefined; work
   const received = new Map(view.received.days.map((d) => [d.day, d]));
   const withdrawn = new Map(view.withdrawn.days.map((d) => [d.day, d]));
   const deposited = new Map(view.deposited.days.map((d) => [d.day, d]));
+  const sold = new Map((view.sold?.days ?? []).map((d) => [d.day, d]));
   const paid = new Map(workers?.accepted.days.map((d) => [d.day, d]) ?? []);
-  const days = [...new Set([...rows.keys(), ...received.keys(), ...withdrawn.keys(), ...deposited.keys(), ...paid.keys()])].sort().reverse();
+  const days = [...new Set([...rows.keys(), ...received.keys(), ...withdrawn.keys(), ...deposited.keys(), ...sold.keys(), ...paid.keys()])].sort().reverse();
   if (!days.length) return <p className="text-sm text-muted-foreground">Nothing in this range.</p>;
   return (
     <Table>
@@ -270,6 +295,7 @@ function ByDay(props: { view: EarningsView; days: EarningsView | undefined; work
         <TableRow>
           <TableHead>Day (UTC)</TableHead><TableHead className="text-right">Runs</TableHead><TableHead className="text-right">Earned</TableHead><TableHead className="text-right">Cost</TableHead>
           <TableHead className="text-right">Margin</TableHead><TableHead className="text-right">Received</TableHead>{deposited.size > 0 && <TableHead className="text-right">Added</TableHead>}
+          {sold.size > 0 && <TableHead className="text-right">Sold</TableHead>}
           <TableHead className="text-right">Withdrawn</TableHead>
           {workers && (
             <TableHead className="text-right" title="Sats that day's accepted answers earned workers, less what of them was taken back">
@@ -292,6 +318,7 @@ function ByDay(props: { view: EarningsView; days: EarningsView | undefined; work
               <TableCell className={cn("text-right", (d?.margin ?? 0) < 0 && "text-destructive")}>{fmtUsd(d?.margin ?? 0)}</TableCell>
               <TableCell className="text-right">{received.has(day) ? fmtSats(received.get(day)!.msat) : ""}</TableCell>
               {deposited.size > 0 && <TableCell className="text-right">{add ? fmtSats(add.msat) : ""}</TableCell>}
+              {sold.size > 0 && <TableCell className="text-right">{sold.has(day) ? fmtSats(sold.get(day)!.msat) : ""}</TableCell>}
               <TableCell className="text-right">{withdrawn.has(day) ? fmtSats(withdrawn.get(day)!.msat) : ""}</TableCell>
               {workers && (
                 <TableCell className="text-right" title={pay ? `${pay.answers} answer${pay.answers === 1 ? "" : "s"}${pay.takenBackAnswers ? `, ${pay.takenBackAnswers} taken back` : ""}` : undefined}>

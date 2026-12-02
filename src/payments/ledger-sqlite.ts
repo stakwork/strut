@@ -49,6 +49,10 @@ import {
   type Deposit,
   type DepositedRow,
   type DepositInput,
+  type Sale,
+  type SaleInput,
+  type SaleSettledInput,
+  type SoldRow,
   type EarningsQuery,
   type Earning,
   type EarningsRow,
@@ -153,6 +157,29 @@ create table if not exists deposits (
   actor text
 ) strict;
 create index if not exists deposits_at on deposits(at);
+
+-- Packages sold for a price in sats (src/payments/sales.ts): one row per
+-- invoice, written when it is made and booked once it settled. One never
+-- booked is forgotten past its expiry; a booked one is kept, unchanged.
+create table if not exists sales (
+  payment_hash text primary key,
+  package text not null,
+  msat integer not null check (msat > 0),
+  at integer not null,
+  expires integer not null,
+  settled integer,
+  settled_msat integer
+) strict;
+create index if not exists sales_settled on sales(settled) where settled is not null;
+create index if not exists sales_open on sales(at) where settled is null;
+create trigger if not exists sales_book_once before update on sales
+  when old.settled is not null or new.settled is null or new.settled_msat is null
+    or new.payment_hash is not old.payment_hash or new.package is not old.package
+    or new.msat is not old.msat or new.at is not old.at or new.expires is not old.expires
+  begin select raise(abort, 'a sale changes only by its booking, once'); end;
+create trigger if not exists sales_booked_kept before delete on sales
+  when old.settled is not null
+  begin select raise(abort, 'a booked sale is kept'); end;
 
 -- Worker pay (plans/human-steps.md §8.1): what accepted answers earned, in
 -- msat. Tables of their own, so no ledger file needs a migration. A pay row
@@ -392,6 +419,15 @@ export class SqliteLedgerStore implements LedgerStore {
       deposited: p(
         `select date(at / 1000, 'unixepoch') day, count(*) count, sum(msat) msat
            from deposits where at >= ? and at < ? group by day order by day`,
+      ),
+      insertSale: p("insert or ignore into sales (payment_hash, package, msat, at, expires) values (?, ?, ?, ?, ?)"),
+      saleOf: p("select * from sales where payment_hash = ?"),
+      bookSale: p("update sales set settled = ?, settled_msat = ? where payment_hash = ? and settled is null"),
+      openSales: p("select * from sales where settled is null order by at, payment_hash"),
+      forgetSales: p("delete from sales where settled is null and expires < ?"),
+      sold: p(
+        `select date(settled / 1000, 'unixepoch') day, package, count(*) count, sum(settled_msat) msat
+           from sales where settled is not null and settled >= ? and settled < ? group by day, package order by day, package`,
       ),
       listAll: p("select * from entries where seq < ? order by seq desc limit ?"),
       listKind: p("select * from entries where kind = ? and seq < ? order by seq desc limit ?"),
@@ -634,6 +670,50 @@ export class SqliteLedgerStore implements LedgerStore {
   async deposited(range?: DayRange): Promise<DepositedRow[]> {
     const [from, to] = msRange(range);
     return (this.live().s.deposited.all(from, to) as Row[]).map((r) => ({ day: r.day as string, count: r.count as number, msat: r.msat as number }));
+  }
+
+  async saleInvoice(input: SaleInput): Promise<Sale> {
+    const at = input.at ?? Date.now();
+    need("paymentHash", input.paymentHash);
+    need("package", input.package);
+    positiveInt("msat", input.msat);
+    int("at", at);
+    int("expires", input.expires);
+    return this.tx(() => {
+      this.s.insertSale.run(input.paymentHash, input.package, input.msat, at, input.expires);
+      return saleOf(this.s.saleOf.get(input.paymentHash) as Row);
+    });
+  }
+
+  async saleOf(paymentHash: string): Promise<Sale | undefined> {
+    const row = this.live().s.saleOf.get(paymentHash) as Row | undefined;
+    return row ? saleOf(row) : undefined;
+  }
+
+  async saleSettled(input: SaleSettledInput): Promise<Sale> {
+    const at = input.at ?? Date.now();
+    positiveInt("msat", input.msat);
+    int("at", at);
+    return this.tx(() => {
+      const row = this.s.saleOf.get(input.paymentHash) as Row | undefined;
+      if (!row) throw new LedgerError("unknown_sale", `no sale was made for ${input.paymentHash}`);
+      if (row.settled === null) this.s.bookSale.run(at, input.msat, input.paymentHash);
+      return saleOf(this.s.saleOf.get(input.paymentHash) as Row);
+    }, true);
+  }
+
+  async openSales(): Promise<Sale[]> {
+    return (this.live().s.openSales.all() as Row[]).map(saleOf);
+  }
+
+  async forgetSales(o: { before: number }): Promise<number> {
+    int("before", o.before);
+    return this.tx(() => Number(this.s.forgetSales.run(o.before).changes));
+  }
+
+  async sold(range?: DayRange): Promise<SoldRow[]> {
+    const [from, to] = msRange(range);
+    return (this.live().s.sold.all(from, to) as Row[]).map((r) => ({ day: r.day as string, package: r.package as string, count: r.count as number, msat: r.msat as number }));
   }
 
   // ── reads ─────────────────────────────────────────────────────────────
@@ -1115,6 +1195,15 @@ function depositOf(r: Row): Deposit {
   const d: Deposit = { at: r.at as number, msat: r.msat as number, paymentHash: r.payment_hash as string };
   if (r.actor !== null) d.actor = r.actor as string;
   return d;
+}
+
+function saleOf(r: Row): Sale {
+  const s: Sale = { paymentHash: r.payment_hash as string, package: r.package as string, msat: r.msat as number, at: r.at as number, expires: r.expires as number };
+  if (r.settled !== null && r.settled !== undefined) {
+    s.settled = r.settled as number;
+    s.settledMsat = r.settled_msat as number;
+  }
+  return s;
 }
 
 function holdOf(r: Row): OpenHold {

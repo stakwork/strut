@@ -3118,7 +3118,12 @@ a draft of the record, saved whole. Its steps, `selling/view`
 (`GET /public-view/runnable?workflow=`) and `selling/workflows`
 (`GET /workflows`, names and descriptions), go through an admin door of
 their own as `earnings/*` do; it reads the books with `earnings/read` and
-the wallet with `earnings/wallet`.
+the wallet with `earnings/wallet`. Under them, **Packages for sale**: each
+of this server's public packages with the price in sats anyone pays to buy
+it (§17.10; empty: not for sale), each row saved on its own through
+`selling/prices` (`GET /packages/prices`) and `selling/set-price`
+(`PUT /packages/prices`), with what each sold so far (`earnings/read`'s
+`sold`).
 
 **Admin-only.** `admin: true` in an `app.yaml` makes an app an admin's:
 `GET /apps` lists it (with `admin: true`) only to FULL scope — the
@@ -5111,8 +5116,8 @@ Served from the record alone, whatever the gate's mode: a host's gate in
 front of an unkeyed strut (mcp's `/lab`) passes the prefix by path — the
 package exports `PUBLIC_PATH` for the reads and `PUBLIC_POST` for the POSTs
 anyone may make (`/public/mcp`, a launch and its cancel, a tool's call,
-`/public/credit` and its `claim`), the very patterns strut's own gate
-opens. Each
+`/public/credit` and its `claim`, `/public/buy`), the very patterns strut's
+own gate opens. Each
 answer carries `access-control-allow-origin: *` (a preflight is answered
 too) and no cookie; each visitor address may make 1200 requests a minute
 (`429` past it). The visitor address is the socket's peer; only when that
@@ -5905,6 +5910,44 @@ It is this link into the visitor's own strut ("Your strut", kept in
 localStorage, as the Install link keeps it), asked for once when none is
 set.
 
+### 17.10 Buying a package — `/public/buy` (anyone)
+
+This server's PUBLIC PACKAGES (those in its public catalog, §16) for a fixed
+price in sats, set by an admin (`src/payments/sales.ts`): the store's **Buy
+for N sats** calls these from the visitor's browser. The sats go into this
+server's own wallet, and buying unlocks nothing — installing stays open to
+everyone. A package with no price is not for sale. The `/public` budget and
+CORS hold, and the POST is open by name in the gate (`PUBLIC_POST`).
+
+| Route | |
+| --- | --- |
+| `GET /public/buy` | `{ on, packages: [{ package, sats }] }`: `on`, whether this server has a wallet to be paid into; `packages`, its public packages that have a price |
+| `POST /public/buy` | `{ package: "publisher/name" }` → `{ invoice, payment_hash, sats, expires }`: a BOLT11 invoice made by this server's wallet for the price on file — never the caller's — described `Buy <publisher/name>`, ten minutes. `404 not_for_sale` (not public, or no price), `503 wallet_off` (no wallet) or `wallet_unavailable`, `429 too_many_invoices` (20 a minute an address) |
+| `GET /public/buy/:payment_hash` | `{ package, sats, state: "pending" \| "settled" \| "expired" }`; `404 unknown_sale`. The wallet is asked while the invoice is pending, and the sale is booked once it settled |
+
+```bash
+curl https://strut.acme.stadeum.ai/public/buy
+# → { "on": true, "packages": [{ "package": "acme/voxel", "sats": 1000 }] }
+curl -X POST https://strut.acme.stadeum.ai/public/buy -d '{"package":"acme/voxel"}'
+# → { "invoice": "lnbc10u1…", "payment_hash": "9f2c…", "sats": 1000, "expires": "2026-12-02T12:10:00.000Z" }
+curl https://strut.acme.stadeum.ai/public/buy/9f2c…
+# → { "package": "acme/voxel", "sats": 1000, "state": "settled" }
+```
+
+A sale is recorded in the ledger as its invoice is made and booked once it
+settled — when the page reads it, or by a sweep of what the wallet received
+every minute (and before `GET /earnings?wallet=1` reads the books), so one
+whose page closed early is booked too. An invoice never paid is forgotten a
+day past its expiry. Earnings shows the sales (`sold`, §19).
+
+THE PRICES are an admin's (full scope, reads included), what Selling's
+"Packages for sale" calls (§14.14):
+
+| Route | |
+| --- | --- |
+| `GET /packages/prices` | `{ on, packages: [{ package, sats? }] }`: every public package, with its price when it has one |
+| `PUT /packages/prices` | `{ package, sats }`: whole sats, 1 to 10,000,000, or `null` to take it off sale; answers the same. `404 not_public`, `400 bad_price`. A change pings the indexes this server asked to list it (§16), as a save of the public view does, so they read the price again |
+
 ## 18. The wallet — what the server receives with (`plans/paid-runs.md` §9)
 
 The wallet a server sells with: the Sphinx daemon (the treasury) or an NWC
@@ -5998,7 +6041,7 @@ A member's session, a peer and a person token are refused (`403`).
 
 | Route | |
 | --- | --- |
-| `GET /earnings?from=&to=&by=&prefix=&package=&wallet=1` | earned, cost, margin, calls, failed — by `item` (default), `day`, `package` or `total` — plus outstanding, received, deposited, withdrawn, purchases and the sends still out |
+| `GET /earnings?from=&to=&by=&prefix=&package=&wallet=1` | earned, cost, margin, calls, failed — by `item` (default), `day`, `package` or `total` — plus outstanding, received, deposited, sold, withdrawn, purchases and the sends still out |
 | `GET /earnings/entries?kind=&runId=&token=&before=&limit=` | the ledger's entries, newest first |
 | `POST /earnings/withdraw` | pay a BOLT11 invoice out of the wallet |
 | `POST /earnings/withdrawals/:paymentHash/read` | read a send still out, now |
@@ -6038,6 +6081,8 @@ prefix whatever the package. `wallet=1` also reads the wallet's balance
   "withdrawn": { "count": 1, "msat": 60000000, "feeMsat": 72000, "days": [{ "day": "2026-11-06", "count": 1, "msat": 60000000, "feeMsat": 72000 }] },
   "purchases": { "count": 0, "msat": 0, "feeMsat": 0 },
   "deposited": { "count": 1, "msat": 50000000, "days": [{ "day": "2026-11-11", "count": 1, "msat": 50000000 }] },
+  "sold": { "count": 3, "msat": 2250000, "days": [{ "day": "2026-11-11", "count": 3, "msat": 2250000 }],
+    "packages": [{ "package": "acme/voxel", "count": 2, "msat": 2000000 }, { "package": "acme/tools", "count": 1, "msat": 250000 }] },
   "pending": [{ "paymentHash": "<hex>", "msat": 20000000, "maxFeeMsat": 100000, "purpose": "withdrawal", "payer": "sphinx:http://treasury:3000",
     "at": 1794355009628, "expiresAt": 1794358609, "answered": true, "stale": false, "reading": false, "otherWallet": false }],
   "wallet": { "provider": "sphinx", "receive": true, "pay": true, "url": "http://treasury.sphinx:8095",
@@ -6077,6 +6122,11 @@ prefix whatever the package. `wallet=1` also reads the wallet's balance
   `prefix` or `package` they are empty (they are the wallet's, not a
   package's). `deposited` is sats an admin added by hand (Add sats, below):
   never credit, never earnings.
+  `sold` is ranged: this server's public packages bought for their price in
+  sats (§17.10), booked on the day they settled — in total, by day and by
+  package (most sats first); under a `prefix` or `package`, that package's
+  alone. Never credit and never earned dollars: sats into the wallet, which
+  the books check counts.
   `withdrawn` is a person's withdrawals; `purchases` is credit this strut
   bought from other struts (item 9, `remote/buy-credit`), the same payer's
   other sends.
@@ -6096,10 +6146,10 @@ prefix whatever the package. `wallet=1` also reads the wallet's balance
   `reading`: a read is in flight. `lastError`: what the last read said.
 - `wallet`: `GET /earnings/wallet`'s fields (`pay` true when there is a
   payer), the balance at the rate of the moment (or `error`), and the
-  books' check: `expectedMsat` is everything received and deposited, less
+  books' check: `expectedMsat` is everything received, deposited and sold, less
   every send and its fee and less what is still out (`pendingMsat`), all
-  time (with `wallet=1`, deposit invoices that settled since they were last
-  read are recorded first);
+  time (with `wallet=1`, deposit invoices and package sales that settled
+  since they were last read are recorded first);
   `differenceMsat` is balance − expected (more: money that came some other
   way, or a paid invoice whose credit was never used; less: money that left
   some other way). `owedToWorkersMsat` is `workers.owedMsat`, also under a

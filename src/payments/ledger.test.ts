@@ -489,6 +489,41 @@ for (const impl of impls) {
       await assert.rejects(store.deposit({ msat: 5, paymentHash: "" }), RangeError);
     });
 
+    it("a package sale: the invoice recorded as it is made, booked once with what settled, by day and package; the unbooked forgotten past expiry", async () => {
+      const h = (n: number) => String(n).padStart(64, "0");
+      const made = await store.saleInvoice({ paymentHash: h(1), package: "acme/voxel", msat: 1_000_000, at: T0, expires: T0 + 600_000 });
+      assert.deepEqual(made, { paymentHash: h(1), package: "acme/voxel", msat: 1_000_000, at: T0, expires: T0 + 600_000 });
+      assert.deepEqual(await store.saleInvoice({ paymentHash: h(1), package: "other/x", msat: 5, at: T0 + 1, expires: T0 + 2 }), made, "the same hash answers the first");
+      await store.saleInvoice({ paymentHash: h(2), package: "acme/voxel", msat: 1_000_000, at: T0 + 1, expires: T0 + 600_001 });
+      await store.saleInvoice({ paymentHash: h(3), package: "acme/tools", msat: 50_000, at: T0 + 2, expires: T0 + 600_002 });
+      assert.deepEqual((await store.openSales()).map((x) => x.paymentHash), [h(1), h(2), h(3)], "oldest first");
+
+      const booked = await store.saleSettled({ paymentHash: h(1), msat: 1_000_000, at: T0 + 60_000 });
+      assert.deepEqual(booked, { ...made, settled: T0 + 60_000, settledMsat: 1_000_000 });
+      assert.deepEqual(await store.saleSettled({ paymentHash: h(1), msat: 7, at: T0 + DAY }), booked, "booked once: again answers it as it stands");
+      await store.saleSettled({ paymentHash: h(3), msat: 40_000, at: T0 + DAY });
+      await assert.rejects(store.saleSettled({ paymentHash: h(9), msat: 1 }), (e: unknown) => e instanceof LedgerError && e.code === "unknown_sale");
+      assert.deepEqual(await store.saleOf(h(1)), booked);
+      assert.equal(await store.saleOf(h(9)), undefined);
+      assert.deepEqual((await store.openSales()).map((x) => x.paymentHash), [h(2)]);
+
+      assert.deepEqual(await store.sold(), [
+        { day: dayOf(T0), package: "acme/voxel", count: 1, msat: 1_000_000 },
+        { day: dayOf(T0 + DAY), package: "acme/tools", count: 1, msat: 40_000 },
+      ], "what SETTLED, on the day it settled");
+      assert.deepEqual(await store.sold({ from: dayOf(T0 + DAY) }), [{ day: dayOf(T0 + DAY), package: "acme/tools", count: 1, msat: 40_000 }]);
+
+      assert.equal(await store.forgetSales({ before: T0 + 600_001 }), 0, "not yet past its expiry");
+      assert.equal(await store.forgetSales({ before: T0 + 10 * DAY }), 1, "the unbooked one goes; booked ones stay");
+      assert.equal(await store.saleOf(h(2)), undefined);
+      assert.ok(await store.saleOf(h(1)));
+      assert.deepEqual(await store.openSales(), []);
+      assert.deepEqual(await store.received(), [], "never a credit payment");
+      assert.deepEqual(await store.list(), [], "never an entry");
+      await assert.rejects(store.saleInvoice({ paymentHash: h(4), package: "acme/voxel", msat: 0, expires: T0 }), RangeError);
+      await assert.rejects(store.saleInvoice({ paymentHash: h(4), package: "", msat: 1, expires: T0 }), RangeError);
+    });
+
     it("earnings over a list of subjects: a package published here, its items by their bare names", async () => {
       await buy(store, 100, { id: "a", at: T0 });
       const price = { base: $(1), markup: 0 };
@@ -1044,6 +1079,28 @@ describe("the ledger file", () => {
       assert.deepEqual(await two.depositOf("in-1"), { at: T0, msat: 5_000, paymentHash: "in-1", actor: "evan" });
     } finally {
       await two.close();
+    }
+  });
+
+  it("a sale is kept across a reopen; a booked one changes only by its booking, once, and is never deleted", async () => {
+    const hash = "a".repeat(64);
+    const one = await openLedger({ dataDir: dir });
+    await one.saleInvoice({ paymentHash: hash, package: "acme/voxel", msat: 1_000, at: T0, expires: T0 + 600_000 });
+    await one.close();
+    const two = await openLedger({ dataDir: dir });
+    try {
+      assert.equal((await two.openSales()).length, 1);
+      await two.saleSettled({ paymentHash: hash, msat: 1_000, at: T0 + 1 });
+    } finally {
+      await two.close();
+    }
+    const db = new DatabaseSync(ledgerPath(dir));
+    try {
+      assert.throws(() => db.exec(`update sales set settled_msat = 1 where payment_hash = '${hash}'`), /its booking, once/);
+      assert.throws(() => db.exec(`update sales set package = 'x/y' where payment_hash = '${hash}'`), /its booking, once/);
+      assert.throws(() => db.exec(`delete from sales where payment_hash = '${hash}'`), /booked sale is kept/);
+    } finally {
+      db.close();
     }
   });
 

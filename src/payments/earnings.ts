@@ -16,6 +16,10 @@
  * over the subjects its newest release holds; for one INSTALLED here, the
  * subjects under its prefix (`deps.packageSubjects` decides which).
  *
+ * What was SOLD (src/payments/sales.ts): packages bought for their price in
+ * sats, booked as they settled, by day and by package. Sats that came into
+ * the wallet, so the books check counts them beside deposits.
+ *
  * What WORKERS are owed (plans/human-steps.md §8.1, "The books"): a debt in
  * sats beside the credit owed as service, which is in dollars. Read from the
  * ledger's `payees` and `pay_daily`, in the unscoped view only. With the
@@ -31,7 +35,7 @@
  */
 
 import type { LightningCapability } from "./lightning.js";
-import type { LedgerStore, Micros, PayDailyRow } from "./ledger.js";
+import type { LedgerStore, Micros, PayDailyRow, SoldRow } from "./ledger.js";
 import { ENTRIES_PAGE_MAX, microsToUsd, ZERO_OWED } from "./ledger.js";
 import type { WalletInfo } from "./settings.js";
 import type { PendingView } from "./withdrawals.js";
@@ -82,8 +86,8 @@ export interface WalletView extends WalletInfo {
   rate?: number;
   /** Why the balance could not be read. */
   error?: string;
-  /** What the books say the wallet should hold: received and added by hand
-   *  (deposits), less every send (withdrawals and purchases) and its fees,
+  /** What the books say the wallet should hold: received, added by hand
+   *  (deposits) and sold, less every send (withdrawals and purchases) and its fees,
    *  less what is still out (`pendingMsat`), all time. More in the wallet is money that came some
    *  other way (or a paid invoice whose token was never used); less is money
    *  that left it some other way. */
@@ -148,6 +152,10 @@ export interface EarningsView {
   withdrawn: { count: number; msat: number; feeMsat: number; days: Array<{ day: string; count: number; msat: number; feeMsat: number }> };
   /** Sats this strut paid other struts for credit (item 9), in the range. */
   purchases: { count: number; msat: number; feeMsat: number };
+  /** Packages sold for their price in sats (src/payments/sales.ts), booked
+   *  in the range: in total, by the day they settled, and by package. A
+   *  view scoped to a package shows that package's alone. */
+  sold: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }>; packages: Array<{ package: string; count: number; msat: number }> };
   /** Sends out and not yet settled or failed. */
   pending: PendingView[];
   wallet?: WalletView;
@@ -168,9 +176,10 @@ export interface EarningsDeps {
   lightning?: () => LightningCapability | null;
   /** Dollars per bitcoin now. */
   usdPerBtc?: () => Promise<number>;
-  /** Records the deposits that settled since they were last read, before
-   *  the books are read beside the wallet (`deposits.check()`). */
-  settleDeposits?: () => Promise<unknown>;
+  /** Records what settled since it was last read — deposits, package
+   *  sales — before the books are read beside the wallet (`deposits.check()`,
+   *  `sales.check()`). */
+  settle?: () => Promise<unknown>;
   /** How long the balance is waited on. */
   balanceMs?: number;
   /** The clock a worker's earning is held by: the task store's. */
@@ -257,9 +266,10 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
   const subjects = published?.subjects;
   const scoped = !!(prefix || subjects);
   const filter = { ...(prefix ? { prefix } : {}), ...(subjects ? { subjects } : {}) };
-  if (q.wallet && deps.settleDeposits) await deps.settleDeposits().catch(() => {});
+  if (q.wallet && deps.settle) await deps.settle().catch(() => {});
   const now = deps.now?.() ?? Date.now();
-  const [rows, total, outstanding, received, sends, runnable, pending, deposited, payDays, owed] = await Promise.all([
+  const soldPackage = q.package ?? q.prefix;
+  const [rows, total, outstanding, received, sends, runnable, pending, deposited, payDays, owed, soldRows] = await Promise.all([
     ledger ? ledger.earnings({ by, ...range, ...filter }) : Promise.resolve([]),
     ledger ? ledger.earnings({ by: "total", ...range, ...filter }) : Promise.resolve([]),
     ledger ? ledger.outstanding() : Promise.resolve({ tokens: 0, usd: 0, held: 0 }),
@@ -272,6 +282,7 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
     // What workers are owed is the whole wallet's: read for the unscoped
     // view, and for the wallet's cover whatever the scope.
     ledger && (!scoped || q.wallet) ? ledger.owedToWorkers({ now }) : Promise.resolve({ ...ZERO_OWED }),
+    ledger ? ledger.sold(range).then((r) => (soldPackage ? r.filter((x) => x.package === soldPackage) : r)) : Promise.resolve([]),
   ]);
   // Payouts on their way now: one per worker at most, read a page at a time.
   let outMsat = 0;
@@ -333,16 +344,18 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
       msat: purchased.reduce((n, r) => n + r.msat, 0),
       feeMsat: purchased.reduce((n, r) => n + r.feeMsat, 0),
     },
+    sold: soldView(soldRows),
     pending,
   };
   if (!q.wallet) return out;
 
-  // The wallet, beside the books: everything received and added by hand,
-  // less every send and its fees, and less what is still out, all time.
-  const [info, lifeIn, lifeAdded, lifeOut, rate, balance, allPending] = await Promise.all([
+  // The wallet, beside the books: everything received, added by hand and
+  // sold, less every send and its fees, and less what is still out, all time.
+  const [info, lifeIn, lifeAdded, lifeSold, lifeOut, rate, balance, allPending] = await Promise.all([
     deps.walletInfo ? deps.walletInfo() : Promise.resolve({ provider: null, receive: false, pay: false } as WalletInfo),
     ledger ? ledger.received() : Promise.resolve([]),
     ledger ? ledger.deposited() : Promise.resolve([]),
+    ledger ? ledger.sold() : Promise.resolve([]),
     ledger ? ledger.withdrawn() : Promise.resolve([]),
     deps.usdPerBtc ? deps.usdPerBtc().catch(() => undefined) : Promise.resolve(undefined),
     readBalance(deps.lightning?.(), deps.balanceMs ?? 5_000),
@@ -350,7 +363,11 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
   ]);
   const pendingMsat = allPending.reduce((n, p) => n + p.msat, 0);
   const expectedMsat =
-    lifeIn.reduce((n, r) => n + r.msat, 0) + lifeAdded.reduce((n, r) => n + r.msat, 0) - lifeOut.reduce((n, r) => n + r.msat + r.feeMsat, 0) - pendingMsat;
+    lifeIn.reduce((n, r) => n + r.msat, 0) +
+    lifeAdded.reduce((n, r) => n + r.msat, 0) +
+    lifeSold.reduce((n, r) => n + r.msat, 0) -
+    lifeOut.reduce((n, r) => n + r.msat + r.feeMsat, 0) -
+    pendingMsat;
   const wallet: WalletView = { ...info, expectedMsat, pendingMsat, ...(rate ? { rate } : {}), owedToWorkersMsat: owed.owedMsat };
   if ("msat" in balance) {
     wallet.balance = { msat: balance.msat, sats: Math.floor(balance.msat / 1000), ...(rate ? { usd: Math.round((balance.msat / 1000 / 100_000_000) * rate * 100) / 100 } : {}) };
@@ -358,6 +375,28 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
     wallet.coverMsat = balance.msat - owed.owedMsat;
   } else wallet.error = balance.error;
   return { ...out, wallet };
+}
+
+/** Booked sales in the range: in total, by day, and by package (most sats first). */
+function soldView(rows: SoldRow[]): EarningsView["sold"] {
+  const days = new Map<string, { day: string; count: number; msat: number }>();
+  const packages = new Map<string, { package: string; count: number; msat: number }>();
+  for (const r of rows) {
+    const d = days.get(r.day) ?? { day: r.day, count: 0, msat: 0 };
+    d.count += r.count;
+    d.msat += r.msat;
+    days.set(r.day, d);
+    const p = packages.get(r.package) ?? { package: r.package, count: 0, msat: 0 };
+    p.count += r.count;
+    p.msat += r.msat;
+    packages.set(r.package, p);
+  }
+  return {
+    count: rows.reduce((n, r) => n + r.count, 0),
+    msat: rows.reduce((n, r) => n + r.msat, 0),
+    days: [...days.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)),
+    packages: [...packages.values()].sort((a, b) => b.msat - a.msat || (a.package < b.package ? -1 : 1)),
+  };
 }
 
 /** `pay_daily`'s rows in the range, by day (every task type summed), and

@@ -74,9 +74,10 @@ export const EARNINGS_ROUTES = /^\/(earnings|remote\/credit|remote\/purchases)(\
 
 /** What the `selling/*` door reaches (strut/selling): the public view's
  *  record (`/public-view`), what one workflow anyone may run reaches and
- *  costs (`/public-view/runnable`), and the workflows to pick from
- *  (`/workflows`, the list alone). */
-export const SELLING_ROUTES = /^\/(public-view(\/runnable)?|workflows)(\?|$)/;
+ *  costs (`/public-view/runnable`), the workflows to pick from
+ *  (`/workflows`, the list alone), and the public packages' prices
+ *  (`/packages/prices`). */
+export const SELLING_ROUTES = /^\/(public-view(\/runnable)?|workflows|packages\/prices)(\?|$)/;
 
 /** A route's answer, or its refusal as an error (its `code` first). */
 export function bodyOrThrow(a: DoorAnswer): Record<string, unknown> {

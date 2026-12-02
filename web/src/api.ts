@@ -3497,6 +3497,8 @@ export interface EarningsView {
   purchases: { count: number; msat: number; feeMsat: number };
   /** Sats an admin added to the wallet by hand (Add sats): never credit, never earnings. */
   deposited: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }> };
+  /** Public packages sold for their price in sats, in the range. */
+  sold?: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }>; packages: Array<{ package: string; count: number; msat: number }> };
   pending: PendingWithdrawal[];
   wallet?: WalletInfo & {
     balance?: { msat: number; sats: number; usd?: number };
