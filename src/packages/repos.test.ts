@@ -344,6 +344,62 @@ describe("a repo", () => {
     assert.ok(await strut.workspace.getWorkflowMetadata("acme/made/hello"));
   });
 
+  it("lists the GitHub forks of a repository that the person's token can push to", async () => {
+    await strut.close?.();
+    const asked: string[] = [];
+    const answer = (status: number, body: unknown) => ({ status, ok: status < 400, headers: {}, body });
+    const http = async (at: string, init?: { headers?: Record<string, string> }) => {
+      asked.push(`${at.replace("https://api.github.com", "")} ${init?.headers?.["authorization"] ?? "no token"}`);
+      if (at.includes("/repos/acme/moon/forks")) {
+        return answer(200, [
+          { full_name: "me/moon", permissions: { push: true } },
+          { full_name: "stranger/moon", permissions: { push: false } },
+          // The list says nothing of these two: each is asked about itself.
+          { full_name: "team/moon" },
+          { full_name: "gone/moon" },
+          { full_name: "not a name", permissions: { push: true } },
+        ]);
+      }
+      if (at.endsWith("/repos/team/moon")) return answer(200, { permissions: { push: true } });
+      if (at.endsWith("/repos/gone/moon")) return answer(404, { message: "Not Found" });
+      return answer(500, {});
+    };
+    strut = await boot(join(root, "ws"), { services: { http } });
+    const forks = async (url: string) => (await req(`/packages/repos/forks?url=${encodeURIComponent(url)}`)).json();
+
+    // With no token nothing is asked of GitHub: there is no one to ask as.
+    assert.deepEqual(await forks("https://github.com/acme/moon"), { forks: [] });
+    assert.deepEqual(asked, []);
+
+    assert.equal((await req("/secrets/GITHUB_TOKEN", json({ value: TOKEN }, "PUT"))).status, 200);
+    // By the ref a package is installed from: the folder goes with each fork, as Open takes it.
+    assert.deepEqual(await forks("git+https://github.com/acme/moon@main#packages/moon"), {
+      forks: [
+        { name: "me/moon", url: "https://github.com/me/moon", path: "packages/moon" },
+        { name: "team/moon", url: "https://github.com/team/moon", path: "packages/moon" },
+      ],
+    });
+    assert.deepEqual(asked, [
+      `/repos/acme/moon/forks?per_page=100&sort=newest Bearer ${TOKEN}`,
+      `/repos/team/moon Bearer ${TOKEN}`,
+      `/repos/gone/moon Bearer ${TOKEN}`,
+    ]);
+    assert.deepEqual(await forks("https://github.com/acme/moon/"), {
+      forks: [
+        { name: "me/moon", url: "https://github.com/me/moon" },
+        { name: "team/moon", url: "https://github.com/team/moon" },
+      ],
+    });
+
+    // Another host has no forks to list; GitHub not answering is no forks, never a refusal.
+    asked.length = 0;
+    assert.deepEqual(await forks("https://gitlab.com/acme/moon"), { forks: [] });
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await forks("https://github.com/acme/other"), { forks: [] });
+    assert.equal((await req("/packages/repos/forks")).status, 400);
+    assert.equal((await req(`/packages/repos/forks?url=${encodeURIComponent("not a repository")}`)).status, 400);
+  });
+
   it("never writes, logs or answers with the token", async () => {
     // The repository is on "github.com", whose token is GITHUB_TOKEN: its
     // git reads the local remote, and GitHub's GET /user answers for it.

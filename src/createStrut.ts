@@ -6215,6 +6215,19 @@ export async function createStrut<TServices = unknown>(
       return repoError(c, err);
     }
   });
+  // The forks of a repository this person can push to (github.com, their
+  // own token): what an install offers beside the package, for a person who
+  // means to change it. Open takes a fork's `url` (and `path`) as it is.
+  app.get("/packages/repos/forks", async (c) => {
+    const url = c.req.query("url");
+    if (!url) return c.json({ error: "url is the repository (https://github.com/acme/moonlander), or the git+ ref a package is installed from" }, 400);
+    const actor = await resolveActor(c);
+    try {
+      return c.json({ forks: await repos.forks(url, actor ? { actor } : {}) });
+    } catch (err) {
+      return repoError(c, err);
+    }
+  });
   app.post("/packages/repos/create", async (c) => {
     if (registryWasInjected) return c.json({ error: "Creating a repo is disabled when the registry is provided at construction time" }, 409);
     const { url, branch, path, tokenSecret, ...rest } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);

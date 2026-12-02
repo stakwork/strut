@@ -118,6 +118,16 @@ export interface RepoView extends RepoRecord {
   conflict?: string[];
 }
 
+/** A GitHub fork of a repository that a person can push to (`Repos.forks`). */
+export interface RepoFork {
+  /** `owner/name`. */
+  name: string;
+  /** Its address, as Open takes it. */
+  url: string;
+  /** The package's folder, when the repository asked about named one. */
+  path?: string;
+}
+
 export interface ReposDeps {
   dataDir: string;
   cache: PackageCache;
@@ -221,6 +231,9 @@ export interface Repos {
   list(): Promise<RepoView[]>;
   get(pkg: string): Promise<RepoView | undefined>;
   open(input: OpenInput): Promise<RepoView & { install: InstallResult }>;
+  /** The GitHub forks of a repository (its address, or the `git+` ref a
+   *  package is installed from) that the actor's own token can push to. */
+  forks(url: string, opts?: { actor?: string }): Promise<RepoFork[]>;
   create(input: CreateInput): Promise<RepoView & { install: InstallResult; originals: RepoItem[] }>;
   diff(pkg: string): Promise<RepoDiff>;
   commit(pkg: string, input: CommitInput): Promise<CommitResult>;
@@ -327,6 +340,54 @@ export function createRepos(deps: ReposDeps): Repos {
       return typeof parent === "string" && GITHUB_REPO.test(parent) ? parent : undefined;
     } catch {
       return undefined;
+    }
+  };
+
+  /** How many forks are asked about one by one, where the list does not say who can push. */
+  const FORKS_ASKED = 10;
+  /** The GitHub forks of a repository the actor's own token can push to,
+   *  newest first: what a person opens in place of a package they mean to
+   *  change, since a fork's Commit sends its pull request to the repository
+   *  it was forked from. GitHub says who can push (`permissions.push`, in
+   *  the list, or on the fork itself where the list leaves it out). None
+   *  with no token, off github.com, or when GitHub does not answer: this
+   *  offers a fork, it never refuses an install. */
+  const forks = async (url: string, actor: string | undefined): Promise<RepoFork[]> => {
+    const asked = parseGitRef(url.startsWith("git+") ? url : `git+${url.trim().replace(/\/+$/, "")}`);
+    if (typeof asked === "string") throw refusal("package_source_invalid", asked);
+    const { repo } = asked;
+    const http = deps.http;
+    if (repo.host !== "github.com" || !http) return [];
+    const { auth } = await authOf(repo.url, actor);
+    if (!auth) return [];
+    const read = (path: string) =>
+      http(`https://api.github.com/repos/${path}`, {
+        headers: { authorization: `Bearer ${auth.token}`, accept: "application/vnd.github+json", "user-agent": "strut" },
+        timeout: 30_000,
+      });
+    const canPush = (body: unknown): boolean | undefined => {
+      const permissions = (body as { permissions?: { push?: unknown } } | undefined)?.permissions;
+      return permissions ? permissions.push === true : undefined;
+    };
+    try {
+      const res = await read(`${repo.owner}/${repo.name}/forks?per_page=100&sort=newest`);
+      const listed = res.ok && Array.isArray(res.body) ? (res.body as unknown[]) : [];
+      const out: RepoFork[] = [];
+      let asks = 0;
+      for (const fork of listed) {
+        const name = (fork as { full_name?: unknown } | undefined)?.full_name;
+        if (typeof name !== "string" || !GITHUB_REPO.test(name)) continue;
+        let push = canPush(fork);
+        if (push === undefined && asks < FORKS_ASKED) {
+          asks += 1;
+          const one = await read(name);
+          push = one.ok ? canPush(one.body) : false;
+        }
+        if (push) out.push({ name, url: `https://github.com/${name}`, ...(asked.path ? { path: asked.path } : {}) });
+      }
+      return out;
+    } catch {
+      return [];
     }
   };
 
@@ -637,6 +698,7 @@ export function createRepos(deps: ReposDeps): Repos {
     async list() {
       return Promise.all((await readAll()).map(view));
     },
+    forks: (url, opts = {}) => forks(url, opts.actor),
     async get(pkg) {
       const rec = (await readAll()).find((r) => r.package === pkg);
       return rec ? view(rec) : undefined;
