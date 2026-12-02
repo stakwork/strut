@@ -66,6 +66,39 @@ export function prPill(state: PrStatus["state"] | string | undefined): { label: 
   }
 }
 
+/** Tailwind text color class for a PR icon matching GitHub's PR state colors:
+ *  open = green, merged = purple, closed = red, draft / unknown = grey. */
+export function prIconColor(state: PrStatus["state"] | string | undefined): string {
+  switch (state) {
+    case "open":
+      return "text-emerald-600 dark:text-emerald-400";
+    case "merged":
+      return "text-violet-600 dark:text-violet-400";
+    case "closed":
+      return "text-rose-600 dark:text-rose-400";
+    case "draft":
+    default:
+      return "text-muted-foreground";
+  }
+}
+
+const PR_STATE_RANK: Record<string, number> = { open: 4, draft: 3, merged: 2, closed: 1 };
+
+/** Representative state for a list of PRs (e.g. a sidebar row with several):
+ *  open > draft > merged > closed; undefined when none has a known state. */
+export function prSummaryState(states: readonly (PrStatus["state"] | string | undefined)[]): PrStatus["state"] | undefined {
+  let best: PrStatus["state"] | undefined;
+  let bestRank = 0;
+  for (const s of states) {
+    const r = s ? (PR_STATE_RANK[s] ?? 0) : 0;
+    if (r > bestRank) {
+      bestRank = r;
+      best = s as PrStatus["state"];
+    }
+  }
+  return best;
+}
+
 /** "2 of 3 checks passed", "1 failed", "running"; "" with none. */
 export function checksLine(c: PrStatus["counts"]): string {
   if (!c.total) return "";
