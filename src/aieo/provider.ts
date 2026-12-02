@@ -10,7 +10,7 @@ import { Logger } from "./logger.js";
 import { createOpenRouter, OpenRouterChatSettings } from "@openrouter/ai-sdk-provider";
 import { env } from "./env.js";
 
-export type Provider = "anthropic" | "google" | "openai" | "openrouter" | "xai" | "maple" | "numes" | "tokenfactory";
+export type Provider = "anthropic" | "google" | "openai" | "openrouter" | "xai" | "maple" | "numes" | "tokenfactory" | "custom";
 
 /**
  * Optional LLM gateway URL (e.g. Bifrost: https://github.com/maximhq/bifrost,
@@ -43,6 +43,7 @@ export const GATEWAY_PATHS: Record<Provider, string> = {
   maple: "/openai/v1",
   numes: "/openai/v1",
   tokenfactory: "/openai/v1",
+  custom: "/openai/v1",
 };
 
 /**
@@ -55,6 +56,8 @@ const ENDPOINT_PATHS: Partial<Record<Provider, string>> = {
   maple: "/v1",
   numes: "/api/v1",
   tokenfactory: "/v1",
+  // The person gives the full URL, version path and all.
+  custom: "",
 };
 
 export function getGatewayBaseURL(provider: Provider | string): string | undefined {
@@ -175,10 +178,11 @@ export const PROVIDERS: Provider[] = [
   "maple",
   "numes",
   "tokenfactory",
+  "custom",
 ];
 
 // shortcuts to latest models
-export type ModelName = "sonnet" | "opus" | "haiku" | "argon" | "carbon" | "neon" | "hydrogen" | "gpt" | "kimi" | "glm" | "grok" | "maple" | "numes" | "tokenfactory";
+export type ModelName = "sonnet" | "opus" | "haiku" | "argon" | "carbon" | "neon" | "hydrogen" | "gpt" | "kimi" | "glm" | "grok" | "maple" | "numes" | "tokenfactory" | "custom";
 
 type ModelId = string;
 
@@ -221,6 +225,9 @@ export const MODELS: Record<Provider, Partial<Record<ModelName, ModelId>>> = {
   tokenfactory: {
     tokenfactory: "glm-5.3",
   },
+  // Any OpenAI-compatible endpoint (CUSTOM_BASE_URL): the model id is the
+  // caller's ("custom/mistral-large-latest"), there is no alias.
+  custom: {},
 };
 
 export const DEFAULT_MODELS: Record<Provider, string> = {
@@ -233,6 +240,7 @@ export const DEFAULT_MODELS: Record<Provider, string> = {
   maple: MODELS.maple.maple!,
   numes: MODELS.numes.numes!,
   tokenfactory: MODELS.tokenfactory.tokenfactory!,
+  custom: "",
 };
 
 // Light/cheap models for batch operations (descriptions, learnings, etc.)
@@ -245,6 +253,7 @@ const LIGHT_MODELS: Record<Provider, string> = {
   maple: "gemma4-31b",
   numes: "z-ai/glm-5.3-flash",
   tokenfactory: "minimax-m3.1-flash",
+  custom: "",
 };
 
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -663,6 +672,8 @@ export function getProviderForModel(modelName?: ModelName | string): Provider {
       return "numes";
     case "tokenfactory":
       return "tokenfactory";
+    case "custom":
+      return "custom";
     // Full model IDs
     case "claude-sonnet-5-5":
     case "claude-sonnet-5":
@@ -740,6 +751,7 @@ export const API_KEY_ENV: Record<Provider, string> = {
   maple: "MAPLE_API_KEY",
   numes: "NUMES_API_KEY",
   tokenfactory: "TOKENFACTORY_API_KEY",
+  custom: "CUSTOM_API_KEY",
 };
 
 /**
@@ -753,6 +765,7 @@ export const BASE_URL_ENV: Partial<Record<Provider, string>> = {
   maple: "MAPLE_BASE_URL",
   numes: "NUMES_BASE_URL",
   tokenfactory: "TOKENFACTORY_BASE_URL",
+  custom: "CUSTOM_BASE_URL",
 };
 export const DEFAULT_BASE_URLS: Partial<Record<Provider, string>> = {
   maple: "http://localhost:8080/v1",
@@ -1124,6 +1137,12 @@ function connect(provider: Provider | string, opts?: string | GetModelOptions): 
   const ownBaseUrl = !routed && BASE_URL_ENV[provider as Provider]
     ? normalizeApiKey(opts?.endpoint) ?? normalizeApiKey(env[BASE_URL_ENV[provider as Provider]!]) ?? DEFAULT_BASE_URLS[provider as Provider]
     : undefined;
+  if (provider === "custom" && !routed && !ownBaseUrl) {
+    throw new Error(`The custom provider needs an endpoint: set ${BASE_URL_ENV.custom} (or pass endpoint / a gateway baseUrl)`);
+  }
+  if (provider === "custom" && !modelId) {
+    throw new Error(`The custom provider needs a model id: "custom/<model>"`);
+  }
   const baseURL = opts?.baseUrl
     ? gatewayUrlFor(provider, opts.baseUrl)
     : ownBaseUrl
@@ -1276,7 +1295,8 @@ export function getModel(
     }
     case "maple":
     case "numes":
-    case "tokenfactory": {
+    case "tokenfactory":
+    case "custom": {
       // Chat Completions (`.chat`): neither Maple's proxy, Numes nor Token
       // Factory speaks the Responses API, which is what `createOpenAI()(id)`
       // calls. The model's provider stays "openai.chat", so a host that
@@ -1582,6 +1602,8 @@ const DEFAULT_CONTEXT_LIMITS: Record<Provider, number> = {
   numes: 131_072,
   // An unlisted Token Factory model: its smallest listed (qwen3.8-27b).
   tokenfactory: 196_608,
+  // Unknown model on an unknown host: the conservative fallback.
+  custom: 128_000,
 };
 
 // Conservative fallback if both model and provider lookups miss
@@ -1649,6 +1671,11 @@ const TOKEN_PRICING: Record<Provider, TokenPricing> = {
   tokenfactory: {
     inputTokenPrice: 0.6,
     outputTokenPrice: 2.4,
+  },
+  // The host's own bill: its rates are unknown here.
+  custom: {
+    inputTokenPrice: 0,
+    outputTokenPrice: 0,
   },
 };
 
@@ -2062,6 +2089,8 @@ export function getProviderOptions(
       // serving the call takes, so none and high are sent as they are.
       if (!thinkingSpeed) return { openai: {} satisfies OpenAIResponsesProviderOptions };
       return { openai: { reasoningEffort: fast ? "none" : "high" } };
+    case "custom":
+      return { openai: {} satisfies OpenAIResponsesProviderOptions };
     case "tokenfactory":
       // Under `openai`, as for Numes. Every model takes any effort, so none
       // and high are sent as they are; a model that always thinks (GLM,
