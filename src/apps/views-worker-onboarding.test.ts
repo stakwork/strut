@@ -1,0 +1,178 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import type { WorkerInfo, WorkerType } from "../../kit/src/index.js";
+import { WORKER_WORDS } from "./views/src/lib/worker-words.js";
+import {
+  formatExpectedSummary,
+  isFirstTimeUser,
+  onboardingSegments,
+  pad2,
+  pickStarterType,
+  practiceBannerText,
+  qualifyingBannerText,
+  typeStepBadge,
+} from "./views/src/lib/worker-onboarding.js";
+
+const en = WORKER_WORDS.en;
+
+function makeType(overrides: Partial<WorkerType> = {}): WorkerType {
+  return {
+    name: "missing-word",
+    title: "Find the missing word",
+    app: "strut/tasks",
+    payMsat: 50_000,
+    qualifying: false,
+    phase: "practicing",
+    practice: { done: 0, need: 2, available: 3 },
+    standing: false,
+    waiting: 0,
+    ...overrides,
+  };
+}
+
+function makeInfo(overrides: Partial<WorkerInfo> = {}): WorkerInfo {
+  return {
+    actor: "p256:worker-1",
+    status: "active",
+    completedTasks: 0,
+    xp: { sats: 0, level: 0, fromSats: 0, toSats: 1000 },
+    balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 },
+    types: [makeType()],
+    ...overrides,
+  };
+}
+
+describe("worker onboarding pure logic", () => {
+  it("isFirstTimeUser triggers only for active level-0 workers with 0 completedTasks", () => {
+    assert.equal(isFirstTimeUser(makeInfo()), true);
+    assert.equal(isFirstTimeUser(makeInfo({ xp: undefined, completedTasks: 0 })), true);
+    assert.equal(isFirstTimeUser(makeInfo({ completedTasks: 1 })), false);
+    assert.equal(isFirstTimeUser(makeInfo({ xp: { sats: 1000, level: 1, fromSats: 1000, toSats: 2500 } })), false);
+    assert.equal(isFirstTimeUser(makeInfo({ status: "suspended" })), false);
+    assert.equal(isFirstTimeUser(makeInfo({ status: "banned" })), false);
+    // Older server omitting completedTasks must not falsely trigger onboarding.
+    assert.equal(isFirstTimeUser({ status: "active", xp: { sats: 0, level: 0, fromSats: 0, toSats: 1000 } }), false);
+  });
+
+  it("pickStarterType picks first open unlocked type with ready practice tests, else qualifying", () => {
+    const locked = makeType({ name: "locked-type", locked: { type: "missing-word" } });
+    const otherApp = makeType({ name: "other-app", app: "acme/custom" });
+    const qualOnly = makeType({
+      name: "qual-only",
+      phase: "qualifying",
+      qualifying: true,
+      practice: undefined,
+      qualify: { done: 0, need: 5 },
+    });
+    const withPractice = makeType({ name: "starter", practice: { done: 0, need: 3, available: 4 } });
+
+    const picked = pickStarterType(
+      makeInfo({ types: [locked, otherApp, qualOnly, withPractice] }),
+      { here: "strut/tasks" },
+    );
+    assert.ok(picked);
+    assert.equal(picked.type.name, "starter");
+    assert.equal(picked.practice, true);
+    assert.equal(picked.total, 3);
+
+    // Fallback to qualifying when no practice tests are available.
+    const fallback = pickStarterType(
+      makeInfo({ types: [locked, otherApp, qualOnly] }),
+      { here: "strut/tasks" },
+    );
+    assert.ok(fallback);
+    assert.equal(fallback.type.name, "qual-only");
+    assert.equal(fallback.practice, false);
+    assert.equal(fallback.total, 5);
+
+    // None eligible when all types are already qualified without practice.
+    const none = pickStarterType(
+      makeInfo({ types: [makeType({ phase: "qualified", practice: undefined, qualifying: false })] }),
+      { here: "strut/tasks" },
+    );
+    assert.equal(none, undefined);
+  });
+
+  it("onboardingSegments & pad2 compute segmented progress cleanly", () => {
+    assert.deepEqual(onboardingSegments(3, "welcome", 0), { segments: 4, filled: 1, current: 1 });
+    assert.deepEqual(onboardingSegments(3, "task", 0), { segments: 4, filled: 2, current: 1 });
+    assert.deepEqual(onboardingSegments(3, "result", 1), { segments: 4, filled: 2, current: 2 });
+    assert.deepEqual(onboardingSegments(3, "task", 2), { segments: 4, filled: 4, current: 3 });
+    assert.deepEqual(onboardingSegments(15, "task", 0).segments, 10);
+    assert.equal(pad2(1), "01");
+    assert.equal(pad2(12), "12");
+  });
+
+  it("typeStepBadge derives Learn, Practice X/Y, Test X/Y, Earning, and Locked badges", () => {
+    // Unseen intro + practicing 0/3 => Learn
+    assert.deepEqual(
+      typeStepBadge(makeType({ intro: "Look closely.", practice: { done: 0, need: 3, available: 3 } }), en, { seenIntro: false }),
+      { label: "Learn", tone: "accent" },
+    );
+    // Seen intro + practicing 2/3 => Practice 2/3
+    assert.deepEqual(
+      typeStepBadge(makeType({ intro: "Look closely.", practice: { done: 2, need: 3, available: 3 } }), en, { seenIntro: true }),
+      { label: "Practice 2/3", tone: "accent" },
+    );
+    // Qualifying 4/10 => Test 4/10
+    assert.deepEqual(
+      typeStepBadge(makeType({ phase: "qualifying", qualifying: true, qualify: { done: 4, need: 10 } }), en),
+      { label: "Test 4/10", tone: "accent" },
+    );
+    // Qualified => Earning
+    assert.deepEqual(
+      typeStepBadge(makeType({ phase: "qualified", qualifying: false }), en),
+      { label: "Earning", tone: "done" },
+    );
+    // Locked => Locked: qualify on <Type> first
+    assert.deepEqual(
+      typeStepBadge(
+        makeType({ locked: { type: "basics", title: "Basics" } }),
+        en,
+        { labelOfType: (_n, title) => (typeof title === "string" ? title : "Basics") },
+      ),
+      { label: "Locked: qualify on Basics first", tone: "locked" },
+    );
+    // Older server without phase => undefined
+    assert.equal(typeStepBadge(makeType({ phase: undefined }), en), undefined);
+  });
+
+  it("qualifyingBannerText and practiceBannerText format banners accurately", () => {
+    assert.equal(
+      qualifyingBannerText(
+        makeType({ phase: "qualifying", qualifying: true, qualify: { done: 3, need: 10 }, payOn: "ok", payMsat: 50_000 }),
+        en,
+      ),
+      "Test 4 of 10 · paid if right",
+    );
+    assert.equal(
+      qualifyingBannerText(
+        makeType({ phase: "qualifying", qualifying: true, qualify: { done: 3, need: 10 }, payOn: undefined, payMsat: 50_000 }),
+        en,
+      ),
+      "Test 4 of 10",
+    );
+    assert.equal(
+      qualifyingBannerText(
+        makeType({ phase: "qualifying", qualifying: true, qualify: { done: 3, need: 10 }, payOn: "ok", payMsat: 0 }),
+        en,
+      ),
+      "Test 4 of 10",
+    );
+    assert.equal(qualifyingBannerText(makeType({ phase: "qualified" }), en), undefined);
+    assert.equal(
+      practiceBannerText(makeType({ practice: { done: 1, need: 3, available: 3 } }), en),
+      "Practice · 2 of 3",
+    );
+  });
+
+  it("formatExpectedSummary handles primitives, arrays, single-key and multi-key objects", () => {
+    assert.equal(formatExpectedSummary("remembered", en), "remembered");
+    assert.equal(formatExpectedSummary(true, en), "Yes");
+    assert.equal(formatExpectedSummary(false, en), "No");
+    assert.equal(formatExpectedSummary({ word: "remembered" }, en), "remembered");
+    assert.equal(formatExpectedSummary({ match: true, count: 2 }, en), "match: Yes · count: 2");
+    assert.equal(formatExpectedSummary(["a", "b"], en), "a, b");
+    assert.equal(formatExpectedSummary(undefined, en), undefined);
+  });
+});
