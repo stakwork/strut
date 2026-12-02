@@ -160,8 +160,14 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
   (`unblockable-browser · Chromium 142`, read once per run). It rides on
   the steps' outputs (`screenshot`, `capture`, `verify`, `walkthrough`,
   `app/look`), the image's `job.update` (`detail.browser`), and a
-  walkthrough's manifest and updates (one browser per recording). Which
-  browser a run's page is on is decided at run time (`RunBrowser`), and a
+  walkthrough's manifest and updates (one browser per recording). The PNG
+  carries it too, so a viewer that holds only the file shows it: an `iTXt`
+  chunk under PNG's own keyword `Source`, right after the header
+  (`withSource`; UTF-8, which every decoder reads — libvips garbles a
+  Latin-1 `tEXt`), on every shot and walkthrough frame. strut/views reads
+  it (`pngSource`) and ZoomImage shows it beside the size, which is how
+  Jamie's image card says it; the walkthrough player shows the manifest's
+  beside the host. Which browser a run's page is on is decided at run time (`RunBrowser`), and a
   check or a walkthrough is always strut's own, so nothing else on the
   record says. A host's own browser that passes nothing adds nothing. In a job's directory,
   shots, walkthroughs and captcha rounds are written at their real paths,

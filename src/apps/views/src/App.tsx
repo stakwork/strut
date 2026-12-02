@@ -464,6 +464,7 @@ const ENTRIES: Entry[] = [
         <ArtifactView workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" />
         <ArtifactView workflow={WORKFLOW} runId={RUN_ID} path="memo.html" />
         <ArtifactView workflow={WORKFLOW} runId={RUN_ID} path="/artifacts/1790000000100/chart.svg" />
+        <ArtifactView workflow={WORKFLOW} runId={RUN_ID} path="shots/001.png" />
         <div className="flex flex-col gap-4">
           <ArtifactView workflow={WORKFLOW} runId={RUN_ID} path="notes.txt" />
           <ArtifactView workflow={WORKFLOW} runId={RUN_ID} path="report.pdf" />

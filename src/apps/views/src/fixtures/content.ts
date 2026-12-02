@@ -21,6 +21,10 @@ const CHART = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="240" 
 
 const svgFile = (path: string, svg: string): RunFile => ({ path, mediaType: "image/svg+xml", bytes: svg.length, base64: b64(svg) });
 
+/** A screenshot as strut saves one: a PNG naming the browser that took it as its `Source` (src/browser/shot.ts). */
+const SHOT_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAMAAACu2siZAAAAJWlUWHRTb3VyY2UAAAAAAFBsYXl3cmlnaHQgwrcgQ2hyb21pdW0gMTU21z38ugAAAIFQTFRFDxcq3OTs5erw3uXt5+vx4Obu4+nv////8fX54ujw6Ozy1t7o1N3nz9jj7/L26/D23OTr8PT4/f7+3uTs/f3+6OzxusDL3OPs6O3y7PD22N7nFRwwJS4/aW9+s7rEFBsv8PP25+zx3ePsanGAu8HManB/2d/otLvFtbzG19zlsrnDYV0U1QAAAAlwSFlzAAALEwAACxMBAJqcGAAAAftJREFUeNrt2+lOwkAAhVF2hmkp+yKrioD6/g8o0Zj0l0mpoUlzvkc4aUPDzG00JEmSJEmSJEmqqO3pehk8sMv1vK2T3+5t8PCWuxo9fxX43QTr8wyeBpW0rw3gezWAh9oAbqoB3AAs14dX2Cv809mPSMnPmGUlnzHHGn1IL31Il+u4Pzz0l2TzuT82JEmSJEmSJEnS3/VVKoAAAQIEKIAAAQIUQIAAAQogQIAABRAgQIACCBAgQAGsBnCexY46MZvfB7gYJuOmmuNkGO8BnKVPQd+N0llxwEU6IffbJI1FAedDz1/+GRxOCwJmCbV8yXNBwJdXaPlWsSBgqw0tX7sFECBAgAABAgQIECBAgAABAgQIEGB9ARcraPnG0V/6pUqywodKI2qhxKFSPzrWDLljzfU9B+uewTIH67dn8Ha1o6vu7WrH+r7LRdMs9tSL2dT1NvcDAQIUQIAAAQogQDsROxE7ETsROxE7ETsROxE7kWAn4mYCQIAAAQIECBAgQIAAAQIECBAgQIB2IsFOJNiJBDsRBTsROxE7ETsRAQQIEKAAAgQIUADtROxE7ET8nWUnYidiJ2InEuxEHKy7mQAQIECAAAECBAgQIECAAAECBAgQoJ1IsBMJdiLBTiTYichOxE7ETsT9QAEECBCgAAIECFAAAQIEKID/0RefdpprWNJCuQAAAABJRU5ErkJggg==";
+
 export const FILES: Record<string, RunFile> = {
   "report.md": {
     path: "report.md",
@@ -62,6 +66,7 @@ export const FILES: Record<string, RunFile> = {
       "</body></html>",
     ].join("\n"),
   },
+  "shots/001.png": { path: "shots/001.png", mediaType: "image/png", bytes: 775, base64: SHOT_PNG },
   "notes.txt": { path: "notes.txt", mediaType: "text/plain", bytes: 64, text: "walk depth 2 · 6 nodes read · 1 node written\nchild run summarize 1790000000500" },
   "report.pdf": { path: "report.pdf", mediaType: "application/pdf", bytes: 48_213, base64: "" },
   "walkthrough/walkthrough.json": {
@@ -71,6 +76,7 @@ export const FILES: Record<string, RunFile> = {
     text: JSON.stringify({
       title: "Settings page",
       url: "https://app.example.org/settings",
+      browser: "Playwright · Chromium 156",
       status: "done",
       frames: [
         { file: "frame-1.svg", caption: "Open the settings page", pageUrl: "https://app.example.org/settings" },
