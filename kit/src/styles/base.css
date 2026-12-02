@@ -102,12 +102,13 @@
 }
 
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  /* Every size scales with the host's radius so a square brand (`0`) is
+     square at every size and the scale stays monotonic; at the default
+     0.625rem these match shadcn's 6px/8px/10px/14px and Tailwind's 1rem/1.5rem. */
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  /* Tailwind's own 1rem and 1.5rem at the default radius, scaled with the
-     host's: a square brand's big cards are square too. */
+  --radius-xl: calc(var(--radius) * 1.4);
   --radius-2xl: calc(var(--radius) * 1.6);
   --radius-3xl: calc(var(--radius) * 2.4);
   --color-background: var(--background);

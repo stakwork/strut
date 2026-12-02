@@ -4962,7 +4962,8 @@ html.solo-light .app-solo {
   --solo-border: var(--color-border-primary, #e5e5e5);
 }
 .app-solo > .empty,
-.app-solo .app-host-overlay:not(.is-error) {
+.app-solo .app-host-overlay:not(.is-error),
+.app-solo .app-host.light .app-host-overlay:not(.is-error) {
   color: var(--solo-muted);
   font-size: 14px;
 }
@@ -4973,7 +4974,9 @@ html.solo-light .app-solo {
   justify-content: center;
 }
 .app-solo .app-host,
-.app-solo .app-host-overlay { background: var(--solo-bg); }
+.app-solo .app-host.light,
+.app-solo .app-host-overlay,
+.app-solo .app-host.light .app-host-overlay { background: var(--solo-bg); }
 /* A visitor's page opened from another app of the public view (`&back=`,
    components/SoloApp.tsx): a slim Back bar over the app, the app under it. */
 .app-solo.has-back {

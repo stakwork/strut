@@ -22,12 +22,15 @@ describe("the base stylesheet", () => {
   });
 
   it("follows a brand's card, its words in the accent where they read, and its radius at every size", async () => {
-    const css = await compileStyles({ candidates: ["bg-card", "text-brand", "text-success", "rounded-2xl", "rounded-3xl"], kitCandidates: [] });
+    const css = await compileStyles({ candidates: ["bg-card", "text-brand", "text-success", "rounded-sm", "rounded-md", "rounded-xl", "rounded-2xl", "rounded-3xl"], kitCandidates: [] });
     assert.match(css, /--card:\s*var\(--color-background-tertiary,\s*var\(--color-background-primary,/);
     assert.match(css, /--brand:\s*var\(--foreground\)/);
     assert.match(css, /\[data-brand-text\]\s*\{\s*--brand:\s*var\(--primary\)/);
     assert.match(css, /\.text-brand\s*\{[^}]*color:\s*var\(--brand\)/);
     assert.match(css, /\.text-success\s*\{[^}]*color:\s*var\(--success\)/);
+    assert.match(css, /\.rounded-sm\s*\{[^}]*border-radius:\s*calc\(var\(--radius\)\s*\*\s*0?\.6\)/);
+    assert.match(css, /\.rounded-md\s*\{[^}]*border-radius:\s*calc\(var\(--radius\)\s*\*\s*0?\.8\)/);
+    assert.match(css, /\.rounded-xl\s*\{[^}]*border-radius:\s*calc\(var\(--radius\)\s*\*\s*1\.4\)/);
     assert.match(css, /\.rounded-2xl\s*\{[^}]*border-radius:\s*calc\(var\(--radius\)\s*\*\s*1\.6\)/);
     assert.match(css, /\.rounded-3xl\s*\{[^}]*border-radius:\s*calc\(var\(--radius\)\s*\*\s*2\.4\)/);
   });
