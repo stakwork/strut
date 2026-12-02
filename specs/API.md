@@ -3385,19 +3385,20 @@ or a peer's, published before the brand or after. No app is rebuilt: a
 change shows the next time a page loads.
 
 ```
-GET /brand          any credential
-PUT /brand          full scope: { name?, color?, colorDark?, radius?, font?, palette?, scheme? }
-GET /public/brand   no credential: { styles } (the look alone, for a visitor's page)
+GET /brand[?app=]         any credential
+PUT /brand                full scope: { name?, color?, colorDark?, radius?, font?, palette?, scheme?, unbranded? }
+GET /public/brand[?app=]  no credential: { styles } (the look alone, for a visitor's page)
 ```
 
-A visitor's page has no credential, so strut's host reads `GET /public/brand`
-for it (`cache-control: public, max-age=60`) and sends it the same styles.
+A visitor's page has no credential, so strut's host reads `GET /public/brand?app=<name>`
+for it (`cache-control: public, max-age=60`) and sends it the same styles
+(without exposing `unbranded`).
 The host draws its own frame around an app alone (`?solo=1`: the loading
 screen, the Back bar) in the brand's font, on the palette's background (the
 kit's neutral surface without one), so the page reads as one from its first
 paint.
 
-Both answer `{ brand, styles }`. `PUT` replaces the whole brand: a field
+Both `/brand` routes answer `{ brand, styles }`. `PUT` replaces the whole brand: a field
 left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 400 with `error` on a bad field, and nothing changes. Kept in
 `<dataDir>/brand.json`, so it moves and is backed up with the data.
@@ -3411,6 +3412,7 @@ left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 | `font` | a font-family list (`"Avenir Next", system-ui, sans-serif`). An app's page loads no font from the network, so only fonts the viewer's machine has render | `--font-sans` |
 | `palette` | the page's colors, `{ light?, dark? }`, each `{ background?, muted?, card?, text?, textMuted?, border?, success?, warning?, danger? }` in `#rrggbb`. A theme or color left out keeps the kit's | `background` → `--color-background-primary`; `muted` (a choice to tap, a quiet fill) → `--color-background-secondary`; `card` → `--color-background-tertiary` (`muted` without one); `text` → `--color-text-primary`; `textMuted` → `--color-text-secondary`; `border` → `--color-border-primary`; `success` / `warning` / `danger` → `--color-text-success` / `-warning` / `-danger`, in that theme only |
 | `scheme` | `"light"` or `"dark"`: every page in this one theme, whatever its host asks for — a brand whose palette is drawn for one | `styles.scheme`; strut's host hands the page that theme and its variables (`hostContextFor`, web/src/app-host.ts) |
+| `unbranded` | app names that opt out of visual brand styles (colors, palette, radius, font, forced `scheme`); deduped and sorted | `GET /brand?app=` and `GET /public/brand?app=` answer `styles: null` for opted-out apps (stripping any `@...` version/preview suffix). Never exposed on `/public/brand`; `name` still rides in their documents |
 
 `styles` is what a host sends: `{ light: { variables }, dark: { variables }, scheme? }`,
 the standard names only. The MCP Apps client refuses a host context that
@@ -5150,7 +5152,7 @@ a `404`, as if it were not there.
 | `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
 | `GET /public/apps/:name` | one of them |
 | `GET /public/apps/:name/document` | the page: that version's `dist/index.html` with a VISITOR's identity in `<meta name="strut-app-token">` and `<meta name="strut-public-view" content="1">` beside it |
-| `GET /public/brand` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when none is set. Never the brand's `name` (that rides in each document) |
+| `GET /public/brand[?app=]` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when none is set or `app` is in `unbranded` (stripping any `@...` suffix). Never exposes `brand.name` (that rides in each document) or `unbranded` |
 | `GET /public/join` | a worker invite's page (`text/html`, §22 "Inviting a worker"): static, whatever the record holds, but for the server's name ("‹name› invites you", HTML-escaped; "You're invited" with none, §14.12) and the worker's language: English or Spanish ("‹name› te invita", "Tienes una invitación"), from `?lang=` on the link, else the `join_lang` cookie, else the first tag of `Accept-Language`, else English (`Vary: Accept-Language, Cookie`). The page is an invitation card (the employer's initial, "Invite", the heading, a ticket meta row) with a two-button switcher, "English · Español", top right: a click sets `join_lang` (`Path=/public/join`, a year) and reloads with `?lang=`, the `#` invite kept. Its script reads the invite after `#` — which no browser sends — and on Android links the one "Open in Peel" button to `intent://?<invite>#Intent;scheme=sphinx.chat;package=com.sphinx.peel;S.browser_fallback_url=<the newest APK on stakwork/peel-android's releases, percent-encoded>;end`, and a tap on it also copies `sphinx.chat://?<invite>` to the clipboard, where a Peel installed after it finds the invite; on an iPhone/iPad it shows "Get Peel" (TestFlight) and "Open in Peel" (`peel://join?<invite>`), both copying the same clipboard text; anywhere else it says to open the link on a phone and draws a QR code of its own URL. A CSP allows its own inline script by hash, `/public/join/qrcode.js` and GitHub's release lookup alone |
 | `GET /public/join/qrcode.js` | qrcode-generator's browser build, for that page |
 

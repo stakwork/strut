@@ -185,10 +185,10 @@ export function AppHost(props: {
     setState({ status: "loading" });
     void (async () => {
       try {
-        // This strut's brand, read beside the document (once per page); a
-        // visitor's page reads its look in public. Another server's app is
-        // shown in none: this host's brand is not its.
-        const brand = from ? Promise.resolve(null) : api.getBrandStyles(visitor);
+        // This strut's brand for this app, read beside the document (once per
+        // app on this page); a visitor's page reads its look in public.
+        // Another server's app is shown in none: this host's brand is not its.
+        const brand = from ? Promise.resolve(null) : api.getBrandStyles(visitor, app.name);
         // The version's build.json beside it — what its frame is granted;
         // a visitor's from the public view's listing of the app. Unread, the
         // frame gets what every app gets.
@@ -224,14 +224,14 @@ export function AppHost(props: {
           : undefined;
         const placement = visitor ? createPlacementController(initialState(info?.account)) : undefined;
         if (placement) disposePlacement = () => placement.dispose();
+        const resolvedBrand = await brand;
+        if (cancelled) return;
+        setScheme(resolvedBrand?.scheme);
         conn = await connectAppHost({
           frame,
           ...(placement ? { account: placement, identity: appIdentityOf(html) } : {}),
-          theme,
-          brand: await brand.then((b) => {
-            if (!cancelled) setScheme(b?.scheme);
-            return b;
-          }),
+          theme: props.theme ?? "dark",
+          brand: resolvedBrand,
           ...(visitor ? { visitor: true, visitorApp: { name: app.name, version: app.version, title } } : {}),
           ...(from ? { from } : {}),
           ...(app.peer ? { base: api.peerBase(app.peer) } : {}),

@@ -150,25 +150,25 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
   /** The brand's variables for the theme, on the frame around the app —
    *  the brand's own theme when it holds every page to one (`scheme`). */
   const [brand, setBrand] = useState<Record<string, string> | null>(null);
+  const brandApp = shown?.name ?? props.app;
   useEffect(() => {
     if (from) return;
     let on = true;
-    void api.getBrandStyles(visitor).then((styles) => {
+    void api.getBrandStyles(visitor, brandApp).then((styles) => {
       if (!on) return;
       const theme = styles?.scheme ?? props.theme ?? "dark";
       setBrand(styles?.[theme]?.variables ?? null);
       // index.html picked the page's class from the link before the brand
-      // was read: a brand held to one theme has the last word.
-      if (styles?.scheme) {
-        const html = document.documentElement;
-        html.classList.toggle("solo-light", theme === "light");
-        html.classList.toggle("solo", theme === "dark");
-      }
+      // was read: a brand held to one theme has the last word; an unbranded
+      // app keeps the requested theme.
+      const html = document.documentElement;
+      html.classList.toggle("solo-light", theme === "light");
+      html.classList.toggle("solo", theme === "dark");
     });
     return () => {
       on = false;
     };
-  }, [visitor, from, props.theme]);
+  }, [visitor, from, brandApp, props.theme]);
   const goBack = () => {
     if (history.length > 1) history.back();
     else if (back) location.replace(publicAppHop({ app: back }, shown?.name ?? props.app, location.href, { back: false }) ?? location.href);

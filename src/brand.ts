@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { validateAppName } from "./apps/files.js";
 
 // ── The BRAND (specs/API.md §14.12) ─────────────────────────────────────────
 //
@@ -53,6 +54,9 @@ export interface Brand {
   /** Every page in this one theme, whatever its host asks for: a brand
    *  whose palette is drawn for one. Absent: the host's light or dark. */
   scheme?: Scheme;
+  /** App names that opt out of visual brand styles (colors, palette, radius,
+   *  font, forced scheme). `name` still rides in their documents. */
+  unbranded?: string[];
 }
 
 /** One theme's colors. Each is sent as the MCP Apps variable beside it. */
@@ -103,10 +107,10 @@ export interface BrandStyleSet {
   scheme?: Scheme;
 }
 
-const FIELDS = ["name", "color", "colorDark", "radius", "font", "palette", "scheme"] as const;
+const FIELDS = ["name", "color", "colorDark", "radius", "font", "palette", "scheme", "unbranded"] as const;
 /** The fields that are a look: what `brandStyles` maps. */
 const STYLE_FIELDS = ["color", "colorDark", "radius", "font", "palette", "scheme"] as const;
-const SHAPE = "the brand is { name?, color?, colorDark?, radius?, font?, palette?, scheme? }";
+const SHAPE = "the brand is { name?, color?, colorDark?, radius?, font?, palette?, scheme?, unbranded? }";
 /** Plain text, no control characters. */
 const NAME = /^[^\p{Cc}]{1,60}$/u;
 const HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -125,6 +129,11 @@ export function brandProblem(body: unknown): string | undefined {
     if (v === null || v === "") continue;
     if (k === "palette") {
       const problem = paletteProblem(v);
+      if (problem) return problem;
+      continue;
+    }
+    if (k === "unbranded") {
+      const problem = unbrandedProblem(v);
       if (problem) return problem;
       continue;
     }
@@ -153,6 +162,19 @@ function paletteProblem(v: unknown): string | undefined {
   return undefined;
 }
 
+function unbrandedProblem(v: unknown): string | undefined {
+  if (!Array.isArray(v)) return "unbranded is an array of app names";
+  for (const item of v) {
+    if (typeof item !== "string" || !item.trim()) return "unbranded entries are non-empty app names";
+    try {
+      validateAppName(item.trim());
+    } catch (err) {
+      return err instanceof Error ? err.message : `invalid app name "${item}"`;
+    }
+  }
+  return undefined;
+}
+
 /** The brand as kept: empty fields dropped, a color as lowercase `#rrggbb`. */
 export function normalizeBrand(body: Record<string, unknown>): Brand {
   const out: Brand = {};
@@ -161,6 +183,12 @@ export function normalizeBrand(body: Record<string, unknown>): Brand {
     if (k === "palette") {
       const palette = normalizePalette(v);
       if (palette) out.palette = palette;
+      continue;
+    }
+    if (k === "unbranded") {
+      if (!Array.isArray(v)) continue;
+      const names = [...new Set(v.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))].sort();
+      if (names.length) out.unbranded = names;
       continue;
     }
     if (typeof v !== "string" || !v.trim()) continue;
@@ -184,6 +212,23 @@ function normalizePalette(v: unknown): Brand["palette"] | undefined {
     if (Object.keys(kept).length) out[theme] = kept;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/** Strip any `@...` version or preview suffix from an app name. */
+export function baseAppName(appName: string): string {
+  const at = appName.indexOf("@");
+  return (at === -1 ? appName : appName.slice(0, at)).trim();
+}
+
+/** The variables for one app, or null when the brand sets nothing or the
+ *  app opted out via `brand.unbranded`. Strips any `@...` version/preview
+ *  suffix before matching. */
+export function brandStylesFor(brand: Brand, appName?: string | null): BrandStyleSet | null {
+  if (appName) {
+    const base = baseAppName(appName);
+    if (base && brand.unbranded?.includes(base)) return null;
+  }
+  return brandStyles(brand);
 }
 
 /** The variables for each theme, or null when the brand sets nothing. */
@@ -264,7 +309,11 @@ export async function readBrand(dataDir: string): Promise<Brand> {
 /** Writes the brand; one that sets nothing removes the file. */
 export async function writeBrand(dataDir: string, brand: Brand): Promise<void> {
   const file = join(dataDir, BRAND_FILE);
-  if (!FIELDS.some((k) => brand[k])) {
+  const hasField = FIELDS.some((k) => {
+    const v = brand[k];
+    return Array.isArray(v) ? v.length > 0 : Boolean(v);
+  });
+  if (!hasField) {
     await rm(file, { force: true });
     return;
   }
