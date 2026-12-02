@@ -41,6 +41,7 @@ export default defineStep({
     artifact: z
       .object({ id: z.string(), kind: z.literal("walkthrough"), title: z.string(), path: z.string() })
       .describe("the recording as one of the job's artifacts: list it as given"),
+    browser: z.string().optional().describe("the browser that took the frames, as the manifest says: `Playwright · Chromium 142`"),
     frames: z.array(z.object({ file: z.string(), caption: z.string(), url: z.string() })),
     errors: z.array(z.string()),
     pageUrl: z.string().describe("the page's URL after the steps"),
@@ -48,7 +49,7 @@ export default defineStep({
     failed: z.array(z.string()),
   }),
   async run(cfg, ctx: Ctx) {
-    const { small, path, url, frames, supports, content, failed, errors, pageUrl, title } = await browserOf(ctx).walkthrough(ctx.runId, cfg, shotSinkOf(ctx));
+    const { small, path, url, browser, frames, supports, content, failed, errors, pageUrl, title } = await browserOf(ctx).walkthrough(ctx.runId, cfg, shotSinkOf(ctx));
     // As an agent tool the model sees the last frame, 0.6×, beside the verdict.
     const last = frames[frames.length - 1]!;
     // The entry names the MANIFEST, never the directory: every viewer plays
@@ -56,7 +57,7 @@ export default defineStep({
     // person got a folder listing).
     const artifact = { id: `walkthrough-${path.split("/").slice(-2, -1)[0] ?? "1"}`, kind: "walkthrough" as const, title: cfg.title || title || "Recording", path };
     return withMedia(
-      { supports, content, locator: { path, url }, kind: "walkthrough" as const, artifact, frames, errors, pageUrl, title, failed },
+      { supports, content, locator: { path, url }, kind: "walkthrough" as const, artifact, ...(browser ? { browser } : {}), frames, errors, pageUrl, title, failed },
       [{ mediaType: "image/png", data: small, filename: last.file }],
     );
   },

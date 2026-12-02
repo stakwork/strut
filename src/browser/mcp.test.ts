@@ -50,6 +50,7 @@ function fakeBrowserTools(): StandInTool[] {
       if (e.includes("location.href, performance.timeOrigin")) return text(JSON.stringify([page.url, page.doc, page.title]));
       if (e.includes("responseStatus")) return text("200");
       if (e.includes("performance.timeOrigin")) return text(String(page.doc));
+      if (e.includes("navigator.userAgent")) return text(JSON.stringify("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"));
       return text("true");
     },
     get_text: () => text("Hello from the page"),
@@ -151,6 +152,10 @@ describe("McpBrowser: strut's verbs on a Browser MCP server over HTTP", () => {
     assert.equal(shot.path, "shots/001.png");
     assert.ok(files.has("shots/001.png"));
     assert.equal(shot.width, 1);
+    assert.equal(shot.browser, "127.0.0.1 · Chromium 142", "the server's host and the Chromium its page reports");
+    const asked = named("evaluate").filter((c) => String(c.args.expression).includes("navigator.userAgent")).length;
+    await browser.screenshot("run-3", {}, sink);
+    assert.equal(named("evaluate").filter((c) => String(c.args.expression).includes("navigator.userAgent")).length, asked, "read once per run");
   });
 
   it("refuses the verbs it cannot do, saying why", async () => {

@@ -159,6 +159,8 @@ interface Run {
   lines: Line[];
   /** performance.timeOrigin of the page the refs were read on: a new document resets them. */
   doc?: number;
+  /** What the browser is called on this run's shots (`nameOf`), read at its first. */
+  name?: string;
 }
 
 /** The page lines every tool answers with. */
@@ -333,6 +335,8 @@ export class McpBrowser implements StrutBrowser {
   private readonly rules: DenyRule[];
   private readonly fixedMs: number;
   private readonly quiet: boolean;
+  /** The server's host name, which a shot names the browser by (`nameOf`). */
+  private readonly host: string;
   private token = 0;
 
   constructor(opts: McpBrowserOptions) {
@@ -350,6 +354,7 @@ export class McpBrowser implements StrutBrowser {
     this.fixedMs = opts.settle?.fixedMs ?? 150;
     this.quiet = opts.settle?.quiet ?? true;
     this.conn = new McpConnection(opts.url, opts.token);
+    this.host = u.hostname;
   }
 
   // ── Shared ────────────────────────────────────────────────────────────────
@@ -691,8 +696,19 @@ export class McpBrowser implements StrutBrowser {
         const { default: sharp } = await import("sharp");
         png = await sharp(png).png().toBuffer();
       }
-      return saveShot(sink, png, input.name);
+      return saveShot(sink, png, input.name, await this.nameOf(run));
     });
+  }
+
+  /** What this browser calls itself on a shot (shot.ts): the server's host and the Chromium its page
+   *  reports, `unblockable-browser · Chromium 142`. Read once per run; a page that will not say leaves the host. */
+  private async nameOf(run: Run & { tab: number }): Promise<string> {
+    if (!run.name) {
+      const agent = await this.evalIn<string>(run.tab, "navigator.userAgent", Math.min(this.stepTimeoutMs, 5_000)).catch(() => "");
+      const major = /Chrome\/(\d+)/.exec(String(agent ?? ""))?.[1];
+      run.name = major ? `${this.host} · Chromium ${major}` : this.host;
+    }
+    return run.name;
   }
 
   async closeRun(runId: string): Promise<{ ok: true }> {

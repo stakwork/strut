@@ -343,7 +343,7 @@ What strut sends today:
 | `verify` | a verify of the job ended (`detail: { evidence, slots, claims: [{ id, status }] }`) | `done` |
 | `status` | a `job/status` step: one line of what the run is doing now (`title`; `id` = the run, so a newer line from the same run replaces the older; `detail.items`, the turn's checklist). A run waiting on a build on a PEER (`strut/run-workflow`) sends the peer run's lines as its own, with `peer` | — |
 | `graph` | the run wrote the graph through strut (any `graph/*` step, however it was called; `id` = the run). Sent a second after the run's last write, at most five after the first, and when the run ends. `detail: { writes, types: { <type>: n }, refs }` is CUMULATIVE for the run: the newest says everything. Strut's own types (`Strut*`, the claims layer, the ontology) are left out. Read the part of the graph you show again | `written` |
-| anything a step names | a step called `ctx.services.jobs.notify` — the lab's browser steps for a screenshot (`image`) and every frame of a walkthrough (`walkthrough`, its manifest's url); never a captcha's crop, which its own card shows | the step's |
+| anything a step names | a step called `ctx.services.jobs.notify` — the browser steps for a screenshot (`image`) and every frame of a walkthrough (`walkthrough`, its manifest's url), each with `detail.browser`, the browser that took it (`unblockable-browser · Chromium 142`, `Playwright · Chromium 142`); never a captcha's crop, which its own card shows | the step's |
 
 **An event is a notification, never the record.** Each points at something
 you can read again: the job's files, `GET /jobs/:id` (holds, deliverables),

@@ -34,14 +34,15 @@ export default defineStep({
     supports: z.boolean(),
     content: z.string(),
     locator: z.object({ path: z.string(), url: z.string() }).describe("the screenshot: path under the directory it was written to, and its served link"),
+    browser: z.string().optional().describe("the browser that took it: `unblockable-browser · Chromium 142`, `Playwright · Chromium 142`"),
     errors: z.array(z.string()),
     pageUrl: z.string().describe("the page's URL after the steps — not the screenshot's"),
     title: z.string(),
     failed: z.array(z.string()),
   }),
   async run(cfg, ctx: Ctx) {
-    const { small, path, url, supports, content, failed, errors, pageUrl, title } = await browserOf(ctx).verify(ctx.runId, cfg, shotSinkOf(ctx));
+    const { small, path, url, browser, supports, content, failed, errors, pageUrl, title } = await browserOf(ctx).verify(ctx.runId, cfg, shotSinkOf(ctx));
     // As an agent tool the model sees the 0.6× frame beside the verdict.
-    return withMedia({ supports, content, locator: { path, url }, errors, pageUrl, title, failed }, [{ mediaType: "image/png", data: small, filename: path }]);
+    return withMedia({ supports, content, locator: { path, url }, ...(browser ? { browser } : {}), errors, pageUrl, title, failed }, [{ mediaType: "image/png", data: small, filename: path }]);
   },
 });
