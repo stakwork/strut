@@ -94,15 +94,17 @@ async function countJobShots(shotsDir: string): Promise<number> {
 const PNG_HEAD = 8 + 4 + 4 + 13 + 4;
 
 /**
- * The PNG with `source` in a `tEXt` chunk under PNG's own keyword for it,
+ * The PNG with `source` in a text chunk under PNG's own keyword for it,
  * `Source` ("device used to create the image"), right after the header: a
- * viewer holding the file reads it before any image data. Latin-1, as tEXt
- * is (a host name and a version are ASCII; `·` is Latin-1). Bytes that do not
- * start like a PNG come back as they are.
+ * viewer holding the file reads it before any image data. An `iTXt` chunk,
+ * uncompressed, no language: its text is UTF-8 by the spec (a `tEXt`'s is
+ * Latin-1, which libvips and others read as UTF-8, garbling the `·`). Bytes
+ * that do not start like a PNG come back as they are.
  */
 export function withSource(png: Buffer, source: string): Buffer {
   if (png.length < PNG_HEAD || png.toString("latin1", 12, 16) !== "IHDR" || png.readUInt32BE(8) !== 13) return png;
-  const typed = Buffer.from(`tEXtSource\0${source}`, "latin1");
+  // type, keyword NUL, compression flag 0 and method 0, an empty language tag NUL, an empty translated keyword NUL, the text.
+  const typed = Buffer.concat([Buffer.from("iTXtSource\0\0\0\0\0", "latin1"), Buffer.from(source, "utf8")]);
   const chunk = Buffer.alloc(typed.length + 8);
   chunk.writeUInt32BE(typed.length - 4, 0);
   typed.copy(chunk, 4);

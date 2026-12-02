@@ -4,10 +4,18 @@
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
-/** Latin-1, as a tEXt chunk is: each byte is its own code point. */
+/** Latin-1, as a `tEXt` chunk and every keyword are: each byte is its own code point. */
 const latin1 = (b: Uint8Array) => Array.from(b, (c) => String.fromCharCode(c)).join("");
 
-/** The text under `keyword` in a `tEXt` chunk ahead of the image data; undefined when there is none or the bytes are not a PNG. */
+/** An `iTXt` chunk's text, when it is uncompressed: keyword NUL, flag, method, language NUL, translated keyword NUL, UTF-8. */
+function itxtText(after: Uint8Array): string | undefined {
+  if (after.length < 2 || after[0] !== 0) return undefined;
+  const lang = after.indexOf(0, 2);
+  const translated = lang < 0 ? -1 : after.indexOf(0, lang + 1);
+  return translated < 0 ? undefined : new TextDecoder().decode(after.subarray(translated + 1));
+}
+
+/** The text under `keyword` in a `tEXt` or `iTXt` chunk ahead of the image data; undefined when there is none or the bytes are not a PNG. */
 export function pngText(bytes: Uint8Array, keyword: string): string | undefined {
   if (bytes.length < 8 || SIGNATURE.some((b, i) => bytes[i] !== b)) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -16,10 +24,13 @@ export function pngText(bytes: Uint8Array, keyword: string): string | undefined 
     const end = start + view.getUint32(at);
     const type = latin1(bytes.subarray(at + 4, start));
     if (type === "IDAT" || type === "IEND" || end > bytes.length) return undefined;
-    if (type === "tEXt") {
+    if (type === "tEXt" || type === "iTXt") {
       const data = bytes.subarray(start, end);
       const nul = data.indexOf(0);
-      if (nul > 0 && latin1(data.subarray(0, nul)) === keyword) return latin1(data.subarray(nul + 1)) || undefined;
+      if (nul > 0 && latin1(data.subarray(0, nul)) === keyword) {
+        const text = type === "tEXt" ? latin1(data.subarray(nul + 1)) : itxtText(data.subarray(nul + 1));
+        if (text) return text;
+      }
     }
     at = end + 4;
   }

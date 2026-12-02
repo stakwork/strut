@@ -54,6 +54,9 @@ test("on a job: walkthroughs/001/ with numbered frames and walkthrough.json, rew
     await rec.finish([]);
 
     assert.deepEqual((await readdir(join(root, "walkthroughs", "001"))).sort(), ["01.png", "02.png", "walkthrough.json"], "no temp file left behind");
+    const { default: sharp } = await import("sharp");
+    const comments = (await sharp(await readFile(join(root, "walkthroughs", "001", "02.png"))).metadata()).comments;
+    assert.deepEqual(comments, [{ keyword: "Source", text: "Playwright · Chromium 142" }], "each frame's PNG names the browser too");
     const m = JSON.parse(await readFile(join(root, rec.path), "utf8"));
     assert.deepEqual(
       { ...m, frames: m.frames.map((f: { ms: number }) => ({ ...f, ms: typeof f.ms })) },

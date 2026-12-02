@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "../capabilities.js";
 import { jobRoot } from "../jobs.js";
-import { saveShot } from "./shot.js";
+import { saveShot, withSource } from "./shot.js";
 
 async function frame(width = 40, height = 20): Promise<Buffer> {
   const { default: sharp } = await import("sharp");
@@ -115,6 +115,29 @@ test("the browser that took a shot is on the shot and on its update; a browser t
     assert.equal((await saveShot({ artifacts, runId: "r2" }, png, undefined, "Playwright · Chromium 142")).browser, "Playwright · Chromium 142", "on a plain run too");
     assert.ok(!("browser" in (await saveShot(sink, png))), "a host's own browser that does not say");
     assert.ok(!("detail" in (told[1] as object)));
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("the PNG itself carries the browser as its `Source` text, which a PNG decoder reads; the image is unchanged", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "strut-shot-source-"));
+  try {
+    const { default: sharp } = await import("sharp");
+    const artifacts = fileArtifactsCapability(join(dataDir, "artifacts"));
+    const png = await frame();
+    const shot = await saveShot({ artifacts, runId: "r1" }, png, undefined, "unblockable-browser · Chromium 156");
+    const file = await readFile(join(dataDir, "artifacts", "r1", shot.path));
+    assert.equal(shot.bytes, file.length);
+    const meta = await sharp(file).metadata();
+    assert.deepEqual(meta.comments, [{ keyword: "Source", text: "unblockable-browser · Chromium 156" }]);
+    assert.deepEqual([meta.width, meta.height], [40, 20]);
+    assert.deepEqual(await sharp(file).raw().toBuffer(), await sharp(png).raw().toBuffer(), "the same pixels");
+    assert.equal((await sharp(withSource(png, "local · Chromium 158")).metadata()).comments?.[0]?.text, "local · Chromium 158");
+    const plain = await saveShot({ artifacts, runId: "r1" }, png);
+    assert.deepEqual(await readFile(join(dataDir, "artifacts", "r1", plain.path)), png, "no browser named: the PNG as taken");
+    const notPng = Buffer.from("not a png at all, just some bytes");
+    assert.equal(withSource(notPng, "x"), notPng);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
