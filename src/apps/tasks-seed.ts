@@ -3,7 +3,7 @@
  * for task types whose answer is a photo and plain fields — strut/views'
  * `WorkerPage`, which draws any task with no view of its own. A type names
  * it as its `app`; an admin puts it in the public view for workers to sign
- * in. Seeded at boot by tree hash like `strut/workers` (./workers-seed.ts),
+ * in. Seeded at boot by tree hash like `strut/earnings` (./earnings-seed.ts),
  * after `strut/views` (it imports it). First-party, but its grants are the
  * worker's steps alone, and a visitor's page gets no first-party rights.
  * `tasksApp: false` seeds nothing.

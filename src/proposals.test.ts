@@ -324,7 +324,7 @@ describe("proposals", () => {
     const saved: Record<string, string | undefined> = {};
     let strut: Strut;
     let ids: { ann: string; bob: string };
-    const KEYS = ["STRUT_API_KEY", "STRUT_PEER_KEY", "STRUT_SECRET_KEY"];
+    const KEYS = ["STRUT_API_KEY", "STRUT_PEER_KEY", "STRUT_SECRET_KEY", "STRUT_HOST_KEYS"];
     const boot = async (extra: Record<string, unknown> = {}) => {
       for (const k of KEYS) saved[k] = process.env[k];
       process.env["STRUT_API_KEY"] = "api";
@@ -452,6 +452,69 @@ describe("proposals", () => {
       // Who decides is unchanged: the proposal's actor.
       assert.equal((await decide(hive.id, ann)).status, 200);
       assert.equal((await idsOf("/proposals", "api")).length, 8, "the full key lists them all");
+    });
+
+    it("a host key reads its own conversations' proposals — by id, listed, on the feed — and no other host's, person's or threadless one; it still decides its own as their person", async () => {
+      await boot();
+      process.env["STRUT_HOST_KEYS"] = "sphinx:host-sphinx,email:host-email";
+      const bag = strut.services as unknown as { proposals: ReturnType<typeof proposalsCapability> };
+      const mk = (by: Partial<Proposal["by"]>) =>
+        bag.proposals.propose({ step: "dev/write", input: { name: "x" }, title: "W.", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "ann", ...by } });
+      // Its own: a tribe turn's, a job that turn started (another person's),
+      // and a record from before `conversation` (its session is the thread).
+      const turn = await mk({ conversation: "host/sphinx/t1", session: "host/sphinx/t1" });
+      const job = await mk({ actor: "bob", session: "j1", job: "j1", conversation: "host/sphinx/t2" });
+      const old = await mk({ session: "host/sphinx/t3" });
+      // Not its own: another host's, a name it only starts with, the
+      // namespace's root, a person's own thread, a job of a person's thread
+      // whose session looks like the host's, and one with no thread.
+      const email = await mk({ conversation: "host/email/t1" });
+      const lookalike = await mk({ conversation: "host/sphinxy/t1" });
+      const bare = await mk({ conversation: "host/sphinx" });
+      const person = await mk({ conversation: "ann/c2" });
+      const jobOfPerson = await mk({ session: "host/sphinx/t4", job: "j2", conversation: "ann/c3" });
+      const none = await mk({});
+      const mine = [turn.id, job.id, old.id];
+      const notMine = [ids.ann, ids.bob, email.id, lookalike.id, bare.id, person.id, jobOfPerson.id, none.id];
+
+      // By id: its own, with or without a person named; nothing else.
+      const ADA = `02${"ab".repeat(32)}`;
+      for (const id of mine) {
+        assert.equal((await req(`/proposals/${id}`, "host-sphinx")).status, 200, id);
+        const named = await strut.app.request(`/proposals/${id}`, { headers: { authorization: "Bearer host-sphinx", "x-strut-account": `sphinx:${ADA}` } });
+        assert.equal(named.status, 200, id);
+      }
+      for (const id of notMine) assert.equal((await req(`/proposals/${id}`, "host-sphinx")).status, 404, id);
+      // Listed: its own, whatever the filter, and the other host its own.
+      assert.deepEqual((await idsOf("/proposals", "host-sphinx")).sort(), [...mine].sort());
+      assert.deepEqual((await idsOf("/proposals?status=pending&runId=r1", "host-sphinx")).sort(), [...mine].sort());
+      assert.deepEqual(await idsOf("/proposals?session=j1", "host-sphinx"), [job.id]);
+      assert.deepEqual(await idsOf("/proposals", "host-email"), [email.id]);
+      assert.equal((await req(`/proposals/${turn.id}`, "host-email")).status, 404);
+      // A run's own list is still not a host's route.
+      assert.equal((await req("/workflows/wf/runs/r1/proposals", "host-sphinx")).status, 403);
+
+      // It decides its own as the person it names, as before: not another
+      // host's, and not as someone else.
+      await strut.people.link({ kind: "sphinx", key: ADA }, "ann");
+      const decideAs = (id: string) =>
+        strut.app.request(`/proposals/${id}/decide`, { method: "POST", headers: { authorization: "Bearer host-sphinx", "x-strut-account": `sphinx:${ADA}`, "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) });
+      assert.equal((await decideAs(email.id)).status, 404);
+      assert.equal((await decideAs(job.id)).status, 403, "Bob's, not Ann's");
+      const accepted = await decideAs(turn.id);
+      assert.equal(accepted.status, 200, await accepted.clone().text());
+      assert.equal(((await accepted.json()) as Proposal).decision?.by, "ann");
+      assert.equal((await decide(email.id, "api")).status, 200);
+
+      // The feed: its own conversations' events, the decision included; never another's.
+      const changes = async (bearer: string) => {
+        const res = await req("/proposals/changes", bearer);
+        assert.equal(res.status, 200);
+        return ((await res.json()) as { events: Array<{ id: string; event: string }> }).events.map((e) => [e.id, e.event]);
+      };
+      assert.deepEqual(await changes("host-sphinx"), [[turn.id, "created"], [job.id, "created"], [old.id, "created"], [turn.id, "decided"], [turn.id, "applied"]]);
+      assert.deepEqual(await changes("host-email"), [[email.id, "created"], [email.id, "decided"], [email.id, "applied"]]);
+      assert.equal((await changes("api")).length, mine.length + notMine.length + 4, "the full key reads every event");
     });
 
     it("records the thread a proposal belongs to: the turn's session, and for a job's run the turn that started it", async () => {

@@ -89,7 +89,7 @@ steps:
   # Builder` Concept's children (strut's `App`, a deployment's janitors).
   # The first list names these under `Workflow Builder` but says nothing
   # about each, and a request is routed by what a kind's description says
-  # (`Worker Tasks`: work by people). A request for one of them is a job of
+  # (`Worker Tasks`, a package's: work by people). A request for one of them is a job of
   # kind `Workflow Builder`, the one under it named in the brief.
   - id: builds
     type: context/concept
@@ -373,6 +373,11 @@ params:
     - job/read
     - strut/list-peers
     - strut/run-workflow
+    # One run read as a tree, here or with `peer` on another server — a run
+    # strut/run-workflow started there, or one a job's reply names — so
+    # "how did that run go?" is answered inside the turn, with no job here
+    # and no model turn there. A read.
+    - meta/get-run
     # A Concept page of this server, opened by name: a kind's under the
     # two lists that close the prompt (their `tool`), when what it says is
     # needed to talk the person through a request of that kind. A read.
@@ -412,7 +417,7 @@ params:
     # workflow's (remote/run-workflow): a turn never waits on one.
     - remote/list
     - remote/buy-credit
-    # Work by people (Concept "Worker Tasks"): the task types, how the work
+    # Work by people (Concept "Worker Tasks", where a package ships it): the task types, how the work
     # is going (spend against its limits, what each worker did) answered
     # inside the turn, and a worker given a type's work on an admin's yes
     # (task/grant is a proposal, below) — never an app built for any of it.

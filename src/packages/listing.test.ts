@@ -79,12 +79,18 @@ describe("the listing request", () => {
     assert.equal(catalogUrlOf("https://strut.acme.com"), "https://strut.acme.com/packages/catalog?public=1");
   });
 
-  it("matches hosts: exact, one label under a domain, the port as written, case-blind", () => {
+  it("matches hosts: exact, any host under a domain, the port as written, case-blind", () => {
     const swarm = hostOf("https://swarmGcVVgq.sphinx.chat:3355/lab");
     assert.equal(swarm, "swarmgcvvgq.sphinx.chat:3355");
     assert.ok(hostMatches("*.sphinx.chat:3355", swarm));
     assert.ok(hostMatches("*.SPHINX.chat:3355", swarm));
-    assert.ok(!hostMatches("*.sphinx.chat:3355", "a.b.sphinx.chat:3355"), "one label only");
+    assert.ok(hostMatches("*.sphinx.chat:3355", "a.b.sphinx.chat:3355"), "labels in front: any number");
+    const box = hostOf("https://strut.conceptive.stadeum.ai");
+    assert.equal(box, "strut.conceptive.stadeum.ai");
+    assert.ok(hostMatches("*.stadeum.ai", box), "a Stadeum box's strut");
+    assert.ok(!hostMatches("*.stadeum.ai", "stadeum.ai"), "never the domain itself");
+    assert.ok(!hostMatches("*.stadeum.ai", "strut.evilstadeum.ai"));
+    assert.ok(!hostMatches("*.stadeum.ai", "strut.x.stadeum.ai:8443"), "another port");
     assert.ok(!hostMatches("*.sphinx.chat:3355", "x.sphinx.chat"), "another port");
     assert.ok(!hostMatches("*.sphinx.chat", "x.sphinx.chat:3355"), "no port in the pattern: the default only");
     assert.ok(hostMatches("*.sphinx.chat", hostOf("https://x.sphinx.chat:443/lab")));

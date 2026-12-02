@@ -317,6 +317,7 @@ describe("walkthroughs (plans/live-artifacts.md §4)", () => {
       JSON.stringify({
         title: "Switch billing to annual",
         url: "https://pod/settings",
+        browser: "Playwright · Chromium 156",
         status: "stopped",
         frames: [
           { file: "01.png", caption: "Open settings", pageUrl: "https://pod/settings", ms: 0 },
@@ -332,6 +333,7 @@ describe("walkthroughs (plans/live-artifacts.md §4)", () => {
     assert.deepEqual(w, {
       title: "Switch billing to annual",
       url: "https://pod/settings",
+      browser: "Playwright · Chromium 156",
       status: "stopped",
       frames: [
         { path: "/jobs/j-1/files/walkthroughs/004/01.png", caption: "Open settings", pageUrl: "https://pod/settings", ms: 0 },

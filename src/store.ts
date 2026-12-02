@@ -1,4 +1,6 @@
 import { mkdir, writeFile, appendFile, readdir, readFile, open, rename, rm, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { withPart, type ArchivedPart, type McpServer, type ModelUsage, type RunEvent, type RunOrigin, type RunSummary, type StepCounts } from "./core.js";
 import { addUsage, emptyUsage } from "./pricing.js";
@@ -20,6 +22,21 @@ function isTerminal(event: RunEvent): boolean {
 /** A `run.resumed` marker reopens a log whose previous event was terminal. */
 function reopensRun(event: RunEvent): boolean {
   return event.type === "run.resumed";
+}
+
+/** A run's event log exists but could not be read (too big, I/O error, ...).
+ *  Never the same as "no events": callers must not treat it as an unknown run. */
+export class RunLogUnreadableError extends Error {
+  constructor(
+    readonly workflow: string,
+    readonly runId: string,
+    readonly file: string,
+    readonly bytes: number | undefined,
+    readonly cause: unknown,
+  ) {
+    super(`run log ${file} could not be read (${bytes ?? "unknown"} bytes): ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = "RunLogUnreadableError";
+  }
 }
 
 /** Parse one JSONL line, or `undefined` (with a warning) when it is not
@@ -975,17 +992,18 @@ export class FileRunStore implements RunStore {
   async getRunEvents(workflow: string, runId: string): Promise<RunEvent[]> {
     await this.ensureLog(workflow, runId);
     const file = join(this.runDir(workflow, runId), "events.jsonl");
-    let raw: string;
-    try {
-      raw = await readFile(file, "utf-8");
-    } catch {
-      return [];
-    }
     const events: RunEvent[] = [];
-    for (const line of raw.split("\n")) {
-      if (!line.trim()) continue;
-      const event = parseJsonlLine<RunEvent>(line, file);
-      if (event !== undefined) events.push(event);
+    try {
+      const rl = createInterface({ input: createReadStream(file, { encoding: "utf-8" }), crlfDelay: Infinity });
+      for await (const line of rl) {
+        if (!line.trim()) continue;
+        const event = parseJsonlLine<RunEvent>(line, file);
+        if (event !== undefined) events.push(event);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      const bytes = await stat(file).then((st) => st.size, () => undefined);
+      throw new RunLogUnreadableError(workflow, runId, file, bytes, err);
     }
     return events;
   }

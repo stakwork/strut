@@ -35,7 +35,11 @@
  * the admin's scope for that package's steps: the call's `secrets` is bound
  * to it (`adminSecrets`, src/capabilities.ts), so those steps' fence hands
  * them `secrets.deployment` for the names the package provides
- * (src/packages/fence.ts). No other step, call or run holds it.
+ * (src/packages/fence.ts). No other step, call or run holds it. Such a
+ * call's bag also carries the staff door and Support's `sphinx`
+ * (`packageAdminServices`), so the `staff/*` and `support/*` steps the page
+ * grants answer it as they answer strut's own admin pages — a package's
+ * Workers app (./workers-app.ts) — while the package's own steps never see them.
  * Results are whole data, never trimmed for a model; past 5 MB they
  * are an error naming the cap. Every call of a known app — refused, failed
  * or run — is counted by the monitor (./monitor.ts): what an app costs the
@@ -355,6 +359,14 @@ export interface AppToolDeps {
    *  which pays out of the wallet. Never on the shared bag, so no workflow,
    *  agent or other page's step reaches it. */
   adminServices?: Record<string, unknown>;
+  /** The admin doors added to the bag of a PACKAGE's own admin app's call
+   *  shown to an admin (`packageAdminOf`): the staff door the `staff/*`
+   *  steps go through and Support's `sphinx`, so a package's Workers app
+   *  (./workers-app.ts) works — never the earnings
+   *  door, which pays out of the wallet. The steps the page may call are
+   *  still its grants; a package's own steps never see them (the fence,
+   *  src/packages/fence.ts). */
+  packageAdminServices?: Record<string, unknown>;
   /** Services added to the bag for a WORKER's step (`worker: true`, the
    *  `task/*` steps) and no other: the worker's calls of the task store
    *  (plans/human-steps.md §5.2, §9.2), `{ tasks }`. Never on the shared
@@ -377,8 +389,10 @@ export interface AppToolDeps {
    *  (`hostRefusal`), the step runs against `services` alone with `ctx.host`
    *  set, and the door keeps nothing. `actor` is the account's person, or
    *  its key's own actor when nobody linked it. `outcome` hears how each
-   *  call ended: the door's HTTP status says it. */
-  host?: { ref: HostRef; outcome?: (status: AppCallStatus) => void };
+   *  call ended: the door's HTTP status says it. `app` is the app a name
+   *  the host sends stands for (createStrut: an old name's new one, and
+   *  strut/workers the box's Workers app); default the name itself. */
+  host?: { ref: HostRef; outcome?: (status: AppCallStatus) => void; app?: (name: string) => Promise<string> };
   /** A VISITOR's door (`POST /public/mcp`, plans/public-surface.md §5): the
    *  identity is the public view's (`publicAppOfIdentity`), every call is
    *  checked against the public view after the grants, nothing is kept,
@@ -484,6 +498,13 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     const fail = (error: string) => ({ out: { error }, status: "error" as const, bytes: 0 });
     const cfg = isRecord(config) ? config : {};
     const base = baseType(type);
+    // An ADMIN'S app (`admin: true`) answers an admin's page alone — its
+    // files are refused to anyone else, and a token that reached a member
+    // opens nothing: not its database (`sqlite/*`, Support's `support/*`),
+    // not a read. A host still calls what its `hosts:` list names.
+    if (manifest.admin === true && !deps.host && app.admin !== true) {
+      return refuse(`step_run refused: ${app.name} is an admin's app: its tools answer an admin of this server alone`);
+    }
     const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry);
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;
@@ -499,7 +520,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         : app.firstParty && app.admin && deps.adminServices
           ? adminBag(deps.services, deps.adminServices)
           : packageAdmin
-            ? packageAdminBag(deps.services, packageAdmin)
+            ? deps.packageAdminServices
+              ? adminBag(packageAdminBag(deps.services, packageAdmin), deps.packageAdminServices)
+              : packageAdminBag(deps.services, packageAdmin)
             : deps.services;
     // A worker's call leaves nothing behind but its lease and answer: no
     // claims read, so nothing makes it a kept run. Its bag alone carries
@@ -562,9 +585,10 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
    *  its live version (never first-party, never an admin's). */
   const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string } | { error: string }> => {
     if (deps.host) {
-      const live = await deps.apps.manifestOf(identity).catch(() => null);
+      const name = deps.host.app ? await deps.host.app(identity) : identity;
+      const live = await deps.apps.manifestOf(name).catch(() => null);
       if (!live) return { error: `step_run: no app "${identity}" on this strut server — a host names the app by its name, such as strut/workers` };
-      return { app: { name: identity, version: live.version }, manifest: live.manifest };
+      return { app: { name, version: live.version }, manifest: live.manifest };
     }
     const named = deps.visitor ? deps.visitor.identity(identity) : appOfIdentity(identity);
     if (!named) return { error: "step_run: `app` is not a valid app identity — the token the served document carries in <meta name=\"strut-app-token\">; a token for a run's or a job's files, a forged or unsigned one, opens nothing" };
@@ -576,6 +600,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) ? { firstParty: true as const } : {}),
       ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
     };
+    if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
     return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}) };
   };
 

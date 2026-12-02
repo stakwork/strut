@@ -194,7 +194,7 @@ by the gate.
 | `title`          | the job's name (`plans/job-index.md`), recorded on the JOB, never on the run: the host's label for it, kept until a later launch carries another. 400 without `job` |
 | `jobCallback`    | `{ url }` (http/https) — the JOB's live updates (`job.update`: a hold taken or let go, a check's evidence, a verify ended, a step's screenshot or walkthrough frame) are POSTed there as they happen, from every run under the job; see `CALLBACKS.md` §5. Kept on the job, never returned; the latest launch that carries one wins, `null` clears it, absent keeps it. With or without `job`, the jobs THIS run starts (`job/start`, `job/continue`) inherit it — an orchestrator turn's host hears every job it starts at one URL, each event naming its `job` and `runId`. 400 for another scheme. `{ room: true }` as for `callback` |
 | `mcp`            | `[{ name, url, token?, headers?, toolFilter? }]` (`McpServer`, `src/core.ts`; at most 10) — YOUR MCP servers, the way back into you for this run's agents: every `agent` step gets their tools as `<name>_<tool>` unless it says `mcp: false`, and so do the jobs a turn starts (`job/start`, `job/continue`) and the runs it launches (`meta/run-workflow`) — never a peer. `url` is a Streamable HTTP endpoint (http/https); `token` is sent as `Authorization: Bearer <token>`, `headers` for any other scheme; `toolFilter` keeps those tools only (names or globs). `name`: letters, digits, `_`, `-`, unique. A bad entry is a 400 and nothing launches. The log records `mcp: [{ name, origin }]` only; the entries are kept beside it for a resume and returned by nothing. A server that cannot be reached when an agent starts is skipped, the agent going on without its tools |
-| `attachments`    | `[{ name, mediaType?, data }]` (`src/ai/attachments.ts`) — files for the run's agents, the person's message's: `data` is base64 or a data URL, `mediaType` defaults from the data URL, else the extension. At most 10, 10 MB each, 5 MB an image, 15 MB together; a bad one is a 400 and nothing launches. Saved under the run's artifacts as `attachments/<name>` (`GET /artifacts/:runId` lists them) and put on every `agent` step's prompt after its text — an image or a PDF as a file the model sees, text and Word inline, anything else announced by its path — unless the step says `attachments: false`, or lists the run's files it wants instead (`attachments: "{{ photo.attachments }}"`: a worker's photo, §22 "Files from a worker"); a sub-agent never gets them. `run.start` records `attachments: [{ name, mediaType, size, path }]`, never the bytes (the agent's transcript keeps what the model saw). An orchestrator turn hands a job the ones it needs by name (`job/start` / `job/continue` `attachments`) — this message's, or one an earlier turn of its session carried (the turn log records them, `/sessions?id=`); not to a builder job on a peer |
+| `attachments`    | `[{ name, mediaType?, data }]` (`src/ai/attachments.ts`) — files for the run's agents, the person's message's: `data` is base64 or a data URL, `mediaType` defaults from the data URL, else the extension. At most 10, 10 MB each, 5 MB an image, 15 MB together; a bad one is a 400 and nothing launches. Saved under the run's artifacts as `attachments/<name>` (`GET /artifacts/:runId` lists them) and put on every `agent` step's prompt after its text — an image or a PDF as a file the model sees, text and Word inline, anything else announced by its path — unless the step says `attachments: false`, or lists the run's files it wants instead (`attachments: "{{ photo.attachments }}"`: a worker's photo, §22 "Files from a worker"); a sub-agent never gets them. `run.start` records `attachments: [{ name, mediaType, size, path }]`, never the bytes (the agent's transcript keeps what the model saw). An orchestrator turn hands a job the ones it needs by name (`job/start` / `job/continue` `attachments`; a name retyped with plain spaces where the file's has a no-break one, as a macOS screenshot's, still matches) — this message's, or one an earlier turn of its session carried (the turn log records them, `/sessions?id=`); not to a builder job on a peer |
 | `conversation`   | a session id (§9; a bad one is a 400) — the conversation this run belongs to, for a job turn you launch yourself: when it ends, strut WAKES that conversation as it does for a job a turn started (`CALLBACKS.md` §9, `src/wake.ts`). Recorded on `run.start`; read wherever `startedBy.session` is (a proposal's conversation). The deployment's only: a peer's launch carrying it is a 403 |
 | `branch`         | a Concept BRANCH's name (§5.7) — the run's Concepts are that branch's, the rest of the graph is live. A launch-level field like `job`, never in `input`: recorded on `run.start` and the summary, handed to steps as `ctx.branch`, kept by a durable resume, and every run this run starts is on it (`job/start`, `job/continue`, `meta/run-workflow`, `meta/run-step`, `run/launch`, the wake turn reporting on its job) and can name no other. A conversation stays on the branch its first turn ran on: an `agent` step's session whose first turn ran on another branch (or on main) fails the turn `session_branch:`. The deployment's only: 403 for any other scope, and a peer's launch carrying it is a 403 (a branch does not cross to another strut); a malformed name is a 400, a branch that does not exist a 404, and nothing launches. A run that names one dropped since (a resume, a wake) ends at once `no_branch:` |
 | `wake`           | `true`: ASK strut to wake this run's conversation when a job ends — on a person's turn (`input.session`), the jobs it starts; on a job turn you launch naming a `conversation`, that job (`CALLBACKS.md` §9, `src/wake.ts`). Opt-in: a launch that does not ask is never woken, so a host that wakes on its own never gets two. `true` or `false` (else a 400); recorded on `run.start` as `wakeAsked`. A peer's is dropped (its turns are relays) |
@@ -831,7 +831,7 @@ the step has claims. 404 for an unknown type.
 
 | Method | Path                            | Description |
 | ------ | ------------------------------- | ----------- |
-| GET    | `/steps`                        | every step type: core, lib and workspace custom, with its source tier — `{ core: [{ type, source, description?, secrets?, effect? }], workspace }`. `secrets` names the secrets the step can take its credential from when its config passes none (it works when any one is set) and `effect` is `read` or `write` (does running it change anything outside the run); each is absent when the step does not declare it, or declares it malformed — treat a missing `effect` as `write` |
+| GET    | `/steps`                        | every step type: core, lib and workspace custom, with its source tier — `{ core: [{ type, source, description?, secrets?, effect?, sealed? }], workspace }`. `sealed: true` marks a step sealed by its own def (a grader: another strut's read tools refuse its runs, src/peer-reads.ts). `secrets` names the secrets the step can take its credential from when its config passes none (it works when any one is set) and `effect` is `read` or `write` (does running it change anything outside the run); each is absent when the step does not declare it, or declares it malformed — treat a missing `effect` as `write` |
 | GET    | `/steps/:type/schema`           | Zod-derived field descriptors for a step's config |
 | GET    | `/steps/:type/source`           | source code |
 | GET    | `/steps/:type/versions`         | a custom step's versions + active id |
@@ -1164,6 +1164,7 @@ interface ConversationListItem {
   team?: true;           // listed because it is shared, not the viewer's yet; opening it makes it theirs
   startedBy?: string;    // who took its first turn (with `everyone`, for a row from before it was kept: the actor its id is under)
   host?: string;         // a host's conversation (`host/<name>/…`, §13.4): the host's name; continued by it alone
+  reasoning?: string;    // its effort: low | medium | high | xhigh, its first turn's `params.reasoning`; every later run of it runs at it
 }
 
 // A job as a row shows it. A conversation keeps its job ids, read from each
@@ -1231,6 +1232,7 @@ conversation is still `conversation_not_yours:`.
 | ------ | ---- | -------- |
 | GET    | `/graph/types` | `{ types: [{ type, parent?, domain?, description? }] }` — the graph's node types, sorted, strut's own (`Strut*`), `Thing` and `Schema` left out: the package page's typeahead for Graph types. 501 on a deployment with no graph |
 | GET    | `/graph/nodes/:ref_id` | `{ ref_id, node_type, name, properties }` — the node as the graph holds it NOW (vectors and internal stamps stripped); 404 when it is gone; 501 on a deployment with no graph |
+| GET    | `/graph/get` | `?ref_id=` or `?node_type=&name=`, and `&children=<EDGE_TYPE>` → `{ node }`: the node as the `graph/graph-get` step answers it — `{ ref_id, node_type, name, properties, edges, children?, paths?, children_truncated? }` — or `{ message }` when it cannot be resolved (the step's own words; always `200`). The step itself, run on a view held to the caller's reader list (a peer strut's `peers`, a person's `ui`), for another strut's `graph/graph-get { peer }`, which may run no step here. 501 on a deployment with no graph |
 | GET    | `/graph/changes?types=&since=&wait=&limit=` | `{ cursor, reset?, more?, changes: [{ kind: "node" \| "edge", op: "created" \| "updated" \| "deleted", ref_id, at, node_type?, edge_type?, source?, target?, types? }] }` — the graph writes made THROUGH STRUT after a cursor (`plans/live-feeds.md` §3; the `graph/changes` step is the same read): every run's, a proposal's apply, an app's — the latest per node or edge, the deployment's last 5 000, in memory. Ids, types and time only; read what changed with the reads you already make. `types` (comma-separated, case-blind) keeps nodes of those types and edges with an end of one (an edge's `types` are its ends', where strut could read them; an edge with none passes). Strut's own types (`Strut*`, `Claim`, `Check`, `Evidence`, `Thing`, `Schema`) are never in it; neither is a write through raw Cypher or by another process. `since`, `wait`, `limit` (at most 500), `reset` and `more` as `GET /jobs/:id/updates`. 501 on a deployment with no graph |
 | GET    | `/graph/embeddings` | the embedding pass's status (`plans/semantic-search.md` §1; a debugging read): `{ enabled: true, sweep: { n, startedAt, finishedAt, phase, type, cursor }, current, last, skipped, newcomers: { since, embedded }, lastError, ticks }` — `current` / `last` are per type `{ seen, stale, embedded, removed, errors }` for the sweep in flight / the last complete one; `skipped` is `[{ type, reason: "no_schema" \| "no_index" \| "no_embed" \| "invalid_label" }]`. `{ enabled: false }` with `STRUT_GRAPH_EMBEDDINGS=off`; 501 on a deployment with no graph |
 
@@ -1241,18 +1243,24 @@ content.
 ## 10. Peers — calling a workflow on another strut
 
 A strut may call workflows on other struts it has on file as **peers**
-(`plans/federation.md` §2.2, §3). A peer is `{ id, baseUrl, token, label? }`:
+(`plans/federation.md` §2.2, §3). A peer is `{ id, baseUrl, token?, label? }`:
 the caller's own name for it (hive registers a workspace's strut by its
-slug), the peer's base URL, and a bearer the peer accepts. The record is
-kept encrypted; the token has no read route.
+slug), the peer's base URL, and the BOX's bearer the peer accepts, for
+everyone here — or none. Beside the record each person may hold their OWN
+bearer for the same peer (`plans/peer-person-links.md`): a request reaches
+the peer with its person's own token if they have one, else the box's, and
+with neither the peer is not there for that person. The records and tokens
+are kept encrypted; no token has a read route.
 
 | Method | Path | Response |
 | ------ | ---- | -------- |
-| GET    | `/peers` | `{ peers: [{ id, baseUrl, label?, description?, repos? }] }` — never a token |
-| PUT    | `/peers/:id` | `{ baseUrl, token, label?, description?, repos? }` → `{ ok, id, baseUrl, label?, description?, repos? }` (`repos`: the workspace's repository URLs — what `strut/list-peers` shows an agent choosing a peer); replaces; 400 for a bad id (`[A-Za-z0-9][A-Za-z0-9._-]*`, ≤ 64), a non-http(s) URL or a missing token |
-| DELETE | `/peers/:id` | `{ ok, id }`; 404 |
-| GET    | `/peers/:id/jobs/:job/files[/<path>]`, `/peers/:id/artifacts/:runId[/<path>]`, `/peers/:id/apps`, `/peers/:id/apps/:name/usage`, `/peers/:id/apps/:name/:version/files[/<path>]` | READ-THROUGH: that peer's job files, run artifacts and apps (its app list, an app's usage — counted where its calls run, §14.6 — an app version's listing and files, the document among them — §14.3, "A peer's app"), fetched with THIS strut's token for it — the listing (JSON) or the file, the peer's status passed on; a host's `If-None-Match` goes along and the peer's `ETag` comes back, so a 304 passes through. Prefix `peers/<id>/` for one more hop: `/peers/acme/peers/billing/jobs/<job>/files/report.md` reads `billing`'s file through `acme`, each hop with its own token — how an entry tagged `{ peer, via, job }` opens (`CALLBACKS.md` §4). Those paths only (anything else 404); a peer not on file 404 (`peer_unknown:`), unreachable 502. Served under this strut's artifact headers (sandboxed, no scripts); this strut's `?key=` is never forwarded. A read like any other: a peer may call it |
-| POST   | `/peers/:id/mcp` | An app page's tools/call, relayed to that peer's `/mcp` with THIS strut's token for it (a person token: the peer answers with `step_run` alone, as that person — §14.3, "A peer's app"). The JSON-RPC body as it came, `accept`, `mcp-protocol-version` and `mcp-session-id`; the answer streams back with its own content type (JSON or an event stream). A peer of this strut is 403 (a POST); a peer not on file 404 |
+| GET    | `/peers` | `{ peers: [{ id, baseUrl, token?: true, label?, description?, repos?, ca?: true }] }` — never a token: `token: true` when the box has one, and nothing about the people who hold their own. A peer's credential (`peer`, `peer:person`) gets only the records with a box token, without the mark |
+| PUT    | `/peers/:id` | `{ baseUrl, token?, label?, description?, repos? }` → `{ ok, id, baseUrl, token?: true, label?, description?, repos? }` (`repos`: the workspace's repository URLs — what `strut/list-peers` shows an agent choosing a peer); replaces the record and the box's token — with no `token`, a record only people hold their own for — and keeps the people's tokens; 400 for a bad id (`[A-Za-z0-9][A-Za-z0-9._-]*`, ≤ 64), a non-http(s) URL or an empty token |
+| DELETE | `/peers/:id` | `{ ok, id }`; the record and every person's token on it; 404 |
+| PUT    | `/peers/:id/people/:actor` | `{ token }` → `{ ok, id, actor }` — `:actor`'s OWN bearer for the peer (percent-encoded; this strut's actor id, what a run's principal is): their runs, their builder chat and their requests through the read-through reach the peer with it in place of the box's. Replaces theirs. Full scope (a peer is 403). 404 when no record is on file (`PUT /peers/:id` first); 400 for a bad id, an actor that is empty, over 256 characters or has a control character, or a missing token |
+| DELETE | `/peers/:id/people/:actor` | `{ ok, id, actor }`; they reach the peer with the box's token again, or not at all; 404 when they held none |
+| GET    | `/peers/:id/jobs/:job/files[/<path>]`, `/peers/:id/artifacts/:runId[/<path>]`, `/peers/:id/apps`, `/peers/:id/apps/:name/usage`, `/peers/:id/apps/:name/:version/files[/<path>]` | READ-THROUGH: that peer's job files, run artifacts and apps (its app list, an app's usage — counted where its calls run, §14.6 — an app version's listing and files, the document among them — §14.3, "A peer's app"), fetched with THIS strut's token for it — the request's actor's own, else the box's — the listing (JSON) or the file, the peer's status passed on; a host's `If-None-Match` goes along and the peer's `ETag` comes back, so a 304 passes through. Prefix `peers/<id>/` for one more hop: `/peers/acme/peers/billing/jobs/<job>/files/report.md` reads `billing`'s file through `acme`, each hop with its own token — how an entry tagged `{ peer, via, job }` opens (`CALLBACKS.md` §4). Those paths only (anything else 404); a peer not on file for the request's actor 404 (`peer_unknown:`), unreachable 502. Served under this strut's artifact headers (sandboxed, no scripts); this strut's `?key=` is never forwarded. A read like any other: a peer may call it |
+| POST   | `/peers/:id/mcp` | An app page's tools/call, relayed to that peer's `/mcp` with THIS strut's token for it — the request's actor's own, else the box's (a person token: the peer answers with `step_run` alone, as that person — §14.3, "A peer's app"). The JSON-RPC body as it came, `accept`, `mcp-protocol-version` and `mcp-session-id`; the answer streams back with its own content type (JSON or an event stream). A peer of this strut is 403 (a POST); a peer not on file for the request's actor 404 |
 | POST   | `/peers/tokens` | `{ actor, days? }` → `{ token, actor, exp }` — a PERSON token for this strut (Auth): what a person's own strut puts in its peer record for this one. `days` defaults to 60 (at most 365); nothing is stored, and rotating the signing secret (`STRUT_API_KEY`, else `STRUT_SECRET_KEY`) revokes every one. The deployment's call only (a peer is 403); 400 for a missing actor, bad `days`, or no secret to sign with |
 | GET    | `/self` | `{ self: { id?, label?, description?, repos? } \| null }` — this strut's OWN workspace (never in `/peers`) |
 | PUT    | `/self` | `{ id?, label?, description?, repos? }` → `{ ok, id?, label?, description?, repos? }`; 400 on a bad shape. `STRUT_SELF` / `createStrut({ self })` seed it |
@@ -1281,7 +1289,18 @@ needs — read, launch, cancel what it launched — and nothing more. A
 person's own strut (a laptop) holds a person token instead (`POST
 /peers/tokens` on the peer, or a host's pairing): the same calls as that
 person, plus what only a person's credential opens (a `peer: person`
-workflow, their own sessions there).
+workflow, their own sessions there). On a strut many people share, each
+person may hold a person token of their own beside the box's (`PUT
+/peers/:id/people/:actor`), so the peer sees them and not the box's
+account.
+
+**Whose token a call carries.** A run's: its principal's own, else the
+box's — a run with no principal, the box's; a nobody-run (`runsAs`) is its
+workflow owner's. The builder's tools: the chat's actor's. The read-through,
+`POST /peers/:id/mcp` and a peer app's channel socket: the request's
+actor's. A proposal's apply (a gated `strut/run-workflow`): its proposer's.
+What strut does for nobody (pinging the peers when its catalog moved, the
+package search over the peers' installs): the box's alone.
 
 **The call** is a step, `strut/run-workflow { peer, workflow, input?,
 params?, version?, job?, wait? }`, or the builder's `run_workflow` with
@@ -1462,6 +1481,18 @@ may narrow an `mcp/` grant, never widen it; `mcp/` is no custom step's name.
 `mcp: false` on an agent stops the launcher's servers, not its registry
 grants.
 
+**The server named `browser`** is also the browser the `browser/*` steps
+drive, in place of strut's own, from the next run on and with no restart:
+a Browser MCP server (docs/browser.md "A browser registered at run time").
+Its `tokenSecret` is required and is read from the deployment's secrets,
+not a person's. `DELETE /mcp-servers/browser` gives the next run strut's
+own browser back. A host that handed strut its own browser is not affected.
+An install registers it by itself for a package whose short name says
+"browser" when a host of that name on strut's network answers as one
+(port 8930, `/mcp`): `POST /packages/install`'s `warnings` then carry
+"Browser steps here now use the <host> container.", and uninstalling the
+package removes it (docs/browser.md "A package brings its browser by name").
+
 ### 11.4 A turn's door — strut's tools for an ACP agent (`src/turn-doors.ts`)
 
 What `acp/prompt` hands a local coding agent (Claude Code, Codex, goose)
@@ -1533,6 +1564,18 @@ one rule holds for files, jobs and proposals (plans/proposal-links.md). The
 plain `peer` scope decides none (`403`) and sees none, by id (`404`) or in a
 list. A repeat decide is still `409` with the record.
 
+A **host key** (`host`, §13.4) sees the proposals made in its OWN
+conversations: those whose `by.conversation` (else `by.session`) is under
+`host/<its name>/` — by id, in `GET /proposals` and on `GET
+/proposals/changes`, with or without an `x-strut-account`. They are the ones
+it decides as their person, and its turns' `run.end` already carries their
+briefs. It follows them to tell the people in its conversation how one ended
+wherever it was decided: by a reply there, with the person's own token (Peel)
+or in the Jamie app (stakwork/peel `docs/box-proposals.md` §3). Another
+host's, a person's or one made in no conversation it never sees (`404` by
+id, left out of a list and the feed). Deciding is unchanged: as the person
+the proposal was made for, only in its own conversations.
+
 **Only an admin accepts some** (`approver: "admin"`, plans/member-rights.md).
 A step may say that only an ADMIN of this strut accepts a proposal of it
 (`StepDef.approver`; `package/install` says it: installing a package is an
@@ -1572,9 +1615,9 @@ lines).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[] }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own) |
-| GET    | `/proposals/changes?cursor=&wait=&limit=` | `{ cursor, reset?, more?, events: [{ event: "created" \| "decided" \| "applied" \| "failed", id, status, kind: "tool" \| "step", title, summary?, actor?, at }] }` — what happened to proposals after a cursor (`plans/live-feeds.md`, "Proposal feed"; the `proposal/changes` step is the same read), for a reader that would otherwise poll the list: one event per change, oldest first, never folded — `decided` is an accept or a reject (`status` says which), then `applied` or `failed`. The envelope only: title and summary cut at 200 chars, never the input, rationale, card or result — read the record by id. `actor` is the proposer on `created`, the decider after. Scoped like the list: the deployment key every event, a person token its own threads', the plain peer key none. The last 1 000 events, in memory. `cursor` (`since` also accepted), `wait` (at most 55 000) and `reset` as `GET /jobs/:id/updates`; `limit` at most 200 (`more: true`, read again from `cursor`) |
-| GET    | `/proposals/:id` | one record (a person token: any, by its id); 404 |
+| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[] }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own; a host key: its own conversations') |
+| GET    | `/proposals/changes?cursor=&wait=&limit=` | `{ cursor, reset?, more?, events: [{ event: "created" \| "decided" \| "applied" \| "failed", id, status, kind: "tool" \| "step", title, summary?, actor?, at }] }` — what happened to proposals after a cursor (`plans/live-feeds.md`, "Proposal feed"; the `proposal/changes` step is the same read), for a reader that would otherwise poll the list: one event per change, oldest first, never folded — `decided` is an accept or a reject (`status` says which), then `applied` or `failed`. The envelope only: title and summary cut at 200 chars, never the input, rationale, card or result — read the record by id. `actor` is the proposer on `created`, the decider after. Scoped like the list: the deployment key every event, a person token its own threads', a host key its own conversations', the plain peer key none. The last 1 000 events, in memory. `cursor` (`since` also accepted), `wait` (at most 55 000) and `reset` as `GET /jobs/:id/updates`; `limit` at most 200 (`more: true`, read again from `cursor`) |
+| GET    | `/proposals/:id` | one record (a person token: any, by its id; a host key: one of its own conversations'); 404 |
 | GET    | `/workflows/:name/runs/:runId/proposals` | `{ workflow, runId, proposals: [{ id, step, title, summary?, card?, approver?, status, url, rationale?, createdAt, decidedAt? }] }` — what the run proposed, the `run.end` field's twin (`CALLBACKS.md` §6) |
 | POST   | `/proposals/:id/decide` | `{ action: "accept" \| "reject", input?: object, reason?: string }` → the record after the decision. `accept` merges `input` (one level) onto the proposal's, re-parses with the step's schema (400, still pending, when it does not fit), records the decision, runs the step under a minimal context (the decider — the request's actor — as `ctx.actor`, the proposing run's principal binding its secrets, its job, the registry), and records `result`. `reject` records `reason`, runs nothing. 403 `admin_required:`, still pending, for an `accept` of a proposal only an admin accepts (`approver: "admin"`) by anything but full scope. 409 with the record once decided (`failed` may be accepted again); 409 too, still pending, while a proposal its step waits for (`StepDef.after`: `meta/set-automation` waits for a pending `meta/publish-workflow` of its workflow) is pending; 400 for a step no longer in the registry; 404 |
 
@@ -1919,8 +1962,9 @@ reads included.
 | ------ | ---- | ------- | ----------- |
 | POST   | `/workflows/:name/run` | a linked person | A turn of a CONVERSATION workflow (one with `params.wake`) on the host's own conversation: `input.session` under `host/<name>/`. With `input`, `wake`, `callback` and `attachments` alone: `params`, `paramOverrides`, `runId`, `settings`, `conversation`, `branch`, `job`, `title`, `mcp` and `jobCallback` are `403`. `run.start` records `origin: "host"` and `host: "<name>"`; strut wakes it like a person's turn (§9.1). Never an admin's: a step only an admin accepts proposes nothing in it (`admin_required:`), nor in the jobs and wakes it starts. Its agents' sessions open under `host/<name>/` |
 | GET    | `/conversations/item?id=` | — | One of the host's own conversations (`host/<name>/…`), whoever spoke in it; any other id is `404` (§9.1) |
+| GET    | `/proposals`, `/proposals/:id`, `/proposals/changes` | — | The proposals made in the host's own conversations (`by.conversation`, else `by.session`, under `host/<name>/`), whoever they were made for: listed, by id, and on the feed, as §12 reads them. Any other proposal is `404` by id and left out of the list and the feed. How the host learns a proposal it posted was decided elsewhere (with the person's own token, or in the Jamie app) |
 | POST   | `/proposals/:id/decide` | a linked person | A proposal made in one of the host's conversations, decided as the person it was made for (anyone else `403`, a proposal elsewhere `404`), never as an admin |
-| PUT    | `/hosts/me` | — | `{ account, hook }` → `200 { name, account, at }`: who the host is on its medium (`account`, its own key, bare or as `<kind>:<key>` of its own kind; handed to Peel with each place, `POST /people/places`) and where strut nudges it when its places change and hands it a workflow's post in one (`hook`, an http(s) URL of at most 2,000 characters; "Posts in a place", below). Kept in `people.db`; the latest wins. `400` for an account or hook that is not one. The Sphinx daemon sends it at every start |
+| PUT    | `/hosts/me` | — | `{ account, hook }` → `200 { name, account, at, base? }`: who the host is on its medium (`account`, its own key, bare or as `<kind>:<key>` of its own kind; handed to Peel with each place, `POST /people/places`) and where strut nudges it when its places change and hands it a workflow's post in one (`hook`, an http(s) URL of at most 2,000 characters; "Posts in a place", below). Kept in `people.db`; the latest wins. `base` is strut's public address for the host to link back to: `STRUT_PUBLIC_URL` without its trailing `/`, the `url` a link challenge names (so it equals the address Peel is linked to). Without `STRUT_PUBLIC_URL` there is none, never the request's origin: a host reaches strut on the box network (`plans/tribe-cards-from-a-box.md` §1). `400` for an account or hook that is not one. The Sphinx daemon sends it at every start |
 | GET    | `/hosts/places` | — | `{ places: Place[] }`: the host's places, every linker's, the oldest first, each with `linkerName` (below) |
 | DELETE | `/hosts/places/:key` | — | `{ removed }`: a place the host no longer answers in (it was removed from the tribe, or couldn't join its link) |
 | POST   | `/mcp` | the account's person, or (where the app says `unlinked: true`) the key's own actor | `step_run` on an app's tools its `hosts:` lists for this host (§13.5) |
@@ -2181,7 +2225,7 @@ components as an app other apps import (`import { RunTimeline } from
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `warnings` (§14.6) only when the active version has some from the last day |
+| GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `strut/tasks` (§14.16) only on a box that has a Workers app, though it is seeded and served on every box; `warnings` (§14.6) only when the active version has some from the last day |
 | GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads), `stale` (the document is older than the sources, or an imported kit moved), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
 | GET    | `/apps/:name/usage` | what the app's pages cost the server (§14.6): `{ app, since, lastCallAt?, hour, day, minutes, types, warnings }`; 404 for an unknown app |
 | GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet |
@@ -2760,9 +2804,9 @@ hold, 403 for any peer credential. With no secret to sign under (dev mode,
 the gate open) the ticket is unsigned and taken at its word.
 
 **A peer's app** (`?app=@<peer>/<name>` in strut's UI): the ticket names
-`peer`, a peer on file (404 otherwise; the version is the peer's to check),
+`peer`, a peer on file for the viewer (404 otherwise; the version is the peer's to check),
 and the socket it opens HERE is piped to the peer's `/channels?app=<name>@<version>`
-with the peer record's token — a person token, so the peer stamps the
+with the viewer's own token for the peer, else the box's — a person token, so the peer stamps the
 person — and its CA. A clean close is passed on as clean; anything else
 ends the peer's side abruptly, so it keeps the place while the host comes
 back (`?client=` rides along). What the peer refuses (a version it does
@@ -3057,6 +3101,25 @@ is an accepted `remote/buy-credit` proposal (§17, `plans/paid-runs.md`
 `?app=strut/earnings&solo=1`; `createStrut({ earnings: false })` or
 `STRUT_HOST_CONFIG`'s `earnings: false` seeds nothing.
 
+**`strut/selling`**, its companion (`src/apps/selling/`,
+`src/apps/selling-seed.ts`, seeded and turned off with it): what anyone may
+run here and for how much (§17.1's `runnable`), for the same host — Stadeum
+frames it on its Publishing page. Each workflow anyone may run shows its
+price per run and nothing else (empty: free); ⇄ adds a charge for usage
+(base + markup × cost), setting the per-run cap that needs; the row's
+settings hold the markup, the per-run and daily caps, the credit a buyer
+needs (derived), what a buyer gets back (`results`), files
+(`attachments`), whether anyone sees how it is built and its past runs, what
+running it reaches and what it earned; a switch makes it public or not, and
+"Make a workflow public" picks one, saying first when strangers' runs would
+act or run code. Who may sign in (`visitors`) is one card. Edits gather in
+a draft of the record, saved whole. Its steps, `selling/view`
+(`GET /public-view`), `selling/save` (`PUT /public-view`), `selling/item`
+(`GET /public-view/runnable?workflow=`) and `selling/workflows`
+(`GET /workflows`, names and descriptions), go through an admin door of
+their own as `earnings/*` do; it reads the books with `earnings/read` and
+the wallet with `earnings/wallet`.
+
 **Admin-only.** `admin: true` in an `app.yaml` makes an app an admin's:
 `GET /apps` lists it (with `admin: true`) only to FULL scope — the
 deployment key, an admin's session (`POST /auth/ticket { actor, role:
@@ -3065,8 +3128,11 @@ token or a peer; `GET /apps/:name`, `GET /apps/:name/versions` and the
 version's files (`GET /apps/:name/:version/files[/…]`) answer those `403`.
 A file read by the version's FILE TOKEN (`?t=`) is served as for any app:
 only a full-scope listing mints one, and the framed document is read with
-it. The flag hides the app; what it may DO is its grants and its steps'
-own checks. `strut/earnings` and `strut/workers` (§14.15) say it; their
+it. The flag also closes its tools to anyone else: a page's call of an
+admin's app answers an admin alone (`is an admin's app`), its database
+(`sqlite/*`) included — a host still calls what its `hosts:` names.
+Within that, what it may DO is its grants and its steps' own checks.
+`strut/earnings`, `strut/selling` and the Workers app (§14.15) say it; their
 usage (`GET /apps/:name/usage`, §14.6) is an admin's too. A PACKAGE's
 `admin: true` app — its version installed by the package, under its
 prefix — shown on a full-scope connection gets the admin's scope for that
@@ -3100,145 +3166,50 @@ page or member's page reaches it, and each step refuses without both.
 
 Any other refusal is the step's error, the route's `code` first.
 
-### 14.15 `strut/workers` — Workers, for an admin (`plans/human-steps.md` §9)
+### 14.15 The Workers app — an installed package's admin app (`plans/human-steps.md` §9)
 
-The staff's `/tasks` routes (§22) as an app strut seeds on every server
-(`src/apps/workers/`, `src/apps/workers-seed.ts`, after `strut/views`: it
-imports `TaskForm`), titled "Workers" (named `strut/staff` until
-2026-11-25: an old name still opens it, below), `admin: true` as
-`strut/earnings` is (§14.14): listed to full scope alone, its files,
-versions and usage `403` to anyone else. Strut's UI lists it under Apps to
-an admin, and a waiting run's `task:<id>` (the run overview's "Waiting on",
-a parked step's flyout) opens it on that task; a host (Stadeum) frames
-`?app=strut/workers&solo=1` for a person it signed in as an admin.
-`createStrut({ staff: false })` or `STRUT_HOST_CONFIG`'s `"staff": false`
-seeds nothing. The page is only a face: the routes decide.
+The staff's `/tasks` routes (§22) as an admin's page. Strut ships none:
+it shipped `strut/workers` until 2026-12, and the page left with it. The
+box's WORKERS APP (`src/apps/workers-app.ts`) is an installed package's
+`admin: true` app whose `app.yaml` says `workers: true` — at a version the
+package installed (a fork's carried forward); with several, the first by
+name; `workers: true` on any other app means nothing. With none, a box has
+no Workers app: its human steps still run, and these routes serve an
+admin. Strut finds it in four places:
 
-Six tabs, one a job: **Overview**, **Answers**, **Workers**, **Task
-types**, **Payouts**, **Support**. Every place is a deep link
-(`?app=strut/workers&input=…`), the same as before the tabs were regrouped:
-`tab=queue|types|workers|tasks|groups|tests|payouts|support`, `type=<name>`,
-`worker=<actor>`, `task=<id>`, `test=<id>`, `run=<workflow>/<runId>`,
-`group=<name>` (with `type=`: one group's page), `by=<actor>`,
-`review=none|ok|rejected` (the review queue; with `by`, that worker's),
-`tab=support&worker=<actor>` (a worker's conversation with Support).
-`tab=queue` is the Overview; `tasks` and `groups` are the two lists of
-Answers; `tests` opens under Task types. Each move goes back to the host as
-`ui/open-link`, so its address bar follows. The Answers tab carries the
-count of answers not reviewed (`toReview`, below), the Workers tab the
-people waiting to be let in, the Support tab the unread. **Invite a
-worker** is in the header, on every tab (the panel below).
+- **Support** keeps its tables in its SQLite (§22, "Support"): it carries
+  `db/001-support.sql`, the tables the `support/*` steps write (the test
+  package `src/apps/__fixtures__/workers-package/` has them). The payout
+  and welcome lines go there, and a run it launches carries `sphinx`.
+- **The Sphinx daemon's push** names `strut/workers` (or `strut/staff`,
+  §14.16): the host door reads either as the Workers app (`host.app`).
+- **`GET /apps`** marks it `workers: true` (full scope alone), and strut's
+  UI opens a waiting run's `task:<id>` in it.
+- **Its page, shown to an admin** (`AppRef.packageAdmin`), is answered by
+  the `staff/*`, `support/*` and `earnings/read` steps it grants: its bag
+  holds the staff door and `sphinx`, never the earnings door, and the
+  package's own steps see neither. Like every admin's app (§14.14), its
+  tools answer an admin alone.
 
-- **Overview** (`tab=queue`): `GET /tasks/stats`, read every 10 s while the
-  page is shown. First **Needs you**, each line with its one button: a
-  type whose app is missing or does not grant `task/next` and
-  `task/submit`, a type with tasks waiting and no worker who may take it,
-  a type turned off with open tasks, tasks due within the hour, people who
-  signed in and wait to be let in, and the answers not reviewed (the sum of
-  each type's `toReview`; said only where a verdict can be given). Then the
-  queue now (waiting, being worked on, workers online) and over the last 24
-  hours (answered, started and not finished, expired unanswered); with pay,
-  what workers are owed beside what the wallet holds (`earnings/read`,
-  §19); then one row a task type, one number a column.
-- **Answers** (`tab=tasks`, `tab=groups`): every task and what was
-  answered, with the verdict on each. **One by one**: newest first, 50 a
-  page, filtered by review (To review with its count, Rejected, OK,
-  Everything), type and who answered, and under More filters status,
-  tests, workflow and run. A row shows the answer's picture when it carried
-  one (the reply's first, else the answer's, read as it comes into view;
-  an answer of fields alone shows them in a line), what it is called (the
-  reply's `title` and `ask`, else the task's own), its group, who answered,
-  how long that took, the pay, and the verdict — **OK** and **Reject**
-  (the reason on a line in the page: an app frame has no `prompt`) given in
-  the row. **By group** (shown once a workflow named a group with
-  `task/reply`'s `group`): `GET /tasks/groups` by type — each group's
-  newest pictures (`GET /tasks?group=&type=&limit=3`, read as the row comes
-  into view), who answered, its answers and how far its review is, filtered
-  by what is left to review. A group's page reads its tasks (`GET
-  /tasks?group=&type=`) and draws them oldest first as tiles, each with its
-  verdict, a filter (to review, rejected, OK) and **Mark the others OK**
-  (`POST /tasks/groups/review`). A group marked done shows **Done**; the
-  list filters **Open** / **Done** (`GET /tasks/groups?status=`), and a
-  group's page has **Mark done** or **Reopen**, with a reason if given
-  (`POST /tasks/groups/status`).
-- **One answer** (`task=<id>`), in the order a person asks: what was asked
-  (the task's `show`: its words, its plain fields, its files), what the
-  worker sent (its pictures large, the fields with a value as a short list,
-  the ones left empty in a line; a copies task's agreed answer, then each
-  copy's), and what the run told them back (`task.reply`: its words and
-  files, its other fields folded). Beside it: the **verdict** — by whom,
-  when and until when it can change, Mark OK and Reject while it can —
-  then the worker, how long it took, the pay, the type, the group and the
-  run (its status now, Open the run); **what happened**, in order (made,
-  taken, answered or how the lease ended, replied, each verdict), with an
-  answer's earning and Take back inside its hold; "make a test from this
-  answer"; and, folded, the ids and the raw `show` and answer. In a group,
-  previous and next; **O** marks it OK and moves on, **R** opens the
-  reason, the arrow keys move through the group.
-- **Workers**: first the people waiting to be let in (`new`), each with
-  **Let in** (a grant of the kind of work picked) and Let all in; then the
-  workers, found by name: what each can do, when they joined, their
-  answers this week, standing, and what they are owed. Each
-  shown by the first line of the staff's note, else their name
-  (`people/names`, §13.3), else the key shortened, with the short key
-  beside a name. A worker's page: their status,
-  note, grants (revoked ones with when, who and why, an automatic revoke by
-  `standing` too), the week, the newest tasks they took with each answer's
-  verdict and links to their answers to review and their rejected ones,
-  standing (with how many of its window are rejected answers), and what
-  they earned, hold and may withdraw. Below the list, once there is one,
-  every invite the wallet keeps (`plans/human-steps.md` §5.8) with its
-  status, Copy and Cancel while it may be used (read every 3 s while one is
-  `sending`).
-- **Task types**: a card a type — on or off, who may take it, its pay, how
-  its answers are checked, today's answers — with See answers, Tests,
-  Invite someone and Edit. The editor writes the whole type. Its answer
-  shape is fields (text, number, whole number, yes or no, pick one, pick
-  several, numbers, group), JSON, and a preview in `TaskForm`; it writes
-  only what the store checks. Pay, Tests and Copies sections; the workers
-  who hold it, with Revoke and Grant. **Tests** (`tab=tests`, opened from a
-  type): a type's tests with their expected answers and counts; a test
-  with each instance served and what its grader said; new, change (before
-  it is served), its files, retire.
-- **Support** (`plans/support-chat.md`; `plans/people-and-hosts.md` §5;
-  §22 "Support"): the chat with workers, its tables the app's own SQLite,
-  shown when the wallet is a Sphinx daemon with its message token or
-  Support has a conversation. The tab carries the unread count. Every
-  read is SQL, read again when the app's channel `support` says a DM came
-  and every 30 s besides. Conversations on the left — each
-  worker's initials, name (their note's first line, else their own name,
-  `useNames`), last line, time and unread count, unread first, searchable, "Not
-  a worker here" for a contact who is none — and the thread on the right,
-  with the worker beside it on a wide screen (status, types, the task they
-  hold, the week's answers, what they are owed, their note, links to their
-  page, answers and payouts); on a phone the list opens a thread and Back
-  returns. An open thread with something unread is marked seen. A worker's photo shows inline (tap for full size), a
-  voice note plays, any other file downloads; a deleted message is
-  "Message deleted"; sats are a line; a task's id is a link to the task.
-  The composer: Enter sends, Shift+Enter adds a line, Reply quotes a
-  message above it; a reply shows a clock while it goes, ✓ once sent, and
-  ! with Retry when it failed. Every reply is from "Support". Item 2:
-  staff attach a photo or file (the paperclip), paste it or drop it on the
-  thread — a photo is shrunk in the page to 1,600 px as a JPEG, any other
-  file goes up to 2.5 MB — with the text as its caption; Delete (on
-  Support's own messages, asked in place) takes one back for both sides;
-  **Take it** / **Let go** and **Done** / **Reopen** in the thread's
-  header, and the list filters Open, Mine, Unassigned and Done (a row says
-  Yours, Taken, Done). The gear opens Support settings: Support's picture
-  (shrunk to 512 px), payout lines on or off, and the welcome's text. A
-  worker's page has **Message**, which opens their conversation. (tests, standing, copies), 5a (pay, earnings) and the
-verdict shows only when the server answers for it: a host's own task store
-answers no test route and no review, so the page shows no Tests and no
-verdict, review filter or count.
+TAKING strut/workers' PLACE. A box that ran strut's own keeps its database
+and viewers' state under `strut/workers`; a boot deletes that app's record
+alone. The package's install takes them before its own migrations run,
+when its app has none of its own — so the package carries
+`db/001-support.sql` as it is — and a boot copies the customers strut's
+task store kept (2026-12-01 until then: `customers`, `customer_deposits`,
+`customer_requests`, a type's `customer_id`) into the app's tables of the
+same names (and `customer_types`) once, while those are empty, leaving
+strut's own as they were. `STRUT_HOST_CONFIG`'s `"workersApp": false` is
+still taken, and changes nothing.
 
 **Its steps** go through the STAFF DOOR, `staffAdmin`
 (`src/steps/lib/staff/_door.ts`): one request to a `/tasks…`
 route — no other path — in process and in the admin's name (`inProcessRequest`), so a
 grant's `by`, a type's `changedBy`, a take-back's `takenBackBy` and a
 verdict's `by` name the admin. The door and its check are `src/steps/lib/_admin-door.ts`'s, which
-the `earnings/*` steps share: only strut's own page shown to an admin of
-this server, never a workflow, an agent's tool, a model-written page or a
-member's. A route's refusal is the step's error, its `code` first. None is
+the `earnings/*` steps share: only an admin's page shown to an admin of
+this server (strut's own, or the Workers app), never a workflow, an
+agent's tool, a model-written page, a package's own step or a member's. A route's refusal is the step's error, its `code` first. None is
 kept as a run, and a call through an admin door hands the deployment's
 `onRunEvent` no event (src/apps/tools.ts `adminBag`), so a test's expected
 answer and a grader's note, which the test steps read and write, stay
@@ -3267,7 +3238,7 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/review { task, worker?, verdict, why? }` | `PUT /tasks/:id/review` | `{ task, worker, lease, review, earning? }` |
 | `staff/groups { type?, group?, status?, limit? }` | `GET /tasks/groups` | `{ groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }] }`, the one with the newest task first |
 | `staff/review-group { group, type?, verdict, why? }` | `POST /tasks/groups/review` | `{ reviewed, more }`: the verdict on every answer in the group with none yet, one `review` each; a verdict given stays |
-| `staff/group-status { type, group, status, why? }` | `POST /tasks/groups/status` | the group as `staff/groups` lists it: its status `open` or `done`, every change kept with who and when |
+| `staff/group-status { type, group, status, why? }` | `POST /tasks/groups/status` | the group as `staff/groups` lists it: its status `open`, `submitted` or `done`, every change kept with who and when |
 | `staff/tests { type?, retired? }` | `GET /tasks/tests` | `{ tests }` |
 | `staff/test { id }` | `GET /tasks/tests/:id` | `{ test, instances }` |
 | `staff/save-test { id?, type?, show?, files?, expected?, grade? }` | `POST /tasks/tests`, or with `id` `PUT /tasks/tests/:id` | `{ test }` |
@@ -3279,27 +3250,12 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/cancel-invite { code }` | `POST /tasks/invites/:code/cancel` | `{ code, status }` |
 | `staff/tasks-online {}` | `POST /tasks/online` | `{ app, public: true }` |
 
-Beside them it grants `app/list` (the type editor's app picker, whose
-grants it checks with `taskAppProblem`), `earnings/read` (the Queue's
-line on what workers are owed) and `people/names` (the workers' names,
-§13.3). It launches nothing.
-
-**Bringing workers in.** One panel, "Invite a worker" (`BringWorkersIn`,
-components/Share.tsx): opened by Invite a worker in the page's header, and
-open on each type's page with that type picked ("Invite someone to this").
-First an INVITE (`plans/human-steps.md` §5.8): Work they'll do — "Anything
-open" or one type that is on, invite-only ones marked (`inviteChoices`) —
-and, under More, the starting sats (blank: the payout settings'
-`inviteSats`), making a one-use link shown with its QR code, Copy and Share
-in WhatsApp; a wallet that cannot invite says why; work answered in an app
-that is not in the public view says so, and makes none. Then, folded and
-only while some work is open, "Anyone with the link": Tasks' `peelLink`
-(`staff/types`' `tasks`, the share of `strut/tasks`) as a QR and a Copy
-button, open work only, for people who have Peel. While Tasks is not in the
-public view the panel offers "Put Tasks online" (`staff/tasks-online`)
-instead; it puts no other app online (the Public view dialog or
-`app/make-public`). The Workers tab lists the invites below, each with its
-work.
+A Workers app grants beside them `app/list` (a type editor's app picker,
+whose grants it checks with `taskAppProblem`), `earnings/read` (what
+workers are owed beside the wallet) and `people/names` (the workers'
+names, §13.3). `staff/invite` and `staff/tasks-online` are how it brings
+workers in: a one-use invite link with its QR code, and Tasks put in the
+public view (`staff/types`' `tasks`: the share of `strut/tasks`).
 
 ### 14.16 `strut/tasks` — the worker app every server has (`plans/human-steps.md` §5)
 
@@ -3376,7 +3332,8 @@ transaction, and recorded in the database's `_strut_migrations` (`name`,
 
 `app/build` runs them on an empty database in memory and reports the one
 that fails as a build error. A migration that ran is never run again: one
-whose file changed since is a publish WARNING, never a re-run. Rolling
+whose file changed since is a publish WARNING, never a re-run (on a
+package install, one of the install's `warnings`, under the app's name). Rolling
 the app back never rolls its schema back, so migrations are additive. A
 migration that commits or rolls back strut's transaction itself fails.
 
@@ -3429,15 +3386,16 @@ change shows the next time a page loads.
 
 ```
 GET /brand          any credential
-PUT /brand          full scope: { name?, color?, colorDark?, radius?, font? }
+PUT /brand          full scope: { name?, color?, colorDark?, radius?, font?, palette?, scheme? }
 GET /public/brand   no credential: { styles } (the look alone, for a visitor's page)
 ```
 
 A visitor's page has no credential, so strut's host reads `GET /public/brand`
 for it (`cache-control: public, max-age=60`) and sends it the same styles.
 The host draws its own frame around an app alone (`?solo=1`: the loading
-screen, the Back bar) in the brand's font on the kit's neutral surface, so the
-page reads as one from its first paint.
+screen, the Back bar) in the brand's font, on the palette's background (the
+kit's neutral surface without one), so the page reads as one from its first
+paint.
 
 Both answer `{ brand, styles }`. `PUT` replaces the whole brand: a field
 left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
@@ -3447,18 +3405,27 @@ left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 | Field | What | Sent as (light and dark) |
 |---|---|---|
 | `name` | who this server is to the people who use it — the employer a worker works for, the org: plain text, 1 to 60 characters. Not a style, so `styles` ignores it | each app document as it is served (`<meta name="strut-name">`, the kit's `useHost().name`): Tasks heads its page with it, "Tasks" under it; strut's host signs a visitor in, and a native host (Peel) keeps the connection, under it; the invite page (`/public/join`) says "‹name› invites you" |
-| `color` | `#rrggbb` (or `#rgb`): primary buttons, the selected item, focus rings | `--color-background-inverse`, `--color-ring-primary`, and `--color-text-inverse`: near-black or white, whichever reads better on it |
+| `color` | `#rrggbb` (or `#rgb`): primary buttons, the selected item, focus rings | `--color-background-inverse`, `--color-ring-primary`, and `--color-text-inverse`: the theme's palette `background` when that reads on it (4.5:1 — dark green on lime), else near-black or white, whichever reads better |
 | `colorDark` | the color in the dark theme; `color` when unset (and the reverse) | the same, in the dark theme |
 | `radius` | a length in `px`, `rem` or `em` (`0.5rem`) | `--border-radius-md` |
 | `font` | a font-family list (`"Avenir Next", system-ui, sans-serif`). An app's page loads no font from the network, so only fonts the viewer's machine has render | `--font-sans` |
+| `palette` | the page's colors, `{ light?, dark? }`, each `{ background?, muted?, card?, text?, textMuted?, border?, success?, warning?, danger? }` in `#rrggbb`. A theme or color left out keeps the kit's | `background` → `--color-background-primary`; `muted` (a choice to tap, a quiet fill) → `--color-background-secondary`; `card` → `--color-background-tertiary` (`muted` without one); `text` → `--color-text-primary`; `textMuted` → `--color-text-secondary`; `border` → `--color-border-primary`; `success` / `warning` / `danger` → `--color-text-success` / `-warning` / `-danger`, in that theme only |
+| `scheme` | `"light"` or `"dark"`: every page in this one theme, whatever its host asks for — a brand whose palette is drawn for one | `styles.scheme`; strut's host hands the page that theme and its variables (`hostContextFor`, web/src/app-host.ts) |
 
-`styles` is what a host sends: `{ light: { variables }, dark: { variables } }`,
+`styles` is what a host sends: `{ light: { variables }, dark: { variables }, scheme? }`,
 the standard names only. The MCP Apps client refuses a host context that
 carries a name the spec does not list, so `--primary` or `--chart-1` can
 never be sent this way. In the kit, the color is `bg-primary` /
-`text-primary-foreground`, `ring`, and the sidebar's primary; the radius is
-every `rounded-*`. An app that names a color of its own (`bg-blue-500`)
-keeps it. A visitor's page (§17) is not branded: it has no credential to
+`text-primary-foreground`, `ring`, and the sidebar's primary; `text-brand`
+is words in the color where it reads on the page (the kit sets
+`data-brand-text` on `<html>` when the color and the page's background are
+4.5:1 apart), the page's own text where it does not; the palette is
+`bg-background`, `bg-muted`, `bg-card`, `text-foreground`,
+`text-muted-foreground`, `border`, and `text-success` / `text-warning` /
+`text-destructive`; the radius is every `rounded-*`, `2xl` and `3xl` scaled
+with it. An app that names a color of its own (`bg-blue-500`) keeps it. A
+brand change needs no rebuild; a kit that maps more of the variables
+reaches an app the next time it is built. A visitor's page (§17) is not branded: it has no credential to
 read the brand with.
 
 ### 14.18 A look that streams — an app's page as video frames (`src/browser/look-stream.ts`)
@@ -3785,7 +3752,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | DELETE | `/index/:prefix` | Drop the row and re-seal → `{ ok, prefix }`; its crawl state goes. 404 when there is none |
 | PUT    | `/index/live/:prefix` | `{ url, description? }` → `IndexInfo`: a LIVE row (`plans/public-surface.md` §8) — where a publisher server's public view is served (`<url>/public`, §17), no key, no catalog — sealed into the card's `live` map beside `publishers` (a reader that knows only `publishers` reads the card as before), and read now: `<url>/public` and `<url>/public/concepts`, kept until the next read (a failed read keeps the one before and says why, `liveCrawled[].error`). Read again with every crawl. Full scope. 400 `index_row_invalid` (a `url` with a query, or anything but `url` and `description`) |
 | DELETE | `/index/live/:prefix` | Drop the live row and re-seal → `{ ok, prefix }`. 404 when there is none |
-| GET    | `/index/live?q=` | `{ items: [{ publisher, url, kind: app \| workflow \| step \| concept, name, title?, description?, version?, runs?, pages?, run?, definition? }] }` — what the live rows' public views show, as last read; the item itself is read from `<url>/public/…` (the store does, in the visitor's browser). `run` (`plans/paid-runs.md` §10): anyone may run it there — `{ base, markup, capUsd, reserve, results, recent? }` as the view's `runnable` listed it (§17.2), each field checked as a stranger's and left out when it is not one the index can show; never its input (read from the publisher). A runnable item whose definition is not public is an item of its own with `definition: false`. **Open to anyone** |
+| GET    | `/index/live?q=` | `{ items: [{ publisher, url, kind: app \| workflow \| step \| concept, name, title?, description?, icon?, version?, runs?, pages?, run?, definition? }] }` — what the live rows' public views show, as last read; `icon` an app's lucide name (`[a-z0-9-]`, else left out), drawn by `GET /index/icons/:name`; the item itself is read from `<url>/public/…` (the store does, in the visitor's browser). `run` (`plans/paid-runs.md` §10): anyone may run it there — `{ base, markup, capUsd, reserve, results, recent? }` as the view's `runnable` listed it (§17.2), each field checked as a stranger's and left out when it is not one the index can show; never its input (read from the publisher). A runnable item whose definition is not public is an item of its own with `definition: false`. **Open to anyone** |
 | POST   | `/index/crawl` | `{ crawled: CrawlState[] }`: read every listed publisher's catalog now. Full scope |
 | POST   | `/index/requests` | **Index role only.** A publisher's LISTING REQUEST (`plans/index-listing.md`; `src/packages/listing.ts`, `src/packages/index-requests.ts`): the RFC 8785 bytes of `{ v: 1, index, prefix, key, base?, description?, url?, remove?, live?, seq, sig }`, sealed by `key` (the publisher's PUBLIC key) under `strut-listing\n` (`listing.test.ts` holds a test vector). Checked cheapest first, nothing fetched until the first five pass: one byte form, ≤ 8 KB, its shape (`base` https on a public name — no IP literal, no local name — an origin and at most one path segment, no query) — `index` this index's key — `seq` (microseconds) within 10 minutes of the index's clock and greater than the last from `key` — the seal — `prefix` not reserved (`strut`, `stakwork`, `sphinx`, `hive`, `stadeum`, `peel`, `jamie`, `index`, `official`, `admin`, + `STRUT_INDEX_RESERVED`) nor refused for this key in the last 30 days (a refusal is of what waited: it never stops a `remove`, nor the row's own key changing its row on the same host) — then `<base>/packages/catalog?public=1` (the ONE URL the index reads: a redirect is refused, never followed, and the body is read no further than 4 MB) is a catalog sealed by `key` — the proof the base holds the key, empty or not — and the name is USED: the catalog lists a package under `prefix/`, or (`plans/public-view-listing.md` §2) the request says `live: true` and `<base>/public` (that URL alone, no redirect, 4 MB, 15 s; read only once the key is proven) shows an app, a workflow, a step, a Concept root or an item anyone may run — node types alone do not count; `live: false` on a name with no package is refused, saying to `remove` it instead. Then: the row's own key on the same host, or a NEW name from a host in `STRUT_INDEX_AUTO_HOSTS` (`*`, `host[:port]`, `*.domain[:port]`) from a key and a host that hold no row → 200 `{ status: "listed", prefix, row, live? }`, the publisher read at once; `remove` by the row's key → 200 `{ status: "removed" }`; anything else → 202 `{ status: "pending", id, prefix, reason }`, `reason` one of `host`, `second name`, `same host`, `move` (the row's key, another host), `takeover` (another key holds the name), `live row` (the name is a live row the operator listed with no key — unless the request's base IS that live row's URL and the key holds no other row: the server the operator listed is the one asking, and it CLAIMS the row at once, 200, logged `claimed`). One request waits per (name, key); 200 at most, 3 per host; 30 days. `live: true` also writes a live row at the base, `false` removes it, absent leaves one alone. Errors: 400 `listing_invalid`, 403 `listing_reserved` / `listing_refused` (with the operator's reason), 404 `listing_not_listed`, 409 `listing_rollback`, 422 `listing_no_catalog`, 429 `listing_busy` (also 10 a minute per address), 503 `index_no_key` before the first row. **Open to anyone**: the request carries its own proof |
 | POST   | `/index/installs` | **Index role only.** A box's INSTALL PING (`src/packages/index-installs.ts`; what a strut sends after an install or update writes a package a followed index lists from that source, `src/packages/install-pings.ts`): `{ package, box, digest, source, commit? }` — `box` the box's random id (32 hex, `<dataDir>/packages/box-id`), `source` the `pk:` or `git+` ref it installed from → 202 `{ counted, reason? }`. Counted when the package is listed here and the source is the row's — its key for a catalog's package, its repository (any branch) for one kept in git — once per box and release; every row kept (`<indexDir>/installs.db`). 400 `index_install_invalid` for any other shape (2 KB at most). **Open to anyone**, 60 a minute per address. A box's word, not a proof: never what money is paid on |
@@ -3797,6 +3764,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | GET    | `/index/packages?q=&limit=` | `{ packages: IndexHit[] }` — every listed publisher's public packages, each at its newest release not yanked: `{ package, publisher, key, urls, version, digest, description?, license?, requires?, detail?, source?, commit?, bundle?, installs: { total, recent } }` (`source`/`commit`: a package the row keeps in git, its ref and the commit last read; `bundle`: its packages' refs; `installs`: every install counted, and the last 30 days'); `q` as the sidebar's matcher (every word in the name, description or publisher), at most `limit` (100; ≤ 500). `detail` is the release's archive as the index READ it at the crawl (`src/packages/detail.ts`, below): `{ apps: [{ name, title, description?, icon?, screenshots?, can }], workflows, steps, concepts (counts), secrets, job?: { tools, approve }, can: { spends, acts, code }, readme }` — absent until the archive has been fetched. **Open to anyone**; derived and unsigned — an install re-verifies against the publisher |
 | GET    | `/index/packages/:publisher/:name` | `IndexPackage`: `{ package, publisher, key, urls, description?, releases (newest first, yanked kept), channels: { "<public channel>": digest }, readAt, detail?, detailError?, source?, commit?, bundle?, installs }` — a package kept in git has one release (the branch's commit, `readAt` when its repository was read) and no channels; `installs`: `{ total, boxes, recent: { days: 30, installs, boxes, daily: [per UTC day, oldest first, today last] } }`. `detail` is the newest release not yanked read off its archive — `PackageDetail`: `{ digest, version, derivedAt, readme?, apps: [{ name, title, description?, icon?, screenshots?: [{ path, caption? }], grants: { workflows, steps }, can, files }], workflows: [{ name, description?, inputs: [{ name, type, required, description?, default? }], steps, grants, can, secrets, peer?, sealed?, claims?, schedules?, maxRunCostUsd?, on?, error? }], steps: [{ name, helper?, description?, effect?, secrets, lint: [string], bytes, claims? }], concepts: [{ name, description?, parent?, docs? }], secrets, job?: { tools, approve, strut?: [{ name, effect?, secrets?, description? }] }, can, files, bytes }` (names inside the package; `job` the steps `strut.yaml`'s `job:` gives the job agent and, among them, the ones that ask first (plans/followed-repos.md §3), strut's own by their type and each in `strut` with what the index's strut says of it (stadeum plans/software.md §5 item 16); a workflow's `schedules` when strut runs it on its own, each schedule `strut.yaml`'s `schedules:` ships on it as a sentence (`"Every 15 minutes"`, the zone said only when the schedule names one: else it is the installing server's); `can` = what running it reaches: `spends` an `agent` / `llm` step, `acts` a step declaring `effect: "write"`, `code` an `exec` or one of the package's own steps; the steps' facts are regexes over the source, the lint `src/step-lint.ts`'s findings — a reading, never a check); `detailError` says why there is none (the archive not fetched yet, or unreadable). `?docs=0` leaves each Concept page's `docs` out (the store's read: a page's text is `/index/concepts/:name`'s). **Open to anyone**; 404 when no listed publisher's catalog has it |
 | GET    | `/index/packages/:publisher/:name/screenshot?path=&digest=` | One of the package's app screenshots (app.yaml `screenshots`, `src/apps/manifest.ts`): `path` one an app of the current release lists in `detail` (`apps/<app>/public/shot.png`), read from the index's cache of the archive, `content-type` by extension (png, jpeg, webp, gif), `x-content-type-options: nosniff`, `content-security-policy: sandbox`, an `ETag`. With `digest` (the store's links carry it) only that release's, `cache-control: public, max-age=31536000, immutable`; without, the current one, `no-cache`. 404 for any path the page does not list, or a `digest` that is no longer the current release. **Open to anyone** |
+| GET    | `/index/icons/:name` | An app's `icon` (app.yaml, a lucide name: `detail.apps[].icon`, a live item's `icon`) as an SVG for the store's tiles: drawn white (`stroke="currentColor"`, `svg{color:#fff}`) from strut's own lucide — the kit's, by name, never bytes a package or a live server supplies — `content-type: image/svg+xml`, `x-content-type-options: nosniff`, `content-security-policy: sandbox`, `cache-control: public, max-age=86400`. 404 when the kit has no icon by that name (the store draws the initials). **Open to anyone** |
 | GET    | `/index/concepts?q=` | `{ concepts: IndexConcept[] }` — every Concept page across the crawled packages AND the live rows' public trees, one per name: `{ name, description?, parent?, packages: [{ package, version }], live?: [{ publisher, url }] }` (the first package by name gives the description and parent, then a live tree's; a page only a live view holds has `packages: []`, and its docs are read from `<url>/public/concepts/<name>`; `q` over names and descriptions). **Open to anyone** |
 | GET    | `/index/concepts/:name` | `IndexConceptPage`: the entry plus `docs?` (the first package's text), `children: [{ name, description? }]` (the pages naming this one as parent) and `parents` (nearest first). **Open to anyone**; 404 when no listed package carries it |
 | GET    | `/llms.txt` | On an index strut, the store as ONE markdown page for an agent that fetches URLs (llmstxt.org; `llmsTxt`, `src/packages/index-tools.ts`), `text/markdown`: an H1 naming the index, a blockquote saying what it is (derived, unsigned past the card, an install re-verifies against the publisher), how an agent reaches it (the `claude mcp add` line for `/index/mcp`) and that a PERSON installs; then `## Reads` (the five open routes above, each a link), `## Packages` (every listed package at its newest release — `- [publisher/name](…/index/packages/publisher/name): description — version; N workflows, M steps, K apps; needs SECRET; spends (model calls), acts on the world, runs code`), `## Concepts` (every page the packages carry, each a link to `/index/concepts/<name>`, its parent and packages), `## Live` (`plans/public-view-listing.md`, work item 2: every server whose public view the index lists — `- [prefix](<server>/llms.txt): description — served at <server> — shows N apps, M workflows, K things anyone may run — MCP at <server>/public/mcp`, or `not read: …` — and under it each thing anyone may run there, a link to its run route on the SERVER with its price in words, §17.8's `priceWords`: `- [name](<server>/public/workflows/<name>/run): description — a workflow to run on <prefix> — free` ; run on that server, never here) and `## Optional` (the store page `?store=1` when the index serves the UI), and, when this strut also lets anyone run something, `# Run on this server` with §17.8's run and tool lists. **Open to anyone**. On a strut without the role it is the public view's page (§17.8), and `404` when nothing is public |
@@ -4025,7 +3993,9 @@ with types is refused (409).
     }
   ],
   "missing": { "secrets": ["LINEAR_API_KEY"], "binaries": [], "runtimes": [] },  // reported, never refused
-  "warnings": []                      // a step that reaches past ctx.services; claims that did not record
+  "warnings": []                      // a step that reaches past ctx.services; claims that did not record;
+                                      // each warning of an app's publish, "the app <name>: …" (a db/*.sql
+                                      // changed since it was applied, which never runs again)
 }
 ```
 
@@ -4552,7 +4522,9 @@ record are other places it comes from, and neither changes a check.
 reads a package out of a git repository: any http(s) host
 or `file://` (no credentials in the URL, no ssh), at a branch, a tag or a
 commit (the remote's default branch with no `@`), at the repository's root
-or in the folder `#<folder>` names. The repository is fetched into the same
+or in the folder `#<folder>` names — with no `#<folder>` and no `strut.yaml`
+at the root, the one folder in the tree that holds it (none, or several, is
+`package_source_invalid`). The repository is fetched into the same
 bare cache `git/checkout` keeps (`<dataDir>/repos/`); the ref is the
 remote's branch of that name, then a tag, then a commit; the tree at that
 commit is read out, hashed, and kept by its digest like any package. A
@@ -4574,7 +4546,7 @@ choosing. Refusals:
 | --- | --- | --- |
 | `package_repo_not_found` | 404 | no repository at that URL |
 | `package_ref_not_found` | 404 | no branch, tag or commit of that name |
-| `package_source_invalid` | 400 | not a `git+` ref; `#<folder>` not in the repository at that commit; no `strut.yaml` there |
+| `package_source_invalid` | 400 | not a `git+` ref; `#<folder>` not in the repository at that commit; no `strut.yaml` there; no `#<folder>`, no `strut.yaml` at the root, and none or several in the tree |
 | `package_repo_denied` | 502 | the host asked for credentials (a private or missing repository, no token), or refused the token |
 | `package_repo_unreachable` | 502 | the fetch failed otherwise |
 | `package_digest_mismatch` | 400 | a pinned `digest` the commit's tree is not (the commit named) |
@@ -4590,8 +4562,9 @@ proposal only an admin accepts (below).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages/repos` | `{ repos: RepoView[] }`: each repo on file (`<dataDir>/packages/repos.json`) — `{ package, url, branch, path?, ref, commit, digest, openedAt, by?, originals?, merge?, message?, workdir, added, forked, deleted, conflict? }`. `commit` is the commit last installed, `message` the commit message the agents who made the edits saved (`package/commit-message`, below) — what the Commit panel starts from, gone once those edits are committed (a Commit, or a Pull's commit of them, which uses it), `ref` the `git+<url>@<branch>[#<path>]` each version's `upstream.source.ref` records, `added` / `forked` / `deleted` the workflows, steps and apps added, edited or deleted here since `commit` (`{ kind, name }`; an edited Concept is in `forked`, a new page only in the diff), `conflict` the files a pull's merge left unmerged |
-| POST   | `/packages/repos` | **Open repo**: `{ url, ref?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` (an `InstallResult`). The repository fetched into `git/checkout`'s bare cache; `ref` a BRANCH (default the remote's default branch), followed from then on; a KEPT working copy at `<dataDir>/packages/work/<publisher>/<name>/`, a worktree of the cache on a branch of its own (`repo/<publisher>/<name>`) tracking the remote's; the package at the branch's commit installed through the `repo` door — every item checked before the first write, missing secrets reported, each version stamped `source: "repo"` with `upstream: { …, source: { ref }, commit }`. 409 `package_repo_open` when the package is a repo here already; `package_conflict` when it is installed by another door (uninstall it first), when workflows, steps or apps made here are already under its name, or when a Concept page made here has the name of one of its pages — a first Open takes nothing it did not bring, as an ordinary install; 400 `package_repo_branch` for a ref that is no branch; 502 `package_repo_unreachable` |
+| GET    | `/packages/repos` | `{ repos: RepoView[] }`: each repo on file (`<dataDir>/packages/repos.json`) — `{ package, url, branch, path?, ref, commit, digest, openedAt, by?, forkOf?, originals?, merge?, message?, workdir, added, forked, deleted, conflict? }`. `forkOf` is the repository a GitHub fork was forked from (`owner/name`), read off GitHub when the repo was opened: where a Commit's pull request goes (below). `commit` is the commit last installed, `message` the commit message the agents who made the edits saved (`package/commit-message`, below) — what the Commit panel starts from, gone once those edits are committed (a Commit, or a Pull's commit of them, which uses it), `ref` the `git+<url>@<branch>[#<path>]` each version's `upstream.source.ref` records, `added` / `forked` / `deleted` the workflows, steps and apps added, edited or deleted here since `commit` (`{ kind, name }`; an edited Concept is in `forked`, a new page only in the diff), `conflict` the files a pull's merge left unmerged |
+| GET    | `/packages/repos/forks?url=` | `{ forks: [{ name, url, path? }] }`: the GitHub forks of a repository that the caller's own token can push to (`x-strut-actor`, or the box's), newest first. `url` is the repository's address or the `git+` ref a package is installed from (an index hit's `source`), whose folder comes back as each fork's `path`. What an install offers beside the package to a person who means to change it: Open takes a fork's `url` and `path` as they are, and its Commit sends the pull request to the repository it was forked from. `[]` with no token, off github.com, or when GitHub does not answer; 400 with no `url` or one that is no repository |
+| POST   | `/packages/repos` | **Open repo**: `{ url, ref?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` (an `InstallResult`). The repository fetched into `git/checkout`'s bare cache; `ref` a BRANCH (default the remote's default branch), followed from then on; `path` the folder that holds `strut.yaml` (left out: the root, or the one folder in the tree that holds it, recorded as the repo's `path`); a KEPT working copy at `<dataDir>/packages/work/<publisher>/<name>/`, a worktree of the cache on a branch of its own (`repo/<publisher>/<name>`) tracking the remote's; the package at the branch's commit installed through the `repo` door — every item checked before the first write, missing secrets reported, each version stamped `source: "repo"` with `upstream: { …, source: { ref }, commit }`. 409 `package_repo_open` when the package is a repo here already; `package_conflict` when it is installed by another door (uninstall it first), when workflows, steps or apps made here are already under its name, or when a Concept page made here has the name of one of its pages — a first Open takes nothing it did not bring, as an ordinary install; 400 `package_repo_branch` for a ref that is no branch; 502 `package_repo_unreachable` |
 | POST   | `/packages/repos/create` | **Create repo**: a `BuildRequest` (`package`, `version`, the picks — as `POST /packages/build`) + `{ url, branch?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` + `originals`. The picks built, written as the first commit of the EMPTY remote at `url` on `branch` (default `main`), in the folder `path` when given, with the person's identity, pushed, then opened as above. `originals` are the bare workflows, steps and apps the package was built from: they stay until the person retires them (below). 409 `package_repo_not_empty` when the remote has any branch or tag, `package_conflict` when the package is installed here already or items made here are under its name — each refused before anything is pushed; 400 a build's refusal. Its open takes the Concept pages the package was built from as the package's (the same nodes) |
 | GET    | `/packages/repos/:publisher/:name` | One `RepoView`; 404 when the package is not a repo here |
 | GET    | `/packages/repos/:publisher/:name/diff` | What a Commit would push: the workspace's edits written into a scratch worktree at the working copy's HEAD and staged there, the working copy and its index untouched → `RepoDiff`: `{ files: [{ path, status: added \| modified \| deleted }], stat, patch, truncated? }` (the patch cut at 200,000 characters). 409 `package_repo_merging` while a pull's merge waits |
@@ -4638,7 +4611,15 @@ proposal only an admin accepts (below).
   (`branch`, default `strut/<name>-<commit>`) with a pull request into the
   followed branch when the repository is on GitHub and `pr` is not false
   (`prSkipped` says why there is none), or STRAIGHT to the followed branch
-  when `branch` names it — never forced. Last, the commit is applied
+  when `branch` names it — never forced. A FORK's pull request (`forkOf`)
+  goes to the repository it was forked from, into its branch of the
+  followed branch's name: the new branch is pushed to the fork, so a
+  person who cannot push to a repository forks it on GitHub, opens the
+  fork here and commits. When GitHub refuses the pull request there (a
+  token that pushes to the fork may open nothing on the parent), the
+  commit still succeeds and `prSkipped` carries GitHub's reason and where
+  to open it. Pull follows the fork, not the repository it was forked
+  from. Last, the commit is applied
   through the `repo` door: each item's active version is STAMPED with the
   commit in place (`stamped`; no new version), so nothing is a fork. A push
   that fails leaves the commit in the working copy; the next Commit pushes
@@ -6595,7 +6576,7 @@ kept as a run (`worker: true` on the step's definition). The app must name
 the step in `grants.steps`. The worker's calls of the task store reach that
 call alone: no other step, workflow, agent tool or proposal finds them on
 `ctx.services.tasks`, which carries the `human` step's `ensure` and
-`task/reply`'s `reply` alone, each held to the run that calls it
+`task/reply`'s `reply` and `task/group-status`'s `groupStatus` alone, each held to the run that calls it
 (`plans/human-steps.md` §9.2); the staff's calls are the routes below.
 
 | Step | Config | Answers |
@@ -6606,6 +6587,7 @@ call alone: no other step, workflow, agent tool or proposal finds them on
 | `task/file` | `{ lease, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }` (`truncated: true` past 10 MB), as `run/files` answers |
 | `task/me` | `{ all?, invite? }` | `{ actor, status, types: [{ name, title?, app, payMsat, qualifying, standing, waiting }], holding?: { type, expires, lease }, balance: { heldMsat, withdrawableMsat, totalMsat, nextReleaseAt? }, pendingMsat?, payout: { on, why?, minMsat, dayLeftMsat, maxMsat, out? }, rate?: { perBtc, at, source }, xp?: { sats, level, fromSats, toSats? } }`: `xp`, their XP and level (plans/worker-progress.md, src/tasks/levels.ts) — everything they ever earned here in whole sats, accepted less taken back, which withdrawing never lowers; Level 1 at 1k sats, 2 at 2.5k, 3 at 5k, then from 10k at Level 4 round steps (12k, 15k, 20k, 25k, 30k, 40k, 50k, 60k, 80k) and ten times as much every ten levels (1 BTC at Level 44), the last level, 118, at 21M BTC; `toSats` absent at the top; absent with no ledger; `rate`, the exchange rate this server trusts (`GET /rate`'s, src/payments/rate.ts), units of each currency per bitcoin by ISO 4217 code (`perBtc.USD`, `perBtc.EUR`, …), for a page to show fiat beside sats — sats are what is paid; absent when no rate can be read (waited on at most 1.5 s; the kit's `fiatOfMsat(msat, rate, "EUR")`); `pendingMsat`, what their answers on types that pay on ok will earn once OK'd (not in `balance`; absent when nothing waits) |
 | `task/history` | `{ all?, group?, groups? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it) ("A run's reply", §22) |
+| `task/group-submit` | `{ type, group, status?, why? }` | their own `TaskGroup` (no `workers`, no `statusBy`): the group moved to `submitted` (the default) or back to `open`; `404 unknown_group` unless they answered in it, `409 group_done` for a done group ("A group" in "A run's reply", §22) |
 | `task/withdraw` | `{ msat }` | `{ state, key, msat, feeMsat, maxFeeMsat, error? }` ("Withdraw" below) |
 
 - **`task/next`** leases the oldest open task of a type the worker holds a
@@ -6750,7 +6732,7 @@ server whose task store is its host's (which answers none of them).
 | `PUT /tasks/:id/review` | `{ worker?, verdict, why? }` → `{ task, worker, lease, review: LeaseReview, earning? }`: a person's VERDICT on one answer ("Review" below), `ok` or `rejected` (which says `why`). `worker` only when the task has several answers (`400` otherwise: say whose); `404 no_answer` when it has none (or none by `worker`); `400` for a test instance's. `409 final` to change one once the answer's hold has ended |
 | `GET /tasks/groups?type=&group=&status=&limit=` | `{ groups: TaskGroup[] }`: the groups the runs named with `task/reply`'s `group`, one row a type and group, the one with the newest task first, 100 a page (`limit` at most 1,000): `{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }` — its real tasks, their answers and verdicts, who answered, when its first task was made and its newest answered, and the status staff set (`open` until set; when, by whom and why from the newest change). `group` one group's rows; `status=open\|done` only those, filtered before the page. `501 not_available` on a host's own store |
 | `POST /tasks/groups/review` | `{ group, type?, verdict, why? }` → `{ reviewed, more }`: the verdict ("Review" below) on every answer in the group (of `type`, when given) that has none yet, one review each, oldest first; a verdict given stays. A rejection says `why`. At most 1,000 tasks a call: `more` when there may be others |
-| `POST /tasks/groups/status` | `{ type, group, status, why? }` → `TaskGroup`: the group's status, `open` or `done`, with `why` if given; every change is kept with who set it and when, and the newest is the status. A mark: nothing is refused for a done group. `400 bad_request` for another status, `404 unknown_group` for a group with no task of `type` |
+| `POST /tasks/groups/status` | `{ type, group, status, why? }` → `TaskGroup`: the group's status, `open`, `submitted` or `done`, with `why` if given; every change is kept with who set it and when, and the newest is the status. A mark: no task, reply or review is refused for a done group (a worker's or a run's change of its status is, `group_done`). A move into `submitted` launches the type's `onGroupSubmit`, as a worker's or a run's does. `400 bad_request` for another status, `404 unknown_group` for a group with no task of `type` |
 
 ```jsonc
 // TaskType
@@ -6773,6 +6755,7 @@ server whose task store is its host's (which answers none of them).
   },
   // "standing": { "workflow": "…" }  — absent, as here: a human step makes its tasks (see "Standing task types")
   // "round": { "workflow": "…" }     — a ROUND type: that workflow's runs make its tasks, one for each item (Send a round)
+  // "onGroupSubmit": { "workflow": "…" } — launched detached, input { type, group, status: "submitted", by, at }, whenever a group of this type moves into submitted
   "changedAt": 1762948800000, "changedBy": "admin-1"
 }
 // The answer schema is a subset strut checks itself (src/tasks/answer-schema.ts,
@@ -7029,7 +7012,7 @@ alone (anything else is refused). One withdrawal is one payment.
 | `maxMsat` | the most one withdrawal may ask now: the least of the largest amount whose fee cap fits in what is withdrawable, the worker's day left and the server's; 0 under `minMsat`, while one is out, or when not `on` |
 | `out` | `{ key, msat, maxFeeMsat, at, stale }`: the payout on its way |
 
-**The staff's side** (full scope, routes beside the rest, which `strut/workers`
+**The staff's side** (full scope, routes beside the rest, which the Workers app
 reaches through `staff/payouts`, `staff/save-payouts`, `staff/payout-read`
 and `staff/payout-resolve`; nothing else reaches the settings — no step on
 the shared bag, no proposal, no YAML, not `task/set-type`):
@@ -7098,7 +7081,7 @@ keeps the invites; strut notes only the kind of work each is for
 sent, and the task store keeps the grants an invite made. Open work (the
 default) lets anyone in on their first `task/next`.
 
-Full scope, beside the rest; `strut/workers` reaches them through
+Full scope, beside the rest; the Workers app reaches them through
 `staff/invite`, `staff/invites`, `staff/cancel-invite` and
 `staff/tasks-online` (§14.15):
 
@@ -7370,7 +7353,12 @@ an `image` step drew from their photo):
   (`POST /tasks/groups/status`, `staff/group-status`); the worker reads their
   groups, each with its status and why, and each answer's verdict and why
   (`task/history { groups, group }`), so their app can show what they handed
-  in and what was sent back.
+  in and what was sent back. A group is `open`, `submitted` or `done`: the
+  worker hands one in (`task/group-submit`) and a run moves one between
+  `open` and `submitted` (`task/group-status { type, group, status, why? }`,
+  a step of a run alone, by `workflow:<name>`); `done` is staff's alone
+  (`409 group_done`). Each move into `submitted` launches the type's
+  `onGroupSubmit` workflow, if it names one.
 
 - **Only the run that asked.** A workflow's step (`effect: "write"`, on the
   shared bag): the store reads the CALLING run off the step's run control
@@ -7485,7 +7473,7 @@ says yes. Two steps, on every step's bag, over `ctx.services.taskTypes`:
   signed in earns from their first answer: the card's **Who can do it** says
   so as a danger, and the admin's accept saves it.
 - **What it cannot do.** It grants no worker, deletes no type and changes
-  no worker: those are an admin's, in `strut/workers` (§14.15).
+  no worker: those are an admin's, in the Workers app (§14.15).
 - **Seeds.** Only the `builder` workflow grants `task/types` and
   `task/set-type`, and lists `task/set-type` in `approve:`. The `job` and
   `orchestrator` seeds do not, nor the builder chat, which has no
@@ -7521,18 +7509,20 @@ it.
 ### Support — the staff's chat with workers (`plans/support-chat.md`; `plans/people-and-hosts.md` §5)
 
 Workers write to the treasury daemon's account, named "Support", from Peel,
-as to any contact; staff answer from the Support tab of `strut/workers`
+as to any contact; staff answer from the Workers app's Support tab
 (§14.15). Support is an APP: it has no route of its own. Its tables are
-`strut/workers`'s own SQLite (`src/apps/workers/db/001-support.sql`: `conversations`,
+the Workers app's own SQLite (its `db/001-support.sql`; the test package's
+`src/apps/__fixtures__/workers-package/apps/workers/db/001-support.sql`: `conversations`,
 `messages`, `files`, `settings`; §14.1's `sqlite/*`), the page reads and
 writes them with SQL, and six `support/*` tools do what touches the
 daemon. Strut no longer reads the daemon's DMs: the daemon hands each
-record to `support/receive` through `strut/workers`'s `hosts:` (§13.5).
+record to `support/receive` through the Workers app's `hosts:` (§13.5).
 
 **The daemon's call.** `POST /mcp` with the `sphinx` host key (§13.4),
 `x-strut-account: sphinx:<the contact's pubkey>` and the contact's alias in
 `x-strut-account-name` (which names them, §13.3), calling `step_run { app:
-"strut/workers", type: "support/receive", config: { records } }`. Each record
+"strut/workers", type: "support/receive", config: { records } }` (the name
+strut's own had; the host door reads it as the Workers app, §14.15). Each record
 is one of the daemon's DM feed (`specs/LIGHTNING.md`, "Support's DMs"),
 all of one contact, oldest first — a worker's file with its bytes (`file: {
 data, name? }`, or `fileError: "too_large"` over 25 MiB). The answer is `{
@@ -7545,7 +7535,7 @@ Support keeps the newest it saw per message, so an older one never undoes
 a newer one. Each call tells the app's channel `support` (a state, `key:
 "changed"`), and when a welcome is due starts `support-outbox`.
 
-| Tool (strut/workers's page unless said) | |
+| Tool (the Workers app's page unless said) | |
 | --- | --- |
 | `support/receive { records }` | The daemon's, above. Never a send: a host's bag has no `sphinx` |
 | `support/send { worker, text?, replyTo?, file?, retry? }` | `{ message }`: kept as `sending`, sent from "Support" (`POST /dm { id, to, text?, reply?, file? }`, `id` 64 hex strut made), kept `sent` or `failed` with `error`. `worker` is the worker's actor; `file` is `{ base64, type, name }`, at most 2.5 MiB, its bytes kept (a Retry sends them again), `text` then its caption; at most 32 KiB as the message's JSON with its quoted id (`bad_request: too long`). `retry: <key>` sends a failed one again under its id, or one still `sending` a minute on with no id; the daemon sends one id once. `no_conversation` for a worker who has not got Support as a contact |

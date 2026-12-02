@@ -52,7 +52,7 @@ import { walletRoutes } from "./payments/wallet-routes.js";
 import { earningsRoutes } from "./payments/earnings-routes.js";
 import { taskRoutes } from "./tasks/routes.js";
 import { sphinxCapability, type SphinxDaemon } from "./payments/sphinx-dm.js";
-import { payoutLine, SUPPORT_APP, welcomeWorker } from "./steps/lib/support/_shared.js";
+import { payoutLine, welcomeWorker } from "./steps/lib/support/_shared.js";
 import { dirTestFiles, memoryTestFiles, testFilesRoot } from "./tasks/test-files.js";
 import { saveAnswerAttachments } from "./tasks/answer-files.js";
 import { standingTask } from "./tasks/standing.js";
@@ -60,7 +60,7 @@ import { roundItems, roundProblem } from "./tasks/round.js";
 import { graderProblem, stepGrader } from "./tasks/grade-step.js";
 import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/earnings.js";
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
-import { EARNINGS_ROUTES, inProcessDoor, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
+import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
 import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
 import { createPayouts, walletBalanceMsat } from "./payments/payouts.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
@@ -129,13 +129,13 @@ import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
 import { seedBuilderWorkflow, type BuilderSeedOptions } from "./builder-seed.js";
 import { installSystemWorkflows } from "./system-workflows.js";
-import { PEERS_FILE, checkPeer, checkSelf, parsePeersEnv, parseSelfEnv, peerIdProblem, peerInfo, peerStore, peersCapability, type Peer, type SelfInfo } from "./peers.js";
+import { PEERS_FILE, checkPeer, checkSelf, parsePeersEnv, parseSelfEnv, peerIdProblem, peerInfo, peerStore, peersCapability, personProblem, type Peer, type ReachedPeer, type SelfInfo } from "./peers.js";
 import { globToRegExp, grantWidenedBy, stepHashesFor } from "./closure.js";
 import { stepStats } from "./step-stats.js";
 import { aiWroteVersion, buildAuthoringCapability } from "./authoring.js";
 import type { ReachPolicy } from "./reach.js";
 import { llmSummarizer } from "./apps/summary.js";
-import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishResult } from "./apps/apps.js";
+import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
 import { seedViewsApp } from "./apps/views-seed.js";
@@ -145,11 +145,12 @@ import { renamedApp } from "./apps/renamed.js";
 import { carryRenamedRecords, retireRenamedApps } from "./apps/renamed-boot.js";
 import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
 import { seedEarningsApp } from "./apps/earnings-seed.js";
-import { seedWorkersApp } from "./apps/workers-seed.js";
+import { seedSellingApp } from "./apps/selling-seed.js";
+import { mayBeWorkersApp, moveAppState, takeCustomers, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./apps/workers-app.js";
 import { seedTasksApp, TASKS_APP } from "./apps/tasks-seed.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
-import { appsRoot, isFirstPartyName, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { packArchive, packTar } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -244,7 +245,7 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
-import { browserFromEnv } from "./browser/mcp.js";
+import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
 import "./privacy/register.js";
@@ -638,13 +639,9 @@ export interface StrutOptions<TServices = unknown> {
   /** `strut/earnings` (`src/apps/earnings-seed.ts`, specs/API.md §14.14):
    *  the Earnings tab — wallet, Add sats, Withdraw, what was earned, credit
    *  bought elsewhere — as a first-party, ADMIN-ONLY app a host frames for
-   *  an admin. `false` seeds nothing. */
+   *  an admin — and its companion `strut/selling` (`src/apps/selling-seed.ts`):
+   *  what anyone may run here and for how much. `false` seeds neither. */
   earnings?: false;
-  /** `strut/workers` (`src/apps/workers-seed.ts`, plans/human-steps.md §9):
-   *  task types, workers, the queue and what was answered, as a
-   *  first-party, ADMIN-ONLY app — the `/tasks` routes as a page. Seeded
-   *  after `strut/views` (it imports `TaskForm`). `false` seeds nothing. */
-  workersApp?: false;
   /** `strut/tasks` (`src/apps/tasks-seed.ts`, plans/human-steps.md §5): a
    *  worker app for any task type whose answer is a photo and plain fields
    *  (strut/views' `WorkerPage`). Seeded after `strut/views`; nobody outside
@@ -1271,7 +1268,7 @@ export async function createStrut<TServices = unknown>(
    *  request its seal, the ping nothing (it only makes the index read a
    *  catalog it already lists). Budgeted per address. */
   const INDEX_POSTS = new Set(["/index/requests", "/index/ping", "/index/installs"]);
-  const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|live$|mcp$)/;
+  const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|icons\/|live$|mcp$)/;
   /** The index's MCP door (src/packages/index-tools.ts): the one POST the
    *  role opens, the three read tools over the same derived pages. */
   const INDEX_MCP = "/index/mcp";
@@ -1518,7 +1515,10 @@ export async function createStrut<TServices = unknown>(
   }
   const selfSeed = opts.self ? checkSelf(opts.self) : parseSelfEnv(bootEnv()["STRUT_SELF"]);
   if (selfSeed) await peerRecords.setSelf(selfSeed);
+  // The box's view, for what strut reaches for nobody; `peersFor` a person's
+  // (their own token for a peer, else the box's — plans/peer-person-links.md).
   const peersCap = peersCapability(peerRecords);
+  const peersFor = (actor: string | undefined) => (actor ? peersCap.forPrincipal!(actor) : peersCap);
   // Automation callbacks (plans/automations.md): each URL is a host's
   // credential, kept in a fifth encrypted file beside the deployment's
   // secrets — never in `secrets.json`, which every step reads through
@@ -1635,31 +1635,40 @@ export async function createStrut<TServices = unknown>(
     return w?.provider === "sphinx" && w.messageToken ? { url: w.url, token: w.messageToken } : null;
   };
   const sphinx = sphinxCapability({ daemon: sphinxDaemon, ...(opts.sphinx?.fetch ? { fetch: opts.sphinx.fetch } : {}) });
+  /** The box's Workers app (src/apps/workers-app.ts): strut/workers, or the
+   *  installed package's app that took its place; null when there is none.
+   *  Support keeps its tables in its SQLite. */
+  const workersApp = async (): Promise<string | null> =>
+    workersAppOf(
+      (await workspace.listApps().catch(() => [])).filter((a) => a.admin).map((a) => a.name),
+      (name) => apps.manifestOf(name),
+    );
   /** A settled payout's line from Support, the engine's own (§4): to a
-   *  worker who is Support's contact, while strut/workers has its tables and
-   *  the daemon its message token. */
+   *  worker who is Support's contact, while the Workers app has its tables
+   *  and the daemon its message token. */
   const supportPayoutLine = async (p: { key: string; worker: string; msat: number }): Promise<void> => {
     try {
-      if (!appDb.has(SUPPORT_APP) || !(await sphinxDaemon())) return;
-      await payoutLine(await appDb.open(SUPPORT_APP), sphinx, p);
+      const at = await workersApp();
+      if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
+      await payoutLine(await appDb.open(at), sphinx, p);
     } catch (err) {
       console.warn(`[support] the payout's line could not be sent: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
   /** A worker's first time in Tasks: Support's welcome to their Sphinx
-   *  address (plans/support-chat.md §11), while strut/workers has its tables
-   *  and the daemon its message token. */
+   *  address (plans/support-chat.md §11), while the Workers app has its
+   *  tables and the daemon its message token. */
   const supportWelcome = async (w: { actor: string; address: string }): Promise<void> => {
-    if (!appDb.has(SUPPORT_APP) || !(await sphinxDaemon())) return;
-    await welcomeWorker(await appDb.open(SUPPORT_APP), sphinx, w);
+    const at = await workersApp();
+    if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
+    await welcomeWorker(await appDb.open(at), sphinx, w);
   };
-  /** Does a run for this app carry `sphinx` (§4)? An admin's first-party
-   *  app — a `strut/` name at a version strut seeded, its manifest
-   *  `admin: true` — so `strut/workers`'s `support-outbox`. No other run's. */
+  /** Does a run for this app carry `sphinx` (§4)? The box's Workers app's
+   *  (an installed package's, src/apps/workers-app.ts), so its
+   *  `support-outbox`. No other run's. */
   const sendsAsSupport = async (app: AppRef | undefined): Promise<boolean> => {
-    if (!app || !isFirstPartyName(app.name)) return false;
-    const found = await apps.manifestOf(app.name, app.version).catch(() => null);
-    return !!found?.seeded && found.manifest.admin === true;
+    if (!app || !mayBeWorkersApp(app.name, await apps.manifestOf(app.name, app.version).catch(() => null))) return false;
+    return app.name === (await workersApp());
   };
   // GIT CREDENTIALS BY HOST (src/git-hosts.ts): which secret serves a
   // repository's host — strut's own entry and each installed package's
@@ -1957,6 +1966,32 @@ export async function createStrut<TServices = unknown>(
       throw err;
     }
   };
+  /** A workflow a task type launches on its own (standing, onGroupSubmit):
+   *  there, on, and with someone to bill — or why not. */
+  const launchable = async (workflow: string): Promise<{ flow: Flow } | { problem: string }> => {
+    const flow = await workspace.getWorkflow(workflow).catch(() => null);
+    if (!flow) return { problem: `no workflow ${workflow} here` };
+    const disabled = await workflowDisabled(workspace, workflow);
+    if (disabled) return { problem: disabled };
+    if (principalRequired() && !(await standingPayer(workflow))) {
+      return { problem: `workflow "${workflow}" has no owner and its active version no publisher, so its runs would have nobody to bill; claim the workflow first` };
+    }
+    return { flow };
+  };
+  /** Such a workflow launched detached under `runId`, as an automation's fire
+   *  launches: no actor, billed to its owner by the principal rule, an
+   *  ownerless one to whoever published its active version. Nothing when a
+   *  run is on file under that id already; throws when it cannot launch now. */
+  const launchOnce = async (workflow: string, runId: string, input: unknown): Promise<void> => {
+    if (controllers.has(`${workflow}/${runId}`) || (await store.logWrittenAt(workflow, runId)) !== null) return;
+    const draining = drain.refusal();
+    if (draining) throw new Error(draining);
+    const disabled = await workflowDisabled(workspace, workflow);
+    if (disabled) throw new Error(disabled);
+    const owner = await principalFor(workflow);
+    const payer = owner ? undefined : await standingPayer(workflow);
+    launchDetached(await workspace.getWorkflow(workflow), { runId, input }, payer ? { principal: payer } : undefined);
+  };
   const tasks = createTasks({
     open: () => (store instanceof MemoryRunStore ? Promise.resolve(memoryTaskStores()) : openTaskStores({ dataDir })),
     exists: () => !(store instanceof MemoryRunStore) && existsSync(tasksPath(dataDir)),
@@ -2058,14 +2093,8 @@ export async function createStrut<TServices = unknown>(
     // to the workflow's owner, input `{}`. A run on file under that id is
     // launched already (a crash between the launch and its record).
     standing: async (type, workflow) => {
-      const flow = await workspace.getWorkflow(workflow).catch(() => null);
-      if (!flow) return { problem: `no workflow ${workflow} here` };
-      const disabled = await workflowDisabled(workspace, workflow);
-      if (disabled) return { problem: disabled };
-      if (principalRequired() && !(await standingPayer(workflow))) {
-        return { problem: `workflow "${workflow}" has no owner and its active version no publisher, so its runs would have nobody to bill; claim the workflow first` };
-      }
-      return standingTask(flow, type);
+      const ok = await launchable(workflow);
+      return "problem" in ok ? ok : standingTask(ok.flow, type);
     },
     // Round types (Workers' Send a round): the workflow a round
     // runs must make tasks of the type — a `human` step of it, in a
@@ -2075,18 +2104,14 @@ export async function createStrut<TServices = unknown>(
       if (!flow) return `no workflow ${workflow} here`;
       return roundProblem(flow, type);
     },
-    launch: async (t) => {
-      if (controllers.has(`${t.workflow}/${t.runId}`) || (await store.logWrittenAt(t.workflow, t.runId)) !== null) return;
-      const draining = drain.refusal();
-      if (draining) throw new Error(draining);
-      const disabled = await workflowDisabled(workspace, t.workflow);
-      if (disabled) throw new Error(disabled);
-      // Billed to the owner by the principal rule; an ownerless workflow to
-      // whoever published its active version.
-      const owner = await principalFor(t.workflow);
-      const payer = owner ? undefined : await standingPayer(t.workflow);
-      launchDetached(await workspace.getWorkflow(t.workflow), { runId: t.runId, input: {} }, payer ? { principal: payer } : undefined);
+    // A group's hook (`onGroupSubmit`): launched, input the submission, when
+    // a group of the type moves into `submitted`.
+    onGroupSubmit: async (_type, workflow) => {
+      const ok = await launchable(workflow);
+      return "problem" in ok ? ok.problem : undefined;
     },
+    launch: (t) => launchOnce(t.workflow, t.runId, {}),
+    launchGroupSubmit: ({ workflow, runId, input }) => launchOnce(workflow, runId, input),
     runId: generateRunId,
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
   });
@@ -2111,6 +2136,7 @@ export async function createStrut<TServices = unknown>(
           file: hostTasks.file.bind(hostTasks),
           me: hostTasks.me.bind(hostTasks),
           ...(typeof hostTasks.history === "function" ? { history: hostTasks.history.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
         })
       : undefined;
   /** A worker step's own bag on an app door (§5.2): the worker's calls, and
@@ -2295,9 +2321,14 @@ export async function createStrut<TServices = unknown>(
   let ownBrowser: { close(): Promise<void> } | undefined;
   if (!(services as Record<string, unknown>)["browser"]) {
     try {
-      // BROWSER_MCP_URL: a Browser MCP server (browser/mcp.ts); else strut's Playwright service.
-      const browser = browserFromEnv();
+      // BROWSER_MCP_URL: a Browser MCP server (browser/mcp.ts); else strut's Playwright service. And for
+      // a run's page, the Browser MCP server registered as `browser` (PUT /mcp-servers/browser) in its
+      // place: asked at the run's first page, so registering one needs no restart.
       const bag = services as Record<string, unknown>;
+      const browser = new RunBrowser(
+        browserFromEnv(),
+        registeredBrowserIn(mcpRegistry, () => bag["secrets"] as SecretsCapability | undefined),
+      );
       const prior = (bag["onRunEnd"] as ((id: string, info?: RunEndInfo) => unknown) | undefined)?.bind(bag);
       bag["browser"] = browser;
       bag["onRunEnd"] = async (runId: string, info?: RunEndInfo) => {
@@ -2465,6 +2496,8 @@ export async function createStrut<TServices = unknown>(
       dataDir,
       // Its migrations, applied at publish and tried at build (src/apps/data.ts).
       appDb,
+      // A package's Workers app takes strut/workers' tables first (below).
+      beforeMigrate: (name, manifest, o) => takeWorkersPlace(name, manifest, o),
       manifests: appVersions,
       // Whether an app's package is opened here as a repository: what
       // `origin` says of it (the repos are built further down).
@@ -2475,6 +2508,19 @@ export async function createStrut<TServices = unknown>(
       ...(graph ? { graph } : {}),
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  /** A package's Workers app, published by its install
+   *  (src/apps/workers-app.ts): with no database of its own yet, it takes
+   *  strut/workers' database and viewers' state before its migrations run,
+   *  and strut/workers goes. */
+  const takeWorkersPlace = async (name: string, manifest: AppManifest, o: AppPublishOptions): Promise<void> => {
+    if (!takesWorkersPlace(name, manifest, o.upstream)) return;
+    const moved = [...((await appDb.move(WORKERS_APP, name)) ? ["its database"] : []), ...((await moveAppState(dataDir, WORKERS_APP, name)) ? ["its viewers' state"] : [])];
+    if (moved.length) console.log(`[workers] ${name} takes the place of ${WORKERS_APP}: ${moved.join(" and ")} moved`);
+    if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
+      await apps.delete(WORKERS_APP);
+      console.log(`[workers] ${WORKERS_APP} deleted: ${name} is this server's Workers app`);
+    }
+  };
   let stepSources: StepSources = {};
   // `type@vN` pins load through the workspace's version archive (src/step-ref.ts).
   const loadStepVersion = (name: string, version: string) => workspace.materializeStepVersion(name, version);
@@ -2608,17 +2654,25 @@ export async function createStrut<TServices = unknown>(
     } catch (err) {
       console.warn(`[earnings] could not seed strut/earnings:`, err instanceof Error ? err.message : err);
     }
-  }
-  // `strut/workers` (src/apps/workers-seed.ts, plans/human-steps.md §9): the
-  // task store's staff routes as an admin-only first-party app, after
-  // strut/views (it imports TaskForm). A served box too, as strut/earnings.
-  if (opts.workersApp !== false) {
+    // `strut/selling` (src/apps/selling-seed.ts): what anyone may run here and
+    // for how much, its companion — the same switch turns both off.
     try {
-      const r = await seedWorkersApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
-      if (r?.changed) console.log(`[workers] seeded app: strut/workers @ ${r.version}`);
+      const r = await seedSellingApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
+      if (r?.changed) console.log(`[earnings] seeded app: strut/selling @ ${r.version}`);
     } catch (err) {
-      console.warn(`[workers] could not seed strut/workers:`, err instanceof Error ? err.message : err);
+      console.warn(`[earnings] could not seed strut/selling:`, err instanceof Error ? err.message : err);
     }
+  }
+  // `strut/workers`, strut's own Workers app until 2026-12: strut ships none
+  // now (src/apps/workers-app.ts: an installed package's app is the box's).
+  // One a box still has goes: its record alone (`workspace.deleteApp`, not
+  // `apps.delete`, which drops its viewers' state), so its database and
+  // state stay on disk for a package's Workers app to take.
+  if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
+    await workspace.deleteApp(WORKERS_APP).then(
+      () => console.log(`[workers] ${WORKERS_APP} deleted: strut no longer ships it (an installed package's app is the Workers app)`),
+      (err) => console.warn(`[workers] could not remove ${WORKERS_APP}:`, err instanceof Error ? err.message : err),
+    );
   }
   // `strut/tasks` (src/apps/tasks-seed.ts, plans/human-steps.md §5): the
   // worker app every server has, after strut/views (it is WorkerPage).
@@ -2663,6 +2717,29 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  // The customers strut's task store kept (2026-12-01 until strut stopped
+  // shipping its Workers app), copied once into the box's Workers app's own
+  // tables while those are empty (src/apps/workers-app.ts `takeCustomers`).
+  // A copy the app's schema refuses changes nothing and is tried again at
+  // the next boot.
+  if (!(store instanceof MemoryRunStore) && existsSync(tasksPath(dataDir))) {
+    try {
+      const at = await workersApp();
+      if (at) {
+        const { DatabaseSync } = await import("node:sqlite");
+        const from = new DatabaseSync(tasksPath(dataDir), { readOnly: true });
+        try {
+          const r = takeCustomers(from, await appDb.open(at));
+          if ("copied" in r) console.log(`[workers] customers copied into ${at}: ${Object.entries(r.copied).map(([k, n]) => `${n} ${k}`).join(", ")}`);
+          else if (r.skipped !== "none") console.warn(`[workers] the task store's customers were not copied into ${at}: ${r.skipped === "no_tables" ? "it has no customer tables" : "it has customers of its own"}`);
+        } finally {
+          from.close();
+        }
+      }
+    } catch (err) {
+      console.warn(`[workers] the task store's customers were not copied:`, err instanceof Error ? err.message : err);
+    }
+  }
   // Apps' history (src/apps/objects.ts): versions published before it get
   // their sources recorded once per file, and the directories no longer
   // kept (the active version and the newest few are) go.
@@ -3097,14 +3174,16 @@ export async function createStrut<TServices = unknown>(
   const visitorMay = (method: string, path: string) =>
     VISITOR_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
   /** What a HOST key may call (plans/jamie-in-tribes.md §5.1): a turn of
-   *  one of its own conversations, as the person it names, read back; a
-   *  proposal made there, decided as that person; who and where it is, and
-   *  its places (§5.4); and the tools an app's `hosts:` lets it call, on
-   *  `POST /mcp` (plans/people-and-hosts.md §3). No other read, no
-   *  publishing, no secret, no other session. */
+   *  one of its own conversations, as the person it names, read back; the
+   *  proposals made there, read (by id, listed, followed on the feed:
+   *  `visibleTo` keeps them to its own) and decided as that person; who and
+   *  where it is, and its places (§5.4); and the tools an app's `hosts:`
+   *  lets it call, on `POST /mcp` (plans/people-and-hosts.md §3). No other
+   *  read, no publishing, no secret, no other session. */
   const HOST_ROUTES: Array<[method: string, path: RegExp]> = [
     ["POST", /^\/workflows\/[^/]+\/run$/],
     ["GET", /^\/conversations\/item$/],
+    ["GET", /^\/proposals(?:\/[^/]+)?$/],
     ["POST", PROPOSAL_DECIDE],
     ["PUT", /^\/hosts\/me$/],
     ["GET", /^\/hosts\/places$/],
@@ -3151,7 +3230,7 @@ export async function createStrut<TServices = unknown>(
     const host = hostOf(c);
     if (host) {
       if (!hostMay(c.req.method, path)) {
-        return c.json({ error: "forbidden: a host key launches turns of its own conversations as the person it names, reads them, decides their proposals, says who it is and reads its places, and calls the tools an app lets it call (POST /mcp) — nothing else" }, 403);
+        return c.json({ error: "forbidden: a host key launches turns of its own conversations as the person it names, reads them and their proposals, decides those proposals, says who it is and reads its places, and calls the tools an app lets it call (POST /mcp) — nothing else" }, 403);
       }
       const raw = c.req.header(ACCOUNT_HEADER);
       const account = raw === undefined ? undefined : parseAccount(raw);
@@ -3302,7 +3381,10 @@ export async function createStrut<TServices = unknown>(
 
   // Who the host is on its medium (handed to Peel, which approves its join
   // of a private tribe), and the hook a change to its places is nudged on.
-  // The daemon sends it at every start.
+  // The daemon sends it at every start. It is answered strut's public
+  // address (`base`, the `url` a link challenge hands Peel) to link back
+  // to: never the request's origin, since a host reaches strut on the
+  // box network (plans/tribe-cards-from-a-box.md §1).
   app.put("/hosts/me", async (c) => {
     const host = hostRoute(c);
     if (host instanceof Response) return host;
@@ -3317,7 +3399,7 @@ export async function createStrut<TServices = unknown>(
     }
     if (!hook || hook.length > 2_000) return c.json({ error: "hook is an http(s) URL, at most 2,000 characters: where strut tells this host its places changed" }, 400);
     const self = await people.setHost(host, { kind: host, key }, hook);
-    return c.json({ name: self.name, account: self.account, at: self.at });
+    return c.json({ name: self.name, account: self.account, at: self.at, ...(opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, "") } : {}) });
   });
 
   // Its places, every linker's: the host joins each and leaves the rest.
@@ -4991,8 +5073,14 @@ export async function createStrut<TServices = unknown>(
   // peer. Read by its file token, the document still opens: only a listing
   // a full-scope caller made mints one.
   app.get("/apps", async (c) => {
-    const listed = await apps.list();
     const full = (await scopeOf(c)) === "full";
+    // The box's Workers app says so (`workers: true`): what strut's UI opens
+    // a waiting task in (src/apps/workers-app.ts). An admin's, so listed to
+    // full scope alone. Without one, Tasks (`strut/tasks`, the workers' page)
+    // is left out of the list: a box with no workforce has no use for it. It
+    // is still seeded and served as before; the list alone leaves it out.
+    const box = await workersApp().catch(() => null);
+    const listed = (await apps.list()).filter((a) => box || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });
@@ -5021,7 +5109,7 @@ export async function createStrut<TServices = unknown>(
   app.get("/apps/:name/usage", async (c) => {
     const at = appRoute(c);
     if (at instanceof Response) return at;
-    // An admin's app (strut/earnings, strut/workers): its calls are an admin's too.
+    // An admin's app (strut/earnings, the Workers app): its calls are an admin's too.
     const admin = await adminAppRefusal(c, at.name);
     if (admin) return admin;
     if (!(await workspace.getApp(at.name))) return c.json({ error: `App "${at.name}" not found` }, 404);
@@ -5357,13 +5445,14 @@ export async function createStrut<TServices = unknown>(
       }
       return c.json(channelTicket({ actor: visitor.actor!, app: at.name, version }));
     }
+    const actor = await resolveActor(c);
     if (peer) {
-      if (!(await peerRecords.get(peer))) return c.json({ error: `no peer "${peer}" on file` }, 404);
+      // As this actor reaches it: their own token, else the box's.
+      if (!(await peerRecords.reach(peer, actor))) return c.json({ error: `no peer "${peer}" on file` }, 404);
       if (!/^v\d+$/.test(version) && !isPreviewLabel(version)) return c.json({ error: `"${version}" is not a version label` }, 404);
     } else if (!(await channelAppOf(at.name, version))) {
       return c.json({ error: `App "${at.name}" has no version ${version}` }, 404);
     }
-    const actor = await resolveActor(c);
     return c.json(channelTicket({ ...(actor ? { actor } : {}), app: at.name, version, ...(peer ? { peer } : {}) }));
   });
 
@@ -5857,6 +5946,17 @@ export async function createStrut<TServices = unknown>(
     concepts: (q, o) => indexes.concepts(q, o),
     concept: (n, o) => indexes.concept(n, o),
   } satisfies PackagesCapability) as Record<string, unknown>;
+  /** A package installed beside a browser container of its own name brings
+   *  that browser (browser/mcp.ts `adoptBrowserBeside`): the install's
+   *  warnings say so. Only where strut built the browser a run is given. */
+  const withItsBrowser = async (res: InstallResult): Promise<InstallResult> => {
+    if (!ownBrowser) return res;
+    for (const p of res.packages) {
+      const host = await adoptBrowserBeside(p.package, { registry: mcpRegistry, secrets: secretsCap }).catch(() => undefined);
+      if (host) res.warnings.push(`Browser steps here now use the ${host} container.`);
+    }
+    return res;
+  };
   /** A bare name (`acme/linear`) → `pk:` through the first card that lists
    *  its publisher, the row's catalog URLs tried in order; any other ref as
    *  it came. */
@@ -5868,7 +5968,7 @@ export async function createStrut<TServices = unknown>(
           () => installPackage(packageDeps, r, { ...o, busy: busyWorkflow, forget: forgetWorkflow }),
           (res) => ({ cause: res ? `install ${res.package}@${res.digest}` : `install ${r}`, ...(o.actor ? { actor: o.actor } : {}) }),
         ),
-      );
+      ).then(withItsBrowser);
     if (!PACKAGE_NAME.test(ref)) return run(ref, rest);
     if (rest.url) throw new Error(`package_source_invalid: ${ref} is a name, looked up in an index; a url goes with a pk: ref`);
     const named = await indexes.resolveName(ref, which ? { index: which } : {});
@@ -5914,6 +6014,8 @@ export async function createStrut<TServices = unknown>(
             if (await packages.repos.isOpen(pkg)) throw repoOwned(pkg);
             const out = await uninstallPackage(packageDeps, pkg, { ...opts, busy: busyWorkflow, forget: forgetWorkflow });
             await rebuildRegistry();
+            // The browser it brought by name goes with it.
+            if (ownBrowser) await releaseBrowserBeside(pkg, mcpRegistry).catch(() => false);
             return out;
           },
           () => ({ cause: `uninstall ${pkg}` }),
@@ -6070,7 +6172,7 @@ export async function createStrut<TServices = unknown>(
             ...(o.adoptPages ? { adoptPages: true } : {}),
           }),
         (res) => ({ cause: res ? `repo ${res.package}@${o.commit.slice(0, 12)}` : `repo ${ref}`, ...(o.actor ? { actor: o.actor } : {}) }),
-      ),
+      ).then(withItsBrowser),
     ).done;
   const repos = createRepos({
     dataDir,
@@ -6135,6 +6237,19 @@ export async function createStrut<TServices = unknown>(
         }),
       );
       return c.json(opened, 201);
+    } catch (err) {
+      return repoError(c, err);
+    }
+  });
+  // The forks of a repository this person can push to (github.com, their
+  // own token): what an install offers beside the package, for a person who
+  // means to change it. Open takes a fork's `url` (and `path`) as it is.
+  app.get("/packages/repos/forks", async (c) => {
+    const url = c.req.query("url");
+    if (!url) return c.json({ error: "url is the repository (https://github.com/acme/moonlander), or the git+ ref a package is installed from" }, 400);
+    const actor = await resolveActor(c);
+    try {
+      return c.json({ forks: await repos.forks(url, actor ? { actor } : {}) });
     } catch (err) {
       return repoError(c, err);
     }
@@ -6488,7 +6603,9 @@ export async function createStrut<TServices = unknown>(
    *  peer that subscribes to nothing of ours ignores it. */
   const pingSubscribers = (key: string) => {
     void (async () => {
-      const peers = await peerRecords.list().catch(() => []);
+      // Nobody's work: the box's links, so a record only people hold a
+      // token for is not pinged.
+      const peers = await peersCap.list().catch(() => []);
       await Promise.allSettled(
         peers.map(async (peer) => {
           const res = await peersCap.fetch(peer.id, "/packages/subscriptions/sync", {
@@ -6914,6 +7031,14 @@ export async function createStrut<TServices = unknown>(
       if (etagMatches(c.req.header("if-none-match"), etag)) return c.body(null, 304, headers);
       return c.body(shot.bytes.buffer.slice(shot.bytes.byteOffset, shot.bytes.byteOffset + shot.bytes.byteLength) as ArrayBuffer, 200, headers);
     });
+    // An app's `icon` (a lucide name) drawn white for the store's tiles, from
+    // strut's own lucide (the kit's) by name: never bytes a package or a
+    // live server supplies. 404 when the kit has no such icon.
+    app.get("/index/icons/:name", (c) => {
+      const svg = lucideIconSvg(opts.kit ?? {}, c.req.param("name"), "#fff");
+      if (!svg) return c.json({ error: `no lucide icon named ${c.req.param("name")}` }, 404);
+      return c.body(svg, 200, { "content-type": "image/svg+xml", "x-content-type-options": "nosniff", "content-security-policy": "sandbox", "cache-control": "public, max-age=86400" });
+    });
     // The Concept pages across every crawled package (plans/marketplace.md
     // §7, the store): the tree, and one page with its docs.
     app.get("/index/concepts", async (c) => c.json({ concepts: await index.concepts(c.req.query("q") ?? "") }, 200, { "cache-control": "public, no-cache" }));
@@ -7196,9 +7321,18 @@ export async function createStrut<TServices = unknown>(
   // A gated tool call's record, and the person's door onto it. Reads list
   // the records; `decide` applies the step in code (never a model turn).
   // The actor of the decide request is recorded as who decided. A person
-  // token's lists are its own; by id it reads any (`visibleTo`).
+  // token's lists are its own; by id it reads any (`visibleTo`). A host
+  // key reads, by id, in a list and on the feed, those of its own
+  // conversations (`host/<name>/…`), the ones it decides.
 
   const proposalsDir = proposalsRoot(dataDir);
+  /** Who reads proposals here (`visibleTo`): the scope, the actor, and a
+   *  host key's name, read by the gate (`hostCalls`). */
+  const proposalViewer = async (c: Context): Promise<{ scope: Scope; actor?: string; host?: string }> => {
+    const actor = await resolveActor(c);
+    const host = hostCalls.get(c.req.raw)?.host;
+    return { scope: await scopeOf(c), ...(actor ? { actor } : {}), ...(host ? { host } : {}) };
+  };
   const STATUSES: ReadonlySet<string> = new Set(["pending", "accepted", "rejected", "applied", "failed"]);
   /** A person's decision, applied in code: the route's, and `proposal/decide`'s
    *  (a first-party page's, plans/jamie-app.md §3) through the bag. */
@@ -7218,12 +7352,11 @@ export async function createStrut<TServices = unknown>(
     if (status !== undefined && !STATUSES.has(status)) return c.json({ error: `status must be one of ${[...STATUSES].join(", ")}` }, 400);
     const limitQ = c.req.query("limit");
     if (limitQ !== undefined && !/^[1-9]\d*$/.test(limitQ)) return c.json({ error: "limit must be a positive integer" }, 400);
-    const scope = await scopeOf(c);
-    const actor = await resolveActor(c);
     // What this request may see is decided on the index, before the limit
-    // and before any file is read: a person token's poll reads its own.
+    // and before any file is read: a person token's poll reads its own, a
+    // host's its own conversations'.
     const proposals = await listProposals(proposalsDir, {
-      viewer: { scope, ...(actor ? { actor } : {}) },
+      viewer: await proposalViewer(c),
       limit: limitQ !== undefined ? Number(limitQ) : PROPOSAL_LIST_DEFAULT,
       ...(c.req.query("job") !== undefined ? { job: c.req.query("job") } : {}),
       ...(c.req.query("session") !== undefined ? { session: c.req.query("session") } : {}),
@@ -7242,8 +7375,7 @@ export async function createStrut<TServices = unknown>(
     const limit = Number(c.req.query("limit"));
     return c.json(
       await proposalChanges.read({
-        scope: await scopeOf(c),
-        actor: await resolveActor(c),
+        ...(await proposalViewer(c)),
         cursor: c.req.query("cursor") ?? c.req.query("since"),
         ...(wait > 0 ? { wait } : {}),
         ...(limit > 0 ? { limit: Math.min(limit, PROPOSAL_FEED_READ_MAX) } : {}),
@@ -7254,7 +7386,8 @@ export async function createStrut<TServices = unknown>(
 
   app.get("/proposals/:id", async (c) => {
     const p = await readProposal(proposalsDir, c.req.param("id"));
-    return p && visibleTo(await scopeOf(c), await resolveActor(c), p, { byId: true }) ? c.json(p) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
+    const viewer = await proposalViewer(c);
+    return p && visibleTo(viewer.scope, viewer.actor, p, { byId: true, host: viewer.host }) ? c.json(p) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
   });
 
   app.post("/proposals/:id/decide", async (c) => {
@@ -7359,6 +7492,26 @@ export async function createStrut<TServices = unknown>(
     const node = await (await graphReaderOf(c)).getNode(ref_id);
     if (!node) return c.json({ error: `No node "${ref_id}" in the graph` }, 404);
     return c.json({ ref_id: node.ref_id, node_type: node.node_type ?? null, name: node.name ?? null, title: node.title ?? null, properties: node.properties });
+  });
+
+  // One node as `graph/graph-get` resolves it: its content, its `edges`
+  // counts and, with `children=<EDGE_TYPE>`, where it sits and its table of
+  // contents — for ANOTHER strut's graph/graph-get (`peer`,
+  // src/peer-reads.ts), which may run no step here. `?ref_id=`, or
+  // `?node_type=&name=`. It is the step itself, on a view pinned to the
+  // caller's reader list (a peer strut's, or a person's), so a node outside
+  // the list reads as not found and the two can never differ. Always 200:
+  // `{ node }`, or `{ message }` when it cannot be resolved (the step's own
+  // words) — a 404 here means a strut from before this route. Read-only.
+  // 501 without a graph.
+  app.get("/graph/get", async (c) => {
+    const step = registry["graph/graph-get"];
+    if (!graph || !step) return c.json({ error: "this deployment has no graph" }, 501);
+    const q = (k: string) => c.req.query(k)?.trim() || undefined;
+    const cfg = step.input.parse({ ref_id: q("ref_id"), node_type: q("node_type"), name: q("name"), children: q("children") });
+    const view = graphView(graph, opts.graphReaders, await graphRouteKind(c));
+    const out: unknown = await step.run(cfg, { services: { graph: view } } as never);
+    return c.json(typeof out === "string" ? { message: out } : { node: out });
   });
 
   // The names of one type's nodes a typed fragment matches — the Run
@@ -7678,8 +7831,9 @@ export async function createStrut<TServices = unknown>(
 
   // The ADMIN DOORS (src/steps/lib/_admin-door.ts): the routes above as an
   // in-process request, the viewer's own, for the steps strut's own admin
-  // apps call — `earnings/*` (`strut/earnings`: /earnings and /remote/credit)
-  // and `staff/*` (`strut/workers`, plans/human-steps.md §9.3: /tasks).
+  // apps call — `earnings/*` (`strut/earnings`: /earnings and /remote/credit),
+  // `staff/*` (the box's Workers app, plans/human-steps.md §9.3: /tasks) and
+  // `selling/*` (`strut/selling`: /public-view and the workflows list).
   // Handed to the app door's bag for a first-party page shown to an admin,
   // never to the shared one (src/apps/tools.ts `adminServices`). Each reaches
   // its own routes alone. A `Uint8Array` body goes as the raw bytes (a test's
@@ -7687,6 +7841,7 @@ export async function createStrut<TServices = unknown>(
   const sendInProcess = (req: Request, actor?: string) => Promise.resolve(app.fetch(inProcessRequest(req, actor)));
   const earningsAdminDoor: EarningsAdminDoor = inProcessDoor(sendInProcess, EARNINGS_ROUTES, "admin");
   const staffAdminDoor: AdminDoor = inProcessDoor(sendInProcess, STAFF_ROUTES, "staff");
+  const sellingAdminDoor: AdminDoor = inProcessDoor(sendInProcess, SELLING_ROUTES, "selling");
 
   // ── Credit held at other struts (plans/paid-runs.md §10; src/remote.ts) ──
   // What this strut bought where, and what is still being paid: an admin's
@@ -7788,14 +7943,23 @@ export async function createStrut<TServices = unknown>(
   //
   // The struts this one may call. A host pushes them (hive, by workspace
   // slug) or a person pastes one on a strut the host cannot reach. GET
-  // returns the records — never a token; the token has no
-  // read route at all.
+  // returns the records — never a token; no token has a read route at all.
+  // A record says `token: true` when the box has one, and nothing about
+  // the people who hold their own (plans/peer-person-links.md). A peer's
+  // credential sees what it saw before people could: the box's records,
+  // unmarked — its actor is a header, so a per-person answer would tell
+  // another strut who linked what.
 
-  app.get("/peers", async (c) => c.json({ peers: await peerRecords.list() }));
+  app.get("/peers", async (c) => {
+    const peers = await peerRecords.list();
+    if (!isPeerScope(await scopeOf(c))) return c.json({ peers });
+    return c.json({ peers: peers.filter((p) => p.token).map(({ token: _box, ...p }) => p) });
+  });
 
   // READ-THROUGH (plans/federation.md §2.1, the files slice;
   // plans/chained-orchestrators.md §5): a peer's job files and run
-  // artifacts, fetched with THIS strut's token for it — how a deliverable
+  // artifacts, fetched with THIS strut's token for it — the request's
+  // actor's own, else the box's (`peersFor`) — how a deliverable
   // tagged `{ peer, via, job }` opens from a strut with no record for
   // `via`, one hop at a time, each with its own token:
   // `/peers/<id>/jobs/<job>/files[/…]`, `/peers/<id>/artifacts/<runId>[/…]`,
@@ -7832,7 +7996,7 @@ export async function createStrut<TServices = unknown>(
     const ifNoneMatch = c.req.header("if-none-match");
     let res: Response;
     try {
-      res = await peersCap.fetch(c.req.param("id"), `/${rest}${query ? `?${query}` : ""}`, ifNoneMatch ? { headers: { "if-none-match": ifNoneMatch } } : undefined);
+      res = await peersFor(await resolveActor(c)).fetch(c.req.param("id"), `/${rest}${query ? `?${query}` : ""}`, ifNoneMatch ? { headers: { "if-none-match": ifNoneMatch } } : undefined);
     } catch (err) {
       return peerFailure(c, err);
     }
@@ -7849,10 +8013,11 @@ export async function createStrut<TServices = unknown>(
 
   // An app page's tools/call, relayed to the peer whose app it is
   // (plans/apps.md §7.4): the JSON-RPC body as it came, the MCP headers, the
-  // token on file for the peer — a person's, so the peer answers with
-  // `step_run` alone, as that person. The answer streams back with its own
-  // content type (JSON or an event stream). A POST, so a peer of THIS strut
-  // never relays through it (the gate).
+  // token on file for the peer — the request's actor's own, else the box's;
+  // a person token, so the peer answers with `step_run` alone, as that
+  // person. The answer streams back with its own content type (JSON or an
+  // event stream). A POST, so a peer of THIS strut never relays through it
+  // (the gate).
   app.post("/peers/:id/mcp", async (c) => {
     const headers: Record<string, string> = {
       "content-type": "application/json",
@@ -7864,7 +8029,7 @@ export async function createStrut<TServices = unknown>(
     }
     let res: Response;
     try {
-      res = await peersCap.fetch(c.req.param("id"), "/mcp", { method: "POST", headers, body: await c.req.text() });
+      res = await peersFor(await resolveActor(c)).fetch(c.req.param("id"), "/mcp", { method: "POST", headers, body: await c.req.text() });
     } catch (err) {
       return peerFailure(c, err);
     }
@@ -7908,12 +8073,42 @@ export async function createStrut<TServices = unknown>(
     return c.json({ ok: true, ...peerInfo(peer) });
   });
 
+  // The record and every person's token on it (plans/peer-person-links.md).
   app.delete("/peers/:id", async (c) => {
     const id = c.req.param("id");
     const problem = peerIdProblem(id);
     if (problem) return c.json({ error: `peer id ${problem}` }, 400);
     if (!(await peerRecords.delete(id))) return c.json({ error: `peer "${id}" not found` }, 404);
     return c.json({ ok: true, id });
+  });
+
+  // A PERSON's own token for a peer (plans/peer-person-links.md): a run
+  // whose principal is `:actor` reaches the peer with it, as that person
+  // there, in place of the box's. Full scope only, as the record is; never
+  // read back.
+  const personRoute = (c: Context): { id: string; actor: string } | Response => {
+    const { id, actor } = c.req.param() as { id: string; actor: string };
+    const idProblem = peerIdProblem(id);
+    if (idProblem) return c.json({ error: `peer id ${idProblem}` }, 400);
+    const actorProblem = personProblem(actor);
+    if (actorProblem) return c.json({ error: `actor ${actorProblem}` }, 400);
+    return { id, actor };
+  };
+  app.put("/peers/:id/people/:actor", async (c) => {
+    const at = personRoute(c);
+    if (at instanceof Response) return at;
+    const body = await c.req.json<{ token?: unknown }>().catch(() => ({}) as { token?: unknown });
+    if (typeof body.token !== "string" || !body.token) return c.json({ error: "token (non-empty string) is required" }, 400);
+    if (!(await peerRecords.setPerson(at.id, at.actor, body.token))) {
+      return c.json({ error: `peer "${at.id}" not found: put the record first (PUT /peers/${at.id} { baseUrl })` }, 404);
+    }
+    return c.json({ ok: true, ...at });
+  });
+  app.delete("/peers/:id/people/:actor", async (c) => {
+    const at = personRoute(c);
+    if (at instanceof Response) return at;
+    if (!(await peerRecords.deletePerson(at.id, at.actor))) return c.json({ error: `${at.actor} holds no token of their own for peer "${at.id}"` }, 404);
+    return c.json({ ok: true, ...at });
   });
 
   // The brand every app here is shown in (src/brand.ts): a person sets it,
@@ -8008,15 +8203,16 @@ export async function createStrut<TServices = unknown>(
   // A send batch is at most a burst of messages at their cap (~0.5 MB).
   const channelsWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const CHANNEL_SLOT = Symbol("strut.channel");
-  type ChannelSlot = { app?: ChannelApp; actor?: string; peer?: Peer };
+  type ChannelSlot = { app?: ChannelApp; actor?: string; peer?: ReachedPeer };
 
   /** The app and viewer an upgrade of the channel socket is admitted for. */
-  const channelViewerFor = async (c: Context): Promise<{ app: ChannelApp; actor?: string; peer?: Peer } | { status: 401 | 403 | 404 | 400; error: string }> => {
+  const channelViewerFor = async (c: Context): Promise<{ app: ChannelApp; actor?: string; peer?: ReachedPeer } | { status: 401 | 403 | 404 | 400; error: string }> => {
     if (c.req.query("ticket") !== undefined) {
       const ticket = channelTicketOf(c);
       if (!ticket) return { status: 401, error: "unauthorized: a channel ticket strut cannot vouch for, or one that has expired — mint another (POST /apps/:name/channel-ticket)" };
       if (ticket.peer) {
-        const peer = await peerRecords.get(ticket.peer);
+        // The ticket's actor's own token for the peer, else the box's.
+        const peer = await peerRecords.reach(ticket.peer, ticket.actor);
         if (!peer) return { status: 404, error: `no peer "${ticket.peer}" on file` };
         return { app: { name: ticket.app, version: ticket.version }, peer, ...(ticket.actor ? { actor: ticket.actor } : {}) };
       }
@@ -8104,8 +8300,8 @@ export async function createStrut<TServices = unknown>(
     const version = c.req.query("version") || undefined;
     const found = await apps.get(name, version).catch(() => null);
     if (!found) return c.json({ error: version ? `App "${name}" has no version ${version}` : `App "${name}" not found` }, 404);
-    const browser = (services as Record<string, unknown>)["browser"];
-    if (!(browser instanceof BrowserService) || !serveUi || browser.cdp) {
+    const browser = playwrightOf((services as Record<string, unknown>)["browser"]);
+    if (!browser || !serveUi || browser.cdp) {
       return c.json({ error: "no browser here streams a look: it takes strut's own browser on a Playwright server or a local Chrome, and the UI served" }, 503);
     }
     const actor = await resolveActor(c);
@@ -8266,6 +8462,9 @@ export async function createStrut<TServices = unknown>(
   const declaredStepMeta = (def: AnyStepDef | undefined) => ({
     ...(Array.isArray(def?.secrets) && def.secrets.every((n) => typeof n === "string") ? { secrets: def.secrets } : {}),
     ...(def?.effect === "read" || def?.effect === "write" ? { effect: def.effect } : {}),
+    // A grader by its own def (src/sealed.ts): what another strut's read
+    // tools go by before they read this step's runs (src/peer-reads.ts).
+    ...(def?.sealed === true ? { sealed: true } : {}),
   });
   app.get("/steps", async (c) => {
     const allSteps = Object.keys(registry).map((type) => ({
@@ -8738,8 +8937,9 @@ export async function createStrut<TServices = unknown>(
       principal ??= await principalFor(flow.name, isPublic ? undefined : extra?.actor);
       // Once who pays is known: an automation's turn is its owner's. On
       // record before the run starts.
+      let effort: string | undefined;
       if (conversation) {
-        await conversations
+        effort = await conversations
           .launched(conversation, {
             runId,
             workflow: flow.name,
@@ -8748,9 +8948,22 @@ export async function createStrut<TServices = unknown>(
             ...(extra?.wake ? { wake: true } : {}),
             prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
+            reasoning: body.params?.["reasoning"],
           })
-          .catch((err) => console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err));
+          .catch((err) => {
+            console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err);
+            return undefined;
+          });
+      } else {
+        // A job run of a conversation: one its turn started
+        // (`startedBy.session`), or a job turn that wakes it (`conversation`).
+        const of = body.conversation ?? extra?.startedBy?.session;
+        if (of && !outsideConversations(of) && !idProblem(of)) effort = (await conversations.record(of).catch(() => null))?.reasoning;
       }
+      // The conversation's EFFORT (`ConversationRecord.reasoning`), chosen by
+      // its first turn: every run of it with a `reasoning` knob runs at it,
+      // whatever its launch sends — the lock is the server's, not the page's.
+      const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
       // Container mode: a conversation's turn reads the jobs it started
       // with the agent's own tools too, from folders its sandbox mounts
       // read-only (plans/agent-containers.md §2.3).
@@ -8764,7 +8977,7 @@ export async function createStrut<TServices = unknown>(
         workspace,
         services: bag,
         ...(readJobs?.length ? { readJobs } : {}),
-        params: body.params,
+        params,
         settings: body.settings,
         paramOverrides: body.paramOverrides,
         controller,
@@ -10308,8 +10521,8 @@ export async function createStrut<TServices = unknown>(
     ...(actor ? { actor } : {}),
     secrets: secretsInjected ? undefined : secretStore,
     // The other struts this one may call: list_peers + `peer` on
-    // list_workflows / get_workflow / run_workflow.
-    peers: peersCap,
+    // list_workflows / get_workflow / run_workflow — as this actor reaches them.
+    peers: peersFor(actor),
     // Build-time bash for the builder, cwd'd at the local data dir
     // (scrubbed env — see shell.ts). In container mode a sandbox for each
     // call instead, in the person's builder folder (`builderSandbox`).
@@ -11402,8 +11615,13 @@ export async function createStrut<TServices = unknown>(
         ...(actor ? { actor } : {}),
         admin: scope === "full",
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
-        // sends from strut/workers's page.
-        ...(scope === "full" ? { adminServices: { earningsAdmin: earningsAdminDoor, staffAdmin: staffAdminDoor, sphinx } } : {}),
+        // sends from the Workers app's page. A package's own admin app gets the
+        // staff door and `sphinx` alone: a package's Workers app
+        // (src/apps/workers-app.ts), never the wallet's door or the public
+        // view's.
+        ...(scope === "full"
+          ? { adminServices: { earningsAdmin: earningsAdminDoor, staffAdmin: staffAdminDoor, sellingAdmin: sellingAdminDoor, sphinx }, packageAdminServices: { staffAdmin: staffAdminDoor, sphinx } }
+          : {}),
         // A worker's step (plans/human-steps.md §5.2, §9.2): the worker's
         // calls of the task store on that call's bag alone. A member's
         // session carries no Sphinx address: nothing to withdraw to (§8.2).
@@ -11659,6 +11877,13 @@ export async function createStrut<TServices = unknown>(
       });
       return createMcpDoor(() => toolsetServer({ tools: { ...tools, ...appTools }, instructions: assistantInstructions(publicUrl), meta: appMeta }), { maxBodyBytes: APP_DOOR_BODY_MAX_BYTES }).handle(c.req.raw);
     };
+    /** The app a host's name stands for: a renamed app's new name (the
+     *  Sphinx daemon still pushes to `strut/staff`, src/apps/renamed.ts), and
+     *  strut/workers the box's Workers app (src/apps/workers-app.ts). */
+    const hostAppName = async (name: string): Promise<string> => {
+      const now = renamedApp(name);
+      return now === WORKERS_APP ? ((await workersApp().catch(() => null)) ?? now) : now;
+    };
     /** A HOST key on `/mcp` (plans/people-and-hosts.md §3): `step_run`
      *  alone, the app named by its name, as the account `x-strut-account`
      *  names — its person, or the key's own actor where the app says
@@ -11679,7 +11904,7 @@ export async function createStrut<TServices = unknown>(
         registry,
         services,
         actor: call.person.actor,
-        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s) },
+        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s), app: hostAppName },
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -11875,8 +12100,7 @@ export async function createStrut<TServices = unknown>(
     // `app/look`'s page (BrowserService `lookAtApp`): this UI hosting an
     // app, every request it makes answered here, in process, as the run's
     // actor — the browser needs no address for strut and holds no key.
-    const browser = (services as Record<string, unknown>)["browser"];
-    if (browser instanceof BrowserService) browser.serveStrut(async (req, actor) => app.fetch(inProcessRequest(req, actor)), channelSocketInProcess);
+    playwrightOf((services as Record<string, unknown>)["browser"])?.serveStrut(async (req, actor) => app.fetch(inProcessRequest(req, actor)), channelSocketInProcess);
   }
 
   // ── Programmatic run helper ──────────────────────────────────────────────
@@ -12214,7 +12438,7 @@ export async function createStrut<TServices = unknown>(
   tasks.start();
   // Support as it was first built kept its files in `<dataDir>/support/`
   // (and its tables in the task store's file, which its first open drops,
-  // src/tasks/tasks.ts): it is strut/workers's own now, in the app's SQLite,
+  // src/tasks/tasks.ts): it is the Workers app's own now, in the app's SQLite,
   // and nothing of it was copied (plans/people-and-hosts.md §5, ruling 7).
   if (!(store instanceof MemoryRunStore)) void rm(join(dataDir, "support"), { recursive: true, force: true }).catch((err) => console.warn(`[support] ${join(dataDir, "support")} could not be removed: ${err instanceof Error ? err.message : String(err)}`));
   // Withdrawals the wallet answered `pending` (on file from a past process

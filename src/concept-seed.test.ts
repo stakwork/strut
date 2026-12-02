@@ -1,5 +1,6 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,20 +142,21 @@ describe("concept files (pure)", () => {
     const job = await read("Job.md");
     assert.deepEqual(job.parents, [], "Job is a root");
     // One agent (plans/one-job-agent.md §1): what is built here is a kind
-    // of job, its kinds (App, Worker Tasks, a deployment's own) under it.
+    // of job, its kinds (App, a package's or a deployment's own) under it.
     assert.deepEqual(wb.parents, ["Job"], "Workflow Builder is a kind of job");
     for (const c of [wb, job]) assert.ok(c.description && c.docs?.includes("PARENT_OF"), c.name);
     // `Workflow Build` — the builder's entry under Job while the
     // orchestrator read Job alone — stays retired. A workflow or an app
     // published HERE the job builds itself, by its own docs; one on a peer
     // is that server's builder's, run on a thread of its own.
-    assert.deepEqual(STRUT_CONCEPTS.retired, ["Workflow Build.md", "Job App.md"]);
+    assert.deepEqual(STRUT_CONCEPTS.retired, ["Workflow Build.md", "Job App.md", "Worker Tasks.md"]);
     assert.ok(job.docs!.includes('meta/run-workflow { name: "builder", input: { prompt, session: "<your job id>/build", peer } }'), job.docs);
     assert.ok(job.docs!.includes("an APP published here, to build, change, test or debug") && job.docs!.includes("`Workflow Builder` Concept"), job.docs);
     // The page is a kind's page in a job's prompt, cut at 6,000 characters
-    // (context/concept): what a `human` step needs moved to Worker Tasks.
+    // (context/concept): what a `human` step needs moved to Worker Tasks,
+    // which the package holding the Workers app ships (2026-12).
     assert.ok(wb.docs!.length < 6000, `Workflow Builder is read whole as a job's kind: ${wb.docs!.length}`);
-    assert.ok(wb.docs!.includes("Before you write one, open the `Worker Tasks` page under this one"), "and says where they went");
+    assert.ok(wb.docs!.includes("Before you write one, open the `Worker Tasks` page under this one, where"), "and says where they went");
     // `{{ input.urls.pod }}` is strut's own: the address a job's check
     // reaches what the job holds at (browser/verify's description has it).
     for (const c of [wb, job]) assert.doesNotMatch(c.docs!, /hive|@<slug>|(?<!input\.urls\.)\bpod\b|pull request/i, `${c.name} names nothing one deployment has`);
@@ -176,54 +178,13 @@ describe("concept files (pure)", () => {
     assert.deepEqual(game.parents, ["App"]);
     for (const must of ['template: "game"', "useFrame", "touch-action: none", "useGLTF", "data: URL", "useAppState", "useChannel", "permissions:", "window.__debug", "keydown"]) assert.ok(game.docs!.includes(must), must);
     assert.doesNotMatch(game.docs!, /hive|@<slug>|\bpod\b/i, "names nothing one deployment has");
-    // Work by people is a kind the builder builds, and the page the
-    // assistant opens before the build: what the person decides (when there
-    // is work, who, the pay), in their words, and what they do once it is
-    // built. Workspace-general: no one deployment's task.
-    const work = await read("Worker Tasks.md");
-    assert.deepEqual(work.parents, ["Workflow Builder"]);
-    for (const must of ["ONE message", "Any time, as many as they like", "One for each item", "Only people you invite", "in dollars", "Never ask about the rest", "strut/workers", "strut/earnings", "standing: { workflow }", "open: false", "never turn dollars into", "a round goes out when the person says so", "never theirs to hear about", "Invite a worker", "open work only", "What is built in", "never in an admin app", "task/report", "task/grant", "perWorkerDay", "strut/tasks", "Show the WORKER PAGE too", "paid from their first one", "round: { workflow }", "Send a round", "Earnings is named in words alone, never shown"]) assert.ok(work.docs!.includes(must), must);
-    // A worker app goes public with every workflow it grants, runs and all:
-    // the person's reports stay out of it (a built app once hid a Reports tab
-    // behind `useHost().public` while its workflow's runs were open to anyone).
-    assert.ok(app.docs!.includes("keep the person's reports out of it") && app.docs!.includes("locks nothing"), "App: no reports in a worker app");
-    assert.ok(work.docs!.includes("never in\n  the worker app"), "Worker Tasks: no reports in the worker app");
-    // Ruling 12: open paid work needs no qualifying test first.
-    assert.doesNotMatch(work.docs!, /first needs a short qualifying test/, "open paid work is not held for a test");
-    assert.doesNotMatch(work.docs!, /hive|@<slug>|\bpod\b|coffee/i, "names nothing one deployment has");
-    // What a `human` step needs was on Workflow Builder until that page
-    // became a kind's page (cut at 6,000): moved here word for word, where
-    // the builder already opens for work by people.
-    assert.ok(work.docs!.includes('The conventions are below ("When a workflow asks a person", "When the\nworker starts the work") and on `App` ("Worker apps").'));
-    for (const moved of [
-      "## When a workflow asks a person",
-      "A `human` step asks a PERSON: it names a TASK TYPE in `task`",
-      "Read the types here with\n`task/types` before writing the step, and use one that fits.",
-      "It is a proposal an\nadmin accepts on a card; you never make a type yourself.",
-      "`strut/tasks`: it draws any task whose answer is plain fields",
-      "ask for it with `app/make-public` and say so in your reply",
-      "A type is OPEN unless you ask for `open: false`",
-      "ask for the type with `attachments: { max, min, types }`",
-      'ask for the type with `check: { step:\n"grade/judge", config: { rubric: "<what a good answer shows>" } }`',
-      "ask for the type with `payOn: \"ok\"` and give the verdict on the reply",
-      "a later step replies: `type: task/reply`",
-      "## One task for each item: a round",
-      "ask for it with `round: { workflow: \"<name>\" }`",
-      "A type is\nstanding or sent in rounds, never both.",
-      "## When the worker starts the work",
-      "ask for it with `standing: { workflow: \"<name>\" }`",
-      "leaves nothing behind: no run starts until they answer.",
-    ]) {
-      assert.ok(work.docs!.includes(moved), `moved to Worker Tasks: ${moved}`);
-      if (!moved.startsWith("## When a workflow asks a person")) assert.ok(!wb.docs!.includes(moved), `and gone from Workflow Builder: ${moved}`);
-    }
-    // A worker app's links are shared from Workers, which opens with
-    // them (a QR code, Invite): every page points there, none pastes a link.
-    for (const c of [app, work]) {
-      assert.ok(c.docs!.includes("strut/workers"), `${c.name} points to Workers`);
-      assert.match(c.docs!, /never\s+paste\s+a\s+link/, `${c.name}: no link pasted in a reply`);
-      assert.doesNotMatch(c.docs!, /hand the person `peelLink`|give the person the `peelLink`/, `${c.name}: no pasted peelLink`);
-    }
+    // Work by people — the `Worker Tasks` page and App's worker apps — left
+    // strut in 2026-12 with the Workers app (src/apps/workers-app.ts): the
+    // package that holds it ships them, under Workflow Builder. App keeps a
+    // pointer, true where no such package is installed too.
+    assert.ok(!existsSync(join(STRUT_CONCEPTS.dir, "Worker Tasks.md")), "strut ships no Worker Tasks page");
+    assert.ok(app.docs!.includes("## Worker apps") && app.docs!.includes("`strut/tasks`") && app.docs!.includes("on the `Worker Tasks` page under `Workflow"), "App points to it");
+    assert.ok(!app.docs!.includes("## Worker apps: people as a step of a workflow") && !app.docs!.includes("strut/workers"), "and no longer carries it");
     // No job side of an app (retired 2026-10-22, with the `Job App` page):
     // an app is the builder's, handed over by NAME — the job agent passes
     // the builder's deliverable on — and a page over the job's own results
@@ -392,7 +353,7 @@ describe("concept files (pure)", () => {
     const plan = await get({ ref_id: read["children"].find((c: { name: string }) => c.name === "Plan").ref_id });
     assert.deepEqual([plan["name"], plan["edges"]["<-PARENT_OF"]], ["Plan", 1], "a child opens by the ref the list gave");
     // Three levels and where a page sits, from the files strut ships.
-    assert.deepEqual(read["children"].find((c: { name: string }) => c.name === "Workflow Builder").children, ["App", "Worker Tasks"]);
+    assert.deepEqual(read["children"].find((c: { name: string }) => c.name === "Workflow Builder").children, ["App"]);
     assert.deepEqual((await get({ node_type: "Concept", name: "Game", children: "PARENT_OF" }))["paths"], [["Job", "Workflow Builder", "App"]]);
 
     // context/concept: the same section a graph would give.
@@ -614,8 +575,8 @@ for (const tb of testBackends()) {
       await page("Janitor", "How a janitor is built here.", { description: "Cleans something up.", parent: "Workflow Builder" });
       const host = byName(await seedConcepts(b, [set()]));
       const wb = strut["Workflow Builder"]!.ref_id!;
-      // Under Workflow Builder: strut's own App and Worker Tasks pages, and the host's Janitor.
-      const under = [strut["App"]!.ref_id!, strut["Worker Tasks"]!.ref_id!, host["Janitor"]!.ref_id!].sort();
+      // Under Workflow Builder: strut's own App page, and the host's Janitor.
+      const under = [strut["App"]!.ref_id!, host["Janitor"]!.ref_id!].sort();
       assert.deepEqual(await children(wb), under);
       const again = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.deepEqual([again["Workflow Builder"]!.action, again["Job"]!.action, again["App"]!.action], ["keep", "keep", "keep"]);
@@ -807,7 +768,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
         return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
       },
     });
-    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false, workersApp: false, tasksApp: false });
+    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false });
     const page = async () => (await names()).includes("Release Notes");
     const run = await strut.run("job", { prompt: "Record a kind for release notes." }, { job: "job-pages", actor: "ann" });
     assert.equal(run.status, "success", JSON.stringify(run.error));
@@ -828,7 +789,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Worker Tasks", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -843,7 +804,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Personal", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Worker Tasks", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Personal", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;

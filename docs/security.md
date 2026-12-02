@@ -277,7 +277,8 @@ container in the compose (strut and any service that registers steps).
   warning) gives each host a token; a request carrying one is scope `host`
   (`scopeFromKey`, and createStrut's `resolveScope` before a host hook, as a
   member's session is). The gate passes it `HOST_ROUTES` alone — `POST
-  /workflows/:name/run`, `GET /conversations/item`, `POST
+  /workflows/:name/run`, `GET /conversations/item`, `GET /proposals`, `GET
+  /proposals/:id`, `GET /proposals/changes`, `POST
   /proposals/:id/decide`, `PUT /hosts/me`, `GET /hosts/places` and `DELETE
   /hosts/places/:key` ("Linked places" below), and `POST /mcp` (below) —
   and 403s every other route, reads included
@@ -295,7 +296,15 @@ container in the compose (strut and any service that registers steps).
   `origin: "host"` and so for the jobs and wakes it starts, and
   `decideProposal` takes `host` like a person token — only the proposal's
   own person decides, `admin` false; the decide route first holds the
-  proposal to a conversation under the host's namespace. A host's
+  proposal to a conversation under the host's namespace. It READS those
+  same proposals, and no others (proposals.ts `visibleTo` for scope `host`,
+  its name from `hostCalls` as `opts.host`): a proposal whose thread
+  (`by.conversation`, else `by.session`) is under `host/<name>/`, by id, in
+  a list and on the feed, with or without an account named. Their briefs
+  already ride its turns' `run.end`; the feed is how it learns of a
+  decision made with the person's own token (Peel) or in the Jamie app, to
+  post the outcome where it was asked (stakwork/peel
+  `docs/box-proposals.md` §3). A host's
   conversation is continued by it alone: `continuesFor` and the app door's
   job-turn check refuse `host/…` with `conversation_hosted:`, and the
   conversation index gives such an id no owner (an actor named `host` owns
@@ -360,7 +369,9 @@ container in the compose (strut and any service that registers steps).
   and DELETE these, past a peer's routes. A host's routes: `PUT /hosts/me {
   account, hook }` (`hosts (name, account, hook, at)`: its own account,
   handed to Peel to approve its join of a private tribe, and an http(s)
-  hook), `GET /hosts/places` (every linker's, with `linkerName`, the
+  hook; answered `base`, `STRUT_PUBLIC_URL` without its trailing `/`, the
+  address its posts link back to, and none without it, never the request's
+  origin, which on a box is the box network's), `GET /hosts/places` (every linker's, with `linkerName`, the
   linker's name as strut shows it), `DELETE /hosts/places/:key`. Each change
   to a host's places (a link that moves, a removal, an account's unlink,
   which takes its places with it) calls `createPeople`'s `onPlaces`, which
@@ -485,6 +496,23 @@ container in the compose (strut and any service that registers steps).
   it came, nothing of either logged or kept (the deployment key with
   `x-strut-actor` may too; the plain peer key may not, a GET included). Its `job` is still
   `peer/<job>`.
+  **Going the other way: a person's own token for a peer**
+  (plans/peer-person-links.md). A peer record here holds the BOX's token
+  for everyone, or none, and beside it each person's own (`PUT
+  /peers/:id/people/:actor { token }`, `DELETE` the same): full scope only,
+  as the record (the gate keeps every non-POST off a peer's credential, and
+  a member, a visitor and a host key off these routes), in the same
+  encrypted `peers.json`, never read back by any route. A request reaches a
+  peer with its person's own token if they have one, else the box's: a
+  run's `ctx.services.peers` is bound to its principal (`bindPrincipal`),
+  the builder's tools to the chat's actor, and the read-through, `POST
+  /peers/:id/mcp` and an app's channel relay to the request's actor
+  (`resolveActor`), so a plain peer key, whose actor is its header, reaches
+  a peer as the person it names, as its launches here already run with
+  that person's secrets. With neither token the peer is not there for that
+  person. `GET /peers` says `token: true` when the box has one and nothing
+  about people; a peer's credential sees only the records with a box
+  token, unmarked, so another strut can't ask who linked what.
 
 The same secret authenticates **both directions** within a deployment:
 
@@ -631,7 +659,19 @@ instead of baked into env at deploy time.
   that (`packageAdminOf`, src/apps/tools.ts) from what it already knows — the
   connection's scope (`AppRef.admin`) and the app version's `upstream` — and
   binds that ONE call's `secrets` (`adminSecrets`); a run the page launches
-  takes the shared bag, so it has none. The writers hang off strut's own
+  takes the shared bag, so it has none. The same call is marked
+  `AppRef.packageAdmin` and its bag carries strut's staff door and
+  Support's `sphinx` (`packageAdminServices`): the `staff/*`,
+  `support/*` and `earnings/read` steps its page grants answer it as they
+  answer strut's own admin pages (a package's Workers app,
+  src/apps/workers-app.ts). Never the earnings door, which pays out of the
+  wallet, and never to the package's own steps: the fence takes
+  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. And an
+  admin's app (`admin: true`, strut's or a package's) answers an admin
+  alone: a page's call of one without `AppRef.admin` — a member holding
+  its token — is refused before its grants (`is an admin's app`,
+  src/apps/tools.ts), its database (`sqlite/*`) and Support's files
+  included; a host's call is held to its `hosts:` as before. The writers hang off strut's own
   capability in a module-private map (`secretScopesOf`), never on an object
   a step reads, and are not exported from strut's index: a step of strut's
   own or the workspace's has no scope, and a package's step has no
@@ -664,7 +704,8 @@ instead of baked into env at deploy time.
   caller, `authoring.runWorkflow` / `resumeRun` / `controlRun`,
   `jobs.launch` and `proposals.propose` take the run's actor and principal
   whatever the step passed, a request to a peer carries the run's principal
-  as `x-strut-actor` (or none), and in a run for nobody a launch is
+  as `x-strut-actor` (or none) and its person's own token for the peer, never
+  another's (its `peers` has no `forPrincipal`), and in a run for nobody a launch is
   refused (`run_as_fenced:`), since it would run as the launched
   workflow's owner. Its bag has no `proposals.decide` (a person decides,
   and the apply runs as the proposer), no `automations` (the scheduler's

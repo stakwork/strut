@@ -396,6 +396,10 @@ export interface AppsDeps {
    *  directory's migrations to the app's, a build tries them in memory.
    *  Absent: migrations are neither applied nor tried. */
   appDb?: AppDatabases;
+  /** Called by a publish once the version is built, before its migrations
+   *  run: createStrut moves strut/workers' database into a package's
+   *  Workers app here (./workers-app.ts). A throw fails the publish. */
+  beforeMigrate?: (name: string, manifest: AppManifest, opts: AppPublishOptions) => Promise<void>;
   /** What `manifestOf` remembers. Pass the one a host also hands
    *  `watchAppWrites` when something writes app records past this
    *  capability (createStrut: the seeds, a package install). Default: its own. */
@@ -846,6 +850,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       if (!built.ok) return { ...built, warnings: [...check.warnings, ...built.warnings] };
       // The tables before the version (§4.4): a migration that fails rolls
       // back and publishes nothing; the ones before it stay applied.
+      await deps.beforeMigrate?.(name, built.manifest, opts);
       const migrated = deps.appDb ? await deps.appDb.migrate(name, dir) : null;
       if (migrated && !migrated.ok) return { ok: false, errors: migrated.errors, warnings: [...check.warnings, ...built.warnings, ...migrated.warnings] };
       // The types before the version: a version is never live without them.

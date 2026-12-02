@@ -632,6 +632,10 @@ export interface JobUpdate {
   state?: string;
   /** Small and kind-specific: `{ frames: 3 }`, `{ claim, check }`. */
   detail?: Record<string, unknown>;
+  /** Said on a PEER (its id here): a build there, its `job/status` line
+   *  relayed onto this job by `strut/run-workflow` as the line of the run
+   *  waiting on it (`runId`). */
+  peer?: string;
 }
 
 export type JobUpdateInput = Omit<JobUpdate, "event" | "job" | "at">;

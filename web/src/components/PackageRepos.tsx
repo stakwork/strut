@@ -67,6 +67,7 @@ function RepoRow(props: { repo: api.RepoInfo; onChanged: () => void }) {
       <div class="auto-card-head">
         <span class="package-name" title={r.workdir}>{r.package}</span>
         <span class="badge" title={`Pull merges ${r.branch}; a straight commit pushes to it`}>{r.branch}</span>
+        {r.forkOf && <span class="badge" title={`A commit's pull request goes to ${r.forkOf}`}>fork of {r.forkOf}</span>}
       </div>
       <div class="auto-meta">
         <span class="package-url" title={r.ref}>{r.url}{r.path ? `#${r.path}` : ""}</span>
@@ -182,7 +183,13 @@ function CommitRepo(props: { repo: api.RepoInfo; onDone: () => void }) {
           <input type="text" value={branch} placeholder="New branch (default: strut/…)" onInput={(e) => setBranch((e.target as HTMLInputElement).value)} />
         )}
         <div class="auto-hint">
-          {straight ? `The commit goes onto ${r.branch} itself; a box serving it deploys it.` : `A new branch, with a pull request into ${r.branch} when the repository is on GitHub.`}
+          {straight
+            ? r.forkOf
+              ? `The commit goes onto your fork's ${r.branch}, with no pull request.`
+              : `The commit goes onto ${r.branch} itself; a box serving it deploys it.`
+            : r.forkOf
+              ? `A new branch, with a pull request into ${r.forkOf}.`
+              : `A new branch, with a pull request into ${r.branch} when the repository is on GitHub.`}
         </div>
       </div>
       <div class="package-publish-actions">
@@ -310,7 +317,7 @@ function OpenRepo(props: { onOpened: () => void }) {
       </label>
       <label>
         Folder
-        <input type="text" value={path} placeholder="the root (or the folder holding strut.yaml)" onInput={(e) => setPath((e.target as HTMLInputElement).value)} />
+        <input type="text" value={path} placeholder="found when left empty" onInput={(e) => setPath((e.target as HTMLInputElement).value)} />
       </label>
       <div class="auto-hint">Fetched and pushed with your token for the repository's host (GITHUB_TOKEN for github.com), for that host alone.</div>
       <div class="repo-actions">

@@ -6,32 +6,33 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve, type ServerType } from "@hono/node-server";
-import { z } from "zod";
 
 import { createStrut, type Strut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { FileRunStore, MemoryRunStore } from "../store.js";
 import { appIdentity, signInTicket } from "../auth.js";
-import { defineStep, type AppRef, type StepContext } from "../core.js";
-import { createRegistry } from "../steps/registry.js";
+import type { AppRef } from "../core.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { publicAppToken, setEnv, sphinxSignIn, stepCall, type Fetch } from "../test-util/public-door.js";
 import { STEP_RUN_TOOL } from "./tools.js";
-import { WORKERS_APP } from "./workers-seed.js";
+import { WORKERS_APP } from "./workers-app.js";
+import { installWorkersPackage, PACKAGE_WORKERS_APP } from "../test-util/workers-package.js";
 import { TASKS_APP } from "./tasks-seed.js";
 import { DROPPED_SUPPORT_TABLES, tasksPath } from "../tasks/tasks.js";
 import { sphinxCapability } from "../payments/sphinx-dm.js";
 import { payoutLine } from "../steps/lib/support/_shared.js";
 import { batchWithActor, withActor } from "../steps/lib/sqlite/_shared.js";
-import { COUNTS_SQL, CONVERSATION_SQL, LIST_SQL, PAYOUT_LINES_SQL, TAKE_SQL, THREAD_SQL, WELCOME_SQL } from "./workers/src/lib/support.js";
+import { COUNTS_SQL, CONVERSATION_SQL, LIST_SQL, PAYOUT_LINES_SQL, TAKE_SQL, THREAD_SQL, WELCOME_SQL } from "../test-util/support-sql.js";
 import { startFakeSphinxDaemon, type FakeSphinxDaemon } from "../../scripts/fake-sphinx-daemon.js";
 
 /**
  * SUPPORT AS AN APP (plans/people-and-hosts.md §4, §5): the stand-in daemon
  * pushes each DM record to a real strut over HTTP — `support/receive` on
- * strut/workers's `hosts:` — and the admin's page reads Support's tables with
- * SQL, writes its own columns, and sends through the `support/*` tools.
- * The `sphinx` capability is on an admin page's bag and on a run strut/workers
+ * the Workers app's `hosts:`, named `strut/workers` as the daemon does — and
+ * the admin's page reads Support's tables with SQL, writes its own columns,
+ * and sends through the `support/*` tools. The Workers app is the test
+ * package's (src/test-util/workers-package.ts): strut ships none. The
+ * `sphinx` capability is on an admin page's bag and on a run the Workers app
  * launched (`support-outbox`), and on nothing else.
  */
 
@@ -49,14 +50,6 @@ const BO = key(0xb2);
 const actorOf = (pubkey: string) => `secp:${pubkey.slice(2)}`;
 /** A 1×1 JPEG's first bytes: what the daemon checks a picture by. */
 const JPEG = Buffer.from("ffd8ffe000104a46494600010100000100010000ffd9", "hex").toString("base64");
-
-/** What a run's bag holds: whether it can send as Support. */
-const probe = defineStep({
-  type: "test/bag",
-  input: z.object({}),
-  output: z.any(),
-  run: async (_cfg, ctx?: StepContext) => ({ sphinx: !!(ctx?.services as Record<string, unknown> | undefined)?.["sphinx"], app: ctx?.app?.name ?? null }),
-});
 
 const until = async <T>(what: string, fn: () => Promise<T | undefined | null | false>, ms = 8000): Promise<T> => {
   const deadline = Date.now() + ms;
@@ -87,7 +80,6 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
       workspace: new WorkspaceManager(join(root, "ws")),
       store,
       kit: await kitForTests(),
-      registry: await createRegistry([probe]),
       payments: { rate: async () => ({ usdPerBtc: 100_000, at: new Date().toISOString(), source: "test" }) },
     });
     const url = await new Promise<string>((ok) => {
@@ -96,6 +88,7 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     daemon = await startFakeSphinxDaemon({ port: 0, token: "support-receive", payToken: "support-pay", messageToken: MESSAGE, settleAfterMs: 0, strutUrl: url, strutHostKey: HOST, pushRetryMs: 50 });
     const wallet = await strut.app.request("/earnings/wallet", { method: "PUT", headers: { authorization: `Bearer ${KEY}`, ...json }, body: JSON.stringify({ provider: "sphinx", url: daemon.url, token: "support-receive", messageToken: MESSAGE }) });
     assert.equal(wallet.status, 200, await wallet.text());
+    await installWorkersPackage((path, init) => strut.app.request(path, init), { authorization: `Bearer ${KEY}` });
     admin = await signIn("ada-admin");
     other = await signIn("bo-admin");
   });
@@ -117,7 +110,7 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     const res = await strut.app.request("/mcp", {
       method: "POST",
       headers: { "x-strut-ui": "1", cookie, ...json, accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { type, config, app: appIdentity(WORKERS_APP, "v1") } } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { type, config, app: appIdentity(PACKAGE_WORKERS_APP, "v1") } } }),
     });
     const text = await res.text();
     const line = text.split("\n").find((l) => l.startsWith("data: "));
@@ -132,11 +125,11 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
   };
   const thread = (pubkey: string) => rows(THREAD_SQL, { pubkey, limit: 500 }).then((r) => r.reverse());
   /** The daemon's call of `support/receive`, as one account. */
-  const host = async (records: unknown[], account: string, type = "support/receive") => {
+  const host = async (records: unknown[], account: string, type = "support/receive", app = WORKERS_APP) => {
     const res = await strut.app.request("/mcp", {
       method: "POST",
       headers: { authorization: `Bearer ${HOST}`, "x-strut-account": `sphinx:${account}`, ...json, accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { app: WORKERS_APP, type, config: { records } } } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { app, type, config: { records } } } }),
     });
     const body = (await res.json()) as { result?: { isError?: boolean; content: Array<{ text: string }> } };
     return { status: res.status, value: JSON.parse(body.result?.content[0]?.text ?? "null") };
@@ -158,7 +151,7 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     assert.deepEqual((await thread(ADA)).map((m) => [m.kind, m.from_me, m.text]), [["contact", 0, null], ["message", 0, "hello, Support"]]);
     assert.equal(await strut.people.nameOf(actorOf(ADA)), "Ada", "x-strut-account-name: the name is hers, kept by the people store");
     // The page reads again on the app's channel.
-    const said = await strut.services.channels!.read({ name: WORKERS_APP, version: "v1" }, "support");
+    const said = await strut.services.channels!.read({ name: PACKAGE_WORKERS_APP, version: "v1" }, "support");
     assert.ok(said.messages.some((m) => m.from.code === "support/receive"), JSON.stringify(said.messages));
     // Her key exchange also says `invites`: the daemon marked the invite used before pushing it.
     assert.ok(said.messages.some((m) => m.key === "invites"), "a new contact says invites");
@@ -180,13 +173,21 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
 
   it("an ordinary text DM from a known contact says changed, not invites", async () => {
     const bob = "02" + "b0".repeat(32);
-    const at = (key: string) => strut.services.channels!.read({ name: WORKERS_APP, version: "v1" }, "support").then((r) => r.messages.filter((m) => m.key === key).length);
+    const at = (key: string) => strut.services.channels!.read({ name: PACKAGE_WORKERS_APP, version: "v1" }, "support").then((r) => r.messages.filter((m) => m.key === key).length);
     await host([{ seq: 1, id: "bob-contact", time: "2030-01-01T00:00:00Z", fromMe: false, peer: { pubkey: bob }, kind: "contact" }], bob);
     const before = await at("invites");
     assert.ok(before > 0);
     const chat = await host([{ seq: 2, id: "bob-hi", time: "2030-01-01T00:01:00Z", fromMe: false, peer: { pubkey: bob }, kind: "message", text: "hi" }], bob);
     assert.equal(chat.value.kept, 1);
     assert.equal(await at("invites"), before, "no new invites message for a text DM");
+  });
+
+  it("the daemon's push by strut/workers' old name, strut/staff (src/apps/renamed.ts), reaches strut/workers", async () => {
+    const cy = "03" + "c3".repeat(32);
+    const r = await host([{ seq: 1, id: "cy-hi", time: "2030-01-01T00:00:00Z", fromMe: false, peer: { pubkey: cy }, kind: "message", text: "hi from an older daemon" }], cy, "support/receive", "strut/staff");
+    assert.equal(r.status, 200, JSON.stringify(r.value));
+    assert.equal(r.value.kept, 1);
+    assert.deepEqual((await thread(cy)).map((m) => m.text), ["hi from an older daemon"]);
   });
 
   it("a record kept before changes nothing; another contact's record in the call is skipped, not the call", async () => {
@@ -372,7 +373,7 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
   });
 
   it("a settled payout's line goes to a worker who is Support's contact, once, while payout lines are on", async () => {
-    const db = await strut.services.appDb!.open(WORKERS_APP);
+    const db = await strut.services.appDb!.open(PACKAGE_WORKERS_APP);
     const sphinx = sphinxCapability({ daemon: async () => ({ url: daemon.url, token: MESSAGE }) });
     await payoutLine(db, sphinx, { key: "payout-1", worker: actorOf(ADA), msat: 1_200_000 });
     await payoutLine(db, sphinx, { key: "payout-1", worker: actorOf(ADA), msat: 1_200_000 });
@@ -385,18 +386,22 @@ describe("Support as an app (plans/people-and-hosts.md §5)", () => {
     assert.equal((await thread(ADA)).filter((m) => m.by === "payout").length, 1);
   });
 
-  it("the sphinx capability: on an admin's page and on a run strut/workers launched; never on the shared bag or another app's run", async () => {
+  it("the sphinx capability: on an admin's page and on a run the Workers app launched; never on the shared bag or another app's run", async () => {
     assert.equal((strut.services as Record<string, unknown>)["sphinx"], undefined, "the shared bag");
-    await strut.workspace.publishWorkflowByContent("bag-probe", "name: bag-probe\nsteps:\n  - id: probe\n    type: test/bag\n");
+    // support/send asks for `sphinx` first: without it the run fails naming
+    // it; with it, it gets as far as the conversation, which nobody has.
+    await strut.workspace.publishWorkflowByContent("bag-probe", "name: bag-probe\nsteps:\n  - id: probe\n    type: support/send\n    config: { worker: \"secp:nobody\", text: hi }\n");
     const ranFor = async (app?: AppRef) => {
       const { runId } = await strut.services.runs!.launch({ workflow: "bag-probe" }, app ? { app } : {});
       const s = await until("the probe's run", async () => {
         const sum = await store.getRunSummary("bag-probe", runId);
-        return sum?.status === "success" ? sum : undefined;
+        return sum && sum.status !== "running" && sum.status !== "pending" ? sum : undefined;
       });
-      return s.output as { sphinx: boolean };
+      const error = JSON.stringify(s);
+      assert.ok(/no_conversation|no sphinx capability/.test(error), error);
+      return { sphinx: /no_conversation/.test(error) };
     };
-    assert.equal((await ranFor({ name: WORKERS_APP, version: "v1" })).sphinx, true, "strut/workers's run (support-outbox's place)");
+    assert.equal((await ranFor({ name: PACKAGE_WORKERS_APP, version: "v1" })).sphinx, true, "the Workers app's run (support-outbox's place)");
     assert.equal((await ranFor({ name: "strut/views", version: "v1" })).sphinx, false, "strut's own app that is not an admin's");
     assert.equal((await ranFor()).sphinx, false, "a run of no app: a workflow, an agent's tools");
   });
@@ -415,7 +420,7 @@ describe("Support as first built is dropped at boot, with no copy (ruling 7)", (
       db.close();
       await mkdir(join(dataDir, "support", "files"), { recursive: true });
       await writeFile(join(dataDir, "support", "files", "abc"), "a worker's photo");
-      const strut = await createStrut({ ...quiet, ...seedsOff, views: false, workersApp: false, workspace: new WorkspaceManager(join(root, "ws")), store: new FileRunStore(join(root, "runs")), dataDir });
+      const strut = await createStrut({ ...quiet, ...seedsOff, views: false, workspace: new WorkspaceManager(join(root, "ws")), store: new FileRunStore(join(root, "runs")), dataDir });
       try {
         await until("<dataDir>/support/ removed", async () => !existsSync(join(dataDir, "support")));
         // The task store opens the file at boot (its sweep); the tables go then.

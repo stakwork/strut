@@ -225,10 +225,19 @@ document.
 
 **The look is the server's.** A person sets a brand on the server (a color,
 a corner radius, a font) and the host hands it to every page, so draw the
-app's own look with the theme's tokens — `bg-primary`,
-`text-primary-foreground`, `ring`, `bg-muted`, `text-muted-foreground`,
-`border`, `rounded-md` — which follow it. A fixed color (`bg-blue-500`) never
-changes: keep those for what a color means, such as a status.
+app's own look with the theme's tokens — `bg-background`, `bg-card`,
+`bg-muted`, `text-foreground`, `text-muted-foreground`, `border`, `ring`,
+`bg-primary` + `text-primary-foreground` (the brand's color and the text on
+it), `text-brand` (the color as words, where it reads), `text-success`,
+`text-warning`, `text-destructive`, `rounded-md` — which follow it, and so do
+the host's camera and sign-in sheets over the app. A fixed color
+(`bg-blue-500`) never changes: keep those for a category that has its own
+color, such as one kind of step among several.
+
+**To look different from the brand,** set the tokens in `src/styles.css`,
+which is compiled after the kit's: `:root { --primary: #e11d48;
+--primary-foreground: #fff; }` for every theme, `[data-theme="dark"] { … }`
+for the dark one only. Anything not set still follows the brand.
 
 **Installed kits** (`app/list` shows them): another app's `src/` imports by
 name — `import { X } from "acme/ui"` resolves to the installed app
@@ -500,7 +509,7 @@ call carries: `ctx.services.http`, `secrets`, the graph, `runs` and
 for a member and fails for every visitor, each worker who signs in through
 Peel included, and `app/build` warns naming it. So keep a list the page
 shows in rows of a type the app declares (a worker's page: what the run
-replied, see "Worker apps"), and put work on files, a shell or the app's
+replied, see the `Worker Tasks` page), and put work on files, a shell or the app's
 tables in a workflow the app grants and launches — not one launched on
 every load: launches count against the visitor's daily budget.
 
@@ -586,193 +595,12 @@ or Use photo. Ask again as soon as one comes back, with the next title
 (`"Page 13"`), and check or send the last one in the background: a page
 that waits for its server before it asks again makes the person wait too.
 
-## Worker apps: people as a step of a workflow
+## Worker apps
 
-A workflow asks a PERSON with a `human` step: it makes a TASK of a task
-type and waits, out of memory, until a worker answers it. A WORKER APP is
-the page they answer in. The task type — the app that draws it and the
-answer's schema — is an admin's (the server's `/tasks` routes); a workflow
-names a type, never its shape, and you ask an admin for a new one with
-`task/set-type` (the `Worker Tasks` page). One app usually draws several types, a view
-each.
-
-Every server has a worker app already, `strut/tasks`: it draws any task
-whose answer is plain fields and photos (strut/views' `WorkerPage`). A type
-that needs nothing more names it and no app is built. It is also every
-worker's DASHBOARD, the one link staff share: it lists the task types of
-every app in the public view, and a type your app draws opens your app on
-it (`?input=type=<the type>`; `WorkerPage` goes straight to it, and a page
-of your own reads `useToolInput().type`). Build your own only for a view it
-cannot draw, and start from the same pieces:
-
-```tsx
-import { WorkerPage, WorkerTask, TaskPhotos, TaskForm } from "strut/views";
-// The whole page — sign in, a dashboard of the work they can do, what they
-// earned and what they did; then tasks of the kind they choose, one after another:
-export default () => <WorkerPage title="Labels" intro="Photograph nutrition labels for sats." />;
-// Or your own around one task: what it pays and asks, its photos, its fields.
-const { task, submit, skip } = useTask("label-photo");
-task && <WorkerTask task={task} submit={submit} skip={skip} />;
-```
-
-`TaskPhotos` alone is the photos an answer carries (Take a photo in the
-host's camera, or Choose one from the device, held to the type's rule);
-`TaskForm` alone is the answer's fields. Grant the worker's steps:
-
-```yaml
-grants:
-  steps: [task/next, task/submit, task/skip, task/file, task/me, task/history, task/withdraw]
-```
-
-A worker app is for WORKERS alone: keep the person's reports out of it.
-It goes in the public view, and every workflow it grants goes with it,
-runs and all: anyone with the link reads each run in full, every worker's
-answers and photos with them. So what the answers come to (a report, a
-tally, the photos marked up) is never a tab of the worker app, and never
-grant it the workflow whose runs hold them. Hiding a tab behind
-`useHost().public` locks nothing: the grant is what opens the runs. The
-person reads the answers in Workers (each task with its answer,
-its photos and its run); a page of their own over the runs, when they ask
-for one, is a separate app that is never made public.
-
-The worker is always the page's signed-in viewer: the steps read it from
-the session, never from the page. `useWorker()` is who they are here —
-`status` (`new` until they take up an open type or an admin grants them
-one; `active` takes tasks; `suspended`, `banned`), the `types` they hold
-or may take up in this app (an open type needs no grant; each with
-`payMsat`, what an answer earns, and `qualifying` — true while every task
-of that type they get is a test they qualify on: say so on the page, since
-those arrive at once and no score is shown; `standing`, work of it whenever
-they ask; `waiting`, how many of its tasks wait that they could take), the
-task in their hand (`holding`) and their `balance` — `{ heldMsat,
-withdrawableMsat, totalMsat, nextReleaseAt? }`, in msat (1,000 to a sat):
-what they earned here, an earning held for the type's hold before it can
-be withdrawn. `useTask()`
-holds one `task/next` on the server at a time (none while the page is
-hidden) and hands back `task` — `{ lease, type, show, files, expires,
-answer, payMsat, attachments? }`, `type` saying which view to draw, `show` what the
-workflow put there, `payMsat` what this answer earns, fixed when the task
-was taken — then `submit(answer)` (it must fit the type's `answer` schema)
-and `skip()` let it go and the next is asked for; both read `useWorker()`
-and `useTaskHistory()` again, so a balance on the page moves as the answer
-goes in. `useTaskHistory()` (grant `task/history`) is what they did here,
-newest first: each task in hand or handed in (never one skipped or run out:
-those did nothing), its `ask`, what it earned and when it clears.
-
-Money is SATS: what a task pays and what a worker earns is in sats, and
-every amount the page shows is sats first. A worker may want to see what
-that is worth in their own money, beside it, never instead of it:
-`useWorker().data.rate` is the server's exchange rate (`{ perBtc, at,
-source }`, units of each currency per bitcoin by its three-letter code —
-USD, EUR, GBP, CAD, CHF, AUD, JPY today), absent when none could be read,
-and `fiatOfMsat(msat, rate, "EUR")` from `@strut/kit` turns msat into that
-currency (undefined when the rate has no figure for it: show sats alone).
-Which currency is the person's to say when they ask for the app; write it
-the worker's way with `Intl.NumberFormat(useLocale(), { style: "currency",
-currency })`, and sats with `useFormats().sats(msat)`. Rates move, so say
-"≈": `2,100 sats ≈ 1,20 €`.
-Pay is the task type's, an admin's: no step sets it. `useTask("pet-match")` asks
-for one type alone. `useTaskFileUrl(task, path)` is one of `task.files`
-as a `blob:` URL for an `<img>`; nothing off that list opens. A type whose
-answer is plain fields (text, numbers, yes or no, a pick from a list) needs
-no form of yours: `TaskForm` from `strut/views` draws it.
-
-```tsx
-import { useTask, useTaskFileUrl, useWorker } from "@strut/kit";
-import { TaskForm } from "strut/views";
-const me = useWorker();
-const { task, submit, skip, status } = useTask();
-const photo = useTaskFileUrl(task, task?.files[0]);
-if (me.data && me.data.status !== "active") return <p>An admin has not given you tasks here yet.</p>;
-if (!task) return <p>{status === "waiting" ? "Waiting for the next task…" : status}</p>;
-return (
-  <>
-    {photo.url && <img src={photo.url} alt="" />}
-    <TaskForm task={task} onSubmit={submit} onSkip={() => skip()} />
-  </>
-);
-```
-
-Some answers are a PHOTO — a court paper, a signed form. The task type says
-so (its `attachments` rule, an admin's), and `task.attachments` hands it to
-the page: `{ max, min, types }`, how many files an answer carries and of
-what media types (`image/*` any image); absent, the type takes none. Draw a
-button that takes a photo with `useCamera()` (the app's `permissions:`
-list `camera`; see "The camera") and send the photos with the answer,
-`submit(answer, files)`: at most `max`, at least `min`, 5 MB an image, 15
-MB together — a refusal (`bad_answer: …`) keeps the task in hand, so the
-worker can take it again. The server saves them in the run that asked, and
-its next steps read them; never send a photo another way (a launch, app
-state) and name it in the answer.
-
-```tsx
-import { useCamera, useTask } from "@strut/kit";
-const { task, submit, skip } = useTask("court-paper");
-const camera = useCamera();
-const [photos, setPhotos] = useState<File[]>([]);
-const take = async () => {
-  const photo = await camera.capture({ title: "The first page" });
-  if (photo) setPhotos((p) => [...p, photo]);
-};
-// …
-<button onClick={take} disabled={!camera.available || photos.length >= (task?.attachments?.max ?? 0)}>Take a photo</button>
-<TaskForm task={task} onSubmit={(answer) => submit(answer, photos).then(() => setPhotos([]))} onSkip={() => skip()} />
-```
-
-A worker app with a withdraw section also grants `task/withdraw` (granting `task/me` grants it too, for the account widget's Withdraw).
-`useWorker().data.payout` says whether the viewer may withdraw now — `on`,
-else `why` (`no_address`: they must sign in with Peel, which sends their
-account's address; say "Withdraw in Peel") — with `minMsat`, `maxMsat` (the
-most one withdrawal may ask now) and `out`, a payout on its way.
-`useWithdraw()` gives `{ withdraw(msat), status, error }`: `msat` is what
-the worker receives, and a fee of at most `maxFeeMsat` comes off their
-balance (say so before they confirm). It goes to the worker's own Sphinx
-account, which the server picks: the page sends an amount and never an
-address. It reads `useWorker()` again when it answers, then every 5 s while
-`out` is there.
-
-A STANDING type (the worker starts the work: a photo of something they
-found) always has a task for a worker who may take it: `useTask` hands one
-over as soon as the page asks, and each answer starts the type's workflow.
-Draw it as a call to act ("Snap a label"), never as a queue that may be
-empty; a worker who leaves lets it go with nothing started.
-
-A worker's page has no server of its own. Workers sign in through Peel as
-visitors, so a step of yours the page calls gets no shell and no app
-tables ("Signed-in visitors"): it works for the member who built it and
-fails for every worker. What the page shows of a worker's own work comes
-from the run's REPLY: each `useTaskHistory()` item they answered carries
-the workflow's `reply`, its `show` (the book, the page, a flag) and its
-`files`, opened with `useTaskFileUrl(item, file.path)` (a thumbnail). So
-the workflow replies with what the page draws (`task/reply`, the
-`Worker Tasks` page). What workers share (who took which book,
-closing a book) stays in the workflow. When the page needs it, grant a
-workflow that spends nothing and start it with `useLaunch` on a tap,
-never on load: a step of yours in it reads the worker as `ctx.actor` and
-the app as `ctx.app`, which the server sets; never trust an actor the
-input names.
-
-Workers are signed-in visitors of the public view (or the server's own
-members). Once the app is published and draws its task types, ask for it
-with `app/make-public` (the version `app/publish` answered): an ADMIN
-approves a card that says what anyone will see and who can sign in, and
-strut adds the app, held at that version (an app strut seeds, such as
-strut/tasks, is added unheld and follows strut's releases). A view that names no sign-in
-offers `sphinx` with the root key, so a worker is one person on every
-server. Anyone with the link sees a sign-in and nothing else; a worker's
-calls are never kept as runs, and none counts against a visitor's daily
-writes. Say in your reply that later publishes are drafts until someone
-makes them live. The person shares a worker app from Workers
-(`strut/workers`), whose first page opens with its links, a QR code and
-Invite (a one-use link that sets up a new worker's phone): point them
-there with an artifact, `{ kind: "app", app: "strut/workers" }` (your words
-say "Workers"), and never paste a link from the result (or `GET
-/public/apps`) in your reply, nor build one by hand.
-
-A worker app is the WORKERS' page and nothing else. Never build an admin
-app for work by people — costs, budgets, time per worker, settings,
-grants: Workers has them, and a type's `limits` are its budget
-and daily cap (`Worker Tasks`, "What is built in").
+A WORKER APP is the page people answer a workflow's `human` steps in;
+every server has one, `strut/tasks`. How to build another, and what the
+person decides first, is on the `Worker Tasks` page under `Workflow
+Builder`, where this server has one.
 
 ## The assistant
 

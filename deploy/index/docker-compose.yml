@@ -14,6 +14,9 @@
 #                      open to anyone; rows (PUT /index/:prefix) need the key
 #   PKARR_RELAY_HOST   the Pkarr relay: PUT/GET /:z32key over HTTP for clients
 #                      with no UDP (browsers), and the DHT node behind them
+# After a move to new hostnames, STRUT_INDEX_OLD_HOST and PKARR_RELAY_OLD_HOST
+# keep the old ones answering, served as they are: struts, cards and
+# clients out there name them.
 # For a local try, `index.localhost` and `relay.localhost` get Caddy's own
 # certificates (curl -k).
 #
@@ -40,14 +43,15 @@ services:
       STRUT_INDEX: "1"
       # Where this index's catalog is served, written into every card so a
       # reader that holds one follows a move. Add mirrors to the list.
-      STRUT_INDEX_URLS: '["https://${STRUT_INDEX_HOST:?set STRUT_INDEX_HOST}/index/catalog"]'
+      STRUT_INDEX_URLS: '["https://${STRUT_INDEX_HOST:?set STRUT_INDEX_HOST}/index/catalog"${STRUT_INDEX_OLD_HOST:+, "https://${STRUT_INDEX_OLD_HOST}/index/catalog"}]'
       STRUT_PUBLIC_URL: "https://${STRUT_INDEX_HOST}"
       # Self-serve listing (plans/index-listing.md): a publisher asks with a
       # request sealed by its public key. A NEW name from these hosts is listed
-      # with no person (one per key and host: the swarms); everything else
-      # waits for the operator on the Publish dialog's Index tab. '[]' sends
-      # every request there.
-      STRUT_INDEX_AUTO_HOSTS: '${STRUT_INDEX_AUTO_HOSTS:-["*.sphinx.chat:3355"]}'
+      # with no person (one per key and host: the swarms and Stadeum boxes,
+      # whose strut is strut.<box>.stadeum.ai); everything else waits for the
+      # operator on the Publish dialog's Index tab. '[]' sends every request
+      # there.
+      STRUT_INDEX_AUTO_HOSTS: '${STRUT_INDEX_AUTO_HOSTS:-["*.sphinx.chat:3355", "*.stadeum.ai"]}'
       # Names beyond the built-in reserved ones that only the operator lists.
       STRUT_INDEX_RESERVED: "${STRUT_INDEX_RESERVED:-}"
       # The operator's credential: rows, crawl, everything but the open reads.
@@ -97,6 +101,10 @@ services:
     environment:
       STRUT_INDEX_HOST: "${STRUT_INDEX_HOST}"
       PKARR_RELAY_HOST: "${PKARR_RELAY_HOST:?set PKARR_RELAY_HOST}"
+      # The old hostnames after a move, each added to its site (the
+      # Caddyfile); empty without one.
+      STRUT_INDEX_OLD_SITE: "${STRUT_INDEX_OLD_HOST:+, ${STRUT_INDEX_OLD_HOST}}"
+      PKARR_RELAY_OLD_SITE: "${PKARR_RELAY_OLD_HOST:+, ${PKARR_RELAY_OLD_HOST}}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data       # certificates and the ACME account

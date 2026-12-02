@@ -12,7 +12,7 @@ import { Bot, ChevronRight, Circle, CircleCheck, ExternalLink, LoaderCircle, Mon
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, holdLinks, jobLook, jobRunWorkflow, livePicture, liveStrip, type HoldLink, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, type HoldLink, type LiveItem, type LiveUpdate } from "../lib/jobs";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
@@ -39,8 +39,6 @@ export function useJob(job: string, live: boolean) {
 interface JobOutput {
   text?: unknown;
   ask?: unknown;
-  /** A build that ran on another strut (builder.yaml's `remote`): its secrets are that strut's. */
-  peer?: unknown;
 }
 
 interface JobCardProps {
@@ -73,6 +71,10 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
   const holds = holdLinks(job, view.data?.urls);
   const [open, setOpen] = useState(false);
   const out = (run.data?.output ?? {}) as JobOutput;
+  // A build on another strut (builder.yaml's `remote`): named in the title
+  // row from its start, and its secrets are that strut's.
+  const peer = runPeer(run.data);
+  const tag = jobTag(workflow, peer);
   const text = typeof out.text === "string" ? out.text : undefined;
   const ask = typeof out.ask === "string" ? out.ask : (out.ask as { message?: string } | undefined)?.message;
   const look = run.isError ? { label: "Unreadable", tone: "muted" as const } : jobLook(status, ask);
@@ -93,7 +95,7 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
   // never for a build that ran on another strut, whose secret is there.
   const viewer = useViewer();
   const actors = view.data?.actors;
-  const secret = status === "success" && !out.peer ? askedSecret(out.ask) : null;
+  const secret = status === "success" && !peer ? askedSecret(out.ask) : null;
   const secretBox =
     secret && (!actors || (!!viewer && actors.includes(viewer))) && !answeredSince(view.data?.runs, runId) ? (
       <SecretBox name={secret} job={job} workflow={view.data?.workflow ?? workflow ?? "job"} {...(conversation ? { conversation } : {})} />
@@ -104,12 +106,16 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
         <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
         <Bot className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
-        {workflow === "builder" && <span className="shrink-0 text-xs text-muted-foreground">build</span>}
+        {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
         <Pill tone={look.tone} spin={running}>{look.label}</Pill>
       </button>
       {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} />}
       {holds.map((h) => <HoldRow key={h.kind} link={h} />)}
-      {!open && ask && <p className="border-t px-3 py-2 text-sm"><span className="font-medium">Asks: </span>{ask}</p>}
+      {!open && ask && (
+        <div className="border-t px-3 py-2">
+          <Markdown text={askMarkdown(ask)} />
+        </div>
+      )}
       {!open && secretBox && <div className="px-3 pb-2">{secretBox}</div>}
       {!open && error && status === "error" && <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>}
       {!open && [...prs, ...captchas].map((a) => (
@@ -120,7 +126,11 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
       {open && (
         <div className="space-y-2 border-t px-3 py-2">
           {text ? <Markdown text={text} /> : <p className="text-xs text-muted-foreground">{running ? "Working…" : "No reply."}</p>}
-          {ask && <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-sm"><span className="font-medium">Asks: </span>{ask}</p>}
+          {ask && (
+            <div className="rounded-md bg-amber-500/10 px-2 py-1.5">
+              <Markdown text={askMarkdown(ask)} />
+            </div>
+          )}
           {secretBox}
           {error && <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
           <Deliverables

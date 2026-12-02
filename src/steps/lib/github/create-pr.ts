@@ -41,6 +41,9 @@ export interface CreatePrArgs {
   title: string;
   body?: string;
   draft?: boolean;
+  /** Who owns the repository `head` is in, when it is not `owner`: a fork's
+   *  branch, for a pull request into the repository it was forked from. */
+  headOwner?: string;
 }
 
 export interface CreatePrResult {
@@ -72,7 +75,7 @@ function shape(pr: PullData, created: boolean): CreatePrResult {
 export async function openPullRequest(api: PullsApi, a: CreatePrArgs): Promise<CreatePrResult> {
   let existing: PullData[];
   try {
-    existing = (await api.pulls.list({ owner: a.owner, repo: a.repo, head: `${a.owner}:${a.head}`, state: "open", per_page: 1 })).data;
+    existing = (await api.pulls.list({ owner: a.owner, repo: a.repo, head: `${a.headOwner ?? a.owner}:${a.head}`, state: "open", per_page: 1 })).data;
   } catch (err) {
     throw classify(err, "list pull requests");
   }
@@ -81,7 +84,7 @@ export async function openPullRequest(api: PullsApi, a: CreatePrArgs): Promise<C
     const { data } = await api.pulls.create({
       owner: a.owner,
       repo: a.repo,
-      head: a.head,
+      head: a.headOwner ? `${a.headOwner}:${a.head}` : a.head,
       base: a.base,
       title: a.title,
       ...(a.body !== undefined ? { body: a.body } : {}),

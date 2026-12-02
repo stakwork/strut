@@ -525,7 +525,11 @@ index. A change in this area updates this file, not AGENTS.md.
   it is still replayed (no compaction since). The page names are `Recent …`
   because a Concept's name is its identity: a deployment's own `Apps` page
   is left alone. On a jarvis-seeded graph (a swarm) `Concept` has no `step`,
-  so the pages render their docs with no items.
+  so the pages render their docs with no items. A page's docs say what its
+  lines mean and name the tools that find the rest, by step type
+  (`app/list`), as every seeded page does; what to do with an item is in
+  the reader's own page (`Job`, `Orchestrator`), since both agents read
+  the same pages and the orchestrator holds few of those tools.
 
 - **Pages whose text comes from git — never changed automatically**
   (src/concept-sources.ts, plans/concept-evals.md item e, rulings 5–8). A
@@ -622,7 +626,7 @@ zod shapes + model-facing docs for subjects / check specs / the `claims` arg, sh
 
 ### `src/sealed.ts`
 
-what the meta surface may never touch (EVOLVE_SPEC §6): DEFAULT_SEALED_STEPS (`eval/*`, `meta/*`) + STRUT_SEALED, a step def's `sealed: true` (the graders — their namespace also holds the producer's door), a workflow's top-level `sealed: true` (content: Flow.sealed, rides in the version hash). isSealedStep / sealedInClosure (a grant the closure cannot read before the run counts as reaching one) — read by authoring.ts (run / run-history / verify / run-step refused by name, a publish refused by closure), claims-authoring.ts and verify.ts (an ai-stamped check's closure, fixed point 2)
+what the meta surface may never touch (EVOLVE_SPEC §6): DEFAULT_SEALED_STEPS (`eval/*`, `meta/*`) + STRUT_SEALED, a step def's `sealed: true` (the graders — their namespace also holds the producer's door), a workflow's top-level `sealed: true` (content: Flow.sealed, rides in the version hash). isSealedStep / sealedInClosure (a grant the closure cannot read before the run counts as reaching one) — read by authoring.ts (run / run-history / verify / run-step refused by name, a publish refused by closure), claims-authoring.ts and verify.ts (an ai-stamped check's closure, fixed point 2). The run-read refusals hold for a read made on a PEER too (`peer` on meta/get-run, list-runs, search-runs; src/peer-reads.ts `sealedOnPeer`): the peer's active version of the workflow decides, since the run is its harness's.
 
 ### `src/verify.ts`
 

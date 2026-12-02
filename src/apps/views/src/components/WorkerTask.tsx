@@ -5,6 +5,7 @@ import {
   type FormSchema, type Formats, type LocalText, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { ACCENT_BUTTON, ACCENT_EDGE, ACCENT_FILL, ACCENT_LINE, ACCENT_TINT, TaskForm } from "./TaskForm";
 import { errorText } from "../lib/format";
@@ -86,22 +87,24 @@ export function useSatsWithFiat(currency?: string): (msat: number) => string {
   return (msat) => satsWithFiat(msat, rate, fmt, currency);
 }
 
-/** What a task pays, as a pill: `⚡ Earn 50 sats (≈ $0.03)`, or `+50 sats`
- *  once earned. The fiat is the server's rate (`task/me`'s `rate`) in
- *  `currency` (USD by default), left off when no rate can be read. */
-export function PayPill({ msat, earned = false, currency, className }: { msat: number; earned?: boolean; currency?: string; className?: string }) {
+/** What a task pays, in the accent's fill: `⚡ Earn 50 sats (≈ $0.03)`, or
+ *  `+50 sats` once earned. A pill on a row; `big`, the card a task and what
+ *  it earned lead with. The fiat is the server's rate (`task/me`'s `rate`)
+ *  in `currency` (USD by default), left off when no rate can be read. */
+export function PayPill({ msat, earned = false, big = false, currency, className }: { msat: number; earned?: boolean; big?: boolean; currency?: string; className?: string }) {
   const w = useWorkerWords();
   const sats = useSatsWithFiat(currency)(msat);
   return (
     <span
       className={cn(
-        "inline-flex w-fit items-center gap-1 rounded-full border px-2.5 py-1 text-[13px] font-semibold text-foreground",
-        ACCENT_EDGE,
-        ACCENT_TINT,
+        "items-center font-semibold tabular-nums",
+        big ? "flex w-full gap-2 rounded-2xl px-4 py-3.5 text-xl leading-tight font-bold tracking-tight [&_svg]:size-5" : "inline-flex w-fit gap-1 rounded-full px-2.5 py-1 text-[13px] whitespace-nowrap [&_svg]:size-3.5",
+        ACCENT_FILL,
         className,
       )}
+      data-testid="pay"
     >
-      <Zap className="size-3.5 fill-current" /> {earned ? `+${sats}` : w.earn(sats)}
+      <Zap className="shrink-0 fill-current" /> {earned ? `+${sats}` : w.earn(sats)}
     </span>
   );
 }
@@ -162,23 +165,23 @@ export function TaskPhotos({ task, photos, onChange, title, className }: TaskPho
 
   return (
     <div className={cn("flex flex-col gap-3", className)} data-testid="task-photos">
-      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-3xl bg-zinc-950 text-zinc-50 ring-1 ring-black/5 dark:bg-zinc-900 dark:ring-white/10">
+      <div className="relative aspect-[4/5] w-full overflow-hidden rounded-3xl bg-card text-card-foreground ring-1 ring-border">
         {current ? (
           <>
             {current.type.startsWith("image/") && urls[shown] ? (
               <img src={urls[shown]} alt={w.photo(shown + 1)} className="absolute inset-0 size-full object-cover" />
             ) : (
-              <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-zinc-300">{current.name}</div>
+              <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-muted-foreground">{current.name}</div>
             )}
             <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/75 to-transparent px-3 pt-10 pb-3">
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/90 px-2.5 py-1 text-xs font-semibold text-white">
+              <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold", ACCENT_FILL)}>
                 <Check className="size-3.5" /> {w.added(images, shown + 1, photos.length)}
               </span>
               <div className="flex gap-2">
-                <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-sm font-medium backdrop-blur hover:bg-white/25" onClick={() => (camera.available ? void take(shown) : (drop(shown), choose()))}>
+                <button type="button" className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3.5 text-sm font-medium text-white backdrop-blur hover:bg-white/25" onClick={() => (camera.available ? void take(shown) : (drop(shown), choose()))}>
                   <RotateCcw className="size-4" /> {w.retake}
                 </button>
-                <button type="button" aria-label={w.remove(images, shown + 1)} className="grid size-9 place-items-center rounded-full bg-white/15 backdrop-blur hover:bg-white/25" onClick={() => drop(shown)}>
+                <button type="button" aria-label={w.remove(images, shown + 1)} className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur hover:bg-white/25" onClick={() => drop(shown)}>
                   <X className="size-4" />
                 </button>
               </div>
@@ -192,13 +195,13 @@ export function TaskPhotos({ task, photos, onChange, title, className }: TaskPho
               <div className={cn("grid size-20 place-items-center rounded-3xl border", ACCENT_EDGE, ACCENT_TINT)}>
                 {images ? <Camera className="size-9" /> : <ImagePlus className="size-9" />}
               </div>
-              <p className="text-[15px] leading-snug text-zinc-300">{images ? w.fillFrame : w.addFile}</p>
+              <p className="text-[15px] leading-snug text-muted-foreground">{images ? w.fillFrame : w.addFile}</p>
               <Button type="button" className={cn("h-12 rounded-xl px-6 text-base font-semibold", ACCENT_BUTTON)} onClick={() => (camera.available && images ? void take() : choose())}>
                 {camera.available && images ? <Camera /> : <ImagePlus />}
                 {camera.available && images ? w.takePhoto : w.choose(images)}
               </Button>
               {camera.available && images && (
-                <button type="button" className="text-sm text-zinc-400 underline-offset-4 hover:underline" onClick={choose}>
+                <button type="button" className="text-sm text-muted-foreground underline-offset-4 hover:underline" onClick={choose}>
                   {w.orChoose}
                 </button>
               )}
@@ -315,10 +318,10 @@ export function WorkerTask({ task, submit, skip, label, className }: WorkerTaskP
   return (
     <div className={cn("flex flex-1 flex-col gap-5", className)} data-testid="worker-task">
       <div className="flex flex-col gap-2.5">
-        {task.payMsat > 0 && <PayPill msat={task.payMsat} />}
-        <h2 className="text-[22px] leading-tight font-semibold tracking-tight text-balance">{ask ?? w.aTask}</h2>
+        <h2 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.02em] text-balance">{ask ?? w.aTask}</h2>
+        {task.payMsat > 0 && <PayPill msat={task.payMsat} big className="mt-1" />}
         {fields.length > 0 && (
-          <dl className="mt-1 w-full max-w-full min-w-0 grid grid-cols-1 gap-y-2.5 sm:grid-cols-[minmax(auto,max-content)_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-2 rounded-2xl border bg-muted/40 px-4 py-3 text-sm">
+          <dl className="mt-1 w-full max-w-full min-w-0 grid grid-cols-1 gap-y-2.5 sm:grid-cols-[minmax(auto,max-content)_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-2 rounded-2xl border bg-card px-4 py-3 text-sm">
             {fields.map(([k, v]) => (
               <div key={k} className="min-w-0 sm:contents">
                 <dt className="text-[13px] text-muted-foreground sm:max-w-[12rem] sm:truncate sm:text-sm sm:whitespace-nowrap" title={labelOf(k)}>{labelOf(k)}</dt>
@@ -660,7 +663,7 @@ export function WorkHome({ only, all = false, first, onStart }: { only?: string;
       )}
 
       <section className="flex flex-col gap-2.5">
-        <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{w.workYouCanDo}</h2>
+        <h2 className="text-xs font-semibold tracking-wide text-brand uppercase">{w.workYouCanDo}</h2>
         {types.length === 0 ? (
           <p className="rounded-2xl border bg-muted/40 px-4 py-5 text-center text-sm text-muted-foreground">
             {w.noWorkText}
@@ -683,7 +686,7 @@ export function WorkHome({ only, all = false, first, onStart }: { only?: string;
 
       {!history.error && (
         <section className="flex flex-col gap-2.5">
-          <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{w.yourWork}</h2>
+          <h2 className="text-xs font-semibold tracking-wide text-brand uppercase">{w.yourWork}</h2>
           {items.length === 0 && groups.length === 0 ? (
             <p className="text-sm text-muted-foreground">{w.nothingYet}</p>
           ) : (
@@ -715,24 +718,28 @@ export function WorkHome({ only, all = false, first, onStart }: { only?: string;
 function WalletCard({ info }: { info: WorkerInfo }) {
   const w = useWorkerWords();
   const fmt = useFormats();
+  const { walletName } = useHost();
   const rate = useWorker().data?.rate;
   const { withdraw, status } = useWithdraw();
   const [note, setNote] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const free = info.balance.withdrawableMsat;
   // Held in its hold, or (a type that pays on OK) not yet booked: both still being checked.
   const review = info.balance.heldMsat + (info.pendingMsat ?? 0);
   const fiat = fiatOfMsat(free, rate);
   const state = withdrawState(free, info.payout);
   const sending = status === "sending";
-  const line = note ?? withdrawLine(state, w, fmt);
+  const line = note ?? withdrawLine(state, w, fmt, walletName);
   const go = async (msat: number) => {
     setNote(null);
     try {
       const r = await withdraw(msat);
-      setNote(r.state === "failed" ? w.withdrawFailed : r.state === "pending" ? w.withdrawPending : w.withdrawSent);
+      setNote(r.state === "failed" ? w.withdrawFailed : r.state === "pending" ? w.withdrawPending(walletName) : w.withdrawSent(walletName));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
       setNote(refusalText(err, w) || errorText(err));
+    } finally {
+      setConfirmOpen(false);
     }
   };
   // Under a cent the fiat reads "≈ US$0.00": no figure at all says more.
@@ -747,7 +754,7 @@ function WalletCard({ info }: { info: WorkerInfo }) {
             {under && <div className="text-[13px] text-muted-foreground tabular-nums">{under}</div>}
           </div>
           {state.kind === "ready" && (
-            <Button disabled={sending} onClick={() => void go(state.maxMsat)} className={cn("h-11 shrink-0 rounded-xl px-4 text-[15px] font-semibold", ACCENT_BUTTON)}>
+            <Button disabled={sending} onClick={() => setConfirmOpen(true)} className={cn("h-11 shrink-0 rounded-xl px-4 text-[15px] font-semibold", ACCENT_BUTTON)}>
               {sending ? <Loader2 className="size-4 animate-spin" /> : null}
               {sending ? w.withdrawing : w.withdraw}
             </Button>
@@ -756,16 +763,35 @@ function WalletCard({ info }: { info: WorkerInfo }) {
         {line && <p className="m-0 text-[13px] text-muted-foreground" role="status" data-testid="withdraw-line">{line}</p>}
       </div>
       {info.xp && <LevelStrip xp={info.xp} {...(info.pendingMsat ? { pendingMsat: info.pendingMsat } : {})} />}
+      {state.kind === "ready" && (
+        <Dialog open={confirmOpen} onOpenChange={(o) => { if (!sending) setConfirmOpen(o); }}>
+          <DialogContent data-testid="withdraw-confirm-dialog">
+            <DialogHeader>
+              <DialogTitle>{w.withdrawConfirmTitle(fmt.sats(state.maxMsat))}</DialogTitle>
+              <DialogDescription>{w.withdrawConfirmBody(satsWithFiat(state.maxMsat, rate, fmt), walletName)}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirmOpen(false)}>
+                {w.cancel}
+              </Button>
+              <Button type="button" disabled={sending} onClick={() => void go(state.maxMsat)} className={cn(ACCENT_BUTTON)}>
+                {sending ? <Loader2 className="size-4 animate-spin" /> : null}
+                {sending ? w.withdrawing : w.withdraw}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
 
 /** What the withdraw line says for a state: a payout on its way, or why none can go now. */
-function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats): string | undefined {
+function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats, wallet?: string): string | undefined {
   switch (state.kind) {
     case "none":
     case "ready": return undefined;
-    case "out": return w.withdrawOut(fmt.sats(state.msat));
+    case "out": return w.withdrawOut(fmt.sats(state.msat), wallet);
     case "blocked":
       switch (state.why) {
         case "no_address": return w.withdrawNoAddress;
@@ -780,8 +806,11 @@ function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats): strin
   }
 }
 
+/** The level bar's steps: the way to the next level in equal parts. */
+const LEVEL_STEPS = 5;
+
 /**
- * Their level along the wallet's foot: the bar from where this level starts
+ * Their level along the wallet's foot: the bar, in steps, from where this level starts
  * to where the next does, what a type that pays on OK would add drawn faint
  * after it. Drawn only when `task/me` says it: a missing XP is not Level 0.
  * Still, as numbers are: nothing moves on the dashboard.
@@ -808,10 +837,19 @@ function LevelStrip({ xp, pendingMsat }: { xp: NonNullable<WorkerInfo["xp"]>; pe
           aria-valuemin={xp.fromSats}
           aria-valuemax={to ?? xp.sats}
           aria-valuenow={xp.sats}
-          className="flex h-1.5 overflow-hidden rounded-full bg-foreground/10"
+          className="flex h-1.5 gap-[3px]"
         >
-          <div className={cn("h-full", ACCENT_FILL)} style={{ width: `${share * 100}%` }} />
-          {pendingShare > 0 && <div className={cn("h-full opacity-40", ACCENT_FILL)} style={{ width: `${pendingShare * 100}%` }} />}
+          {Array.from({ length: LEVEL_STEPS }, (_, i) => {
+            const part = (x: number) => Math.min(1, Math.max(0, x * LEVEL_STEPS - i));
+            const done = part(share);
+            const coming = part(share + pendingShare) - done;
+            return (
+              <div key={i} className="flex flex-1 overflow-hidden rounded-full bg-foreground/10">
+                {done > 0 && <div className={cn("h-full", ACCENT_FILL)} style={{ width: `${done * 100}%` }} />}
+                {coming > 0 && <div className={cn("h-full opacity-40", ACCENT_FILL)} style={{ width: `${coming * 100}%` }} />}
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -850,7 +888,7 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
     <div className={cn("rounded-2xl border p-4", ACCENT_EDGE, ACCENT_TINT)} data-testid="in-hand">
       <div className="flex items-center gap-2">
         <button type="button" onClick={onContinue} className="min-w-0 flex-1 text-left">
-          <div className="text-xs font-semibold tracking-wide text-foreground uppercase">{w.inYourHand}</div>
+          <div className="text-xs font-semibold tracking-wide text-brand uppercase">{w.inYourHand}</div>
           <div className="truncate text-base font-semibold">{typeLabel(holding.type, title, locale)}</div>
         </button>
         {holding.lease && !asking && (
@@ -886,8 +924,8 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
   );
 }
 
-/** One kind of work: its name, what an answer pays, and whether there is work
- *  of it now. `blocked` while a task of another kind is in their hand: the
+/** One kind of work: its name, then what an answer pays and whether there is
+ *  work of it now (under the name, so a phone never cuts the name for them). `blocked` while a task of another kind is in their hand: the
  *  server hands out no other until it is answered or skipped. */
 function TypeRow({ type, onStart, blocked = false, app }: { type: WorkerType; onStart: () => void; blocked?: boolean; app?: string }) {
   const w = useWorkerWords();
@@ -906,9 +944,13 @@ function TypeRow({ type, onStart, blocked = false, app }: { type: WorkerType; on
     >
       <div className="min-w-0 flex-1">
         <div className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</div>
-        {now && <div className={cn("mt-0.5 text-[13px]", ready ? "font-medium text-emerald-700 dark:text-emerald-400" : "text-muted-foreground")}>{now}</div>}
+        {(now || type.payMsat > 0) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+            {type.payMsat > 0 && <PayPill msat={type.payMsat} />}
+            {now && <span className={cn("text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>}
+          </div>
+        )}
       </div>
-      {type.payMsat > 0 && <PayPill msat={type.payMsat} className="shrink-0" />}
       {app ? <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
     </button>
   );
@@ -1050,7 +1092,7 @@ function ReplyLine({ item, reply }: { item: Pick<WorkerHistoryItem, "lease">; re
  * pictures drawn and any other file named. Its files are read through the
  * answered lease (`useTaskFile(item, path)`); a page whose answers' replies
  * it shows grants `task/history` and `task/file`. A page that reads them
- * another way (strut/workers, through `staff/file`) passes `file`, which draws
+ * another way (the Workers app, through `staff/file`) passes `file`, which draws
  * each one, and no `item`.
  */
 export function TaskReplyView({ item, reply, file, className }: { item?: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; file?: (f: TaskReplyFile) => ReactNode; className?: string }) {
@@ -1127,7 +1169,7 @@ function SentReply({ lease }: { lease: string }) {
   if (!item || !reply) return null;
   return (
     <div className={cn("relative mt-4 w-full rounded-2xl border bg-card p-4 text-left shadow-sm", ACCENT_EDGE)}>
-      <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-foreground uppercase">
+      <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-brand uppercase">
         <MessageSquare className="size-3.5" /> {w.reply}
       </div>
       <TaskReplyView item={item} reply={reply} />
@@ -1142,7 +1184,7 @@ function Badge({ children, tone }: { children: ReactNode; tone?: "accent" | "don
         "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap",
         !tone && "text-muted-foreground",
         tone === "accent" && cn("text-foreground", ACCENT_EDGE, ACCENT_TINT),
-        tone === "done" && "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+        tone === "done" && "border-success/35 bg-success/10 text-success",
         tone === "error" && "border-destructive/35 bg-destructive/10 text-destructive",
       )}
     >
@@ -1168,19 +1210,10 @@ function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon:
     <div className="flex flex-1 flex-col" role={tone === "error" ? "alert" : "status"}>
       <div className="relative flex flex-1 flex-col items-center justify-center gap-3 px-1 py-10 text-center">
         <div
-          aria-hidden
-          className={cn(
-            "pointer-events-none absolute inset-0 -z-0",
-            tone === "accent" && "bg-[radial-gradient(260px_circle_at_50%_42%,color-mix(in_oklab,var(--color-background-inverse,oklch(82.8%_0.189_84.429))_16%,transparent),transparent)]",
-            tone === "done" && "bg-[radial-gradient(260px_circle_at_50%_30%,rgb(16_185_129/0.16),transparent)]",
-            tone === "error" && "bg-[radial-gradient(260px_circle_at_50%_42%,rgb(239_68_68/0.14),transparent)]",
-          )}
-        />
-        <div
           className={cn(
             "relative grid size-22 place-items-center rounded-[26px] border [&_svg]:size-10",
             tone === "accent" && cn("text-foreground", ACCENT_EDGE, ACCENT_TINT),
-            tone === "done" && "border-emerald-500/35 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+            tone === "done" && "border-transparent bg-success text-background",
             tone === "error" && "border-destructive/35 bg-destructive/10 text-destructive",
           )}
         >
@@ -1227,8 +1260,8 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
       }
     >
       {sent.msat > 0 && (
-        <div className="relative flex flex-wrap justify-center gap-2">
-          <PayPill msat={sent.msat} earned />
+        <div className="relative mt-2 flex w-full flex-col items-center gap-2">
+          <PayPill msat={sent.msat} earned big className="justify-center" />
           <span className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[13px] font-medium text-muted-foreground">
             <Clock className="size-3.5" /> {w.held}
           </span>
@@ -1236,7 +1269,7 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
       )}
       {(rows.length > 0 || urls.length > 0) && (
         <div className="relative mt-4 w-full rounded-2xl border bg-card p-4 text-left shadow-sm">
-          <div className="mb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{w.yourAnswer}</div>
+          <div className="mb-2 text-xs font-semibold tracking-wide text-brand uppercase">{w.yourAnswer}</div>
           {urls.length > 0 && (
             <div className="mb-3 flex gap-2">
               {urls.map((u, i) => (

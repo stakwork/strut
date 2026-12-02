@@ -95,7 +95,7 @@ npm run dev                 # Vite on :5173, proxies API to :3000
 
 # The store front (`?store=1`) of this checkout over a deployed index's open reads
 # (web/vite.config.ts proxies `/index` there; `.claude/launch.json`'s `store` runs it on :5183):
-cd strut/web && STRUT_DEV_INDEX=https://index.stakwork.ai npm run dev   # → http://localhost:5173/?store=1
+cd strut/web && STRUT_DEV_INDEX=https://index.stadeum.ai npm run dev   # → http://localhost:5173/?store=1
 
 # Web UI (production build, served by engine)
 cd strut/web && npm run build  # outputs web/dist/
@@ -291,9 +291,13 @@ STRUT_API_KEY=dev-key STRUT_WORKSPACE_BACKEND=fs npx tsx src/server.ts
   what a worker sees. Strut reads none of the feed itself: started with
   `STRUT_URL` and `STRUT_HOST_KEY` (strut's `STRUT_HOST_KEYS=sphinx:<it>`),
   the stand-in PUSHES each record, a worker's file with its bytes, to
-  strut/workers's `support/receive` (plans/people-and-hosts.md §5, §7), one
-  call at a time, again every second until strut answers a `2xx`. Then
-  `?app=strut/workers&input=tab%3Dsupport`; the Workers app acts as the admin a
+  `support/receive` on `strut/workers` (plans/people-and-hosts.md §5, §7;
+  the host door reads it as the Workers app), one call at a time, again
+  every second until strut answers a `2xx`. With a Workers app installed
+  (strut ships none: `POST /packages/install { "ref":
+  "file:src/apps/__fixtures__/workers-package" }` installs the test one,
+  or the real package), open it with `?app=<its name>&input=tab%3Dsupport`;
+  it acts as the admin a
   ticket names (`POST /auth/ticket { actor, role: "admin" }`, then the UI
   at `/?ticket=<it>`). src/apps/support.test.ts runs it all against a
   strut served on a port.
@@ -317,11 +321,11 @@ What else a paid flow needs, each learned the hard way:
   is only a draft (`live: false`). Make it live with `PUT /apps/:name/active
   { "version": "vN" }`, which takes a new release and its lock.
 - **Worker payouts are off until an admin turns them on**: the Payouts tab in
-  `strut/workers`, or `PUT /tasks/payouts/settings { "on": true, "minSats":
+  the Workers app, or `PUT /tasks/payouts/settings { "on": true, "minSats":
   1000, "workerDaySats": 1000000, "serverDaySats": 10000000 }` (all four;
   `inviteSats` beside them is an invite's default, 100 when left out).
 - **Inviting a worker** (plans/human-steps.md §5.8): Invite a worker in
-  `strut/workers` (its header, on every tab, or a type's page), or `POST
+  the Workers app (its header, on every tab, or a type's page), or `POST
   /tasks/invites {}` (`{ "type": "<type>" }` for one kind of work), asks the
   stand-in's `POST /invite` (with the pay token; it debits the sats and its
   price, `INVITE_PRICE_SATS`, 10) and answers the join link, which opens
@@ -367,7 +371,7 @@ overlay: strut built from this checkout (`build: .`, `strut:local`) — for work
 
 ### `deploy/index/`
 
-a package INDEX alone (plans/marketplace.md §7, §13), run from this folder (`.env` beside it, from env.example): docker-compose.yml — the published strut image with the index role (`STRUT_INDEX=1`, fs backend, `STRUT_INDEX_URLS` from `STRUT_INDEX_HOST`) + Pkarr's own relay image (`synonymsoft/pkarr-relay`, its DHT node on UDP 6881) behind Caddy for TLS, two hostnames, compose project `strut-index`; no Neo4j, no browser, no lab — the box that holds the index key every strut's defaults name. Caddyfile (one site per hostname; SSE flushed), pkarr-relay.toml (cache on its volume, rate limits `behind_proxy` since only Caddy reaches its HTTP side)
+a package INDEX alone (plans/marketplace.md §7, §13), run from this folder (`.env` beside it, from env.example): docker-compose.yml — the published strut image with the index role (`STRUT_INDEX=1`, fs backend, `STRUT_INDEX_URLS` from `STRUT_INDEX_HOST`) + Pkarr's own relay image (`synonymsoft/pkarr-relay`, its DHT node on UDP 6881) behind Caddy for TLS, two hostnames, compose project `strut-index`; no Neo4j, no browser, no lab — the box that holds the index key every strut's defaults name. Caddyfile (one site per hostname, each also on its old hostname after a move: `STRUT_INDEX_OLD_HOST`, `PKARR_RELAY_OLD_HOST`, served as they are, and the catalog's `STRUT_INDEX_URLS` lists both; SSE flushed), pkarr-relay.toml (cache on its volume, rate limits `behind_proxy` since only Caddy reaches its HTTP side). Stakwork's runs at index.stadeum.ai and relay.stadeum.ai, index.stakwork.ai and relay.stakwork.ai kept (2026-11-30)
 
 ### `deploy/voice/`
 

@@ -13,12 +13,14 @@
  * (`done` or `stopped`), and every write is one `job.update` to a host that
  * listens, so a person watching sees the frames arrive. Strut's viewer (and
  * a host's own) reads the manifest by its name (`walkthrough.json`) and scrubs.
+ * The manifest names the browser that took the frames (`browser`, shot.ts):
+ * one browser per recording, which each frame's PNG also carries (`withSource`).
  */
 import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { WALKTHROUGH_MANIFEST, jobFileUrl } from "../artifact-refs.js";
 import { pathInside } from "../links.js";
-import { modelCopy, type ShotSink } from "./shot.js";
+import { modelCopy, withSource, type ShotSink } from "./shot.js";
 
 const ROOT = "walkthroughs";
 
@@ -40,6 +42,8 @@ export interface WalkthroughFrame {
 export interface WalkthroughManifest {
   title?: string;
   url: string;
+  /** The browser that took every frame (`Playwright · Chromium 142`). */
+  browser?: string;
   status: "recording" | "done" | "stopped";
   frames: WalkthroughFrame[];
   failed: string[];
@@ -64,16 +68,16 @@ export class Recording {
   private constructor(
     private readonly sink: ShotSink,
     dir: string,
-    meta: { title?: string; url: string },
+    meta: { title?: string; url: string; browser?: string },
   ) {
     this.dir = dir;
     this.path = `${dir}/${WALKTHROUGH_MANIFEST}`;
     this.url = sink.job ? jobFileUrl(sink.job.name, this.path) : `/artifacts/${sink.runId}/${this.path}`;
-    this.manifest = { ...(meta.title ? { title: meta.title } : {}), url: meta.url, status: "recording", frames: [], failed: [] };
+    this.manifest = { ...(meta.title ? { title: meta.title } : {}), url: meta.url, ...(meta.browser ? { browser: meta.browser } : {}), status: "recording", frames: [], failed: [] };
   }
 
   /** A new recording in the next free directory. Nothing is written until the first frame. */
-  static async start(sink: ShotSink, meta: { title?: string; url: string }): Promise<Recording> {
+  static async start(sink: ShotSink, meta: { title?: string; url: string; browser?: string }): Promise<Recording> {
     let names: string[];
     if (sink.job) {
       try {
@@ -92,7 +96,7 @@ export class Recording {
    *  served link and the model's copy. */
   async addFrame(png: Buffer, frame: Omit<WalkthroughFrame, "file" | "ms">): Promise<{ file: string; url: string; small: Buffer }> {
     const file = `${String(this.manifest.frames.length + 1).padStart(2, "0")}.png`;
-    await this.write(file, png);
+    await this.write(file, this.manifest.browser ? withSource(png, this.manifest.browser) : png);
     this.manifest.frames.push({ file, ...frame, ms: Date.now() - this.started });
     await this.save();
     const rel = `${this.dir}/${file}`;
@@ -127,7 +131,7 @@ export class Recording {
       url: this.url,
       state: this.manifest.status,
       ...(this.manifest.title ? { title: this.manifest.title } : {}),
-      detail: { frames: this.manifest.frames.length },
+      detail: { frames: this.manifest.frames.length, ...(this.manifest.browser ? { browser: this.manifest.browser } : {}) },
     });
   }
 

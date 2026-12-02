@@ -158,8 +158,8 @@ export function WalkView({ workflow, runId, live, events: given, path, onPathCha
       {/* One line, whatever the summary says: a replay never wraps it. */}
       <div className="flex min-w-0 items-center gap-2">
         {running && (
-          <span className={cn("inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-semibold", replay.following ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}>
-            <span className={cn("size-2 rounded-full", replay.following ? "bg-emerald-500 motion-safe:animate-pulse" : "bg-muted-foreground")} />
+          <span className={cn("inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-semibold", replay.following ? "text-success" : "text-muted-foreground")}>
+            <span className={cn("size-2 rounded-full", replay.following ? "bg-success motion-safe:animate-pulse" : "bg-muted-foreground")} />
             {replay.following ? "live" : replay.playing ? "live · replaying" : "live · paused"}
           </span>
         )}

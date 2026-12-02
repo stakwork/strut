@@ -4,11 +4,11 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 const LOOK: Record<string, { icon: typeof CheckCircle2; className: string; spin?: true }> = {
-  success: { icon: CheckCircle2, className: "border-emerald-600/40 text-emerald-700 dark:text-emerald-400" },
+  success: { icon: CheckCircle2, className: "border-success/40 text-success" },
   error: { icon: XCircle, className: "border-destructive/40 text-destructive" },
   cancelled: { icon: Ban, className: "text-muted-foreground" },
-  paused: { icon: PauseCircle, className: "border-amber-500/40 text-amber-700 dark:text-amber-400" },
-  running: { icon: Loader2, className: "border-sky-500/40 text-sky-700 dark:text-sky-400", spin: true },
+  paused: { icon: PauseCircle, className: "border-warning/40 text-warning" },
+  running: { icon: Loader2, className: "border-primary/40 text-brand", spin: true },
   stale: { icon: CircleDashed, className: "text-muted-foreground" },
 };
 

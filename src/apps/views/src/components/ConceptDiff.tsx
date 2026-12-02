@@ -44,16 +44,16 @@ export interface ConceptDiffProps {
 
 /** How each status is drawn: the tree's dot, the label, the badge. */
 export const CONCEPT_STATUS: Record<ConceptStatus, { label: string; dot: string; badge: string }> = {
-  added: { label: "added", dot: "bg-emerald-500", badge: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
-  removed: { label: "removed", dot: "bg-red-500", badge: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300" },
+  added: { label: "added", dot: "bg-success", badge: "border-success/40 bg-success/10 text-success" },
+  removed: { label: "removed", dot: "bg-destructive", badge: "border-destructive/40 bg-destructive/10 text-destructive" },
   renamed: { label: "renamed", dot: "bg-violet-500", badge: "border-violet-500/40 bg-violet-500/10 text-violet-700 dark:text-violet-300" },
   moved: { label: "moved", dot: "bg-sky-500", badge: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300" },
-  edited: { label: "edited", dot: "bg-amber-500", badge: "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300" },
+  edited: { label: "edited", dot: "bg-warning", badge: "border-warning/40 bg-warning/10 text-warning" },
   unchanged: { label: "unchanged", dot: "bg-muted-foreground/40", badge: "text-muted-foreground" },
 };
 
-const ADD = "bg-emerald-500/10 text-emerald-900 dark:text-emerald-100";
-const DEL = "bg-red-500/10 text-red-900 dark:text-red-100";
+const ADD = "bg-success/15 text-foreground";
+const DEL = "bg-destructive/10 text-foreground";
 
 function StatusBadge({ status }: { status: ConceptStatus }) {
   const s = CONCEPT_STATUS[status];
@@ -184,7 +184,7 @@ function TreeRow({ node, depth, open, onPick }: { node: ConceptDiffNode; depth: 
         data-status={node.context ? "context" : node.status}
       >
         <span className={cn("size-2 shrink-0 rounded-full", node.context ? "border border-muted-foreground/50" : CONCEPT_STATUS[node.status].dot)} />
-        <span className={cn("min-w-0 flex-1 truncate", node.status === "removed" && "line-through decoration-red-500/60", live && "font-medium")}>{node.name}</span>
+        <span className={cn("min-w-0 flex-1 truncate", node.status === "removed" && "line-through decoration-destructive/60", live && "font-medium")}>{node.name}</span>
         {live && <span className="shrink-0 text-[11px] text-muted-foreground">{c!.marks.length > 1 ? c!.marks.join(" · ") : CONCEPT_STATUS[c!.status].label}</span>}
       </button>
       {node.children.map((k) => (
@@ -224,11 +224,11 @@ export function PageDiff({ change, className }: { change: ConceptChange; classNa
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         {change.nameBefore && (
           <>
-            <span className="text-base font-semibold text-muted-foreground line-through decoration-red-500/60">{change.nameBefore}</span>
+            <span className="text-base font-semibold text-muted-foreground line-through decoration-destructive/60">{change.nameBefore}</span>
             <ArrowRight className="size-3.5 self-center text-muted-foreground" />
           </>
         )}
-        <h3 className={cn("text-base font-semibold", change.status === "removed" && "line-through decoration-red-500/60")}>{change.name}</h3>
+        <h3 className={cn("text-base font-semibold", change.status === "removed" && "line-through decoration-destructive/60")}>{change.name}</h3>
         {(change.marks.length ? change.marks : [change.status]).map((m) => (
           <StatusBadge key={m} status={m} />
         ))}
@@ -252,7 +252,7 @@ export function PageDiff({ change, className }: { change: ConceptChange; classNa
           <div key={a.name} className="contents">
             <dt className="pt-0.5 text-muted-foreground">{a.name}</dt>
             <dd className="flex min-w-0 flex-col gap-1">
-              {a.before !== undefined && <span className={cn("rounded px-1.5 py-0.5 break-words line-through decoration-red-500/40", DEL)}>{attributeText(a.before)}</span>}
+              {a.before !== undefined && <span className={cn("rounded px-1.5 py-0.5 break-words line-through decoration-destructive/40", DEL)}>{attributeText(a.before)}</span>}
               {a.after !== undefined && <span className={cn("rounded px-1.5 py-0.5 break-words", ADD)}>{attributeText(a.after)}</span>}
             </dd>
           </div>

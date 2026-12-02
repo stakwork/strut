@@ -63,7 +63,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.match(promptOf(text), /open one yourself when you need what it says to talk with\s+the person/);
     // The question is shown apart, under the reply (Jamie's box, Hive's line): the reply never asks it too.
     assert.match(promptOf(text), /put\s+the question in `ask`\. It is shown under your reply, set apart, so\s+`text` leads up to it and never asks it too: what you need from the\s+person — a decision, names, a yes — is said once, in `ask`\./);
-    assert.match(promptOf(text), /open its page in the second list \(`Worker Tasks`\)/, "work by people: the page the person's decisions are on, before the build");
+    assert.match(promptOf(text), /open its page in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
     assert.equal(hosted.filter((t) => t === "graph/graph-get").length, 1);
@@ -112,6 +112,9 @@ describe("the orchestrator workflow strut ships", () => {
 
     const { tools } = paramsOf(text);
     for (const t of ["job/start", "job/continue", "job/list", "job/get", "job/read"]) assert.ok(tools.includes(t), t);
+    // The one meta read it holds: a run, here or on a peer, read inside the turn.
+    assert.ok(tools.includes("meta/get-run"));
+    assert.ok(!tools.includes("meta/*"), "never the authoring surface");
     // Memory is a host's, per person (Peel grants it): one store for a whole
     // workspace is nobody's.
     assert.deepEqual(tools.filter((t) => t.startsWith("memory/")), []);
@@ -451,12 +454,13 @@ describe("the orchestrator, end to end", () => {
           id: "work",
           type: "agent",
           config: {
-            cwd: "{{ dir.path }}", system: "JOBAGENT", prompt: "{{ input.prompt }}", session: "{{ $job }}", toolFilter: ["none"],
+            cwd: "{{ dir.path }}", system: "JOBAGENT", prompt: "{{ input.prompt }}", session: "{{ $job }}", toolFilter: ["none"], reasoning: "{{ params.reasoning }}",
             schema: { type: "object", required: ["text"], properties: { text: { type: "string" } } },
           },
         },
         { id: "result", type: "pack", config: { text: "{{ work.object.text }}" } },
       ],
+      params: { reasoning: "medium" },
     });
     // A stand-in `builder` too: strut's dispatches to the peer when `peer` is set.
     await strut.workspace.publishWorkflow("builder", "v1", { steps: [{ id: "result", type: "pack", config: { text: "Built." } }] });
@@ -651,6 +655,21 @@ describe("the orchestrator, end to end", () => {
     const deltas = events.filter((e: any) => e.type === "reply.delta");
     assert.equal(deltas.map((d: any) => d.text).join(""), "Sure thing.");
     assert.ok(deltas.every((d: any) => d.path === `${ORCHESTRATOR_WORKFLOW}/turn`));
+  });
+  it("a conversation's effort is its first turn's: a later turn's knob does not change it, and the job a turn starts runs at it", async () => {
+    const replies = [
+      toolUse("toolu_1", "final_answer", { text: "Hi.", artifacts: [] }),
+      toolUse("toolu_2", "final_answer", { text: "On it.", start: { brief: "Find flights", title: "Flights" }, artifacts: [] }),
+    ];
+    const { seen, ends, turn } = await boot((n) => replies[n - 1] ?? assert.fail(`unexpected orchestrator request #${n}`));
+    const session = "peel/agent-1/dm-effort";
+    assert.equal((await turn({ prompt: "hi", session }, { params: { reasoning: "high" } })).status, "success");
+    const second = await turn({ prompt: "find flights", session }, { params: { reasoning: "low" } });
+    assert.equal(second.status, "success", JSON.stringify(second));
+    assert.deepEqual(seen.orch.map((b) => b.output_config), [{ effort: "high" }, { effort: "high" }], "the second turn's `low` is not the conversation's");
+    const jobEnd = await until(() => ends.find((e) => e.workflow === "job"));
+    assert.equal(jobEnd.status, "success", JSON.stringify(jobEnd));
+    assert.deepEqual(JSON.parse(seen.job[0]!).output_config, { effort: "high" }, "the job runs at the conversation's effort");
   });
   it("each turn's message lists the peers it can ask, by id and label, so a label finds the id and a peer added mid-session is known", async () => {
     const { seen, turn } = await boot(

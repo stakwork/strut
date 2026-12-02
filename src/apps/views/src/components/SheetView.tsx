@@ -204,7 +204,7 @@ export function SheetView(props: SheetViewProps) {
         <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
         {polling && (
           <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground" title={`Read every ${Math.round(intervalMs / 1000)} s while ${live ? "live" : "the run is in flight"}`} data-testid="sheet-live">
-            <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
+            <span className="size-1.5 animate-pulse rounded-full bg-success" />
             Live
           </span>
         )}
@@ -332,7 +332,7 @@ function Grid({ table, flash, marks, showFormulas, sel, onSelect, onOpenNode, ma
               ? "text-right whitespace-nowrap tabular-nums"
               : cn("max-w-[22rem] break-words whitespace-pre-wrap", kinds[col]!.prose ? "min-w-[11rem]" : "min-w-[4.5rem]"),
           col === 0 && "min-w-[9rem]",
-          sel?.row === row && sel.col === col && "outline-2 -outline-offset-2 outline-sky-500/70 dark:outline-sky-400/50",
+          sel?.row === row && sel.col === col && "outline-2 -outline-offset-2 outline-primary/70",
         )}
       >
         {asFormula ? c.formula : c.text}

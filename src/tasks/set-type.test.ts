@@ -78,17 +78,20 @@ describe("task/set-type: its input, the merge and the card", () => {
     refused({ holdHours: -1 }, /holdHours|too_small|>=/i);
     refused({ leaseSeconds: 1.5 }, /leaseSeconds|int/i);
     refused({ name: "Pet Match" }, /lowercase letters/);
-    assert.ok(typeChangeInput.safeParse({ name: "x", app: "a", tests: null, copies: null, standing: null }).success, "null turns them off");
+    assert.ok(typeChangeInput.safeParse({ name: "x", app: "a", tests: null, copies: null, standing: null, onGroupSubmit: null }).success, "null turns them off");
+    assert.ok(typeChangeInput.safeParse({ name: "x", app: "a", onGroupSubmit: { workflow: "approve-book" } }).success, "onGroupSubmit accepts { workflow }");
+    assert.equal(typeChangeInput.safeParse({ name: "x", app: "a", onGroupSubmit: { workflow: "" } }).success, false, "onGroupSubmit names a workflow");
+    assert.equal(typeChangeInput.safeParse({ name: "x", app: "a", onGroupSubmit: { workflow: "w", extra: 1 } }).success, false, "onGroupSubmit is { workflow } alone");
     assert.equal(typeChangeInput.safeParse({ name: "x", standing: { workflow: "" } }).success, false, "standing names a workflow");
     assert.equal(typeChangeInput.safeParse({ name: "x", standing: { workflow: "w", every: 3 } }).success, false, "standing is { workflow } alone");
     // What the model is handed: a JSON Schema, `rationale` beside the fields.
     const gated = gatedSchema(typeChangeInput);
     assert.ok(gated instanceof z.ZodObject);
     const json = zodSchema(gated).jsonSchema as { properties: Record<string, unknown>; required: string[] };
-    assert.deepEqual(Object.keys(json.properties), ["name", "title", "app", "answer", "leaseSeconds", "withinHours", "enabled", "open", "paySats", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "check", "rationale"]);
+    assert.deepEqual(Object.keys(json.properties), ["name", "title", "app", "answer", "leaseSeconds", "withinHours", "enabled", "open", "paySats", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "rationale"]);
     assert.deepEqual(json.required, ["name", "app"]);
     // The answer is said to be an object, so the model sends one; the rules too.
-    for (const k of ["answer", "tests", "copies", "attachments", "standing", "round", "check"]) assert.match(JSON.stringify(json.properties[k]), /"object"/, k);
+    for (const k of ["answer", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check"]) assert.match(JSON.stringify(json.properties[k]), /"object"/, k);
   });
 
   it("an object field sent as JSON text is parsed, then checked as an object; text that does not parse keeps the shape's refusal", () => {
@@ -207,7 +210,7 @@ describe("task/set-type: its input, the merge and the card", () => {
     // Only people you invite: the admin gives it to each.
     const invite = typeCard({ name: "pet-match", app: "workers", answer: MATCH, open: false });
     assert.equal(field(invite, "Who can do it")!.value, "Only people you invite: give it to each of them in Workers.");
-    assert.equal(field(invite, "Workers")!.value, "none yet: you give it to each worker in Workers (strut/workers)");
+    assert.equal(field(invite, "Workers")!.value, "none yet: you give it to each worker in the Workers app");
     assert.match(invite.summary!, /^Only people you invite can do the "pet match" task/);
     // A new type with no answer: nothing to hand in but what the files rule says; nothing that fails.
     const none = typeCard({ name: "pet-match", app: "workers" });
@@ -391,7 +394,6 @@ describe("task/set-type on a strut: the builder asks, an admin says yes", () => 
       orchestrator: false,
       builder: false,
       views: false,
-      workersApp: false,
       jamie: false,
       knowledge: false,
       earnings: false,
@@ -667,6 +669,35 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     // It granted nobody and changed no worker.
     const workers = ((await (await strut.app.request("/tasks/workers", { headers: auth })).json()) as { workers: Array<{ actor: string; status: string; grants: Array<{ type: string; by: string }> }> }).workers;
     assert.deepEqual(workers.map((w) => [w.actor, w.status, w.grants.map((g) => [g.type, g.by])]), [["w1", "active", [["pet-match", "ada"]]]]);
+  });
+
+  it("onGroupSubmit: mergeType preserves, replaces, and clears it; typeCard displays it and its diff", () => {
+    const base = {
+      name: "page",
+      app: "scanner",
+      answer: MATCH,
+      leaseSeconds: 600,
+      withinHours: 72,
+      enabled: true,
+      open: true,
+      holdHours: 0,
+      changedAt: 0,
+      onGroupSubmit: { workflow: "approve-v1" },
+    };
+    assert.deepEqual(mergeType("page", base, { app: "scanner" }).onGroupSubmit, { workflow: "approve-v1" }, "kept when omitted");
+    assert.deepEqual(mergeType("page", base, { app: "scanner", onGroupSubmit: { workflow: "approve-v2" } }).onGroupSubmit, { workflow: "approve-v2" }, "replaced when given");
+    assert.equal(mergeType("page", base, { app: "scanner", onGroupSubmit: null }).onGroupSubmit, null, "cleared with null");
+
+    const cardAdd = typeCard({ name: "page", app: "scanner", onGroupSubmit: { workflow: "approve-v1" } });
+    assert.deepEqual(
+      cardAdd.fields.find((f) => f.label === "On group submit"),
+      { label: "On group submit", value: "Runs the workflow approve-v1 when a group is submitted." },
+    );
+    const cardChange = typeCard({ name: "page", app: "scanner", onGroupSubmit: { workflow: "approve-v2" } }, { existing: base });
+    assert.match(cardChange.fields.find((f) => f.label === "What changes")!.value, /on group submit: approve-v1 → approve-v2/);
+    const cardClear = typeCard({ name: "page", app: "scanner", onGroupSubmit: null }, { existing: base });
+    assert.match(cardClear.fields.find((f) => f.label === "What changes")!.value, /on group submit: approve-v1 → none/);
+    assert.equal(cardClear.fields.find((f) => f.label === "On group submit"), undefined);
   });
 });
 

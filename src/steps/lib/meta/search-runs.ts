@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import { requireAuthoring } from "./_shared.js";
+import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 
 export default defineStep({
   type: "meta/search-runs",
@@ -32,14 +32,12 @@ export default defineStep({
         "Cap on returned matches; scanning stops once reached (truncated: true). Narrow the pattern or run window rather than raising this (default 50).",
       ),
     ignoreCase: z.boolean().default(true).describe("Case-insensitive matching (default true)."),
+    peer: peerField,
   }),
   output: z.any(),
   async run(cfg, ctx) {
-    return requireAuthoring(ctx.services).searchRuns(cfg.name, cfg.pattern, {
-      runIds: cfg.runIds,
-      runLimit: cfg.runLimit,
-      maxMatches: cfg.maxMatches,
-      ignoreCase: cfg.ignoreCase,
-    });
+    const opts = { runIds: cfg.runIds, runLimit: cfg.runLimit, maxMatches: cfg.maxMatches, ignoreCase: cfg.ignoreCase };
+    if (cfg.peer) return (await import("../../../peer-reads.js")).searchPeerRuns(requirePeers(ctx.services), cfg.peer, cfg.name, cfg.pattern, opts);
+    return requireAuthoring(ctx.services).searchRuns(cfg.name, cfg.pattern, opts);
   },
 });

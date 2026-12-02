@@ -1089,7 +1089,8 @@ async function wholeFiles(deps: WholeDeps): Promise<PackageFiles> {
  * and every unstamped page under one — each a new-form page under its node
  * key (a page stamped by another seeder under one is left out, said).
  * Paths are the package's: the prefix stripped. No `strut.yaml` and no
- * `graph/`: the manifest is the repo's, and a type is the graph's.
+ * `graph/`: the manifest is the repo's, and a type file the repo holds is
+ * widened where it is (`widenTypeFiles`, repos.ts), never written anew.
  */
 async function underFiles(deps: WholeDeps, pkg: string): Promise<PackageFiles> {
   const prefix = `${pkg}/`;

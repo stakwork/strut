@@ -7,7 +7,7 @@ import {
   type QueryKey, type UseQueryResult,
 } from "@tanstack/react-query";
 import { StrutError, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
-import type { DisplayMode, HostState, Theme } from "./host.js";
+import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
 import { appLink, pageOf, shareLink, type AppLinkInput } from "./links.js";
 import { useStrutClient, useStrutHost } from "./provider.js";
 import { foldWorkProducts, type WorkProduct, type WorkProductEvent } from "./folds/work-products.js";
@@ -1821,6 +1821,8 @@ export interface UseHost {
    *  the server is to the people who use it — the employer a worker works
    *  for. Put it where a page says whose it is. */
   name?: string;
+  /** Name of the native host wallet framing this app (e.g. "Peel"), if any. */
+  walletName?: string;
 }
 
 /** The host behind the page: theme, display mode, locale, and the two
@@ -1843,6 +1845,10 @@ export function useHost(): UseHost {
       ...(() => {
         const name = serverName();
         return name ? { name } : {};
+      })(),
+      ...(() => {
+        const walletName = hostWalletOf(s.context);
+        return walletName ? { walletName } : {};
       })(),
       ...(() => {
         const items = publicRunnableItems();

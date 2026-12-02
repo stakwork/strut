@@ -19,7 +19,10 @@
  * from strut's own capability, out of a step's sight (`secretScopesOf`), so
  * no other step has them. And it takes `secretBlanks` off the step's bag: a
  * package's step writes a secret through its own scopes, or not at all, so
- * a member's call never sets the deployment's. The view has no
+ * a member's call never sets the deployment's. The admin doors and
+ * Support's `sphinx` come off too: an admin's page call carries them for
+ * strut's own `staff/*`, `earnings/*` and `support/*` steps (a package's
+ * Workers app calls those), never for a package's code. The view has no
  * `forPrincipal`: the runner binds the bag to the run's person before the
  * step runs, and a package's step works for that person alone — it never
  * reads or manages another person's value by re-binding.
@@ -168,8 +171,20 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // scheduler's API (a package's schedules are its `schedules:`), trials
   // (an admin's page starts them), and the `on:` dispatch, which names a
   // person (a package's `on:` is its manifest's; its writes are heard
-  // through the run's graph view, which holds it already).
-  const { secretBlanks: _blanks, automations: _automations, trials: _trials, onWrites: _onWrites, ...rest } = services;
+  // through the run's graph view, which holds it already). Nor the admin
+  // doors and Support's `sphinx` an admin's page call carries
+  // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
+  // `support/*` steps use them for the page, a package's code never.
+  const {
+    secretBlanks: _blanks,
+    automations: _automations,
+    trials: _trials,
+    onWrites: _onWrites,
+    staffAdmin: _staff,
+    earningsAdmin: _earnings,
+    sphinx: _sphinx,
+    ...rest
+  } = services;
   return {
     ...rest,
     ...(services.secrets
@@ -217,8 +232,8 @@ function held<T extends object>(cap: T, methods: Record<string, unknown>): T {
  * `jobs.followUp` takes the run itself, whose person strut reads, and
  * looks only with the package's own steps;
  * a request to a peer carries the run's principal as `x-strut-actor`, or
- * none; a post in a place (`places.post`, `places.list`) is the run's
- * principal's. A run that acts for nobody launches none from it (`runs.launch`,
+ * none, and the run's person's own token for it, never another's; a post
+ * in a place (`places.post`, `places.list`) is the run's principal's. A run that acts for nobody launches none from it (`runs.launch`,
  * `jobs.launch`): with no person, a launch runs as the launched workflow's
  * owner (`principalFor`). A nested run (`runWorkflow`) has no such
  * fallback, so it runs as nobody, as its parent does. Deciding a proposal
@@ -305,6 +320,9 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
         const headers = Object.fromEntries(Object.entries(init?.headers ?? {}).filter(([k]) => k.toLowerCase() !== "x-strut-actor"));
         return peers.fetch(id, path, { ...init, headers: { ...headers, ...(principal ? { "x-strut-actor": principal } : {}) } });
       },
+      // Bound to the run's person already; re-bound, it would send another
+      // person's own token.
+      forPrincipal: undefined,
     });
   }
   // Posts in places (plans/place-posts.md): as its run's person alone.

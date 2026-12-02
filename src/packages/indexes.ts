@@ -47,14 +47,15 @@ export interface IndexSubscription {
 }
 
 /** The indexes a strut follows when `STRUT_PACKAGE_INDEXES` is unset:
- *  Stakwork's public index at index.stakwork.ai (deploy/index/), its key
- *  the one its first row minted (2026-11-09). `STRUT_PACKAGE_INDEXES='[]'`
- *  follows none. */
+ *  Stakwork's public index (deploy/index/), its key the one its first row
+ *  minted (2026-11-09), at index.stadeum.ai and, from before its move
+ *  (2026-11-30), index.stakwork.ai: each tried in turn.
+ *  `STRUT_PACKAGE_INDEXES='[]'` follows none. */
 export const DEFAULT_PACKAGE_INDEXES: readonly IndexSubscription[] = [
   {
     id: "stakwork",
     key: "fesbp7why3z9ikyc1k6qzdh5srfi9sh7fj397wdmicjsu4nmn8my",
-    urls: ["https://index.stakwork.ai/index/catalog"],
+    urls: ["https://index.stadeum.ai/index/catalog", "https://index.stakwork.ai/index/catalog"],
     label: "Stakwork",
   },
 ];
@@ -248,7 +249,7 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   /** A package opened here as a git repo (src/packages/repos.ts): where it
    *  is, the commit installed, what the workspace changed since, and the
    *  commit message saved for those edits. */
-  repo?(pkg: string): Promise<{ url: string; branch: string; path?: string; commit: string; forked: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+  repo?(pkg: string): Promise<{ url: string; branch: string; path?: string; commit: string; forkOf?: string; forked: Array<{ kind: string; name: string }>; message?: string } | undefined>;
   /** `package/commit-message`'s door: save the commit message for a repo's
    *  edits (blank clears it). A note on file, nothing pushed. */
   saveMessage?(pkg: string, message: string): Promise<void>;

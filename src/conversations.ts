@@ -101,6 +101,19 @@ export function titleOf(prompt: unknown, max = TITLE_MAX): string {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
+/** The efforts a conversation may be held at (`ConversationRecord.reasoning`):
+ *  the agent step's `reasoning` levels a model that thinks always takes.
+ *  `none` is never one — Opus and Sonnet cannot turn thinking off, and a
+ *  conversation's turns may change model — nor `minimal` or
+ *  `provider-default`. A launch may still send those as its own knob. */
+export const CONVERSATION_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type ConversationEffort = (typeof CONVERSATION_EFFORTS)[number];
+
+/** `v` when it is an effort a conversation may be held at, else undefined. */
+export function conversationEffort(v: unknown): ConversationEffort | undefined {
+  return (CONVERSATION_EFFORTS as readonly unknown[]).includes(v) ? (v as ConversationEffort) : undefined;
+}
+
 /** A job a turn started or continued. */
 export interface TurnJob {
   job: string;
@@ -197,6 +210,12 @@ export interface ConversationRecord {
   /** The package whose workflow or page started it (`conversation/start`):
    *  shown as "from <package>". */
   from?: string;
+  /** Its EFFORT: the `params.reasoning` its first turn launched with, when
+   *  that is one of `CONVERSATION_EFFORTS`. Fixed from then on — every
+   *  later turn, wake and job of it runs at this level, whatever its launch
+   *  sends (createStrut's launcher), so the prompt cache holds. Absent: its
+   *  first turn chose none, and each launch's own knob stands. */
+  reasoning?: ConversationEffort;
 }
 
 /** One person's row for a conversation: the record's facts and their own
@@ -219,9 +238,10 @@ export interface ConversationEntry {
   /** Who took its first turn. In an admin's Everyone, for a row from before
    *  it was kept, the actor its id is under. */
   startedBy?: string;
-  /** The record's `about` and `from`. */
+  /** The record's `about`, `from` and `reasoning`. */
   about?: string;
   from?: string;
+  reasoning?: ConversationEffort;
 }
 
 /** A row of `conversation/list`. */
@@ -459,8 +479,11 @@ export interface Conversations extends ConversationsCapability {
        *  is about and the package that started it. Ignored on one that has
        *  a record. */
       opens?: { title?: string; about?: string; from?: string };
+      /** The launch's `params.reasoning`: the conversation's effort when
+       *  this is its first turn (`ConversationRecord.reasoning`). */
+      reasoning?: unknown;
     },
-  ): Promise<void>;
+  ): Promise<ConversationEffort | undefined>;
   /** …and ended. */
   ended(id: string, runId: string, status: string): Promise<void>;
   /** The record on file, or null: never built here, so a session that is
@@ -532,6 +555,7 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.turns[0]?.by ? { startedBy: rec.turns[0].by } : {}),
     ...(rec.about ? { about: rec.about } : {}),
     ...(rec.from ? { from: rec.from } : {}),
+    ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
   };
 }
 
@@ -928,7 +952,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     },
     async launched(id, t) {
       const by = t.actor ?? t.principal;
-      await mutate(
+      const rec = await mutate(
         id,
         (rec) => {
           if (rec?.turns.some((r) => r.runId === t.runId)) return false; // a resume
@@ -947,6 +971,9 @@ export function createConversations(deps: ConversationsDeps): Conversations {
             ...(opens?.about ? { about: opens.about } : {}),
             ...(opens?.from ? { from: opens.from } : {}),
           };
+          // Chosen by its first turn, never after.
+          const effort = next.turns.length ? undefined : conversationEffort(t.reasoning);
+          if (effort) next.reasoning = effort;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
           next.updatedAt = now;
           if (!next.title && !next.renamed && !t.wake) next.title = titleOf(t.prompt);
@@ -956,6 +983,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         // Who wrote it has read it; the reply is what is new to them.
         () => (t.wake ? [] : [by ?? ""]),
       );
+      return rec?.reasoning;
     },
 
     async ended(id, runId, status) {
@@ -1167,6 +1195,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           viewers: [key],
           turns: src.turns.filter((t) => t.status),
           ...(src.jobs ? { jobs: src.jobs } : {}),
+          ...(src.reasoning ? { reasoning: src.reasoning } : {}),
         }),
         () => [key],
       );

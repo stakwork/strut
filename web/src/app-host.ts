@@ -35,6 +35,7 @@ import { remoteAppLink, remoteHere } from "./remote-app";
 import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
 import { PAGE_CONTEXT } from "../../kit/src/links";
+import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, type BrandStyles } from "./api";
@@ -209,7 +210,7 @@ const thisServer: VisitorWallet = { purse: visitorPurse, save: savePurseNow, kee
 /** The native host's wallet for a visitor's credit (Peel's web view),
  *  asked once per page what it takes: warmed as a visitor's relay connects,
  *  so a priced launch never waits on the question (./native-pay). */
-const hostWallet = createHostWalletProbe();
+export const hostWallet = createHostWalletProbe();
 
 /** The strut server a page's app is of, as a native wallet's sheet names
  *  it and keys its connection by: another server's base (`from`), or this
@@ -268,9 +269,14 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
 }
 
 /** The host context the page is handed at `ui/initialize`, and again on a
- *  theme change: the brand's variables for that theme with it, and the
- *  page's address when it has one (`strut/page`, @strut/kit `PAGE_CONTEXT`). */
-export function hostContextFor(theme: McpUiTheme, brand?: BrandStyles | null, page?: string): McpUiHostContext {
+ *  theme change: the brand's variables for that theme with it — the
+ *  brand's own theme in place of the one asked for when it holds every page
+ *  to one (`scheme`, src/brand.ts) — the page's
+ *  address when it has one (`strut/page`, @strut/kit `PAGE_CONTEXT`), and
+ *  the native host wallet's name when present (`strut/hostWallet`,
+ *  @strut/kit `HOST_WALLET_CONTEXT`). */
+export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string): McpUiHostContext {
+  const theme = brand?.scheme ?? asked;
   // The spec types the variables as every standard name; the brand sets a
   // few, and the page reads a missing one as unset.
   const variables = brand?.[theme]?.variables as NonNullable<McpUiHostContext["styles"]>["variables"] | undefined;
@@ -286,6 +292,7 @@ export function hostContextFor(theme: McpUiTheme, brand?: BrandStyles | null, pa
     userAgent: "strut-ui",
     platform: "web",
     ...(page ? { [PAGE_CONTEXT]: page } : {}),
+    ...(wallet ? { [HOST_WALLET_CONTEXT]: wallet } : {}),
   };
 }
 
@@ -304,6 +311,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // this app before the bridge exists: the offer rides in ui/initialize.
   const native = opts.wallet ? nativeWalletOf(window) : undefined;
   const capability = native && opts.wallet ? await probeNativeWallet(native, opts.wallet) : undefined;
+  const walletName = (await hostWallet(window))?.cap.wallet?.trim() || undefined;
   // A visitor's page: who is signed in, and how one signs in to its server
   // (a server from before the sign-in routes answered another origin: none).
   const signIn = opts.visitor && opts.handlers.onSignIn ? await visitorInfo(from).catch(() => null) : null;
@@ -335,7 +343,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
           }
         : {}),
     },
-    { hostContext: hostContextFor(opts.theme, opts.brand, opts.page) },
+    { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName) },
   );
   let stopWallet = () => {};
   if (native && capability && opts.wallet) {
@@ -510,7 +518,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   return {
     bridge,
     ...(accountApi ? { accountApi } : {}),
-    setTheme: (theme) => bridge.setHostContext({ ...hostContextFor(theme, opts.brand, opts.page), theme }),
+    setTheme: (theme) => bridge.setHostContext(hostContextFor(theme, opts.brand, opts.page, walletName)),
     setToolInput(args) {
       toolInput = args;
       if (initialized) void bridge.sendToolInput({ arguments: args ?? {} });

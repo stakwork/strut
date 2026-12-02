@@ -68,10 +68,13 @@ export const ACCENT_TINT = "bg-[color:color-mix(in_oklab,var(--color-background-
 export const ACCENT_EDGE = "border-[color:color-mix(in_oklab,var(--color-background-inverse,oklch(82.8%_0.189_84.429))_40%,transparent)]";
 /** A solid border in the accent: what is picked, a line on a photo. */
 export const ACCENT_LINE = "border-[color:var(--color-background-inverse,oklch(82.8%_0.189_84.429))]";
-/** The accent's contrast color as a fill (a radio's dot on ACCENT_FILL). */
-export const ACCENT_FG_FILL = "bg-[color:var(--color-text-inverse,oklch(27.9%_0.077_45.635))]";
-const PICKED = "border-[color:var(--color-background-inverse,oklch(82.8%_0.189_84.429))] bg-[color:color-mix(in_oklab,var(--color-background-inverse,oklch(82.8%_0.189_84.429))_15%,transparent)] text-foreground ring-1 ring-[color:var(--color-background-inverse,oklch(82.8%_0.189_84.429))]";
-const CHOICE = "flex min-h-12 items-center gap-3 rounded-xl border bg-background px-4 text-left text-base transition-colors hover:bg-muted/60 disabled:opacity-60";
+/** A choice picked: the accent's fill, as the primary button is, so the
+ *  answer given reads at a glance. */
+const PICKED = "border-[color:var(--color-background-inverse,oklch(82.8%_0.189_84.429))] bg-[color:var(--color-background-inverse,oklch(82.8%_0.189_84.429))] text-[color:var(--color-text-inverse,oklch(27.9%_0.077_45.635))] font-semibold";
+/** A choice not picked: a filled surface, its edge kept (clear) so picking
+ *  it moves nothing. */
+const UNPICKED = "border-transparent bg-muted hover:bg-[color:color-mix(in_oklab,var(--muted),var(--foreground)_6%)]";
+const CHOICE = "flex min-h-12 items-center gap-3 rounded-xl border px-4 text-left text-base transition-colors disabled:opacity-60";
 
 /**
  * A task's answer as a form (plans/human-steps.md §5.3), for a task type
@@ -200,7 +203,7 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
     return wrap(
       <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-labelledby={`${id}-label`}>
         {[true, false].map((b) => (
-          <button key={String(b)} type="button" role="radio" aria-checked={value === b} className={cn(CHOICE, "h-14 justify-center font-semibold", value === b && PICKED)} onClick={() => set(b)}>
+          <button key={String(b)} type="button" role="radio" aria-checked={value === b} className={cn(CHOICE, "h-14 justify-center font-semibold", value === b ? PICKED : UNPICKED)} onClick={() => set(b)}>
             {b ? <Check className="size-5" /> : <X className="size-5" />}
             {b ? w.yes : w.no}
           </button>
@@ -212,7 +215,7 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
     return wrap(
       <div className="grid gap-2" role="radiogroup" aria-labelledby={`${id}-label`}>
         {(f.enumValues ?? []).map((v) => (
-          <button key={v} type="button" role="radio" aria-checked={value === v} className={cn(CHOICE, value === v && PICKED)} onClick={() => set(value === v && !f.required ? undefined : v)}>
+          <button key={v} type="button" role="radio" aria-checked={value === v} className={cn(CHOICE, value === v ? PICKED : UNPICKED)} onClick={() => set(value === v && !f.required ? undefined : v)}>
             <Dot on={value === v} round />
             <span className="flex-1">{text(v)}</span>
           </button>
@@ -242,7 +245,7 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
             type="button"
             role="checkbox"
             aria-checked={picked.has(v)}
-            className={cn(CHOICE, picked.has(v) && PICKED)}
+            className={cn(CHOICE, picked.has(v) ? PICKED : UNPICKED)}
             onClick={() => {
               const next = new Set(picked);
               if (next.has(v)) next.delete(v);
@@ -262,7 +265,7 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
     return wrap(
       <div className="flex gap-2" role="radiogroup" aria-labelledby={`${id}-label`}>
         {scale.map((v) => (
-          <button key={v} type="button" role="radio" aria-checked={n === v} className={cn(CHOICE, "h-14 flex-1 justify-center px-0 text-lg font-semibold tabular-nums", n === v && PICKED)} onClick={() => set(v)}>
+          <button key={v} type="button" role="radio" aria-checked={n === v} className={cn(CHOICE, "h-14 flex-1 justify-center px-0 text-lg font-semibold tabular-nums", n === v ? PICKED : UNPICKED)} onClick={() => set(v)}>
             {v}
           </button>
         ))}
@@ -287,7 +290,8 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
   );
 }
 
-/** A choice's mark: a radio's dot, or a checkbox's tick. */
+/** A choice's mark: a radio's dot, or a checkbox's tick, drawn in the
+ *  choice's own text color (on a picked one, the accent's contrast color). */
 function Dot({ on, round = false }: { on: boolean; round?: boolean }) {
   return (
     <span
@@ -295,10 +299,10 @@ function Dot({ on, round = false }: { on: boolean; round?: boolean }) {
       className={cn(
         "grid size-5 shrink-0 place-items-center border-2 transition-colors",
         round ? "rounded-full" : "rounded-md",
-        on ? cn(ACCENT_LINE, ACCENT_FILL) : "border-muted-foreground/40",
+        on ? "border-current" : "border-muted-foreground/40",
       )}
     >
-      {on && (round ? <span className={cn("size-2 rounded-full", ACCENT_FG_FILL)} /> : <Check className="size-3.5" strokeWidth={3} />)}
+      {on && (round ? <span className="size-2 rounded-full bg-current" /> : <Check className="size-3.5" strokeWidth={3} />)}
     </span>
   );
 }

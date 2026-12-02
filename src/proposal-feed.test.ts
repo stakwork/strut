@@ -89,6 +89,23 @@ test("a person token sees only its own threads' events", async () => {
   assert.equal((await f.read(full)).events.length, 3);
 });
 
+test("a host sees only its own conversations' events, and none without its name", async () => {
+  const f = createProposalFeed({ gatherMs: 5 });
+  const by = (over: Partial<Proposal["by"]>): Proposal["by"] => ({ workflow: "w", runId: "r", path: "p", actor: "ann", ...over });
+  f.push(prop("turn", { by: by({ conversation: "host/sphinx/t1", session: "host/sphinx/t1" }) }));
+  f.push(prop("job", { by: by({ session: "j1", job: "j1", conversation: "host/sphinx/t2" }) }));
+  f.push(prop("other", { by: by({ conversation: "host/email/t1" }) }));
+  f.push(prop("lookalike", { by: by({ conversation: "host/sphinxy/t1" }) }));
+  f.push(prop("person", { by: by({ session: "ann/chat" }) }));
+  f.push(prop("none", { by: by({}) }));
+  f.push(prop("turn", { status: "rejected", by: by({ conversation: "host/sphinx/t1" }), decision: { action: "reject", by: "ann", at: "t" } }));
+  const sphinx = await f.read({ scope: "host", host: "sphinx" });
+  assert.deepEqual(sphinx.events.map((e) => [e.id, e.event]), [["turn", "created"], ["job", "created"], ["turn", "decided"]]);
+  assert.deepEqual((await f.read({ scope: "host", host: "email" })).events.map((e) => e.id), ["other"]);
+  assert.equal((await f.read({ scope: "host" })).events.length, 0);
+  assert.equal((await f.read({ scope: "host", host: "sphinx", actor: "ann" })).events.length, 3, "the actor a host names changes nothing");
+});
+
 test("a rejection is a decided event", async () => {
   const f = createProposalFeed({ gatherMs: 5 });
   f.push(prop("a", { status: "rejected", decision: { action: "reject", by: "bob", at: "t" } }));

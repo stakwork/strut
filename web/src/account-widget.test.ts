@@ -166,7 +166,15 @@ describe("what the panel shows", () => {
     const blocked = (withdrawableMsat: number, payout: object) => workerOf({ balance: { heldMsat: 0, withdrawableMsat }, payout }, HOST_WORDS.es, formats("es-MX"))!.blocked;
     const open = { on: true, minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 };
     assert.equal(blocked(150_000, open), "Podrás retirar cuando tengas 1,005 sats.");
-    assert.equal(blocked(0, { ...open, out: { msat: 2_000_000 } }), "Tu retiro de 2,000 sats va en camino. Podrás retirar de nuevo cuando llegue.");
+    assert.equal(blocked(0, { ...open, out: { msat: 2_000_000 } }), "Tu retiro de 2,000 sats va en camino a tu saldo de Peel. Podrás retirar de nuevo cuando llegue.");
     assert.equal(blocked(5_000_000, { on: false, why: "off" }), "Los retiros están desactivados en este servidor por ahora.");
+    assert.equal(
+      workerOf({ balance: { heldMsat: 0, withdrawableMsat: 0 }, payout: { ...open, out: { msat: 2_000_000 } } }, HOST_WORDS.en, formats("en-US"), "Sphinx")!.blocked,
+      "2,000 sats on the way to your Sphinx balance. You can withdraw again once it arrives.",
+    );
+    assert.equal(
+      workerOf({ balance: { heldMsat: 0, withdrawableMsat: 0 }, payout: { ...open, out: { msat: 2_000_000 } } }, HOST_WORDS.es, formats("es-MX"), "Sphinx")!.blocked,
+      "Tu retiro de 2,000 sats va en camino a tu saldo de Sphinx. Podrás retirar de nuevo cuando llegue.",
+    );
   });
 });

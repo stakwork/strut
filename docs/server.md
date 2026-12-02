@@ -198,14 +198,33 @@ index. A change in this area updates this file, not AGENTS.md.
 - **Peers — calling a workflow on another strut** (`plans/federation.md`
   §2.2, §3; `src/peers.ts`, `src/steps/lib/strut/run-workflow.ts`). A strut
   knows nothing about other struts; a host may tell it its OWN workspace (`self`: `PUT /self`, `STRUT_SELF`, `createStrut({ self })` — `{ id?, label?, description?, repos? }`, kept apart from the peers). A **peer** is a
-  record someone put here — `PUT /peers/:id { baseUrl, token, label?, description?, repos? }`
+  record someone put here — `PUT /peers/:id { baseUrl, token?, label?, description?, repos? }`
   (hive pushes one per workspace swarm, id = the workspace slug, what a
   person types as `@slug`) or `STRUT_PEERS` / `createStrut({ peers })` on a
   strut nobody can push to — kept in a fourth encrypted file, `peers.json`.
-  `GET /peers` lists ids, labels and base URLs; a token has no read route. `GET`/`PUT`/`DELETE /self` is this strut's own record, never in `/peers`.
+  **Two kinds of link** (plans/peer-person-links.md): the record's `token`
+  is the BOX's, for everyone here, and may be left out; beside it a person
+  may hold their OWN token for the same peer id (`PUT
+  /peers/:id/people/:actor { token }`, `DELETE` the same; full scope, the
+  record on file first), so they are themselves on the peer. A `PUT
+  /peers/:id` replaces the record and the box's token and keeps the
+  people's; `DELETE /peers/:id` takes the people's with it, so an id put
+  again for another box never carries them there.
+  `GET /peers` lists ids, labels and base URLs, `token: true` when the box
+  has one, nothing about people; a peer's credential sees only the records
+  with a box token, unmarked, as before people could link. No token has a
+  read route. `GET`/`PUT`/`DELETE /self` is this strut's own record, never in `/peers`.
   Steps get `ctx.services.peers`: name a peer, make a request, the token
-  injected inside; the builder gets `list_peers` and `peer` on
-  `list_workflows` / `get_workflow` / `run_workflow`. **`strut/run-workflow`**
+  injected inside — the run's person's own if they have one, else the
+  box's (`forPrincipal`, bound by runner.ts `bindPrincipal`); with neither
+  the peer is not there for them (`strut/list-peers` leaves it out, a fetch
+  is `peer_unknown:`). A run with no principal, and anything strut reaches
+  for nobody (pinging the peers when this strut's catalog moved, the
+  package search over the peers' installs), uses the box's alone; a
+  nobody-run (`runsAs`) is its workflow owner's run, so the owner's. The
+  builder gets `list_peers` and `peer` on
+  `list_workflows` / `get_workflow` / `run_workflow`, as the chat's actor
+  reaches them (`builderDeps`). **`strut/run-workflow`**
   launches `POST {peer}/workflows/:name/run` with this run's principal as
   `x-strut-actor` — so the peer bills that person from its own delegation
   and binds `secrets` to them; nothing crosses — and waits on the peer's
@@ -221,23 +240,31 @@ index. A change in this area updates this file, not AGENTS.md.
   peer, job }` (the job as the peer holds it) and is never resolved here —
   `run.end` carries it as it came, the Jobs view badges it and opens it
   through the read-through below, the host resolves it against the peer
-  (`specs/CALLBACKS.md` §4). A refused
+  (`specs/CALLBACKS.md` §4). While it waits, the peer run's
+  `job/status` calls (a step's, or the agent's `tool:job_status`, on the
+  tail) are said again on THIS run's job as this run's line, `peer: <id>`
+  on the update, so the job card here shows a build on a peer as it goes
+  (docs/jobs.md "Live feeds"); only when both runs have a job, and only
+  the line and checklist. A refused
   launch fails the step with the peer's message (not open to peers,
   `job_busy:`); an id not on
-  file is `peer_unknown:`; a peer that stays unreachable is
+  file for the run's person is `peer_unknown:`; a peer that stays unreachable is
   `peer_unreachable:`. The token to give a peer record is the peer's
   `STRUT_PEER_KEY` (see "Auth": read, launch, control what it launched),
   never its deployment key. **Read-through, the files slice**
   (plans/chained-orchestrators.md §5): `GET /peers/:id/jobs/:job/files[/…]`
   and `/peers/:id/artifacts/:runId[/…]` fetch that peer's job files and run
-  artifacts with this strut's token for it — and `peers/<id>/` before
+  artifacts with this strut's token for it — the request's actor's own,
+  else the box's — and `peers/<id>/` before
   either goes one more hop, each with its own token — so an entry tagged
   `{ peer, via, job }` opens from a strut with no record for `via`. And a
   peer's APPS (plans/apps.md §7.4): `GET /peers/:id/apps` and
   `/peers/:id/apps/:name/:version/files[/…]` (the document's `ETag` and a
   host's `If-None-Match` pass through), plus `POST /peers/:id/mcp`, which
-  relays an app page's tools/call — with a person token on file, the peer
-  answers with `step_run` alone, as that person — so strut's UI hosts a
+  relays an app page's tools/call with the request's actor's token for the
+  peer, else the box's — with a person token, the peer answers with
+  `step_run` alone, as that person; an app's channel socket is relayed the
+  same way, as its ticket's actor — so strut's UI hosts a
   peer's app as `?app=@<peer>/<name>`. The UI's viewer reads a peer's file
   with its own credential and shows the bytes (no file token here opens
   the read-through), and `?artifact=/peers/<id>/jobs/<job>/files/<file>&solo=1`
@@ -245,8 +272,16 @@ index. A change in this area updates this file, not AGENTS.md.
   §14.3, "One file alone"). Those paths only; served under this
   strut's artifact headers (no scripts: the peer's file is untrusted
   content on this origin; a host frames a document's text); `?key=` never
-  forwarded. Not yet: the rest of read-through (a peer's runs and
-  workflows), a Peers dialog.
+  forwarded. An AGENT's read tools reach a peer without any of that
+  (`src/peer-reads.ts`, 2026-11-29): `peer` on `meta/get-run`,
+  `meta/list-runs`, `meta/search-runs`, `meta/get-workflow`,
+  `meta/list-workflows`, `meta/get-step`, `meta/list-steps` and
+  `graph/graph-get` makes the same read on that peer, off its GET routes —
+  so a run `strut/run-workflow { wait: false }` started there, or one the
+  peer's builder launched, is read with no launch and no model turn on
+  the peer. A workflow sealed there keeps its runs from these tools, as
+  from the peer's own. Not yet: the rest of read-through over HTTP (a
+  peer's runs and workflows in the UI), a Peers dialog.
 
 ## Files
 
@@ -270,7 +305,7 @@ the CALLER's MCP servers (`POST …/run { mcp }`): parseMcpServers (the launch f
 
 ### `src/mcp-registry.ts`
 
-MCP servers REGISTERED once (`/mcp-servers` routes, `<dataDir>/mcp-servers.json`, `ctx.services.mcpRegistry`): values by secret NAME (`tokenSecret`, `headerSecrets`), resolved through the run's secrets — the actor's first; an agent's `agentTools: [mcp/<server>/<tool>]` (globs) connects them; a tool not marked `readOnlyHint` nor `ungated`, or named in `approve:`, records a proposal whose apply (`mcpStepDef`, decide's `stepFor`) calls it once. A per-launch `mcp` is untouched (specs/API.md §11.3)
+MCP servers REGISTERED once (`/mcp-servers` routes, `<dataDir>/mcp-servers.json`, `ctx.services.mcpRegistry`): values by secret NAME (`tokenSecret`, `headerSecrets`), resolved through the run's secrets — the actor's first; an agent's `agentTools: [mcp/<server>/<tool>]` (globs) connects them; a tool not marked `readOnlyHint` nor `ungated`, or named in `approve:`, records a proposal whose apply (`mcpStepDef`, decide's `stepFor`) calls it once. A per-launch `mcp` is untouched (specs/API.md §11.3). The one named `browser` is also the browser the `browser/*` steps drive (docs/browser.md "A browser registered at run time")
 
 ### `src/callback.ts`
 
@@ -290,8 +325,12 @@ the EVENTS SINK (`STRUT_EVENTS_SINK`, `createStrut({ eventsSink: { url } })`): e
 
 ### `src/peers.ts`
 
-PEERS (plans/federation.md §2.2, §3): the other struts this one may call — `{ id, baseUrl, token, label? }` in a fourth encrypted file, peers.json (`P_<hex(id)>`), behind PUT/DELETE/GET /peers (GET: ids, labels, base URLs — never a token) + `STRUT_PEERS` / `createStrut({ peers })`, the paste door for a strut nobody pushes to. `ctx.services.peers` names a peer and makes a request with its token injected (readable by nothing; what a step can do through it is the token's scope on the peer). The client the step and the builder's `peer` tools share: launchOnPeer (POST …/run, `x-strut-actor: ctx.principal`), tailPeerRun (the peer's SSE tail, reattached with `?skip=N` after a drop — reader-initiated, so a strut behind NAT can call a cloud one), cancelOnPeer, runOnPeer, listPeerWorkflows / readPeerWorkflow
+PEERS (plans/federation.md §2.2, §3): the other struts this one may call — `{ id, baseUrl, token?, label? }` in a fourth encrypted file, peers.json (`P_<hex(id)>`), behind PUT/DELETE/GET /peers (GET: ids, labels, base URLs, `token: true` — never a token) + `STRUT_PEERS` / `createStrut({ peers })`, the paste door for a strut nobody pushes to. `token` is the BOX's and may be missing; each PERSON's own token for the peer is its own entry beside the record (`T_<hex(id)>_<hex(actor)>`, plans/peer-person-links.md: `setPerson` / `deletePerson`, gone with the record), so setting one never rewrites the record or another's. `reach(id, principal?)` is the record with the token a request carries — the person's own, else the box's, else none — and `reachable(principal?)` the records so reached. `ctx.services.peers` names a peer and makes a request with that token injected (readable by nothing; what a step can do through it is the token's scope on the peer); unbound it is the box's view, `forPrincipal` a person's (re-binding replaces the person). The client the step and the builder's `peer` tools share: launchOnPeer (POST …/run, `x-strut-actor: ctx.principal`), tailPeerRun (the peer's SSE tail, reattached with `?skip=N` after a drop — reader-initiated, so a strut behind NAT can call a cloud one), cancelOnPeer, runOnPeer, listPeerWorkflows / readPeerWorkflow
+
+### `src/peer-reads.ts`
+
+What an agent's READ tools show of a peer: `peer` on the meta reads and on graph/graph-get lands here (a peer's workflows are peers.ts's `listPeerWorkflows` / `readPeerWorkflow`, the builder chat's). Only GETs, which any peer credential opens — the plain peer key is enough — and nothing runs on the peer. `peerRuns(peers, peer)` serves the three reads a run store gives (`listRuns` from `GET /workflows/:name/runs?limit=`, each summary kept from that answer; `getRunSummary`; `getRunEvents`, an agent session there a `transcript` link), so `listPeerRuns`, `readPeerRun` and `searchPeerRuns` are authoring.ts's own `listRunSummaries`, `readRun` (the run view, run-view.ts) and `searchRunEvents` over it: a peer's run comes back in the local shape, tagged `peer`. A search fetches each run's log whole and matches here. SEALED (src/sealed.ts): `sealedOnPeer` refuses a workflow whose active version on the peer says `sealed: true` (`GET /workflows/:name/flow`) and a step's own runs (`step:<type>`) sealed by this strut's namespaces or by the peer's listing (`GET /steps` carries `sealed: true` for a def that seals itself) — a rule of these tools, as the local one is: the peer's routes still serve a sealed run to a peer credential (a peer reads every GET route, ruled 2026-10-09 and 10-22), so a custom step with `ctx.services.peers.fetch` is not held by it. `listPeerSteps` walks the same paths as meta/list-steps from the peer's one listing; `readPeerStep` gives `{ peer, type, description?, origin, input, source? }` with `input` the config's FIELDS as the peer's form lists them (`GET /steps/:type/schema`: a peer serves no JSON Schema and no output schema). The tier is `custom` from the peer's label or its workspace list, else by the name — no namespace is core, `<namespace>/<name>` is lib — because a peer whose host built the registry labels every type `core`. `readPeerNode`: one graph node by `ref_id` or by `node_type` + `name`, with `children` its table of contents and where it sits — ONE call to the peer's `GET /graph/get`, which runs the peer's own graph/graph-get on a view pinned to the reader list it keeps for the caller (`graphView(graph, graphReaders, "peers" | "ui")`: a peer may run no step there, so the route runs it for it; always 200, `{ node }` or `{ message }`), so the answer is the local shape — `properties`, `edges`, `children`, `paths` — tagged `peer`, and graph/graph-get reports the node as accessed under the peer (`AccessedNode.peer`), so nothing resolves the ref against this graph. `owner`, `namespace` and `include_deleted` stay local. A 404 is a peer from before the route (2026-11-29) and is said so: for the graph alone, the SERVING strut needs this version too. A string when it cannot be resolved, as the local step answers.
 
 ### `src/steps/lib/strut/`
 
-strut/list-peers: `self` (this workspace, when set) and the peers on file as an agent chooses one — { self?, peers: [{ id, label?, description?, repos? }] } (what the host said each workspace holds), never a token or URL. strut/run-workflow: dispatch-through (plans/federation.md §2.2) — run a workflow on a PEER and return { peer, workflow, runId, status, output?, error?, durationMs }; waits on the peer's tail, cancel of this run cancels the peer's, `wait: false` returns the handle, `job` is explicit (never this run's own: no shared directory across struts); grantable to an agent as `agentTools: ["strut/*"]`. Three things ride on the tail it reads anyway: the peer run's `step.end.nodes` are folded onto THIS step's `step.end`, each tagged `peer: <id>` (a ref is only meaningful against the graph that recorded it — the projector skips a tagged ref, the flyout badges it, nothing here opens it); each entry of the peer output's `artifacts` comes back tagged `peer` + `job` — the job the peer's `run.start` recorded (`peer/<job>` on its peer key), so a `path` stays the peer's and artifact-refs.ts leaves it alone (an entry already tagged — the peer got it from a third strut — is re-tagged as the NEXT HOP, `{ peer: <this peer>, via: <the third>, job: <the third's> }`, opened through the peer's read-through, plans/chained-orchestrators.md §5; in the plain output, so the builder's pack carries it); and the handle is journaled at launch as a synthetic `step.end` at `<path>#launch` (no stepType) so a resumed caller REATTACHES to the same peer run instead of launching a second one — the child did not die with the caller. A peer run that died there and was not resumed is `peer_run_stale:` (its tail ends with `done { status: "stale" }`, retried with backoff first)
+strut/list-peers: `self` (this workspace, when set) and the peers on file as an agent chooses one — { self?, peers: [{ id, label?, description?, repos? }] } (what the host said each workspace holds), never a token or URL. strut/run-workflow: dispatch-through (plans/federation.md §2.2) — run a workflow on a PEER and return { peer, workflow, runId, status, output?, error?, durationMs }; waits on the peer's tail, cancel of this run cancels the peer's, `wait: false` returns the handle, `job` is explicit (never this run's own: no shared directory across struts); grantable to an agent as `agentTools: ["strut/*"]`. Four things ride on the tail it reads anyway: the peer run's `step.end.nodes` are folded onto THIS step's `step.end`, each tagged `peer: <id>` (a ref is only meaningful against the graph that recorded it — the projector skips a tagged ref, the flyout badges it, nothing here opens it); each entry of the peer output's `artifacts` comes back tagged `peer` + `job` — the job the peer's `run.start` recorded (`peer/<job>` on its peer key), so a `path` stays the peer's and artifact-refs.ts leaves it alone (an entry already tagged — the peer got it from a third strut — is re-tagged as the NEXT HOP, `{ peer: <this peer>, via: <the third>, job: <the third's> }`, opened through the peer's read-through, plans/chained-orchestrators.md §5; in the plain output, so the builder's pack carries it); the handle is journaled at launch as a synthetic `step.end` at `<path>#launch` (no stepType) so a resumed caller REATTACHES to the same peer run instead of launching a second one — the child did not die with the caller; and each `job/status` call on the peer run (`STATUS_STEP_TYPES`, its input checked by `statusUpdate`) is notified on this run's job as this run's own status line, marked `peer` — the feed only, never this log; a reattach reads the tail from its start, so the newest line comes back once (one per run, keyed by the run). Only when this run has a job and the peer's run has one (it said the line to no one otherwise). A peer run that died there and was not resumed is `peer_run_stale:` (its tail ends with `done { status: "stale" }`, retried with backoff first)

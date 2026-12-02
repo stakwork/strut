@@ -194,6 +194,29 @@ describe("a repo", () => {
     assert.equal(again.committed, false);
   });
 
+  it("opens by its address alone a repository whose package is in a folder, and commits into that folder", async () => {
+    const remote = await bareRemote();
+    const work = join(root, `seed-${n}`);
+    git(root, "clone", "--quiet", remote.url, work);
+    await write(work, { "README.md": "# Tools\n", "packages/moon/strut.yaml": "package: acme/moon\nversion: 0.1.0\n", "packages/moon/workflows/score.yaml": SCORE("acme/moon/score", "one") });
+    git(work, "add", ".");
+    git(work, "commit", "--quiet", "-m", "first");
+    git(work, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+
+    const opened = await req("/packages/repos", json({ url: remote.url }));
+    assert.equal(opened.status, 201, await opened.clone().text());
+    const view = (await opened.json()) as RepoView;
+    assert.deepEqual([view.package, view.path, view.ref], ["acme/moon", "packages/moon", `git+${remote.url}@main#packages/moon`]);
+    const meta = (await strut.workspace.getWorkflowMetadata("acme/moon/score"))!;
+    assert.equal(meta.versions[meta.active]?.upstream?.source.ref, view.ref);
+
+    await editScore('"one"', '"two"');
+    const done = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Say two", branch: "main" }))).json()) as CommitResult;
+    assert.equal(done.pushed, true);
+    assert.match(remoteFile(remote.dir, "main", "packages/moon/workflows/score.yaml"), /"two"/);
+    assert.equal(git(remote.dir, "ls-tree", "--name-only", "main"), "README.md\npackages");
+  });
+
   it("pulls: a conflict with the remote is named and installs nothing; resolved in the working copy, the next pull applies the merge", async () => {
     const remote = await moonRemote();
     const view = (await (await req("/packages/repos", json({ url: remote.url }))).json()) as RepoView;
@@ -321,6 +344,62 @@ describe("a repo", () => {
     assert.ok(await strut.workspace.getWorkflowMetadata("acme/made/hello"));
   });
 
+  it("lists the GitHub forks of a repository that the person's token can push to", async () => {
+    await strut.close?.();
+    const asked: string[] = [];
+    const answer = (status: number, body: unknown) => ({ status, ok: status < 400, headers: {}, body });
+    const http = async (at: string, init?: { headers?: Record<string, string> }) => {
+      asked.push(`${at.replace("https://api.github.com", "")} ${init?.headers?.["authorization"] ?? "no token"}`);
+      if (at.includes("/repos/acme/moon/forks")) {
+        return answer(200, [
+          { full_name: "me/moon", permissions: { push: true } },
+          { full_name: "stranger/moon", permissions: { push: false } },
+          // The list says nothing of these two: each is asked about itself.
+          { full_name: "team/moon" },
+          { full_name: "gone/moon" },
+          { full_name: "not a name", permissions: { push: true } },
+        ]);
+      }
+      if (at.endsWith("/repos/team/moon")) return answer(200, { permissions: { push: true } });
+      if (at.endsWith("/repos/gone/moon")) return answer(404, { message: "Not Found" });
+      return answer(500, {});
+    };
+    strut = await boot(join(root, "ws"), { services: { http } });
+    const forks = async (url: string) => (await req(`/packages/repos/forks?url=${encodeURIComponent(url)}`)).json();
+
+    // With no token nothing is asked of GitHub: there is no one to ask as.
+    assert.deepEqual(await forks("https://github.com/acme/moon"), { forks: [] });
+    assert.deepEqual(asked, []);
+
+    assert.equal((await req("/secrets/GITHUB_TOKEN", json({ value: TOKEN }, "PUT"))).status, 200);
+    // By the ref a package is installed from: the folder goes with each fork, as Open takes it.
+    assert.deepEqual(await forks("git+https://github.com/acme/moon@main#packages/moon"), {
+      forks: [
+        { name: "me/moon", url: "https://github.com/me/moon", path: "packages/moon" },
+        { name: "team/moon", url: "https://github.com/team/moon", path: "packages/moon" },
+      ],
+    });
+    assert.deepEqual(asked, [
+      `/repos/acme/moon/forks?per_page=100&sort=newest Bearer ${TOKEN}`,
+      `/repos/team/moon Bearer ${TOKEN}`,
+      `/repos/gone/moon Bearer ${TOKEN}`,
+    ]);
+    assert.deepEqual(await forks("https://github.com/acme/moon/"), {
+      forks: [
+        { name: "me/moon", url: "https://github.com/me/moon" },
+        { name: "team/moon", url: "https://github.com/team/moon" },
+      ],
+    });
+
+    // Another host has no forks to list; GitHub not answering is no forks, never a refusal.
+    asked.length = 0;
+    assert.deepEqual(await forks("https://gitlab.com/acme/moon"), { forks: [] });
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await forks("https://github.com/acme/other"), { forks: [] });
+    assert.equal((await req("/packages/repos/forks")).status, 400);
+    assert.equal((await req(`/packages/repos/forks?url=${encodeURIComponent("not a repository")}`)).status, 400);
+  });
+
   it("never writes, logs or answers with the token", async () => {
     // The repository is on "github.com", whose token is GITHUB_TOKEN: its
     // git reads the local remote, and GitHub's GET /user answers for it.
@@ -355,6 +434,61 @@ describe("a repo", () => {
       for (const text of [onFile, ...bodies, ...said]) assert.equal(text.includes(TOKEN), false, `the token leaked: ${text.slice(0, 300)}`);
     } finally {
       Object.assign(console, orig);
+    }
+  });
+
+  it("a GitHub fork's pull request goes to the repository it was forked from; one GitHub refuses there is a pull request not opened, never a failed commit", async () => {
+    // The fork is on "github.com" (its git reads the local remote). GitHub's
+    // API is a fake: `http` answers what strut reads itself (whose token it
+    // is, what the repository is a fork of), `fetch` what Octokit sends.
+    const remote = await moonRemote();
+    const url = "https://github.com/me/moon";
+    await strut.close?.();
+    const http = async (at: string) =>
+      at.endsWith("/repos/me/moon")
+        ? { status: 200, ok: true, headers: {}, body: { fork: true, parent: { full_name: "acme/moon" } } }
+        : { status: 200, ok: true, headers: {}, body: { login: "me", id: 1 } };
+    strut = await boot(join(root, "ws"), { services: { shell: insteadOf({ [url]: remote.url }), http } });
+    assert.equal((await req("/secrets/GITHUB_TOKEN", json({ value: TOKEN }, "PUT"))).status, 200);
+    const sent: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+    let refuse = false;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (u.hostname !== "api.github.com") return realFetch(input as never, init);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      sent.push({ method, path: decodeURIComponent(`${u.pathname}${u.search}`), ...(body ? { body } : {}) });
+      const answer = (status: number, data: unknown) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+      if (method === "GET") return answer(200, []);
+      if (refuse) return answer(403, { message: "Resource not accessible by personal access token" });
+      return answer(201, { html_url: "https://github.com/acme/moon/pull/4", number: 4, head: { ref: "say-two", sha: "abc" }, base: { ref: "main" } });
+    }) as typeof fetch;
+    try {
+      const view = (await (await req("/packages/repos", json({ url }))).json()) as RepoView;
+      assert.equal(view.forkOf, "acme/moon", "read off GitHub when the repo was opened");
+
+      await editScore('"one"', '"two"');
+      const done = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Say two\n\nThe score says two.", branch: "say-two" }))).json()) as CommitResult;
+      assert.deepEqual(done.pr, { url: "https://github.com/acme/moon/pull/4", number: 4, created: true });
+      assert.match(remoteFile(remote.dir, "say-two", "workflows/score.yaml"), /"two"/, "the branch is pushed to the fork");
+      assert.deepEqual(sent, [
+        { method: "GET", path: "/repos/acme/moon/pulls?head=me:say-two&state=open&per_page=1" },
+        { method: "POST", path: "/repos/acme/moon/pulls", body: { head: "me:say-two", base: "main", title: "Say two", body: "The score says two." } },
+      ]);
+
+      // The token pushes to the fork and may open nothing on its parent.
+      refuse = true;
+      await editScore('"two"', '"three"');
+      const again = await req("/packages/repos/acme/moon/commit", json({ message: "Say three", branch: "say-three" }));
+      assert.equal(again.status, 201, await again.clone().text());
+      const skipped = (await again.json()) as CommitResult;
+      assert.deepEqual([skipped.committed, skipped.pushed, skipped.pr], [true, true, undefined]);
+      assert.match(skipped.prSkipped ?? "", /^GitHub refused to create the pull request \(HTTP 403: .*\) — open it on acme\/moon from the branch say-three$/);
+      assert.match(remoteFile(remote.dir, "say-three", "workflows/score.yaml"), /"three"/);
+      assert.deepEqual(((await (await req("/packages/repos/acme/moon")).json()) as RepoView).forked, [], "committed: nothing is a fork here");
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 

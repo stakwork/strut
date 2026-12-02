@@ -91,6 +91,7 @@ class FakePlaywright {
   newPageFails = false;
   readonly browser = {
     isConnected: () => true,
+    version: () => "142.0.7444.59",
     on: () => {},
     contexts: () => [],
     close: async () => {},

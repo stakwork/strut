@@ -1,6 +1,6 @@
 
-import { readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 import { CORE_STEP_TYPES, LIB_DIR } from "../steps/registry.js";
 import type { StepRegistry } from "../core.js";
 import type { WorkspaceStore } from "../workspace.js";
@@ -106,8 +106,8 @@ export async function lsSteps(path: string, deps: StepExplorerDeps) {
   // ls steps/lib/<namespace>  → list step files in that namespace
   if (root === "lib" && parts.length >= 3) {
     const subPath = parts.slice(2).join("/");
-    const dir = join(LIB_DIR, subPath);
-    const entries = await listStepDir(dir);
+    const dir = await libDirInside(subPath);
+    const entries = dir && (await listStepDir(dir));
     if (!entries) return { error: `Path "steps/lib/${subPath}" not found.` };
     return { entries };
   }
@@ -131,6 +131,21 @@ export async function lsSteps(path: string, deps: StepExplorerDeps) {
   }
 
   return { error: `Unknown path "${path}". Try "steps", "steps/core", "steps/lib", "steps/custom".` };
+}
+
+/**
+ * The real path of `subPath` under LIB_DIR, or null when it is missing or
+ * leaves LIB_DIR, by `..` or through a link: the model writes the path, so
+ * `steps/lib/../../..` must not list strut's disk.
+ */
+async function libDirInside(subPath: string): Promise<string | null> {
+  try {
+    const root = await realpath(LIB_DIR);
+    const real = await realpath(resolve(LIB_DIR, subPath));
+    return real === root || real.startsWith(root + sep) ? real : null;
+  } catch {
+    return null;
+  }
 }
 
 /** List immediate subdirectory names in a directory. Returns [] if missing. */

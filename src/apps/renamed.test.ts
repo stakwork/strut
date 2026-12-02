@@ -109,7 +109,7 @@ describe("a box that ran strut/staff and strut/worker", () => {
     const root = await mkdtemp(join(tmpdir(), "strut-renamed-boot-"));
     const quiet = { serveUi: false, enableChat: false, enableMcp: false, scheduler: false, autoResume: false } as const;
     // The new apps stay out: the hello fixture stands in for strut/tasks.
-    const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, workersApp: false, tasksApp: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, concepts: false, systemWorkflows: false } as const;
+    const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, concepts: false, systemWorkflows: false } as const;
     const boot = () => createStrut({ ...quiet, ...seedsOff, workspace: new WorkspaceManager(root) });
     try {
       const kit = await kitForTests();

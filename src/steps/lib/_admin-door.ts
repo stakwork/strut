@@ -1,19 +1,22 @@
 /**
  * The ADMIN DOORS strut's own admin apps go through (specs/API.md §14.14):
- * `earnings/*` for `strut/earnings`, `staff/*` for `strut/workers`
- * (plans/human-steps.md §9.3). Each door is one request to its own routes,
- * in process and in the viewer's own name (createStrut's admin doors, auth.ts
- * `inProcessRequest`), so what the app does is what the route does, checked
+ * `earnings/*` for `strut/earnings`, `staff/*` for the box's Workers app
+ * (plans/human-steps.md §9.3), `selling/*` for `strut/selling`. Each door is
+ * one request to its own routes, in process and in the viewer's own name
+ * (createStrut's admin doors, auth.ts `inProcessRequest`), so what the app
+ * does is what the route does, checked
  * and recorded the same way (a grant's `by`, a type's `changedBy`, a
  * withdrawal's actor).
  *
  * A door is never on the shared services bag: the app door hands it to the
  * bag of ONE call, a first-party page's shown to an ADMIN (src/apps/tools.ts
- * `adminServices`). So these steps run for strut's own admin pages in front
- * of an admin, and nowhere else — not a workflow, an agent's tool, a
- * model-written page or a member's.
+ * `adminServices`), or the staff door alone to an installed package's own
+ * admin app shown to an admin (`packageAdminServices`: a package's Workers
+ * app, src/apps/workers-app.ts). So these steps run for an admin's page in
+ * front of an admin, and nowhere else — not a workflow, an agent's tool, a
+ * model-written page, a package's own step or a member's.
  */
-import { isFirstParty, type StepContext } from "../../core.js";
+import { isFirstParty, type AppRef, type StepContext } from "../../core.js";
 
 export interface DoorAnswer {
   ok: boolean;
@@ -27,15 +30,20 @@ export interface AdminDoor {
   call(method: string, path: string, body?: unknown, actor?: string): Promise<DoorAnswer>;
 }
 
+/** Is this an admin's page shown to an admin — strut's own, or an installed
+ *  package's own admin app (`AppRef.packageAdmin`)? Both marks are the app
+ *  door's alone, never a request's. */
+export const adminPage = (app: AppRef | undefined): boolean => app?.admin === true && (isFirstParty(app) || app.packageAdmin === true);
+
 /** The door `key` on this call's bag, or why this call may not use it:
- *  only strut's own page (`page`) shown to an admin of this server. */
+ *  only an admin's page (strut's own `page`, or for the staff door a
+ *  package's own admin app) shown to an admin of this server. */
 export function adminDoorOf(ctx: StepContext | undefined, type: string, key: string, page: string): AdminDoor {
-  const app = ctx?.app;
-  if (!app || !isFirstParty(app) || app.admin !== true) {
+  if (!adminPage(ctx?.app)) {
     throw new Error(`${type} is an admin's: only strut's own ${page} page, shown to an admin of this server, may call it (specs/API.md §14.14)`);
   }
   const door = (ctx?.services as Record<string, AdminDoor | undefined> | undefined)?.[key];
-  if (!door) throw new Error(`${type}: strut's ${page.toLowerCase()} door is not on this call (only strut's own app door hands it to an admin's page)`);
+  if (!door) throw new Error(`${type}: strut's ${page.toLowerCase()} door is not on this call (the app door hands it to an admin's page alone: strut's own, or for the staff door a package's own admin app)`);
   return door;
 }
 
@@ -63,6 +71,12 @@ export function inProcessDoor(send: (req: Request, actor?: string) => Promise<Re
 export const STAFF_ROUTES = /^\/tasks(\/|\?|$)/;
 /** What the `earnings/*` door reaches: `/earnings…`, `/remote/credit`, `/remote/purchases`. */
 export const EARNINGS_ROUTES = /^\/(earnings|remote\/credit|remote\/purchases)(\/|\?|$)/;
+
+/** What the `selling/*` door reaches (strut/selling): the public view's
+ *  record (`/public-view`), what one workflow anyone may run reaches and
+ *  costs (`/public-view/runnable`), and the workflows to pick from
+ *  (`/workflows`, the list alone). */
+export const SELLING_ROUTES = /^\/(public-view(\/runnable)?|workflows)(\?|$)/;
 
 /** A route's answer, or its refusal as an error (its `code` first). */
 export function bodyOrThrow(a: DoorAnswer): Record<string, unknown> {

@@ -163,7 +163,6 @@ describe("resolving a git+ ref", () => {
     assert.deepEqual(pkg.files, ["strut.yaml", "workflows/hello.yaml"]);
 
     const refused: Array<[string, RegExp]> = [
-      [`git+${site.url}@main`, /package_source_invalid: .*the repository's root at [0-9a-f]{40} holds no strut\.yaml — a package in a folder is named with #<folder>/],
       [`git+${site.url}@main#www`, /package_source_invalid: .*the folder www at [0-9a-f]{40} holds no strut\.yaml$/],
       [`git+${site.url}@main#nope`, /package_source_invalid: .*the folder nope is not in file:.* at [0-9a-f]{40}/],
       [`git+${site.url}@v9#strut`, /package_ref_not_found: .*@v9#strut: no branch, tag or commit "v9" in file:/],
@@ -175,6 +174,30 @@ describe("resolving a git+ ref", () => {
       resolvePackage(`git+${site.url}@main#strut`, { cache, digest: `sha256:${"0".repeat(64)}` }),
       /package_digest_mismatch: expected sha256:0{64}, the tree is sha256:[0-9a-f]{64} \(git\+file:.*@main#strut at [0-9a-f]{40}\)/,
     );
+  });
+
+  it("with no #path and no strut.yaml at the root, takes the one folder that holds it, and names a tree with none or several", async () => {
+    const site = await siteRepo();
+    const cache = packageCache(join(root, "data"));
+    const named = await resolvePackage(`git+${site.url}@main#strut`, { cache });
+    const found = await resolvePackage(`git+${site.url}`, { cache });
+    assert.deepEqual([found.manifest.package, found.digest], ["acme/site", named.digest]);
+    assert.deepEqual(found.source, { ref: `git+${site.url}` }, "the ref as given");
+
+    // Two folders and no root: the ref names one.
+    await write(site.dir, { "more/deep/strut.yaml": "package: acme/more\nversion: 0.1.0\n", "more/deep/workflows/hi.yaml": SCORE("acme/more/hi", "hi") });
+    git(site.dir, "add", ".");
+    git(site.dir, "commit", "--quiet", "-m", "more");
+    await assert.rejects(
+      resolvePackage(`git+${site.url}@main`, { cache }),
+      /package_source_invalid: .*the repository's root at [0-9a-f]{40} holds no strut\.yaml and 2 folders do \(more\/deep, strut\): name one with #<folder> after the ref$/,
+    );
+    assert.equal((await resolvePackage(`git+${site.url}@main#more/deep`, { cache })).manifest.package, "acme/more");
+
+    // None anywhere.
+    git(site.dir, "rm", "--quiet", "-r", "strut", "more");
+    git(site.dir, "commit", "--quiet", "-m", "none");
+    await assert.rejects(resolvePackage(`git+${site.url}@main`, { cache }), /package_source_invalid: .*file:.* at [0-9a-f]{40} holds no strut\.yaml$/);
   });
 
   it("hands git the token for the repository's host alone, through the child env, and never puts it in an error", async () => {

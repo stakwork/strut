@@ -446,7 +446,7 @@ function NodeDetail({
                 >
                   <ArrowRight
                     className={`h-3 w-3 shrink-0 ${out ? "" : "rotate-180"} ${
-                      link.hops.length > 0 ? "text-sky-500" : "text-muted-foreground"
+                      link.hops.length > 0 ? "text-brand" : "text-muted-foreground"
                     }`}
                     aria-label={out ? "to" : "from"}
                   />
@@ -1120,7 +1120,7 @@ export function RunGraph({
           {(trace.nodesRead === false || trace.edgesRead === false || trace.lineageRead === false) && (
             <Popover>
               <PopoverTrigger asChild>
-                <Button variant="outline" size="sm" className="h-6 shrink-0 gap-1 px-2 text-xs text-amber-600 dark:text-amber-400" aria-label="Part of the graph did not answer" data-testid="run-graph-unread">
+                <Button variant="outline" size="sm" className="h-6 shrink-0 gap-1 px-2 text-xs text-warning" aria-label="Part of the graph did not answer" data-testid="run-graph-unread">
                   <AlertTriangle className="h-3 w-3" /> partial
                 </Button>
               </PopoverTrigger>
@@ -1260,7 +1260,7 @@ export function RunGraph({
             an edge
           </li>
           <li className="flex items-center gap-1.5 text-muted-foreground">
-            <ArrowRight className="-mx-px h-3 w-3 shrink-0 text-sky-500" />a hop the run took
+            <ArrowRight className="-mx-px h-3 w-3 shrink-0 text-brand" />a hop the run took
           </li>
         </ul>
         </div>

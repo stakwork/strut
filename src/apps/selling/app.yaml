@@ -1,0 +1,20 @@
+title: Selling
+description: >-
+  What anyone may run on this server, and for how much (plans/paid-runs.md
+  §2): each public workflow with its price per run up front, and behind its
+  settings the usage markup, the per-run and daily caps, what a buyer gets
+  back and what anyone may see; who may sign in; whether the wallet takes
+  payments. Strut ships it and seeds it on every server beside Earnings; it
+  is an admin's: listed to an admin alone, and its steps answer an admin
+  alone.
+icon: store
+admin: true
+grants:
+  workflows: []
+  steps:
+    - selling/view
+    - selling/save
+    - selling/item
+    - selling/workflows
+    - earnings/read
+    - earnings/wallet

@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient } from "@tanstack/react-query";
 import { PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
-import { createStaticHost, type StaticHost } from "./host.js";
+import { HOST_WALLET_CONTEXT, createStaticHost, type StaticHost } from "./host.js";
 import { StrutProvider } from "./provider.js";
 import {
   JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, isInFlight,
@@ -586,6 +586,22 @@ describe("the host hooks", () => {
     assert.equal(h.result()?.({ session: "s1" }), "https://box.example/?input=session%3Ds1");
     await act(async () => { host.update({ context: { [PAGE_CONTEXT]: "javascript:alert(1)" } }); });
     assert.equal(h.result(), undefined, "only an http(s) page");
+    await h.unmount();
+  });
+
+  it("useHost().walletName: reads the host wallet name from HOST_WALLET_CONTEXT, ignoring blank or non-string values", async () => {
+    const { client } = fakeClient();
+    const host = createStaticHost({});
+    const h = await renderHook(() => useHost(), { client, host });
+    assert.equal(h.result().walletName, undefined);
+    await act(async () => { host.update({ context: { [HOST_WALLET_CONTEXT]: "Peel" } }); });
+    assert.equal(h.result().walletName, "Peel");
+    await act(async () => { host.update({ context: { [HOST_WALLET_CONTEXT]: "  Sphinx  " } }); });
+    assert.equal(h.result().walletName, "Sphinx");
+    await act(async () => { host.update({ context: { [HOST_WALLET_CONTEXT]: "   " } }); });
+    assert.equal(h.result().walletName, undefined, "blank is none");
+    await act(async () => { host.update({ context: { [HOST_WALLET_CONTEXT]: 42 } }); });
+    assert.equal(h.result().walletName, undefined, "non-string is none");
     await h.unmount();
   });
 });

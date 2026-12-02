@@ -49,6 +49,24 @@ export function jobRunWorkflow(runId: string, given: string | undefined, view: P
   return view?.runs.find((r) => r.runId === runId)?.workflow ?? view?.workflow ?? "job";
 }
 
+/** The server a job's run built on when it is another one (builder.yaml's
+ *  `remote`): the launch's `input.peer`, which `run/get` carries from the
+ *  run's first event, else the reply's `output.peer`. */
+export function runPeer(run: { input?: unknown; output?: unknown } | undefined): string | undefined {
+  for (const part of [run?.input, run?.output]) {
+    const peer = part && typeof part === "object" ? (part as { peer?: unknown }).peer : undefined;
+    if (typeof peer === "string" && peer.trim()) return peer.trim();
+  }
+  return undefined;
+}
+
+/** The word beside a job card's title: `build` for a build, and the server
+ *  it ran on when it is another one, `@<peer>` as the wake line says it. */
+export function jobTag(workflow: string | undefined, peer: string | undefined): string | undefined {
+  const words = [workflow === "builder" ? "build" : "", peer ? `on @${peer}` : ""].filter(Boolean);
+  return words.length ? words.join(" ") : undefined;
+}
+
 /** One job update as `job/updates` returns it (the kit's `JobUpdate`). */
 export interface LiveUpdate {
   kind: string;
@@ -289,6 +307,13 @@ export function msLeft(expiresAt: string | undefined, now: number): number | nul
 // turn naming the secret — never the value.
 
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Format a job's ask for `<Markdown />` with an inline "Asks:" prefix,
+ *  or on its own paragraph when the ask starts with a block token. */
+export function askMarkdown(ask: string): string {
+  const trimmed = ask.trimStart();
+  return /^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```)/.test(trimmed) ? `**Asks:**\n\n${trimmed}` : `**Asks:** ${trimmed}`;
+}
 
 /** The secret a job's question asks the person for: its NAME, or null. */
 export function askedSecret(ask: unknown): string | null {

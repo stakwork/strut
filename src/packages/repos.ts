@@ -17,11 +17,18 @@
  *           copy, its package folder first put back to HEAD
  *           (`packageFiles(…, { under })`), committed with the actor's
  *           identity and pushed: a new branch and a pull request, or the
- *           followed branch when asked. Then the commit is applied through
- *           the repo door, which stamps each version with it: no item is a
- *           fork any more.
+ *           followed branch when asked. A GitHub FORK's pull request goes
+ *           to the repository it was forked from (`forkOf`, read at Open):
+ *           the branch is the fork's, so a person with no right to push to
+ *           a repository still sends it a change. Then the commit is
+ *           applied through the repo door, which stamps each version with
+ *           it: no item is a fork any more.
  *           A page goes back to the file it has, in that file's form; only
  *           a page renamed here moves, and only a new page takes its key.
+ *           A graph type the package holds gains, in its file, what this
+ *           graph's type has that the file lacks (an attribute, an edge
+ *           rule), add-only as the install that reads it: so a type
+ *           widened here reaches every strut that installs the commit.
  *           Its message is the person's; the agents who made the edits
  *           save one (`package/commit-message`) for it to start from.
  *   Diff    what a Commit would write, staged in a scratch worktree at HEAD:
@@ -51,7 +58,8 @@ import { fileText } from "../concept-sources.js";
 import { packageFiles, type BuildRequest, type WholeDeps } from "./build.js";
 import type { CachedPackage, PackageCache } from "./cache.js";
 import { PACKAGE_NAME } from "./format.js";
-import { exportGitTree, parseGitRef, type GitPackageRef } from "./git-source.js";
+import { exportGitTree, packageFolder, parseGitRef, type GitPackageRef } from "./git-source.js";
+import { widenTypeFiles } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
 import { listInstalledPackages, packageConcepts } from "./installed.js";
 
@@ -75,6 +83,9 @@ export interface RepoRecord {
   digest: string;
   openedAt: string;
   by?: string;
+  /** The repository this one is a GitHub fork of (`owner/name`), read when
+   *  it was opened: where a Commit's pull request goes. */
+  forkOf?: string;
   /** Create repo's: the bare items it was built from, offered for retirement. */
   originals?: RepoItem[];
   /** Set when a pull's merge stopped on a conflict: the commit that holds
@@ -107,6 +118,16 @@ export interface RepoView extends RepoRecord {
   conflict?: string[];
 }
 
+/** A GitHub fork of a repository that a person can push to (`Repos.forks`). */
+export interface RepoFork {
+  /** `owner/name`. */
+  name: string;
+  /** Its address, as Open takes it. */
+  url: string;
+  /** The package's folder, when the repository asked about named one. */
+  path?: string;
+}
+
 export interface ReposDeps {
   dataDir: string;
   cache: PackageCache;
@@ -129,8 +150,19 @@ export interface ReposDeps {
   /** Remove a bare original (a workflow, step or app). */
   retire?(item: RepoItem): Promise<void>;
   /** Open a pull request on GitHub (default: Octokit, as github/create-pr). */
-  pullRequest?(a: { owner: string; repo: string; head: string; base: string; title: string; body?: string }, token: string): Promise<{ url: string; number: number; created: boolean }>;
+  pullRequest?(a: PullRequestArgs, token: string): Promise<{ url: string; number: number; created: boolean }>;
   now?(): Date;
+}
+
+/** A pull request as GitHub takes it; `headOwner` when the branch is a fork's. */
+export interface PullRequestArgs {
+  owner: string;
+  repo: string;
+  head: string;
+  headOwner?: string;
+  base: string;
+  title: string;
+  body?: string;
 }
 
 export interface OpenInput {
@@ -199,6 +231,9 @@ export interface Repos {
   list(): Promise<RepoView[]>;
   get(pkg: string): Promise<RepoView | undefined>;
   open(input: OpenInput): Promise<RepoView & { install: InstallResult }>;
+  /** The GitHub forks of a repository (its address, or the `git+` ref a
+   *  package is installed from) that the actor's own token can push to. */
+  forks(url: string, opts?: { actor?: string }): Promise<RepoFork[]>;
   create(input: CreateInput): Promise<RepoView & { install: InstallResult; originals: RepoItem[] }>;
   diff(pkg: string): Promise<RepoDiff>;
   commit(pkg: string, input: CommitInput): Promise<CommitResult>;
@@ -214,6 +249,8 @@ export interface Repos {
 const localBranch = (pkg: string) => `repo/${pkg}`;
 const PATCH_MAX = 200_000;
 const GIT_TIMEOUT = 600_000;
+/** A GitHub repository's `owner/name`. */
+const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const refusal = (code: string, message: string) => new Error(`${code}: ${message}`);
 
 export function createRepos(deps: ReposDeps): Repos {
@@ -285,6 +322,73 @@ export function createRepos(deps: ReposDeps): Repos {
       }
     }
     return ["-c", `user.name=${name}`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false"];
+  };
+
+  /** The repository a GitHub fork was forked from, as `owner/name`. None
+   *  for a repository that is no fork, one not on github.com, or a read
+   *  GitHub does not answer: a Commit's pull request then stays in the
+   *  repository opened. */
+  const forkOf = async (repo: RepoRef, token: string | undefined): Promise<string | undefined> => {
+    if (repo.host !== "github.com" || !deps.http) return undefined;
+    try {
+      const res = await deps.http(`https://api.github.com/repos/${repo.owner}/${repo.name}`, {
+        headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), accept: "application/vnd.github+json", "user-agent": "strut" },
+        timeout: 30_000,
+      });
+      const body = res.body as { fork?: unknown; parent?: { full_name?: unknown } } | undefined;
+      const parent = res.ok && body?.fork === true ? body.parent?.full_name : undefined;
+      return typeof parent === "string" && GITHUB_REPO.test(parent) ? parent : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** How many forks are asked about one by one, where the list does not say who can push. */
+  const FORKS_ASKED = 10;
+  /** The GitHub forks of a repository the actor's own token can push to,
+   *  newest first: what a person opens in place of a package they mean to
+   *  change, since a fork's Commit sends its pull request to the repository
+   *  it was forked from. GitHub says who can push (`permissions.push`, in
+   *  the list, or on the fork itself where the list leaves it out). None
+   *  with no token, off github.com, or when GitHub does not answer: this
+   *  offers a fork, it never refuses an install. */
+  const forks = async (url: string, actor: string | undefined): Promise<RepoFork[]> => {
+    const asked = parseGitRef(url.startsWith("git+") ? url : `git+${url.trim().replace(/\/+$/, "")}`);
+    if (typeof asked === "string") throw refusal("package_source_invalid", asked);
+    const { repo } = asked;
+    const http = deps.http;
+    if (repo.host !== "github.com" || !http) return [];
+    const { auth } = await authOf(repo.url, actor);
+    if (!auth) return [];
+    const read = (path: string) =>
+      http(`https://api.github.com/repos/${path}`, {
+        headers: { authorization: `Bearer ${auth.token}`, accept: "application/vnd.github+json", "user-agent": "strut" },
+        timeout: 30_000,
+      });
+    const canPush = (body: unknown): boolean | undefined => {
+      const permissions = (body as { permissions?: { push?: unknown } } | undefined)?.permissions;
+      return permissions ? permissions.push === true : undefined;
+    };
+    try {
+      const res = await read(`${repo.owner}/${repo.name}/forks?per_page=100&sort=newest`);
+      const listed = res.ok && Array.isArray(res.body) ? (res.body as unknown[]) : [];
+      const out: RepoFork[] = [];
+      let asks = 0;
+      for (const fork of listed) {
+        const name = (fork as { full_name?: unknown } | undefined)?.full_name;
+        if (typeof name !== "string" || !GITHUB_REPO.test(name)) continue;
+        let push = canPush(fork);
+        if (push === undefined && asks < FORKS_ASKED) {
+          asks += 1;
+          const one = await read(name);
+          push = one.ok ? canPush(one.body) : false;
+        }
+        if (push) out.push({ name, url: `https://github.com/${name}`, ...(asked.path ? { path: asked.path } : {}) });
+      }
+      return out;
+    } catch {
+      return [];
+    }
   };
 
   /** With no token, a person's own machine keeps its own credentials (`gitLocal`). */
@@ -396,7 +500,8 @@ export function createRepos(deps: ReposDeps): Repos {
    *  A page is written back to the file it already has (`pageFile`), in that
    *  file's form (`fileText`, as an accepted page proposal writes it); a page
    *  the package does not hold yet, under one of its pages, is added under
-   *  its key. Returns what it found. */
+   *  its key. A type file the package holds gains what this graph's type
+   *  has that it lacks (`widenTypeFiles`). Returns what it found. */
   const writeEdits = async (rec: RepoRecord, dir = pkgDirOf(rec)): Promise<{ added: RepoItem[]; forked: RepoItem[]; deleted: RepoItem[]; warnings: string[] }> => {
     const found = await edits(rec);
     const changed = new Set([...found.added, ...found.forked].map((i) => `${i.kind}:${i.name}`));
@@ -434,6 +539,20 @@ export function createRepos(deps: ReposDeps): Repos {
       // A renamed page's new file may be its old one (a key that did not change).
       if (!written.has(at.path)) await remove(at.path);
       if (at.claims) await remove(at.claims);
+    }
+    // A type the package holds, widened on this graph: its file gains what was added.
+    const types = found.baseline?.items.filter((i) => i.kind === "type") ?? [];
+    if (deps.files.graph && types.length) {
+      const carried = new Set(types.map((i) => i.name));
+      for (const p of found.baseline!.manifest.requires?.packages ?? []) {
+        for (const i of (await deps.cache.get(p.digest).catch(() => undefined))?.items ?? []) if (i.kind === "type") carried.add(i.name);
+      }
+      const files: Array<{ type: string; path: string; text: string }> = [];
+      for (const i of types) {
+        const text = await readFile(join(dir, ...i.path.split("/")), "utf8").catch(() => undefined);
+        if (text !== undefined) files.push({ type: i.name, path: i.path, text });
+      }
+      for (const [path, text] of await widenTypeFiles(deps.files.graph, files, carried, out.warnings)) await writeFile(join(dir, ...path.split("/")), text);
     }
     return { added, forked: found.forked, deleted: found.deleted, warnings: out.warnings };
   };
@@ -504,7 +623,7 @@ export function createRepos(deps: ReposDeps): Repos {
     return masked(auth?.token, async () => {
       const cacheDir = cachePath(deps.dataDir, asked.repo);
       const o = { ...access(auth), timeoutMs: GIT_TIMEOUT };
-      const { branch, commit, tree } = await withLock(cacheDir, async () => {
+      const { branch, commit, path, tree } = await withLock(cacheDir, async () => {
         try {
           await fetchCache(shell, cacheDir, asked.repo.url, o);
         } catch (err) {
@@ -514,11 +633,14 @@ export function createRepos(deps: ReposDeps): Repos {
         if (!branch) throw refusal("package_repo_empty", `${asked.repo.url} has no branch yet — Create repo pushes a package to an empty repository`);
         const commit = await commitOf(shell, cacheDir, [`refs/remotes/origin/${branch}`], o);
         if (!commit) throw refusal("package_repo_branch", `${branch} is not a branch of ${asked.repo.url}: a repo is opened on a branch, which Commit and Pull follow`);
-        return { branch, commit, tree: await treeOf(asked, commit, cacheDir) };
+        // No folder named: the root, or the one folder that holds strut.yaml, recorded on the repo.
+        const path = await packageFolder({ ref: asked, commit, cacheDir }, { shell, timeoutMs: GIT_TIMEOUT });
+        return { branch, commit, path, tree: await treeOf(path ? { ...asked, path } : asked, commit, cacheDir) };
       });
       const pkg = tree.manifest.package;
       if ((await readAll()).some((r) => r.package === pkg)) throw refusal("package_repo_open", `${pkg} is opened here already — one repo per package`);
-      const ref = `git+${asked.repo.url}@${branch}${asked.path ? `#${asked.path}` : ""}`;
+      const ref = `git+${asked.repo.url}@${branch}${path ? `#${path}` : ""}`;
+      const parent = await forkOf(asked.repo, auth?.token);
       const work = workdirOf(pkg);
       const local = localBranch(pkg);
       await withLock(cacheDir, async () => {
@@ -534,12 +656,13 @@ export function createRepos(deps: ReposDeps): Repos {
         package: pkg,
         url: asked.repo.url,
         branch,
-        ...(asked.path ? { path: asked.path } : {}),
+        ...(path ? { path } : {}),
         ref,
         commit,
         digest: tree.digest,
         openedAt: (deps.now?.() ?? new Date()).toISOString(),
         ...(input.actor ? { by: input.actor } : {}),
+        ...(parent ? { forkOf: parent } : {}),
         ...(originals?.length ? { originals } : {}),
       };
       let install: InstallResult;
@@ -575,6 +698,7 @@ export function createRepos(deps: ReposDeps): Repos {
     async list() {
       return Promise.all((await readAll()).map(view));
     },
+    forks: (url, opts = {}) => forks(url, opts.actor),
     async get(pkg) {
       const rec = (await readAll()).find((r) => r.package === pkg);
       return rec ? view(rec) : undefined;
@@ -712,7 +836,24 @@ export function createRepos(deps: ReposDeps): Repos {
         if (done.pushed && !straight && input.pr !== false) {
           if (parsed.repo.host !== "github.com") prSkipped = `${rec.url} is not on GitHub: open the pull request there`;
           else if (!auth) prSkipped = `no token in ${secret ?? "a secret that serves github.com"} to open a pull request with`;
-          else pr = await (deps.pullRequest ?? githubPullRequest)({ owner: parsed.repo.owner, repo: parsed.repo.name, head: done.target!, base: rec.branch, title: message.split("\n")[0]!, body: message.split("\n").slice(1).join("\n").trim() || `From ${pkg}, committed in strut.` }, auth.token);
+          else {
+            const open = deps.pullRequest ?? githubPullRequest;
+            const a = { head: done.target!, base: rec.branch, title: message.split("\n")[0]!, body: message.split("\n").slice(1).join("\n").trim() || `From ${pkg}, committed in strut.` };
+            if (!rec.forkOf) pr = await open({ owner: parsed.repo.owner, repo: parsed.repo.name, ...a }, auth.token);
+            else {
+              // A fork's pull request goes to the repository it was forked
+              // from. The token that pushed to the fork may have no right to
+              // open one there: the branch is pushed either way, so that is
+              // a pull request not opened, never a commit that failed.
+              const [owner, repo] = rec.forkOf.split("/") as [string, string];
+              try {
+                pr = await open({ owner, repo, headOwner: parsed.repo.owner, ...a }, auth.token);
+              } catch (err) {
+                const why = (err instanceof Error ? err.message : String(err)).split(auth.token).join("***").replace(/^[a-z_]+: /, "");
+                prSkipped = `${why} — open it on ${rec.forkOf} from the branch ${done.target}`;
+              }
+            }
+          }
         }
         // The commit applied through the repo door: every item stamped with
         // it. The saved message described these edits: it goes.
@@ -826,7 +967,7 @@ export function createRepos(deps: ReposDeps): Repos {
 }
 
 /** Open (or find) a pull request with the token, as github/create-pr does. */
-async function githubPullRequest(a: { owner: string; repo: string; head: string; base: string; title: string; body?: string }, token: string) {
+async function githubPullRequest(a: PullRequestArgs, token: string) {
   const { Octokit } = await import("@octokit/rest");
   const { openPullRequest } = await import("../steps/lib/github/create-pr.js");
   const r = await openPullRequest(new Octokit({ auth: token }) as never, a);

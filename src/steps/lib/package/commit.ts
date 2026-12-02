@@ -57,7 +57,9 @@ export default defineStep({
     const repo = await ctx.services?.packages?.repo?.(cfg.package).catch(() => undefined);
     if (!repo) return { title, summary: `${cfg.package} is not opened here as a repo, so there is nothing to commit it to: an admin opens it from Packages → Repos.` };
     const straight = cfg.branch === repo.branch;
-    const where = straight ? `straight to ${repo.branch}` : `to ${cfg.branch ? `the branch ${cfg.branch}` : "a new branch"}${cfg.pr === false ? "" : ` with a pull request into ${repo.branch}`}`;
+    // A fork's pull request goes to the repository it was forked from.
+    const into = repo.forkOf ? `${repo.forkOf}'s ${repo.branch}` : repo.branch;
+    const where = straight ? `straight to ${repo.branch}` : `to ${cfg.branch ? `the branch ${cfg.branch}` : "a new branch"}${cfg.pr === false ? "" : ` with a pull request into ${into}`}`;
     const changed = repo.forked;
     const lines = [
       `Pushes ${where} on ${repo.url}${repo.path ? ` (the package in ${repo.path}/)` : ""}, as the person who accepts.`,

@@ -175,6 +175,8 @@ export type Verified = Shot & Verdict & { small: Buffer; errors: string[]; pageU
 export type Walked = Verdict & {
   path: string;
   url: string;
+  /** The browser that took the frames (`Playwright · Chromium 142`), as the manifest says; a host's own may not say. */
+  browser?: string;
   frames: Array<{ file: string; caption: string; url: string }>;
   small: Buffer;
   errors: string[];
@@ -1125,7 +1127,7 @@ export class BrowserService {
         input.ref || input.selector
           ? await this.locate(runId, input).screenshot({ type: "png", scale: "css", timeout: ms })
           : await s.page.screenshot({ type: "png", scale: "css", fullPage: input.fullPage, timeout: ms });
-      return saveShot(sink, png, input.name);
+      return saveShot(sink, png, input.name, this.nameOf(s));
     });
   }
 
@@ -1145,7 +1147,7 @@ export class BrowserService {
     return this.call(runId, "captcha-ask", input.timeoutMs, async (s, ms) => {
       const site = siteOf(s.page.url());
       const png = await this.locate(runId, input).screenshot({ type: "png", scale: "css", timeout: ms });
-      const { small, ...image } = await saveShot({ ...sink, notify: undefined }, png, captchaFiles(input.round).name);
+      const { small, ...image } = await saveShot({ ...sink, notify: undefined }, png, captchaFiles(input.round).name, this.nameOf(s));
       const manifest = captchaManifest({ ...input, site, maxRounds, expiresInMs: input.expiresInMs ?? 600_000 });
       return { manifest, ...(await writeCaptcha(sink, manifest)), image, small };
     });
@@ -1337,7 +1339,8 @@ export class BrowserService {
       const { status } = await this.open(key, { url: input.url, viewport: input.viewport, timeoutMs: input.timeoutMs });
       // Read fresh each time: a step that opens a popup replaces the check's page.
       const page = () => this.live(key).page;
-      const rec = await Recording.start(sink, { ...(input.title ? { title: input.title } : {}), url: input.url });
+      const browser = this.nameOf(this.live(key));
+      const rec = await Recording.start(sink, { ...(input.title ? { title: input.title } : {}), url: input.url, browser });
       const frames: Walked["frames"] = [];
       let small: Buffer | undefined;
       const frame = async (caption: string, step?: Record<string, unknown>) => {
@@ -1374,6 +1377,7 @@ export class BrowserService {
         ...verdict,
         path: rec.path,
         url: rec.url,
+        browser,
         frames,
         small: small!,
         errors,
@@ -1594,6 +1598,14 @@ export class BrowserService {
     } catch (err) {
       throw new Error(`browser: BROWSER_WS_URL is not set and no local Chrome could be launched: ${message(err)}`);
     }
+  }
+
+  /** What this browser calls itself on a shot (shot.ts): how strut reaches it and its Chromium,
+   *  `Playwright · Chromium 142` (a Playwright server), `CDP · …` or `local · …`. */
+  private nameOf(s: Session): string {
+    const via = this.cdp ? "CDP" : this.opts.wsUrl ? "Playwright" : "local";
+    const major = s.context.browser()?.version().split(".")[0];
+    return major ? `${via} · Chromium ${major}` : via;
   }
 
   private live(runId: string): Session {

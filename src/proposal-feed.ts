@@ -61,9 +61,10 @@ interface Entry {
 export interface ProposalFeed {
   /** A record was written: created, decided, applied or failed. */
   push(p: Proposal): void;
-  /** The events after `cursor`, in order. `scope` + `actor` limit them as
-   *  `GET /proposals` limits the list (`visibleTo`). */
-  read(o: { scope: Scope; actor?: string | undefined; cursor?: string | undefined; wait?: number | undefined; limit?: number | undefined; signal?: AbortSignal | undefined }): Promise<ProposalChangesRead>;
+  /** The events after `cursor`, in order. `scope` + `actor` (+ `host`, a
+   *  host key's name) limit them as `GET /proposals` limits the list
+   *  (`visibleTo`). */
+  read(o: { scope: Scope; actor?: string | undefined; host?: string | undefined; cursor?: string | undefined; wait?: number | undefined; limit?: number | undefined; signal?: AbortSignal | undefined }): Promise<ProposalChangesRead>;
   close(): void;
 }
 
@@ -100,7 +101,7 @@ export function createProposalFeed(opts: { max?: number; gatherMs?: number } = {
       feed.push({ ev: proposalEventOf(p), seen: { by: { ...p.by } } });
     },
     async read(o) {
-      const filter = (e: Entry) => visibleTo(o.scope, o.actor, e.seen as Proposal);
+      const filter = (e: Entry) => visibleTo(o.scope, o.actor, e.seen as Proposal, { host: o.host });
       const limit = Math.min(PROPOSAL_FEED_READ_MAX, o.limit && o.limit > 0 ? o.limit : PROPOSAL_FEED_READ_MAX);
       const read: FeedRead<Entry> = await feed.read({ since: o.cursor, wait: o.wait, limit, filter, signal: o.signal });
       const { items, ...rest } = read;

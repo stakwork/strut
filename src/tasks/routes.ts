@@ -192,6 +192,7 @@ const STATUS: Partial<Record<TaskErrorCode, 400 | 404 | 409>> = {
   unknown_worker: 404,
   unknown_task: 404,
   unknown_group: 404,
+  group_done: 409,
   unknown_test: 404,
   not_listed: 404,
   no_file: 404,
@@ -367,6 +368,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["attachments"] !== undefined ? { attachments: b["attachments"] as Record<string, unknown> | null } : {}),
         ...(b["standing"] !== undefined ? { standing: b["standing"] as { workflow: string } | null } : {}),
         ...(b["round"] !== undefined ? { round: b["round"] as { workflow: string } | null } : {}),
+        ...(b["onGroupSubmit"] !== undefined ? { onGroupSubmit: b["onGroupSubmit"] as { workflow: string } | null } : {}),
         ...(b["check"] !== undefined ? { check: b["check"] as { step: string; config?: Record<string, unknown> } | null } : {}),
       };
       // The admin saving a new invite-only type holds it, to try it.

@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { createStrut, type Strut } from "../createStrut.js";
 import { hostConfigFromEnv } from "../server.js";
-import { MemoryRunStore } from "../store.js";
+import { MemoryRunStore, summarizeFromEvents } from "../store.js";
 import { FileWorkspaceStore, WorkspaceManager } from "../workspace.js";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { appIdentity } from "../auth.js";
@@ -26,11 +26,11 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, NOT_SHARED_NOTICE, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, livePicture, liveStrip, openSlot, parseCaptcha, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canMerge, checksLine, fixPrompt, prKey, prLive, prOf, prPill } from "./jamie/src/lib/pr.js";
+import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
 
@@ -70,6 +70,15 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(withoutAsk(done, ask), done);
     assert.equal(withoutAsk(plan, ask), plan, "a list ends it: never cut");
     assert.equal(withoutAsk("Which repo?", ask), "Which repo?", "never an empty reply");
+  });
+
+  it("askMarkdown prefixes a job's ask inline for prose and on its own paragraph before a markdown block", () => {
+    assert.equal(askMarkdown("Which **repo**?"), "**Asks:** Which **repo**?");
+    assert.equal(askMarkdown("  Pick one:\n\n1. A\n2. B"), "**Asks:** Pick one:\n\n1. A\n2. B");
+    assert.equal(askMarkdown("1. **First**\n2. **Second**"), "**Asks:**\n\n1. **First**\n2. **Second**");
+    assert.equal(askMarkdown("- item one\n- item two"), "**Asks:**\n\n- item one\n- item two");
+    assert.equal(askMarkdown("> quoted"), "**Asks:**\n\n> quoted");
+    assert.equal(askMarkdown("## Choices\n- a"), "**Asks:**\n\n## Choices\n- a");
   });
 
   it("a turn's context: the time where the person is, then where the reply is read; UTC for a bad zone", () => {
@@ -170,6 +179,15 @@ describe("strut/jamie — the pure parts", () => {
     // What a message and a card's job turn carry: the pick, or nothing.
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5"), { params: { model: "anthropic/claude-opus-5-5" } });
     assert.deepEqual(modelParams(""), {}, "Default: the workflow's own model");
+    // A conversation's first message carries its effort; later ones none (locked).
+    assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
+    assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
+    assert.ok(!EFFORTS.some((e) => e.value === "none"), "never none: the default models cannot turn thinking off");
+    assert.ok(EFFORTS.some((e) => e.value === DEFAULT_EFFORT));
+    assert.equal(effortLocked(true, undefined), false, "a new chat picks");
+    assert.equal(effortLocked(false, 0), false, "a conversation with no turn yet picks");
+    assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
+    assert.equal(effortLocked(false, undefined), true, "locked while it is read");
   });
 
   it("where a deliverable shows: what strut/views draws inline, the rest handed to the host", () => {
@@ -262,6 +280,26 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(jobRunWorkflow("r2", undefined, view), "browser-captcha", "the run's own line");
     assert.equal(jobRunWorkflow("r9", undefined, { runs: [] }), "job");
     assert.equal(jobRunWorkflow("r9", undefined, null), "job", "no record");
+  });
+
+  it("a job card names the server a build ran on when it is another one, from the run's start", () => {
+    // In flight: run/get answers with the summary the log gives so far, whose input is run.start's.
+    const start = { type: "run.start", path: "builder", ts: "2026-11-29T10:00:00Z", input: { prompt: "Make a dashboard", peer: "openlaw-1" } };
+    const running = summarizeFromEvents("builder", "r1", [start] as Parameters<typeof summarizeFromEvents>[2], "running");
+    assert.equal(runPeer(running ?? undefined), "openlaw-1", "the launch names it before any step ends");
+    assert.equal(jobTag("builder", runPeer(running ?? undefined)), "build on @openlaw-1");
+    // Ended: the input still names it, and so does the reply.
+    const done = { status: "success", input: { prompt: "x", peer: "openlaw-1" }, output: { text: "Built it.", peer: "openlaw-1" } };
+    assert.equal(jobTag("builder", runPeer(done)), "build on @openlaw-1");
+    assert.equal(runPeer({ output: { text: "x", peer: " openlaw-1 " } }), "openlaw-1", "the reply's, when the input does not say");
+    // Here: nothing beside the title but what was there before.
+    for (const local of [{ input: { prompt: "x" }, output: { text: "x" } }, { input: { prompt: "x", peer: "" }, output: { peer: null } }, { input: "x" }, undefined]) {
+      assert.equal(runPeer(local), undefined, JSON.stringify(local));
+    }
+    assert.equal(runPeer({ input: { prompt: "x", workspace: "openlaw-1" } }), undefined, "the peer's own run of the build is local there");
+    assert.equal(jobTag("builder", undefined), "build");
+    assert.equal(jobTag("job", undefined), undefined);
+    assert.equal(jobTag(undefined, undefined), undefined, "the workflow is still being read");
   });
 
   it("a build that asks for a secret: its NAME, the turn that says it is stored, and when the question is answered", () => {
@@ -396,6 +434,31 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(prKey({ repo: "A/B", number: 5 }), prKey(at), "one card per pull request, whatever the case");
     assert.deepEqual(prPill("merged"), { label: "Merged", tone: "merged" });
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
+    assert.match(prIconColor("open"), /emerald/);
+    assert.match(prIconColor("merged"), /violet/);
+    assert.match(prIconColor("closed"), /rose/);
+    assert.equal(prIconColor("draft"), "text-muted-foreground");
+    assert.equal(prIconColor(undefined), "text-muted-foreground");
+    assert.equal(prSummaryState([]), undefined);
+    assert.equal(prSummaryState([undefined]), undefined);
+    assert.equal(prSummaryState(["closed"]), "closed");
+    assert.equal(prSummaryState(["closed", "merged"]), "merged");
+    assert.equal(prSummaryState(["merged", "draft"]), "draft");
+    assert.equal(prSummaryState(["merged", "open", "closed"]), "open");
+    assert.deepEqual(
+      prHoverItems(
+        [
+          { url: "https://github.com/a/b/pull/5", repo: "a/b", number: 5, title: "Old title", state: "open" },
+          { url: "https://github.com/A/B/pull/5", repo: "A/B", number: 5 },
+          { url: "https://github.com/a/b/pull/6", repo: "a/b", number: 6 },
+        ],
+        new Map([[prKey({ repo: "a/b", number: 5 }), { title: "Live title", state: "merged" }]]),
+      ),
+      [
+        { url: "https://github.com/a/b/pull/5", repo: "a/b", number: 5, title: "Live title", state: "merged" },
+        { url: "https://github.com/a/b/pull/6", repo: "a/b", number: 6, title: "Pull request", state: undefined },
+      ],
+    );
     assert.equal(checksLine({ passed: 2, failed: 1, running: 1, skipped: 0, total: 4 }), "2 of 4 checks passed · 1 failed · 1 running");
     assert.equal(checksLine({ passed: 0, failed: 0, running: 0, skipped: 0, total: 0 }), "");
     assert.equal(canMerge({ state: "open", mergeable: null }), true, "GitHub still checking: offered, it refuses a conflict itself");
@@ -712,8 +775,13 @@ describe("strut/jamie — its steps, as its viewer", () => {
 
   it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {
     const alice = page(JAMIE_APP, "alice");
+    // A launch answers before its run's first event lands: run/get waits on the run, then its log has `run.start`.
+    const startOf = async (runId: string) => {
+      await alice.ok("run/get", { workflow: "job", runId, wait: 20_000 });
+      return (await alice.ok("run/events", { workflow: "job", runId })).find((e: any) => e.type === "run.start");
+    };
     const { runId } = await alice.ok("run/launch", { workflow: "job", job: "alice-j1", input: { prompt: "[captcha-answer] {}" }, conversation: "alice/c1" });
-    const start = (await alice.ok("run/events", { workflow: "job", runId })).find((e: any) => e.type === "run.start");
+    const start = await startOf(runId);
     assert.deepEqual([start.conversation, start.job, start.wakeAsked], ["alice/c1", "alice-j1", true]);
     assert.match((await alice.call("run/launch", { workflow: "job", job: "alice-j2", input: { prompt: "x" }, conversation: "bob/c1" })).error!, /conversation_not_yours: "bob\/c1"/);
     // A conversation she took a turn in under a bare id (a Hive one: launched with the key) is hers to name (plans/jamie-app.md §2.2).
@@ -726,7 +794,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const hiveRun = ((await hive.json()) as { runId: string }).runId;
     assert.equal((await alice.ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId: hiveRun, wait: 20_000 })).status, "success");
     const named = await alice.ok("run/launch", { workflow: "job", job: "alice-j3", input: { prompt: "x" }, conversation: "c-hive-1" });
-    assert.equal((await alice.ok("run/events", { workflow: "job", runId: named.runId })).find((e: any) => e.type === "run.start").conversation, "c-hive-1");
+    assert.equal((await startOf(named.runId)).conversation, "c-hive-1");
     assert.match((await page(JAMIE_APP, "bob").call("run/launch", { workflow: "job", job: "bob-j1", input: { prompt: "x" }, conversation: "c-hive-1" })).error!, /conversation_not_yours/, "never one bob had no turn in");
     assert.match((await alice.call("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "x", session: "alice/c3" }, conversation: "alice/c1" })).error!, /a JOB turn belongs to/);
 

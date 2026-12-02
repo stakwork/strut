@@ -192,6 +192,8 @@ export interface IndexLiveItem {
   name: string;
   title?: string;
   description?: string;
+  /** An app's `icon`, a lucide name. */
+  icon?: string;
   /** An app's version; a workflow's runs being public; a Concept root's page count. */
   version?: string;
   runs?: boolean;
@@ -522,6 +524,23 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     const next: UnsignedIndexCatalog = { ...card, v: CARD_VERSION, key, seq: Math.max(now, card.seq + 1), ...(deps.urls?.length ? { urls: deps.urls } : {}) };
     if (!deps.urls?.length) delete next.urls;
     return cards.put(sealCard(next, privateKey, "index") as unknown as Catalog);
+  };
+
+  // The card names where it is served (`urls`, STRUT_INDEX_URLS), so a reader
+  // that holds it follows a move. A row's change seals them in; an index told
+  // other addresses than its card names (it moved) seals them in once, as its
+  // card is next asked for.
+  let resealing: Promise<CatalogFile> | undefined;
+  const currentCard = async (): Promise<CatalogFile | undefined> => {
+    const cur = await cards.current();
+    const named = (cur?.card as unknown as IndexCatalog | undefined)?.urls ?? [];
+    if (!cur || JSON.stringify(named) === JSON.stringify(deps.urls ?? [])) return cur;
+    resealing ??= base()
+      .then(seal)
+      .finally(() => {
+        resealing = undefined;
+      });
+    return resealing;
   };
 
   // ── the crawl ──────────────────────────────────────────────────────────
@@ -988,7 +1007,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
           const { kind: _k, name: _n, description: _d, ...run } = r;
           return run;
         };
-        for (const a of l.apps) items.push({ ...at, kind: "app", name: a.name, title: a.title, ...(a.description ? { description: a.description } : {}), version: a.version });
+        // Its icon is a lucide NAME, read off a stranger's server: the store
+        // draws it from the index's own lucide (`GET /index/icons/:name`).
+        for (const a of l.apps) items.push({ ...at, kind: "app", name: a.name, title: a.title, ...(a.description ? { description: a.description } : {}), ...(typeof a.icon === "string" && /^[a-z0-9-]{1,64}$/.test(a.icon) ? { icon: a.icon } : {}), version: a.version });
         for (const w of l.workflows) {
           const run = runOf("workflow", w.name);
           items.push({ ...at, kind: "workflow", name: w.name, ...(w.description ? { description: w.description } : {}), runs: !!w.runs, ...(run ? { run } : {}) });
@@ -1008,7 +1029,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const words = q.trim();
       return words ? searchSteps(items.map((i) => ({ type: i.name, description: [i.title, i.description, i.publisher].filter(Boolean).join(" "), i })), words).map((m) => m.i) : items;
     },
-    catalog: (digest) => (digest ? cards.get(digest) : cards.current()),
+    catalog: (digest) => (digest ? cards.get(digest) : currentCard()),
     async crawl(filter = {}) {
       const all = await rows();
       const picked = Object.entries(all).filter(([prefix, row]) => (!filter.key || row.key === filter.key) && (!filter.prefix || prefix === filter.prefix));

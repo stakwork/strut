@@ -1,0 +1,6 @@
+# A test package whose admin app takes strut/workers' place as the box's
+# Workers app (src/apps/workers-app.ts): the shape of the private package
+# that holds the real one. db/001-support.sql is Support's schema, the
+# tables strut's support/* steps write; a Workers app carries it as it is.
+package: acme/staff
+version: 0.1.0

@@ -1,0 +1,20 @@
+title: Acme Workers
+admin: true
+workers: true
+grants:
+  sqlite: true
+  steps:
+    - staff/*
+    - support/send
+    - support/delete
+    - support/file
+    - support/set-photo
+    - app/list
+    - earnings/read
+    - earnings/wallet
+    - people/names
+    - acme/staff/peek
+hosts:
+  sphinx:
+    steps: [support/receive, acme/staff/peek]
+    unlinked: true

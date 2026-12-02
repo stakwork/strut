@@ -234,19 +234,26 @@ function CanChips(props: { can: api.PackageCan; title?: string }) {
   );
 }
 
-function AppTile(props: { app: { name: string; title: string; icon?: string } }) {
-  const initials = props.app.title.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
-  return <span class="store-app-tile" title={props.app.icon ? `icon: ${props.app.icon}` : undefined}>{initials}</span>;
+/** An app's face where it has no screenshot: its `icon`, drawn by the index
+ *  from strut's own lucide; its initials when it names none or the index
+ *  has no such icon. */
+function AppFace(props: { app: { title: string; icon?: string } }) {
+  const [broken, setBroken] = useState(false);
+  if (props.app.icon && !broken) return <img class="store-app-icon" src={api.storeIconUrl(props.app.icon)} alt="" onError={() => setBroken(true)} />;
+  return <>{props.app.title.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase()}</>;
+}
+
+function AppTile(props: { app: { title: string; icon?: string } }) {
+  return <span class="store-app-tile"><AppFace app={props.app} /></span>;
 }
 
 /** An app's face on a Browse card: its first screenshot as a square, with
- *  how many more there are; the initials when it has none. */
-function AppShot(props: { app: { title: string; screenshots?: api.AppScreenshot[] }; pkg: string; digest: string }) {
+ *  how many more there are; its icon or initials when it has none. */
+function AppShot(props: { app: { title: string; icon?: string; screenshots?: api.AppScreenshot[] }; pkg: string; digest: string }) {
   const shots = props.app.screenshots ?? [];
-  const initials = props.app.title.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   return (
     <span class="store-app-shot">
-      {shots[0] ? <img src={api.storeScreenshotUrl(props.pkg, shots[0].path, props.digest)} alt={`${props.app.title}: ${shots[0].caption ?? "screenshot"}`} loading="lazy" /> : <span class="store-app-shot-initials">{initials}</span>}
+      {shots[0] ? <img src={api.storeScreenshotUrl(props.pkg, shots[0].path, props.digest)} alt={`${props.app.title}: ${shots[0].caption ?? "screenshot"}`} loading="lazy" /> : <span class="store-app-shot-initials"><AppFace app={props.app} /></span>}
       {shots.length > 1 && <span class="store-app-shot-more" title={`${shots.length} screenshots`}>+{shots.length - 1}</span>}
     </span>
   );
@@ -481,7 +488,7 @@ function Browse(props: { q?: string; card: api.IndexCard | undefined; go: (v: St
             {liveApps.map((a) => (
               <button class="store-card" key={`${a.publisher}/${a.name}`} onClick={() => props.go({ view: "live", publisher: a.publisher, kind: "app", name: a.name })}>
                 <div class="store-card-head">
-                  <AppTile app={{ name: a.name, title: a.title ?? a.name }} />
+                  <AppTile app={{ title: a.title ?? a.name, icon: a.icon }} />
                   <div class="store-card-title">
                     <span class="store-card-name">{a.title ?? a.name}</span>
                     <span class="auto-meta">{a.publisher} · live {a.version}</span>

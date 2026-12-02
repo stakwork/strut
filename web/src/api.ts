@@ -1907,7 +1907,8 @@ export interface JobVerifyResult {
   key: string;
   /** The turn verified. */
   runId: string;
-  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job";
+  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "log-unreadable";
+  reason?: string;
   checks: Array<{ path: string; claimId: string; checkId: string; lastVerify: LastVerify }>;
   evidence: number;
   slots: number;
@@ -2147,6 +2148,9 @@ export interface AppListEntry {
   /** The peer the app lives on, for one listed through the read-through
    *  (`listPeerApps`; never on the wire). */
   peer?: string;
+  /** The box's Workers app (src/apps/workers-app.ts), listed to an admin:
+   *  what a waiting run's task opens in. */
+  workers?: true;
 }
 
 /** A page version made live with the versions it locks (plans/app-releases.md). */
@@ -2407,8 +2411,9 @@ export async function fetchAppDocument(name: string, version: string, token: str
 }
 
 /** The style variables strut's brand sets for each theme (`GET /brand`,
- *  src/brand.ts): MCP Apps standard names, handed to every hosted page. */
-export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }>;
+ *  src/brand.ts): MCP Apps standard names, handed to every hosted page; and
+ *  `scheme`, the one theme every page is shown in when the brand holds it. */
+export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }> & { scheme?: "light" | "dark" };
 
 const brandOnce: { member?: Promise<BrandStyles | null>; visitor?: Promise<BrandStyles | null> } = {};
 
@@ -2589,6 +2594,8 @@ export interface RepoInfo {
   digest: string;
   openedAt: string;
   by?: string;
+  /** The repository this one is a GitHub fork of (`owner/name`): where a Commit's pull request goes. */
+  forkOf?: string;
   /** Create repo's bare originals, offered for retirement. */
   originals?: RepoItem[];
   /** A pull's merge waits on a conflict (the commit holding the edits). */
@@ -3106,6 +3113,8 @@ export const storePackage = (pkg: string) => storeJSON<StorePackage>(`/index/pac
 /** One of a package's app screenshots, at that release (so cached for good). */
 export const storeScreenshotUrl = (pkg: string, path: string, digest: string) =>
   `${BASE}/index/packages/${pkg.split("/").map(encodeURIComponent).join("/")}/screenshot?path=${encodeURIComponent(path)}&digest=${encodeURIComponent(digest)}`;
+/** An app's `icon` (a lucide name) drawn white by the index, from strut's own lucide. */
+export const storeIconUrl = (name: string) => `${BASE}/index/icons/${encodeURIComponent(name)}`;
 export const storeConcepts = (q = "") => storeJSON<{ concepts: StoreConcept[] }>(`/index/concepts?q=${encodeURIComponent(q)}`).then((r) => r.concepts);
 export const storeConcept = (name: string) => storeJSON<StoreConceptPage>(`/index/concepts/${encodeURIComponent(name)}`);
 /** Where this index's card is served, for the link into a strut: what the
@@ -3315,6 +3324,8 @@ export interface StoreLiveItem {
   name: string;
   title?: string;
   description?: string;
+  /** An app's `icon`, a lucide name: drawn by `storeIconUrl`. */
+  icon?: string;
   version?: string;
   runs?: boolean;
   pages?: number;

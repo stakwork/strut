@@ -212,7 +212,7 @@ export function TraceRowItem(p: RowProps) {
   const gutter = clock(atOf(vr), p.startMs);
   return (
     <div
-      className={cn("absolute right-0 left-0 flex items-center rounded-md transition-colors duration-300 hover:bg-muted/40", p.current && "bg-sky-500/10")}
+      className={cn("absolute right-0 left-0 flex items-center rounded-md transition-colors duration-300 hover:bg-muted/40", p.current && "bg-primary/10")}
       style={{ top: TOP_PAD + index * ROW_H, height: ROW_H }}
       data-row={vr.type === "row" ? vr.row.kind : vr.type}
       data-replay={p.current ? "current" : undefined}
@@ -310,7 +310,7 @@ function RowContent({ vr, lane, open, onToggle, onRead, onPeek, peeking }: RowPr
             {row.reasoning > 0 && <span>{row.calls > 0 ? "· " : ""}{row.reasoning} reasoning</span>}
             {span && <span>· {span}</span>}
             {row.errors > 0 && <span className="text-destructive">· {row.errors} failed</span>}
-            {row.open && <span className="size-1.5 rounded-full bg-emerald-500 motion-safe:animate-pulse" />}
+            {row.open && <span className="size-1.5 rounded-full bg-success motion-safe:animate-pulse" />}
           </button>
         </div>
       );

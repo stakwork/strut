@@ -4,7 +4,7 @@ import { RECENT, newerDay, recentOutput } from "../context/recent.js";
 import { requireJobIndex } from "./_shared.js";
 
 /**
- * The `Jobs` page of Recent Work (plans/recent-work.md §5): this run's
+ * The `Recent Jobs` page of Recent Work (plans/recent-work.md §5): this run's
  * person's jobs, newest used first, with the repositories each checked out.
  * Never another person's, so a person with none has an empty list.
  */

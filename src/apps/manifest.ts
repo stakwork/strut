@@ -243,6 +243,12 @@ export const manifestSchema = z
      *  scope (a member's session, a person token, a peer). It hides the app;
      *  what the app may do is still its grants and its steps' own checks. */
     admin: z.boolean().optional(),
+    /** The box's WORKERS APP (./workers-app.ts): the admin's page over the
+     *  task store, where Support keeps its tables and a waiting task opens.
+     *  Honoured on an installed package's `admin: true` app, which takes
+     *  the place of `strut/workers` (strut's own until 2026-12); on any
+     *  other app it means nothing. */
+    workers: z.boolean().optional(),
     /** The entry module; its default export is the root component. */
     entry: z.string().min(1).default("src/App.tsx"),
     grants: grantsSchema.default({ workflows: [], steps: [], sqlite: false, automations: [] }),

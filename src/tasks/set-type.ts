@@ -18,7 +18,7 @@
  *   which opens only for an ACCEPTED `task/set-type` proposal on disk for
  *   that name and that input, the admin's edits included, and saves the type
  *   with that admin as `changedBy`. It grants no worker, deletes no type and
- *   changes no worker: those are a person's, in `strut/workers`.
+ *   changes no worker: those are a person's, in the Workers app.
  * - `typeCard`: the card (`describe`). It reads a type's rules, never a
  *   test: no expected answer is on it.
  */
@@ -30,7 +30,7 @@ import { answerSchemaProblem } from "./answer-schema.js";
 import { copiesRuleOf } from "./task-copies.js";
 import { attachmentRuleOf, type AttachmentRule } from "./answer-files.js";
 import { openPayProblem, openPayWarning, RuleProblem, sameJson, testRulesOf } from "./task-tests.js";
-import { DEFAULT_HOLD_HOURS, PAY_ON, type CheckRule, type CopiesRule, type GradeRule, type LimitRule, type RoundRule, type StandingRule, type TaskType, type TestRules } from "./task-store.js";
+import { DEFAULT_HOLD_HOURS, PAY_ON, type CheckRule, type CopiesRule, type GradeRule, type LimitRule, type OnGroupSubmitRule, type RoundRule, type StandingRule, type TaskType, type TestRules } from "./task-store.js";
 import {
   DEFAULT_LEASE_SECONDS,
   DEFAULT_WITHIN_HOURS,
@@ -184,6 +184,9 @@ export const typeChangeInput = z.object({
   round: z
     .preprocess(fromJsonText, z.object({ workflow: z.string().min(1) }).strict().nullable().optional())
     .describe("A ROUND type, for work one for each item of a list — each shop, each page: { workflow }, the workflow whose run makes one task of this type for each item (its `human` step of this type, in a `foreach`). Name it so the person can send a round from Workers (Send a round, the items ticked) as well as by asking in the conversation. Never with standing. null: none named."),
+  onGroupSubmit: z
+    .preprocess(fromJsonText, z.object({ workflow: z.string().min(1) }).strict().nullable().optional())
+    .describe("Workflow launched detached whenever a group of this task type transitions into `submitted`: { workflow }, receiving { type, group, status: \"submitted\", by, at }. null: none."),
   check: z
     .preprocess(fromJsonText, z.object({ step: z.string().min(1), config: z.record(z.string(), z.any()).optional() }).strict().nullable().optional())
     .describe(
@@ -263,7 +266,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "check"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -305,6 +308,9 @@ export function mergeType(
   // So is a round's workflow.
   const round = change.round === undefined ? existing?.round : change.round;
   if (round !== undefined) out.round = round;
+  // And the group-submission hook workflow.
+  const onGroupSubmit = change.onGroupSubmit === undefined ? existing?.onGroupSubmit : change.onGroupSubmit;
+  if (onGroupSubmit !== undefined) out.onGroupSubmit = onGroupSubmit;
   // And the check (§5.6.7 c): its step and config together.
   const check = change.check === undefined ? existing?.check : change.check;
   if (check !== undefined) out.check = check;
@@ -398,6 +404,7 @@ interface Planned {
   attachments?: AttachmentRule;
   standing?: StandingRule;
   round?: RoundRule;
+  onGroupSubmit?: OnGroupSubmitRule;
   check?: CheckRule;
 }
 
@@ -421,6 +428,7 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.attachments ? { attachments: t.attachments } : {}),
   ...(t.standing ? { standing: t.standing } : {}),
   ...(t.round ? { round: t.round } : {}),
+  ...(t.onGroupSubmit ? { onGroupSubmit: t.onGroupSubmit } : {}),
   ...(t.check ? { check: t.check } : {}),
 });
 
@@ -470,6 +478,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(attachments ? { attachments } : {}),
       ...(merged.standing ? { standing: merged.standing } : {}),
       ...(merged.round ? { round: merged.round } : {}),
+      ...(merged.onGroupSubmit ? { onGroupSubmit: merged.onGroupSubmit } : {}),
       ...(merged.check ? { check: merged.check } : {}),
     },
     problems,
@@ -657,6 +666,7 @@ const changeLabel: Record<string, string> = {
   copies: "copies",
   files: "photos",
   when: "when",
+  onGroupSubmit: "on group submit",
   check: "checked when handed in",
 };
 
@@ -706,6 +716,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     }
     if (!problems.attachments && !sameJson(before.attachments, after.attachments)) line("files", filesWords(before.attachments) || "none", filesWords(after.attachments) || "none");
     if (before.standing?.workflow !== after.standing?.workflow || before.round?.workflow !== after.round?.workflow) line("when", whenWords(before), whenWords(after));
+    if (before.onGroupSubmit?.workflow !== after.onGroupSubmit?.workflow) line("onGroupSubmit", before.onGroupSubmit?.workflow ?? "none", after.onGroupSubmit?.workflow ?? "none");
     if (!sameJson(before.check ?? null, after.check ?? null)) line("check", checkWords(before.check) || "not checked", checkWords(after.check) || "not checked");
   }
   const shapeChanged = !!before && after.answer !== undefined && !sameJson(before.answer, after.answer);
@@ -728,6 +739,9 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
         ? `One for each item, when you send a round: from Workers (Send a round), or by asking here. The workflow ${after.round.workflow} makes them.`
         : "When a workflow sends one out: one for each thing it asks about.",
   });
+  if (after.onGroupSubmit) {
+    fields.push({ label: "On group submit", value: `Runs the workflow ${after.onGroupSubmit.workflow} when a group is submitted.` });
+  }
   // §5.6.7 c: what an answer must pass before it is accepted, and so paid,
   // in the person's words: shown when there is a check or pay, else under
   // Details.
@@ -781,7 +795,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     value: !existing
       ? after.open
         ? "none yet: anyone signed in holds it from their first ask"
-        : "none yet: you give it to each worker in Workers (strut/workers)"
+        : "none yet: you give it to each worker in the Workers app"
       : workers === undefined
         ? "not counted on this server"
         : `${workers} hold it`,

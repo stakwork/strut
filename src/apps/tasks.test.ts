@@ -22,12 +22,13 @@ import { kitForTests } from "../test-util/app-kit.js";
 import { jpeg, publicAppToken, setEnv, sphinxSignIn, stepCall } from "../test-util/public-door.js";
 import { treeHash } from "../version.js";
 import { TASKS_APP, TASKS_DIR, seedTasksApp } from "./tasks-seed.js";
+import { installWorkersPackage } from "../test-util/workers-package.js";
 
 const KEY = "worker-app-key";
 const admin = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const quiet = { serveUi: false, enableChat: false, enableMcp: true, scheduler: false, autoResume: false, wakeDelayMs: 0 } as const;
-const seedsOff = { jamie: false, knowledge: false, earnings: false, workersApp: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false } as const;
+const seedsOff = { jamie: false, knowledge: false, earnings: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false } as const;
 
 /** The open-ended task: a photo of a nutrition label, checked only for being there. */
 const LABELS = `name: label-photos
@@ -132,7 +133,7 @@ describe("strut/tasks: the worker app every server has", () => {
     const stats = await staff("GET", "/tasks/stats?type=label-photo");
     assert.equal(stats["types"][0].appProblem, undefined, JSON.stringify(stats["types"][0]));
 
-    // ── An admin puts Tasks online from strut/workers (POST /tasks/online), as the
+    // ── An admin puts Tasks online from the Workers app (POST /tasks/online), as the
     // Public view tab saves it with nothing unticked; a worker signs in with Sphinx.
     assert.deepEqual(await staff("POST", "/tasks/online", {}), { app: TASKS_APP, public: true });
     const surface = (await staff("GET", "/public-view"))["surface"] as { apps: Array<{ name: string }>; steps: string[] };
@@ -240,5 +241,24 @@ describe("strut/tasks: the worker app every server has", () => {
     assert.deepEqual([row(retake).earned?.msat, row(retake).review?.verdict], [4000, "ok"]);
     const [refused] = await strut.tasks.capability.list({ type: "page-photo", review: "rejected" });
     assert.equal(refused!.leases[0]!.review?.by, "workflow:page-photos", "staff see whose verdict it was");
+  });
+});
+
+describe("Tasks in the app list: on a box with a Workers app alone", () => {
+  it("seeded either way, it is listed once a Workers app is installed, and left out before", async () => {
+    const restore = setEnv({ STRUT_API_KEY: KEY, STRUT_PEER_KEY: undefined });
+    const root = await mkdtemp(join(tmpdir(), "strut-tasks-listed-"));
+    const strut = await createStrut({ ...quiet, ...seedsOff, workspace: new WorkspaceManager(join(root, "ws")), kit: await kitForTests() });
+    try {
+      const names = async () => ((await (await strut.app.request("/apps", { headers: admin })).json()) as { apps: Array<{ name: string }> }).apps.map((a) => a.name);
+      assert.ok(await strut.apps.get(TASKS_APP), "seeded, and served, as before");
+      assert.ok(!(await names()).includes(TASKS_APP), "no workforce here: not listed");
+      await installWorkersPackage((path, init) => strut.app.request(path, init), { authorization: `Bearer ${KEY}` });
+      assert.ok((await names()).includes(TASKS_APP), "a Workers app: listed");
+    } finally {
+      await strut.close?.();
+      restore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

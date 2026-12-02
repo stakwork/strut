@@ -92,7 +92,7 @@ import { buildLedger, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
-import { checkRunKey, localRuns, stepTypeOfRunKey, type RunStore } from "./store.js";
+import { RunLogUnreadableError, checkRunKey, localRuns, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import { bootEnv } from "./env.js";
 import { executedWorkflowHash } from "./journal.js";
@@ -434,7 +434,9 @@ export interface VerifyResult {
   key: string;
   runId: string;
   /** The whole pass was a no-op, and why. */
-  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job";
+  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "log-unreadable";
+  /** Why, for `log-unreadable`. */
+  reason?: string;
   /** Subjects the run observed that carry claims. */
   subjects: SubjectRef[];
   checks: VerifiedCheck[];
@@ -1032,7 +1034,14 @@ export function createVerifier(deps: VerifierDeps) {
 
   async function runPass(key: string, runId: string, explicit: boolean): Promise<VerifyResult> {
     const pass = newPass(key, runId, explicit);
-    const events = await runsFor(explicit).getRunEvents(key, runId);
+    let events: RunEvent[];
+    try {
+      events = await runsFor(explicit).getRunEvents(key, runId);
+    } catch (err) {
+      if (!(err instanceof RunLogUnreadableError)) throw err;
+      console.warn(`[verify] ${key}/${runId}: ${err.message}`);
+      return { ...pass.result, skipped: "log-unreadable", reason: err.message };
+    }
     const launch = events.find((e) => e.type === "run.start");
     if (!launch) return { ...pass.result, skipped: "unknown-run" };
     if (launch.origin === "verify" || key.startsWith("check:")) return { ...pass.result, skipped: "verify-origin" };
@@ -1229,7 +1238,14 @@ export function createVerifier(deps: VerifierDeps) {
     const promise = (async (): Promise<JobVerifyResult> => {
       const pass = newPass(key, turn, true);
       pass.explicitJob = true;
-      const events = await store.getRunEvents(key, turn);
+      let events: RunEvent[];
+      try {
+        events = await store.getRunEvents(key, turn);
+      } catch (err) {
+        if (!(err instanceof RunLogUnreadableError)) throw err;
+        console.warn(`[verify] ${key}/${turn}: ${err.message}`);
+        return { ...noop(turn, key, "log-unreadable", (await jobLedger(job, { known: true })) ?? []), reason: err.message };
+      }
       const launch = events.find((e) => e.type === "run.start");
       pass.principal = launch?.principal;
       pass.budgetJob = launch?.budgetJob ?? launch?.job ?? job;
@@ -1353,7 +1369,13 @@ export function createVerifier(deps: VerifierDeps) {
       subject ??= { kind: "job", id: input.job };
     }
     if (!name) return { error: "name (the run's workflow, or `step:<type>`) or job is required" };
-    const events = await store.getRunEvents(name, input.runId);
+    let events: RunEvent[];
+    try {
+      events = await store.getRunEvents(name, input.runId);
+    } catch (err) {
+      if (!(err instanceof RunLogUnreadableError)) throw err;
+      return { error: `run ${input.runId} of "${name}": ${err.message}` };
+    }
     if (events.length === 0) return { error: `run ${input.runId} of "${name}" not found` };
     const launch = events.find((e) => e.type === "run.start");
     if (launch?.origin === "verify") return { error: "that is a check run — cite the run it verified" };

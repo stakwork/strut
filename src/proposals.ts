@@ -11,6 +11,7 @@ import { bindGraph } from "./graph-writes.js";
 import { bindBranch, type BranchesCapability } from "./branches.js";
 import { inOwnSandbox } from "./shell.js";
 import type { Scope } from "./auth.js";
+import { hostOfSession } from "./session-store.js";
 import { buildCard, type ProposalCard } from "./proposal-card.js";
 import { fenceRefused } from "./packages/fence.js";
 
@@ -118,8 +119,9 @@ export interface ProposalFilter {
   /** Only what this request may see in a list (`visibleTo`), applied on
    *  the index before `limit` and before any file is read. `admin`: strut's
    *  own page's viewer is an admin here, so they also see what no
-   *  conversation made (`pageSees`). */
-  viewer?: { scope: Scope; actor?: string; admin?: boolean };
+   *  conversation made (`pageSees`). `host`: a host key's name, whose own
+   *  conversations' proposals it sees. */
+  viewer?: { scope: Scope; actor?: string; admin?: boolean; host?: string };
   /** At most this many, newest first. Every match by default: a caller
    *  without a narrow filter (a job, a run, a thread) passes one, since
    *  each proposal returned is a file read. */
@@ -150,12 +152,21 @@ export function proposalUrl(id: string): string {
  *  carries its input, its `step.end` the proposal's id — and every job's
  *  files by id; the id is 72 random bits and the lists stay own-only, so "by
  *  id" means someone showed it to you, as with a job. Deciding stays the
- *  proposer's (`decideProposal`). */
-export function visibleTo(scope: Scope, actor: string | undefined, p: Pick<Proposal, "by">, opts: { byId?: boolean } = {}): boolean {
+ *  proposer's (`decideProposal`).
+ *
+ *  A HOST key (`host`, the host's name in `opts.host`) sees the proposals
+ *  made in its OWN conversations (`host/<name>/…`), by id and in a list
+ *  alike: the ones it already decides as their person, whose briefs its
+ *  turns already carry. It follows them to tell its people how one ended,
+ *  wherever it was decided: by a reply, in Peel or in the Jamie app
+ *  (stakwork/peel docs/box-proposals.md §3). Another host's, a person's or
+ *  one with no thread it never sees. */
+export function visibleTo(scope: Scope, actor: string | undefined, p: Pick<Proposal, "by">, opts: { byId?: boolean; host?: string | undefined } = {}): boolean {
   if (scope === "full") return true;
+  const thread = threadOf(p);
+  if (scope === "host") return !!opts.host && !!thread && hostOfSession(thread) === opts.host;
   if (scope !== "peer:person") return false;
   if (opts.byId) return true;
-  const thread = p.by.conversation ?? p.by.session;
   return !!actor && p.by.actor === actor && !!thread && (thread === actor || thread.startsWith(`${actor}/`));
 }
 
@@ -174,11 +185,13 @@ export function pageSees(p: Pick<Proposal, "by">, viewer: { actor?: string; admi
 /** A list's viewer check (`ProposalFilter.viewer`): `visibleTo`, and for an
  *  admin on strut's own page what no conversation made. */
 function seesInList(viewer: NonNullable<ProposalFilter["viewer"]>, p: Pick<Proposal, "by">): boolean {
-  return visibleTo(viewer.scope, viewer.actor, p) || (viewer.admin === true && !threadOf(p));
+  return visibleTo(viewer.scope, viewer.actor, p, { host: viewer.host }) || (viewer.admin === true && !threadOf(p));
 }
 
 /** The thread a proposal shows in (`visibleTo`): its conversation, else its session. */
-const threadOf = (p: Pick<Proposal, "by">) => p.by.conversation ?? p.by.session;
+function threadOf(p: Pick<Proposal, "by">): string | undefined {
+  return p.by.conversation ?? p.by.session;
+}
 
 export function briefOf(p: Proposal): ProposalBrief {
   return {
@@ -357,7 +370,7 @@ async function updateProposal(root: string, id: string, edit: (p: Proposal) => v
 
 export function listProposals(root: string, filter: ProposalFilter = {}): Promise<Proposal[]> {
   const { viewer } = filter;
-  const key = `${root}\0${JSON.stringify([filter.job, filter.session, filter.thread, filter.step, filter.workflow, filter.runId, filter.status, filter.reported, viewer?.scope, viewer?.actor, viewer?.admin, filter.limit])}`;
+  const key = `${root}\0${JSON.stringify([filter.job, filter.session, filter.thread, filter.step, filter.workflow, filter.runId, filter.status, filter.reported, viewer?.scope, viewer?.actor, viewer?.admin, viewer?.host, filter.limit])}`;
   let p = inflight.get(key);
   if (!p) {
     p = runList(root, filter).finally(() => {
@@ -786,8 +799,8 @@ export async function decideProposal(root: string, id: string, decision: Decisio
   return { status: 200, body: p };
 }
 
-/** The step run once, outside any run: the bag (secrets bound to the
- *  proposing run's principal), the registry, the job, the decider as actor. */
+/** The step run once, outside any run: the bag (secrets and peers bound to
+ *  the proposing run's principal), the registry, the job, the decider as actor. */
 async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: string | undefined, deps: DecideDeps): Promise<unknown> {
   const all = (deps.services ?? {}) as Record<string, unknown>;
   // Made on a Concept branch: applied on it, while it exists (src/branches.ts).
@@ -795,11 +808,16 @@ async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: s
     throw new Error(`no_branch: this proposal was made on Concept branch "${p.by.branch}", which is gone — nothing applied`);
   }
   const bag = p.by.branch ? bindBranch(all, p.by.branch) : all;
-  const secrets = bag["secrets"] as { forPrincipal?: (principal: string) => unknown } | undefined;
+  // The proposer's secrets, and their own token for a peer (src/peers.ts).
+  const person: Record<string, unknown> = {};
+  for (const name of ["secrets", "peers"]) {
+    const cap = bag[name] as { forPrincipal?: (principal: string) => unknown } | undefined;
+    if (p.by.principal && cap?.forPrincipal) person[name] = cap.forPrincipal(p.by.principal);
+  }
   // Its graph writes are heard like a run's (plans/live-feeds.md §2): the
   // proposing job's host reads the canvas again when a person's yes lands.
   const { services: bound, reporter } = bindGraph(
-    p.by.principal && secrets?.forPrincipal ? { ...bag, secrets: secrets.forPrincipal(p.by.principal) } : bag,
+    Object.keys(person).length ? { ...bag, ...person } : bag,
     { id: `proposal:${p.id}`, ...(p.by.job ? { job: p.by.job } : {}), ...(by ? { actor: by } : {}) },
   );
   const mcp = deps.mcpOf ? await deps.mcpOf(p.by.workflow, p.by.runId).catch(() => null) : null;
