@@ -96,6 +96,7 @@ import {
   TASK_LIST_MAX,
   STATS_WINDOWS,
   TEST_KINDS,
+  TEST_STATUSES,
   VERDICTS,
   PAY_ON,
   answersOf,
@@ -135,6 +136,7 @@ import {
   type TestKind,
   type TestRecord,
   type TestRules,
+  type TestStatus,
   type LimitRule,
 } from "./task-store.js";
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
@@ -629,6 +631,7 @@ export type TestView = TestRecord & TestCounts & { missing?: string[] };
 export interface TestInput {
   type: string;
   kind?: TestKind;
+  status?: TestStatus;
   show?: unknown;
   /** The paths to come (`PUT /tasks/tests/:id/files/<path>`). */
   files?: string[];
@@ -642,7 +645,7 @@ export interface TestInput {
  *  capability's — the one place, with the grader, an expected answer is
  *  read. */
 export interface TestAuthoring {
-  list(q?: { type?: string; retired?: boolean; kind?: TestKind }): Promise<TestView[]>;
+  list(q?: { type?: string; retired?: boolean; kind?: TestKind; status?: TestStatus }): Promise<TestView[]>;
   /** The test with each instance served: who, the answer, the grade and
    *  what the grader said. */
   get(id: string): Promise<{ test: TestView; instances: TestInstance[] } | undefined>;
@@ -650,9 +653,13 @@ export interface TestAuthoring {
   /** From a real task: its `show`, its files copied, and its accepted
    *  answer as `expected` unless one is given. Its worker is never served
    *  it. */
-  fromTask(task: string, o?: { expected?: unknown; grade?: GradeRule; kind?: TestKind; explain?: LocalText | null }, by?: string): Promise<TestView>;
+  fromTask(task: string, o?: { expected?: unknown; grade?: GradeRule; kind?: TestKind; status?: TestStatus; explain?: LocalText | null }, by?: string): Promise<TestView>;
   /** Only before it is first served (`in_use` after, ruling 8). */
   update(id: string, change: TestChange): Promise<TestView>;
+  /** Approve a draft (or unserved) test as `check` or `practice`, with optional
+   *  `explain`. Idempotent when already approved with the same kind; refuses
+   *  retired tests. */
+  approve(id: string, o: { kind: TestKind; explain?: LocalText | null }): Promise<TestView>;
   /** One listed file's bytes; the test is ready once every one is there. */
   putFile(id: string, path: string, bytes: Uint8Array): Promise<TestView>;
   /** Never served again; kept for the grades that name it. */
@@ -835,6 +842,10 @@ export interface TasksCapability {
    *  of `(type, group)` between `open` and `submitted` (never to or from
    *  `done`: `group_done`). Records `by: "workflow:<name>"`. */
   groupStatus?(input: GroupStatusInput, o: { control?: RunControl }): Promise<GroupStatusResult>;
+  /** The `task/propose-test` step's: a workflow run creates a `status: "draft"`
+   *  test (copying any listed files into `testFiles`, validating `expected`
+   *  against the type's answer schema, and omitting `expected` from the result). */
+  proposeTest?(input: ProposeTestInput, o?: { control?: RunControl }): Promise<ProposeTestResult>;
 
   // The worker's. `actor` is the caller's own (rule 5); `app`, the calling
   // app's name, when the call comes from one: a lease of a type another app
@@ -1035,7 +1046,26 @@ export type HumanTasksCapability = Pick<TasksCapability, "ensure"> & {
   reply?: TasksCapability["reply"];
   /** Strut's own store's; a host's may have none (`task/group-status` refuses). */
   groupStatus?: TasksCapability["groupStatus"];
+  /** Strut's own store's; a host's may have none (`task/propose-test` refuses). */
+  proposeTest?: TasksCapability["proposeTest"];
 };
+
+/** What `task/propose-test` hands the store: a draft test proposed by a workflow run. */
+export interface ProposeTestInput {
+  type: string;
+  show?: unknown;
+  expected: unknown;
+  explain?: LocalText | null;
+  files?: Array<{ path: string; bytes: Uint8Array }>;
+  kind?: TestKind;
+  grade?: GradeRule;
+}
+
+/** What `task/propose-test` answers: the created draft test without `expected`
+ *  so expected answers never reach a workflow run's event log. */
+export interface ProposeTestResult {
+  test: Omit<TestView, "expected">;
+}
 
 /** What `task/reply` hands the store: the task, and what its workers see. */
 export interface ReplyInput {
@@ -1984,6 +2014,46 @@ export function createTasks(deps: TasksDeps): TasksService {
       return { type, group, status: g.status as NonStaffGroupStatus, statusAt: g.statusAt!, statusBy: g.statusBy!, ...(g.why ? { why: g.why } : {}) };
     },
 
+    async proposeTest(input, o) {
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "a proposed test is { type, show?, expected, explain?, files?, kind?, grade? }");
+      const type = need("type", input.type);
+      const testKind = testKindOk(input.kind);
+      const rawFiles = input.files ?? [];
+      const paths = filesOf(rawFiles.map((f) => f.path));
+      if (paths.length && !deps.testFiles) throw new TaskError("bad_request", "this server keeps no test files: a proposed test here lists none");
+      for (const f of rawFiles) fileOk(f.bytes, f.path);
+      const show = showOk(input.show ?? null);
+      const explain = explainOk(input.explain);
+      const grade = input.grade === undefined ? undefined : ruled(() => gradeRuleOf(input.grade, graderProblem));
+      const s = await stores();
+      const kind = await s.tasks.type(type);
+      if (!kind) throw new TaskError("unknown_type", `no task type ${type} here`);
+      const expected = expectedOk(kind, input.expected);
+      const id = randomId();
+      for (let i = 0; i < rawFiles.length; i++) {
+        await deps.testFiles!.put(id, paths[i]!, rawFiles[i]!.bytes);
+      }
+      const run = runLineage(o?.control)[0];
+      const by = run ? `${RUN_REVIEWER_PREFIX}${run.workflow}` : undefined;
+      const x = await s.tasks.putTest({
+        id,
+        type,
+        kind: testKind,
+        status: "draft",
+        show,
+        files: paths,
+        expected,
+        ...(explain !== undefined ? { explain } : {}),
+        ...(grade ? { grade } : {}),
+        ready: true,
+        created: now(),
+        ...(by === undefined ? {} : { createdBy: by }),
+      });
+      const view = (await testViews(s, [x]))[0]!;
+      const { expected: _expected, ...safe } = view;
+      return { test: safe };
+    },
+
     async next(actor, o = {}) {
       count(actor);
       const wait = o.wait ?? 0;
@@ -2115,7 +2185,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       }
       // §7.6: a copies task's last answer, decided here (`equal`), or by a
       // step in the queue; any other copy's answer waits for the rest.
-      else if (r.decision) decided(settled, r.answers ?? [], r.decision);
+      else if (r.decision) await decided(settled, r.answers ?? [], r.decision);
       else if (r.answers) queueDecide(settled.id);
       // §5.7: no run waits on a standing task: its answer starts one.
       else if (settled.standing) await launchStanding(s, settled);
@@ -2763,6 +2833,9 @@ export function createTasks(deps: TasksDeps): TasksService {
     // §7.5: a rejection counts against standing as a failed test does, so
     // the check runs as after a grade; `ok` takes it out of the window.
     if (o.verdict === "rejected" && kind?.tests) await standingCheck(s, l.worker, kind);
+    // Auto-harvest: when enabled, marking a real task's answer ok creates a
+    // draft test from it (deduped by fromTask; errors logged, never fatal).
+    if (o.verdict === "ok" && kind?.tests?.harvest) await harvestFromTask(s, t, kind, l.answer, o.by);
     return { task: t.id, worker: l.worker, lease: l.id, review: leaseReview(row, until, at), ...(earning ? { earning: leaseEarning(earning) } : {}) };
   };
 
@@ -2942,11 +3015,11 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (closing) return;
     const decision = decideCopies(groups, rule, t.copies);
     const after = await s.tasks.decide({ task: id, copies: t.copies, decision, now: now() });
-    if (after) decided(after, answers, decision);
+    if (after) await decided(after, answers, decision);
   };
   /** A decision landed: one more worker is wanted, or the task left `open`
    *  — its run wakes, and `onAgreed` hears it (§7.9). */
-  const decided = (t: TaskRecord, answers: Lease[], d: CopiesDecision) => {
+  const decided = async (t: TaskRecord, answers: Lease[], d: CopiesDecision) => {
     if (d.outcome === "more") {
       wakeFor(t.type);
       return;
@@ -2964,6 +3037,17 @@ export function createTasks(deps: TasksDeps): TasksService {
         fn(agreed);
       } catch (err) {
         console.error(`[tasks] an agreed listener threw:`, err);
+      }
+    }
+    // Auto-harvest: unanimous copies agreement creates a draft test from the
+    // task (deduped by fromTask; errors logged, never fatal).
+    if (d.outcome === "agreed" && d.agrees.length > 0 && d.agrees.every(Boolean)) {
+      try {
+        const s = await stores();
+        const kind = await s.tasks.type(t.type);
+        if (kind?.tests?.harvest) await harvestFromTask(s, t, kind, t.answer);
+      } catch (err) {
+        console.error(`[tasks] auto-harvest on unanimous copies for task ${t.id} failed:`, err);
       }
     }
   };
@@ -3110,6 +3194,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     async create(input, by) {
       const type = need("type", input?.type);
       const testKind = testKindOk(input.kind);
+      const status = testStatusOk(input.status);
       const files = filesOf(input.files);
       if (files.length && !deps.testFiles) throw new TaskError("bad_request", "this server keeps no test files: a test here lists none");
       const show = showOk(input.show ?? null);
@@ -3123,6 +3208,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         id: randomId(),
         type,
         kind: testKind,
+        status,
         show,
         files,
         expected,
@@ -3132,8 +3218,8 @@ export function createTasks(deps: TasksDeps): TasksService {
         created: now(),
         ...(by === undefined ? {} : { createdBy: by }),
       });
-      // A ready test may be what a qualifying or practicing worker waits for.
-      if (x.ready) wakeFor(type);
+      // A ready approved test may be what a qualifying or practicing worker waits for.
+      if (x.ready && x.status === "approved") wakeFor(type);
       return (await testViews(s, [x]))[0]!;
     },
     async fromTask(taskId, o = {}, by) {
@@ -3147,6 +3233,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         throw new TaskError("bad_request", `task ${t.id} was ${t.status}, with no accepted answer: say what is expected`);
       }
       const testKind = testKindOk(o.kind);
+      const status = testStatusOk(o.status);
       const explain = explainOk(o.explain);
       const expected = expectedOk(kind, o.expected === undefined ? t.answer : o.expected);
       const grade = o.grade === undefined ? undefined : ruled(() => gradeRuleOf(o.grade, graderProblem));
@@ -3166,6 +3253,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         id,
         type: t.type,
         kind: testKind,
+        status,
         show: t.show,
         files: t.files,
         expected,
@@ -3177,7 +3265,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         created: now(),
         ...(by === undefined ? {} : { createdBy: by }),
       });
-      if (x.ready) wakeFor(x.type);
+      if (x.ready && x.status === "approved") wakeFor(x.type);
       return (await testViews(s, [x]))[0]!;
     },
     async update(id, change = {}) {
@@ -3186,6 +3274,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const kind = await s.tasks.type(x.type);
       const next: TestChange = {};
       if (change.kind !== undefined) next.kind = testKindOk(change.kind);
+      if (change.status !== undefined) next.status = testStatusOk(change.status);
       if (change.show !== undefined) next.show = showOk(change.show);
       if (change.expected !== undefined) {
         if (!kind) throw new TaskError("unknown_type", `task type ${x.type} is gone`);
@@ -3200,7 +3289,26 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (out === "in_use") {
         throw new TaskError("in_use", `test ${id} was served or retired: a served test is never edited, so every grade was against what its worker saw — retire it and make it again`);
       }
-      return (await testViews(s, [(await s.tasks.test(x.id))!]))[0]!;
+      const updated = (await s.tasks.test(x.id))!;
+      if (updated.ready && updated.status === "approved" && x.status !== "approved") wakeFor(updated.type);
+      return (await testViews(s, [updated]))[0]!;
+    },
+    async approve(id, o) {
+      if (!o || typeof o !== "object") throw new TaskError("bad_request", "approve is { kind, explain? }");
+      if (o.kind === undefined) throw new TaskError("bad_request", 'kind is "check" or "practice"');
+      const testKind = testKindOk(o.kind);
+      const explain = o.explain === null ? null : o.explain === undefined ? undefined : (explainOk(o.explain) ?? null);
+      const s = await stores();
+      const x = await testOf(s, id);
+      const out = await s.tasks.approveTest(x.id, { kind: testKind, ...(explain !== undefined ? { explain } : {}) });
+      if (out === "missing") throw new TaskError("unknown_test", `no test ${id}`);
+      if (out === "retired") throw new TaskError("in_use", `test ${id} is retired and cannot be approved`);
+      if (out === "in_use") {
+        throw new TaskError("in_use", `test ${id} was already served: retire it and make another to change its kind or explain`);
+      }
+      const updated = (await s.tasks.test(x.id))!;
+      if (updated.ready && updated.status === "approved") wakeFor(updated.type);
+      return (await testViews(s, [updated]))[0]!;
     },
     async putFile(id, path, bytes) {
       const s = await stores();
@@ -3210,7 +3318,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (!deps.testFiles) throw new TaskError("bad_request", "this server keeps no test files");
       fileOk(bytes, path);
       await deps.testFiles.put(x.id, path, bytes);
-      if (!x.ready && !(await missingFiles(x)).length && (await s.tasks.readyTest(x.id))) wakeFor(x.type);
+      if (!x.ready && !(await missingFiles(x)).length && (await s.tasks.readyTest(x.id)) && x.status === "approved") wakeFor(x.type);
       return (await testViews(s, [(await s.tasks.test(x.id))!]))[0]!;
     },
     async retire(id, by) {
@@ -3219,6 +3327,18 @@ export function createTasks(deps: TasksDeps): TasksService {
       const x = (await s.tasks.retireTest(id, by, now()))!;
       return (await testViews(s, [x]))[0]!;
     },
+  };
+  /** Auto-harvest a draft test from a real task (deduped by `fromTask`; errors
+   *  are logged and never fail review or task settlement). */
+  const harvestFromTask = async (s: TaskStores, t: TaskRecord, kind: TaskType, expected: unknown, by?: string): Promise<void> => {
+    if (!kind.tests?.harvest || t.test !== undefined) return;
+    try {
+      const existing = await s.tasks.tests({ fromTask: t.id });
+      if (existing.length > 0) return;
+      await tests.fromTask(t.id, { expected, status: "draft" }, by);
+    } catch (err) {
+      console.error(`[tasks] auto-harvest from task ${t.id} failed:`, err);
+    }
   };
 
   const sweep = async () => {
@@ -3290,7 +3410,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       return types.map((t) => t.name);
     },
     capability: frozen,
-    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus }),
+    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, proposeTest: frozen.proposeTest }),
     worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, history: frozen.history, groupSubmit: frozen.groupSubmit, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
@@ -3449,6 +3569,14 @@ function testKindOk(v: unknown): TestKind {
     throw new TaskError("bad_request", `kind is ${TEST_KINDS.map((k) => JSON.stringify(k)).join(" or ")}`);
   }
   return v as TestKind;
+}
+
+function testStatusOk(v: unknown): TestStatus {
+  if (v === undefined) return "approved";
+  if (typeof v !== "string" || !(TEST_STATUSES as readonly string[]).includes(v)) {
+    throw new TaskError("bad_request", `status is ${TEST_STATUSES.map((s) => JSON.stringify(s)).join(" or ")}`);
+  }
+  return v as TestStatus;
 }
 
 /** A type's title, trimmed: a string, or a map of language → string (each

@@ -58,6 +58,9 @@ export function testRulesOf(raw: unknown, graderProblem: (step: string) => strin
   if (typeof r.gradeCapUsd !== "number" || !Number.isFinite(r.gradeCapUsd) || r.gradeCapUsd <= 0 || r.gradeCapUsd > GRADE_CAP_USD_MAX) {
     throw new RuleProblem("bad_request", `tests.gradeCapUsd is dollars above 0, at most ${GRADE_CAP_USD_MAX}`);
   }
+  if (typeof r.harvest !== "boolean") {
+    throw new RuleProblem("bad_request", "tests.harvest is true or false");
+  }
   return { ...r, grade: gradeRuleOf(r.grade, graderProblem) };
 }
 

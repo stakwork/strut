@@ -163,7 +163,7 @@ export const typeChangeInput = z.object({
         .optional()
         .superRefine((v, c) => ruleIssue(c, () => testRulesOf(v, shapeOnly))),
     )
-    .describe("Test tasks mixed among its tasks to qualify and score workers: { rate, newRate, newTasks, qualify, window, minGraded, threshold, grade, gradeCapUsd }, merged over the type's own (or the defaults); null turns them off. The tests themselves are an admin's, in strut/workers."),
+    .describe("Test tasks mixed among its tasks to qualify and score workers: { rate, newRate, newTasks, practice, qualify, window, minGraded, threshold, grade, gradeCapUsd, harvest }, merged over the type's own (or the defaults); null turns them off. The tests themselves are an admin's, in strut/workers."),
   copies: z
     .preprocess(
       fromJsonText,
@@ -579,7 +579,8 @@ export function testsText(r: TestRules | undefined): string {
     `${r.practice ? `${plural(r.practice, "practice test")} before qualifying; ` : ""}` +
     `${r.qualify ? `${plural(r.qualify, "test")} to qualify before any real task` : "no qualifying"}; ` +
     `a grant is revoked under ${pct(r.threshold)} passed of the last ${r.window} graded, read once ${r.minGraded} are; ` +
-    `graded by ${gradeText(r.grade)}${r.grade === "equal" ? "" : `, at most ${usdText(r.gradeCapUsd)} a grading`}`
+    `graded by ${gradeText(r.grade)}${r.grade === "equal" ? "" : `, at most ${usdText(r.gradeCapUsd)} a grading`}` +
+    `${r.harvest ? "; auto-harvests drafts on ok or unanimous copies" : ""}`
   );
 }
 

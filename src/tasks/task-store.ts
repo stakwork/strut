@@ -58,6 +58,8 @@ export const GRADE_RESULTS = ["pass", "fail", "error"] as const;
 export type GradeResult = (typeof GRADE_RESULTS)[number];
 export const TEST_KINDS = ["check", "practice"] as const;
 export type TestKind = (typeof TEST_KINDS)[number];
+export const TEST_STATUSES = ["approved", "draft"] as const;
+export type TestStatus = (typeof TEST_STATUSES)[number];
 
 /** A task type's test rules (§7.2, §7.5, §7.8): on when the type has them.
  *  Saved whole, every field set (`DEFAULT_TEST_RULES` fills what staff
@@ -85,6 +87,9 @@ export interface TestRules {
   grade: GradeRule;
   /** A step grader's cost cap, dollars a grading. */
   gradeCapUsd: number;
+  /** Auto-create a draft test when staff marks a real task ok or a copies
+   *  task settles with unanimous agreement (default false). */
+  harvest: boolean;
 }
 
 /** A task type's copies rule (§7.6, §7.8): on when the type has it, saved
@@ -132,6 +137,7 @@ export const DEFAULT_TEST_RULES: Readonly<TestRules> = Object.freeze({
   threshold: 0.8,
   grade: "equal",
   gradeCapUsd: 0.05,
+  harvest: false,
 });
 
 /** A standing type's rule (§5.7): the workflow each answer launches. */
@@ -504,6 +510,9 @@ export interface TestRecord {
    *  counts toward standing). `practice`: unpaid, repeatable learning test
    *  excluded from standing, limits, and `readyTests`. */
   kind: TestKind;
+  /** `approved`: eligible to be served and counted in `readyTests`.
+   *  `draft`: awaiting staff approval — never served or counted in `readyTests`. */
+  status: TestStatus;
   /** What an instance shows, and the files it lists (under the test's own
    *  folder). */
   show: unknown;
@@ -530,12 +539,13 @@ export interface TestRecord {
   served: number;
 }
 
-export type NewTest = Omit<TestRecord, "served" | "retired" | "retiredBy" | "kind"> & { kind?: TestKind };
+export type NewTest = Omit<TestRecord, "served" | "retired" | "retiredBy" | "kind" | "status"> & { kind?: TestKind; status?: TestStatus };
 
 /** A test's change before it is first served (§7.1); `grade: null` is the
  *  type's again, `explain: null` clears the explanation. */
 export interface TestChange {
   kind?: TestKind;
+  status?: TestStatus;
   show?: unknown;
   expected?: unknown;
   explain?: LocalText | null;
@@ -790,16 +800,18 @@ export interface TaskStore {
 
   putTest(t: NewTest): Promise<TestRecord>;
   test(id: string): Promise<TestRecord | undefined>;
-  /** Oldest first; of one type, retired or not, or one kind, when asked. */
-  tests(q?: { type?: string; retired?: boolean; kind?: TestKind }): Promise<TestRecord[]>;
+  /** Oldest first; of one type, retired or not, kind, status, or source task, when asked. */
+  tests(q?: { type?: string; retired?: boolean; kind?: TestKind; status?: TestStatus; fromTask?: string }): Promise<TestRecord[]>;
   /** Only before it was first served and while not retired. */
   editTest(id: string, change: TestChange): Promise<"edited" | "missing" | "in_use">;
+  /** Approve a draft (or unserved) test as check or practice; idempotent when already approved with the same kind and no explain change; refuses retired tests. */
+  approveTest(id: string, change: { kind: TestKind; explain?: LocalText | null }): Promise<"approved" | "missing" | "retired" | "in_use">;
   /** Marks it ready; true when it was not. */
   readyTest(id: string): Promise<boolean>;
   retireTest(id: string, by: string | undefined, at: number): Promise<TestRecord | undefined>;
   /** Every live test of `type` retired: how many. */
   retireTestsOf(type: string, by: string | undefined, at: number): Promise<number>;
-  /** Ready, unretired tests of `type` and `kind` (default `"check"`). */
+  /** Approved, ready, unretired tests of `type` and `kind` (default `"check"`). */
   readyTests(type: string, kind?: TestKind): Promise<number>;
   testCounts(ids: string[]): Promise<Record<string, TestCounts>>;
   /** Newest first. */
@@ -1257,11 +1269,22 @@ export class MemoryTaskStore implements TaskStore {
     const kind = this.kinds.get(o.type);
     if (!kind?.enabled) return undefined;
     const testKind: TestKind = o.kind ?? "check";
+    // Never one made from a task this worker answered: with copies, any of
+    // its answers (§7.6). Applies to both check and practice tests.
+    const answered = new Set([...this.leases.values()].filter((l) => l.worker === o.worker && l.status === "submitted").map((l) => l.task));
+    const eligible = (x: TestRecord) =>
+      x.type === o.type &&
+      x.kind === testKind &&
+      x.status === "approved" &&
+      x.ready &&
+      x.retired === undefined &&
+      x.fromWorker !== o.worker &&
+      !(x.fromTask !== undefined && answered.has(x.fromTask));
     let test: TestRecord;
     if (testKind === "practice") {
       // Practice tests are repeatable: least-recently-served first for this
       // worker (never-served first), ties broken by overall served count then pick.
-      const open = [...this.testRows.values()].filter((x) => x.type === o.type && x.kind === "practice" && x.ready && x.retired === undefined);
+      const open = [...this.testRows.values()].filter(eligible);
       if (!open.length) return undefined;
       const lastSeq = new Map<string, number>();
       for (const t of this.tasks.values()) {
@@ -1277,12 +1300,7 @@ export class MemoryTaskStore implements TaskStore {
       test = ties[pickIn(o.pick, ties.length)]!;
     } else {
       const served = new Set([...this.tasks.values()].filter((t) => t.servedTo === o.worker && t.test !== undefined).map((t) => t.test));
-      // Never one made from a task this worker answered: with copies, any of
-      // its answers (§7.6).
-      const answered = new Set([...this.leases.values()].filter((l) => l.worker === o.worker && l.status === "submitted").map((l) => l.task));
-      const open = [...this.testRows.values()].filter(
-        (x) => x.type === o.type && x.kind === "check" && x.ready && x.retired === undefined && x.fromWorker !== o.worker && !(x.fromTask !== undefined && answered.has(x.fromTask)) && !served.has(x.id),
-      );
+      const open = [...this.testRows.values()].filter((x) => eligible(x) && !served.has(x.id));
       if (!open.length) return undefined;
       const least = Math.min(...open.map((x) => x.served));
       const ties = open.filter((x) => x.served === least);
@@ -1421,7 +1439,7 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   async putTest(t: NewTest): Promise<TestRecord> {
-    const rec: TestRecord = { ...clone(t), kind: t.kind ?? "check", served: 0 };
+    const rec: TestRecord = { ...clone(t), kind: t.kind ?? "check", status: t.status ?? "approved", served: 0 };
     this.testRows.set(rec.id, rec);
     return clone(rec);
   }
@@ -1430,9 +1448,16 @@ export class MemoryTaskStore implements TaskStore {
     return clone(this.testRows.get(id));
   }
 
-  async tests(q: { type?: string; retired?: boolean; kind?: TestKind } = {}): Promise<TestRecord[]> {
+  async tests(q: { type?: string; retired?: boolean; kind?: TestKind; status?: TestStatus; fromTask?: string } = {}): Promise<TestRecord[]> {
     return [...this.testRows.values()]
-      .filter((x) => (!q.type || x.type === q.type) && (q.retired === undefined || (x.retired !== undefined) === q.retired) && (!q.kind || x.kind === q.kind))
+      .filter(
+        (x) =>
+          (!q.type || x.type === q.type) &&
+          (q.retired === undefined || (x.retired !== undefined) === q.retired) &&
+          (!q.kind || x.kind === q.kind) &&
+          (!q.status || x.status === q.status) &&
+          (!q.fromTask || x.fromTask === q.fromTask),
+      )
       .map(clone);
   }
 
@@ -1441,6 +1466,7 @@ export class MemoryTaskStore implements TaskStore {
     if (!x) return "missing";
     if (x.served > 0 || x.retired !== undefined) return "in_use";
     if (change.kind !== undefined) x.kind = change.kind;
+    if (change.status !== undefined) x.status = change.status;
     if (change.show !== undefined) x.show = clone(change.show);
     if (change.expected !== undefined) x.expected = clone(change.expected);
     if (change.explain === null) delete x.explain;
@@ -1448,6 +1474,21 @@ export class MemoryTaskStore implements TaskStore {
     if (change.grade === null) delete x.grade;
     else if (change.grade !== undefined) x.grade = clone(change.grade);
     return "edited";
+  }
+
+  async approveTest(id: string, change: { kind: TestKind; explain?: LocalText | null }): Promise<"approved" | "missing" | "retired" | "in_use"> {
+    const x = this.testRows.get(id);
+    if (!x) return "missing";
+    if (x.retired !== undefined) return "retired";
+    if (x.status === "approved" && x.served > 0) {
+      if (x.kind === change.kind && change.explain === undefined) return "approved";
+      return "in_use";
+    }
+    x.kind = change.kind;
+    x.status = "approved";
+    if (change.explain === null) delete x.explain;
+    else if (change.explain !== undefined) x.explain = clone(change.explain);
+    return "approved";
   }
 
   async readyTest(id: string): Promise<boolean> {
@@ -1475,7 +1516,7 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   async readyTests(type: string, kind: TestKind = "check"): Promise<number> {
-    return [...this.testRows.values()].filter((x) => x.type === type && x.kind === kind && x.ready && x.retired === undefined).length;
+    return [...this.testRows.values()].filter((x) => x.type === type && x.kind === kind && x.status === "approved" && x.ready && x.retired === undefined).length;
   }
 
   async testCounts(ids: string[]): Promise<Record<string, TestCounts>> {

@@ -615,21 +615,31 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
       if (retired && retired !== "true" && retired !== "false") throw new TaskError("bad_request", "retired is true or false");
       const kind = c.req.query("kind");
       if (kind && kind !== "check" && kind !== "practice") throw new TaskError("bad_request", 'kind is "check" or "practice"');
+      const status = c.req.query("status");
+      if (status && status !== "approved" && status !== "draft") throw new TaskError("bad_request", 'status is "approved" or "draft"');
       const type = c.req.query("type") || undefined;
-      return { tests: await t.list({ ...(type ? { type } : {}), ...(retired ? { retired: retired === "true" } : {}), ...(kind ? { kind: kind as "check" | "practice" } : {}) }) };
+      return {
+        tests: await t.list({
+          ...(type ? { type } : {}),
+          ...(retired ? { retired: retired === "true" } : {}),
+          ...(kind ? { kind: kind as "check" | "practice" } : {}),
+          ...(status ? { status: status as "approved" | "draft" } : {}),
+        }),
+      };
     }),
   );
 
   app.post("/tasks/tests", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["type", "kind", "show", "files", "expected", "explain", "grade"], "a test");
+      only(b, ["type", "kind", "status", "show", "files", "expected", "explain", "grade"], "a test");
       return {
         test: await t.create(
           {
             type: b["type"] as string,
             expected: b["expected"],
             ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
+            ...(b["status"] !== undefined ? { status: b["status"] as never } : {}),
             ...(b["show"] !== undefined ? { show: b["show"] } : {}),
             ...(b["files"] !== undefined ? { files: b["files"] as string[] } : {}),
             ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
@@ -667,13 +677,27 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     }),
   );
 
+  app.post("/tasks/tests/:id/approve", (c) =>
+    testAnswer(c, async (t) => {
+      const b = await body(c);
+      only(b, ["kind", "explain"], "a test approval");
+      return {
+        test: await t.approve(c.req.param("id"), {
+          kind: b["kind"] as never,
+          ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
+        }),
+      };
+    }),
+  );
+
   app.put("/tasks/tests/:id", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["kind", "show", "expected", "explain", "grade"], "a test's change");
+      only(b, ["kind", "status", "show", "expected", "explain", "grade"], "a test's change");
       return {
         test: await t.update(c.req.param("id"), {
           ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
+          ...(b["status"] !== undefined ? { status: b["status"] as never } : {}),
           ...(b["show"] !== undefined ? { show: b["show"] } : {}),
           ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}),
           ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
