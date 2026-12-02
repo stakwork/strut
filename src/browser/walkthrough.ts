@@ -14,13 +14,13 @@
  * listens, so a person watching sees the frames arrive. Strut's viewer (and
  * a host's own) reads the manifest by its name (`walkthrough.json`) and scrubs.
  * The manifest names the browser that took the frames (`browser`, shot.ts):
- * one browser per recording.
+ * one browser per recording, which each frame's PNG also carries (`withSource`).
  */
 import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { WALKTHROUGH_MANIFEST, jobFileUrl } from "../artifact-refs.js";
 import { pathInside } from "../links.js";
-import { modelCopy, type ShotSink } from "./shot.js";
+import { modelCopy, withSource, type ShotSink } from "./shot.js";
 
 const ROOT = "walkthroughs";
 
@@ -96,7 +96,7 @@ export class Recording {
    *  served link and the model's copy. */
   async addFrame(png: Buffer, frame: Omit<WalkthroughFrame, "file" | "ms">): Promise<{ file: string; url: string; small: Buffer }> {
     const file = `${String(this.manifest.frames.length + 1).padStart(2, "0")}.png`;
-    await this.write(file, png);
+    await this.write(file, this.manifest.browser ? withSource(png, this.manifest.browser) : png);
     this.manifest.frames.push({ file, ...frame, ms: Date.now() - this.started });
     await this.save();
     const rel = `${this.dir}/${file}`;
