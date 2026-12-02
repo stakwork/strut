@@ -61,7 +61,7 @@ export function ReplayBar({
         ))}
       </select>
       {live && !live.following && (
-        <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs text-emerald-600 dark:text-emerald-400" onClick={live.onLive} data-testid="replay-live">
+        <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs text-success" onClick={live.onLive} data-testid="replay-live">
           <Radio className="h-3.5 w-3.5" /> Live
         </Button>
       )}

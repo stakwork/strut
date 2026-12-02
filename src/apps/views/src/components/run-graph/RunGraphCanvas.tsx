@@ -130,11 +130,11 @@ const ARROW_SCALE = "scale(calc(1 / max(var(--k), 0.25)))";
 
 const LINK_CLASS: Record<Exclude<RunGraphLinkState, "hidden">, string> = {
   edge: "stroke-muted-foreground/70",
-  walked: "stroke-sky-500",
-  current: "stroke-sky-400",
+  walked: "stroke-primary/70",
+  current: "stroke-primary",
 };
 const LINK_WIDTH: Record<Exclude<RunGraphLinkState, "hidden">, number> = { edge: 1.25, walked: 1.75, current: 2.75 };
-const ARROW_CLASS: Record<"walked" | "current", string> = { walked: "fill-sky-500", current: "fill-sky-400" };
+const ARROW_CLASS: Record<"walked" | "current", string> = { walked: "fill-primary/70", current: "fill-primary" };
 
 /** A lane's or cell's name; with a branch to open and someone to open it, a button to show only that branch. */
 function BranchLabel({

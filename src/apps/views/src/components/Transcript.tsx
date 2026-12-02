@@ -153,8 +153,8 @@ function Notice({ content }: { content: string }) {
 }
 
 const STATUS_ICON = {
-  pending: { icon: Loader2, className: "animate-spin text-sky-600" },
-  ok: { icon: CheckCircle2, className: "text-emerald-600" },
+  pending: { icon: Loader2, className: "animate-spin text-brand" },
+  ok: { icon: CheckCircle2, className: "text-success" },
   error: { icon: XCircle, className: "text-destructive" },
   unknown: { icon: CircleDashed, className: "text-muted-foreground" },
 } as const;

@@ -42,7 +42,7 @@ export const DiagramContext = createContext<ComponentType<{ source: string }> | 
 /** The most of a selection a spot check takes: a passage, not a page. */
 const SPOT_MAX_CHARS = 600;
 
-const MARK = "rounded-sm bg-amber-200 px-0.5 text-amber-950 dark:bg-amber-500/40 dark:text-amber-50";
+const MARK = "rounded-sm bg-warning/30 px-0.5 text-foreground";
 
 /** The typography a document is drawn in: markdown's and an HTML page's alike. */
 export const PROSE =

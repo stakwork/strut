@@ -225,10 +225,19 @@ document.
 
 **The look is the server's.** A person sets a brand on the server (a color,
 a corner radius, a font) and the host hands it to every page, so draw the
-app's own look with the theme's tokens — `bg-primary`,
-`text-primary-foreground`, `ring`, `bg-muted`, `text-muted-foreground`,
-`border`, `rounded-md` — which follow it. A fixed color (`bg-blue-500`) never
-changes: keep those for what a color means, such as a status.
+app's own look with the theme's tokens — `bg-background`, `bg-card`,
+`bg-muted`, `text-foreground`, `text-muted-foreground`, `border`, `ring`,
+`bg-primary` + `text-primary-foreground` (the brand's color and the text on
+it), `text-brand` (the color as words, where it reads), `text-success`,
+`text-warning`, `text-destructive`, `rounded-md` — which follow it, and so do
+the host's camera and sign-in sheets over the app. A fixed color
+(`bg-blue-500`) never changes: keep those for a category that has its own
+color, such as one kind of step among several.
+
+**To look different from the brand,** set the tokens in `src/styles.css`,
+which is compiled after the kit's: `:root { --primary: #e11d48;
+--primary-foreground: #fff; }` for every theme, `[data-theme="dark"] { … }`
+for the dark one only. Anything not set still follows the brand.
 
 **Installed kits** (`app/list` shows them): another app's `src/` imports by
 name — `import { X } from "acme/ui"` resolves to the installed app
