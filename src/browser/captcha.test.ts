@@ -146,6 +146,7 @@ class Fake extends BrowserService {
   protected override async launch(): Promise<Browser> {
     const browser = {
       isConnected: () => true,
+      version: () => "142.0.7444.59",
       on: () => {},
       close: async () => {},
       newContext: async () => ({
@@ -185,7 +186,11 @@ test("captcha: the element's crop and the manifest land side by side in the job'
     assert.deepEqual(told, [], "no image card beside the captcha's own");
     assert.equal(out.path, "shots/captcha-1.json");
     assert.equal(out.url, "/jobs/job-1/files/shots/captcha-1.json");
-    assert.deepEqual({ path: out.image.path, url: out.image.url, width: out.image.width }, { path: "shots/captcha-1.png", url: "/jobs/job-1/files/shots/captcha-1.png", width: 390 });
+    assert.deepEqual(
+      { path: out.image.path, url: out.image.url, width: out.image.width, browser: out.image.browser },
+      { path: "shots/captcha-1.png", url: "/jobs/job-1/files/shots/captcha-1.png", width: 390, browser: "Playwright · Chromium 142" },
+      "the crop names the browser that took it: how strut reaches it, and its Chromium",
+    );
     assert.ok(out.small.length > 0);
     assert.deepEqual((await readdir(join(root, "shots"))).sort(), ["captcha-1.json", "captcha-1.png"]);
 

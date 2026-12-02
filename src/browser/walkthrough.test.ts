@@ -44,7 +44,7 @@ test("on a job: walkthroughs/001/ with numbered frames and walkthrough.json, rew
     const root = jobRoot(dataDir, "j-1");
     const told: Array<Record<string, unknown>> = [];
     const sink = { artifacts: fileArtifactsCapability(join(dataDir, "artifacts")), runId: "r1", job: { name: "j-1", root }, notify: (u: Record<string, unknown>) => void told.push(u) };
-    const rec = await Recording.start(sink, { title: "Switch billing", url: "https://pod/settings" });
+    const rec = await Recording.start(sink, { title: "Switch billing", url: "https://pod/settings", browser: "Playwright · Chromium 142" });
     assert.deepEqual([rec.dir, rec.path, rec.url], ["walkthroughs/001", "walkthroughs/001/walkthrough.json", "/jobs/j-1/files/walkthroughs/001/walkthrough.json"]);
 
     const one = await rec.addFrame(await frame(), { caption: "Open settings", pageUrl: "https://pod/settings" });
@@ -60,6 +60,7 @@ test("on a job: walkthroughs/001/ with numbered frames and walkthrough.json, rew
       {
         title: "Switch billing",
         url: "https://pod/settings",
+        browser: "Playwright · Chromium 142",
         status: "done",
         frames: [
           { file: "01.png", caption: "Open settings", pageUrl: "https://pod/settings", ms: "number" },
@@ -69,11 +70,11 @@ test("on a job: walkthroughs/001/ with numbered frames and walkthrough.json, rew
       },
     );
     assert.deepEqual(
-      told.map((u) => [u.kind, u.url, u.state, u.title, (u.detail as { frames: number }).frames]),
+      told.map((u) => [u.kind, u.url, u.state, u.title, u.detail]),
       [
-        ["walkthrough", rec.url, "recording", "Switch billing", 1],
-        ["walkthrough", rec.url, "recording", "Switch billing", 2],
-        ["walkthrough", rec.url, "done", "Switch billing", 2],
+        ["walkthrough", rec.url, "recording", "Switch billing", { frames: 1, browser: "Playwright · Chromium 142" }],
+        ["walkthrough", rec.url, "recording", "Switch billing", { frames: 2, browser: "Playwright · Chromium 142" }],
+        ["walkthrough", rec.url, "done", "Switch billing", { frames: 2, browser: "Playwright · Chromium 142" }],
       ],
     );
     assert.equal((await Recording.start(sink, { url: "https://pod/" })).dir, "walkthroughs/002", "a new directory per recording, never overwritten");

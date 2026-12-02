@@ -18,6 +18,13 @@
  * `ctx.services.jobs.notify`, so a person watching sees it land
  * (plans/live-artifacts.md §3).
  *
+ * WHICH browser took the shot is the browser's to say, as it saves it
+ * (`browser`: `unblockable-browser · Chromium 142`, `Playwright ·
+ * Chromium 142`): the shot carries it, and so does its `job.update`
+ * (`detail.browser`). Which browser a run's page is on is decided at run
+ * time (`RunBrowser`), and a check always runs on strut's own, so nothing
+ * else on the record says which one it was.
+ *
  * `sharp` is a native module, imported lazily: a host where its binary is
  * missing fails the screenshot, not the boot.
  */
@@ -51,6 +58,8 @@ export interface Shot {
   width: number;
   height: number;
   bytes: number;
+  /** The browser that took it, in its own words (`unblockable-browser · Chromium 142`); absent when a host's own browser does not say. */
+  browser?: string;
 }
 
 /** The model's copy is this fraction of the frame: 1280×800 → 768×480,
@@ -77,7 +86,7 @@ async function countJobShots(shotsDir: string): Promise<number> {
   }
 }
 
-export async function saveShot(sink: ShotSink, png: Buffer, name?: string): Promise<Shot & { small: Buffer }> {
+export async function saveShot(sink: ShotSink, png: Buffer, name?: string, browser?: string): Promise<Shot & { small: Buffer }> {
   let path: string;
   let dir: string;
   let url: string;
@@ -90,14 +99,14 @@ export async function saveShot(sink: ShotSink, png: Buffer, name?: string): Prom
     path = `${SHOTS}/${file}`;
     dir = sink.job.root;
     url = jobFileUrl(sink.job.name, path);
-    sink.notify?.({ kind: "image", url, state: "done", title: path });
+    sink.notify?.({ kind: "image", url, state: "done", title: path, ...(browser ? { detail: { browser } } : {}) });
   } else {
     path = `${SHOTS}/${fileName(await countArtifactShots(sink), name)}`;
     await sink.artifacts.write(sink.runId, path, png);
     dir = await sink.artifacts.dir(sink.runId);
     url = `/artifacts/${sink.runId}/${path}`;
   }
-  return { path, dir, url, bytes: png.length, ...(await modelCopy(png)) };
+  return { path, dir, url, bytes: png.length, ...(browser ? { browser } : {}), ...(await modelCopy(png)) };
 }
 
 /** A frame's size, and the 0.6× copy the model is shown. */

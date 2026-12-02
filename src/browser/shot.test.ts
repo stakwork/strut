@@ -99,3 +99,23 @@ test("under a job the sink tells the job's host about the shot — one image upd
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("the browser that took a shot is on the shot and on its update; a browser that does not say adds nothing", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "strut-shot-browser-"));
+  try {
+    const artifacts = fileArtifactsCapability(join(dataDir, "artifacts"));
+    const told: unknown[] = [];
+    const png = await frame();
+    const sink = { artifacts, runId: "r1", job: { name: "j-1", root: jobRoot(dataDir, "j-1") }, notify: (u: unknown) => void told.push(u) };
+    const shot = await saveShot(sink, png, undefined, "unblockable-browser · Chromium 142");
+    assert.equal(shot.browser, "unblockable-browser · Chromium 142");
+    assert.deepEqual(told, [
+      { kind: "image", url: "/jobs/j-1/files/shots/001.png", state: "done", title: "shots/001.png", detail: { browser: "unblockable-browser · Chromium 142" } },
+    ]);
+    assert.equal((await saveShot({ artifacts, runId: "r2" }, png, undefined, "Playwright · Chromium 142")).browser, "Playwright · Chromium 142", "on a plain run too");
+    assert.ok(!("browser" in (await saveShot(sink, png))), "a host's own browser that does not say");
+    assert.ok(!("detail" in (told[1] as object)));
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
