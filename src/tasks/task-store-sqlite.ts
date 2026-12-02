@@ -48,6 +48,7 @@ import type { AttachmentRule } from "./answer-files.js";
 import type { RunAttachment } from "../core.js";
 import {
   DEFAULT_HOLD_HOURS,
+  DEFAULT_TEST_RULES,
   DUE_SOON_MS,
   GRADE_NOTE_MAX,
   STATS_SAMPLE,
@@ -91,9 +92,11 @@ import {
   type TestChange,
   type TestCounts,
   type TestInstance,
+  type TestKind,
   type TestRecord,
   type TestRules,
 } from "./task-store.js";
+import type { LocalText } from "./tasks.js";
 
 /** The `tasks` table as version 2 has it: a new file's, and what a version 1
  *  table is rebuilt into. */
@@ -125,8 +128,7 @@ create table if not exists ${name} (
   launched_at integer,
   reply text,
   group_key text,
-  unique (workflow, run_id, path),
-  unique (test, served_to)
+  unique (workflow, run_id, path)
 ) strict;`;
 
 /** Version 1's columns of `tasks`: what a rebuild copies. */
@@ -167,6 +169,7 @@ create table if not exists task_types (
   round_rule text,
   on_group_submit text,
   title text,
+  intro text,
   limits text,
   check_rule text,
   pay_on text
@@ -194,9 +197,11 @@ create table if not exists leases (
 create table if not exists tests (
   id text primary key,
   type text not null,
+  kind text not null default 'check' check (kind in ('check', 'practice')),
   show text not null,
   files text not null,
   expected text not null,
+  explain text,
   grade text,
   from_task text,
   from_worker text,
@@ -247,6 +252,9 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "check_rule", "text"],
   ["task_types", "pay_on", "text"],
   ["task_group_status", "launched_at", "integer"],
+  ["task_types", "intro", "text"],
+  ["tests", "kind", "text not null default 'check'"],
+  ["tests", "explain", "text"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -283,9 +291,10 @@ create index if not exists task_group_status_unlaunched on task_group_status(at)
  *  Safe to run on a file already at 2. */
 export function taskSchema(db: TaskDb): void {
   const old = (db.prepare("select sql from sqlite_master where type = 'table' and name = 'tasks'").get() as Row | undefined)?.sql as string | undefined;
-  if (old !== undefined && !old.includes("'disputed'")) {
+  if (old !== undefined && (!old.includes("'disputed'") || old.includes("unique (test, served_to)"))) {
+    const cols = (db.prepare("pragma table_info(tasks)").all() as Row[]).map((r) => r.name as string).join(", ") || TASKS_V1_COLUMNS;
     db.exec(TASKS_TABLE("tasks_v2"));
-    db.exec(`insert into tasks_v2 (${TASKS_V1_COLUMNS}) select ${TASKS_V1_COLUMNS} from tasks`);
+    db.exec(`insert into tasks_v2 (${cols}) select ${cols} from tasks`);
     db.exec("drop table tasks");
     db.exec("alter table tasks_v2 rename to tasks");
   }
@@ -328,12 +337,12 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, limits, check_rule, pay_on)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
-           invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, limits = excluded.limits, check_rule = excluded.check_rule,
+           invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
            pay_on = excluded.pay_on`,
       ),
       deleteType: p("delete from task_types where name = ?"),
@@ -393,15 +402,20 @@ export class SqliteTaskStore implements TaskStore {
       byIds: p("select * from tasks where id in (select value from json_each(?))"),
       recentLeases: p("select * from leases where worker = ? order by taken desc, rowid desc limit ?"),
       recentWorked: p("select * from leases where worker = ? and status in ('open', 'submitted') order by taken desc, rowid desc limit ?"),
+      submittedCount: p("select count(*) as n from leases where worker = ? and status = 'submitted'"),
       answeredSince: p("select worker, count(*) n from leases where status = 'submitted' and closed >= ? group by worker"),
       holdingNow: p("select worker, type from leases where status = 'open' and expires > ?"),
       totals: p(
-        `select type, worker, sum(status = 'submitted') answered, sum(status = 'open' and expires > ?3) open,
-                coalesce(sum(case when status = 'submitted' then max(0, coalesce(closed, taken) - taken) end), 0) work_ms,
-                coalesce(sum(case when status = 'submitted' then pay_msat end), 0) pay_msat,
-                coalesce(sum(case when status = 'open' and expires > ?3 then pay_msat end), 0) open_pay_msat
-           from leases where type in (select value from json_each(?1)) and taken >= ?2 and (?4 is null or worker = ?4)
-          group by type, worker`,
+        `select l.type, l.worker, sum(l.status = 'submitted') answered, sum(l.status = 'open' and l.expires > ?3) open,
+                coalesce(sum(case when l.status = 'submitted' then max(0, coalesce(l.closed, l.taken) - l.taken) end), 0) work_ms,
+                coalesce(sum(case when l.status = 'submitted' then l.pay_msat end), 0) pay_msat,
+                coalesce(sum(case when l.status = 'open' and l.expires > ?3 then l.pay_msat end), 0) open_pay_msat
+           from leases l
+           left join tasks t on t.id = l.task
+           left join tests te on te.id = t.test
+          where l.type in (select value from json_each(?1)) and l.taken >= ?2 and (?4 is null or l.worker = ?4)
+            and (te.kind is null or te.kind <> 'practice')
+          group by l.type, l.worker`,
       ),
       workerWeek: p(
         `select type, sum(status = 'submitted') answered, sum(status = 'skipped') skipped,
@@ -501,14 +515,22 @@ export class SqliteTaskStore implements TaskStore {
           limit ?`,
       ),
       reply: p("update tasks set reply = coalesce(?, reply), group_key = coalesce(?, group_key) where id = ? and status = 'settled' and test is null"),
-      // §7.2's takeTest: the tests this worker may be served, least-served first.
+      // §7.2's takeTest: the check tests this worker may be served, least-served first.
       servable: p(
         `select * from tests x
-          where x.type = ?1 and x.ready = 1 and x.retired is null
+          where x.type = ?1 and x.kind = 'check' and x.ready = 1 and x.retired is null
             and (x.from_worker is null or x.from_worker <> ?2)
             and (x.from_task is null or not exists (select 1 from leases l where l.task = x.from_task and l.worker = ?2 and l.status = 'submitted'))
             and not exists (select 1 from tasks t where t.test = x.id and t.served_to = ?2)
           order by x.served, x.rowid
+          limit 1000`,
+      ),
+      // Practice tests: repeatable, least-recently-served first for this worker.
+      servablePractice: p(
+        `select x.*, coalesce((select max(t.seq) from tasks t where t.test = x.id and t.served_to = ?2), 0) as last_seq
+           from tests x
+          where x.type = ?1 and x.kind = 'practice' and x.ready = 1 and x.retired is null
+          order by last_seq, x.served, x.rowid
           limit 1000`,
       ),
       insertInstance: p(
@@ -521,15 +543,15 @@ export class SqliteTaskStore implements TaskStore {
       ),
       served: p("update tests set served = served + 1 where id = ?"),
       insertTest: p(
-        `insert into tests (id, type, show, files, expected, grade, from_task, from_worker, ready, created, created_by)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into tests (id, type, kind, show, files, expected, explain, grade, from_task, from_worker, ready, created, created_by)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       test: p("select * from tests where id = ?"),
-      editTest: p("update tests set show = ?, expected = ?, grade = ? where id = ? and served = 0 and retired is null"),
+      editTest: p("update tests set kind = ?, show = ?, expected = ?, explain = ?, grade = ? where id = ? and served = 0 and retired is null"),
       readyTest: p("update tests set ready = 1 where id = ? and ready = 0"),
       retireTest: p("update tests set retired = ?, retired_by = ? where id = ? and retired is null"),
       retireTestsOf: p("update tests set retired = ?, retired_by = ? where type = ? and retired is null"),
-      readyTests: p("select count(*) as n from tests where type = ? and ready = 1 and retired is null"),
+      readyTests: p("select count(*) as n from tests where type = ? and kind = ? and ready = 1 and retired is null"),
       testCounts: p(
         `select test, sum(grade = 'pass') as passed, sum(grade = 'fail') as failed, sum(grade = 'error') as errors
            from tasks where test in (select value from json_each(?)) group by test`,
@@ -538,20 +560,21 @@ export class SqliteTaskStore implements TaskStore {
         `select t.*, l.id as lease_id from tasks t left join leases l on l.task = t.id and l.worker = t.served_to
           where t.test = ? order by t.seq desc`,
       ),
+      gradeNotes: p("select id, grade_note from tasks where id in (select value from json_each(?)) and grade_note is not null"),
       grade: p("update tasks set grade = ?, graded_at = ?, grade_note = ? where id = ? and test is not null and status = 'settled' and grade is null"),
       ungraded: p("select * from tasks where test is not null and status = 'settled' and grade is null order by settled_at limit ?"),
       // §7.5: per worker and type since the grant, the newest `window`
-      // graded instances, every pass and fail, errors, pending, and the real
-      // tasks answered.
+      // graded check instances, every pass and fail, errors, pending, the real
+      // tasks answered, and submitted practice answers (separately).
       // §9.6: an answer to a real task rejected in review is in the window
       // as a fail, by when it was answered; qualifying (`graded_all`)
-      // counts tests alone.
+      // counts check tests alone.
       standingGraded: p(
         `with p as (select json_extract(value, '$.worker') as worker, json_extract(value, '$.type') as type,
                            json_extract(value, '$.since') as since, json_extract(value, '$.window') as win from json_each(?1)),
               x as (select t.served_to as worker, t.type as type, t.grade as grade, 0 as review, p.win as win, t.settled_at as at, t.seq as seq
-                      from tasks t join p on t.served_to = p.worker and t.type = p.type
-                     where t.test is not null and t.status = 'settled' and t.settled_at >= p.since and t.grade in ('pass', 'fail')
+                      from tasks t join tests te on te.id = t.test join p on t.served_to = p.worker and t.type = p.type
+                     where t.test is not null and te.kind = 'check' and t.status = 'settled' and t.settled_at >= p.since and t.grade in ('pass', 'fail')
                     union all
                     select r.worker, l.type, 'fail', 1, p.win, l.closed, t.seq
                       from reviews r join p on r.worker = p.worker
@@ -573,8 +596,8 @@ export class SqliteTaskStore implements TaskStore {
         `with p as (select json_extract(value, '$.worker') as worker, json_extract(value, '$.type') as type,
                            json_extract(value, '$.since') as since from json_each(?1))
          select t.served_to as worker, t.type as type, sum(t.grade = 'error') as errors, sum(t.grade is null) as pending
-           from tasks t join p on t.served_to = p.worker and t.type = p.type
-          where t.test is not null and t.status = 'settled' and t.settled_at >= p.since
+           from tasks t join tests te on te.id = t.test join p on t.served_to = p.worker and t.type = p.type
+          where t.test is not null and te.kind = 'check' and t.status = 'settled' and t.settled_at >= p.since
           group by t.served_to, t.type`,
       ),
       standingReal: p(
@@ -584,6 +607,14 @@ export class SqliteTaskStore implements TaskStore {
            from leases l join p on l.worker = p.worker and l.type = p.type join tasks t on t.id = l.task
           where l.status = 'submitted' and l.closed >= p.since and t.test is null
           group by l.worker, l.type`,
+      ),
+      standingPracticed: p(
+        `with p as (select json_extract(value, '$.worker') as worker, json_extract(value, '$.type') as type,
+                           json_extract(value, '$.since') as since from json_each(?1))
+         select t.served_to as worker, t.type as type, count(*) as practiced
+           from tasks t join tests te on te.id = t.test join p on t.served_to = p.worker and t.type = p.type
+          where t.test is not null and te.kind = 'practice' and t.status = 'settled' and t.settled_at >= p.since
+          group by t.served_to, t.type`,
       ),
     };
   }
@@ -617,7 +648,8 @@ export class SqliteTaskStore implements TaskStore {
         t.standing ? JSON.stringify(t.standing) : null,
         t.round ? JSON.stringify(t.round) : null,
         t.onGroupSubmit ? JSON.stringify(t.onGroupSubmit) : null,
-        t.title === undefined ? null : typeof t.title === "string" ? t.title : JSON.stringify(t.title),
+        localTextToSql(t.title),
+        localTextToSql(t.intro),
         t.limits ? JSON.stringify(t.limits) : null,
         t.check ? JSON.stringify(t.check) : null,
         t.payOn ?? null,
@@ -718,6 +750,10 @@ export class SqliteTaskStore implements TaskStore {
 
   async recentLeases(worker: string, limit: number, o: { worked?: boolean } = {}): Promise<Lease[]> {
     return ((o.worked ? this.s.recentWorked : this.s.recentLeases).all(worker, Math.max(0, Math.floor(limit))) as Row[]).map(leaseOf);
+  }
+
+  async submittedCount(worker: string): Promise<number> {
+    return Number((this.s.submittedCount.get(worker) as Row).n);
   }
 
   async workersNow(since: number, now: number): Promise<{ answered: Record<string, number>; holding: Record<string, string> }> {
@@ -929,19 +965,28 @@ export class SqliteTaskStore implements TaskStore {
     return (this.s.peek.get(null, o.worker, o.now, JSON.stringify(o.types)) as Row | undefined)?.type as string | undefined;
   }
 
-  async takeTest(o: { worker: string; type: string; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined> {
+  async takeTest(o: { worker: string; type: string; kind?: TestKind; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined> {
     return this.db.tx(() => {
       if (this.s.heldBy.get(o.worker, o.now)) return undefined;
       const kind = this.s.type.get(o.type) as Row | undefined;
       if (!kind || kind.enabled !== 1) return undefined;
-      const open = this.s.servable.all(o.type, o.worker) as Row[];
-      if (!open.length) return undefined;
-      const ties = open.filter((x) => x.served === open[0]!.served);
-      const test = ties[pickIn(o.pick, ties.length)]!;
+      const testKind: TestKind = o.kind ?? "check";
+      let test: Row;
+      if (testKind === "practice") {
+        const open = this.s.servablePractice.all(o.type, o.worker) as Row[];
+        if (!open.length) return undefined;
+        const ties = open.filter((x) => x.last_seq === open[0]!.last_seq && x.served === open[0]!.served);
+        test = ties[pickIn(o.pick, ties.length)]!;
+      } else {
+        const open = this.s.servable.all(o.type, o.worker) as Row[];
+        if (!open.length) return undefined;
+        const ties = open.filter((x) => x.served === open[0]!.served);
+        test = ties[pickIn(o.pick, ties.length)]!;
+      }
       const expires = o.now + (kind.lease_seconds as number) * 1000;
       // An instance lives as long as its one lease.
       this.s.insertInstance.run(o.task, o.type, test.show as string, test.files as string, o.now, expires, test.id as string, o.worker);
-      const pay = opt<number>(kind.pay_msat);
+      const pay = testKind === "practice" ? undefined : opt<number>(kind.pay_msat);
       this.s.insertLease.run(o.lease, o.task, o.worker, o.type, o.now, expires, pay !== undefined && pay > 0 ? pay : null);
       this.s.served.run(test.id as string);
       return leaseOf(this.s.lease.get(o.lease) as Row);
@@ -1059,9 +1104,11 @@ export class SqliteTaskStore implements TaskStore {
       this.s.insertTest.run(
         t.id,
         t.type,
+        t.kind ?? "check",
         JSON.stringify(t.show ?? null),
         JSON.stringify(t.files),
         JSON.stringify(t.expected ?? null),
+        localTextToSql(t.explain),
         t.grade === undefined ? null : JSON.stringify(t.grade),
         t.fromTask ?? null,
         t.fromWorker ?? null,
@@ -1078,7 +1125,7 @@ export class SqliteTaskStore implements TaskStore {
     return row ? testOf(row) : undefined;
   }
 
-  async tests(q: { type?: string; retired?: boolean } = {}): Promise<TestRecord[]> {
+  async tests(q: { type?: string; retired?: boolean; kind?: TestKind } = {}): Promise<TestRecord[]> {
     const where: string[] = [];
     const args: string[] = [];
     if (q.type) {
@@ -1086,6 +1133,10 @@ export class SqliteTaskStore implements TaskStore {
       args.push(q.type);
     }
     if (q.retired !== undefined) where.push(q.retired ? "retired is not null" : "retired is null");
+    if (q.kind) {
+      where.push("kind = ?");
+      args.push(q.kind);
+    }
     const sql = `select * from tests ${where.length ? `where ${where.join(" and ")}` : ""} order by rowid`;
     return (this.db.prepare(sql).all(...args) as Row[]).map(testOf);
   }
@@ -1094,10 +1145,14 @@ export class SqliteTaskStore implements TaskStore {
     return this.db.tx(() => {
       const row = this.s.test.get(id) as Row | undefined;
       if (!row) return "missing";
+      const kind = change.kind ?? ((opt<TestKind>(row.kind)) ?? "check");
+      const explain = change.explain === null ? null : change.explain === undefined ? (row.explain as string | null) : localTextToSql(change.explain);
       const grade = change.grade === null ? null : change.grade === undefined ? (row.grade as string | null) : JSON.stringify(change.grade);
       const changed = this.s.editTest.run(
+        kind,
         change.show === undefined ? (row.show as string) : JSON.stringify(change.show),
         change.expected === undefined ? (row.expected as string) : JSON.stringify(change.expected),
+        explain,
         grade,
         id,
       ).changes;
@@ -1121,8 +1176,8 @@ export class SqliteTaskStore implements TaskStore {
     return this.db.tx(() => Number(this.s.retireTestsOf.run(at, by ?? null, type).changes));
   }
 
-  async readyTests(type: string): Promise<number> {
-    return (this.s.readyTests.get(type) as Row).n as number;
+  async readyTests(type: string, kind: TestKind = "check"): Promise<number> {
+    return (this.s.readyTests.get(type, kind) as Row).n as number;
   }
 
   async testCounts(ids: string[]): Promise<Record<string, TestCounts>> {
@@ -1153,6 +1208,16 @@ export class SqliteTaskStore implements TaskStore {
     });
   }
 
+  async gradeNotes(taskIds: string[]): Promise<Record<string, string>> {
+    if (!taskIds.length) return {};
+    const out: Record<string, string> = {};
+    for (const r of this.s.gradeNotes.all(JSON.stringify(taskIds)) as Row[]) {
+      const note = opt<string>(r.grade_note);
+      if (note !== undefined) out[r.id as string] = note;
+    }
+    return out;
+  }
+
   async grade(o: { task: string; grade: GradeResult; note: string; at: number }): Promise<boolean> {
     return this.db.tx(() => Number(this.s.grade.run(o.grade, o.at, o.note.slice(0, GRADE_NOTE_MAX), o.task).changes) === 1);
   }
@@ -1168,6 +1233,7 @@ export class SqliteTaskStore implements TaskStore {
     const graded = new Map((this.s.standingGraded.all(arg) as Row[]).map((r) => [key(r.worker, r.type), r]));
     const other = new Map((this.s.standingOther.all(arg) as Row[]).map((r) => [key(r.worker, r.type), r]));
     const real = new Map((this.s.standingReal.all(arg) as Row[]).map((r) => [key(r.worker, r.type), r]));
+    const practiced = new Map((this.s.standingPracticed.all(arg) as Row[]).map((r) => [key(r.worker, r.type), r]));
     return q.map((p) => {
       const k = key(p.worker, p.type);
       const g = graded.get(k);
@@ -1182,6 +1248,7 @@ export class SqliteTaskStore implements TaskStore {
         errors: Number(o?.errors ?? 0),
         pending: Number(o?.pending ?? 0),
         real: Number(real.get(k)?.real ?? 0),
+        practiced: Number(practiced.get(k)?.practiced ?? 0),
       };
     });
   }
@@ -1218,6 +1285,24 @@ export class SqliteTaskStore implements TaskStore {
 
 class Unsettled extends Error {}
 
+function localTextToSql(v: LocalText | undefined): string | null {
+  return v === undefined ? null : typeof v === "string" ? v : JSON.stringify(v);
+}
+
+function localTextOf(raw: unknown): LocalText | undefined {
+  const s = opt<string>(raw);
+  if (s === undefined) return undefined;
+  if (s.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, string>;
+    } catch {
+      // plain text starting with "{"
+    }
+  }
+  return s;
+}
+
 function typeOf(r: Row): TaskType {
   const t: TaskType = {
     name: r.name as string,
@@ -1233,7 +1318,7 @@ function typeOf(r: Row): TaskType {
   const pay = opt<number>(r.pay_msat);
   if (pay !== undefined && pay > 0) t.paySats = pay / 1000;
   const tests = opt<string>(r.tests);
-  if (tests !== undefined) t.tests = JSON.parse(tests) as TestRules;
+  if (tests !== undefined) t.tests = { ...DEFAULT_TEST_RULES, ...(JSON.parse(tests) as Partial<TestRules>) };
   const copies = opt<string>(r.copies);
   if (copies !== undefined) t.copies = JSON.parse(copies) as CopiesRule;
   const attachments = opt<string>(r.attachments);
@@ -1247,8 +1332,10 @@ function typeOf(r: Row): TaskType {
   const check = opt<string>(r.check_rule);
   if (check !== undefined) t.check = JSON.parse(check) as CheckRule;
   if (opt<string>(r.pay_on) === "ok") t.payOn = "ok";
-  const title = opt<string>(r.title);
-  if (title !== undefined) t.title = title.startsWith("{") ? (JSON.parse(title) as Record<string, string>) : title;
+  const title = localTextOf(r.title);
+  if (title !== undefined) t.title = title;
+  const intro = localTextOf(r.intro);
+  if (intro !== undefined) t.intro = intro;
   const limits = opt<string>(r.limits);
   if (limits !== undefined) t.limits = JSON.parse(limits) as LimitRule;
   const by = opt<string>(r.changed_by);
@@ -1302,6 +1389,7 @@ function testOf(r: Row): TestRecord {
   const x: TestRecord = {
     id: r.id as string,
     type: r.type as string,
+    kind: opt<TestKind>(r.kind) ?? "check",
     show: JSON.parse(r.show as string),
     files: JSON.parse(r.files as string) as string[],
     expected: JSON.parse(r.expected as string),
@@ -1309,6 +1397,8 @@ function testOf(r: Row): TestRecord {
     created: r.created as number,
     served: r.served as number,
   };
+  const explain = localTextOf(r.explain);
+  if (explain !== undefined) x.explain = explain;
   const grade = opt<string>(r.grade);
   if (grade !== undefined) x.grade = JSON.parse(grade) as GradeRule;
   const fields: Array<[string, keyof TestRecord]> = [

@@ -24,10 +24,18 @@ export default defineStep({
     type: z.string().min(1).optional().describe("One task type, drawn by this app; any type the worker holds here when left out."),
     wait: z.number().min(0).max(NEXT_WAIT_MAX_S).optional().describe(`Seconds to hold for a task to appear, at most ${NEXT_WAIT_MAX_S}; 0 (the default) answers at once.`),
     invite: z.string().min(1).max(2000).optional().describe("The token the worker's invite link opened this app with (its tool input's `invite`): first, it gives them the app's invite-only task types. The kit's useTask sends it."),
+    practice: z.boolean().optional().describe("When true, serve an unpaid, repeatable practice test if one is ready (even if tests.practice is 0 or already qualified)."),
   }),
   output: z.any(),
   async run(cfg, ctx?: StepContext) {
     const { tasks, actor, app, address } = workerCall("task/next", ctx);
-    return tasks.next(actor, { app, ...(cfg.type === undefined ? {} : { type: cfg.type }), ...(cfg.wait === undefined ? {} : { wait: cfg.wait }), ...(cfg.invite ? { invite: cfg.invite } : {}), ...(address ? { address } : {}) });
+    return tasks.next(actor, {
+      app,
+      ...(cfg.type === undefined ? {} : { type: cfg.type }),
+      ...(cfg.wait === undefined ? {} : { wait: cfg.wait }),
+      ...(cfg.invite ? { invite: cfg.invite } : {}),
+      ...(cfg.practice ? { practice: true } : {}),
+      ...(address ? { address } : {}),
+    });
   },
 });

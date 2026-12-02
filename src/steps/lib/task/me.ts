@@ -40,9 +40,26 @@ export default defineStep({
   output: z.object({
     actor: z.string(),
     status: z.enum(["new", "active", "suspended", "banned"]),
-    types: z.array(z.object({ name: z.string(), app: z.string(), payMsat: z.number(), qualifying: z.boolean(), standing: z.boolean(), waiting: z.number() })),
+    completedTasks: z.number(),
+    types: z.array(
+      z.object({
+        name: z.string(),
+        title: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+        app: z.string(),
+        payMsat: z.number(),
+        qualifying: z.boolean(),
+        phase: z.enum(["practicing", "qualifying", "waiting", "qualified"]).optional(),
+        practice: z.object({ done: z.number(), need: z.number(), available: z.number() }).optional(),
+        qualify: z.object({ done: z.number(), need: z.number() }).optional(),
+        intro: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+        payOn: z.literal("ok").optional(),
+        standing: z.boolean(),
+        waiting: z.number(),
+      }),
+    ),
     holding: z.object({ type: z.string(), expires: z.number(), lease: z.string() }).optional(),
     balance: z.object({ heldMsat: z.number(), withdrawableMsat: z.number(), totalMsat: z.number(), nextReleaseAt: z.number().optional() }),
+    pendingMsat: z.number().optional(),
     payout: z.object({
       on: z.boolean(),
       why: z.enum(["off", "no_wallet", "no_keysend", "no_address", "not_here"]).optional(),
@@ -70,6 +87,7 @@ export default defineStep({
     // A host's own store pays nobody: it says so, as strut's own would.
     return {
       ...me,
+      completedTasks: me.completedTasks ?? 0,
       types,
       ...(rate ? { rate: { perBtc: { ...rate.perBtc, USD: rate.usdPerBtc }, at: rate.at, source: rate.source } } : {}),
       payout: me.payout ?? { on: false, why: "not_here" as const, minMsat: DEFAULT_PAYOUT_SETTINGS.minSats * 1000, dayLeftMsat: 0, maxMsat: 0 },

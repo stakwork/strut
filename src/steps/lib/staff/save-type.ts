@@ -9,7 +9,8 @@ export default defineStep({
   description: "Save a task type whole (PUT /tasks/types/:name): what is left out is the default (open to any signed-in worker, unpaid, no hold, no limits, no tests, no copies, no files with an answer, not standing, no round, no check; whether a paid open type qualifies newcomers on tests is the admin's). Answers { type }. Only the box's Workers app (an installed package's admin app), shown to an admin: the type's changedBy is that admin.",
   input: z.object({
     name: z.string().min(1),
-    title: z.string().nullable().optional(),
+    title: z.union([z.string(), z.record(z.string(), z.string())]).nullable().optional(),
+    intro: z.union([z.string(), z.record(z.string(), z.string())]).nullable().optional(),
     app: z.string().min(1),
     answer: z.any(),
     leaseSeconds: z.number().optional(),
@@ -18,6 +19,7 @@ export default defineStep({
     open: z.boolean().optional(),
     paySats: z.number().optional(),
     holdHours: z.number().optional(),
+    payOn: z.enum(["answer", "ok"]).nullable().optional(),
     limits: z.object({ budgetSats: z.number().optional(), perWorkerDay: z.number().optional() }).nullable().optional(),
     tests: z.record(z.string(), z.any()).nullable().optional(),
     copies: z.record(z.string(), z.any()).nullable().optional(),

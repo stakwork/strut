@@ -37,6 +37,7 @@ export default defineStep({
         closed: z.number().optional(),
         status: z.enum(LEASE_STATUSES),
         earned: z.object({ msat: z.number(), releases: z.number(), takenBack: z.literal(true).optional() }).optional(),
+        pending: z.object({ msat: z.number() }).optional(),
         reply: z
           .object({
             show: z.record(z.string(), z.unknown()).optional(),
@@ -46,6 +47,15 @@ export default defineStep({
           .optional(),
         group: z.string().optional(),
         review: z.object({ verdict: z.enum(VERDICTS), why: z.string().optional(), at: z.number() }).optional(),
+        feedback: z
+          .object({
+            kind: z.enum(["practice", "check"]),
+            passed: z.boolean(),
+            expected: z.unknown().optional(),
+            explain: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+            note: z.string().optional(),
+          })
+          .optional(),
       }),
     ),
     groups: z
