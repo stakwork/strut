@@ -308,6 +308,13 @@ export function msLeft(expiresAt: string | undefined, now: number): number | nul
 
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+/** Format a job's ask for `<Markdown />` with an inline "Asks:" prefix,
+ *  or on its own paragraph when the ask starts with a block token. */
+export function askMarkdown(ask: string): string {
+  const trimmed = ask.trimStart();
+  return /^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```)/.test(trimmed) ? `**Asks:**\n\n${trimmed}` : `**Asks:** ${trimmed}`;
+}
+
 /** The secret a job's question asks the person for: its NAME, or null. */
 export function askedSecret(ask: unknown): string | null {
   const name = ask && typeof ask === "object" ? (ask as { secret?: unknown }).secret : undefined;
