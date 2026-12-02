@@ -62,6 +62,41 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
   (`Tab ID:` / `Title:` / `URL:` lines; a snapshot's `Page changed:` line,
   then `role "name" [uid=@eN]` lines and `/url:` lines under links), in
   window isolation (`BROWSER_MCP_PAGE_ISOLATION=window`).
+- **A browser registered at run time** (`RunBrowser`, `src/browser/mcp.ts`):
+  what createStrut puts on `ctx.services` is its own browser behind a
+  `RunBrowser`, which gives a run's page to the Browser MCP server
+  registered as `browser` (`PUT /mcp-servers/browser { url, tokenSecret }`,
+  specs/API.md "MCP servers") when there is one. It is asked at each run's
+  first browser call, so registering one, removing it or changing its token
+  moves the next run with no restart and no `BROWSER_*` change; a run stays
+  on the browser it began on. The token is read from the deployment's
+  secrets (the browser is the box's, not one person's); a registration with
+  no `tokenSecret`, or a secret that is not set, fails the step saying so.
+  `verify`, `walkthrough` and `app/look` open a session of their own, which
+  a Browser MCP browser refuses: strut's own answers those whatever is
+  registered, as it does the look that streams and the job's kept pages
+  (`browser/close { session }`). The rest is "A Browser MCP server" above:
+  the same contract, the same refusals, and `BROWSER_STEP_TIMEOUT_MS`,
+  `BROWSER_RUN_BUDGET_MS` and `BROWSER_URL_DENY`. A host's own browser is
+  never wrapped.
+- **A package brings its browser by name** (`adoptBrowserBeside`,
+  `src/browser/mcp.ts`; every install door calls it): when an installed
+  package's short name says "browser" (`conceptive/unblockable-browser`)
+  and a host of that name on strut's network (a container named
+  `unblockable-browser` beside strut) answers on port 8930 at `/mcp` as a
+  Browser MCP server, the install registers it as `browser` and says so in
+  its `warnings`. The package declares nothing and need not change: the two
+  agree by name alone. The token is `BROWSER_MCP_TOKEN`, else
+  `BROWSER_WS_PATH`, read through the deployment's secrets (its store, then
+  strut's environment): the container is started with the same value as its
+  token. Only a name that says "browser" is asked, so strut's token goes to
+  no host named after another package; the server must list Browser MCP's
+  tools. A registration a person made for another server is left alone.
+  Uninstalling the package removes the registration it made, and so does
+  installing it again once the host no longer answers. Strut starts no
+  container: whoever runs the box puts it there. Installed before the
+  container is there, the package's workflows use strut's own browser;
+  install it again once it is.
 - **Per run:** one context + page per `runId` (a subflow and an agent's tool
   calls share the run's), closed by the run-end teardown (`dispose`, chained
   into `services.onRunEnd`); `strut.close()` drops the connection.
@@ -134,4 +169,4 @@ browser/* — one Playwright call per step, each a thin wrapper over one verb of
 
 ### `src/browser/`
 
-the browser behind `ctx.services.browser` (the browser/* steps): mcp.ts — `McpBrowser` (a Browser MCP server over HTTP, `BROWSER_MCP_URL`) and `browserFromEnv`, which createStrut calls to build its own browser; service.ts — `StrutBrowser` (the verbs the steps call: what a host's own browser implements) and `BrowserService`, strut's own: ONE lazy Playwright connection and a context + page per run keyed by runId, closed by createStrut's run-end teardown (`dispose`); three backends from env (`fromEnv`): a Playwright SERVER (`BROWSER_WS_URL` + `BROWSER_WS_PATH`, images/browser), a real Chrome over CDP (`BROWSER_CDP_URL`: one page per run in the profile's own context — no viewport, storage state or state export), else a local headless Chrome; a per-call timeout whose loser closes the context, a per-run budget; a check (verify, walkthrough) in a session of its OWN, signed out, as the verify pass will replay it; a KEPT page (`job:<job>/<session>`) the job holds across runs — runs attach to it, `dispose` only detaches, an idle timer instead of the budget, at most `BROWSER_SESSIONS_MAX`, not over CDP; a look that STREAMS (`streamApp`: an app's page held open, Chrome's screencast handed on as JPEG, counted with the kept pages, no budget or idle timer). look-stream.ts (`GET /apps/look/stream`'s socket: a frame a binary message, an error a text one then `1011`, the page closed with the socket). captcha.ts (the captcha manifest, to hive's parser), settle.ts (network idle → fonts → two frames, each bounded), shot.ts (where a PNG lands — the run's artifacts or the job's directory, `job.update` to a listening host — and the 0.6× model copy via sharp), walkthrough.ts (the recording directory + manifest), verdict.ts (verify's verdict, pure), deny.ts (`BROWSER_URL_DENY`: schemes, CIDRs, hosts — checked before a navigation and on the landed URL), seed.ts (seeds the four browser workflows at boot, `browserWorkflows: false` opts out). `npm run test:browser` runs service.live.test.ts against a real server
+the browser behind `ctx.services.browser` (the browser/* steps): mcp.ts — `McpBrowser` (a Browser MCP server over HTTP, `BROWSER_MCP_URL`), `browserFromEnv`, which createStrut calls to build its own browser, and `RunBrowser`, which createStrut wraps that in: a run's page on the Browser MCP server registered as `browser` when there is one (`registeredBrowserIn`), a check, a look and kept pages on strut's own (`playwrightOf` names the Playwright service behind it); `adoptBrowserBeside` / `releaseBrowserBeside`, which register and remove that server for a package installed beside a container of its own name (`browserBeside`, `answersAsBrowser`); service.ts — `StrutBrowser` (the verbs the steps call: what a host's own browser implements) and `BrowserService`, strut's own: ONE lazy Playwright connection and a context + page per run keyed by runId, closed by createStrut's run-end teardown (`dispose`); three backends from env (`fromEnv`): a Playwright SERVER (`BROWSER_WS_URL` + `BROWSER_WS_PATH`, images/browser), a real Chrome over CDP (`BROWSER_CDP_URL`: one page per run in the profile's own context — no viewport, storage state or state export), else a local headless Chrome; a per-call timeout whose loser closes the context, a per-run budget; a check (verify, walkthrough) in a session of its OWN, signed out, as the verify pass will replay it; a KEPT page (`job:<job>/<session>`) the job holds across runs — runs attach to it, `dispose` only detaches, an idle timer instead of the budget, at most `BROWSER_SESSIONS_MAX`, not over CDP; a look that STREAMS (`streamApp`: an app's page held open, Chrome's screencast handed on as JPEG, counted with the kept pages, no budget or idle timer). look-stream.ts (`GET /apps/look/stream`'s socket: a frame a binary message, an error a text one then `1011`, the page closed with the socket). captcha.ts (the captcha manifest, to hive's parser), settle.ts (network idle → fonts → two frames, each bounded), shot.ts (where a PNG lands — the run's artifacts or the job's directory, `job.update` to a listening host — and the 0.6× model copy via sharp), walkthrough.ts (the recording directory + manifest), verdict.ts (verify's verdict, pure), deny.ts (`BROWSER_URL_DENY`: schemes, CIDRs, hosts — checked before a navigation and on the landed URL), seed.ts (seeds the four browser workflows at boot, `browserWorkflows: false` opts out). `npm run test:browser` runs service.live.test.ts against a real server

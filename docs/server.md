@@ -305,7 +305,7 @@ the CALLER's MCP servers (`POST …/run { mcp }`): parseMcpServers (the launch f
 
 ### `src/mcp-registry.ts`
 
-MCP servers REGISTERED once (`/mcp-servers` routes, `<dataDir>/mcp-servers.json`, `ctx.services.mcpRegistry`): values by secret NAME (`tokenSecret`, `headerSecrets`), resolved through the run's secrets — the actor's first; an agent's `agentTools: [mcp/<server>/<tool>]` (globs) connects them; a tool not marked `readOnlyHint` nor `ungated`, or named in `approve:`, records a proposal whose apply (`mcpStepDef`, decide's `stepFor`) calls it once. A per-launch `mcp` is untouched (specs/API.md §11.3)
+MCP servers REGISTERED once (`/mcp-servers` routes, `<dataDir>/mcp-servers.json`, `ctx.services.mcpRegistry`): values by secret NAME (`tokenSecret`, `headerSecrets`), resolved through the run's secrets — the actor's first; an agent's `agentTools: [mcp/<server>/<tool>]` (globs) connects them; a tool not marked `readOnlyHint` nor `ungated`, or named in `approve:`, records a proposal whose apply (`mcpStepDef`, decide's `stepFor`) calls it once. A per-launch `mcp` is untouched (specs/API.md §11.3). The one named `browser` is also the browser the `browser/*` steps drive (docs/browser.md "A browser registered at run time")
 
 ### `src/callback.ts`
 

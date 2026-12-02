@@ -16,6 +16,7 @@ import { walkSteps } from "../closure.js";
 import { createStrut } from "../createStrut.js";
 import { MemoryRunStore } from "../store.js";
 import { BrowserService } from "./service.js";
+import { playwrightOf } from "./mcp.js";
 import { BROWSER_CATEGORY, BROWSER_WORKFLOWS } from "./seed.js";
 
 const quiet = { serveUi: false, enableChat: false, scheduler: false, stt: false as const, store: new MemoryRunStore() };
@@ -92,8 +93,9 @@ describe("the browser service createStrut builds", () => {
       const strut = await withEnv({ BROWSER_WS_URL: "ws://browser:3000", BROWSER_WS_PATH: "p", BROWSER_VIEWPORT: "800x600" }, () =>
         createStrut({ workspace: new WorkspaceManager(dir), ...quiet }),
       );
-      const browser = strut.services.browser;
-      assert.ok(browser instanceof BrowserService);
+      // strut's own browser, behind the one that gives a run the registered browser instead (mcp.ts).
+      const browser = playwrightOf(strut.services.browser);
+      assert.ok(browser);
       assert.deepEqual(browser.viewport, { width: 800, height: 600 });
       const disposed: string[] = [];
       browser.dispose = async (runId: string) => void disposed.push(runId);
