@@ -27,12 +27,23 @@
  * the ledger's hooks. The worker pays the routing fee, at most its cap
  * (`defaultMaxFeeMsat`), so a payout leaves the wallet's cover as it was.
  *
+ * TO AN INVOICE (plans/browser-workers.md, ruled 2026-12-03): a worker who
+ * signed in with a browser's key has no Sphinx address. Their host page asks
+ * them for an invoice and sends it, signed by that key, to `POST
+ * /visitors/withdraw` — never through the page's `task/withdraw`, so a page
+ * still chooses only an amount. `pay` then runs the same checks with these
+ * differences: the amount is the invoice's; the wallet need only pay an
+ * invoice (an NWC wallet can); the payout's key is the invoice's payment
+ * hash, so one invoice is one payout; and the send is `withdrawals.payout`,
+ * which has no cancel — a stale one waits for a person.
+ *
  * Never on a services bag: createStrut hands it to the task service
  * (`deps.payouts`), whose worker's `withdraw` counts the call against the
  * worker's budget, and to the staff's `/tasks/payouts` routes.
  */
 
 import { randomBytes } from "node:crypto";
+import { Bolt11Error, decodeBolt11 } from "./bolt11.js";
 import { defaultMaxFeeMsat } from "./fee.js";
 import type { LightningCapability } from "./lightning.js";
 import {
@@ -58,6 +69,7 @@ export const ORPHAN_AFTER_MS = 60_000;
 /** Why `task/withdraw` refused, as a code its page reads. */
 export type PayoutErrorCode =
   | "bad_request"
+  | "bad_invoice"
   | "no_address"
   | "no_pay_credential"
   | "no_keysend"
@@ -98,6 +110,10 @@ export interface PayoutView {
    *  the session, strut's own task store. */
   on: boolean;
   why?: "off" | "no_wallet" | "no_keysend" | "no_address" | "not_here";
+  /** `lightning`: this sign-in carries no Sphinx address, and its host page
+   *  asks the worker for an invoice (plans/browser-workers.md). Absent: it
+   *  goes to the session's Sphinx address. */
+  to?: "lightning";
   minMsat: number;
   /** This worker's day cap left. */
   dayLeftMsat: number;
@@ -134,7 +150,7 @@ export interface PayoutsDeps {
   ledger(): Promise<LedgerStore>;
   /** The ledger only where one is: a read makes no file. */
   ledgerIfAny(): Promise<LedgerStore | null>;
-  withdrawals: Pick<Withdrawals, "keysend" | "read" | "resolve" | "pending">;
+  withdrawals: Pick<Withdrawals, "keysend" | "payout" | "read" | "resolve" | "pending">;
   /** The payer now, or null with no pay credential. */
   payer(): Promise<Payer | null>;
   /** The wallet's receive side: its balance, for the solvency check. */
@@ -146,10 +162,17 @@ export interface PayoutsDeps {
   key?(): string;
 }
 
+/** Where a withdrawal goes. `address`: the Sphinx address the session
+ *  carries, and `msat` the amount (a keysend). `invoice`: one the worker gave
+ *  their host page, whose amount is the withdrawal's; `to` is the Lightning
+ *  address it came from, when there was one, which the payout's row then
+ *  shows in place of the invoice. */
+export type PayoutTo = { address?: string; msat: number } | { invoice: string; to?: string };
+
 export interface Payouts {
-  /** A worker's withdrawal: the checks, the reserve, the keysend. Throws a
+  /** A worker's withdrawal: the checks, the reserve, the send. Throws a
    *  `PayoutError` for a refusal. */
-  pay(actor: string, o: { address?: string; msat: number }): Promise<PayoutAnswer>;
+  pay(actor: string, o: PayoutTo): Promise<PayoutAnswer>;
   /** `task/me`'s `payout`, from the balance it already read. */
   view(actor: string, o: { address?: string; balance: PayeeBalance }): Promise<PayoutView>;
   settings(): Promise<PayoutSettings>;
@@ -187,6 +210,20 @@ export function addressIsActors(actor: string, address: string | undefined): boo
   return !!pubkey && !!m && pubkey.slice(2) === m[1];
 }
 
+/** The public key of an actor who signed in with a browser's key (`key`:
+ *  `p256:<compressed hex>`), else undefined. Such a sign-in carries no
+ *  Sphinx address, and its key signs each withdrawal to an invoice. */
+export function browserKeyOf(actor: string): string | undefined {
+  return /^p256:(0[23][0-9a-f]{64})$/.exec(actor)?.[1];
+}
+
+/** What a withdrawal to an invoice is signed over, by the key that signed
+ *  the worker in: a fresh visitor challenge and what they typed — the
+ *  invoice, or the Lightning address and the amount. */
+export function payoutMessage(challenge: string, to: { invoice: string } | { address: string; msat: number }): string {
+  return "invoice" in to ? `strut-payout:${challenge}:${to.invoice}` : `strut-payout:${challenge}:${to.address}:${to.msat}`;
+}
+
 const sats = (msat: number) => `${(msat / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} sats`;
 
 /** The wallet's balance in msat, or undefined when it cannot be read in time. */
@@ -212,21 +249,33 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
   const now = deps.now ?? Date.now;
   const balanceMs = deps.balanceMs ?? PAYOUT_BALANCE_MS;
   const newKey = deps.key ?? (() => randomBytes(32).toString("hex"));
-  const stale = (p: Pick<Payout, "state" | "at">) => p.state === "out" && now() - p.at > KEYSEND_STALE_MS;
-  const listed = (p: Payout): PayoutListed => ({ ...p, stale: stale(p) });
-  const outOf = (p: Payout): PayoutOut => ({ key: p.key, msat: p.msat, maxFeeMsat: p.maxFeeMsat, at: p.at, stale: stale(p) });
+  /** The payouts the pending list calls stale: a keysend a day after it was
+   *  sent, an invoice past its expiry and the margin. */
+  const staleKeys = async (): Promise<ReadonlySet<string>> => {
+    try {
+      return new Set((await deps.withdrawals.pending()).filter((p) => p.stale).map((p) => p.paymentHash));
+    } catch {
+      return new Set();
+    }
+  };
+  const stale = (p: Pick<Payout, "key" | "state" | "at">, s: ReadonlySet<string>) => p.state === "out" && (s.has(p.key) || now() - p.at > KEYSEND_STALE_MS);
+  const listed = (p: Payout, s: ReadonlySet<string>): PayoutListed => ({ ...p, stale: stale(p, s) });
+  const outOf = (p: Payout, s: ReadonlySet<string>): PayoutOut => ({ key: p.key, msat: p.msat, maxFeeMsat: p.maxFeeMsat, at: p.at, stale: stale(p, s) });
+  /** A payout paid by keysend: its row holds a Sphinx address. */
+  const keysent = (p: Pick<Payout, "address">) => !!sphinxAddressPubkey(p.address);
   const settings = async () => {
     const l = await deps.ledgerIfAny();
     return l ? l.payoutSettings() : { ...DEFAULT_PAYOUT_SETTINGS };
   };
 
-  const refusal = (reason: PayoutRefusal, o: { msat: number; maxFeeMsat: number; maxMsat: number; settings: PayoutSettings; out?: Payout }): PayoutError => {
+  const refusal = (reason: PayoutRefusal, o: { msat: number; maxFeeMsat: number; maxMsat: number; settings: PayoutSettings; out?: Payout; stale: ReadonlySet<string> }): PayoutError => {
     const max = o.maxMsat > 0 ? ` You may ask for at most ${sats(o.maxMsat)} now (maxMsat ${o.maxMsat}).` : "";
-    const out = o.out ? outOf(o.out) : undefined;
+    const out = o.out ? outOf(o.out, o.stale) : undefined;
+    const staleSaid = !out?.stale ? "" : o.out && !keysent(o.out) ? "; its invoice has run out, so staff look at it" : "; it is over a day old, so it is being cancelled, and staff look at it if the wallet cannot say";
     const said: Record<PayoutRefusal, string> = {
       payouts_off: "withdrawing is turned off on this server",
       below_minimum: `the least one withdrawal may ask is ${sats(o.settings.minSats * 1000)}.${max}`,
-      payout_out: `your withdrawal of ${sats(out?.msat ?? 0)} (payout ${out?.key ?? "?"}) is still on its way: one at a time${out?.stale ? "; it is over a day old, so it is being cancelled, and staff look at it if the wallet cannot say" : ""}`,
+      payout_out: `your withdrawal of ${sats(out?.msat ?? 0)} (payout ${out?.key ?? "?"}) is still on its way: one at a time${staleSaid}`,
       over_balance: `${sats(o.msat)} and a fee of up to ${sats(o.maxFeeMsat)} is more than you may withdraw now.${max}`,
       over_worker_day: `that is over what one worker may withdraw in a day here.${max}`,
       over_server_day: `that is over what this server pays workers in a day.${max}`,
@@ -243,25 +292,52 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
     ...(a.error && a.state !== "settled" ? { error: a.error } : {}),
   });
 
+  /** Check 1 for a keysend: the session's address, the actor's own. */
+  const toAddress = (actor: string, o: { address?: string; msat: number }) => {
+    const msat = o?.msat;
+    if (!Number.isSafeInteger(msat) || msat <= 0) throw new PayoutError("bad_request", "msat, what you receive, is a whole number of msat above 0");
+    if (!addressIsActors(actor, o.address)) {
+      throw new PayoutError(
+        "no_address",
+        o.address
+          ? "the Sphinx address your sign-in gave is not your sign-in key's: sign in again with your Sphinx account"
+          : browserKeyOf(actor)
+            ? "your sign-in gave no Sphinx address to pay: this page's host asks you for a Lightning invoice instead (POST /visitors/withdraw)"
+            : "your sign-in gave no Sphinx address to pay: sign in with Peel (your Sphinx account) to withdraw",
+      );
+    }
+    return { msat, address: o.address!.trim().toLowerCase(), key: newKey(), invoice: undefined };
+  };
+  /** Check 1 for an invoice (plans/browser-workers.md): a browser key's
+   *  sign-in, and an invoice that names an amount and has time left. The
+   *  amount is the withdrawal's, and its payment hash the payout's key. */
+  const toInvoice = (actor: string, o: { invoice: string; to?: string }) => {
+    if (!browserKeyOf(actor)) {
+      throw new PayoutError("no_address", "only a sign-in with this browser's own key withdraws to an invoice: sign in with Peel (your Sphinx account) to withdraw");
+    }
+    let inv;
+    try {
+      inv = decodeBolt11(typeof o?.invoice === "string" ? o.invoice : "");
+    } catch (err) {
+      throw new PayoutError("bad_invoice", err instanceof Bolt11Error ? err.message : "not a Lightning invoice");
+    }
+    if (inv.msat === undefined) throw new PayoutError("bad_invoice", "the invoice names no amount: make one for what you want to withdraw");
+    if (inv.expiresAt * 1000 <= now()) throw new PayoutError("bad_invoice", "the invoice has run out: make a new one");
+    const to = typeof o.to === "string" && o.to.trim() ? o.to.trim() : inv.invoice;
+    return { msat: inv.msat, address: to, key: inv.paymentHash, invoice: inv.invoice };
+  };
+  const used = () => new PayoutError("bad_invoice", "this invoice was already used here: make a new one");
+
   const api: Payouts = {
     async pay(actor, o) {
-      const msat = o?.msat;
-      if (!Number.isSafeInteger(msat) || msat <= 0) throw new PayoutError("bad_request", "msat, what you receive, is a whole number of msat above 0");
-      // 1. Where it goes: the session's address, the actor's own.
-      if (!addressIsActors(actor, o.address)) {
-        throw new PayoutError(
-          "no_address",
-          o.address
-            ? "the Sphinx address your sign-in gave is not your sign-in key's: sign in again with your Sphinx account"
-            : "your sign-in gave no Sphinx address to pay: sign in with Peel (your Sphinx account) to withdraw",
-        );
-      }
-      const address = o.address!.trim().toLowerCase();
-      // 2. The switch, and a wallet that can keysend.
+      // 1. Where it goes: the session's address, the actor's own — or, for a
+      // sign-in that carries none, the invoice their host page sent.
+      const { msat, address, key, invoice } = o && "invoice" in o ? toInvoice(actor, o) : toAddress(actor, o);
+      // 2. The switch, and a wallet that can pay it.
       if (!(await settings()).on) throw new PayoutError("payouts_off", "withdrawing is turned off on this server");
       const payer = await deps.payer();
       if (!payer) throw new PayoutError("no_pay_credential", "this server's wallet has no pay credential: it cannot pay out");
-      if (!payer.keysend) throw new PayoutError("no_keysend", "this server's wallet cannot pay a Sphinx address (an NWC wallet takes no route hints)");
+      if (!invoice && !payer.keysend) throw new PayoutError("no_keysend", "this server's wallet cannot pay a Sphinx address (an NWC wallet takes no route hints)");
       // 3. Solvency: the wallet holds what every worker is owed.
       const ledger = await deps.ledger();
       const at = now();
@@ -271,14 +347,24 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       if (balance < owed.owedMsat) {
         throw new PayoutError("wallet_short", "this server's wallet holds less than its workers are owed: withdrawals wait until it is topped up");
       }
+      // An invoice is one payout: never one a payout, a withdrawal or a send
+      // still out already named.
+      if (invoice && ((await ledger.payoutOf(key)) || (await ledger.withdrawalOf(key)) || (await deps.withdrawals.pending()).some((p) => p.paymentHash === key))) throw used();
       // 4. The reserve: the switch again, the minimum, one on its way, the
       // balance, the day's caps — and the payout is out of the balance.
       const maxFeeMsat = defaultMaxFeeMsat(msat);
-      const key = newKey();
-      const r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, at });
-      if (!r.ok) throw refusal(r.reason, { msat, maxFeeMsat, maxMsat: r.maxMsat, settings: r.settings, ...(r.out ? { out: r.out } : {}) });
+      let r;
       try {
-        return answerOf(await deps.withdrawals.keysend({ key, address, msat, maxFeeMsat, actor }), { key, msat, maxFeeMsat });
+        r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, at });
+      } catch (err) {
+        // Two workers sent one invoice at the same moment: the table's key.
+        if (invoice && err instanceof Error && /UNIQUE constraint failed: payouts\.key/.test(err.message)) throw used();
+        throw err;
+      }
+      if (!r.ok) throw refusal(r.reason, { msat, maxFeeMsat, maxMsat: r.maxMsat, settings: r.settings, ...(r.out ? { out: r.out } : {}), stale: r.out ? await staleKeys() : new Set() });
+      try {
+        const sent = invoice ? deps.withdrawals.payout({ invoice, msat, maxFeeMsat, actor }) : deps.withdrawals.keysend({ key, address, msat, maxFeeMsat, actor });
+        return answerOf(await sent, { key, msat, maxFeeMsat });
       } catch (err) {
         if (!(err instanceof WithdrawError)) throw err;
         if (err.code === "no_keysend" || err.code === "no_pay_credential") throw new PayoutError(err.code, err.message.replace(/^[a-z_]+: /, ""));
@@ -296,14 +382,18 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const [open, today] = ledger
         ? await Promise.all([ledger.payouts({ worker: actor, state: "out", limit: 1 }), ledger.payoutsToday({ now: at, worker: actor })])
         : [[], { paidMsat: 0, outMsat: 0, workerMsat: 0 }];
-      const out = open[0] ? outOf(open[0]) : undefined;
+      const out = open[0] ? outOf(open[0], await staleKeys()) : undefined;
       const minMsat = s.minSats * 1000;
       const dayLeftMsat = Math.max(0, s.workerDaySats * 1000 - (today.workerMsat ?? 0));
       const serverLeftMsat = Math.max(0, s.serverDaySats * 1000 - today.paidMsat - today.outMsat);
       const payer = await deps.payer().catch(() => null);
-      const why: PayoutView["why"] = !addressIsActors(actor, o.address) ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : !payer.keysend ? "no_keysend" : undefined;
+      // A browser key's sign-in carries no address: it withdraws to an
+      // invoice its host page asks for, which any wallet that pays can pay.
+      const own = addressIsActors(actor, o.address);
+      const lightning = !own && !!browserKeyOf(actor);
+      const why: PayoutView["why"] = !own && !lightning ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : own && !payer.keysend ? "no_keysend" : undefined;
       const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat }) : 0;
-      return { on: !why, ...(why ? { why } : {}), minMsat, dayLeftMsat, maxMsat, ...(out ? { out } : {}) };
+      return { on: !why, ...(why ? { why } : {}), ...(lightning ? { to: "lightning" as const } : {}), minMsat, dayLeftMsat, maxMsat, ...(out ? { out } : {}) };
     },
 
     settings,
@@ -327,14 +417,15 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const today = { day: t.day, paidMsat: t.paidMsat, outMsat: t.outMsat, count: t.count, serverLeftMsat: Math.max(0, s.serverDaySats * 1000 - t.paidMsat - t.outMsat) };
       if (!ledger) return { settings: s, today, payouts: [] };
       const { state, ...rest } = q;
+      const staleNow = await staleKeys();
       let payouts: Payout[];
       if (state === "stale") {
         // Every stale one is out: the out list, a page at a time, filtered.
-        payouts = (await ledger.payouts({ ...rest, state: "out", limit: 500 })).filter((p) => stale(p)).slice(0, rest.limit ?? 50);
+        payouts = (await ledger.payouts({ ...rest, state: "out", limit: 500 })).filter((p) => stale(p, staleNow)).slice(0, rest.limit ?? 50);
       } else {
         payouts = await ledger.payouts({ ...rest, ...(state ? { state } : {}) });
       }
-      return { settings: s, today, payouts: payouts.map(listed) };
+      return { settings: s, today, payouts: payouts.map((p) => listed(p, staleNow)) };
     },
 
     async read(key) {
@@ -342,7 +433,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const p = ledger ? await ledger.payoutOf(key) : undefined;
       if (!ledger || !p) throw new PayoutError("unknown_payout", `no payout ${key}`);
       const answer = await deps.withdrawals.read(key);
-      return { payout: listed((await ledger.payoutOf(key))!), answer };
+      return { payout: listed((await ledger.payoutOf(key))!, await staleKeys()), answer };
     },
 
     async resolve(key, o, by) {
@@ -350,7 +441,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const p = ledger ? await ledger.payoutOf(key) : undefined;
       if (!ledger || !p) throw new PayoutError("unknown_payout", `no payout ${key}`);
       const r = await deps.withdrawals.resolve(key, { action: o.action, ...(o.feeMsat !== undefined ? { feeMsat: o.feeMsat } : {}), ...(by ? { actor: by } : {}) });
-      return { payout: listed((await ledger.payoutOf(key))!), action: r.action };
+      return { payout: listed((await ledger.payoutOf(key))!, await staleKeys()), action: r.action };
     },
 
     async sweep() {

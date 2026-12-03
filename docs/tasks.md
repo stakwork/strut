@@ -423,6 +423,40 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   src/visitors.ts) when its pubkey is the key that signed; any other
   sign-in has none, and `task/withdraw` answers `no_address`. To try it
   locally without a mixer: docs/running.md, "Payments locally".
+- **Withdraw with no Sphinx address** (`plans/browser-workers.md`, ruled
+  2026-12-03; `toInvoice` in src/payments/payouts.ts, `payout` in
+  withdrawals.ts, src/payments/lightning-address.ts, `POST
+  /visitors/withdraw` in createStrut, `src/tasks/browser-withdraw.test.ts`).
+  A worker who signed in with their BROWSER's own key (`key`, an actor
+  `p256:<hex>`) withdraws to any Lightning wallet. The page still calls
+  `task/withdraw { msat }` and names no destination: its HOST page answers
+  that call with a sheet of its own (docs/web.md, WithdrawSheet), which
+  takes a Lightning address or an invoice and posts it to `POST
+  /visitors/withdraw`, signed by the key that signed the worker in over a
+  fresh visitor challenge (`payoutMessage`: `strut-payout:<challenge>:<invoice>`,
+  or `…:<address>:<msat>`). The session says who; the signature says the
+  key's holder asked for this destination, so a stolen token moves no
+  money. Only a `p256:` actor passes (`browserKeyOf`); a Sphinx sign-in
+  keeps its keysend.
+  What differs from the keysend, in `pay`: the amount is the INVOICE's (one
+  with no amount, or run out, is `bad_invoice`); the wallet need only pay
+  an invoice, so an NWC wallet can; the payout's `key` is the invoice's
+  PAYMENT HASH, so one invoice is one payout (a second use, by anyone,
+  after a failure too, or one an admin's Withdraw paid, is `bad_invoice`);
+  the row's `address` is what the worker gave, the invoice or the Lightning
+  address; and the send is `withdrawals.payout`, kept on file and read as an
+  invoice's send is, with the keysend's two hooks. There is no cancel: past
+  its invoice's expiry plus the margin (`STALE_AFTER_EXPIRY_MS`) it is
+  stale, read no more, and waits for staff (`payouts.list`'s `stale` reads
+  the pending list for it). A person's drop gives the reserve back, so one
+  dropped that settles later was paid twice, as an admin's is. A read of a
+  failed invoice sends it again while the invoice lasts, as the daemon does.
+  A LIGHTNING ADDRESS (`name@wallet.com`, LUD-16 over LUD-06) is asked for
+  an invoice through `guardedHttp` (no private address), and only after
+  `task/me` says this worker may withdraw that amount now; the invoice must
+  be for exactly the amount and carry the hash of the metadata the address
+  gave (`bad_address` otherwise). `task/me`'s `payout.to` is `"lightning"`
+  for such a worker, and `on` needs only the switch and a wallet.
 - **Inviting a worker** (`plans/human-steps.md` §5.8; src/payments/invites.ts,
   src/public-join.ts, `staff/invite`, the `/tasks/invites` routes; reworked
   2026-11-19 for a first-time worker's sake). Staff send a worker ONE https

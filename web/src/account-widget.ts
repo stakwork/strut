@@ -175,6 +175,9 @@ export interface WorkerView {
   /** The most one withdrawal may ask now (0: none). */
   maxMsat: number;
   canWithdraw: boolean;
+  /** Their sign-in has no Sphinx address (`payout.to: "lightning"`): a
+   *  withdrawal goes where the host's sheet is told (plans/browser-workers.md). */
+  lightning: boolean;
   /** The exchange rate `task/me` carries, to show fiat beside sats; absent when none can be read. */
   rate?: FiatRate;
   /** Why there is no Withdraw while something is withdrawable or on its
@@ -190,16 +193,17 @@ export function workerOf(me: unknown, w: HostWords = HOST_WORDS.en, f: Formats =
   const max = typeof m?.payout?.maxMsat === "number" ? m.payout.maxMsat : 0;
   const state = withdrawState(free, m?.payout);
   const canWithdraw = state.kind === "ready";
-  const blocked = withdrawBlocked(state, w, f, wallet);
+  const lightning = m?.payout?.to === "lightning";
+  const blocked = withdrawBlocked(state, w, f, wallet, lightning);
   const perBtc = m?.rate?.perBtc;
   const rate = perBtc && typeof perBtc === "object" ? { perBtc: perBtc as Record<string, number> } : undefined;
-  return { heldMsat: held, withdrawableMsat: free, maxMsat: max, canWithdraw, ...(rate ? { rate } : {}), ...(blocked ? { blocked } : {}) };
+  return { heldMsat: held, withdrawableMsat: free, maxMsat: max, canWithdraw, lightning, ...(rate ? { rate } : {}), ...(blocked ? { blocked } : {}) };
 }
 
 /** Why there is no Withdraw (`withdrawState`, @strut/kit/folds), in the
  *  page's words: a payout on its way, or why one can't go now. */
-function withdrawBlocked(state: ReturnType<typeof withdrawState>, w: HostWords, f: Formats, wallet?: string): string | undefined {
-  if (state.kind === "out") return w.onTheWay(f.sats(state.msat), wallet);
+function withdrawBlocked(state: ReturnType<typeof withdrawState>, w: HostWords, f: Formats, wallet?: string, lightning = false): string | undefined {
+  if (state.kind === "out") return lightning ? w.onTheWayLightning(f.sats(state.msat)) : w.onTheWay(f.sats(state.msat), wallet);
   if (state.kind !== "blocked") return undefined;
   switch (state.why) {
     case "no_address": return w.noAddress;

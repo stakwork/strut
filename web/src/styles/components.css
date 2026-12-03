@@ -4912,7 +4912,21 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 .pay-sheet-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); }
 /* The visitor's sign-in sheet (SignInSheet.tsx): a method a row. */
 .sign-in-methods { display: flex; flex-direction: column; gap: var(--sp-2); }
-.sign-in-methods .btn { justify-content: center; }
+.sign-in-methods .btn { justify-content: center; text-align: center; text-decoration: none; }
+/* The withdraw sheet's one field (components/WithdrawSheet.tsx). */
+.pay-sheet-field { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--text-muted); font-size: 12px; }
+.pay-sheet-field input {
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+}
+.pay-sheet-field input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.pay-sheet .btn:disabled { opacity: 0.45; cursor: default; }
 
 /* An app a job delivered (the builder's, by name): its page in the job
    timeline, under a bar with Reload (components/JobAppPanel.tsx); large,

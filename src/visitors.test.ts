@@ -351,14 +351,19 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.equal(me.actor, got.actor);
   });
 
-  it("a public view that names no sign-in offers a visitor's Sphinx account; `signIn: []` offers none", async () => {
+  it("a public view that names no sign-in offers a visitor's Sphinx account and the browser's key; one that names its own keeps them; `signIn: []` offers none", async () => {
     try {
       await putView(undefined as unknown as Record<string, unknown>);
-      assert.deepEqual(await (await req("/visitors")).json(), { methods: ["sphinx"], visitorKey: "root" });
+      assert.deepEqual(await (await req("/visitors")).json(), { methods: ["sphinx", "key"], visitorKey: "root" });
       assert.equal((await req("/visitors/challenge")).status, 200);
       const key = await p256Key();
+      const signed = await signIn(key);
+      assert.equal(signed.res.status, 200, "a plain browser signs in by the default (plans/browser-workers.md)");
+      assert.match(signed.got.actor, /^p256:/);
+      await putView({ signIn: ["sphinx"] });
+      assert.deepEqual(await (await req("/visitors")).json(), { methods: ["sphinx"], visitorKey: "root" });
       const refused = await signIn(key);
-      assert.equal(refused.res.status, 401, "this browser's key is not offered by the default");
+      assert.equal(refused.res.status, 401, "a view that names Sphinx alone keeps it");
       assert.match(refused.got.error!, /"key" is not a sign-in this server offers/);
       await putView({ signIn: [] });
       assert.deepEqual(await (await req("/visitors")).json(), { methods: [], visitorKey: "root" });

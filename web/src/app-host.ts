@@ -39,7 +39,7 @@ import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
-import { signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession } from "./visitor-signin";
+import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
 import { strutLink } from "./app-links";
 import { mcpPermissions, strangerMcpPermissions } from "./frame-permissions";
 import {
@@ -71,6 +71,13 @@ export interface AppHostHandlers {
    *  being what is left when it does not pay. Absent, the page's launch
    *  answers that the run was not paid for. */
   onPayment?: (p: PaymentRequired, workflow: string, settled: Promise<ClaimEnd>, wallet?: WalletAsk) => Promise<PayOutcome>;
+  /** A VISITOR who signed in with this browser's own key withdraws
+   *  (plans/browser-workers.md): their sign-in has no Sphinx address, so the
+   *  HOST asks where it goes — the sheet — and sends it. Answer the
+   *  withdrawal, or null when they closed the sheet. With it, the host
+   *  answers the page's `task/withdraw` itself: the page names an amount,
+   *  never a destination. Absent, that call goes to the server as it is. */
+  onWithdraw?: (ask: WithdrawAsk) => Promise<WithdrawAnswer | null>;
   /** A VISITOR's page asks to sign the visitor in (plans/app-repos.md §5):
    *  sign them in to its server — this one, or `from` — by one of `methods`
    *  (the sheet), answering the session, or null when they closed it.
@@ -148,6 +155,21 @@ export interface AppHostOptions {
   page?: string;
 }
 
+/** What the host's withdraw sheet is asked: the amount the page named (when
+ *  it did), and the least and the most one withdrawal may ask now, with the
+ *  rate to show fiat by (`task/me`). */
+export interface WithdrawAsk {
+  msat?: number;
+  minMsat: number;
+  maxMsat: number;
+  rate?: { perBtc: Record<string, number> };
+}
+
+/** How the host answers a page whose visitor closed the withdraw sheet: a
+ *  refusal in `task/withdraw`'s own form (`code: sentence`), so a page that
+ *  knows the code says nothing. */
+export const WITHDRAW_CANCELLED = "cancelled: nothing was withdrawn";
+
 /** What the account widget asks of the connection, for a visitor's page. */
 export interface AccountApi {
   /** The visitor's credit at this seller, from the purse's L402 credential; null with none. */
@@ -158,6 +180,10 @@ export interface AccountApi {
   /** The same sign-in flow the page's `useVisitor().signIn` draws (the sheet,
    *  Peel's wallet first); absent where the server offers no sign-in. */
   signIn?: () => Promise<VisitorSession | null>;
+  /** The host's own withdraw sheet, for a visitor who signed in with this
+   *  browser's key (`task/me`'s `payout.to` is `lightning`): the withdrawal,
+   *  or null when they closed it. Absent where the host draws none. */
+  withdraw?: (msat?: number) => Promise<WithdrawAnswer | null>;
 }
 
 export interface AppHostConnection {
@@ -440,6 +466,40 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   const win = opts.frame.contentWindow;
   if (!win) throw new Error("the frame has no window yet");
   await bridge.connect(new PostMessageTransport(win, win));
+  const identity = opts.identity;
+  /** The host's own `step_run` as the app's viewer. */
+  const stepRun = async (type: string, config: Record<string, unknown>): Promise<unknown> => {
+    const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
+    const text = (r.content as Array<{ type: string; text?: string }> | undefined)?.find((c) => c.type === "text")?.text;
+    if (r.isError) throw new Error(text || `${type} failed`);
+    if (r.structuredContent !== undefined) return r.structuredContent;
+    try {
+      return text === undefined ? undefined : JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  // A visitor who signed in with this browser's key withdraws through the
+  // host's sheet (plans/browser-workers.md): it reads what they may ask now,
+  // then asks them where it goes. The page's `task/withdraw` and the account
+  // widget's button are the one flow.
+  const onWithdraw = opts.visitor && identity ? opts.handlers.onWithdraw : undefined;
+  const hostWithdraw = onWithdraw
+    ? async (msat?: number): Promise<WithdrawAnswer | null> => {
+        const me = (await stepRun("task/me", {})) as { payout?: { minMsat?: number; maxMsat?: number }; rate?: { perBtc?: Record<string, number> } } | undefined;
+        const maxMsat = typeof me?.payout?.maxMsat === "number" ? me.payout.maxMsat : 0;
+        // Nothing to ask for: a refusal in the step's own form.
+        if (!(maxMsat > 0)) throw new Error("over_balance: nothing can be withdrawn right now");
+        return onWithdraw({
+          ...(msat && msat > 0 ? { msat } : {}),
+          minMsat: typeof me?.payout?.minMsat === "number" ? me.payout.minMsat : 0,
+          maxMsat,
+          ...(me?.rate?.perBtc ? { rate: { perBtc: me.rate.perBtc } } : {}),
+        });
+      }
+    : undefined;
+  /** Is this call the page's own withdrawal, which the host answers? */
+  const hostsWithdrawal = (p: CallParams) => !!hostWithdraw && p.name === "step_run" && (p.arguments as { type?: unknown } | undefined)?.type === "task/withdraw" && signedInWithKey(from);
   // A visitor's page: every call passes through as it is, but a priced
   // launch is paid for here and sent again (./visitor-pay `callPaying`).
   // Set once connected — `connect` sets the plain forwarder — and still
@@ -461,6 +521,16 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
             void bridge.notification({ method: "notifications/progress", params: { progressToken: token, progress: ++beats, message: "waiting for the payment" } }).catch(() => {});
           }, PROGRESS_EVERY_MS);
       try {
+        if (hostsWithdrawal(params as CallParams)) {
+          const said = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) });
+          try {
+            const asked = ((params as CallParams).arguments as { config?: { msat?: unknown } } | undefined)?.config?.msat;
+            const a = await hostWithdraw!(typeof asked === "number" ? asked : undefined);
+            return (a ? { ...said(JSON.stringify(a)), structuredContent: a } : said(WITHDRAW_CANCELLED, true)) as Awaited<ReturnType<NonNullable<typeof bridge.oncalltool>>>;
+          } catch (err) {
+            return said(err instanceof Error ? err.message : String(err), true) as Awaited<ReturnType<NonNullable<typeof bridge.oncalltool>>>;
+          }
+        }
         return (await callPaying(params as CallParams, {
           call: async (p) => (await client.request({ method: "tools/call", params: p }, { signal: extra.mcpReq.signal })) as CallResult,
           purse: w.purse,
@@ -491,7 +561,6 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       }
     };
   }
-  const identity = opts.identity;
   const accountApi: AccountApi | undefined = opts.visitor
     ? {
         async credit() {
@@ -500,22 +569,9 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
           const a = await liveCredit(from ?? API_BASE, credential).catch(() => null);
           return a ? creditOf(a.status, a.body) : null;
         },
-        ...(identity
-          ? {
-              run: async (type: string, config: Record<string, unknown>) => {
-                const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
-                const text = (r.content as Array<{ type: string; text?: string }> | undefined)?.find((c) => c.type === "text")?.text;
-                if (r.isError) throw new Error(text || `${type} failed`);
-                if (r.structuredContent !== undefined) return r.structuredContent;
-                try {
-                  return text === undefined ? undefined : JSON.parse(text);
-                } catch {
-                  return text;
-                }
-              },
-            }
-          : {}),
+        ...(identity ? { run: stepRun } : {}),
         ...(signInFlow ? { signIn: signInFlow } : {}),
+        ...(hostWithdraw ? { withdraw: hostWithdraw } : {}),
       }
     : undefined;
   return {

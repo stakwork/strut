@@ -228,7 +228,9 @@ container in the compose (strut and any service that registers steps).
   specs/WALLET.md §1.2's `sign_in`, which signs only a strut challenge
   for the seller's host. The methods a server takes are
   its public view's `visitors.signIn` (on a served box, `serve.yaml`'s
-  `signIn`); none named, `sphinx` once an app is public, and `signIn: []`
+  `signIn`); none named, `sphinx` and `key` once an app is public
+  (plans/browser-workers.md: a plain browser signs in with a key it makes
+  and keeps, and in Peel the wallet is still asked first), and `signIn: []`
   none. `GET /visitors/challenge` → `{
   challenge, methods, visitorKey }` (`strut-visitor.<claims>.<hmac>`, a
   minute, good once, bound to the host), `POST /visitors/session {

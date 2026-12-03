@@ -46,7 +46,9 @@
  * WITHDRAW (§8.2, item 5b): the worker's own `withdraw { msat }` pays what
  * passed its hold to the Sphinx address their sign-in gave, through the
  * payer's third door (`deps.payouts`, src/payments/payouts.ts), counted
- * against their calls like every worker call. A worker's status stops new
+ * against their calls like every worker call. A sign-in with none (a
+ * browser's key, plans/browser-workers.md) withdraws to an invoice its host
+ * page sends (`withdraw { invoice }`, `POST /visitors/withdraw`). A worker's status stops new
  * work, never a withdrawal (ruled). `me` says whether withdrawing is open
  * (`payout`).
  *
@@ -84,7 +86,7 @@ import type { RunFile } from "../runs.js";
 import type { RunAttachment } from "../core.js";
 import { generateRunId } from "../store.js";
 import { ZERO_BALANCE, type Earning, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
-import { PayoutError, type PayoutAnswer, type Payouts, type PayoutView } from "../payments/payouts.js";
+import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
 import {
   DEFAULT_HOLD_HOURS,
@@ -1024,10 +1026,11 @@ export interface TasksService {
 
 /** The worker's calls of the capability (§5.1), and their withdrawal
  *  (§8.2): what passed its hold, keysent to `address`, the Sphinx address
- *  their session carries — the door's, never the page's. Absent on a host's
+ *  their session carries — the door's, never the page's — or paid to the
+ *  invoice their host page sent (plans/browser-workers.md). Absent on a host's
  *  own store (`task/withdraw` answers `not_here`). */
 export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "skip" | "file" | "me"> & {
-  withdraw?(actor: string, o: { address?: string; msat: number }): Promise<PayoutAnswer>;
+  withdraw?(actor: string, o: PayoutTo): Promise<PayoutAnswer>;
   /** Strut's own store's; a host's may have none (`task/history` answers no items). */
   history?: TasksCapability["history"];
   /** Strut's own store's; a host's may have none (`task/group-submit` refuses). */
@@ -3289,7 +3292,7 @@ export function createTasks(deps: TasksDeps): TasksService {
   const frozen = Object.freeze(capability);
   /** §8.2: the worker's withdrawal — any status, a ban included (ruled) —
    *  counted against their calls; the payer's door decides the rest. */
-  const withdraw = async (actor: string, o: { address?: string; msat: number }): Promise<PayoutAnswer> => {
+  const withdraw = async (actor: string, o: PayoutTo): Promise<PayoutAnswer> => {
     count(actor);
     if (!deps.payouts) throw new PayoutError("not_here", "this server's task store pays no worker");
     return deps.payouts.pay(actor, o);

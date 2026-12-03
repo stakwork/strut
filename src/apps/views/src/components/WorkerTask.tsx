@@ -995,15 +995,19 @@ function WalletCard({ info }: { info: WorkerInfo }) {
   const fiat = fiatOfMsat(free, rate);
   const state = withdrawState(free, info.payout);
   const sending = status === "sending";
-  const line = note ?? withdrawLine(state, w, fmt, walletName);
+  // A sign-in with no Sphinx address (plans/browser-workers.md): the page's
+  // host asks where it goes in a sheet of its own, which is the confirmation.
+  const lightning = info.payout?.to === "lightning";
+  const line = note ?? withdrawLine(state, w, fmt, walletName, lightning);
   const go = async (msat: number) => {
     setNote(null);
     try {
       const r = await withdraw(msat);
-      setNote(r.state === "failed" ? w.withdrawFailed : r.state === "pending" ? w.withdrawPending(walletName) : w.withdrawSent(walletName));
+      setNote(r.state === "failed" ? w.withdrawFailed : lightning ? (r.state === "pending" ? w.withdrawPendingLightning : w.withdrawSentLightning) : r.state === "pending" ? w.withdrawPending(walletName) : w.withdrawSent(walletName));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
-      setNote(refusalText(err, w) || errorText(err));
+      // They closed the host's sheet: nothing happened, nothing to say.
+      if (!/^cancelled:/.test(err.message)) setNote(refusalText(err, w) || errorText(err));
     } finally {
       setConfirmOpen(false);
     }
@@ -1020,7 +1024,7 @@ function WalletCard({ info }: { info: WorkerInfo }) {
             {under && <div className="text-[13px] text-muted-foreground tabular-nums">{under}</div>}
           </div>
           {state.kind === "ready" && (
-            <Button disabled={sending} onClick={() => setConfirmOpen(true)} className={cn("h-11 shrink-0 rounded-xl px-4 text-[15px] font-semibold", ACCENT_BUTTON)}>
+            <Button disabled={sending} onClick={() => (lightning ? void go(state.maxMsat) : setConfirmOpen(true))} className={cn("h-11 shrink-0 rounded-xl px-4 text-[15px] font-semibold", ACCENT_BUTTON)}>
               {sending ? <Loader2 className="size-4 animate-spin" /> : null}
               {sending ? w.withdrawing : w.withdraw}
             </Button>
@@ -1053,11 +1057,11 @@ function WalletCard({ info }: { info: WorkerInfo }) {
 }
 
 /** What the withdraw line says for a state: a payout on its way, or why none can go now. */
-function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats, wallet?: string): string | undefined {
+function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats, wallet?: string, lightning = false): string | undefined {
   switch (state.kind) {
     case "none":
     case "ready": return undefined;
-    case "out": return w.withdrawOut(fmt.sats(state.msat), wallet);
+    case "out": return lightning ? w.withdrawOutLightning(fmt.sats(state.msat)) : w.withdrawOut(fmt.sats(state.msat), wallet);
     case "blocked":
       switch (state.why) {
         case "no_address": return w.withdrawNoAddress;

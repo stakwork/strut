@@ -285,7 +285,7 @@ export type VisitorLimitField = keyof typeof VISITOR_DEFAULT_LIMITS;
 /** What a record that names no sign-in offers: the server's
  *  `DEFAULT_SIGN_IN` (src/public-surface.ts), held equal by
  *  public-view.test.ts. */
-export const DEFAULT_SIGN_IN: ReadonlyArray<SignInMethod> = ["sphinx"];
+export const DEFAULT_SIGN_IN: ReadonlyArray<SignInMethod> = ["sphinx", "key"];
 
 /** What the record says about visitors, the default filled in. */
 export function visitorsOf(rec: PublicViewRecord): PublicVisitors {

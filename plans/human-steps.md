@@ -2331,6 +2331,10 @@ its way, so a page that asked twice shows the first.
 
 #### A worker on a plain browser
 
+> **Revised (2026-12-03).** `browser-workers.md`: a public view offers the
+> browser's own key by default, and such a worker withdraws to a Lightning
+> invoice or address their host page asks for. What follows is v1.
+
 Nothing in v1, and no worker is left out by it. A worker app signs in only
 with `sphinx` (§5.4). A plain browser cannot sign in with `sphinx` today
 (`app-repos.md` §5.3, 6: the sheet does not offer it). So every worker with
@@ -2934,7 +2938,8 @@ redesign changes what a ruling covers, the ruling says so.
    should look before more goes to that worker. With a keysend, stale means
    still pending a day after it was sent: there is no invoice expiry to
    count from.
-10. **In v1 a worker withdraws only through Peel.** This still holds after
+10. **In v1 a worker withdraws only through Peel.** (Revised 2026-12-03 by
+    `browser-workers.md`, for a sign-in with no Sphinx address.) This still holds after
     the redesign: Peel is the one wallet that shares an address at sign-in
     today. Another wallet can send its address the same way later.
 11. **A payout pays the worker's Sphinx address from their sign-in, by
