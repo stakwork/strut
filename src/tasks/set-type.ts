@@ -126,6 +126,12 @@ export const typeChangeInput = z.object({
       "true (a new type's default): any signed-in worker of the app who is not suspended or banned takes its tasks with no grant, qualifying first on its tests when it has them. false: invite-only, an admin grants each worker. " +
         "A PAID open type needs its tests on and at least `tests.qualify` (10 by default) of them ready, or the save is refused: make a new paid type invite-only, or unpaid, until an admin has made its tests.",
     ),
+  starter: z
+    .boolean()
+    .optional()
+    .describe(
+      "true: a starter type (plans/onboarding.md), given with EVERY invite, whatever work the invite is for: the first-time run a new worker does before the work they were invited to. Always invite-only: true with `open` left out saves it with open false. false: no longer given with every invite. Left out, a type keeps what it had.",
+    ),
   paySats: z
     .number()
     .min(0)
@@ -224,6 +230,14 @@ export function askOver(waiting: TypeChange, ask: TypeChange): TypeChange {
 /** The fields to change, without the name: what `save` takes. */
 export type TypeFields = Omit<TypeChange, "name">;
 
+/** Every field a type takes (`TaskTypeInput`, what `PUT /tasks/types/:name`
+ *  saves) is one this step takes too: a field added there and not here
+ *  fails to compile, so the assistant is never a field behind the Workers
+ *  app (`starter` was, once). */
+type FieldsMissed = Exclude<keyof TaskTypeInput, keyof TypeFields>;
+const everyTypeField: [FieldsMissed] extends [never] ? true : FieldsMissed = true;
+void everyTypeField;
+
 /** One type as `list()` reads it: the type, without who saved it last
  *  (who is the staff's to read), with its open tasks, how many workers hold
  *  it, its answers in the last 7 days and its ready tests — where the store
@@ -272,7 +286,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -289,7 +303,9 @@ export function mergeType(
   const leaseSeconds = change.leaseSeconds ?? existing?.leaseSeconds;
   const withinHours = change.withinHours ?? existing?.withinHours;
   const enabled = change.enabled ?? existing?.enabled;
-  const open = change.open ?? existing?.open;
+  const starter = change.starter ?? existing?.starter;
+  // A starter type is invite-only: turned on with `open` left out, it is saved closed.
+  const open = change.open ?? (change.starter === true ? false : existing?.open);
   const paySats = change.paySats ?? existing?.paySats;
   const holdHours = change.holdHours ?? existing?.holdHours;
   // Limits merge key by key over the type's own; null turns them off.
@@ -304,6 +320,7 @@ export function mergeType(
   if (withinHours !== undefined) out.withinHours = withinHours;
   if (enabled !== undefined) out.enabled = enabled;
   if (open !== undefined) out.open = open;
+  if (starter !== undefined) out.starter = starter;
   if (paySats !== undefined) out.paySats = paySats;
   if (holdHours !== undefined) out.holdHours = holdHours;
   // When it pays is whole: given, it replaces; null is as answered.
@@ -407,6 +424,7 @@ interface Planned {
   withinHours: number;
   enabled: boolean;
   open: boolean;
+  starter?: true;
   paySats: number;
   holdHours: number;
   payOn?: "ok";
@@ -432,6 +450,7 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   withinHours: t.withinHours,
   enabled: t.enabled,
   open: t.open ?? true,
+  ...(t.starter ? { starter: true as const } : {}),
   paySats: t.paySats ?? 0,
   holdHours: t.holdHours,
   ...(t.payOn === "ok" ? { payOn: "ok" as const } : {}),
@@ -483,6 +502,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       withinHours: merged.withinHours ?? DEFAULT_WITHIN_HOURS,
       enabled: merged.enabled ?? true,
       open: merged.open ?? true,
+      ...(merged.starter ? { starter: true as const } : {}),
       paySats: pay,
       holdHours: merged.holdHours ?? DEFAULT_HOLD_HOURS,
       ...(merged.payOn === "ok" ? { payOn: "ok" as const } : {}),
@@ -718,6 +738,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (before.withinHours !== after.withinHours) line("expires after", plural(before.withinHours, "hour"), plural(after.withinHours, "hour"));
     if (before.enabled !== after.enabled) changes.push(after.enabled ? "turned on" : "turned off");
     if (before.open !== after.open) line("who takes it", whoWords(before.open), whoWords(after.open));
+    if (!!before.starter !== !!after.starter) changes.push(after.starter ? "given with every invite" : "no longer given with every invite");
     if (before.paySats !== after.paySats) line("pay", money(before.paySats), money(after.paySats));
     if (before.holdHours !== after.holdHours) line("hold", holdText(before.holdHours), holdText(after.holdHours));
     if ((before.payOn ?? "answer") !== (after.payOn ?? "answer")) line("paid", payOnWords(before.payOn), payOnWords(after.payOn));
@@ -777,9 +798,11 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     : qualify
       ? { who: `but only ${ready} of its ${plural(qualify, "test task")} are ready, so nobody new can start until ${qualify - ready} more are made`, summary: `Nobody new can start it until ${qualify - ready} more test tasks are made.` }
       : { who: "and they are paid from their first one: there is no qualifying test, so only your own review of their answers checks them", summary: "Anyone signed in is paid from their first one, with no qualifying test." };
-  const who = after.open
-    ? `Anyone signed in to the worker page${qualify ? `, after passing a test of ${plural(qualify, "task")}` : ""}${warn ? `, ${warn.who}` : ""}.`
-    : "Only people you invite: give it to each of them in Workers.";
+  const who = after.starter
+    ? "Everyone you invite, to any work: it comes with every invite, as the first run a new worker does before the work they were invited to."
+    : after.open
+      ? `Anyone signed in to the worker page${qualify ? `, after passing a test of ${plural(qualify, "task")}` : ""}${warn ? `, ${warn.who}` : ""}.`
+      : "Only people you invite: give it to each of them in Workers.";
   fields.push({ label: "Who can do it", value: who, ...(warn ? { danger: true } : {}) });
   let pay = after.paySats
     ? after.payOn === "ok"
@@ -809,9 +832,11 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   fields.push({
     label: "Workers",
     value: !existing
-      ? after.open
-        ? "none yet: anyone signed in holds it from their first ask"
-        : "none yet: you give it to each worker in the Workers app"
+      ? after.starter
+        ? "none yet: everyone you invite from now on holds it"
+        : after.open
+          ? "none yet: anyone signed in holds it from their first ask"
+          : "none yet: you give it to each worker in the Workers app"
       : workers === undefined
         ? "not counted on this server"
         : `${workers} hold it`,
@@ -838,7 +863,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
 
   const lines: string[] = [];
   if (!existing) {
-    const whoShort = after.open ? "Anyone signed in to the worker page" : "Only people you invite";
+    const whoShort = after.starter ? "Everyone you invite, whatever the invite is for," : after.open ? "Anyone signed in to the worker page" : "Only people you invite";
     const whenShort = after.standing ? " whenever they like, as many as they like," : " when a workflow sends one out,";
     lines.push(`${whoShort} can do the "${human}" task${whenShort} ${after.paySats ? `for ${money(after.paySats)} each, paid from this server's wallet` : "unpaid"}.`);
     if (!after.enabled) lines.push("It starts switched off: nobody gets one until it is turned on.");
