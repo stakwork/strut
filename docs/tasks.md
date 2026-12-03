@@ -307,6 +307,22 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   reward the creator sets, the creator's own review, tasks by place,
   answers shown as they arrive), is in the plan and docs/public.md
   (`src/public-runs.ts`).
+- **Taking a task again** (`retake` on the type; `OPEN_TO` and `HAND_OUT`
+  in `task-store-sqlite.ts`, `open_` and `takeable` in the memory store;
+  asked for 2026-12-03, when a worker who put an errand down could not get
+  it back). A worker who had a task is never handed it again: what one
+  gives up goes to another. A type saved `retake: true` lifts that for a
+  task they passed on or let run out, never for one they answered: work a
+  person looks at, puts down and comes back to. `take` hands out the tasks
+  a worker never had first (oldest first), then the ones they let go, the
+  one let go longest ago first, so a skip brings the next task and not the
+  same one back; `waitingFor` (the dashboard's count) counts them again.
+  `leases` keeps its `unique (task, worker)`: `take` is `insert or replace`,
+  so the new lease takes the dead one's place under a new id, and the
+  staff's skipped and lost counts no longer count a lease taken again. A
+  save that leaves `retake` out keeps what the type had, as `starter` does
+  (`setType`), so a page that does not know it never clears it;
+  `task/set-type` and `staff/save-type` take it.
 - **Standing task types** (`plans/human-steps.md` §5.7, item 9, ruling 13;
   `standing` on the type, `pickUp` and `launchStanding` in tasks.ts,
   `takeStanding` in the store, `standing.ts`). For work a worker starts: a

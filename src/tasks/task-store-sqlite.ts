@@ -173,7 +173,8 @@ create table if not exists task_types (
   limits text,
   check_rule text,
   pay_on text,
-  starter integer
+  starter integer,
+  retake integer
 ) strict;
 ${TASKS_TABLE("tasks")}
 
@@ -257,6 +258,7 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["tests", "kind", "text not null default 'check'"],
   ["tests", "explain", "text"],
   ["task_types", "starter", "integer"],
+  ["task_types", "retake", "integer"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -319,16 +321,25 @@ export function taskSchema(db: TaskDb): void {
 /** Rule 2's guard over `t` (a task) and `ty` (its type), for worker ?2 at
  *  ?3 among the types ?4: shared by `take` and `peek`. A task is takeable
  *  while its live and submitted leases are fewer than the answers it wants
- *  (`copies`, §7.6): one copy, while nobody holds it. */
+ *  (`copies`, §7.6): one copy, while nobody holds it. A worker who had the
+ *  task before is never handed it again — but for a type saved `retake`,
+ *  where only their ANSWER, or a lease of theirs still live, stands in the
+ *  way: one they passed on or let run out may be theirs again. */
 /** A task `take` could hand worker ?2 at ?3, of the types in ?4, were they
  *  holding nothing: what the dashboard counts (`waitingFor`). */
 const OPEN_TO = `t.status = 'open' and t.due > ?3 and ty.enabled = 1 and t.test is null and t.standing is null
             and t.type in (select value from json_each(?4))
-            and not exists (select 1 from leases l where l.task = t.id and l.worker = ?2)
+            and not exists (select 1 from leases l where l.task = t.id and l.worker = ?2
+                             and (ty.retake is null or l.status = 'submitted' or (l.status = 'open' and l.expires > ?3)))
             and (select count(*) from leases l where l.task = t.id
                   and (l.status = 'submitted' or (l.status = 'open' and l.expires > ?3))) < t.copies`;
 const TAKEABLE = `${OPEN_TO}
             and not exists (select 1 from leases l where l.worker = ?2 and l.status = 'open' and l.expires > ?3)`;
+/** The order tasks are handed out in: the ones worker ?2 never had first,
+ *  oldest first; then, of a `retake` type, the ones they let go, the one
+ *  let go longest ago first — so passing on a task brings the next one,
+ *  never the same one straight back. */
+const HAND_OUT = `(select coalesce(l.closed, l.expires) from leases l where l.task = t.id and l.worker = ?2), t.seq`;
 
 export class SqliteTaskStore implements TaskStore {
   private readonly s: Record<string, StatementSync>;
@@ -340,13 +351,13 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
-           pay_on = excluded.pay_on, starter = excluded.starter`,
+           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake`,
       ),
       deleteType: p("delete from task_types where name = ?"),
       openOfType: p("select 1 from tasks where type = ? and status = 'open' limit 1"),
@@ -364,16 +375,19 @@ export class SqliteTaskStore implements TaskStore {
       // holds now — while this worker holds nothing live — and never a test
       // instance (§7.1). The type's pay is stamped on the lease (§8.1): what
       // the answer earns, whatever the type's pay becomes after.
+      // `or replace`: a `retake` type's task taken again puts the new lease
+      // in the place of the dead one (`unique (task, worker)`: one row a
+      // task and worker). The guard lets no other conflict through.
       take: p(
-        `insert into leases (id, task, worker, type, taken, expires, status, pay_msat)
+        `insert or replace into leases (id, task, worker, type, taken, expires, status, pay_msat)
          select ?1, t.id, ?2, t.type, ?3, ?3 + ty.lease_seconds * 1000, 'open', case when ty.pay_msat > 0 then ty.pay_msat end
            from tasks t join task_types ty on ty.name = t.type
           where ${TAKEABLE}
-          order by t.seq
+          order by ${HAND_OUT}
           limit 1`,
       ),
       // The same guard, read only: the type `take` would hand out (§7.2).
-      peek: p(`select t.type from tasks t join task_types ty on ty.name = t.type where ${TAKEABLE} order by t.seq limit 1`),
+      peek: p(`select t.type from tasks t join task_types ty on ty.name = t.type where ${TAKEABLE} order by ${HAND_OUT} limit 1`),
       waitingFor: p(`select t.type, count(*) n from tasks t join task_types ty on ty.name = t.type where ${OPEN_TO} group by t.type`),
       submit: p("update leases set status = 'submitted', closed = ?1, answer = ?4, attachments = ?5 where id = ?2 and worker = ?3 and status = 'open' and expires > ?1"),
       settle: p("update tasks set status = 'settled', settled_at = ?1, answer = ?2, by = ?3 where id = ?4 and status = 'open' and due > ?1"),
@@ -657,6 +671,7 @@ export class SqliteTaskStore implements TaskStore {
         t.check ? JSON.stringify(t.check) : null,
         t.payOn ?? null,
         t.starter ? 1 : null,
+        t.retake ? 1 : null,
       );
       return typeOf(this.s.type.get(t.name) as Row);
     });
@@ -1337,6 +1352,7 @@ function typeOf(r: Row): TaskType {
   if (check !== undefined) t.check = JSON.parse(check) as CheckRule;
   if (opt<string>(r.pay_on) === "ok") t.payOn = "ok";
   if (opt<number>(r.starter)) t.starter = true;
+  if (opt<number>(r.retake)) t.retake = true;
   const title = localTextOf(r.title);
   if (title !== undefined) t.title = title;
   const intro = localTextOf(r.intro);

@@ -350,6 +350,54 @@ for (const impl of impls) {
       assert.deepEqual(view.leases.map((x) => [x.worker, x.status, x.reason]), [["ann", "skipped", "blurry"], ["bob", "open", undefined]]);
     });
 
+    it("a retake type: a task a worker passed on or let run out is theirs again, after the ones they never had, and never one they answered", async () => {
+      const [a, b] = await setup({ n: 2, workers: ["ann"] });
+      const RETAKE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, retake: true };
+      assert.equal((await tasks().setType("pet-match", RETAKE, "staff")).retake, true);
+      const waiting = async () => (await tasks().me("ann")).types.find((t) => t.name === "pet-match")?.waiting;
+
+      // Ann passes on the oldest: the next one comes, never the same one straight back.
+      const first = await take("ann");
+      assert.deepEqual(first.show, { i: 0 });
+      await tasks().skip("ann", { lease: first.lease });
+      assert.equal(await waiting(), 2, "the one she passed on waits for her again");
+      const second = await take("ann");
+      assert.deepEqual(second.show, { i: 1 });
+
+      // She lets that one run out. Both are hers again: the one let go longest ago first.
+      clock += 11 * MIN;
+      const again = await take("ann");
+      assert.deepEqual(again.show, { i: 0 });
+      assert.notEqual(again.lease, first.lease, "a new lease");
+      // One row a task and worker: the new lease took the dead one's place.
+      assert.deepEqual((await tasks().task(a.id))!.leases.map((x) => [x.worker, x.status]), [["ann", "open"]]);
+      await assert.rejects(tasks().submit("ann", { lease: first.lease, answer: [1, 2, 3, 4] }), (e: unknown) => e instanceof TaskError, "the old lease is gone");
+
+      // Answered, a task is never hers again.
+      assert.deepEqual(await tasks().submit("ann", { lease: again.lease, answer: [1, 2, 3, 4] }), { ok: true });
+      const last = await take("ann");
+      assert.deepEqual(last.show, { i: 1 });
+      assert.deepEqual((await tasks().task(b.id))!.leases.map((x) => [x.worker, x.status]), [["ann", "open"]]);
+      assert.deepEqual(await tasks().submit("ann", { lease: last.lease, answer: [1, 2, 3, 4] }), { ok: true });
+      assert.deepEqual(await tasks().next("ann"), { none: true });
+      assert.equal(await waiting(), 0);
+    });
+
+    it("retake: kept by a save that leaves it out, turned off by false, and without it a task passed on stays gone", async () => {
+      await setup({ workers: ["ann"] });
+      const TYPE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false };
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, retake: true }, "staff")).retake, true);
+      assert.equal((await tasks().setType("pet-match", TYPE, "staff")).retake, true, "a page that does not know the setting never clears it");
+      await assert.rejects(tasks().setType("pet-match", { ...TYPE, retake: "yes" as unknown as boolean }, "staff"), refused("bad_request", /retake is true or false/));
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, retake: false }, "staff")).retake, undefined);
+      const l = await take("ann");
+      await tasks().skip("ann", { lease: l.lease });
+      assert.deepEqual(await tasks().next("ann"), { none: true });
+      // Turned on afterwards, what she passed on before is hers to take again.
+      await tasks().setType("pet-match", { ...TYPE, retake: true }, "staff");
+      assert.deepEqual((await take("ann")).show, { i: 0 });
+    });
+
     it("history: skips never crowd an answer out of the newest", async () => {
       await setup({ n: RECENT_LEASES + 1, answer: MATCH });
       const one = await take("ann");

@@ -13,7 +13,9 @@
  *
  * A LEASE is one worker's hold on one task until `expires`: the only way a
  * worker reaches a task (rule 3). One per task and worker, ever: a worker
- * whose lease expired or who skipped is never handed that task again. A
+ * whose lease expired or who skipped is never handed that task again —
+ * unless its type says `retake`, where a new lease takes the dead one's
+ * place (still one a task and worker; an answered task is never retaken). A
  * lease is LIVE while `open` and before its expiry; one past it is dead
  * even before the sweep marks it `expired`, so nothing here waits on the
  * sweep to be right.
@@ -215,6 +217,12 @@ export interface TaskType {
    *  the invite is for, so the first-time starter run is theirs and nobody
    *  else's. Always invite-only. */
   starter?: boolean;
+  /** A worker may be handed one of its tasks AGAIN after they passed on it
+   *  or let their time on it run out (`take`'s guard): work a person looks
+   *  at, puts down and comes back to. Never a task they answered. Absent:
+   *  a task a worker had is never theirs again, so what one worker gives up
+   *  goes to another. */
+  retake?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1); absent:
    *  unpaid. Stamped on a lease when it is taken. */
   paySats?: number;
@@ -1081,7 +1089,19 @@ export class MemoryTaskStore implements TaskStore {
   private takeable(o: { worker: string; types: string[]; now: number }): TaskRecord | undefined {
     const leases = [...this.leases.values()];
     if (leases.some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
-    return this.open_(o, leases).next().value ?? undefined;
+    // The ones they never had first, oldest first; then, of a `retake`
+    // type, the ones they let go, the one let go longest ago first.
+    const letGo = (t: TaskRecord): number | undefined => {
+      const l = leases.find((x) => x.task === t.id && x.worker === o.worker);
+      return l ? (l.closed ?? l.expires) : undefined;
+    };
+    const open = [...this.open_(o, leases)].sort((a, b) => {
+      const x = letGo(a);
+      const y = letGo(b);
+      if (x === undefined || y === undefined) return x === y ? a.seq - b.seq : x === undefined ? -1 : 1;
+      return x - y || a.seq - b.seq;
+    });
+    return open[0];
   }
 
   /** The tasks `take` could hand `worker` were they holding nothing, oldest first. */
@@ -1091,7 +1111,10 @@ export class MemoryTaskStore implements TaskStore {
       if (t.test !== undefined || t.standing || t.status !== "open" || t.due <= o.now || !types.has(t.type)) continue;
       if (!this.kinds.get(t.type)?.enabled) continue;
       const mine = leases.filter((l) => l.task === t.id);
-      if (mine.some((l) => l.worker === o.worker)) continue;
+      // Never one they had — but for a `retake` type, where only their
+      // answer, or a lease of theirs still live, stands in the way.
+      const retake = this.kinds.get(t.type)?.retake === true;
+      if (mine.some((l) => l.worker === o.worker && (!retake || l.status === "submitted" || live(l, o.now)))) continue;
       // Fewer live and submitted leases than the answers it wants (§7.6).
       if (mine.filter((l) => l.status === "submitted" || live(l, o.now)).length >= t.copies) continue;
       yield t;
@@ -1106,7 +1129,10 @@ export class MemoryTaskStore implements TaskStore {
 
   async take(o: { worker: string; types: string[]; id: string; now: number }): Promise<Lease | undefined> {
     const t = this.takeable(o);
-    return t ? clone(this.lease_(o.id, t, o.worker, o.now)) : undefined;
+    if (!t) return undefined;
+    // A `retake` type's task taken again: the new lease takes the dead one's place.
+    for (const [id, l] of this.leases) if (l.task === t.id && l.worker === o.worker) this.leases.delete(id);
+    return clone(this.lease_(o.id, t, o.worker, o.now));
   }
 
   /** A lease on `t` for `worker`, the type's pay stamped (§8.1) unless `unpaid`. */
