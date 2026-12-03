@@ -1,6 +1,7 @@
 // Small pieces every card shares: a status pill, an icon button with its
-// label as a tooltip, a quiet notice line, a copy button.
-import { useState, type ReactNode } from "react";
+// label as a tooltip, a quiet notice line, a copy button, a chat title
+// edited in place.
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
@@ -117,5 +118,49 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
     >
       {done ? <Check /> : <Copy />}
     </IconButton>
+  );
+}
+
+const TITLE_MAX = 200;
+
+/** Enter or blur saves, Escape cancels, a blank title cancels. */
+export function RenameInput({ initial, onDone }: { initial: string; onDone: (title: string | null) => void }) {
+  const [value, setValue] = useState(initial);
+  const done = useRef(false);
+  const ref = useRef<HTMLInputElement>(null);
+  // On the next frame: a menu that chose Rename is closing in this one.
+  useEffect(() => {
+    const f = requestAnimationFrame(() => {
+      ref.current?.focus();
+      ref.current?.select();
+    });
+    return () => cancelAnimationFrame(f);
+  }, []);
+  const finish = (save: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    const t = value.trim();
+    onDone(save && t ? t.slice(0, TITLE_MAX) : null);
+  };
+  return (
+    <input
+      ref={ref}
+      aria-label="Chat title"
+      value={value}
+      maxLength={TITLE_MAX}
+      onChange={(e) => setValue(e.target.value)}
+      onBlur={() => finish(true)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          finish(true);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          finish(false);
+        }
+        e.stopPropagation();
+      }}
+      className="relative z-10 min-w-0 flex-1 rounded border bg-background px-1 text-sm outline-none focus:ring-1 focus:ring-ring"
+    />
   );
 }
