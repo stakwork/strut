@@ -137,8 +137,13 @@ export function sameJson(a: unknown, b: unknown): boolean {
  *  place. */
 export type TestPhase = "practicing" | "qualifying" | "waiting" | "qualified";
 
-export function phaseOf(row: Pick<StandingRow, "gradedAll" | "pending"> & { practiced?: number }, grant: Pick<Grant, "qualify">, practice = 0): TestPhase {
-  if (practice > 0 && (row.practiced ?? 0) < practice) return "practicing";
+/** `practice` is the type's practice count where practice tests are ready
+ *  (0 where none are: a worker is never held in a phase nothing can serve).
+ *  Practice comes first only: a worker who has answered a test or a real task
+ *  of the type is past it, so raising the count never sends them back. */
+export function phaseOf(row: Pick<StandingRow, "gradedAll" | "pending"> & { practiced?: number; real?: number }, grant: Pick<Grant, "qualify">, practice = 0): TestPhase {
+  const started = row.gradedAll + row.pending + (row.real ?? 0) > 0;
+  if (practice > 0 && !started && (row.practiced ?? 0) < practice) return "practicing";
   const k = grant.qualify ?? 0;
   if (k <= 0 || row.gradedAll >= k) return "qualified";
   return row.gradedAll + row.pending < k ? "qualifying" : "waiting";
