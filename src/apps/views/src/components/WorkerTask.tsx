@@ -13,7 +13,7 @@ import { groupEarnings, splitGroups } from "../lib/work-groups";
 import { refusalText, useWorkerWords, type WorkerWords } from "../lib/words";
 import { workerHeading } from "../lib/heading";
 import { shownFields } from "../lib/shown-fields";
-import { formatExpectedSummary, onboardingSegments, pickStarterType, practiceBannerText, qualifyingBannerText, typeStepBadge } from "../lib/worker-onboarding";
+import { formatExpectedSummary, homeLists, onboardingSegments, pickStarterType, practiceBannerText, qualifyingBannerText, typeStepBadge } from "../lib/worker-onboarding";
 
 export { INTERNAL_KEYS, isInternalKey, shownFields } from "../lib/shown-fields";
 
@@ -818,6 +818,7 @@ export function WorkHome({
   onStart: (type: string | null) => void;
 }) {
   const w = useWorkerWords();
+  const locale = useLocale();
   const here = useApp()?.name;
   const me = useWorker({ all });
   const history = useTaskHistory({ all, groups: true });
@@ -854,6 +855,7 @@ export function WorkHome({
   const elsewhere = (t: WorkerType) => !!here && t.app !== here;
   const mine = types.filter((t) => !elsewhere(t) && !t.locked);
   const any = mine.some((t) => t.standing || (t.waiting ?? 0) > 0 || t.phase === "practicing" || t.phase === "qualifying");
+  const { ready, later } = homeLists(types, { ...(here ? { here } : {}), ...(holding ? { holding: holding.type } : {}) });
 
   return (
     <div className="flex flex-1 flex-col gap-6 pb-[max(1rem,env(safe-area-inset-bottom))]" data-testid="work-home">
@@ -870,33 +872,49 @@ export function WorkHome({
         />
       )}
 
-      <section className="flex flex-col gap-2.5">
-        <h2 className="text-xs font-semibold tracking-wide text-brand uppercase">{w.workYouCanDo}</h2>
-        {types.length === 0 ? (
-          <p className="rounded-2xl border bg-muted/40 px-4 py-5 text-center text-sm text-muted-foreground">
-            {w.noWorkText}
-          </p>
-        ) : (
+      {(ready.length > 0 || later.length === 0) && (
+        <section className="flex flex-col gap-2.5">
+          <h2 className="text-xs font-semibold tracking-wide text-brand uppercase">{w.workYouCanDo}</h2>
+          {ready.length === 0 ? (
+            <p className="rounded-2xl border bg-muted/40 px-4 py-5 text-center text-sm text-muted-foreground">
+              {w.noWorkText}
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {ready.map((t) => (
+                <li key={t.name}>
+                  <TypeRow
+                    type={t}
+                    onStart={() => onStart(t.name)}
+                    blocked={!!holding && holding.type !== t.name}
+                    seenIntro={Boolean(seenIntros?.[t.name])}
+                    {...(elsewhere(t) ? { app: t.app } : {})}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+          {mine.length > 1 && !holding && any && (
+            <Button className={cn("mt-1 h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={() => onStart(only ?? null)}>
+              {w.startWorking} <span aria-hidden>→</span>
+            </Button>
+          )}
+        </section>
+      )}
+
+      {later.length > 0 && (
+        <section className="flex flex-col gap-2.5" data-testid="nothing-now">
+          <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{w.nothingRightNow}</h2>
           <ul className="flex flex-col gap-2">
-            {types.map((t) => (
-              <li key={t.name}>
-                <TypeRow
-                  type={t}
-                  onStart={() => onStart(t.name)}
-                  blocked={!!holding && holding.type !== t.name}
-                  seenIntro={Boolean(seenIntros?.[t.name])}
-                  {...(elsewhere(t) ? { app: t.app } : {})}
-                />
+            {later.map((t) => (
+              <li key={t.name} className="rounded-2xl border border-dashed px-4 py-3">
+                <span className="block truncate text-base font-semibold text-muted-foreground">{typeLabel(t.name, t.title, locale)}</span>
+                <span className="mt-0.5 block text-[13px] text-muted-foreground">{w.showsWhenWork}</span>
               </li>
             ))}
           </ul>
-        )}
-        {mine.length > 1 && !holding && any && (
-          <Button className={cn("mt-1 h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={() => onStart(only ?? null)}>
-            {w.startWorking} <span aria-hidden>→</span>
-          </Button>
-        )}
-      </section>
+        </section>
+      )}
 
       {!history.error && (
         <section className="flex flex-col gap-2.5">

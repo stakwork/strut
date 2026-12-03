@@ -30,6 +30,8 @@ const en = {
   paused: "Your work here is paused",
   pausedText: "An admin has paused your account here. What you earned is still yours.",
   workYouCanDo: "Work you can do",
+  nothingRightNow: "Nothing right now",
+  showsWhenWork: "We'll show it here when there's work",
   noWorkText: "There's no work for you here yet. An admin decides who does which work; this page checks again on its own.",
   startWorking: "Start working",
   // Their level (plans/worker-progress.md): XP is every sat they ever earned here.
@@ -213,6 +215,8 @@ const es: WorkerWords = {
   paused: "Tu trabajo aquí está en pausa",
   pausedText: "Un administrador pausó tu cuenta aquí. Lo que ganaste sigue siendo tuyo.",
   workYouCanDo: "Trabajo que puedes hacer",
+  nothingRightNow: "Nada por ahora",
+  showsWhenWork: "Aparecerá aquí cuando haya trabajo",
   noWorkText: "Todavía no hay trabajo para ti aquí. Un administrador decide quién hace cada trabajo; esta página vuelve a revisar sola.",
   startWorking: "Empezar a trabajar",
   level: (n) => `Nivel ${n}`,

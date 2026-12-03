@@ -570,6 +570,8 @@ export interface WorkerTypeView {
   intro?: LocalText;
   /** `ok`: an answer earns only once marked ok (`TaskType.payOn`). */
   payOn?: "ok";
+  /** Given with every invite (`TaskType.starter`): the first-time run. */
+  starter?: true;
   standing: boolean;
   waiting: number;
 }
@@ -2218,6 +2220,7 @@ export function createTasks(deps: TasksDeps): TasksService {
           ...(qualify ? { qualify } : {}),
           ...(k.intro !== undefined ? { intro: k.intro } : {}),
           ...(k.payOn === "ok" ? { payOn: "ok" as const } : {}),
+          ...(k.starter ? { starter: true as const } : {}),
           standing: !!k.standing,
           waiting: 0,
         };

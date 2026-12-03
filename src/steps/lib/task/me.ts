@@ -53,6 +53,7 @@ export default defineStep({
         qualify: z.object({ done: z.number(), need: z.number() }).optional(),
         intro: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
         payOn: z.literal("ok").optional(),
+        starter: z.literal(true).optional(),
         standing: z.boolean(),
         waiting: z.number(),
       }),
