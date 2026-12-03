@@ -1166,6 +1166,10 @@ export interface UseTask {
   /** Pass on it: it goes to someone else, never back to this worker. */
   skip: (reason?: string) => Promise<void>;
   status: TaskHookStatus;
+  /** True once the server has said there is no task for the viewer now;
+   *  false while the first ask since the last task is out — so a page
+   *  shows it is loading, not that there is no work. */
+  empty: boolean;
   error: Error | null;
 }
 
@@ -1178,7 +1182,8 @@ export interface UseTaskOptions {
 /**
  * The next task for the page's viewer (`task/next`): of `type`, or of any
  * type they hold that this app draws — its `type` says which view to show.
- * One held `task/next { wait }` at a time while there is no task in hand,
+ * One `task/next` at a time while there is no task in hand — the first
+ * answered at once (`empty` once it says none), the rest held (`wait`) —
  * and none while the page is hidden; a page that reloads gets its task back.
  * The task is dropped when its lease runs out or the server says it is no
  * longer the worker's, and the next is asked for.
@@ -1189,6 +1194,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const invite = useInvite();
   const [task, setTask] = useState<WorkerTask | null>(null);
   const [status, setStatus] = useState<TaskHookStatus>("waiting");
+  const [empty, setEmpty] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   /** Moves on each time the task in hand is let go of: asks again. */
   const [round, setRound] = useState(0);
@@ -1200,6 +1206,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const drop = useCallback(() => {
     setTask(null);
     setStatus("waiting");
+    setEmpty(false);
     setRound((n) => n + 1);
   }, []);
 
@@ -1216,6 +1223,10 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
           resolve();
         };
       });
+    // The first ask answers at once (no `wait`), so "none" is known before
+    // a held wait begins; the asks after it are held.
+    let held = false;
+    setEmpty(false);
     void (async () => {
       while (!stopped) {
         await whenVisible(() => stopped);
@@ -1223,15 +1234,18 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         try {
           const got = await client.run<WorkerTask | { none: true }>(
             TASK_STEPS.next,
-            compact({ type, wait: TASK_WAIT_S, invite, practice: practice || undefined }),
+            compact({ type, wait: held ? TASK_WAIT_S : undefined, invite, practice: practice || undefined }),
           );
           if (stopped) return;
           setError(null);
           if ("none" in got) {
+            held = true;
+            setEmpty(true);
             setStatus("waiting");
             continue;
           }
           setTask(got);
+          setEmpty(false);
           setStatus("working");
           return;
         } catch (e) {
@@ -1299,7 +1313,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const skip = useCallback(async (reason?: string) => {
     await send(TASK_STEPS.skip, compact({ reason }));
   }, [send]);
-  return { task, submit, skip, status, error };
+  return { task, submit, skip, status, empty, error };
 }
 
 /** Who the page's viewer is as a worker here (`task/me`): their status and

@@ -88,11 +88,14 @@ export interface VisitorInfo {
 }
 
 export async function visitorInfo(from?: string): Promise<VisitorInfo> {
+  const sent = visitorSession(from)?.token;
   const res = await fetch(`${sellerBase(from)}/visitors`, { ...fetchInit(from), headers: visitorAuth(false, from), cache: "no-store" });
   if (!res.ok) return { methods: [], visitorKey: "root" };
   const info = (await res.json()) as VisitorInfo;
-  // The session this page held ended (the server's secret rotated, it ran out).
-  if (!info.actor && visitorSession(from)) setVisitorSession(null, from);
+  // The session this asked with ended (the server's secret rotated, it ran
+  // out). One saved while it was out — a sign-in as the page loads — is not
+  // the one the answer is about: kept.
+  if (!info.actor && sent && visitorSession(from)?.token === sent) setVisitorSession(null, from);
   return info;
 }
 
