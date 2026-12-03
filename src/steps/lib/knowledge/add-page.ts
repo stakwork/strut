@@ -1,7 +1,8 @@
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { defineStep, type CardField, type ProposalDescription, type StepContext } from "../../../core.js";
 import createTriplet from "../graph/create-triplet.js";
-import { namesOf } from "../graph/_shared.js";
+import { describeNodes, namesOf } from "../graph/_shared.js";
+import { graphFor } from "../../../graph/scope.js";
 import { requireTree } from "./_shared.js";
 
 /**
@@ -16,9 +17,36 @@ import { requireTree } from "./_shared.js";
  * parent changes that page's parents: on a page from git, either is refused
  * here, and the answer says to change it with `knowledge/edit-page`, which
  * holds the rule. On a Concept branch every page is ordinary.
+ *
+ * A page and nothing else (2026-12-03): both ends a Concept, the link
+ * PARENT_OF. The triplet's input would take any node and any link, so a
+ * call for an `Airport` made one hanging under a page, its card a bare
+ * link; such a call is refused before it is proposed, and the answer says
+ * other nodes go in through a workflow's graph/* steps.
  */
 type Cfg = Parameters<typeof createTriplet.run>[0];
 const isConcept = (t: unknown) => typeof t === "string" && t.trim().toLowerCase() === "concept";
+
+/** The refusal for a call that is not a page under a page, or undefined.
+ *  A node given by ref_id is read for its type, as this caller reads the
+ *  graph; one it cannot read is left to the triplet's own answer. */
+async function notAPage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | undefined> {
+  const edge = String(cfg.edge_type ?? "").toUpperCase().replace(/ /g, "_");
+  const wired = ctx.services?.graph;
+  const read = wired && (cfg.source_ref_id || cfg.target_ref_id) ? await describeNodes(graphFor(wired, ctx), [cfg.source_ref_id, cfg.target_ref_id]) : [];
+  const typeOf = (ref: string | undefined, type: string | undefined) => (ref ? read.find((n) => n.ref_id === ref)?.node_type : type);
+  const ends: Array<[string, string | undefined]> = [
+    ["parent", typeOf(cfg.source_ref_id, cfg.source_type)],
+    ["page", typeOf(cfg.target_ref_id, cfg.target_type)],
+  ];
+  const wrong = ends.find(([, t]) => t !== undefined && !isConcept(t));
+  if (edge === "PARENT_OF" && !wrong) return undefined;
+  const what = wrong ? `the ${wrong[0]}'s type is ${wrong[1]}` : `the link is ${edge || "missing"}`;
+  return {
+    status: "refused",
+    note: `Nothing written: knowledge_add_page adds a page, a Concept under a Concept by PARENT_OF, and ${what}. Other nodes and links go in through a workflow's graph/* steps.`,
+  };
+}
 
 /** The refusal for a triplet that would change a page from git, or undefined. */
 async function touchesGit(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | undefined> {
@@ -59,16 +87,17 @@ export default defineStep({
   sealed: true,
   description:
     "Add ONE new page to the Concept tree, under its parent: source_ref_id the parent's (as knowledge_page or graph_graph_get gave it), edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
-    "A new page is yours whatever its parent. A call that would change a page whose text comes from git (naming it, or moving it under another parent) is refused: change such a page with knowledge_edit_page.",
+    "A new page is yours whatever its parent. A call that would change a page whose text comes from git (naming it, or moving it under another parent) is refused: change such a page with knowledge_edit_page. " +
+    "Pages only: a node of another type, or another link, is refused.",
   input: createTriplet.input,
   output: createTriplet.output,
   describe: describePage,
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return touchesGit(cfg, ctx);
+    return (await notAPage(cfg, ctx)) ?? touchesGit(cfg, ctx);
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return (await touchesGit(cfg, ctx)) ?? createTriplet.run(cfg, ctx);
+    return (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? createTriplet.run(cfg, ctx);
   },
 });
