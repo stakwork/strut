@@ -184,6 +184,15 @@ for (const kind of ["SQLite", "memory"] as const) {
       assert.deepEqual(me.types[0]!.practice, { done: 0, need: 1, available: 3 });
     });
 
+    it("a type asking for practice with none ready goes straight to qualifying, and serves a check", async () => {
+      await tasks().setType(TYPE, { app: "workers", answer: MATCH, open: true, paySats: 10, tests: { qualify: 2, practice: 2 } }, "staff");
+      for (let i = 0; i < 2; i++) await tests().create({ type: TYPE, kind: "check", show: { c: i }, expected: YES });
+      const me = await tasks().me("ann", { app: "workers" });
+      assert.equal(me.types[0]!.phase, "qualifying");
+      const t = await tasks().next("ann", { type: TYPE, app: "workers" });
+      assert.ok("lease" in t && !t.practice, "a check is served, not nothing");
+    });
+
     it("practice isolation: unpaid, repeatable least-recently-served first, excluded from standing and limits", async () => {
       await tasks().setType(TYPE, {
         app: "workers",
@@ -364,7 +373,7 @@ for (const kind of ["SQLite", "memory"] as const) {
       assert.deepEqual(pRes, { ok: true, practice: { pending: true, explain: "Practice rubric explanation." } });
       await waitGraded(1);
 
-      // 2. Check 1: FAIL (missed check) -> history feedback has kind:"check", passed:false, explain, note — NO expected!
+      // 2. Check 1: FAIL (missed check) -> history feedback has kind:"check", passed:false, explain — NO expected, NO note!
       gradeHandler = async () => ({ supports: false, content: "wrong answer on check" });
       const c1 = await take("ann", { type: TYPE });
       assert.equal(c1.practice, undefined);
@@ -395,9 +404,9 @@ for (const kind of ["SQLite", "memory"] as const) {
         kind: "check",
         passed: false,
         explain: expectedExplain,
-        note: "wrong answer on check",
       });
       assert.equal("expected" in c1Item.feedback!, false, "missed check must NEVER leak expected");
+      assert.equal("note" in c1Item.feedback!, false, "nor the grader's note, which may say the expected answer");
 
       const c2Item = byLease.get(c2.lease)!;
       assert.equal(c2Item.feedback, undefined, "passed check must remain unmarked");
@@ -557,5 +566,15 @@ describe("routes & task/set-type defaults for practice, intro & explain", () => 
     assert.equal(phaseOf({ gradedAll: 1, pending: 1, practiced: 2 }, { qualify: 2 }, 2), "waiting");
     assert.equal(phaseOf({ gradedAll: 2, pending: 0, practiced: 2 }, { qualify: 2 }, 2), "qualified");
     assert.deepEqual(testRulesOf({ practice: 3 }, () => undefined)?.practice, 3);
+  });
+
+  it("phaseOf never sends a worker who has started back to practice", () => {
+    // Raised from 0 to 3 after they qualified, or after real work with no qualifying.
+    assert.equal(phaseOf({ gradedAll: 2, pending: 0, practiced: 0 }, { qualify: 2 }, 3), "qualified");
+    assert.equal(phaseOf({ gradedAll: 0, pending: 0, practiced: 0, real: 5 }, { qualify: 0 }, 3), "qualified");
+    // Mid-qualifying when practice was turned on: keeps qualifying.
+    assert.equal(phaseOf({ gradedAll: 1, pending: 0, practiced: 0 }, { qualify: 3 }, 2), "qualifying");
+    // No practice ready (the caller passes 0): straight to qualifying.
+    assert.equal(phaseOf({ gradedAll: 0, pending: 0, practiced: 0 }, { qualify: 3 }, 0), "qualifying");
   });
 });

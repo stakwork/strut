@@ -1411,12 +1411,13 @@ export function createTasks(deps: TasksDeps): TasksService {
   const phases = async (s: TaskStores, w: WorkerRecord, kinds: TaskType[]) => {
     const grants = grantsOf(w);
     const rows = await standingRows(s, w.actor, kinds, grants);
+    const practice = new Map(await Promise.all(kinds.map(async (k) => [k.name, await practiceCount(s, k)] as const)));
     const practicing: string[] = [];
     const qualifying: string[] = [];
     const open: string[] = [];
     for (const k of kinds) {
       const row = rows.get(k.name);
-      const phase = k.tests && row ? phaseOf(row, grants.get(k.name)!, k.tests.practice) : "qualified";
+      const phase = k.tests && row ? phaseOf(row, grants.get(k.name)!, practice.get(k.name)) : "qualified";
       if (phase === "practicing") practicing.push(k.name);
       else if (phase === "qualifying") qualifying.push(k.name);
       else if (phase === "qualified") open.push(k.name);
@@ -1425,6 +1426,9 @@ export function createTasks(deps: TasksDeps): TasksService {
     qualifying.sort((a, b) => grants.get(a)!.at - grants.get(b)!.at);
     return { practicing, qualifying, open, rows };
   };
+  /** A type's practice count while it has practice tests ready, else 0. */
+  const practiceCount = async (s: TaskStores, k: TaskType): Promise<number> =>
+    k.tests?.practice && (await s.tasks.readyTests(k.name, "practice")) > 0 ? k.tests.practice : 0;
   /** One worker's standing rows, by type, for the types with tests among
    *  `kinds` that they hold live. */
   const standingRows = async (s: TaskStores, actor: string, kinds: TaskType[], grants: Map<string, Grant>): Promise<Map<string, StandingRow>> => {
@@ -2218,7 +2222,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         held.map(async (k) => {
           const row = rows.get(k.name);
           const grant = grants.get(k.name)!;
-          const phase: TestPhase = k.tests && row ? phaseOf(row, grant, k.tests.practice) : "qualified";
+          const phase: TestPhase = k.tests && row ? phaseOf(row, grant, await practiceCount(s, k)) : "qualified";
           const practiceAvailable = await practiceAvail(k.name);
           return shown(k, {
             phase,
@@ -2237,7 +2241,7 @@ export function createTasks(deps: TasksDeps): TasksService {
           if (!k.open || known.has(k.name)) continue;
           const e = await entry(s, k);
           if ("qualify" in e) {
-            const phase: TestPhase = k.tests ? phaseOf({ gradedAll: 0, pending: 0, practiced: 0 }, { qualify: e.qualify }, k.tests.practice) : "qualified";
+            const phase: TestPhase = k.tests ? phaseOf({ gradedAll: 0, pending: 0, practiced: 0 }, { qualify: e.qualify }, await practiceCount(s, k)) : "qualified";
             const practiceAvailable = await practiceAvail(k.name);
             types.push(shown(k, { phase, practiced: 0, practiceAvailable, qualifyDone: 0, qualifyNeed: e.qualify }));
           }
@@ -2332,12 +2336,13 @@ export function createTasks(deps: TasksDeps): TasksService {
                 ...(note ? { note } : {}),
               };
             } else if (test?.kind === "check" && t.grade === "fail") {
-              // Missed check: explain + note ONLY — never leak `expected`.
+              // Missed check: the explanation alone. Never `expected`, and
+              // never the grader's note: a model grader saw the expected
+              // answer and its note may say it.
               feedback = {
                 kind: "check",
                 passed: false,
                 ...(test.explain !== undefined ? { explain: test.explain } : {}),
-                ...(note ? { note } : {}),
               };
             }
           }

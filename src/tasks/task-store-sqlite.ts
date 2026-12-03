@@ -266,6 +266,7 @@ create index if not exists tasks_type on tasks(type, seq);
 create index if not exists tasks_status on tasks(status, seq);
 create index if not exists tasks_open_tests on tasks(seq) where status = 'open' and test is not null;
 create index if not exists tasks_tested on tasks(served_to, type, settled_at) where test is not null;
+create index if not exists tasks_test on tasks(test, served_to) where test is not null;
 create index if not exists tasks_ungraded on tasks(settled_at) where test is not null and status = 'settled' and grade is null;
 create index if not exists tasks_open_copies on tasks(seq) where status = 'open' and copies > 1;
 create index if not exists leases_open_task on leases(task) where status = 'open';
