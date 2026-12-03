@@ -659,25 +659,21 @@ export function missingRequired(schema: unknown, input: unknown): string[] {
  * `final_answer`, and produces no object under the forced turn either, would
  * otherwise fail the whole run with its words lost (free-text mode already
  * relays the last text; schema mode left the person an opaque engine error).
- * Relay it instead: the text goes into the schema's most answer-like string
- * field — a required one named like a reply (`text`, `answer`, …) first, then
- * any required string, then any such-named string, then any string at all —
- * and every OTHER required field gets a minimal valid value for its type.
- * Returns undefined when the schema has no string field to hold the text:
- * there is nowhere for the words to go, so the caller keeps the hard failure.
+ * Relay it instead: the text goes into a free string field named like a reply
+ * (`text`, `answer`, …; a required one first), and every OTHER required field
+ * gets a minimal valid value for its type. Only such a field: a schema
+ * without one is read by code (a `status` enum, a verdict), where prose in
+ * the wrong field passes for a value. Returns undefined then, and the caller
+ * keeps the hard failure.
  */
 const PREFERRED_TEXT_FIELDS = ["text", "answer", "reply", "response", "message", "summary", "content", "output"];
 export function answerFromText(schema: unknown, text: string): Record<string, unknown> | undefined {
   const s = schema && typeof schema === "object" ? (schema as { properties?: unknown; required?: unknown }) : null;
-  const props = s && s.properties && typeof s.properties === "object" ? (s.properties as Record<string, { type?: unknown }>) : null;
+  const props = s && s.properties && typeof s.properties === "object" ? (s.properties as Record<string, { type?: unknown; enum?: unknown }>) : null;
   if (!props) return undefined;
   const required = Array.isArray(s!.required) ? (s!.required as unknown[]).filter((k): k is string => typeof k === "string") : [];
-  const isString = (k: string) => props[k]?.type === "string";
-  const field =
-    PREFERRED_TEXT_FIELDS.find((k) => required.includes(k) && isString(k)) ??
-    required.find(isString) ??
-    PREFERRED_TEXT_FIELDS.find(isString) ??
-    Object.keys(props).find(isString);
+  const holdsText = (k: string) => props[k]?.type === "string" && props[k]?.enum === undefined;
+  const field = PREFERRED_TEXT_FIELDS.find((k) => required.includes(k) && holdsText(k)) ?? PREFERRED_TEXT_FIELDS.find(holdsText);
   if (!field) return undefined;
   const out: Record<string, unknown> = { [field]: text };
   for (const k of required) {

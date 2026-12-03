@@ -144,13 +144,17 @@ index. A change in this area updates this file, not AGENTS.md.
   declines in prose under the output grammar and emits no parseable JSON
   (`forced.output` rejects; caught, not a step failure) — schema mode relays
   the model's last text as the answer rather than failing the run with the
-  words lost: `answerFromText` puts the text in the schema's most answer-like
-  string field (a required one named like a reply first, e.g. `text`) and
-  fills the other required fields with minimal valid values, and the output
-  is marked `recoveredFromText: true`. This mirrors free-text mode, which
-  already returns the last assistant text with a note. The hard "no structured
-  answer" failure remains only when there is no model text at all (a genuinely
-  empty response) or the schema has no string field to hold it. (2026-12-02:
+  words lost: `answerFromText` puts the text in a free string field named
+  like a reply (`text`, `answer`, `summary`, …; a required one first, never
+  an enum) and fills the other required fields with minimal valid values,
+  and the output is marked `recoveredFromText: true`. This mirrors free-text
+  mode, which already returns the last assistant text with a note. The hard
+  "no structured answer" failure remains when there is no model text at all
+  (a genuinely empty response); when the forced turn's text is an object
+  that would not parse (cut off at max_tokens: half the JSON, never a reply);
+  and when the schema has no reply-named field, as browser-captcha's has
+  none: a schema read by code (a `status` enum, a verdict) would take prose
+  in the wrong field for a value. (2026-12-02:
   orchestrator run 1796254182849 — a pentest report it declined — failed with
   "no structured answer … the forced turn produced none" where free-text mode
   would have shown the "I can't help with that".)

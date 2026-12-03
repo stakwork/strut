@@ -957,8 +957,18 @@ describe("the terminal tool's helpers", () => {
       properties: { text: { type: "string" }, answer: { type: "string" }, count: { type: "number" }, ok: { type: "boolean" }, meta: { type: "object" } },
     };
     assert.deepEqual(answerFromText(schema, "no"), { answer: "no", count: 0, ok: false, meta: {} });
-    // No required answer-like field: the first required string holds it.
-    assert.deepEqual(answerFromText({ type: "object", required: ["note"], properties: { note: { type: "string" } } }, "hi"), { note: "hi" });
+    // An optional reply-named field holds it when no required one does.
+    assert.deepEqual(answerFromText({ type: "object", required: ["n"], properties: { n: { type: "number" }, summary: { type: "string" } } }, "hi"), { summary: "hi", n: 0 });
+    // Only a free reply-named string: browser-captcha's shape has none (its
+    // first required string is the `status` enum code branches on), so the
+    // refusal is NOT written there — undefined, and the hard failure stands.
+    const captcha = {
+      type: "object",
+      required: ["status", "round", "note"],
+      properties: { status: { type: "string", enum: ["ask", "solved", "failed"] }, round: { type: "integer" }, note: { type: "string" } },
+    };
+    assert.equal(answerFromText(captcha, "I can't help with that."), undefined);
+    assert.equal(answerFromText({ type: "object", required: ["text"], properties: { text: { type: "string", enum: ["yes", "no"] } } }, "hi"), undefined, "an enum is never free text");
     // No string field anywhere to hold the text → undefined, so the caller
     // keeps the hard failure rather than inventing an answer.
     assert.equal(answerFromText({ type: "object", required: ["n"], properties: { n: { type: "number" } } }, "hi"), undefined);
@@ -1706,6 +1716,35 @@ describe("mid-stream socket death is resumed, not lost", () => {
     process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${s.port}`;
     try {
       await assert.rejects(runSchema(), /no structured answer after \d+ step\(s\)/);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("schema mode: a forced object cut off at max_tokens still fails hard — half the JSON is never the reply", async () => {
+    // The forced turn's text is the object it was writing; cut off, it will
+    // not parse and `output` rejects, as a refusal's does. Relaying it would
+    // send the person raw JSON (or, without it, the loop's stale narration):
+    // the hard failure stands.
+    const cut = '{"candidate":"gaia-produce-ai","version":"v6","summary":"Published v6; the test run sho';
+    const s = await serve((call, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(msgStart());
+      if (call < 3) res.write(textTurn("Let me look at the candidate file next.")); // loop, nudge
+      else
+        res.write(
+          sse({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
+            sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: cut } }) +
+            sse({ type: "content_block_stop", index: 0 }) +
+            sse({ type: "message_delta", delta: { stop_reason: "max_tokens", stop_sequence: null }, usage: { output_tokens: 20 } }) +
+            sse({ type: "message_stop" }),
+        );
+      res.end();
+    });
+    process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${s.port}`;
+    try {
+      await assert.rejects(runSchema(), /no structured answer after \d+ step\(s\).*its object did not parse/);
+      assert.equal(s.calls(), 3);
     } finally {
       s.close();
     }

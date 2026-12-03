@@ -2017,6 +2017,8 @@ const agentStep = defineStep({
         }
       };
       noteText(steps);
+      /** The forced turn wrote an object that would not parse (schema mode). */
+      let brokenObject = false;
 
       /** One more request of the SAME conversation in which no tool can run:
        *  the loop's own system and tools (their `execute` removed — see the
@@ -2069,6 +2071,10 @@ const agentStep = defineStep({
             got = await (forced as any).output;
           } catch {
             got = undefined;
+            // Half an object (cut off at max_tokens) also rejects. That is a
+            // broken answer, not words for a person: no salvage, the hard
+            // failure stands.
+            if (/^\s*(```\w*\s*)?[{[]/.test((await forced.text) ?? "")) brokenObject = true;
           }
         } else {
           got = ((await forced.text) ?? "").trim();
@@ -2076,7 +2082,7 @@ const agentStep = defineStep({
         // No answer this turn — its text is the model's own prose (often a
         // refusal). Keep it as the last text so the schema-mode salvage relays
         // the model's actual final words, not an earlier narration.
-        if (got === undefined || got === "") noteText(forcedSteps);
+        if (!brokenObject && (got === undefined || got === "")) noteText(forcedSteps);
         return got === "" ? undefined : got;
       };
       /** The prompt of the answer turn after a tool ended the turn. */
@@ -2214,13 +2220,18 @@ const agentStep = defineStep({
           // opaque engine error where free-text mode shows the model's reply.
           // The text goes into the schema's answer-like string field; other
           // required fields get minimal valid values (answerFromText). We keep
-          // the hard failure only when there is no model text to relay (a
-          // genuinely empty response) or no string field to hold it.
-          const salvaged = lastText ? answerFromText(cfg.schema, lastText) : undefined;
+          // the hard failure when there is no model text to relay (a
+          // genuinely empty response), when the forced turn's object was cut
+          // off, or when no reply-named field can hold the text.
+          const salvaged = lastText && !brokenObject ? answerFromText(cfg.schema, lastText) : undefined;
           if (salvaged === undefined) {
             throw new Error(
               `agent: no structured answer after ${stepsUsed} step(s): the model never called final_answer, and the forced turn produced none` +
-                (lastText ? ` — its last text did not fit the schema: ${lastText.slice(0, 300)}` : ""),
+                (brokenObject
+                  ? " — its object did not parse (cut off?)"
+                  : lastText
+                    ? ` — its last text did not fit the schema: ${lastText.slice(0, 300)}`
+                    : ""),
             );
           }
           console.warn(
