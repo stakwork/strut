@@ -154,7 +154,7 @@ export const permissionsSchema = z
     z.string().refine((p) => (APP_PERMISSIONS as readonly string[]).includes(p), {
       error: (iss) =>
         iss.input === "vibrate"
-          ? `"vibrate" is not a permission: browsers block navigator.vibrate in a cross-origin frame, and no frame attribute turns it on`
+          ? `"vibrate" is not a permission: browsers block navigator.vibrate in a cross-origin frame, and no frame attribute turns it on — play a tap or a buzz with useHaptics() from @strut/kit, which every app has`
           : `"${String(iss.input)}" is not a permission an app can declare — one of ${DECLARED_PERMISSIONS.join(", ")} (${EVERY_APP_PERMISSIONS.join(", ")} are every app's already)`,
     }),
   )

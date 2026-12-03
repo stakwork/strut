@@ -513,7 +513,7 @@ wallet:
       'app.yaml: permissions[1]: "clipboardWrite" is not a permission an app can declare — one of motion, camera, geolocation ' +
         "(fullscreen, pointer-lock, gamepad, wake-lock, microphone, clipboard-write are every app's already)",
     );
-    assert.match(errors("permissions: [vibrate]\n"), /"vibrate" is not a permission: browsers block navigator\.vibrate in a cross-origin frame/);
+    assert.match(errors("permissions: [vibrate]\n"), /"vibrate" is not a permission: browsers block navigator\.vibrate in a cross-origin frame.*useHaptics\(\)/);
     assert.match(errors("permissions: fullscreen\n"), /app\.yaml: permissions: .*expected array/);
   });
 

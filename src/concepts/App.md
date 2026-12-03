@@ -170,7 +170,8 @@ refuses the call (the promise rejects, or the event never fires):
 `clipboard-write` are accepted too, so a manifest that lists them still
 builds, and change nothing: every app has them. Any other name is a build
 error naming these. There is no `vibrate`: browsers block `navigator.vibrate`
-in a frame like an app's, and no permission turns it on — show it instead.
+in a frame like an app's, and no permission turns it on — play a tap or a buzz
+with `useHaptics()` instead (see "Haptics").
 
 `screenshots` are images of the app, for the package store: a package's
 app card on Browse shows the first as a square, and its package page shows
@@ -401,6 +402,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
 | `useCamera()` → `{ available, capture({ facing?, maxSide?, title?, review? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel); needs `camera` in `permissions:` — see "The camera" |
+| `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useVisitor()` → `{ available, actor, signIn(), signOut() }` | on a public page, who is playing: a visitor may SIGN IN, and then the page's calls are theirs — their own `useAppState`, channels, rows (see "Signed-in visitors"). `signIn({ silent: true })` as the page loads signs in only when nobody has to say yes (in Peel, a page Peel already lets sign them in), drawing nothing; keep a Sign in button for the rest |
 | `useWords({ en, es })`, `useLocale()`, `useFormats()` | the page's LANGUAGE: `useWords` hands back the screen's words in it — an object per language, the same keys in each, English when the page's language has none (strut speaks `en` and `es`; any other, `pt-BR` too, is English) — `useLocale()` the locale itself (`es-MX`: the link's `lang=`, else the browser's), `useFormats()` numbers, sats and times written its way (`number`, `sats(msat)`, `ago`, `until`, `day`). A page for people who may not read English (workers) writes every word through `useWords` |
 | `useNames(actors)` → `{ data: { [actor]: name } }` | `people/names` (grant it): the names of the people behind actor ids, to SHOW — `data[actor] ?? <what you showed before>`, the actor stays the person; a visitor's page gets the visitor's own name alone |
@@ -594,6 +596,35 @@ the shutter hands each photo over at once, one tap a photo, with no Retake
 or Use photo. Ask again as soon as one comes back, with the next title
 (`"Page 13"`), and check or send the last one in the background: a page
 that waits for its server before it asks again makes the person wait too.
+
+### Haptics
+
+An app's frame cannot tap or buzz the phone either: browsers block
+`navigator.vibrate` in a frame like an app's, and an iPhone's browser has no
+vibration at all. So strut plays it, for every app, with no permission to
+list:
+
+```tsx
+const haptics = useHaptics();
+<Button onClick={() => { haptics.play("selection"); pick(card); }}>…</Button>
+// a win, a wrong answer, a message for this person:
+haptics.play("success"); haptics.play("error"); haptics.play("buzz");
+```
+
+`kind` is `selection` (the tick of a picker), `light`, `medium` (the default)
+or `heavy` (a tap), `success`, `warning` or `error` (an outcome), or `buzz`
+(the long vibration a phone makes for a call). `play` answers true when it
+played and never throws but for a kind it does not know, so call it without
+`await` and never wait on it. `available` is true in Peel and in a phone's
+browser that vibrates (Chrome on Android, which may wait for the person's
+first tap on the page); elsewhere — a computer, Safari — `play` does nothing
+and answers false, so a tap is extra and never the only sign that something
+happened.
+
+Two plays closer than 50 ms are one, a buzz plays at most once a second, and
+nothing plays while the page is not on screen. Keep them for moments that
+matter (a hit, a match, a turn that is the person's): a tap on every frame of
+a game or every keystroke is noise.
 
 ## Worker apps
 
