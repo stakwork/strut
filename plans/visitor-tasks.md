@@ -253,6 +253,17 @@ Defaults, each the simplest that works. Evan rules.
   form from its `input:` block. An app grants workflows by name today.
 - A task made by a run that a public run started.
 
+## After the first use (2026-12-03)
+
+Evan posted and paid a real errand on openwork, opened it as a worker, put
+it down, and could not get it back: a task a worker passed on was never
+handed to them again. His words: "if they drop it, cant they just do it
+again?" A task type now has `retake` (docs/tasks.md, "Taking a task
+again"): on, a worker is handed a task again after passing on it or letting
+it run out, never one they answered. The errand template's type is saved
+with it. The other rule that showed up there, one task in hand at a time,
+is unchanged.
+
 ## Built differently
 
 - **A creator may cancel.** Cancelling a waiting run already told the task

@@ -392,6 +392,10 @@ export interface TaskTypeInput {
    *  out, it keeps what the type had, so a page that does not know it
    *  never clears it. */
   starter?: boolean;
+  /** A worker may be handed a task of it again after passing on it or
+   *  letting their time run out (`TaskType.retake`); never one they
+   *  answered. Left out, it keeps what the type had, as `starter` does. */
+  retake?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1), at most
    *  `PAY_SATS_MAX`; absent or 0: unpaid. */
   paySats?: number;
@@ -2453,6 +2457,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (input.open !== undefined && typeof input.open !== "boolean") throw new TaskError("bad_request", "open is true or false");
       const open = input.open ?? true;
       if (input.starter !== undefined && typeof input.starter !== "boolean") throw new TaskError("bad_request", "starter is true or false");
+      if (input.retake !== undefined && typeof input.retake !== "boolean") throw new TaskError("bad_request", "retake is true or false");
       const paySats = payOk(input.paySats);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
@@ -2471,6 +2476,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const existed = await s.tasks.type(name);
       const starter = input.starter ?? existed?.starter ?? false;
       if (starter && open) throw new TaskError("bad_request", "a starter type is given with every invite, so it is invite-only: save it with open false");
+      const retake = input.retake ?? existed?.retake ?? false;
       const changedBy = by ?? existed?.changedBy;
       // Ruling 12: whether a paid open type qualifies newcomers is the
       // admin's; nothing here refuses one for want of tests.
@@ -2485,6 +2491,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         enabled: input.enabled ?? true,
         open,
         ...(starter ? { starter } : {}),
+        ...(retake ? { retake } : {}),
         ...(paySats ? { paySats } : {}),
         holdHours,
         ...(payOn === "ok" ? { payOn } : {}),
