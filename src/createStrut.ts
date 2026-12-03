@@ -252,7 +252,7 @@ import { seedMediaWorkflows } from "./media-seed.js";
 import { HOME_POSTS, homeSyncRole, homeSyncRoutes, seedHomeSyncWorkflow, type HomeSyncRole } from "./home-sync.js";
 import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } from "./voice.js";
 import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
-import { brandProblem, brandStyles, normalizeBrand, readBrand, writeBrand } from "./brand.js";
+import { brandProblem, brandStyles, brandStylesFor, normalizeBrand, readBrand, writeBrand } from "./brand.js";
 import { PUBLIC_PATH, PUBLIC_POST, PUBLIC_REQUESTS_PER_MINUTE, publicRoutes } from "./public-routes.js";
 import { DEFAULT_TRUSTED_PROXIES, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
 /** How long `GET /llms.txt` keeps a page it built, per base URL. */
@@ -4806,7 +4806,7 @@ export async function createStrut<TServices = unknown>(
     fileHeaders: (path) => artifactHeaders(path),
     documentHeaders: (path) => artifactHeaders(path, true),
     serverName,
-    brandStyles: async () => brandStyles(await readBrand(dataDir)),
+    brandStyles: async (appName?: string) => brandStylesFor(await readBrand(dataDir), appName),
     liveStatus,
     apps: {
       info: publicAppInfo,
@@ -8090,7 +8090,8 @@ export async function createStrut<TServices = unknown>(
   // Every credential reads it; the gate keeps the write to full scope.
   app.get("/brand", async (c) => {
     const brand = await readBrand(dataDir);
-    return c.json({ brand, styles: brandStyles(brand) });
+    const appName = c.req.query("app") || undefined;
+    return c.json({ brand, styles: brandStylesFor(brand, appName) });
   });
   app.put("/brand", async (c) => {
     const body: unknown = await c.req.json().catch(() => undefined);

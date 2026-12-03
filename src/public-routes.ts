@@ -102,9 +102,9 @@ export interface PublicRouteDeps {
   inviteLink?: (short: string, base: string) => Promise<string | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
   serverName?: () => Promise<string | undefined>;
-  /** The brand's look (src/brand.ts `brandStyles`), for a visitor's page:
-   *  `GET /public/brand`. */
-  brandStyles?: () => Promise<unknown>;
+  /** The brand's look (src/brand.ts `brandStylesFor`), for a visitor's page:
+   *  `GET /public/brand[?app=]`. */
+  brandStyles?: (appName?: string) => Promise<unknown>;
   /** What anyone may run, and for how much (plans/paid-runs.md §2,
    *  `listRunnable`): `GET /public`'s `runnable`. */
   runnable?: () => Promise<ListedRunnable[]>;
@@ -442,9 +442,10 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // a visitor's page and draws its own frame around it in, so a worker sees
   // one look from the loading screen on. A color, a radius, a font — what
   // every visitor sees anyway; the name already rides in each document.
-  app.get("/public/brand", async (c) =>
-    c.json({ styles: (await deps.brandStyles?.().catch(() => null)) ?? null }, 200, { "cache-control": "public, max-age=60" }),
-  );
+  app.get("/public/brand", async (c) => {
+    const appName = c.req.query("app") || undefined;
+    return c.json({ styles: (await deps.brandStyles?.(appName).catch(() => null)) ?? null }, 200, { "cache-control": "public, max-age=60" });
+  });
   app.get("/public/join/qrcode.js", async (c) =>
     c.body(await joinQrScript(), 200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }),
   );
