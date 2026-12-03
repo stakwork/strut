@@ -329,3 +329,37 @@ export function setVisitorLimit(rec: PublicViewRecord, field: VisitorLimitField,
   else limits[field] = n;
   return withVisitors(rec, { ...v, limits });
 }
+
+// ── An app's own domain (plans/public-surface.md §9) ───────────────────────
+
+/** The host names typed into an app's Domain box: split on commas and
+ *  spaces, lowercase, each once. A pasted address is cut down to its host;
+ *  the server checks the rest. */
+export function typedDomains(text: string): string[] {
+  const hosts = text
+    .split(/[\s,]+/)
+    .map((t) => t.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, "").replace(/[/?#].*$/, "").replace(/:\d+$/, ""))
+    .filter(Boolean);
+  return [...new Set(hosts)];
+}
+
+/** What the Domain box shows: the text typed ("a.com, ") while it reads as
+ *  the record's list, else the list. */
+export function shownDomains(text: string, domains: string[] | undefined): string {
+  const list = domains ?? [];
+  const typed = typedDomains(text);
+  return typed.length === list.length && typed.every((d, i) => d === list[i]) ? text : list.join(", ");
+}
+
+/** The record with an app's domains typed; an empty box is none. */
+export function setDomains(rec: PublicViewRecord, app: string, text: string): PublicViewRecord {
+  const domains = typedDomains(text);
+  return {
+    ...rec,
+    apps: rec.apps.map((a) => {
+      if (a.name !== app) return a;
+      const { domains: _d, ...rest } = a;
+      return domains.length ? { ...rest, domains } : rest;
+    }),
+  };
+}

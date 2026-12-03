@@ -80,6 +80,16 @@ describe("a custom domain at /", () => {
     assert.match(html, /<title>strut<\/title>/);
   });
 
+  it("GET /public/domain says yes for a listed host alone, with no credential: what a proxy asks before a certificate", async () => {
+    const yes = await strut.app.request("/public/domain?domain=bench.example.com");
+    assert.equal(yes.status, 200);
+    assert.deepEqual(await yes.json(), { app: "bench" });
+    assert.equal((await strut.app.request("/public/domain?domain=Bench.Example.com")).status, 200, "a name in any case");
+    for (const q of ["?domain=other.example.com", "?domain=strut.box.example", "?domain=", ""]) {
+      assert.equal((await strut.app.request(`/public/domain${q}`)).status, 404, q);
+    }
+  });
+
   it("another host gets the page as before; ?shell=1 with the key is strut's own UI", async () => {
     assert.doesNotMatch(await (await strut.app.request("/", { headers: { host: "other.example.com" } })).text(), /strut-serve/);
     const shell = await (await strut.app.request("/?shell=1", { headers: { host: "bench.example.com", authorization: `Bearer ${KEY}` } })).text();

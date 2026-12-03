@@ -43,7 +43,7 @@ import type { BuildInfo } from "./apps/build.js";
 import { artifactIdOf } from "./artifact-refs.js";
 import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
-import { declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
+import { appOfDomain, declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
 import { runsPage } from "./runs.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
@@ -571,6 +571,18 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   };
 
   app.get("/public/apps", async (c) => c.json(await listedApps(c)));
+
+  // A custom domain's certificate (plans/public-surface.md §9): the proxy
+  // in front asks before it fetches one for a name it was never configured
+  // with (Caddy's on-demand TLS calls its `ask` URL with `?domain=<name>`
+  // and goes on only on a 2xx). Yes for a host a public app lists, and for
+  // nothing else: whoever points a name at this server gets no certificate.
+  app.get("/public/domain", async (c) => {
+    const host = (c.req.query("domain") ?? "").trim().toLowerCase();
+    const name = appOfDomain(await surface.get(), host);
+    if (!name) return c.json({ error: `no public app lists ${host || "that host"}` }, 404, { "cache-control": "no-store" });
+    return c.json({ app: name }, 200, { "cache-control": "no-store" });
+  });
 
   // The page itself: the document of the version the public view serves,
   // carrying the PUBLIC identity (it opens `POST /public/mcp` for this app
