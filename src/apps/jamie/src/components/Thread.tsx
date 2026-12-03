@@ -7,17 +7,18 @@
 // (`conversation/get { wait }`) and marked read while it is open. A host's
 // conversation (a Sphinx tribe's) is read-only here: its host alone takes a
 // turn in it, so in place of the composer a line says where to reply, and
-// Continue here forks it into the viewer's own. Share, in the header, puts it
-// in the team's list and copies its link (./Share). A link to one the viewer
+// Continue here forks it into the viewer's own. In the header, a click on the
+// title renames it in place, and Share puts it in the team's list and copies
+// its link (./Share). A link to one the viewer
 // may not read says so, with no composer: there is nothing to reply to. So
 // is someone else's that an admin opened from Everyone, or by a link they
 // may not read otherwise (plans/jamie-app.md §2.3): read as it is — not made
-// theirs, never marked read, no Share, its cards deciding nothing — and
+// theirs, never marked read, no rename or Share, its cards deciding nothing — and
 // Continue here forks a copy that is theirs. Under it, every viewer reads
 // that admins can read conversations here.
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, Hash, Loader2, MessageCircle, PanelLeftOpen, Square, Zap } from "lucide-react";
+import { Eye, Hash, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
@@ -34,7 +35,7 @@ import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
 import { ProposalCard } from "./ProposalCard";
-import { CopyButton, IconButton, Notice, errorText } from "./bits";
+import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
 import { TurnAttachments } from "./Attachments";
 import { ReadOnlyContext, useViewer } from "../viewer";
@@ -66,12 +67,19 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const send = useSend();
   const stop = useStop();
   const update = useUpdateConversation();
+  const rename = useUpdateConversation();
+  const [renaming, setRenaming] = useState(false);
+  /** A title just sent: shown until the conversation is read again. */
+  const [renamed, setRenamed] = useState<{ session: string; rev: number; title: string } | null>(null);
   const fork = useFork();
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
 
-  useEffect(() => setRefusal(null), [session]);
+  useEffect(() => {
+    setRefusal(null);
+    rename.reset();
+  }, [session]);
   // The conversation's effort: picked before its first message, then its own.
   // Until the view loads, the pick stands (a chat just sent from a draft).
   const [effortPick, setEffortPick] = useState(DEFAULT_EFFORT);
@@ -158,7 +166,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
     }
   };
 
-  const title = draft ? "New chat" : (conv.view?.conversation.title || (conv.view ? "Untitled" : ""));
+  const named = draft ? "New chat" : (conv.view?.conversation.title || (conv.view ? "Untitled" : ""));
+  const title = renamed && renamed.session === session && renamed.rev === conv.view?.rev ? renamed.title : named;
   /** A link to a conversation the viewer may not read: nothing to reply to. */
   const unreadable = !draft && !!conv.error && !conv.view;
   const refused = unreadable ? readRefusal(errorText(conv.error)) : null;
@@ -174,6 +183,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const reading = everyone && !!session && !hosted && !(conv.view && mayContinue(conv.view, session, viewer));
   // Whose it is (a host's: who started it, beside where it is continued).
   const owner = !conv.view ? "" : hosted ? (conv.view.conversation.startedBy ?? "") : ownerLabel(conv.view.conversation);
+  const canRename = !!session && !draft && !!conv.view && !reading;
+  const onRename = (t: string | null) => {
+    setRenaming(false);
+    if (!session || !conv.view || t === null || t === title) return;
+    setRenamed({ session, rev: conv.view.rev, title: t });
+    rename.mutate({ session, title: t }, { onError: () => setRenamed(null) });
+  };
   const continueHere = async () => {
     if (!session) return;
     const row = await fork.mutateAsync({ session, ...(everyone ? { everyone: true } : {}) }).catch(() => null);
@@ -187,7 +203,25 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
             <PanelLeftOpen />
           </IconButton>
         )}
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
+        {renaming ? (
+          <RenameInput initial={title} onDone={onRename} />
+        ) : canRename ? (
+          <h1 className="flex min-w-0 flex-1 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => setRenaming(true)}
+              title={title}
+              data-testid="chat-title"
+              className="group/title -ml-1.5 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <span className="truncate">{title}</span>
+              <Pencil className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/title:opacity-100 group-focus-visible/title:opacity-100" />
+              <span className="sr-only">Rename</span>
+            </button>
+          </h1>
+        ) : (
+          <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
+        )}
         {session && !draft && conv.view && !reading && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
@@ -223,6 +257,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
       </div>
       <div className="shrink-0 px-4 pb-4">
         <div className="mx-auto w-full max-w-3xl space-y-2">
+          {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
           {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
           {unreadable ? null : hosted ? (
             <>
