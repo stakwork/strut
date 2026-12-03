@@ -172,7 +172,8 @@ create table if not exists task_types (
   intro text,
   limits text,
   check_rule text,
-  pay_on text
+  pay_on text,
+  starter integer
 ) strict;
 ${TASKS_TABLE("tasks")}
 
@@ -255,6 +256,7 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "intro", "text"],
   ["tests", "kind", "text not null default 'check'"],
   ["tests", "explain", "text"],
+  ["task_types", "starter", "integer"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -338,13 +340,13 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
-           pay_on = excluded.pay_on`,
+           pay_on = excluded.pay_on, starter = excluded.starter`,
       ),
       deleteType: p("delete from task_types where name = ?"),
       openOfType: p("select 1 from tasks where type = ? and status = 'open' limit 1"),
@@ -654,6 +656,7 @@ export class SqliteTaskStore implements TaskStore {
         t.limits ? JSON.stringify(t.limits) : null,
         t.check ? JSON.stringify(t.check) : null,
         t.payOn ?? null,
+        t.starter ? 1 : null,
       );
       return typeOf(this.s.type.get(t.name) as Row);
     });
@@ -1333,6 +1336,7 @@ function typeOf(r: Row): TaskType {
   const check = opt<string>(r.check_rule);
   if (check !== undefined) t.check = JSON.parse(check) as CheckRule;
   if (opt<string>(r.pay_on) === "ok") t.payOn = "ok";
+  if (opt<number>(r.starter)) t.starter = true;
   const title = localTextOf(r.title);
   if (title !== undefined) t.title = title;
   const intro = localTextOf(r.intro);

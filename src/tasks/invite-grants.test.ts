@@ -17,8 +17,8 @@ import { memoryTestFiles } from "./test-files.js";
 const T0 = Date.parse("2026-11-17T12:00:00Z");
 const MATCH = { type: "object", properties: { same: { type: "boolean" } }, required: ["same"] };
 
-/** A stand-in token: `tok:<code>:<app>`. */
-const token = (code: string, app = "workers") => `tok:${code}:${app}`;
+/** A stand-in token: `tok:<code>:<app>`, or `tok:<code>:<app>:<type,type>` for one that names its work. */
+const token = (code: string, app = "workers", types?: string[]) => `tok:${code}:${app}${types ? `:${types.join(",")}` : ""}`;
 
 for (const impl of ["SQLite", "memory"] as const) {
   describe(`an invite gives the work: ${impl}`, () => {
@@ -48,8 +48,8 @@ for (const impl of ["SQLite", "memory"] as const) {
         testFiles: memoryTestFiles(),
         invite: {
           read: (t) => {
-            const m = /^tok:([^:]+):(.+)$/.exec(t);
-            return m ? { code: m[1]!, app: m[2]! } : undefined;
+            const m = /^tok:([^:]+):([^:]+)(?::(.+))?$/.exec(t);
+            return m ? { code: m[1]!, app: m[2]!, ...(m[3] ? { types: m[3].split(",") } : {}) } : undefined;
           },
           live: async (code) => (asked.push(code), live.has(code)),
           spent: async (code) => {
@@ -90,6 +90,28 @@ for (const impl of ["SQLite", "memory"] as const) {
       const before = asked.length;
       await tasks().me("ann", { app: "workers", invite: token("c1") });
       assert.equal(asked.length, before);
+    });
+
+    it("every invite also gives the starter types, whichever app draws them; nobody without one gets them", async () => {
+      await tasks().setType("starter", { app: "other", answer: MATCH, open: false, starter: true, paySats: 1 }, "staff");
+      await tasks().me("ann", { app: "workers", invite: token("c1", "workers", ["calls"]) });
+      assert.deepEqual(await held("ann"), ["calls:invite:c1", "starter:invite:c1"], "the invite's own work and the starter, never visits");
+      // An invite naming no work (from before invites did) gives its app's types and the starter.
+      await tasks().me("bo", { app: "workers", invite: token("c2") });
+      assert.deepEqual(await held("bo"), ["calls:invite:c2", "starter:invite:c2", "visits:invite:c2"]);
+      // No invite: the starter is not theirs to take; with nothing else, they have no work at all.
+      await assert.rejects(() => tasks().next("cy", { app: "other", type: "starter" }), (e: unknown) => e instanceof TaskError && e.code === "not_active");
+      assert.deepEqual(await held("cy"), []);
+    });
+
+    it("a starter type is invite-only, and a save that leaves the field out keeps it", async () => {
+      await assert.rejects(() => tasks().setType("starter", { app: "workers", answer: MATCH, starter: true }, "staff"), (e: unknown) => e instanceof TaskError && e.code === "bad_request");
+      await tasks().setType("starter", { app: "workers", answer: MATCH, open: false, starter: true }, "staff");
+      await tasks().setType("starter", { app: "workers", answer: MATCH, open: false, paySats: 2 }, "staff");
+      assert.equal((await tasks().types()).find((t) => t.name === "starter")?.starter, true, "kept by a page that does not know the field");
+      await assert.rejects(() => tasks().setType("starter", { app: "workers", answer: MATCH, open: true }, "staff"), (e: unknown) => e instanceof TaskError && e.code === "bad_request");
+      await tasks().setType("starter", { app: "workers", answer: MATCH, open: false, starter: false }, "staff");
+      assert.equal((await tasks().types()).find((t) => t.name === "starter")?.starter, undefined, "cleared only by false");
     });
 
     it("task/next takes it too: a worker whose page first asks for a task is given the work and gets one", async () => {

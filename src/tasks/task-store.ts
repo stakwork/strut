@@ -210,6 +210,11 @@ export interface TaskType {
    *  `OPEN_GRANT_BY`. False: invite-only, a worker takes it only with a
    *  staff grant. A type saved before the field existed is open. */
   open: boolean;
+  /** Given with every invite (plans/onboarding.md): a worker who opens any
+   *  invite's link is granted every enabled starter type besides the work
+   *  the invite is for, so the first-time starter run is theirs and nobody
+   *  else's. Always invite-only. */
+  starter?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1); absent:
    *  unpaid. Stamped on a lease when it is taken. */
   paySats?: number;

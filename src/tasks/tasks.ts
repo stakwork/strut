@@ -386,6 +386,10 @@ export interface TaskTypeInput {
    *  admin's (ruling 12): one that asks for K takes a newcomer only while K
    *  are ready (`openPayProblem`). */
   open?: boolean;
+  /** Given with every invite (`TaskType.starter`); never with `open`. Left
+   *  out, it keeps what the type had, so a page that does not know it
+   *  never clears it. */
+  starter?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1), at most
    *  `PAY_SATS_MAX`; absent or 0: unpaid. */
   paySats?: number;
@@ -1504,7 +1508,8 @@ export function createTasks(deps: TasksDeps): TasksService {
     const inv = deps.invite.read(token);
     if (!inv || inv.app !== app) return w;
     const known = new Set(w.grants.map((g) => g.type));
-    const named = (k: TaskType) => (inv.types ? inv.types.includes(k.name) : k.app === app);
+    // The work the invite is for, and every starter type: the first-time run comes with any invite.
+    const named = (k: TaskType) => k.starter === true || (inv.types ? inv.types.includes(k.name) : k.app === app);
     const todo = (await s.tasks.types()).filter((k) => named(k) && !k.open && k.enabled && !known.has(k.name));
     if (!todo.length) return w;
     const by = `invite:${inv.code}`;
@@ -2408,6 +2413,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (input.enabled !== undefined && typeof input.enabled !== "boolean") throw new TaskError("bad_request", "enabled is true or false");
       if (input.open !== undefined && typeof input.open !== "boolean") throw new TaskError("bad_request", "open is true or false");
       const open = input.open ?? true;
+      if (input.starter !== undefined && typeof input.starter !== "boolean") throw new TaskError("bad_request", "starter is true or false");
       const paySats = payOk(input.paySats);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
@@ -2424,6 +2430,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (standing && round) throw new TaskError("bad_request", "a task type is standing (a worker's ask makes its task) or sent in rounds (a workflow makes one for each item), never both");
       const s = await stores();
       const existed = await s.tasks.type(name);
+      const starter = input.starter ?? existed?.starter ?? false;
+      if (starter && open) throw new TaskError("bad_request", "a starter type is given with every invite, so it is invite-only: save it with open false");
       const changedBy = by ?? existed?.changedBy;
       // Ruling 12: whether a paid open type qualifies newcomers is the
       // admin's; nothing here refuses one for want of tests.
@@ -2437,6 +2445,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         withinHours,
         enabled: input.enabled ?? true,
         open,
+        ...(starter ? { starter } : {}),
         ...(paySats ? { paySats } : {}),
         holdHours,
         ...(payOn === "ok" ? { payOn } : {}),

@@ -360,6 +360,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["withinHours"] !== undefined ? { withinHours: b["withinHours"] as number } : {}),
         ...(b["enabled"] !== undefined ? { enabled: b["enabled"] as boolean } : {}),
         ...(b["open"] !== undefined ? { open: b["open"] as boolean } : {}),
+        ...(b["starter"] !== undefined ? { starter: b["starter"] as boolean } : {}),
         ...(b["paySats"] !== undefined ? { paySats: b["paySats"] as number } : {}),
         ...(b["holdHours"] !== undefined ? { holdHours: b["holdHours"] as number } : {}),
         ...(b["payOn"] !== undefined ? { payOn: b["payOn"] as PayOn | null } : {}),
