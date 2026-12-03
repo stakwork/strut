@@ -52,6 +52,14 @@ export interface OpenMessage {
   input?: string;
 }
 
+/** Posted to the host when the session its ticket bought has ended (it
+ *  lasts hours, a host's own sign-in weeks): the person is still the
+ *  host's, so the host opens the page again with a new ticket, where the
+ *  person was. A host that does not is left with the page's own notice. */
+export interface SignedOutMessage {
+  type: "strut:signed-out";
+}
+
 /** The deep-link subset of a query string, empty values dropped. */
 export function deepLinkParams(search: string): Record<string, string> {
   const p = new URLSearchParams(search);
@@ -103,7 +111,7 @@ function embedOrigin(): string | null {
 
 /** Post to the embedding host, if there is one that asked (`embed_origin`).
  *  False when there is none: not framed, or no origin to post to. */
-function postToHost(msg: LocationMessage | ReadyMessage | OpenMessage): boolean {
+function postToHost(msg: LocationMessage | ReadyMessage | OpenMessage | SignedOutMessage): boolean {
   if (window.parent === window) return false;
   const origin = embedOrigin();
   if (!origin) return false;
@@ -153,6 +161,12 @@ export function reportReady(): void {
  *  False when nothing frames this page to ask: the page goes there itself. */
 export function openInHost(to: { app: string; input?: string }): boolean {
   return postToHost({ type: "strut:open", app: to.app, ...(to.input ? { input: to.input } : {}) });
+}
+
+/** Tell the embedding host this page's session has ended (`SignedOutMessage`).
+ *  False when nothing frames this page to tell. */
+export function reportSignedOut(): boolean {
+  return postToHost({ type: "strut:signed-out" });
 }
 
 /** `history.replaceState` + tell the embedding host, if there is one. The

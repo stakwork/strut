@@ -2,12 +2,14 @@ import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import * as api from "./api";
 import { App } from "./app";
-import { reportReady } from "./embed";
+import { reportReady, reportSignedOut } from "./embed";
 import { renamedAppUrl } from "../../src/apps/renamed.js";
 
 /** A host signed this tab in with a ticket (./api `ticketSignIn`) that was
  *  refused, or whose session has since ended: only the host can sign the
- *  person in again. Never the Settings key prompt — they have no key. */
+ *  person in again. Never the Settings key prompt — they have no key. A
+ *  host that takes `strut:signed-out` (below) replaces this page before
+ *  it is read. */
 function SignInExpired() {
   useEffect(reportReady, []);
   return (
@@ -20,9 +22,15 @@ function SignInExpired() {
 function Root({ refused, session }: { refused: boolean; session: api.SessionInfo | null }) {
   const [expired, setExpired] = useState(refused);
   useEffect(() => {
-    api.onHostSignInEnd(() => setExpired(true));
+    api.onHostSignInEnd(() => {
+      setExpired(true);
+      // A session that was live when the page loaded has run out, and the
+      // host can buy another. One that never was (the browser kept no
+      // cookie) would be refused again: asking would loop.
+      if (session) reportSignedOut();
+    });
     return () => api.onHostSignInEnd(null);
-  }, []);
+  }, [session]);
   return expired ? <SignInExpired /> : <App session={session} />;
 }
 

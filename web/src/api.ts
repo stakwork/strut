@@ -291,7 +291,11 @@ export function onUnauthorized(fn: (() => void) | null): void {
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers ?? {});
   for (const [k, v] of Object.entries(authHeaders())) if (!headers.has(k)) headers.set(k, v);
-  const res = await fetch(`${BASE}${path}`, { ...init, headers });
+  return noteRefusal(await fetch(`${BASE}${path}`, { ...init, headers }));
+}
+
+/** A 401 tells the page, once, that its credential was refused. */
+function noteRefusal(res: Response): Response {
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
@@ -300,6 +304,14 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
     else onRefused?.();
   }
   return res;
+}
+
+/** `fetch` for a request to this server made outside `apiFetch`, under
+ *  `apiHeaders` — the app host's MCP client (./app-host), whose calls are
+ *  an app's own: a 401 there tells the page as `apiFetch`'s does. An app
+ *  left open past its session's end makes no other request. */
+export async function watchedFetch(url: string | URL, init?: RequestInit): Promise<Response> {
+  return noteRefusal(await fetch(url, init));
 }
 
 export async function fetchJSON<T>(path: string, opts?: RequestInit): Promise<T> {

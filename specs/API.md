@@ -1725,7 +1725,9 @@ address bar with `history.replaceState` — every other param (`app`, `solo`,
 signed in as that person. The ticket wins: a key or a session the browser
 held before is dropped either way. Refused, the page says the sign-in link
 expired and to reload from the host — never the Settings → Connection key
-prompt — and so it does when that session later ends.
+prompt — and so it does when that session later ends, telling the host
+first (`strut:signed-out`, §14.3) so a host that listens signs the person
+in again and the notice is never read.
 
 **Admins and members** (`plans/member-rights.md`). The ticket's `role` is
 the host's own word for the person: an **admin** runs the box, a
@@ -1789,8 +1791,8 @@ as an index's store frames it from another server. A strut with no key
 `frame-ancestors`: the gate in front decides. The page is told the same
 origin (`<meta name="strut-embed-origin" content="<host>">`, empty for
 none; no meta with no key), which is where it posts `strut:location`,
-`strut:ready` and `strut:open` and the only origin it takes `embed_page`
-on (§14.3).
+`strut:ready`, `strut:open` and `strut:signed-out` and the only origin it
+takes `embed_page` on (§14.3).
 
 **The sockets.** A WebSocket handshake carries no custom header and needs
 no preflight, and a same-site page's carries the cookie. So an upgrade
@@ -2437,7 +2439,14 @@ ANOTHER app with `&open=page` (below, "Opening another app as the page"):
 `app` is the key as the link names it (`strut/jamie`, `@<peer>/<name>`,
 a pinned `bench@v3`), `input` the link's `input` as it is — the app's
 own query string, absent for a plain open. The host shows that app as its
-own page in place of this one; the frame changes nothing itself. A link
+own page in place of this one; the frame changes nothing itself. And it
+is posted `{type: "strut:signed-out"}` when the session its ticket bought
+has ended (§13.1: a session lasts `STRUT_SESSION_HOURS`, a host's own
+sign-in usually far longer, so a page left open overnight meets this):
+the host opens the page again with a new ticket, at the `input` the last
+`strut:location` named, and the person carries on where they were. Posted
+once per page, and only for a session that was live when the page loaded;
+a host that does nothing leaves the page saying to reload. A link
 the page opens to itself changes `input` in place, the URL following
 (replaced, as the full UI does); a file or another app opens in the side
 panel inside the page (below); any other link opens in a new window. A host that frames the page may name its

@@ -137,7 +137,15 @@ container in the compose (strut and any service that registers steps).
   (`web/src/ticket.ts`), and is that person's session — the same cookie
   the key login sets. The ticket wins over a key or session the browser
   held; refused, or once that session ends, the page says to reload from
-  the host, never the key prompt. **Same site only:** `SameSite=Lax` (kept)
+  the host, never the key prompt. A session that ends (12 hours, where a
+  host's own sign-in lasts weeks, so every morning in a page left open)
+  is also told to the host: the page posts `{type: "strut:signed-out"}`
+  to the origin below, and a host that takes it opens the page again
+  with a new ticket, where the person was (specs/API.md §14.3). Any 401
+  says so, an app's own calls included (`/mcp`, web/src/api.ts
+  `watchedFetch`); only for a session that was live when the page loaded
+  (web/src/main.tsx), since one whose cookie the browser never kept
+  would be refused again and asking would loop. **Same site only:** `SameSite=Lax` (kept)
   sends the cookie to a framed page only when strut and its framer are
   same-site — `strut.acme.com` in `acme.com`; framed by another site, no
   cookie is stored and the next request is a 401.
