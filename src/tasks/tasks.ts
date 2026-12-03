@@ -95,6 +95,7 @@ import {
   MemoryTaskStore,
   TASK_LIST_MAX,
   STATS_WINDOWS,
+  TEST_KINDS,
   VERDICTS,
   PAY_ON,
   answersOf,
@@ -131,11 +132,12 @@ import {
   type TestChange,
   type TestCounts,
   type TestInstance,
+  type TestKind,
   type TestRecord,
   type TestRules,
   type LimitRule,
 } from "./task-store.js";
-import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing } from "./task-tests.js";
+import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
 import { answerAttachments, attachmentRuleOf, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
@@ -371,6 +373,9 @@ export interface TaskTypeInput {
   /** What workers call it (plans/i18n.md), at most `TYPE_TITLE_MAX`
    *  characters; absent, empty or null: none, and they read its name. */
   title?: LocalText | null;
+  /** Short "how to do this well" paragraph + example, at most `INTRO_MAX`
+   *  characters; absent, empty or null: none. */
+  intro?: LocalText | null;
   /** The answer's schema (§4.5); refused when it uses what strut does not check. */
   answer: unknown;
   leaseSeconds?: number;
@@ -478,12 +483,36 @@ export interface WorkerTask {
   /** The files an answer carries (§5.6): how many, and of what types.
    *  Absent: the type takes none. */
   attachments?: AttachmentRule;
+  /** True when this task is an unpaid, repeatable practice test. Never set
+   *  for hidden check tests or real tasks. */
+  practice?: true;
 }
+
+/** Feedback returned on `task/submit` for a practice test. */
+export interface PracticeFeedback {
+  passed?: boolean;
+  pending?: boolean;
+  expected?: unknown;
+  explain?: LocalText;
+  note?: string;
+}
+
+export type SubmitResult = { ok: true; practice?: PracticeFeedback };
+
+/** Feedback attached to a `task/history` item: graded practice tests carry
+ *  `expected` + `explain` + `note`; missed checks (`grade === "fail"`) carry
+ *  `explain` + `note` ONLY (never `expected`); passed checks remain unmarked. */
+export type HistoryFeedback =
+  | { kind: "practice"; passed: boolean; expected?: unknown; explain?: LocalText; note?: string }
+  | { kind: "check"; passed: false; explain?: LocalText; note?: string };
 
 /** A worker as they see themselves (`task/me`). */
 export interface WorkerView {
   actor: string;
   status: WorkerStatus;
+  /** Total submitted leases for this worker across all types (real, check,
+   *  and practice): used to detect first-time level-0 users. */
+  completedTasks: number;
   /** The enabled types they hold a live grant for (of the app asked about,
    *  when given); what they may take while `active` — each with what an
    *  answer earns now, msat (0: unpaid), and whether they are qualifying
@@ -527,6 +556,16 @@ export interface WorkerTypeView {
   app: string;
   payMsat: number;
   qualifying: boolean;
+  /** Current test phase for this type: `practicing`, `qualifying`, `waiting`, or `qualified`. */
+  phase: TestPhase;
+  /** Practice progress and availability (present when `need > 0` or `available > 0`). */
+  practice?: { done: number; need: number; available: number };
+  /** Qualifying progress (present while `phase` is `qualifying` or `waiting`). */
+  qualify?: { done: number; need: number };
+  /** Short "how to do this well" intro (`TaskType.intro`). */
+  intro?: LocalText;
+  /** `ok`: an answer earns only once marked ok (`TaskType.payOn`). */
+  payOn?: "ok";
   standing: boolean;
   waiting: number;
 }
@@ -589,11 +628,13 @@ export type TestView = TestRecord & TestCounts & { missing?: string[] };
 /** What staff write to make a test. */
 export interface TestInput {
   type: string;
+  kind?: TestKind;
   show?: unknown;
   /** The paths to come (`PUT /tasks/tests/:id/files/<path>`). */
   files?: string[];
   /** Checked against the type's answer schema. */
   expected: unknown;
+  explain?: LocalText | null;
   grade?: GradeRule;
 }
 
@@ -601,7 +642,7 @@ export interface TestInput {
  *  capability's — the one place, with the grader, an expected answer is
  *  read. */
 export interface TestAuthoring {
-  list(q?: { type?: string; retired?: boolean }): Promise<TestView[]>;
+  list(q?: { type?: string; retired?: boolean; kind?: TestKind }): Promise<TestView[]>;
   /** The test with each instance served: who, the answer, the grade and
    *  what the grader said. */
   get(id: string): Promise<{ test: TestView; instances: TestInstance[] } | undefined>;
@@ -609,7 +650,7 @@ export interface TestAuthoring {
   /** From a real task: its `show`, its files copied, and its accepted
    *  answer as `expected` unless one is given. Its worker is never served
    *  it. */
-  fromTask(task: string, o?: { expected?: unknown; grade?: GradeRule }, by?: string): Promise<TestView>;
+  fromTask(task: string, o?: { expected?: unknown; grade?: GradeRule; kind?: TestKind; explain?: LocalText | null }, by?: string): Promise<TestView>;
   /** Only before it is first served (`in_use` after, ruling 8). */
   update(id: string, change: TestChange): Promise<TestView>;
   /** One listed file's bytes; the test is ready once every one is there. */
@@ -806,12 +847,13 @@ export interface TasksCapability {
    *  to appear before answering `{ none: true }`; it counts as one call.
    *  `invite`: the token the worker's invite link opened `app` with
    *  (§5.8): first, it gives them the app's invite-only types. */
-  next(actor: string, o?: { type?: string; app?: string; wait?: number; invite?: string; address?: string }): Promise<WorkerTask | { none: true }>;
+  next(actor: string, o?: { type?: string; app?: string; wait?: number; invite?: string; address?: string; practice?: boolean }): Promise<WorkerTask | { none: true }>;
   /** Answers the lease: `answer` in the type's answer schema, and the
    *  files its `attachments` rule takes (§5.6) — `[{ name, mediaType?,
    *  data }]`, the chat's shape and caps — saved in the task's run before
-   *  it settles (a test instance's are checked and dropped). */
-  submit(actor: string, o: { lease: string; answer: unknown; attachments?: unknown; app?: string }): Promise<{ ok: true }>;
+   *  it settles (a test instance's in `testFiles`). Practice tests return
+   *  immediate feedback (`{ ok: true, practice }`). */
+  submit(actor: string, o: { lease: string; answer: unknown; attachments?: unknown; app?: string }): Promise<SubmitResult>;
   /** The task reopens for someone else; never handed to this worker again.
    *  With `apps` in place of `app` (the dashboard across apps, `task/me`'s
    *  `all`): a lease of a type any of those apps draws, the worker's own. */
@@ -1243,7 +1285,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
   };
   /** One try at a task: the lease, or the types the worker may take now. */
-  const attempt = async (actor: string, o: { type?: string; app?: string; invite?: string; address?: string }): Promise<{ got?: WorkerTask; types: string[] }> => {
+  const attempt = async (actor: string, o: { type?: string; app?: string; invite?: string; address?: string; practice?: boolean }): Promise<{ got?: WorkerTask; types: string[] }> => {
     const seen = await worker(actor, o.address);
     const s = seen.s;
     if (seen.w.status === "suspended" || seen.w.status === "banned") mayWork(seen.w);
@@ -1271,44 +1313,63 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (types.includes(live.type)) return { got: await workerTask(s, live), types };
       throw new TaskError("lease_held", `you hold a task of type ${live.type}; answer or skip it first`);
     }
-    // A type's limits (its budget, one worker's day) hold for every task
-    // handed out: a type at one is left out, and when every type the ask
-    // reaches is, the worker is told why.
-    const limited = await limitsReached(s, actor, types.map((n) => kinds.get(n)!), at);
-    const free = types.filter((n) => !limited.has(n));
-    if (types.length && !free.length) throw new TaskError("limit_reached", [...limited.values()][0]!);
+    // Explicit practice request: unpaid, repeatable, excluded from limits,
+    // works even when `tests.practice === 0` or already qualified.
+    if (o.practice) {
+      for (const type of types) {
+        const got = await s.tasks.takeTest({ worker: actor, type, kind: "practice", lease: randomId(), task: randomId(), now: at, pick });
+        if (got) return { got: await workerTask(s, got), types };
+      }
+      const raced = await s.tasks.heldBy(actor, at);
+      return raced && types.includes(raced.type) ? { got: await workerTask(s, raced), types } : { types };
+    }
     // §7.2: a type with tests serves the worker by where they are with it —
-    // a qualifying one only tests, oldest grant first; one waiting for its
-    // qualifying grades nothing; a qualified one real tasks, a test drawn in
-    // place of one at the type's rate.
-    const { qualifying, open, rows } = await phases(s, w, free.map((n) => kinds.get(n)!));
-    for (const type of qualifying) {
-      const got = await s.tasks.takeTest({ worker: actor, type, lease: randomId(), task: randomId(), now: at, pick });
+    // a practicing one only practice tests (unpaid, excluded from limits);
+    // a qualifying one only check tests, oldest grant first; one waiting for
+    // its qualifying grades nothing; a qualified one real tasks, a check test
+    // drawn in place of one at the type's rate.
+    const { practicing, qualifying, open, rows } = await phases(s, w, types.map((n) => kinds.get(n)!));
+    for (const type of practicing) {
+      const got = await s.tasks.takeTest({ worker: actor, type, kind: "practice", lease: randomId(), task: randomId(), now: at, pick });
       if (got) return { got: await workerTask(s, got), types };
     }
-    if (open.length) {
+    // A type's limits (its budget, one worker's day) hold for every non-practice
+    // task handed out: a type at one is left out, and when every non-practice
+    // type the ask reaches is, the worker is told why.
+    const practicingSet = new Set(practicing);
+    const nonPracticing = types.filter((n) => !practicingSet.has(n));
+    const limited = nonPracticing.length ? await limitsReached(s, actor, nonPracticing.map((n) => kinds.get(n)!), at) : new Map<string, string>();
+    const free = nonPracticing.filter((n) => !limited.has(n));
+    if (nonPracticing.length && !free.length) throw new TaskError("limit_reached", [...limited.values()][0]!);
+    const freeSet = new Set(free);
+    const openFree = open.filter((n) => freeSet.has(n));
+    for (const type of qualifying.filter((n) => freeSet.has(n))) {
+      const got = await s.tasks.takeTest({ worker: actor, type, kind: "check", lease: randomId(), task: randomId(), now: at, pick });
+      if (got) return { got: await workerTask(s, got), types };
+    }
+    if (openFree.length) {
       // A test only ever replaces a real task: drawn only when `take` would
       // hand one out now, and of that task's type.
-      const kind = open.some((n) => kinds.get(n)?.tests) ? kinds.get((await s.tasks.peek({ worker: actor, types: open, now: at })) ?? "") : undefined;
+      const kind = openFree.some((n) => kinds.get(n)?.tests) ? kinds.get((await s.tasks.peek({ worker: actor, types: openFree, now: at })) ?? "") : undefined;
       if (kind?.tests) {
         const answered = rows.get(kind.name)?.real ?? 0;
         if (random() < (answered < kind.tests.newTasks ? kind.tests.newRate : kind.tests.rate)) {
-          const got = await s.tasks.takeTest({ worker: actor, type: kind.name, lease: randomId(), task: randomId(), now: at, pick });
+          const got = await s.tasks.takeTest({ worker: actor, type: kind.name, kind: "check", lease: randomId(), task: randomId(), now: at, pick });
           if (got) return { got: await workerTask(s, got), types };
         }
       }
-      const taken = await s.tasks.take({ worker: actor, types: open, id: randomId(), now: at });
+      const taken = await s.tasks.take({ worker: actor, types: openFree, id: randomId(), now: at });
       if (taken) return { got: await workerTask(s, taken), types };
       // §5.7: nothing a run made is waiting for them, so a standing type
       // they may take makes its task now — a test in its place at the
       // type's rate, as for any task.
-      for (const name of open) {
+      for (const name of openFree) {
         const kind = kinds.get(name)!;
         if (!kind.standing) continue;
         if (kind.tests) {
           const answered = rows.get(kind.name)?.real ?? 0;
           if (random() < (answered < kind.tests.newTasks ? kind.tests.newRate : kind.tests.rate)) {
-            const got = await s.tasks.takeTest({ worker: actor, type: kind.name, lease: randomId(), task: randomId(), now: at, pick });
+            const got = await s.tasks.takeTest({ worker: actor, type: kind.name, kind: "check", lease: randomId(), task: randomId(), now: at, pick });
             if (got) return { got: await workerTask(s, got), types };
           }
         }
@@ -1350,17 +1411,24 @@ export function createTasks(deps: TasksDeps): TasksService {
   const phases = async (s: TaskStores, w: WorkerRecord, kinds: TaskType[]) => {
     const grants = grantsOf(w);
     const rows = await standingRows(s, w.actor, kinds, grants);
+    const practice = new Map(await Promise.all(kinds.map(async (k) => [k.name, await practiceCount(s, k)] as const)));
+    const practicing: string[] = [];
     const qualifying: string[] = [];
     const open: string[] = [];
     for (const k of kinds) {
       const row = rows.get(k.name);
-      const phase = k.tests && row ? phaseOf(row, grants.get(k.name)!) : "qualified";
-      if (phase === "qualifying") qualifying.push(k.name);
+      const phase = k.tests && row ? phaseOf(row, grants.get(k.name)!, practice.get(k.name)) : "qualified";
+      if (phase === "practicing") practicing.push(k.name);
+      else if (phase === "qualifying") qualifying.push(k.name);
       else if (phase === "qualified") open.push(k.name);
     }
+    practicing.sort((a, b) => grants.get(a)!.at - grants.get(b)!.at);
     qualifying.sort((a, b) => grants.get(a)!.at - grants.get(b)!.at);
-    return { qualifying, open, rows };
+    return { practicing, qualifying, open, rows };
   };
+  /** A type's practice count while it has practice tests ready, else 0. */
+  const practiceCount = async (s: TaskStores, k: TaskType): Promise<number> =>
+    k.tests?.practice && (await s.tasks.readyTests(k.name, "practice")) > 0 ? k.tests.practice : 0;
   /** One worker's standing rows, by type, for the types with tests among
    *  `kinds` that they hold live. */
   const standingRows = async (s: TaskStores, actor: string, kinds: TaskType[], grants: Map<string, Grant>): Promise<Map<string, StandingRow>> => {
@@ -1489,6 +1557,7 @@ export function createTasks(deps: TasksDeps): TasksService {
 
   const workerTask = async (s: TaskStores, l: Lease): Promise<WorkerTask> => {
     const [t, kind] = await Promise.all([s.tasks.task(l.task), s.tasks.type(l.type)]);
+    const test = t?.test !== undefined ? await s.tasks.test(t.test) : undefined;
     return {
       lease: l.id,
       type: l.type,
@@ -1499,6 +1568,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       payMsat: l.payMsat ?? 0,
       ...(l.payMsat && kind?.payOn === "ok" ? { payOn: "ok" as const } : {}),
       ...(kind?.attachments ? { attachments: kind.attachments } : {}),
+      ...(test?.kind === "practice" ? { practice: true as const } : {}),
     };
   };
 
@@ -2007,8 +2077,46 @@ export function createTasks(deps: TasksDeps): TasksService {
         await book(s, l.id).catch((err) => console.error(`[tasks] booking lease ${l.id}'s earning failed; the next sweep books it:`, err));
       }
       // §7.3: no run waits on a test instance, so nothing is woken: it is
-      // graded, out of sight. The worker hears `ok` either way.
-      if (settled.test !== undefined) queueGrade(settled.id);
+      // graded, out of sight. Practice tests return immediate feedback (sync
+      // for `equal`, pending for step graders); check tests return `{ ok: true }`.
+      if (settled.test !== undefined) {
+        const test = await s.tasks.test(settled.test);
+        if (test?.kind === "practice") {
+          const rule = test.grade ?? kind.tests?.grade ?? DEFAULT_TEST_RULES.grade;
+          if (rule === "equal") {
+            const v = await verdictOf(settled, test, kind, attachments);
+            const gradedAt = now();
+            await s.tasks.grade({ task: settled.id, grade: v.result, note: v.note, at: gradedAt });
+            const graded: GradedTest = { lease: l.id, task: settled.id, test: settled.test, worker: actor, type: settled.type, result: v.result, answeredAt: settled.settledAt ?? gradedAt, at: gradedAt };
+            for (const fn of gradedListeners) {
+              try {
+                fn(graded);
+              } catch (err) {
+                console.error(`[tasks] a graded listener threw:`, err);
+              }
+            }
+            wakeAll(actor);
+            return {
+              ok: true,
+              practice: {
+                passed: v.result === "pass",
+                expected: test.expected,
+                ...(test.explain !== undefined ? { explain: test.explain } : {}),
+              },
+            };
+          }
+          queueGrade(settled.id);
+          wakeAll(actor);
+          return {
+            ok: true,
+            practice: {
+              pending: true,
+              ...(test.explain !== undefined ? { explain: test.explain } : {}),
+            },
+          };
+        }
+        queueGrade(settled.id);
+      }
       // §7.6: a copies task's last answer, decided here (`equal`), or by a
       // step in the queue; any other copy's answer waits for the rest.
       else if (r.decision) decided(settled, r.answers ?? [], r.decision);
@@ -2079,32 +2187,64 @@ export function createTasks(deps: TasksDeps): TasksService {
       const w = await enterInvite(s, seen.w, o.app ?? o.inviteApp, o.invite);
       const kinds = new Map((await s.tasks.types()).map((t) => [t.name, t]));
       const inApp = (k: TaskType | undefined): k is TaskType => !!k && k.enabled && drawnBy(k, o);
-      const held = liveGrants(w).map((name) => kinds.get(name)).filter(inApp);
+  const held = liveGrants(w).map((name) => kinds.get(name)).filter(inApp);
       // Ruling 3: a qualifying type is marked, with no score.
       const grants = grantsOf(w);
-      const rows = await standingRows(s, w.actor, held, grants);
+      // Query standing/practice rows for every held type so `practiced` is
+      // accurate even when `tests` is off (e.g. optional practice tests exist).
+      const rows = held.length
+        ? new Map(
+            (await s.tasks.standings(held.map((k) => ({ worker: w.actor, type: k.name, since: grants.get(k.name)!.at, window: k.tests?.window ?? DEFAULT_TEST_RULES.window })))).map((r) => [r.type, r]),
+          )
+        : new Map<string, StandingRow>();
       const at = now();
-      const shown = (k: TaskType, qualifying: boolean): WorkerTypeView => ({
-        name: k.name,
-        ...(k.title ? { title: k.title } : {}),
-        app: k.app,
-        payMsat: payMsatOf(k) ?? 0,
-        qualifying,
-        standing: !!k.standing,
-        waiting: 0,
-      });
-      const types = held.map((k) => {
-        const row = rows.get(k.name);
-        return shown(k, !!(k.tests && row) && phaseOf(row!, grants.get(k.name)!) !== "qualified");
-      });
+      const shown = (k: TaskType, o2: { phase: TestPhase; practiced: number; practiceAvailable: number; qualifyDone: number; qualifyNeed: number }): WorkerTypeView => {
+        const need = k.tests?.practice ?? 0;
+        const practice = need > 0 || o2.practiceAvailable > 0 ? { done: o2.practiced, need, available: o2.practiceAvailable } : undefined;
+        const qualify = o2.phase === "qualifying" || o2.phase === "waiting" ? { done: Math.min(o2.qualifyNeed, o2.qualifyDone), need: o2.qualifyNeed } : undefined;
+        return {
+          name: k.name,
+          ...(k.title ? { title: k.title } : {}),
+          app: k.app,
+          payMsat: payMsatOf(k) ?? 0,
+          qualifying: o2.phase !== "qualified",
+          phase: o2.phase,
+          ...(practice ? { practice } : {}),
+          ...(qualify ? { qualify } : {}),
+          ...(k.intro !== undefined ? { intro: k.intro } : {}),
+          ...(k.payOn === "ok" ? { payOn: "ok" as const } : {}),
+          standing: !!k.standing,
+          waiting: 0,
+        };
+      };
+      const practiceAvail = async (type: string) => s.tasks.readyTests(type, "practice");
+      const types = await Promise.all(
+        held.map(async (k) => {
+          const row = rows.get(k.name);
+          const grant = grants.get(k.name)!;
+          const phase: TestPhase = k.tests && row ? phaseOf(row, grant, await practiceCount(s, k)) : "qualified";
+          const practiceAvailable = await practiceAvail(k.name);
+          return shown(k, {
+            phase,
+            practiced: row?.practiced ?? 0,
+            practiceAvailable,
+            qualifyDone: (row?.gradedAll ?? 0) + (row?.pending ?? 0),
+            qualifyNeed: grant.qualify ?? 0,
+          });
+        }),
+      );
       // Ruling 9: the open types they may enter, as their first ask would —
-      // qualifying first when the grant would record a K. Read, not entered.
+      // practicing/qualifying first when the type/grant asks for it. Read, not entered.
       if (w.status === "new" || w.status === "active") {
         const known = new Set(w.grants.map((g) => g.type));
         for (const k of [...kinds.values()].filter(inApp)) {
           if (!k.open || known.has(k.name)) continue;
           const e = await entry(s, k);
-          if ("qualify" in e) types.push(shown(k, e.qualify > 0));
+          if ("qualify" in e) {
+            const phase: TestPhase = k.tests ? phaseOf({ gradedAll: 0, pending: 0, practiced: 0 }, { qualify: e.qualify }, await practiceCount(s, k)) : "qualified";
+            const practiceAvailable = await practiceAvail(k.name);
+            types.push(shown(k, { phase, practiced: 0, practiceAvailable, qualifyDone: 0, qualifyNeed: e.qualify }));
+          }
         }
       }
       // The dashboard: what waits for them of each, and the task in hand.
@@ -2115,11 +2255,14 @@ export function createTasks(deps: TasksDeps): TasksService {
       // A worker's status touches no earning (§8.1): a suspended worker
       // still sees what they are owed, and may withdraw what passed its
       // hold (§8.2).
-      const balance = await balanceOf(w.actor);
-      const pendingMsat = await s.tasks.pendingPay(w.actor);
+      const [balance, pendingMsat, completedTasks, xp] = await Promise.all([
+        balanceOf(w.actor),
+        s.tasks.pendingPay(w.actor),
+        s.tasks.submittedCount(w.actor),
+        xpOf(w.actor),
+      ]);
       const payout = deps.payouts ? await deps.payouts.view(w.actor, { balance, ...(o.address ? { address: o.address } : {}) }) : undefined;
-      const xp = await xpOf(w.actor);
-      return { actor: w.actor, status: w.status, types, ...(holding ? { holding } : {}), balance, ...(pendingMsat > 0 ? { pendingMsat } : {}), ...(payout ? { payout } : {}), ...(xp ? { xp } : {}) };
+      return { actor: w.actor, status: w.status, completedTasks, types, ...(holding ? { holding } : {}), balance, ...(pendingMsat > 0 ? { pendingMsat } : {}), ...(payout ? { payout } : {}), ...(xp ? { xp } : {}) };
     },
 
     async history(actor, o = {}) {
@@ -2148,6 +2291,19 @@ export function createTasks(deps: TasksDeps): TasksService {
       // Staff's verdict on each answer of theirs (§9.6): what to fix, and why.
       const answered = leases.filter((l) => l.status === "submitted");
       const verdicts = answered.length ? new Map((await s.tasks.reviewsOf([...new Set(answered.map((l) => l.task))])).filter((r) => r.worker === w.actor).map((r) => [r.task, r])) : new Map<string, ReviewRecord>();
+      // Feedback for graded practice tests (expected + explain + note) and
+      // missed checks (explain + note ONLY — never expected). Passed checks
+      // remain unmarked.
+      const gradedTests = answered
+        .map((l) => byId.get(l.task))
+        .filter((t): t is TaskRecord => !!t && t.test !== undefined && (t.grade === "pass" || t.grade === "fail"));
+      const testById = new Map<string, TestRecord>();
+      if (gradedTests.length) {
+        const uniqueTestIds = [...new Set(gradedTests.map((t) => t.test!))];
+        const loaded = await Promise.all(uniqueTestIds.map((id) => s.tasks.test(id)));
+        for (const x of loaded) if (x) testById.set(x.id, x);
+      }
+      const gradeNotes = gradedTests.length ? await s.tasks.gradeNotes(gradedTests.map((t) => t.id)) : {};
       const groups = o.groups ? (await s.tasks.groups({ worker: w.actor, types: [...kinds.keys()].filter(mine) })).map(({ workers: _w, statusBy: _b, ...g }) => g) : undefined;
       return {
         items: leases.map((l): WorkerHistoryItem => {
@@ -2167,6 +2323,29 @@ export function createTasks(deps: TasksDeps): TasksService {
           const reply = l.status === "submitted" ? t?.reply : undefined;
           const r = l.status === "submitted" ? verdicts.get(l.task) : undefined;
           const review = r ? { verdict: r.verdict, ...(r.why ? { why: r.why } : {}), at: r.at } : undefined;
+          let feedback: HistoryFeedback | undefined;
+          if (l.status === "submitted" && t?.test !== undefined && (t.grade === "pass" || t.grade === "fail")) {
+            const test = testById.get(t.test);
+            const note = gradeNotes[t.id];
+            if (test?.kind === "practice") {
+              feedback = {
+                kind: "practice",
+                passed: t.grade === "pass",
+                expected: test.expected,
+                ...(test.explain !== undefined ? { explain: test.explain } : {}),
+                ...(note ? { note } : {}),
+              };
+            } else if (test?.kind === "check" && t.grade === "fail") {
+              // Missed check: the explanation alone. Never `expected`, and
+              // never the grader's note: a model grader saw the expected
+              // answer and its note may say it.
+              feedback = {
+                kind: "check",
+                passed: false,
+                ...(test.explain !== undefined ? { explain: test.explain } : {}),
+              };
+            }
+          }
           return {
             lease: l.id,
             type: l.type,
@@ -2179,6 +2358,7 @@ export function createTasks(deps: TasksDeps): TasksService {
             ...(reply ? { reply } : {}),
             ...(t?.group !== undefined && l.status === "submitted" ? { group: t.group } : {}),
             ...(review ? { review } : {}),
+            ...(feedback ? { feedback } : {}),
           };
         }),
         ...(groups ? { groups } : {}),
@@ -2233,6 +2413,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const payOn = payOnOk(input.payOn);
       const limits = limitsOk(input.limits);
       const title = titleOk(input.title);
+      const intro = introOk(input.intro);
       const tests = ruled(() => testRulesOf(input.tests, graderProblem));
       const copies = ruled(() => copiesRuleOf(input.copies, graderProblem));
       const attachments = ruled(() => attachmentRuleOf(input.attachments));
@@ -2249,6 +2430,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const saved = await s.tasks.putType({
         name,
         ...(title ? { title } : {}),
+        ...(intro ? { intro } : {}),
         app,
         answer: input.answer as TaskType["answer"],
         leaseSeconds,
@@ -2848,16 +3030,19 @@ export function createTasks(deps: TasksDeps): TasksService {
     // `error` does nothing. On a type that pays on ok a test's answer earns
     // by its grade (`earnsNow`), as a real one does by its verdict, so a
     // page cannot tell them apart: a `fail` booked nothing, and a `pass` or
-    // an `error` is booked now.
-    if (v.result === "fail") {
-      await takeBack({ task: id, worker, why: "the answer to a test was graded fail", by: GRADING_ACTOR }).catch((err) =>
-        console.error(`[tasks] taking back the earning of failed test answer ${id}:`, err),
-      );
-    } else if (kind?.payOn === "ok" && deps.ledger) {
-      if (lease?.payMsat) await book(s, lease.id).catch((err) => console.error(`[tasks] booking lease ${lease.id}'s earning on its grade failed; the next sweep books it:`, err));
+    // an `error` is booked now. Practice tests are unpaid and never move standing.
+    const isPractice = test?.kind === "practice";
+    if (!isPractice) {
+      if (v.result === "fail") {
+        await takeBack({ task: id, worker, why: "the answer to a test was graded fail", by: GRADING_ACTOR }).catch((err) =>
+          console.error(`[tasks] taking back the earning of failed test answer ${id}:`, err),
+        );
+      } else if (kind?.payOn === "ok" && deps.ledger) {
+        if (lease?.payMsat) await book(s, lease.id).catch((err) => console.error(`[tasks] booking lease ${lease.id}'s earning on its grade failed; the next sweep books it:`, err));
+      }
+      // §7.5: standing read after each grade; under the threshold, the grant goes.
+      if (v.result !== "error" && kind?.tests) await standingCheck(s, worker, kind);
     }
-    // §7.5: standing read after each grade; under the threshold, the grant goes.
-    if (v.result !== "error" && kind?.tests) await standingCheck(s, worker, kind);
     const graded: GradedTest = { lease: lease?.id ?? "", task: id, test: t.test, worker, type: t.type, result: v.result, answeredAt: t.settledAt ?? at, at };
     for (const fn of gradedListeners) {
       try {
@@ -2929,9 +3114,11 @@ export function createTasks(deps: TasksDeps): TasksService {
     },
     async create(input, by) {
       const type = need("type", input?.type);
+      const testKind = testKindOk(input.kind);
       const files = filesOf(input.files);
       if (files.length && !deps.testFiles) throw new TaskError("bad_request", "this server keeps no test files: a test here lists none");
       const show = showOk(input.show ?? null);
+      const explain = explainOk(input.explain);
       const grade = input.grade === undefined ? undefined : ruled(() => gradeRuleOf(input.grade, graderProblem));
       const s = await stores();
       const kind = await s.tasks.type(type);
@@ -2940,15 +3127,17 @@ export function createTasks(deps: TasksDeps): TasksService {
       const x = await s.tasks.putTest({
         id: randomId(),
         type,
+        kind: testKind,
         show,
         files,
         expected,
+        ...(explain !== undefined ? { explain } : {}),
         ...(grade ? { grade } : {}),
         ready: files.length === 0,
         created: now(),
         ...(by === undefined ? {} : { createdBy: by }),
       });
-      // A ready test may be what a qualifying worker waits for.
+      // A ready test may be what a qualifying or practicing worker waits for.
       if (x.ready) wakeFor(type);
       return (await testViews(s, [x]))[0]!;
     },
@@ -2962,6 +3151,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (o.expected === undefined && t.status !== "settled") {
         throw new TaskError("bad_request", `task ${t.id} was ${t.status}, with no accepted answer: say what is expected`);
       }
+      const testKind = testKindOk(o.kind);
+      const explain = explainOk(o.explain);
       const expected = expectedOk(kind, o.expected === undefined ? t.answer : o.expected);
       const grade = o.grade === undefined ? undefined : ruled(() => gradeRuleOf(o.grade, graderProblem));
       if (t.files.length && (!deps.testFiles || !deps.bytes)) throw new TaskError("bad_request", "this server keeps no test files: a task with files cannot become a test here");
@@ -2979,9 +3170,11 @@ export function createTasks(deps: TasksDeps): TasksService {
       const x = await s.tasks.putTest({
         id,
         type: t.type,
+        kind: testKind,
         show: t.show,
         files: t.files,
         expected,
+        ...(explain !== undefined ? { explain } : {}),
         ...(grade ? { grade } : {}),
         fromTask: t.id,
         ...(t.by !== undefined ? { fromWorker: t.by } : {}),
@@ -2997,11 +3190,14 @@ export function createTasks(deps: TasksDeps): TasksService {
       const x = await testOf(s, id);
       const kind = await s.tasks.type(x.type);
       const next: TestChange = {};
+      if (change.kind !== undefined) next.kind = testKindOk(change.kind);
       if (change.show !== undefined) next.show = showOk(change.show);
       if (change.expected !== undefined) {
         if (!kind) throw new TaskError("unknown_type", `task type ${x.type} is gone`);
         next.expected = expectedOk(kind, change.expected);
       }
+      if (change.explain === null) next.explain = null;
+      else if (change.explain !== undefined) next.explain = explainOk(change.explain) ?? null;
       if (change.grade === null) next.grade = null;
       else if (change.grade !== undefined) next.grade = ruled(() => gradeRuleOf(change.grade, graderProblem));
       const out = await s.tasks.editTest(x.id, next);
@@ -3216,6 +3412,48 @@ function payOk(v: unknown): number | undefined {
     throw new TaskError("bad_request", `paySats is a number of sats from 0 to ${PAY_SATS_MAX}, to the msat (at most three decimals)`);
   }
   return v > 0 ? Math.round(v * 1000) / 1000 : undefined;
+}
+
+export const INTRO_MAX = 4000;
+export const EXPLAIN_MAX = 4000;
+
+/** Localized paragraph text (`intro`, `explain`), trimmed while preserving
+ *  newlines: a string, or a map of language → string (each at most `max`);
+ *  undefined for none. */
+function localParagraphOk(field: string, v: unknown, max: number): LocalText | undefined {
+  if (v === undefined || v === null) return undefined;
+  const one = (x: unknown): string | undefined => {
+    if (typeof x !== "string") throw new TaskError("bad_request", `${field} is a string, or { en, es } texts`);
+    const t = x.trim();
+    if (t.length > max) throw new TaskError("bad_request", `${field} is at most ${max} characters`);
+    return t || undefined;
+  };
+  if (typeof v === "object" && !Array.isArray(v)) {
+    const out: Record<string, string> = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (!/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/.test(k)) throw new TaskError("bad_request", `${field}'s languages are codes like "en" and "es", not ${JSON.stringify(k)}`);
+      const t = one(x);
+      if (t) out[k] = t;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  return one(v);
+}
+
+function introOk(v: unknown): LocalText | undefined {
+  return localParagraphOk("intro", v, INTRO_MAX);
+}
+
+function explainOk(v: unknown): LocalText | undefined {
+  return localParagraphOk("explain", v, EXPLAIN_MAX);
+}
+
+function testKindOk(v: unknown): TestKind {
+  if (v === undefined || v === null) return "check";
+  if (typeof v !== "string" || !(TEST_KINDS as readonly string[]).includes(v)) {
+    throw new TaskError("bad_request", `kind is ${TEST_KINDS.map((k) => JSON.stringify(k)).join(" or ")}`);
+  }
+  return v as TestKind;
 }
 
 /** A type's title, trimmed: a string, or a map of language → string (each

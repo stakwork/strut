@@ -355,6 +355,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         app: b["app"] as string,
         answer: b["answer"],
         ...(b["title"] !== undefined ? { title: b["title"] as TaskTypeInput["title"] } : {}),
+        ...(b["intro"] !== undefined ? { intro: b["intro"] as TaskTypeInput["intro"] } : {}),
         ...(b["leaseSeconds"] !== undefined ? { leaseSeconds: b["leaseSeconds"] as number } : {}),
         ...(b["withinHours"] !== undefined ? { withinHours: b["withinHours"] as number } : {}),
         ...(b["enabled"] !== undefined ? { enabled: b["enabled"] as boolean } : {}),
@@ -612,22 +613,26 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     testAnswer(c, async (t) => {
       const retired = c.req.query("retired");
       if (retired && retired !== "true" && retired !== "false") throw new TaskError("bad_request", "retired is true or false");
+      const kind = c.req.query("kind");
+      if (kind && kind !== "check" && kind !== "practice") throw new TaskError("bad_request", 'kind is "check" or "practice"');
       const type = c.req.query("type") || undefined;
-      return { tests: await t.list({ ...(type ? { type } : {}), ...(retired ? { retired: retired === "true" } : {}) }) };
+      return { tests: await t.list({ ...(type ? { type } : {}), ...(retired ? { retired: retired === "true" } : {}), ...(kind ? { kind: kind as "check" | "practice" } : {}) }) };
     }),
   );
 
   app.post("/tasks/tests", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["type", "show", "files", "expected", "grade"], "a test");
+      only(b, ["type", "kind", "show", "files", "expected", "explain", "grade"], "a test");
       return {
         test: await t.create(
           {
             type: b["type"] as string,
             expected: b["expected"],
+            ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
             ...(b["show"] !== undefined ? { show: b["show"] } : {}),
             ...(b["files"] !== undefined ? { files: b["files"] as string[] } : {}),
+            ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
             ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}),
           },
           (await by(c)).by,
@@ -665,11 +670,13 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.put("/tasks/tests/:id", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["show", "expected", "grade"], "a test's change");
+      only(b, ["kind", "show", "expected", "explain", "grade"], "a test's change");
       return {
         test: await t.update(c.req.param("id"), {
+          ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
           ...(b["show"] !== undefined ? { show: b["show"] } : {}),
           ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}),
+          ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
           ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}),
         }),
       };
@@ -681,11 +688,16 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.post("/tasks/:id/test", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["expected", "grade"], "a test from a task");
+      only(b, ["kind", "expected", "explain", "grade"], "a test from a task");
       return {
         test: await t.fromTask(
           c.req.param("id"),
-          { ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}), ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}) },
+          {
+            ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
+            ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}),
+            ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
+            ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}),
+          },
           (await by(c)).by,
         ),
       };

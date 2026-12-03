@@ -36,6 +36,7 @@ import {
   DEFAULT_WITHIN_HOURS,
   HOLD_HOURS_MAX,
   HOLD_HOURS_MIN,
+  INTRO_MAX,
   LEASE_SECONDS_MAX,
   PAY_SATS_MAX,
   TYPE_NAME_MAX,
@@ -91,6 +92,11 @@ export const typeChangeInput = z.object({
     .nullable()
     .optional()
     .describe("What workers call it, in their own language and words (\"Revisión de recibo\"): the name is ASCII, the title anything. A map `{ en: \"Scan book\", es: \"Escanear libro\" }` gives each worker their own language. Left out, a type keeps its title; null: none, and workers read its name."),
+  intro: z
+    .union([z.string().max(INTRO_MAX), z.record(z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/), z.string().max(INTRO_MAX))])
+    .nullable()
+    .optional()
+    .describe("Short \"how to do this well\" paragraph and example shown to workers before their first practice/task of this type. A string, or `{ en, es }` map. Left out, keeps existing; null clears it."),
   app: z.string().min(1).describe("The app that draws its tasks: the worker app, which must grant task/next and task/submit (task/* covers them)."),
   answer: z
     .preprocess(
@@ -266,7 +272,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -278,6 +284,8 @@ export function mergeType(
   // A title is whole: given, it replaces; null clears it.
   const title = change.title === undefined ? existing?.title : change.title;
   if (title) out.title = title;
+  const intro = change.intro === undefined ? existing?.intro : change.intro;
+  if (intro) out.intro = intro;
   const leaseSeconds = change.leaseSeconds ?? existing?.leaseSeconds;
   const withinHours = change.withinHours ?? existing?.withinHours;
   const enabled = change.enabled ?? existing?.enabled;
@@ -286,7 +294,10 @@ export function mergeType(
   const holdHours = change.holdHours ?? existing?.holdHours;
   // Limits merge key by key over the type's own; null turns them off.
   const limits = change.limits === undefined ? existing?.limits : change.limits === null ? null : { ...(existing?.limits ?? {}), ...change.limits };
-  const tests = rules<TestRules>(existing?.tests, change.tests);
+  // New open paid types default to `payOn: "ok"` + qualifying tests on when
+  // not explicitly specified (raw PUT /tasks/types/:name keeps its defaults).
+  const isNewOpenPaid = !existing && (open ?? true) && (paySats ?? 0) > 0;
+  const tests = rules<TestRules>(existing?.tests, change.tests !== undefined ? change.tests : isNewOpenPaid ? {} : undefined);
   const copies = rules<CopiesRule>(existing?.copies, change.copies);
   const attachments = rules<AttachmentRule>(existing?.attachments, change.attachments);
   if (leaseSeconds !== undefined) out.leaseSeconds = leaseSeconds;
@@ -296,7 +307,7 @@ export function mergeType(
   if (paySats !== undefined) out.paySats = paySats;
   if (holdHours !== undefined) out.holdHours = holdHours;
   // When it pays is whole: given, it replaces; null is as answered.
-  const payOn = change.payOn === undefined ? existing?.payOn : change.payOn;
+  const payOn = change.payOn === undefined ? (existing ? existing.payOn : isNewOpenPaid ? "ok" : undefined) : change.payOn;
   if (payOn !== undefined) out.payOn = payOn;
   if (limits !== undefined) out.limits = limits;
   if (tests !== undefined) out.tests = tests;
@@ -389,6 +400,7 @@ export function createTaskTypes(deps: TaskTypesDeps): TaskTypesCapability {
  *  field the save would refuse (the merged rules), by field. */
 interface Planned {
   title?: LocalText;
+  intro?: LocalText;
   app: string;
   answer: unknown;
   leaseSeconds: number;
@@ -413,6 +425,7 @@ const titleText = (t: LocalText | undefined): string | undefined => (t === undef
 
 const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.title ? { title: t.title } : {}),
+  ...(t.intro ? { intro: t.intro } : {}),
   app: t.app,
   answer: t.answer,
   leaseSeconds: t.leaseSeconds,
@@ -463,6 +476,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
     ...(openWarning ? { openWarning } : {}),
     planned: {
       ...(merged.title ? { title: typeof merged.title === "string" ? merged.title.trim() : merged.title } : {}),
+      ...(merged.intro ? { intro: typeof merged.intro === "string" ? merged.intro.trim() : merged.intro } : {}),
       app: merged.app,
       answer: merged.answer,
       leaseSeconds: merged.leaseSeconds ?? DEFAULT_LEASE_SECONDS,
@@ -562,6 +576,7 @@ export function testsText(r: TestRules | undefined): string {
   if (!r) return "off";
   return (
     `on: ${pct(r.rate)} of tasks are tests (${pct(r.newRate)} until a worker has answered ${r.newTasks} real ones); ` +
+    `${r.practice ? `${plural(r.practice, "practice test")} before qualifying; ` : ""}` +
     `${r.qualify ? `${plural(r.qualify, "test")} to qualify before any real task` : "no qualifying"}; ` +
     `a grant is revoked under ${pct(r.threshold)} passed of the last ${r.window} graded, read once ${r.minGraded} are; ` +
     `graded by ${gradeText(r.grade)}${r.grade === "equal" ? "" : `, at most ${usdText(r.gradeCapUsd)} a grading`}`
@@ -696,6 +711,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   if (before) {
     const line = (key: string, was: string, now: string) => changes.push(`${changeLabel[key] ?? key}: ${was} → ${now}`);
     if (!sameJson(before.title ?? "", after.title ?? "")) line("title", before.title ? `“${titleText(before.title)}”` : "none", after.title ? `“${titleText(after.title)}”` : "none");
+    if (!sameJson(before.intro ?? "", after.intro ?? "")) line("intro", before.intro ? "set" : "none", after.intro ? "set" : "none");
     if (before.app !== after.app) line("drawn by", before.app, after.app);
     if (after.answer !== undefined && !sameJson(before.answer, after.answer)) changes.push("questions: new ones (see A worker hands in)");
     if (before.leaseSeconds !== after.leaseSeconds) line("lease", secondsText(before.leaseSeconds), secondsText(after.leaseSeconds));
