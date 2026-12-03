@@ -215,8 +215,11 @@ sandbox's programs as 1000. What strut writes into a folder a sandbox mounts
 goes to that user with `chown -hR 1000:1000` (links handed over, never
 followed): every `exec` folder and script, `git/checkout`'s cache folder,
 `app/checkout`, `app/init`, `app/build`'s `dist/`, a launch's attachments,
-the SSH agent's socket. And the run's and the job's folders whole, before
-the run's first program, for what earlier runs left. Nothing in `local`
+the SSH agent's socket, and a file or folder the agent's edit tool makes
+(`textEditIn`: the tool writes in strut's process, so without the hand-off
+the agent's `bash` could not change it; the builder's file tool the same,
+for what it makes under `artifacts/`). And the run's and the job's folders
+whole, before the run's first program, for what earlier runs left. Nothing in `local`
 mode, or when strut isn't root. On Docker Desktop for Mac a bind mount's
 files read as the sandbox's user anyway (VirtioFS), so a laptop needs none;
 on Linux strut must run as root or as 1000.
@@ -294,7 +297,8 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   `STRUT_AGENT_LAUNCHER`; git's cache in the job's folder and the sweep
   that removes it with no git.
 - `runs.live.test.ts`: real runs in real sandboxes (`npm run test:docker`):
-  `exec`, the agent's `bash`, a child run's `exec` through `meta/run-step`
+  `exec`, the agent's `bash`, a file its edit tool makes mid-run that its
+  `bash` then changes and removes, a child run's `exec` through `meta/run-step`
   in a sandbox of its own that is gone when it ends, no `secrets.json`, no
   other job's folder and no Docker socket in a sandbox, a conversation's
   earlier job read and never written, `no_sandbox:`, the

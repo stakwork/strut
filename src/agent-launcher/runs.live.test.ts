@@ -239,6 +239,28 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     assert.equal(await readFile(join(mine, "file.txt"), "utf8"), "strut wrote this\nand-the-sandbox\n");
   });
 
+  it("what the agent's edit tool makes mid-run is the sandbox user's: its bash changes it, writes beside it and removes it", async () => {
+    // The first bash makes the sandbox, so the hand-off of the whole folder is over before the edit.
+    const stub = await modelStub([
+      { name: "bash", input: { command: "echo first" } },
+      { name: "str_replace_based_edit_tool", input: { command: "create", path: "made/by/edit.txt", file_text: "strut wrote this\n" } },
+      { name: "bash", input: { command: "echo and-the-sandbox >> made/by/edit.txt && touch made/by/new && stat -c %u made made/by made/by/edit.txt && cat made/by/edit.txt && rm -r made && echo removed" } },
+      { name: "final_answer", input: { answer: "done" } },
+    ]);
+    try {
+      const wf = flow("live-edit", {
+        input: z.any(),
+        steps: [step("a", "agent", { cwd: jobRoot(settings.dataDir, job), system: "sys", prompt: "go", model: "claude-sonnet-4-5", finalAnswer: "Report.", toolFilter: ["bash", "str_replace_based_edit_tool"] })],
+      });
+      const res = await runWorkflow(wf, {}, registry, { services, job, actor: person });
+      assert.equal(res.status, "success", JSON.stringify(res.error));
+      assert.match(stub.bodies[3] ?? "", /1000\\n1000\\n1000\\nstrut wrote this\\nand-the-sandbox\\nremoved/);
+      assert.ok(!existsSync(join(jobRoot(settings.dataDir, job), "made")));
+    } finally {
+      stub.close();
+    }
+  });
+
   it("ssh-add -L in the sandbox lists the person's key, and no key file is there", async (t) => {
     if (!dataSpec && process.platform === "darwin") return t.skip("Docker Desktop can't carry a Unix socket through a bind mount: npm run test:docker:linux");
     const stub = await modelStub([

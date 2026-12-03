@@ -46,7 +46,7 @@ import { bootEnv } from "../env.js";
 // The agent step's own plumbing, reused whole (plans/apps.md §8): the
 // registry-steps-as-tools builder that hands the builder the app/* steps by
 // name, and the text editor's pure handler.
-import { buildRegistryTools, expandAgentTools, textEdit, type TextEditInput } from "../steps/core/agent.js";
+import { buildRegistryTools, expandAgentTools, textEditIn, type TextEditInput } from "../steps/core/agent.js";
 
 /** The builder's fixed registry grants: the app/* steps as named tools
  *  (plans/apps.md §8) — app_list, app_get, app_init, app_checkout,
@@ -1333,7 +1333,9 @@ export function buildTools(deps: AiDeps): ToolSet {
               insert_text: z.string().optional().describe("insert: the text to insert."),
               view_range: z.array(z.number().int()).length(2).optional().describe("view: [start, end] lines (1-based; end -1 = the last)."),
             }),
-            execute: async (input) => textEdit(input as TextEditInput, deps.shell!.cwd),
+            // Container mode: `bash` runs in a sandbox whose folder is under
+            // artifacts/, as its user, so what this makes there is that user's.
+            execute: async (input) => textEditIn(input as TextEditInput, deps.shell!.cwd, undefined, deps.shell!.sandbox ? [`${deps.shell!.cwd}/artifacts`] : undefined),
           }),
         }
       : {}),

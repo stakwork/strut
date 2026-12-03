@@ -107,7 +107,9 @@ index. A change in this area updates this file, not AGENTS.md.
   dir tree with build/dep/migration dirs collapsed; `fulltext_search`;
   `bash`; `str_replace_based_edit_tool` — view/create/str_replace/insert
   files, sandboxed to `cwd`, a link out of it refused (docs/security.md
-  "Links") (the anthropic provider-defined text-editor
+  "Links"), and in container mode what it makes handed to the sandbox's
+  user, so `bash` can change it (`textEditIn`, docs/agent-launcher.md
+  "Owners") (the anthropic provider-defined text-editor
   tool, with a generic-`tool()` fallback for other providers; pure handler
   `textEdit()` is unit-tested offline); + `web_search` + `web_fetch` on
   every provider (aieo: native on anthropic; elsewhere — and everywhere when

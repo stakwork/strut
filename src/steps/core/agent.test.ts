@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import http from "node:http";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "../../capabilities.js";
@@ -656,6 +656,21 @@ describe("textEdit (str_replace_based_edit_tool handler)", () => {
     const out = textEdit({ command: "create", path: "sub/dir/new.txt", file_text: "hi" }, cwd);
     assert.match(out, /Successfully created/);
     assert.equal(readFileSync(join(cwd, "sub/dir/new.txt"), "utf-8"), "hi");
+  });
+
+  it("a create says what it made that was not there: the first folder, else the file; an edit makes nothing", () => {
+    const real = realpathSync(cwd);
+    const made: string[] = [];
+    textEdit({ command: "create", path: "sub/dir/new.txt", file_text: "hi" }, cwd, undefined, made);
+    assert.deepEqual(made, [join(real, "sub")]);
+    made.length = 0;
+    textEdit({ command: "create", path: "sub/dir/second.txt", file_text: "hi" }, cwd, undefined, made);
+    assert.deepEqual(made, [join(real, "sub/dir/second.txt")]);
+    made.length = 0;
+    textEdit({ command: "create", path: "sub/dir/second.txt", file_text: "again" }, cwd, undefined, made);
+    textEdit({ command: "str_replace", path: "sub/dir/second.txt", old_str: "again", new_str: "x" }, cwd, undefined, made);
+    textEdit({ command: "insert", path: "sub/dir/second.txt", insert_line: 0, insert_text: "y" }, cwd, undefined, made);
+    assert.deepEqual(made, []);
   });
 
   it("str_replace replaces exactly one match", () => {

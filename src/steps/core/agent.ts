@@ -10,7 +10,7 @@ import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMa
 import { SYSTEM_WRITER } from "../../system-workflows.js";
 import { grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
-import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute, relative, sep } from "node:path";
 import os from "node:os";
 import { pathInside } from "../../links.js";
@@ -77,6 +77,7 @@ export { buildRegistryTools, expandAgentTools, holdSubAgent, maskDeep, missingRe
 
 import { runCmd, runShellProcess, killGroups, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
 import { cwdProblem } from "../../agent-launcher/shape.js";
+import { handToSandbox } from "../../agent-launcher/runs.js";
 /** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
  *  here because it is part of the agent step's tested surface. */
 export { maskSecretValues } from "../../shell.js";
@@ -332,8 +333,10 @@ function resolveInCwd(p: string, roots: string | string[]): string {
  * (1-indexed line numbers, exactly-one-match str_replace, `insert_line` 0 =
  * top-of-file) so it backs both the provider-defined anthropic tool and the
  * generic fallback. Returns a human-readable string (errors as `Error: …`).
+ * `made` is given what a `create` made that was not there: the first folder
+ * it made, else the file (`textEditIn`).
  */
-export function textEdit(input: TextEditInput, roots: string | string[], maxChars = FILE_VIEW_MAX_CHARS): string {
+export function textEdit(input: TextEditInput, roots: string | string[], maxChars = FILE_VIEW_MAX_CHARS, made?: string[]): string {
   let target: string;
   try {
     target = resolveInCwd(input.path, roots);
@@ -368,8 +371,9 @@ export function textEdit(input: TextEditInput, roots: string | string[], maxChar
     }
 
     case "create": {
-      mkdirSync(dirname(target), { recursive: true });
+      const fresh = mkdirSync(dirname(target), { recursive: true }) ?? (existsSync(target) ? undefined : target);
       writeFileSync(target, input.file_text ?? "");
+      if (fresh) made?.push(fresh);
       return `Successfully created ${input.path}`;
     }
 
@@ -404,6 +408,31 @@ export function textEdit(input: TextEditInput, roots: string | string[], maxChar
     default:
       return `Error: unknown command "${(input as { command?: string }).command}"`;
   }
+}
+
+/**
+ * `textEdit` where a sandbox's programs work on the same files (container
+ * mode, plans/agent-containers.md §2.3 "Owners"). strut writes a file
+ * itself, as root, so what a `create` makes inside one of `folders` (a
+ * sandbox's) is handed to the sandbox's user: its `bash` can then change it,
+ * write beside it and remove it. Without `folders` (`local` mode), `textEdit`
+ * as it is.
+ */
+export async function textEditIn(input: TextEditInput, roots: string | string[], maxChars: number | undefined, folders: readonly string[] | undefined): Promise<string> {
+  const made: string[] = [];
+  const out = textEdit(input, roots, maxChars, made);
+  if (folders && made.length) {
+    // `made` holds real paths (the link rule), so each folder's real path too.
+    const real = folders.flatMap((f) => {
+      try {
+        return [realpathSync(f)];
+      } catch {
+        return []; // not on strut's side: the sandbox's home
+      }
+    });
+    await handToSandbox(...made.filter((p) => real.some((f) => p.startsWith(f + sep))));
+  }
+  return out;
 }
 
 /**
@@ -1302,7 +1331,7 @@ const agentStep = defineStep({
     if (provider === "anthropic") {
       const { anthropic } = await import("@ai-sdk/anthropic");
       textEditorTool = anthropic.tools.textEditor_20250728({
-        execute: async (input: TextEditInput) => textEdit(input, [cwd, os.tmpdir()], resultCap),
+        execute: async (input: TextEditInput) => textEditIn(input, [cwd, os.tmpdir()], resultCap, ctx?.sandbox?.folders),
       });
       providerOptions = { anthropic: { cacheControl: { type: "ephemeral", ttl: cfg.cacheTtl } } };
     }
@@ -1496,7 +1525,7 @@ const agentStep = defineStep({
             old_str: z.string().optional(),
             view_range: z.array(z.number().int()).optional(),
           }) as any,
-          execute: async (input: TextEditInput) => textEdit(input, [cwd, os.tmpdir()], resultCap),
+          execute: async (input: TextEditInput) => textEditIn(input, [cwd, os.tmpdir()], resultCap, ctx?.sandbox?.folders),
         });
 
     // Apply toolFilter (empty = all). Unknown names are ignored.
