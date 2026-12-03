@@ -3121,12 +3121,18 @@ needs (derived), what a buyer gets back (`results`), files
 (`attachments`), whether anyone sees how it is built and its past runs, what
 running it reaches and what it earned; a switch makes it public or not, and
 "Make a workflow public" picks one, saying first when strangers' runs would
-act or run code. Who may sign in (`visitors`) is one card. Edits gather in
-a draft of the record, saved whole. Its steps, `selling/view`
-(`GET /public-view`), `selling/save` (`PUT /public-view`), `selling/item`
-(`GET /public-view/runnable?workflow=`) and `selling/workflows`
-(`GET /workflows`, names and descriptions), go through an admin door of
-their own as `earnings/*` do; it reads the books with `earnings/read` and
+act or run code. The apps anyone may open (§17.1's `apps`) are a list of
+their own: each with the link a visitor opens and a way to make it private,
+and "Make an app public", which says what the app brings into view and
+adds it as the Public view tab does with nothing unticked (held at the
+version it shows, as any app added there). Who may sign in (`visitors`) is
+one card. Edits gather in a draft of the record, saved whole. Its steps,
+`selling/view` (`GET /public-view`), `selling/save` (`PUT /public-view`),
+`selling/item` (`GET /public-view/runnable?workflow=`), `selling/workflows`
+(`GET /workflows`, names and descriptions), `selling/apps` (`GET /apps`:
+`{ apps: [{ name, title, description?, admin?, link? }] }`, `link` on an
+app in the public view) and `selling/app` (`GET /public-view/needs?app=`),
+go through an admin door of their own as `earnings/*` do; it reads the books with `earnings/read` and
 the wallet with `earnings/wallet`.
 
 **Admin-only.** `admin: true` in an `app.yaml` makes an app an admin's:
