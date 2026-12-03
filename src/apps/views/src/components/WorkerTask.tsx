@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ArrowUpRight, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, LogIn, MessageSquare, Plus, RotateCcw, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
-  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
-  type FormSchema, type Formats, type LocalText, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
+  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
+  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,6 +13,7 @@ import { groupEarnings, splitGroups } from "../lib/work-groups";
 import { refusalText, useWorkerWords, type WorkerWords } from "../lib/words";
 import { workerHeading } from "../lib/heading";
 import { shownFields } from "../lib/shown-fields";
+import { formatExpectedSummary, onboardingSegments, pickStarterType, practiceBannerText, qualifyingBannerText, typeStepBadge } from "../lib/worker-onboarding";
 
 export { INTERNAL_KEYS, isInternalKey, shownFields } from "../lib/shown-fields";
 
@@ -287,6 +288,10 @@ export interface WorkerTaskProps {
   skip?: UseTask["skip"];
   /** The send button's text. */
   label?: string;
+  /** Optional status banner above the task heading (e.g. qualifying or practice progress). */
+  banner?: ReactNode;
+  /** Hide the pay pill: a first-time worker's starter run. */
+  hidePay?: boolean;
   className?: string;
 }
 
@@ -299,7 +304,7 @@ export interface WorkerTaskProps {
  * are there. Fit for a type whose answer is plain fields and a photo; a type
  * that needs more (a box on a photo) is drawn by the app's own view.
  */
-export function WorkerTask({ task, submit, skip, label, className }: WorkerTaskProps) {
+export function WorkerTask({ task, submit, skip, label, banner, hidePay = false, className }: WorkerTaskProps) {
   const w = useWorkerWords();
   const [photos, setPhotos] = useState<File[]>([]);
   // A new task starts with no photos.
@@ -318,8 +323,9 @@ export function WorkerTask({ task, submit, skip, label, className }: WorkerTaskP
   return (
     <div className={cn("flex flex-1 flex-col gap-5", className)} data-testid="worker-task">
       <div className="flex flex-col gap-2.5">
+        {banner}
         <h2 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.02em] text-balance">{ask ?? w.aTask}</h2>
-        {task.payMsat > 0 && <PayPill msat={task.payMsat} big className="mt-1" />}
+        {!hidePay && task.payMsat > 0 && <PayPill msat={task.payMsat} big className="mt-1" />}
         {fields.length > 0 && (
           <dl className="mt-1 w-full max-w-full min-w-0 grid grid-cols-1 gap-y-2.5 sm:grid-cols-[minmax(auto,max-content)_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-2 rounded-2xl border bg-card px-4 py-3 text-sm">
             {fields.map(([k, v]) => (
@@ -367,12 +373,38 @@ export interface WorkerPageProps {
 interface Sent {
   /** The lease it was answered by: what the workflow's reply comes back on. */
   lease?: string;
+  /** The task type that was answered. */
+  type?: string;
   msat: number;
   /** It earns `msat` only once it is marked OK. */
   onOk?: boolean;
   answer: Record<string, unknown>;
   schema: unknown;
   photos: File[];
+  /** Practice feedback returned by `task/submit` when this was a practice task. */
+  practice?: PracticeFeedback;
+  /** True when this submission was a practice test. */
+  isPractice?: boolean;
+  /** The task type's intro (used as rubric context for photo practice tasks). */
+  typeIntro?: LocalText;
+  /** True when the task took photo/file attachments. */
+  hasAttachments?: boolean;
+  /** A qualifying test: which of how many. Its grade and pay wait for the
+   *  last one, so the sent screen shows neither. */
+  test?: { n: number; of: number };
+}
+
+/** A first-time worker's starter run: the welcome, then the normal task flow
+ *  on the starter type under a progress bar, until they take the starter
+ *  tasks or go to the dashboard. Held in state, not read from `task/me`, so
+ *  the first answer (which makes `completedTasks` 1) does not end it. */
+interface OnboardingState {
+  type: string;
+  practice: boolean;
+  total: number;
+  done: number;
+  /** Past the welcome. */
+  started: boolean;
 }
 
 /**
@@ -407,6 +439,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const known = !host.public;
   const me = useWorker({ enabled: !!visitor.actor || known, all: everyApp });
   const signedIn = !!visitor.actor || (known && !!me.data?.actor);
+  // Per-viewer record of which task types' first-open intro screen has been seen.
+  const [seenIntros, setSeenIntros] = useAppState<Record<string, boolean>>("workerSeenIntros", {});
   // A visitor in Peel may be signed in already as far as Peel goes: the page
   // it opened from the worker's own invite holds Peel's sign-in grant. So the
   // page asks as it loads, silently — Peel answers a grant with a toast and
@@ -426,6 +460,13 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   }, [known, visitor.available, visitor.actor]);
   /** What they are working on: a type, every type (`null`), or nothing yet — the dashboard. */
   const [working, setWorking] = useState<string | null | undefined>(undefined);
+  /** Explicitly requesting practice tests via `task/next({ practice: true })`. */
+  const [practiceMode, setPracticeMode] = useState(false);
+  /** First-open intro screen for a type before leasing its first task. */
+  const [introType, setIntroType] = useState<string | null>(null);
+  /** A first-time worker's starter run (level 0, no task done yet). */
+  const [onboarding, setOnboarding] = useState<OnboardingState | null>(null);
+  const onboardingInit = useRef(false);
   // Opened on one kind of work (`appLink(app, { type })`, as another app's
   // dashboard opens it, or an invite's link): straight to it, once, when this
   // app draws it; a kind another app draws goes first on the dashboard, one
@@ -440,18 +481,56 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   /** From the moment an answer goes until Next task: no next task is
    *  leased meanwhile, so a worker who stops here holds nothing. */
   const [paused, setPaused] = useState(false);
-  const work = useTask(working ?? type, { enabled: signedIn && working !== undefined && !paused });
+  const work = useTask(working ?? type, {
+    enabled: signedIn && working !== undefined && !paused && !introType,
+    practice: practiceMode,
+  });
   /** The app that draws a kind, when it is not this one. */
   const drawnElsewhere = (kind: string) => {
     const app = me.data?.types.find((t) => t.name === kind)?.app;
     return app && here && app !== here ? app : undefined;
   };
-  /** Work on a kind: here when this app draws it, else in the app that does. */
-  const start = (kind: string | null) => {
-    const app = kind === null ? undefined : drawnElsewhere(kind);
-    if (app) void host.openLink(appLink(app, { type: kind }));
-    else setWorking(kind);
+  /** Mark a type's intro as seen for this viewer. */
+  const markIntroSeen = (kind: string) => {
+    setSeenIntros((prev) => (prev[kind] ? prev : { ...prev, [kind]: true }));
   };
+  /** Work on a kind: here when this app draws it, else in the app that does. */
+  const start = (kind: string | null, opts?: { practice?: boolean }) => {
+    const app = kind === null ? undefined : drawnElsewhere(kind);
+    if (app) {
+      void host.openLink(appLink(app, { type: kind }));
+      return;
+    }
+    const found = kind ? me.data?.types.find((t) => t.name === kind) : undefined;
+    if (found?.locked) return;
+    setPracticeMode(!!opts?.practice);
+    if (found?.intro && !seenIntros[found.name] && !me.data?.holding) {
+      setIntroType(found.name);
+      setWorking(found.name);
+    } else {
+      setIntroType(null);
+      setWorking(kind);
+    }
+  };
+  // Trigger first-time onboarding once `task/me` resolves for a level-0 worker
+  // with 0 completed tasks and an eligible starter type.
+  useEffect(() => {
+    if (!signedIn || !me.data || onboardingInit.current) return;
+    onboardingInit.current = true;
+    if (!opened && !me.data.holding) {
+      const starter = pickStarterType(me.data, { only: type, here });
+      if (starter) {
+        setOnboarding({ type: starter.type.name, practice: starter.practice, total: starter.total, done: 0, started: false });
+      }
+    }
+  }, [signedIn, me.data, opened, type, here]);
+  // Collapse the host's account widget while onboarding, so no balance,
+  // `0 sats` or Withdraw distracts a first-time worker.
+  const inOnboarding = signedIn && onboarding !== null;
+  useEffect(() => {
+    if (!account.available) return;
+    void account.setPlacement({ collapsed: inOnboarding }).catch(() => undefined);
+  }, [account.available, inOnboarding]);
   // Once `task/me` has answered — an invite's grant made by then — and only
   // when the worker may do it: else the dashboard, which says what they can.
   // A kind another app draws is NOT opened from here: it goes first on the
@@ -471,28 +550,67 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const submit: UseTask["submit"] = async (answer, files) => {
     const held = work.task;
     setPaused(true);
+    let result: { ok: true; practice?: PracticeFeedback };
     try {
-      await work.submit(answer, files);
+      result = await work.submit(answer, files);
     } catch (err) {
       setPaused(false);
       throw err;
     }
-    setSent({ ...(held ? { lease: held.lease } : {}), msat: held?.payMsat ?? 0, ...(held?.payOn === "ok" ? { onOk: true } : {}), answer: (answer ?? {}) as Record<string, unknown>, schema: held?.answer, photos: [...(files ?? [])] });
+    const answeredType = held?.type ?? (typeof working === "string" ? working : undefined);
+    const typeInfo = answeredType ? me.data?.types.find((t) => t.name === answeredType) : undefined;
+    // What the server says, not the mode asked for: a check served in practice
+    // mode is still a check, and must not read as a missed practice.
+    const isPractice = Boolean(held?.practice || result.practice);
+    // While qualifying, every task served is a test: count this one in.
+    const q = !isPractice && typeInfo?.phase === "qualifying" ? typeInfo.qualify : undefined;
+    setSent({
+      ...(held ? { lease: held.lease } : {}),
+      ...(answeredType ? { type: answeredType } : {}),
+      msat: held?.payMsat ?? 0,
+      ...(held?.payOn === "ok" ? { onOk: true } : {}),
+      answer: (answer ?? {}) as Record<string, unknown>,
+      schema: held?.answer,
+      photos: [...(files ?? [])],
+      ...(result.practice ? { practice: result.practice } : {}),
+      ...(isPractice ? { isPractice: true } : {}),
+      ...(typeInfo?.intro ? { typeIntro: typeInfo.intro } : {}),
+      ...(held?.attachments ? { hasAttachments: true } : {}),
+      ...(q && q.need > 0 ? { test: { n: Math.min(q.done + 1, q.need), of: q.need } } : {}),
+    });
+    setOnboarding((prev) => (prev ? { ...prev, done: prev.done + 1 } : null));
+    return result;
   };
   const next = () => {
     setSent(null);
     setPaused(false);
   };
+  const nextPractice = () => {
+    setPracticeMode(true);
+    setSent(null);
+    setPaused(false);
+  };
+  const takeTest = () => {
+    setOnboarding(null);
+    setPracticeMode(false);
+    setSent(null);
+    setPaused(false);
+  };
   const home = () => {
+    setOnboarding(null);
+    setIntroType(null);
+    setPracticeMode(false);
     setSent(null);
     setPaused(false);
     setWorking(undefined);
   };
   /** Whether there is more of what they are working on: a standing type, or one with tasks waiting. */
   const more = (me.data?.types ?? []).some(
-    (t) => (working == null || t.name === working) && (type === undefined || t.name === type) && (!here || t.app === here) && (t.standing || (t.waiting ?? 0) > 0),
+    (t) => (working == null || t.name === working) && (type === undefined || t.name === type) && (!here || t.app === here) && (t.standing || (t.waiting ?? 0) > 0 || t.phase === "qualifying" || t.phase === "practicing"),
   );
   const mark = icon ?? <Briefcase className="size-4" />;
+  const activeTypeName = work.task?.type ?? (typeof working === "string" ? working : sent?.type);
+  const activeType = activeTypeName ? me.data?.types.find((t) => t.name === activeTypeName) : undefined;
 
   let body: ReactNode;
   if (!signedIn && ((known && me.isLoading) || signingIn)) {
@@ -514,14 +632,81 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
         }
       />
     );
+  } else if (onboarding && !onboarding.started) {
+    const starter = onboarding;
+    body = (
+      <OnboardingWelcome
+        kicker={`${title.toUpperCase()} / 01`}
+        subline={w.onboardingSubline}
+        onStart={() => {
+          markIntroSeen(starter.type);
+          setPracticeMode(starter.practice);
+          setWorking(starter.type);
+          setOnboarding({ ...starter, started: true });
+        }}
+      />
+    );
   } else if (handingOff && working === undefined && !me.isError) {
     body = <Screen icon={<Loader2 className="size-10 animate-spin" />} heading={w.oneMoment} />;
   } else if (working === undefined) {
-    body = <WorkHome only={type} all={everyApp} onStart={start} {...(opened ? { first: opened } : {})} />;
+    body = <WorkHome only={type} all={everyApp} onStart={start} seenIntros={seenIntros} {...(opened ? { first: opened } : {})} />;
+  } else if (introType) {
+    const introTarget = me.data?.types.find((t) => t.name === introType);
+    const introText = localText(introTarget?.intro, locale);
+    const isPracticing = introTarget?.phase === "practicing";
+    const canPracticeOptional = !isPracticing && (introTarget?.practice?.available ?? 0) > 0;
+    body = (
+      <TypeIntroScreen
+        title={typeLabel(introType, introTarget?.title, locale)}
+        text={introText ?? ""}
+        primaryLabel={isPracticing ? w.introStartPractice : w.introStartWork}
+        onStart={() => {
+          markIntroSeen(introType);
+          setIntroType(null);
+        }}
+        {...(canPracticeOptional
+          ? {
+              secondaryLabel: w.introPracticeFirst,
+              onSecondary: () => {
+                markIntroSeen(introType);
+                setPracticeMode(true);
+                setIntroType(null);
+              },
+            }
+          : {})}
+      />
+    );
   } else if (sent) {
-    body = <SentScreen sent={sent} next={more} onNext={next} onHome={home} />;
+    if (sent.isPractice || sent.practice) {
+      const needPractice = activeType?.phase === "practicing" && (activeType.practice?.done ?? 0) < (activeType.practice?.need ?? 0);
+      const canQualify = activeType?.phase === "qualifying" && !needPractice;
+      const hasMorePractice = (activeType?.practice?.available ?? 0) > 0;
+      // A first-timer ready for the starter tasks is not offered more practice.
+      const offerMore = canQualify && hasMorePractice && !onboarding;
+      body = (
+        <PracticeResultScreen
+          sent={sent}
+          primaryLabel={canQualify ? w.takeTheTest : hasMorePractice ? w.tryAnother : w.done}
+          onPrimary={canQualify ? takeTest : hasMorePractice ? nextPractice : home}
+          {...(offerMore ? { secondaryLabel: w.tryAnother, onSecondary: nextPractice } : { secondaryLabel: w.backToWork, onSecondary: home })}
+          {...(offerMore ? { tertiaryLabel: w.backToWork, onTertiary: home } : {})}
+        />
+      );
+    } else {
+      body = <SentScreen sent={sent} next={more} onNext={next} onHome={home} />;
+    }
   } else if (work.task) {
-    body = <WorkerTask key={work.task.lease} task={work.task} submit={submit} skip={work.skip} />;
+    const bannerText = work.task.practice ? practiceBannerText(activeType, w) : qualifyingBannerText(activeType, w);
+    body = (
+      <WorkerTask
+        key={work.task.lease}
+        task={work.task}
+        submit={submit}
+        skip={work.skip}
+        hidePay={!!onboarding}
+        {...(bannerText ? { banner: <TaskPhaseBanner text={bannerText} practice={!!work.task.practice} /> } : {})}
+      />
+    );
   } else if (work.status === "inactive") {
     body = (
       <Screen
@@ -566,22 +751,31 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   }
 
   const back = signedIn && working !== undefined && !sent;
+  const progress = onboarding && onboardingSegments(onboarding.total, !onboarding.started ? "welcome" : sent ? "result" : "task", onboarding.done);
   return (
     <div className={cn("mx-auto flex min-h-dvh w-full max-w-xl flex-col bg-background text-foreground", className)} data-testid="worker-page">
-      <header className={cn("sticky top-0 z-20 flex items-center gap-2.5 bg-background/90 px-4 pt-3.5 pb-3 backdrop-blur", account.available && "pr-44")}>
-        {back ? (
-          <button type="button" aria-label={w.backToWork} onClick={home} className="grid size-8 shrink-0 place-items-center rounded-[10px] border bg-card text-foreground [&_svg]:size-4">
-            <ArrowLeft />
-          </button>
-        ) : (
-          <div className={cn("grid size-8 shrink-0 place-items-center rounded-[10px] [&_svg]:size-4", ACCENT_FILL)}>{mark}</div>
-        )}
-        <div className="min-w-0">
-          <div className="truncate text-[15px] leading-tight font-semibold">{back && working ? typeLabel(working, me.data?.types.find((t) => t.name === working)?.title, locale) : title}</div>
-          {(back && working ? title : subtitle) && <div className="truncate text-xs text-muted-foreground">{back && working ? title : subtitle}</div>}
-        </div>
-      </header>
-      <main className="flex flex-1 flex-col px-4 pt-1">{body}</main>
+      {progress ? (
+        // First-time worker: the app's name and their progress, nothing else.
+        <header className="sticky top-0 z-20 flex flex-col gap-3 bg-background/95 px-5 pt-4 pb-3 backdrop-blur">
+          <div className="truncate text-lg font-bold tracking-tight">{title}</div>
+          <OnboardingProgressBar segments={progress.segments} filled={progress.filled} />
+        </header>
+      ) : (
+        <header className={cn("sticky top-0 z-20 flex items-center gap-2.5 bg-background/90 px-4 pt-3.5 pb-3 backdrop-blur", account.available && "pr-44")}>
+          {back ? (
+            <button type="button" aria-label={w.backToWork} onClick={home} className="grid size-8 shrink-0 place-items-center rounded-[10px] border bg-card text-foreground [&_svg]:size-4">
+              <ArrowLeft />
+            </button>
+          ) : (
+            <div className={cn("grid size-8 shrink-0 place-items-center rounded-[10px] [&_svg]:size-4", ACCENT_FILL)}>{mark}</div>
+          )}
+          <div className="min-w-0">
+            <div className="truncate text-[15px] leading-tight font-semibold">{back && working ? typeLabel(working, me.data?.types.find((t) => t.name === working)?.title, locale) : title}</div>
+            {(back && working ? title : subtitle) && <div className="truncate text-xs text-muted-foreground">{back && working ? title : subtitle}</div>}
+          </div>
+        </header>
+      )}
+      <main className={cn("flex flex-1 flex-col px-4 pt-1", onboarding && "px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]")}>{body}</main>
     </div>
   );
 }
@@ -608,7 +802,19 @@ const HOME_POLL_MS = 15_000;
  * another app draws says so, and `onStart` is for the page to open that app.
  * `first`: the kind the page was opened on, listed first.
  */
-export function WorkHome({ only, all = false, first, onStart }: { only?: string; all?: boolean; first?: string; onStart: (type: string | null) => void }) {
+export function WorkHome({
+  only,
+  all = false,
+  first,
+  seenIntros,
+  onStart,
+}: {
+  only?: string;
+  all?: boolean;
+  first?: string;
+  seenIntros?: Record<string, boolean>;
+  onStart: (type: string | null) => void;
+}) {
   const w = useWorkerWords();
   const here = useApp()?.name;
   const me = useWorker({ all });
@@ -644,8 +850,8 @@ export function WorkHome({ only, all = false, first, onStart }: { only?: string;
   const groups = (history.data?.groups ?? []).filter((g) => only === undefined || g.type === only);
   /** A kind another app draws: it opens there. */
   const elsewhere = (t: WorkerType) => !!here && t.app !== here;
-  const mine = types.filter((t) => !elsewhere(t));
-  const any = mine.some((t) => t.standing || (t.waiting ?? 0) > 0);
+  const mine = types.filter((t) => !elsewhere(t) && !t.locked);
+  const any = mine.some((t) => t.standing || (t.waiting ?? 0) > 0 || t.phase === "practicing" || t.phase === "qualifying");
 
   return (
     <div className="flex flex-1 flex-col gap-6 pb-[max(1rem,env(safe-area-inset-bottom))]" data-testid="work-home">
@@ -672,7 +878,13 @@ export function WorkHome({ only, all = false, first, onStart }: { only?: string;
           <ul className="flex flex-col gap-2">
             {types.map((t) => (
               <li key={t.name}>
-                <TypeRow type={t} onStart={() => onStart(t.name)} blocked={!!holding && holding.type !== t.name} {...(elsewhere(t) ? { app: t.app } : {})} />
+                <TypeRow
+                  type={t}
+                  onStart={() => onStart(t.name)}
+                  blocked={!!holding && holding.type !== t.name}
+                  seenIntro={Boolean(seenIntros?.[t.name])}
+                  {...(elsewhere(t) ? { app: t.app } : {})}
+                />
               </li>
             ))}
           </ul>
@@ -927,23 +1139,59 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
 /** One kind of work: its name, then what an answer pays and whether there is
  *  work of it now (under the name, so a phone never cuts the name for them). `blocked` while a task of another kind is in their hand: the
  *  server hands out no other until it is answered or skipped. */
-function TypeRow({ type, onStart, blocked = false, app }: { type: WorkerType; onStart: () => void; blocked?: boolean; app?: string }) {
+function TypeRow({
+  type,
+  onStart,
+  blocked = false,
+  seenIntro = false,
+  app,
+}: {
+  type: WorkerType;
+  onStart: () => void;
+  blocked?: boolean;
+  seenIntro?: boolean;
+  app?: string;
+}) {
   const w = useWorkerWords();
   const locale = useLocale();
+  const locked = Boolean(type.locked);
   const waiting = type.waiting ?? 0;
+  const step = typeStepBadge(type, w, {
+    seenIntro,
+    labelOfType: (n, title) => typeLabel(n, title, locale),
+  });
   // A standing type is always there to start: nothing to say. Another app's
   // type opens there, which the ↗ shows; its name means nothing to a worker.
-  const now = blocked ? w.finishFirst : type.standing ? undefined : waiting > 0 ? w.waiting(waiting) : w.noneNow;
-  const ready = !blocked && waiting > 0;
+  const now = locked
+    ? undefined
+    : blocked
+      ? w.finishFirst
+      : type.standing || type.phase === "practicing" || type.phase === "qualifying"
+        ? undefined
+        : waiting > 0
+          ? w.waiting(waiting)
+          : w.noneNow;
+  const ready = !blocked && !locked && waiting > 0;
   return (
     <button
       type="button"
       onClick={onStart}
-      disabled={blocked}
+      disabled={blocked || locked}
       className="flex w-full items-center gap-3 rounded-2xl border bg-card p-4 text-left shadow-sm active:bg-muted/60 disabled:opacity-55"
     >
       <div className="min-w-0 flex-1">
-        <div className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</span>
+          {step && (
+            <Badge
+              tone={step.tone === "done" ? "done" : step.tone === "accent" ? "accent" : undefined}
+              data-testid="type-step-badge"
+            >
+              {step.tone === "locked" && <Lock className="mr-1 size-3 shrink-0" />}
+              {step.label}
+            </Badge>
+          )}
+        </div>
         {(now || type.payMsat > 0) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             {type.payMsat > 0 && <PayPill msat={type.payMsat} />}
@@ -951,29 +1199,47 @@ function TypeRow({ type, onStart, blocked = false, app }: { type: WorkerType; on
           </div>
         )}
       </div>
-      {app ? <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" />}
+      {locked ? (
+        <Lock className="size-4 shrink-0 text-muted-foreground" />
+      ) : app ? (
+        <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
+      ) : (
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+      )}
     </button>
   );
 }
 
 /** One of their tasks: the kind, when, how it ended and what it earned; an
- *  answer staff sent back says so, and why — what to fix. */
+ *  answer staff sent back says so, and why — what to fix. Practice items show
+ *  their result (✓/✗, right answer, explain); missed checks show ✗ + explain/note
+ *  only, never the right answer. */
 function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalText | undefined }) {
   const w = useWorkerWords();
   const locale = useLocale();
   const fmt = useFormats();
   const sats = useSatsWithFiat();
   const e = item.earned;
+  const fb = item.feedback;
   let badge: ReactNode;
   if (item.status === "open") badge = <Badge tone="accent">{w.inYourHand}</Badge>;
+  else if (fb?.kind === "practice") badge = <Badge tone={fb.passed ? "done" : "error"}>{fb.passed ? `✓ ${w.practicePassedBadge}` : `✗ ${w.practiceFailedBadge}`}</Badge>;
   else if (item.review?.verdict === "rejected") badge = <Badge tone="error">{w.sentBack}</Badge>;
+  else if (fb?.kind === "check") badge = <Badge tone="error">✗ {w.missedCheckBadge}</Badge>;
   else if (item.pending) badge = <Badge>{w.held}</Badge>;
   else if (!e) badge = <Badge tone="done">{w.sent}</Badge>;
   else if (e.takenBack) badge = <Badge tone="error">{w.notPaid}</Badge>;
   else if (e.releases > Date.now()) badge = <Badge>{w.heldClears(fmt.day(e.releases))}</Badge>;
   else badge = <Badge tone="done">{w.cleared}</Badge>;
+
+  const fbExplain = fb?.explain ? localText(fb.explain, locale) : undefined;
+  const fbNote = fb?.note?.trim() || undefined;
+  // Never expose an expected/right answer on a hidden check — only on practice items.
+  const fbExpected = fb?.kind === "practice" ? formatExpectedSummary(fb.expected, w) : undefined;
+  const hasFeedbackDetails = Boolean(fbExpected || fbExplain || fbNote);
+
   return (
-    <li className={cn("flex min-w-0 items-center gap-3 px-4 py-3", (item.reply || item.review?.why) && "flex-wrap")}>
+    <li className={cn("flex min-w-0 items-center gap-3 px-4 py-3", (item.reply || item.review?.why || hasFeedbackDetails) && "flex-wrap")}>
       <div className="min-w-0 flex-1">
         <div className="truncate text-[15px] font-medium">{localText(item.ask, locale) ?? typeLabel(item.type, title, locale)}</div>
         <div className="truncate text-xs text-muted-foreground">
@@ -986,6 +1252,13 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
         {item.pending && <span className="text-sm font-semibold text-muted-foreground tabular-nums">+{sats(item.pending.msat)}</span>}
         {badge}
       </div>
+      {hasFeedbackDetails && (
+        <div className="w-full min-w-0 space-y-1 rounded-xl bg-muted/40 px-3 py-2 text-sm [overflow-wrap:anywhere]" data-testid="history-feedback">
+          {fbExpected && <div className="font-medium text-foreground">{w.historyRightAnswer(fbExpected)}</div>}
+          {fbExplain && <div className="text-muted-foreground whitespace-pre-line">{fbExplain}</div>}
+          {fbNote && fbNote !== fbExplain && <div className="text-muted-foreground whitespace-pre-line">{fbNote}</div>}
+        </div>
+      )}
       {item.review?.verdict === "rejected" && item.review.why && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive">{w.toFix(item.review.why)}</div>}
       {item.reply && <ReplyLine item={item} reply={item.reply} />}
     </li>
@@ -1177,9 +1450,10 @@ function SentReply({ lease }: { lease: string }) {
   );
 }
 
-function Badge({ children, tone }: { children: ReactNode; tone?: "accent" | "done" | "error" }) {
+function Badge({ children, tone, ...rest }: { children: ReactNode; tone?: "accent" | "done" | "error"; "data-testid"?: string }) {
   return (
     <span
+      {...rest}
       className={cn(
         "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap",
         !tone && "text-muted-foreground",
@@ -1232,18 +1506,21 @@ function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon:
  *  as given, and Next task. */
 function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean; onNext: () => void; onHome: () => void }) {
   const w = useWorkerWords();
+  const fmt = useFormats();
   const rows = answerRows(sent.answer, sent.schema, w);
   const urls = useObjectUrls(sent.photos);
+  const test = sent.test;
+  const more = test ? test.n < test.of && next : next;
   return (
     <Screen
-      tone="done"
-      icon={<Check className="size-10" strokeWidth={2.5} />}
-      heading={w.thanks}
-      text={sent.msat > 0 ? (sent.onOk ? w.earnedOnOk : w.earnedHeld) : w.answerIn}
+      tone={test ? "accent" : "done"}
+      icon={test ? <Send className="size-9" strokeWidth={2} /> : <Check className="size-10" strokeWidth={2.5} />}
+      heading={test ? w.testSent(test.n, test.of) : w.thanks}
+      {...(test ? {} : { text: sent.msat > 0 ? (sent.onOk ? w.earnedOnOk : w.earnedHeld) : w.answerIn })}
       bar={
         <div className="flex flex-col gap-2">
-          <Button className={cn("h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={next ? onNext : onHome}>
-            {next ? (
+          <Button className={cn("h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={more ? onNext : onHome}>
+            {more ? (
               <>
                 {w.nextTask} <span aria-hidden>→</span>
               </>
@@ -1251,7 +1528,7 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
               w.done
             )}
           </Button>
-          {next && (
+          {more && (
             <Button variant="ghost" className="h-10 w-full rounded-xl text-sm text-muted-foreground" onClick={onHome}>
               {w.backToWork}
             </Button>
@@ -1259,7 +1536,12 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
         </div>
       }
     >
-      {sent.msat > 0 && (
+      {test && sent.msat > 0 && (
+        <p className="relative inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground tabular-nums">
+          <Zap className="size-4 text-brand" /> {w.testPay(fmt.sats(sent.msat))}
+        </p>
+      )}
+      {!test && sent.msat > 0 && (
         <div className="relative mt-2 flex w-full flex-col items-center gap-2">
           <PayPill msat={sent.msat} earned big className="justify-center" />
           <span className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[13px] font-medium text-muted-foreground">
@@ -1305,5 +1587,252 @@ function answerRows(answer: Record<string, unknown>, schema: unknown, w: WorkerW
     out.push([f.label ?? labelOf(f.name), typeof v === "boolean" ? (v ? w.yes : w.no) : Array.isArray(v) ? v.map(text).join(", ") : text(v)]);
   }
   return out;
+}
+
+/** Segmented progress bar heading a first-time worker's starter run. */
+function OnboardingProgressBar({ segments, filled }: { segments: number; filled: number }) {
+  return (
+    <div
+      role="progressbar"
+      aria-valuemin={1}
+      aria-valuemax={segments}
+      aria-valuenow={filled}
+      className="flex h-1.5 w-full gap-1.5"
+      data-testid="onboarding-progress"
+    >
+      {Array.from({ length: segments }, (_, i) => (
+        <div
+          key={i}
+          className={cn(
+            "h-full flex-1 rounded-full transition-colors",
+            i < filled ? ACCENT_FILL : "bg-foreground/15",
+          )}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Brand-adaptive organic dual-lobe visual mark for Screen 1 of onboarding. */
+function OnboardingMark() {
+  return (
+    <div aria-hidden className="my-4 flex items-center justify-center">
+      <svg viewBox="0 0 240 160" className="h-36 w-56 max-w-full overflow-visible">
+        <path
+          d="M 88 22 C 118 22, 134 48, 130 82 C 126 118, 102 140, 68 136 C 34 132, 18 104, 24 72 C 30 40, 56 22, 88 22 Z"
+          fill="var(--color-background-inverse, oklch(82.8% 0.189 84.429))"
+        />
+        <path
+          d="M 150 28 C 184 26, 214 52, 212 88 C 210 124, 182 144, 148 138 C 116 132, 102 106, 106 74 C 110 44, 124 30, 150 28 Z"
+          fill="currentColor"
+          fillOpacity="0.32"
+        />
+        <circle cx="118" cy="82" r="28" fill="var(--background)" />
+      </svg>
+    </div>
+  );
+}
+
+/** Screen 1 of first-time user onboarding: bold hero headline, subline, visual
+ *  mark, and a single full-width primary CTA ("Try your first challenge"). */
+function OnboardingWelcome({
+  kicker,
+  subline,
+  onStart,
+}: {
+  kicker: string;
+  subline: string;
+  onStart: () => void;
+}) {
+  const w = useWorkerWords();
+  return (
+    <div className="flex flex-1 flex-col justify-between pt-3" data-testid="onboarding-welcome">
+      <div className="flex flex-col gap-4">
+        <div className="text-xs font-medium tracking-wider text-muted-foreground uppercase">{kicker}</div>
+        <h1 className="text-[40px] leading-[1.05] font-bold tracking-[-0.03em] text-balance sm:text-[44px]">
+          <span className="block">{w.onboardingHeadlinePrefix}</span>
+          <span className="block text-[color:var(--color-background-inverse,oklch(82.8%_0.189_84.429))]">{w.onboardingHeadlineAccent}</span>
+        </h1>
+        <p className="m-0 max-w-md text-lg leading-snug text-muted-foreground whitespace-pre-line">{subline}</p>
+      </div>
+
+      <OnboardingMark />
+
+      <div className="flex flex-col items-center gap-3 pt-4">
+        <Button
+          type="button"
+          className={cn("h-14 w-full rounded-2xl text-base font-semibold", ACCENT_BUTTON)}
+          onClick={onStart}
+          data-testid="onboarding-cta"
+        >
+          {w.onboardingCta}
+        </Button>
+        <p className="m-0 text-center text-xs text-muted-foreground">{w.onboardingFootnote}</p>
+      </div>
+    </div>
+  );
+}
+
+/** First-open "how to do this well" intro screen for a task type, remembered
+ *  per viewer via `useAppState` so it shows once per type. */
+function TypeIntroScreen({
+  title,
+  text,
+  primaryLabel,
+  onStart,
+  secondaryLabel,
+  onSecondary,
+}: {
+  title: string;
+  text: string;
+  primaryLabel: string;
+  onStart: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}) {
+  const w = useWorkerWords();
+  return (
+    <div className="flex flex-1 flex-col justify-between gap-6 py-4" data-testid="type-intro">
+      <div className="flex flex-col gap-4">
+        <div className={cn("grid size-14 place-items-center rounded-2xl border", ACCENT_EDGE, ACCENT_TINT)}>
+          <BookOpen className="size-7 text-foreground" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className="text-xs font-semibold tracking-wide text-brand uppercase">{w.introHeading}</div>
+          <h1 className="text-2xl font-bold tracking-tight text-balance">{title}</h1>
+        </div>
+        <div className="rounded-2xl border bg-card p-4 text-[15px] leading-relaxed text-card-foreground whitespace-pre-line shadow-sm">
+          {text}
+        </div>
+      </div>
+
+      <div className="sticky bottom-0 flex flex-col gap-2 bg-background pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <Button type="button" className={cn("h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={onStart} data-testid="intro-start">
+          {primaryLabel} <span aria-hidden>→</span>
+        </Button>
+        {secondaryLabel && onSecondary && (
+          <Button type="button" variant="outline" className="h-11 w-full rounded-xl text-sm font-medium" onClick={onSecondary}>
+            {secondaryLabel}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Status banner shown above a task while practicing or qualifying. */
+function TaskPhaseBanner({ text, practice }: { text: string; practice: boolean }) {
+  return (
+    <div
+      className={cn(
+        "inline-flex w-fit items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold tracking-wide",
+        practice ? cn(ACCENT_EDGE, ACCENT_TINT, "text-foreground") : "border-border bg-muted/60 text-foreground",
+      )}
+      data-testid="task-phase-banner"
+    >
+      {text}
+    </div>
+  );
+}
+
+/** Result screen after submitting a practice answer: ✓ / ✗ (or pending note
+ *  for async photo/step graders), expected answer (or rubric/intro for photo
+ *  types), localized `explain`, and action buttons. */
+function PracticeResultScreen({
+  sent,
+  primaryLabel,
+  onPrimary,
+  secondaryLabel,
+  onSecondary,
+  tertiaryLabel,
+  onTertiary,
+}: {
+  sent: Sent;
+  primaryLabel: string;
+  onPrimary: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+  tertiaryLabel?: string;
+  onTertiary?: () => void;
+}) {
+  const w = useWorkerWords();
+  const locale = useLocale();
+  const fb = sent.practice;
+  const pending = Boolean(fb?.pending || (fb && fb.passed === undefined));
+  const passed = fb?.passed === true;
+  const explain = fb?.explain ? localText(fb.explain, locale) : undefined;
+  const note = fb?.note?.trim() || undefined;
+
+  const expectedObj = fb?.expected && typeof fb.expected === "object" && !Array.isArray(fb.expected)
+    ? (fb.expected as Record<string, unknown>)
+    : undefined;
+  const expectedRows = expectedObj ? answerRows(expectedObj, sent.schema, w) : [];
+  const expectedSummary = expectedRows.length === 0 ? formatExpectedSummary(fb?.expected, w) : undefined;
+  const rubricFallback = !expectedRows.length && !expectedSummary && sent.hasAttachments ? localText(sent.typeIntro, locale) : undefined;
+
+  const tone: "done" | "error" | "accent" = pending ? "accent" : passed ? "done" : "error";
+  const icon = pending ? (
+    <Clock className="size-10" />
+  ) : passed ? (
+    <Check className="size-10" strokeWidth={2.5} />
+  ) : (
+    <X className="size-10" strokeWidth={2.5} />
+  );
+  const heading = pending ? w.practicePending : passed ? w.practiceCorrect : w.practiceWrong;
+
+  return (
+    <div className="flex flex-1 flex-col" data-testid="practice-result">
+      <Screen
+        tone={tone}
+        icon={icon}
+        heading={heading}
+        {...(pending ? { text: w.practicePendingNote } : {})}
+        bar={
+          <div className="flex flex-col gap-2">
+            <Button type="button" className={cn("h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={onPrimary} data-testid="practice-primary-btn">
+              {primaryLabel} <span aria-hidden>→</span>
+            </Button>
+            {secondaryLabel && onSecondary && (
+              <Button type="button" variant="outline" className="h-11 w-full rounded-xl text-sm font-medium" onClick={onSecondary} data-testid="practice-secondary-btn">
+                {secondaryLabel}
+              </Button>
+            )}
+            {tertiaryLabel && onTertiary && (
+              <Button type="button" variant="ghost" className="h-10 w-full rounded-xl text-sm text-muted-foreground" onClick={onTertiary}>
+                {tertiaryLabel}
+              </Button>
+            )}
+          </div>
+        }
+      >
+        {(expectedRows.length > 0 || expectedSummary || rubricFallback) && (
+          <div className="relative mt-3 w-full rounded-2xl border bg-card p-4 text-left shadow-sm" data-testid="practice-expected">
+            <div className="mb-1.5 text-xs font-semibold tracking-wide text-brand uppercase">
+              {rubricFallback ? w.whatWeLookFor : w.rightAnswer}
+            </div>
+            {expectedRows.length > 0 ? (
+              <dl className="flex min-w-0 flex-col gap-2 text-sm">
+                {expectedRows.map(([k, v]) => (
+                  <div key={k} className="min-w-0">
+                    <dt className="text-[13px] text-muted-foreground">{k}</dt>
+                    <dd className="m-0 min-w-0 font-medium [overflow-wrap:anywhere] break-words">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="m-0 text-sm font-medium whitespace-pre-line [overflow-wrap:anywhere]">{expectedSummary ?? rubricFallback}</p>
+            )}
+          </div>
+        )}
+        {(explain || note) && (
+          <div className="relative mt-2 w-full rounded-2xl border bg-muted/40 p-4 text-left text-sm leading-relaxed" data-testid="practice-explain">
+            <div className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{w.whyLabel}</div>
+            {explain && <p className="m-0 whitespace-pre-line [overflow-wrap:anywhere]">{explain}</p>}
+            {note && note !== explain && <p className="m-0 mt-1 text-muted-foreground whitespace-pre-line [overflow-wrap:anywhere]">{note}</p>}
+          </div>
+        )}
+      </Screen>
+    </div>
+  );
 }
 

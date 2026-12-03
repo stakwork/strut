@@ -1036,4 +1036,66 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.equal(calls.filter((c) => c.type === "task/history").length, 2);
     await h.unmount();
   });
+
+  it("useTask({ practice: true }) sends practice: true to task/next and returns practice feedback from submit", async () => {
+    let nexts = 0;
+    const practiceTask = { ...TASK, lease: "p1", payMsat: 0, practice: true as const };
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.next]: () => (nexts++ === 0 ? practiceTask : new Promise(() => {})),
+      [TASK_STEPS.submit]: () => ({
+        ok: true,
+        practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
+      }),
+      [TASK_STEPS.me]: () => ({
+        actor: "p256:ab",
+        status: "active",
+        completedTasks: 0,
+        types: [
+          {
+            name: "pet-match",
+            app: "workers",
+            payMsat: 50_000,
+            qualifying: false,
+            phase: "practicing",
+            practice: { done: 0, need: 2, available: 3 },
+            intro: { en: "Match the pet in both photos." },
+            payOn: "ok",
+            standing: false,
+            waiting: 0,
+          },
+        ],
+        balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 },
+      }),
+      [TASK_STEPS.history]: () => ({
+        items: [
+          {
+            lease: "c1",
+            type: "pet-match",
+            taken: 1,
+            closed: 2,
+            status: "submitted",
+            feedback: { kind: "check", passed: false, explain: { en: "Check the ear markings." } },
+          },
+        ],
+      }),
+    });
+    const h = await renderHook(() => ({ t: useTask("pet-match", { practice: true }), me: useWorker(), history: useTaskHistory() }), { client });
+    await until(() => h.result().t.task !== null && h.result().me.data !== undefined && h.result().history.data !== undefined, "loaded");
+    assert.equal(h.result().t.task!.practice, true);
+    assert.deepEqual(calls.find((c) => c.type === "task/next")!.config, { type: "pet-match", wait: TASK_WAIT_S, practice: true });
+    assert.equal(h.result().me.data!.completedTasks, 0);
+    assert.equal(h.result().me.data!.types[0]!.phase, "practicing");
+    assert.equal(h.result().me.data!.types[0]!.practice?.available, 3);
+    assert.equal(h.result().history.data!.items[0]!.feedback?.kind, "check");
+
+    let res: Awaited<ReturnType<typeof h.result>>["t"]["submit"] extends (...a: never[]) => Promise<infer R> ? R : never;
+    await act(async () => {
+      res = await h.result().t.submit({ same: true });
+    });
+    assert.deepEqual(res!, {
+      ok: true,
+      practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
+    });
+    await h.unmount();
+  });
 });
