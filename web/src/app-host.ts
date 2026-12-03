@@ -19,7 +19,9 @@
 // that server, its purse and its visitor's session kept apart under that
 // server's base, and its links read against that server. Either may sign
 // the visitor in (./visitor-signin): in a native host's web view (Peel), as
-// the person's Sphinx account (`sign_in`, ./native-pay `signInAsk`).
+// the person's Sphinx account (`sign_in`, ./native-pay `signInAsk`). Any page
+// may ask for a tap or a buzz (`strut/haptics/play`, @strut/kit/haptics):
+// this page plays it on the device, which the frame cannot.
 import { LOCALE } from "./words";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext, McpUiTheme } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -37,6 +39,7 @@ import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
 import { PAGE_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
+import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
 import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
@@ -244,6 +247,19 @@ export const hostWallet = createHostWalletProbe();
  *  where the native host checks against the origin it loaded). */
 export const sellerOf = (from?: string) => sellerBase(from, API_BASE, location.href);
 
+/** Where this page plays haptics, found on the first frame that connects
+ *  (Peel's handler, else a phone browser's vibration): one player for every
+ *  frame on the page, so two apps on screen share its limits. Null: nothing
+ *  here plays one, and no page is offered it. */
+let hapticsPlayer: HapticsPlayer | null | undefined;
+function pageHaptics(): HapticsPlayer | null {
+  if (hapticsPlayer === undefined) {
+    const device = hapticsDeviceOf(window);
+    hapticsPlayer = device ? createHapticsPlayer(device, { visible: () => document.visibilityState === "visible" }) : null;
+  }
+  return hapticsPlayer;
+}
+
 /** A link a page may open in a new tab: the web's own, and mail. Never a
  *  `javascript:` URL, which a new window runs on THIS page's origin. */
 const OPENABLE = /^(https?|mailto):$/;
@@ -352,6 +368,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // The camera is the host's (an opaque-origin frame gets none): for an app
   // that declares it, on this server.
   const cameraOn = !!opts.handlers.onCapture && !from && (opts.permissions ?? []).includes("camera");
+  // A tap or a buzz, for every page, where this page can play one.
+  const haptics = pageHaptics();
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -360,7 +378,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn
+      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics
         ? {
             experimental: {
               ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
@@ -368,6 +386,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
               ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
               ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true } } : {}),
+              ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
             },
           }
         : {}),
@@ -426,6 +445,13 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       const parsed = parseCaptureParams(params);
       if (!parsed.ok) throw new Error(parsed.error);
       return (await onCapture(parsed.params)) ?? { cancelled: true };
+    }) as never);
+  }
+  if (haptics) {
+    bridge.setRequestHandler(HAPTICS_PLAY_METHOD as never, { params: HAPTICS_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parsePlayParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { played: haptics.play(parsed.kind) };
     }) as never);
   }
   bridge.onmessage = async (params) => {
