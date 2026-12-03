@@ -4,6 +4,7 @@ import type { WorkerInfo, WorkerType } from "../../kit/src/index.js";
 import { WORKER_WORDS } from "./views/src/lib/worker-words.js";
 import {
   formatExpectedSummary,
+  homeLists,
   isFirstTimeUser,
   onboardingSegments,
   pickStarterType,
@@ -188,3 +189,33 @@ describe("worker onboarding pure logic", () => {
     assert.equal(formatExpectedSummary(undefined, en), undefined);
   });
 });
+
+describe("homeLists: the Tasks home's two lists", () => {
+  const t = (name: string, o: Partial<WorkerType> = {}) => makeType({ name, phase: "qualified", qualifying: false, practice: undefined, waiting: 0, ...o });
+  const names = (l: WorkerType[]) => l.map((x) => x.name);
+
+  it("work to do now is ready; a type held with nothing now is later; a finished starter is in neither", () => {
+    const { ready, later } = homeLists(
+      [
+        t("books", { waiting: 3 }),
+        t("photos"),
+        t("bird", { starter: true }),
+        t("bird-again", { starter: true, phase: "practicing" }),
+        t("chat", { standing: true }),
+        t("words", { phase: "qualifying" }),
+        t("scan", { app: "acme/scan" }),
+        t("later-locked", { locked: { type: "words" } }),
+      ],
+      { here: "strut/tasks" },
+    );
+    assert.deepEqual(names(ready), ["books", "bird-again", "chat", "words", "scan", "later-locked"]);
+    assert.deepEqual(names(later), ["photos"]);
+  });
+
+  it("the one in hand is ready, even with nothing else waiting; a starter with work waiting stays", () => {
+    const { ready, later } = homeLists([t("photos"), t("bird", { starter: true, waiting: 2 })], { here: "strut/tasks", holding: "photos" });
+    assert.deepEqual(names(ready), ["photos", "bird"]);
+    assert.deepEqual(later, []);
+  });
+});
+

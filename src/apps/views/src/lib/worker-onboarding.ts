@@ -159,3 +159,22 @@ export function formatExpectedSummary(expected: unknown, w: Pick<WorkerWords, "y
   }
   return String(expected);
 }
+
+/** The home's two lists (Tasks' WorkHome): `ready`, every type with
+ *  something of it to do now — a task waiting, a practice or check to take,
+ *  standing work, the one in hand, another app's kind (its own queue) or a
+ *  locked one (its badge says what opens it); and `later`, the types they
+ *  hold with nothing to do now. A starter run done, with none of its work
+ *  waiting, is in neither: it has done its job. */
+export function homeLists(types: readonly WorkerType[], o: { here?: string; holding?: string } = {}): { ready: WorkerType[]; later: WorkerType[] } {
+  const idle = (t: WorkerType) =>
+    !(o.here && t.app !== o.here) &&
+    !t.locked &&
+    !t.standing &&
+    (t.waiting ?? 0) === 0 &&
+    t.phase !== "practicing" &&
+    t.phase !== "qualifying" &&
+    o.holding !== t.name;
+  const listed = types.filter((t) => !(t.starter && idle(t)));
+  return { ready: listed.filter((t) => !idle(t)), later: listed.filter(idle) };
+}

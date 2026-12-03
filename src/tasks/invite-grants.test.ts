@@ -96,6 +96,10 @@ for (const impl of ["SQLite", "memory"] as const) {
       await tasks().setType("starter", { app: "other", answer: MATCH, open: false, starter: true, paySats: 1 }, "staff");
       await tasks().me("ann", { app: "workers", invite: token("c1", "workers", ["calls"]) });
       assert.deepEqual(await held("ann"), ["calls:invite:c1", "starter:invite:c1"], "the invite's own work and the starter, never visits");
+      // Their dashboard says which is the starter, so Tasks can leave a finished one off the home.
+      const own = (await tasks().me("ann", { app: "other" })).types;
+      assert.equal(own.find((k) => k.name === "starter")?.starter, true);
+      assert.equal("starter" in (await tasks().me("ann", { app: "workers" })).types.find((k) => k.name === "calls")!, false);
       // An invite naming no work (from before invites did) gives its app's types and the starter.
       await tasks().me("bo", { app: "workers", invite: token("c2") });
       assert.deepEqual(await held("bo"), ["calls:invite:c2", "starter:invite:c2", "visits:invite:c2"]);

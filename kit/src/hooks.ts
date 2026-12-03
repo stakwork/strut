@@ -1022,6 +1022,9 @@ export interface WorkerType {
   payOn?: "ok";
   /** Prerequisite metadata when this open type is locked behind another type. */
   locked?: WorkerTypeLocked;
+  /** Given with every invite (`TaskType.starter`): the first-time run. Once
+   *  done, with no work of it waiting, Tasks leaves it off the home. */
+  starter?: true;
   /** There is work of it whenever they ask: their ask makes the task.
    *  Absent from a server before the dashboard. */
   standing?: boolean;
