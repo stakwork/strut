@@ -438,3 +438,5 @@ palette (CSS vars on :root), reset, type
 ### `web/src/styles/components.css`
 
 shell grid, sidebar, flyout, dialog, events, chat, badges
+
+Workflow bundles (`src/workflow-bundle.ts`, tested by workflow-bundle.test.ts): a workflow's flyout footer has **Export** (`GET /workflows/:name/export`: one JSON bundle of its active YAML plus, recursively, every literal `subflow` child — de-duplicated, cycle-safe; templated or absent children are listed in `missing`; a pinned child `version` exports the child's active version) and the sidebar's Workflows header has **Import** (ImportDialog.tsx → `POST /workflows/import { bundle, mode }`: new names are created at v1; for names already here `mode` `skip` leaves them, `version` publishes the next version unless the YAML is identical; one result per workflow).

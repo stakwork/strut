@@ -630,6 +630,24 @@ export const getWorkflowFlow = (name: string, version?: string) =>
     `${workflowPath(name)}/flow${version ? `?version=${encodeURIComponent(version)}` : ""}`,
   );
 
+/** A workflow and its subflows as one downloadable bundle (`GET …/export`). */
+export const exportWorkflowBundle = (name: string) =>
+  fetchJSON<{ root: string; workflows: { name: string }[]; missing?: string[] }>(`${workflowPath(name)}/export`);
+
+export interface ImportResult {
+  name: string;
+  status: "created" | "versioned" | "unchanged" | "skipped" | "error";
+  version?: string;
+  error?: string;
+}
+
+/** Import a bundle; `mode` says what happens to a name already here. */
+export const importWorkflowBundle = (bundle: unknown, mode: "skip" | "version") =>
+  fetchJSON<{ results: ImportResult[] }>(`/workflows/import`, {
+    method: "POST",
+    body: JSON.stringify({ bundle, mode }),
+  });
+
 export interface CreateWorkflowResponse {
   ok: true;
   /** Final workflow name (may differ from `requested` if auto-suffixed). */
