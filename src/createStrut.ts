@@ -4992,7 +4992,7 @@ export async function createStrut<TServices = unknown>(
     stepSources: () => stepSources,
     app: async (name, version) => {
       const view = await apps.get(name, version).catch(() => null);
-      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
+      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
     },
     walk: (roots) => publicSurface.walk(roots),
   };

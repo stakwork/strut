@@ -535,6 +535,7 @@ wallet:
     assert.deepEqual([...WALLET_RENEWAL_PERIODS], [...RENEWAL_PERIODS]);
     assert.deepEqual([...ACCOUNT_CORNERS], [...KIT_CORNERS]);
     assert.deepEqual([...ACCOUNT_STYLES], [...KIT_STYLES]);
+    assert.ok(ACCOUNT_STYLES.includes("none"), "an app that draws its own account screen declares no widget");
   });
 });
 

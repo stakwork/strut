@@ -9,7 +9,7 @@ import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
-import { appIdentityOf, createPlacementController, initialState, serverNameOf, type PlacementController } from "../account-widget";
+import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import type { CameraActionResult, CameraCapture, CameraPhoto } from "@strut/kit/camera";
@@ -228,14 +228,20 @@ export function AppHost(props: {
         const wallet = nativeWalletOf(window)
           ? nativeWalletApp({ app, title, request: info?.wallet, seller: sellerOf(from) })
           : undefined;
-        const placement = visitor ? createPlacementController(initialState(info?.account)) : undefined;
+        // No widget over an app of this server whose version declares none
+        // (`account: { style: none }`): it draws its own. Another server's
+        // app declares nothing this host honours, so it always gets one.
+        const placement = visitor && (from || drawsAccount(info?.account)) ? createPlacementController(initialState(info?.account)) : undefined;
         if (placement) disposePlacement = () => placement.dispose();
         const resolvedBrand = await brand;
         if (cancelled) return;
         setScheme(resolvedBrand?.scheme);
         conn = await connectAppHost({
           frame,
-          ...(placement ? { account: placement, identity: appIdentityOf(html) } : {}),
+          // The identity whether or not a widget is drawn: the host's own
+          // `task/me` behind its withdraw sheet calls as the app's viewer.
+          ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          ...(placement ? { account: placement } : {}),
           theme: props.theme ?? "dark",
           brand: resolvedBrand,
           ...(visitor ? { visitor: true, visitorApp: { name: app.name, version: app.version, title } } : {}),
