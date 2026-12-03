@@ -14,14 +14,15 @@
 // left over (§4.5), so paying it again replaces the credential.
 //
 // The host also names the VISIT (`x-strut-visit`, a random secret minted
-// once per tab): the runs launched under it are the ones the page reads
+// once per browser): the runs launched under it are the ones the page reads
 // back (src/public-surface.ts `visitorRuns`).
 //
 // What the host holds — the visit, the credential, credentials paid for and
 // not yet sent, and every invoice it showed until that invoice ends — lives
-// in the host page's `sessionStorage` (strut's origin, never a frame's), so
-// a reload in the tab keeps the visit's runs readable and its credit
-// spendable. An invoice is claimed until it settles or ends whether or not
+// in the host page's `localStorage` (strut's origin, never a frame's), so
+// the visitor who comes back another day still reads the visit's runs and
+// spends its credit: a run may wait days for a person
+// (plans/visitor-tasks.md §5). An invoice is claimed until it settles or ends whether or not
 // its sheet is still open (`createClaimKeeper`): a phone that pays after the
 // visitor pressed Cancel still buys credit, which the next launch spends.
 //
@@ -129,7 +130,7 @@ export function cancelledResult(workflow: string): CallResult {
 }
 
 /** What the host holds for a visit, kept in the host page's
- *  `sessionStorage` so a reload in the tab keeps it. */
+ *  `localStorage` so the same browser keeps it across tabs and days. */
 export interface VisitorPurse {
   visit: string;
   /** `<macaroon>:<preimage>`, sent as `Authorization: L402 …`. */
@@ -175,7 +176,7 @@ export function loadPurse(storage: Pick<Storage, "getItem"> | undefined, key: st
   return newPurse();
 }
 
-/** Keep the purse for a reload in this tab; a storage that throws keeps it
+/** Keep the purse in the page's storage; a storage that throws keeps it
  *  in memory alone. */
 export function savePurse(storage: Pick<Storage, "setItem"> | undefined, key: string, purse: VisitorPurse): void {
   try {
@@ -468,7 +469,7 @@ export function creditLine(p: Pick<PaymentRequired, "reason" | "remaining_usd">)
     return `Your credit has ${formatUsd(p.remaining_usd!)} left; this tops it up, and what a run does not use stays yours for later runs here.`;
   }
   if (p.reason === "short") return "Your credit here is spent; this buys more, and what a run does not use stays yours for later runs here.";
-  return "What the run does not use stays as credit for later runs here, in this tab, even after a reload.";
+  return "What the run does not use stays as credit for later runs here.";
 }
 
 /** A rate this host trusts — its own strut's (`GET /rate`), never the

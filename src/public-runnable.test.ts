@@ -177,10 +177,20 @@ describe("PUT /public-view: what anyone may run", () => {
     for (const t of ["agent", "llm", "exec", "acp/prompt"]) await refused([{ kind: "step", name: t }], /spends or runs a shell/);
     for (const t of ["subflow", "foreach", "loop", "if"]) await refused([{ kind: "step", name: t }], /runs other steps/);
     await refused([{ kind: "step", name: "meta/run-workflow" }], /step "meta\/run-workflow" is sealed/);
-    // A public run cannot wait: `human` parks, so every run would fail park_refused:.
-    await refused([{ kind: "workflow", name: "asks-person" }], /workflow "asks-person" reaches step "human", which waits for a person, and a public run cannot wait/);
+    // `human` parks. A free public run cannot wait, and a person is paid out
+    // of what the run sets aside: free, or with no cap, it is refused
+    // (plans/visitor-tasks.md §1). As a tool it never is runnable.
+    await refused([{ kind: "workflow", name: "asks-person" }], /workflow "asks-person" reaches step "human", which asks a person, who is paid out of what the run sets aside: give it a price and a per-run cap/);
+    await refused([{ kind: "workflow", name: "asks-person", dailyCapUsd: 5 }], /workflow "asks-person" reaches step "human", which asks a person/);
+    await refused([{ kind: "workflow", name: "asks-person", base: 0.5 }], /workflow "asks-person" reaches step "human", which asks a person/);
     await refused([{ kind: "workflow", name: "wraps-person" }], /workflow "wraps-person" reaches step "human"/);
-    await refused([{ kind: "step", name: "human" }], /step "human" waits for a person, and a public run cannot wait/);
+    await refused([{ kind: "step", name: "human" }], /step "human" waits for a person, and a public tool's call answers at once/);
+    await refused([{ kind: "step", name: "human", base: 0.5, capUsd: 1 }], /step "human" waits for a person/);
+    // A budget is a workflow's, names a number of its input, and needs the item's cap.
+    await refused([{ kind: "step", name: "test/write", budget: "q" }], /budget is a workflow's/);
+    await refused([{ kind: "workflow", name: "plain", budget: "q" }], /workflow "plain": budget needs capUsd/);
+    await refused([{ kind: "workflow", name: "plain", capUsd: 2, budget: "nope" }], /workflow "plain": budget names "nope", which its input: block does not declare/);
+    await refused([{ kind: "workflow", name: "plain", capUsd: 2, budget: "q" }], /workflow "plain": budget names "q", which is a string/);
     // Every item is checked: one good item does not carry a bad one.
     await refused([{ kind: "workflow", name: "plain" }, { kind: "workflow", name: "noinput" }], /noinput/);
   });

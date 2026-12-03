@@ -808,7 +808,8 @@ waiting runs on file (`<dataDir>/parking/`), so a source's registration at
 the next boot wakes what settled while no process listened. A wake is not
 counted by the boot crash-loop guard. A park fails the step instead, as an
 ordinary error, where nothing could wake the run: a prefix no source
-registered, a single-step run (§7), a public run, an agent's tool call.
+registered, a single-step run (§7), a FREE public run (a priced one waits,
+§17.4), an agent's tool call.
 
 | Request on a `waiting` run | Effect |
 | --- | --- |
@@ -5050,9 +5051,11 @@ anyone without its definition or its runs being shown. One pricing rule,
 | `dailyCapUsd` | the spend the owner carries per UTC day, above 0 |
 | `results` | a workflow's: what its launcher reads, `output` (the default) or the whole `run` |
 | `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 10 MB each, 5 MB an image, 15 MB together) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
+| `budget` | a workflow's: the field of its `input:` block that is the LAUNCHER's budget, a number in dollars. That launch's cap is the number sent, above 0 and at most `capUsd` (required with it), so the reserve set aside and the invoice follow the launch: `base + markup × budget` (`plans/visitor-tasks.md` §3). Nothing new is sent: the field rides in `input` |
 
 Base and markup both 0 is free. The RESERVE a run needs is derived, never
-set: `base + markup × capUsd`. Changing the list publishes no version.
+set: `base + markup × capUsd`, or with a `budget` `base + markup ×` the
+budget its launch names. Changing the list publishes no version.
 `missing` reports a runnable workflow or step that is not here, like any
 other. The save checks every item, and refuses with a `400` naming each one
 it refuses (`{ error, problems: [...] }`, `error` the problems joined by
@@ -5067,8 +5070,12 @@ it refuses (`{ error, problems: [...] }`, `error` the problems joined by
   whose config names a secret — a `secretsEnv`, `tokenSecret`,
   `storageStateSecret` or `secrets` field (`git/*`, `browser/open`,
   `http/verify`): a stranger would choose which secret it reads;
-- neither a step nor a workflow's closure is `human`: a public run cannot
-  wait for a person, so each run would fail `park_refused:`;
+- a step is not `human` (a tool's call answers at once), and a workflow
+  whose closure reaches `human` is priced, with a `capUsd`: its people are
+  paid out of what the run sets aside (below, "A run that asks a person"),
+  and a free public run cannot wait (`park_refused:`);
+- a `budget` names a field of the workflow's `input:` block that is a
+  `number`, on an item with a `capUsd`;
 - a workflow declares an `input:` block (§2);
 - a `markup` has a `capUsd`;
 - a priced item has a wallet (§18, or the host's own `services.lightning`);
@@ -5182,7 +5189,9 @@ before it says nothing, and cannot be hosted that way.
 `runnable` lists every item of the record's `runnable` that is here and
 not sealed, whether or not its definition is public (its YAML is never
 shown there): prices in dollars, `capUsd` null when the item sets none,
-`reserve` the credit a run needs to start (`base + markup × capUsd`),
+`reserve` the credit a run needs to start (`base + markup × capUsd`; the
+most, on an item with `budget`, the input field a launch names its own
+budget in),
 `results` `output` unless the item says `run`, `attachments: true` on a
 workflow whose launch takes files, `input` the workflow's
 `input:` block or the step's input JSON Schema (draft 2020-12, the input
@@ -5271,6 +5280,29 @@ are exposed to a browser's script).
 | `POST /public/workflows/:name/run` | `{ input?, key?, attachments? }` (`attachments` only where the item says `attachments: true`; the body is 256 KB, and up to 15 MB of files more with them) → `202 { runId, token, credit? }` (`existing: true` when `key` named a run of this caller's: one in flight, or — with a credit token — any run that token and key launched); priced with no token, or one short: `402` (§17.5) |
 | `GET /public/workflows/:name/runs/:runId` | with the run token (`?t=` or `Authorization: Bearer`): the launcher's view; `?wait=<s>` holds while the run is in flight, at most 55 s |
 | `POST /public/workflows/:name/runs/:runId/cancel` | with the run token: cancels that run and the runs it started; `202 { ok, runId, state }`, `409` when it already ended |
+
+**A run that asks a person** (`plans/visitor-tasks.md`). A PRICED workflow
+whose steps include `human` makes its tasks out of what its launch set
+aside, and waits for its workers: the launcher pays the people it asks.
+
+- The run reads `status: "waiting"` while a task is open: never `charged`,
+  never `charge_pending`. `?wait=` holds across it. A waiting run holds no
+  slot of the server's public runs in flight and no room under a daily cap;
+  its hold stays open; the same credit token and `key` return it.
+- Before a task is made, its type's pay (in dollars at the rate then) is
+  counted against the run's cap: the item's `capUsd`, or the launch's
+  `budget`. One that does not fit fails its step `refused:` and makes
+  nothing, so a run never owes its workers more than it set aside.
+- Such a run asks ONE worker a task (`copies` above 1 is `refused:`), and
+  never a type that pays on a later OK (`payOn: "ok"`). Several answers are
+  several tasks: a `foreach` over a count.
+- Its end charges `base + markup ×` what it cost, where the cost counts
+  every answer that was paid, whether or not the run had woken to it. A run
+  that fails or is cancelled closes the tasks it still had open first.
+- The launcher's cancel works while it waits: the open tasks are cancelled,
+  the answers already paid are charged.
+- A FREE public run, a run a public run started, and a peer's launch with
+  no person's credential still ask nobody.
 
 A launch is checked in this order, each step answering before the next
 costs anything:

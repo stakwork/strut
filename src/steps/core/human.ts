@@ -26,10 +26,13 @@
  * output is as it always was, no `answers`.
  *
  * Refused before any task is made where the run could never be woken (a
- * single-step run, a public run, an agent's tool call: `ctx.parkRefusal`)
- * and in a run that may not ask a person (a stranger's public run, a run
- * another strut launched with no person's credential, and the runs either
- * started: the task store's `refusal`).
+ * single-step run, a free public run, an agent's tool call:
+ * `ctx.parkRefusal`) and in a run that may not ask a person (a stranger's
+ * free public run, a run another strut launched with no person's
+ * credential, and the runs either started: the task store's `refusal`). A
+ * public run its launcher PAID for asks (plans/visitor-tasks.md): the pay of
+ * each task it makes is counted against what it set aside, one worker a
+ * task, never a type that pays on a later OK.
  *
  * The answer's shape, the app that draws the task, how long a lease lasts
  * and what an answer earns are the TASK TYPE's, an admin's (§6): the
@@ -83,7 +86,7 @@ const EXAMPLE = `- id: review
 
 export default defineStep({
   type: "human",
-  description: `Ask a PERSON: make a task of a task type and wait — the run leaves memory — until a worker answers it in the type's app; the answer is this step's output, \`{ answer, by, task }\` (\`by\`: the worker), with \`pay: { msat, usd }\` when the type pays — counted in the run's cost. \`copies: N\` asks N workers (up to the type's \`copies.max\`; a type without a copies rule asks one): the answer is the one enough of them agreed on, \`by\` the first who gave it, and \`answers\` every copy as \`[{ answer, by, agrees }]\`; answers that never agree fail the step \`task_disputed:\` and \`onError\` runs. A type that takes files (its \`attachments\` rule: a photo of a document) has the worker send them with the answer: saved in this run's artifacts, named by the output's \`attachments\` (\`[{ name, mediaType, size, path }]\`), which a later agent puts on its prompt with \`attachments: "{{ <this step's id>.attachments }}"\`. The task type (an admin's: its app, the answer's shape, its pay) must exist and be enabled. \`files\` are paths under the run's files (the job's directory on a job run, else the run's artifacts); \`*\` and \`?\` match within one folder, expanded when the task is made. Unanswered within \`withinHours\` (the type's default otherwise), the step fails \`task_expired:\` and \`onError\` runs. Not in a public run, a single-step run, or as an agent's tool.\n\n${EXAMPLE}`,
+  description: `Ask a PERSON: make a task of a task type and wait — the run leaves memory — until a worker answers it in the type's app; the answer is this step's output, \`{ answer, by, task }\` (\`by\`: the worker), with \`pay: { msat, usd }\` when the type pays — counted in the run's cost. \`copies: N\` asks N workers (up to the type's \`copies.max\`; a type without a copies rule asks one): the answer is the one enough of them agreed on, \`by\` the first who gave it, and \`answers\` every copy as \`[{ answer, by, agrees }]\`; answers that never agree fail the step \`task_disputed:\` and \`onError\` runs. A type that takes files (its \`attachments\` rule: a photo of a document) has the worker send them with the answer: saved in this run's artifacts, named by the output's \`attachments\` (\`[{ name, mediaType, size, path }]\`), which a later agent puts on its prompt with \`attachments: "{{ <this step's id>.attachments }}"\`. The task type (an admin's: its app, the answer's shape, its pay) must exist and be enabled. \`files\` are paths under the run's files (the job's directory on a job run, else the run's artifacts); \`*\` and \`?\` match within one folder, expanded when the task is made. Unanswered within \`withinHours\` (the type's default otherwise), the step fails \`task_expired:\` and \`onError\` runs. Not in a single-step run or as an agent's tool; in a run anyone may start (a public run) only when it is priced: its launcher pays the people it asks out of what the run set aside, one worker a task, a type that pays when the answer is accepted.\n\n${EXAMPLE}`,
   input: z.object({
     task: z.string().min(1).describe("the task type's name (an admin makes it, with its app and the answer's shape)"),
     show: z.unknown().optional().describe("what the worker's app is handed: any JSON, at most 256 KB; name files instead of inlining them"),

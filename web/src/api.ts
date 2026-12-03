@@ -3164,6 +3164,10 @@ export interface PublicRunnable {
   results?: "output" | "run";
   /** A workflow's launch may carry files (`attachments`). */
   attachments?: boolean;
+  /** A workflow's: the field of its input that is the launcher's budget in
+   *  dollars, at most `capUsd` (plans/visitor-tasks.md §3). Set through the
+   *  API; the Public view tab keeps it as it is. */
+  budget?: string;
 }
 export interface PublicViewRecord {
   concepts: string[];

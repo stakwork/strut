@@ -546,7 +546,7 @@ describe("the human step", () => {
         strut.app.request("/public-view", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ runnable }) });
       const refused = await putView([{ kind: "workflow", name: "open-ask", dailyCapUsd: 5 }]);
       assert.equal(refused.status, 400);
-      assert.match(((await refused.json()) as { error: string }).error, /workflow "open-ask" reaches step "human", which waits for a person/);
+      assert.match(((await refused.json()) as { error: string }).error, /workflow "open-ask" reaches step "human", which asks a person, who is paid out of what the run sets aside/);
       // A closure the save cannot read (a subflow named by the input) still
       // reaches it: the run refuses, and makes no task.
       await workspace.createWorkflow("open-any", "name: open-any\ninput:\n  inner: { type: string, default: open-ask }\nsteps:\n  - id: run\n    type: subflow\n    config:\n      workflow: \"{{ input.inner }}\"\n");
@@ -558,7 +558,7 @@ describe("the human step", () => {
       const { runId } = (await pub.json()) as { runId: string };
       const done = await ended(strut, "open-any", runId);
       assert.equal(done.status, "error");
-      assert.match(done.error!.message, /park_refused: a public run cannot wait/);
+      assert.match(done.error!.message, /park_refused: a free public run cannot wait/);
       assert.deepEqual(await strut.tasks.capability.list(), []);
     } finally {
       await strut.close();
@@ -836,7 +836,7 @@ describe("the human step on a peer's launch", () => {
       const runId = await launch(strut, "peer-ask", {}, { authorization: `Bearer ${PEER}` });
       const done = await ended(strut, "peer-ask", runId);
       assert.equal(done.status, "error");
-      assert.match(done.error!.message, /^refused: a stranger's public run, a run another strut launched without a person's credential/);
+      assert.match(done.error!.message, /^refused: a stranger's free public run, a run another strut launched without a person's credential/);
       assert.deepEqual(await strut.tasks.capability.list(), []);
     } finally {
       await strut.close();

@@ -1102,6 +1102,16 @@ export interface TasksDeps {
   /** Why the run `control` belongs to may not ask a person, else
    *  undefined: `ensure` refuses before anything is made. */
   refusal?(control: RunControl | undefined): string | undefined;
+  /** A run a STRANGER PAID FOR (plans/visitor-tasks.md §3): `paid` says the
+   *  run `control` belongs to pays for the people it asks, out of what it
+   *  set aside; `fund` counts a new task's pay, in dollars, against that,
+   *  and answers why it does not fit. `ensure` asks both before it makes a
+   *  task, so such a run never owes its workers more than it set aside.
+   *  Left out: no run here is one. */
+  funds?: {
+    paid(control: RunControl | undefined): boolean;
+    fund(control: RunControl | undefined, usd: number): Promise<string | undefined>;
+  };
   /** Whether a store is on file already, so a read or the timer opens one
    *  only then. Left out: never (memory). */
   exists?(): boolean;
@@ -1916,6 +1926,29 @@ export function createTasks(deps: TasksDeps): TasksService {
         );
       }
       if (o.resolveFiles) files = filesOf(await o.resolveFiles(files));
+      // A run a stranger paid for (plans/visitor-tasks.md §3). What it is
+      // charged is the pay its `human` steps return, so it asks only what
+      // pays then, once: one worker (copies answered before a task expired
+      // would be paid with nothing returned), never a type that pays on a
+      // later OK. The pay is counted against what the run set aside, last,
+      // so a task refused for anything else counts nothing.
+      if (deps.funds?.paid(o.control)) {
+        if (copies > 1) throw new TaskError("refused", `a run its launcher paid for asks one worker a task: copies is ${copies} (make one task for each answer wanted)`);
+        if (kind.payOn) throw new TaskError("refused", `task type ${type} pays once an answer is marked OK, after the step has returned: a run its launcher paid for asks a type that pays when the answer is accepted`);
+        if (kind.paySats) {
+          let rate: number | undefined;
+          try {
+            rate = await deps.usdPerBtc?.();
+          } catch {
+            rate = undefined;
+          }
+          if (typeof rate !== "number" || !Number.isFinite(rate) || rate <= 0) {
+            throw new TaskError("refused", "the exchange rate cannot be read just now, so this task's pay cannot be counted against what the run set aside: try again shortly");
+          }
+          const why = await deps.funds.fund(o.control, (kind.paySats * 1000 * rate) / 1e11);
+          if (why) throw new TaskError("refused", why);
+        }
+      }
       const at = now();
       const made = await s.tasks.ensure({
         id: randomId(),

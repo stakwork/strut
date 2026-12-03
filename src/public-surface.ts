@@ -74,6 +74,11 @@ export interface PublicRunnable {
    *  artifacts and on each agent step's prompt. Off unless set: a stranger's
    *  bytes are stored only where the person said so. */
   attachments?: boolean;
+  /** A workflow's only: the field of its `input:` block that is the
+   *  LAUNCHER's budget, in dollars — the run's cap, at most `capUsd`, and so
+   *  what is set aside for it and what its invoice asks
+   *  (plans/visitor-tasks.md §3). Absent: every run's cap is `capUsd`. */
+  budget?: string;
 }
 
 /** The sign-ins a box may name (plans/app-repos.md §5.3; src/visitors.ts). */
@@ -171,8 +176,8 @@ export function visitorsProblem(v: unknown): string | undefined {
   }
   return undefined;
 }
-const RUNNABLE_FIELDS = ["kind", "name", "base", "markup", "capUsd", "dailyCapUsd", "results", "attachments"];
-const RUNNABLE_SHAPE = "runnable is a list of { kind: workflow | step, name, base?, markup?, capUsd?, dailyCapUsd?, results?, attachments? }";
+const RUNNABLE_FIELDS = ["kind", "name", "base", "markup", "capUsd", "dailyCapUsd", "results", "attachments", "budget"];
+const RUNNABLE_SHAPE = "runnable is a list of { kind: workflow | step, name, base?, markup?, capUsd?, dailyCapUsd?, results?, attachments?, budget? }";
 
 /** The label a refusal names an item by: `workflow "acme/x"`. */
 export const runnableLabel = (r: { kind: string; name: string }) => `${r.kind} "${r.name}"`;
@@ -202,6 +207,11 @@ export function runnableShapeProblem(v: unknown): string | undefined {
   if (o["attachments"] !== undefined) {
     if (o["kind"] === "step") return `${label}: attachments is a workflow's (a step's call takes its config alone)`;
     if (typeof o["attachments"] !== "boolean") return `${label}: attachments is true or false`;
+  }
+  if (o["budget"] !== undefined) {
+    if (o["kind"] === "step") return `${label}: budget is a workflow's (the field of its input: block that is the launcher's budget)`;
+    if (!okName(o["budget"])) return `${label}: budget names a field of the workflow's input: block`;
+    if (o["capUsd"] === undefined) return `${label}: budget needs capUsd — the most a launcher may set`;
   }
   return undefined;
 }
@@ -293,6 +303,7 @@ export function normalizeSurface(v: unknown): PublicSurface {
         ...(x.dailyCapUsd !== undefined ? { dailyCapUsd: x.dailyCapUsd } : {}),
         ...(x.kind === "workflow" && x.results === "run" ? { results: "run" as const } : {}),
         ...(x.kind === "workflow" && x.attachments === true ? { attachments: true } : {}),
+        ...(x.kind === "workflow" && x.budget ? { budget: x.budget } : {}),
       })),
       (x) => `${x.kind}:${x.name}`,
     ),

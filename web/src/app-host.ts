@@ -204,14 +204,25 @@ export interface AppHostConnection {
 }
 
 /** What this page holds for the visitor's pages it shows (§10): one visit
- *  per tab — the runs launched under it are the ones its pages read back —
- *  the credit credential, credentials paid for and not sent yet, and every
- *  invoice shown and not settled. In this page's `sessionStorage`, so a
- *  reload in the tab keeps the visit's runs and its credit; never a frame's. */
+ *  per browser — the runs launched under it are the ones its pages read
+ *  back — the credit credential, credentials paid for and not sent yet, and
+ *  every invoice shown and not settled. In this page's `localStorage`, never
+ *  a frame's: a run may wait days for a person (plans/visitor-tasks.md §5),
+ *  so the visitor who comes back tomorrow, in another tab, still reads the
+ *  runs they launched and spends what those did not use. A purse an older
+ *  page left in `sessionStorage` moves over once. */
 const PURSE_KEY = `strut.visitor:${API_BASE}`;
 const purseStorage = (() => {
   try {
-    return typeof sessionStorage !== "undefined" ? sessionStorage : undefined;
+    if (typeof localStorage === "undefined") return undefined;
+    if (localStorage.getItem(PURSE_KEY) === null && typeof sessionStorage !== "undefined") {
+      const old = sessionStorage.getItem(PURSE_KEY);
+      if (old !== null) {
+        localStorage.setItem(PURSE_KEY, old);
+        sessionStorage.removeItem(PURSE_KEY);
+      }
+    }
+    return localStorage;
   } catch {
     return undefined;
   }
