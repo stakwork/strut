@@ -138,7 +138,7 @@ for (const impl of impls) {
       payer.outcomes.push("pending");
       const out = await payouts.pay(ACTOR, { address: ADDRESS, msat: 3_000_000 });
       assert.equal(out.state, "pending");
-      assert.equal(await total(), 10_000_000 - 3_015_000, "out of the balance while on its way");
+      assert.equal(await total(), 10_000_000 - 3_000_000, "out of the balance while on its way: the amount, no fee held back");
       const view = await payouts.view(ACTOR, { address: ADDRESS, balance: await ledger.payeeBalance(ACTOR, { now }) });
       assert.deepEqual(view.out, { key: out.key, msat: 3_000_000, maxFeeMsat: 15_000, at: now, stale: false });
       assert.equal(view.maxMsat, 0, "nothing more while one is out");
@@ -308,7 +308,9 @@ for (const impl of impls) {
       wallet.down(false);
       await earned(95_000_000, { worker: `secp:${"1".repeat(64)}` });
       await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 }), refusal("wallet_short"), "short: everybody waits alike");
-      wallet.credit(10_000_000);
+      wallet.credit(5_000_000);
+      await assert.rejects(payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 }), refusal("wallet_short"), "holding exactly what is owed is short: the fee may fall on the wallet");
+      wallet.credit(5_000_000);
       assert.equal((await payouts.pay(ACTOR, { address: ADDRESS, msat: 2_000_000 })).state, "settled");
       const view = await payouts.view(ACTOR, { address: ADDRESS, balance: await ledger.payeeBalance(ACTOR, { now }) });
       assert.deepEqual([view.on, view.why], [true, undefined], "on says nothing of the wallet's balance: that is asked at a withdrawal");
@@ -333,14 +335,16 @@ for (const impl of impls) {
       wallet.credit(100_000_000);
       const r3 = await payouts.pay(OTHER, { address: otherAddress, msat: 10_000_001 }).catch((e: unknown) => e as PayoutError);
       assert.deepEqual([(r3 as PayoutError).code, (r3 as PayoutError).detail.maxMsat], ["over_server_day", 10_000_000]);
-      // And their own balance, the fee cap beside it.
+      // And their own balance: all of it may go, and nothing more.
       await payouts.saveSettings({ ...ON });
-      const r4 = await payouts.pay(OTHER, { address: otherAddress, msat: 30_000_000 }).catch((e: unknown) => e as PayoutError);
+      const r4 = await payouts.pay(OTHER, { address: otherAddress, msat: 30_000_001 }).catch((e: unknown) => e as PayoutError);
       assert.equal((r4 as PayoutError).code, "over_balance");
       const max = (r4 as PayoutError).detail.maxMsat!;
-      assert.ok(max + Math.max(5_000, Math.floor(max * 0.005)) <= 30_000_000);
-      assert.equal((await payouts.pay(OTHER, { address: otherAddress, msat: max })).state, "settled", "withdraw all");
-      assert.equal(await total(OTHER), 30_000_000 - max - Math.ceil(max * 0.001));
+      assert.equal(max, 30_000_000, "the whole balance: no fee is held back");
+      const all = await payouts.pay(OTHER, { address: otherAddress, msat: max });
+      assert.equal(all.state, "settled", "withdraw all");
+      assert.ok(all.feeMsat > 0, "the wallet paid a fee");
+      assert.equal(await total(OTHER), 0, "the worker is charged none of it: nothing was left to take it from");
     });
 
     it("ruling 7: an admin's Withdraw and a purchase are refused when they would leave the wallet short of what workers are owed; a retry of one out only reads", async () => {

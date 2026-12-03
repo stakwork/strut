@@ -1033,7 +1033,7 @@ function WalletCard({ info }: { info: WorkerInfo }) {
         <Dialog open={confirmOpen} onOpenChange={(o) => { if (!sending) setConfirmOpen(o); }}>
           <DialogContent data-testid="withdraw-confirm-dialog">
             <DialogHeader>
-              <DialogTitle>{w.withdrawConfirmTitle(fmt.sats(state.maxMsat))}</DialogTitle>
+              <DialogTitle>{w.withdrawConfirmTitle}</DialogTitle>
               <DialogDescription>{w.withdrawConfirmBody(satsWithFiat(state.maxMsat, rate, fmt), walletName)}</DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -1066,7 +1066,7 @@ function withdrawLine(state: WithdrawState, w: WorkerWords, fmt: Formats, wallet
         case "not_here": return w.withdrawNotHere;
         case "day_limit": return w.withdrawDayLimit;
         // The minimum with the most a routing fee may take on top: one figure, what they need.
-        case "below_min": return w.withdrawBelowMin(fmt.sats(state.minMsat + state.feeMsat));
+        case "below_min": return w.withdrawBelowMin(fmt.sats(state.minMsat));
         case "paused": return w.withdrawPaused;
       }
   }

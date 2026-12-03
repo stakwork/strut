@@ -43,9 +43,9 @@ const en = {
   withdraw: "Withdraw",
   withdrawing: "Withdrawing…",
   cancel: "Cancel",
-  withdrawConfirmTitle: (sats: string) => `Withdraw ${sats}?`,
+  withdrawConfirmTitle: "Withdraw your balance?",
   withdrawConfirmBody: (sats: string, wallet?: string) =>
-    `This will withdraw ${sats} directly to your ${wallet || "Peel"} balance.`,
+    `You're withdrawing your whole balance, ${sats}, to your ${wallet || "Peel"} balance. You'll receive all of it minus any routing fee, which is usually none.`,
   withdrawSent: (wallet?: string) => `Sent to your ${wallet || "Peel"} balance.`,
   withdrawPending: (wallet?: string) => `On its way to your ${wallet || "Peel"} balance.`,
   withdrawFailed: "The withdrawal failed. Your sats are back in your balance.",
@@ -227,9 +227,9 @@ const es: WorkerWords = {
   withdraw: "Retirar",
   withdrawing: "Retirando…",
   cancel: "Cancelar",
-  withdrawConfirmTitle: (sats) => `¿Retirar ${sats}?`,
+  withdrawConfirmTitle: "¿Retirar tu saldo?",
   withdrawConfirmBody: (sats, wallet) =>
-    `Esto retirará ${sats} directamente a tu saldo de ${wallet || "Peel"}.`,
+    `Vas a retirar todo tu saldo, ${sats}, a tu saldo de ${wallet || "Peel"}. Recibirás todo menos la comisión de enrutamiento, que normalmente es ninguna.`,
   withdrawSent: (wallet) => `Enviado a tu saldo de ${wallet || "Peel"}.`,
   withdrawPending: (wallet) => `Va en camino a tu saldo de ${wallet || "Peel"}.`,
   withdrawFailed: "El retiro falló. Tus sats volvieron a tu saldo.",

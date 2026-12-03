@@ -6088,8 +6088,8 @@ prefix whatever the package. `wallet=1` also reads the wallet's balance
   entries with subject `worker`, amounts and the fees the wallet was
   charged, by UTC day. `withdrawn` stays the admin's own. The books check
   needs nothing more: `expectedMsat` counts every send and every pending
-  one, a payout's included, and a payout leaves `coverMsat` as it was (the
-  worker pays the fee).
+  one, a payout's included, and a payout leaves `coverMsat` as it was, less any
+  fee the wallet covered (at most the cap; `wallet_short` keeps room for it).
 - `received`, `deposited`, `withdrawn` and `purchases` are ranged; under a
   `prefix` or `package` they are empty (they are the wallet's, not a
   package's). `deposited` is sats an admin added by hand (Add sats, below):
@@ -6994,19 +6994,21 @@ alone (anything else is refused). One withdrawal is one payment.
   daemon with a pay token and the keysend route (`payouts_off`,
   `no_pay_credential`, `no_keysend`; an NWC wallet cannot pay an address);
   the wallet's balance holds what every worker is owed, this payout
-  included (`wallet_short`; a balance that cannot be read in 5 s,
+  included, and room for the routing fee it may have to cover (`wallet_short`; a balance that cannot be read in 5 s,
   `wallet_unavailable`; a short wallet refuses every worker alike); then the
   ledger's RESERVE, one transaction: the minimum (`below_minimum`), one
-  payout on its way per worker (`payout_out`, naming it), the amount and its
-  fee cap within what is withdrawable now (`over_balance`), the worker's and
+  payout on its way per worker (`payout_out`, naming it), the amount
+  within what is withdrawable now (`over_balance`; no fee is held back), the worker's and
   the server's UTC day (`over_worker_day`, `over_server_day`). A host's own
   task store pays nobody (`not_here`). A refusal is the step's error,
   `code: sentence`; where it helps the sentence says the most the worker may
   ask now (`maxMsat …`), as `payout.maxMsat` does.
-- **The fee** is the worker's: at most the Sphinx LSP's own limit (0.5%, or
-  5 sats), `maxFeeMsat`, and they are charged the fee the wallet was charged
-  up to it. The page can say "you receive 5,000 sats; a fee of at most 25
-  sats comes off your balance".
+- **The fee**: at most the Sphinx LSP's own limit (0.5%, or 5 sats),
+  `maxFeeMsat`, and normally none (within one mixer). No fee is held back
+  from the amount: the worker is charged the fee the wallet was charged, up to
+  the cap and to what is left of their balance once the amount has gone, so a
+  worker who withdraws everything is charged none and the WALLET covers it.
+  The page can say "you receive your whole balance minus any routing fee".
 - **The answer:** `settled`; `pending` (on its way: `task/me` shows it as
   `payout.out`, and the server reads it every minute); or `failed` (its
   `error`, the reserve given back). `key` is the payout's: 64 hex. A payout
@@ -7026,7 +7028,7 @@ alone (anything else is refused). One withdrawal is one payment.
 | `why` | when not `on`: `no_address` (sign in with Peel), `off`, `no_wallet`, `no_keysend`, `not_here` — in that order |
 | `minMsat` | the least one withdrawal may ask |
 | `dayLeftMsat` | this worker's day cap left |
-| `maxMsat` | the most one withdrawal may ask now: the least of the largest amount whose fee cap fits in what is withdrawable, the worker's day left and the server's; 0 under `minMsat`, while one is out, or when not `on` |
+| `maxMsat` | the most one withdrawal may ask now: the least of what is withdrawable (all of it), the worker's day left and the server's; 0 under `minMsat`, while one is out, or when not `on` |
 | `out` | `{ key, msat, maxFeeMsat, at, stale }`: the payout on its way |
 
 **The staff's side** (full scope, routes beside the rest, which the Workers app

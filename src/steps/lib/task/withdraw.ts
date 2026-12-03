@@ -9,8 +9,8 @@ import { workerCall } from "./_shared.js";
  * per payment, inside the server's switch, its solvency check, the minimum,
  * the day's caps and one payout on its way at a time. The page chooses only
  * the amount: where it goes is the session's (`workerCall`'s `address`), so
- * the input takes `msat` and nothing else. The worker pays the routing fee,
- * at most its cap.
+ * the input takes `msat` and nothing else. The routing fee, at most its cap, is
+ * charged to what the worker has left, and covered by the wallet past that.
  */
 export default defineStep({
   type: "task/withdraw",
@@ -18,7 +18,7 @@ export default defineStep({
   worker: true,
   description:
     "A WORKER's page withdraws what passed its hold (the kit's useWithdraw): { msat }, what they receive, sent by keysend to the Sphinx address their sign-in gave — never one the page names. " +
-    "Answers { state: settled | pending | failed, key, msat, feeMsat, maxFeeMsat, error? }: pending is on its way (task/me shows it); the fee, at most maxFeeMsat, comes off their balance. " +
+    "Answers { state: settled | pending | failed, key, msat, feeMsat, maxFeeMsat, error? }: pending is on its way (task/me shows it); the routing fee, at most maxFeeMsat, comes out of what is left of their balance, and when nothing is left (the usual withdraw-all) the wallet covers it. " +
     "A refusal is `code: sentence` — no_address (sign in with Peel), payouts_off, no_pay_credential, no_keysend, wallet_short, wallet_unavailable, below_minimum, payout_out, over_balance, over_worker_day, over_server_day (with the most they may ask now), not_here. Only an app page's own call, as its viewer.",
   input: z
     .object({

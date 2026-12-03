@@ -8,25 +8,19 @@ describe("worker words", () => {
   });
 
   it("withdraw confirmation and status copy parameterize destination by host wallet name, defaulting to Peel (EN + ES)", () => {
-    assert.equal(WORKER_WORDS.en.withdrawConfirmTitle("5,000 sats"), "Withdraw 5,000 sats?");
-    assert.equal(WORKER_WORDS.es.withdrawConfirmTitle("5,000 sats"), "¿Retirar 5,000 sats?");
+    assert.equal(WORKER_WORDS.en.withdrawConfirmTitle, "Withdraw your balance?");
+    assert.equal(WORKER_WORDS.es.withdrawConfirmTitle, "¿Retirar tu saldo?");
 
     assert.equal(
       WORKER_WORDS.en.withdrawConfirmBody("5,000 sats", "Sphinx"),
-      "This will withdraw 5,000 sats directly to your Sphinx balance.",
+      "You're withdrawing your whole balance, 5,000 sats, to your Sphinx balance. You'll receive all of it minus any routing fee, which is usually none.",
     );
-    assert.equal(
-      WORKER_WORDS.en.withdrawConfirmBody("5,000 sats"),
-      "This will withdraw 5,000 sats directly to your Peel balance.",
-    );
+    assert.match(WORKER_WORDS.en.withdrawConfirmBody("5,000 sats"), /to your Peel balance/);
     assert.equal(
       WORKER_WORDS.es.withdrawConfirmBody("5,000 sats", "Sphinx"),
-      "Esto retirará 5,000 sats directamente a tu saldo de Sphinx.",
+      "Vas a retirar todo tu saldo, 5,000 sats, a tu saldo de Sphinx. Recibirás todo menos la comisión de enrutamiento, que normalmente es ninguna.",
     );
-    assert.equal(
-      WORKER_WORDS.es.withdrawConfirmBody("5,000 sats"),
-      "Esto retirará 5,000 sats directamente a tu saldo de Peel.",
-    );
+    assert.match(WORKER_WORDS.es.withdrawConfirmBody("5,000 sats"), /saldo de Peel/);
 
     assert.equal(WORKER_WORDS.en.withdrawSent("Sphinx"), "Sent to your Sphinx balance.");
     assert.equal(WORKER_WORDS.en.withdrawSent(), "Sent to your Peel balance.");

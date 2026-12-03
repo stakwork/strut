@@ -580,7 +580,7 @@ export class MemoryLedgerStore implements LedgerStore {
     const p: Payout = { seq: this.payoutList.length + 1, key: i.key, worker: i.worker, address: i.address, msat: i.msat, maxFeeMsat: i.maxFeeMsat, state: "out", at: i.at, day };
     this.payoutList.push(p);
     this.payoutByKey.set(p.key, p);
-    this.payeeRows.get(i.worker)!.out += i.msat + i.maxFeeMsat;
+    this.payeeRows.get(i.worker)!.out += i.msat;
     return { ok: true, payout: { ...p } };
   }
 
@@ -596,8 +596,10 @@ export class MemoryLedgerStore implements LedgerStore {
     const entry = this.entry(at, "withdrawal", { msat: p.msat, feeMsat: input.feeMsat, ref: p.key, actor: p.worker, usd: input.usd, subject: "worker" });
     Object.assign(p, { state: "paid", feeMsat: input.feeMsat, ended: at, ...(input.paymentHash ? { paymentHash: input.paymentHash } : {}), ...(input.by !== undefined ? { by: input.by } : {}) });
     const payee = this.payeeRows.get(p.worker)!;
-    payee.out -= p.msat + p.maxFeeMsat;
-    payee.withdrawn += payoutChargeMsat(p, input.feeMsat);
+    // What is left once this amount has gone: the fee comes out of it, never past it.
+    const leftMsat = payee.accepted - payee.takenBack - payee.withdrawn - payee.out;
+    payee.out -= p.msat;
+    payee.withdrawn += payoutChargeMsat(p, input.feeMsat, leftMsat);
     return { payout: { ...p }, entry: { ...entry } };
   }
 
@@ -609,7 +611,7 @@ export class MemoryLedgerStore implements LedgerStore {
     if (!p) throw new LedgerError("unknown_payout", `no payout ${input.key}`);
     if (p.state !== "out") return { ...p };
     Object.assign(p, { state: "failed", why: input.why, ended: at, ...(input.by !== undefined ? { by: input.by } : {}) });
-    this.payeeRows.get(p.worker)!.out -= p.msat + p.maxFeeMsat;
+    this.payeeRows.get(p.worker)!.out -= p.msat;
     return { ...p };
   }
 

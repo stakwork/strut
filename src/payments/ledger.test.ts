@@ -802,7 +802,7 @@ for (const impl of impls) {
       assert.equal(await store.payeeEarned("ann"), 7_000_000, "restored");
       const r = await reserve(1, 4_000_000, { at: T0 + 2 * HOUR });
       assert.ok(r.ok);
-      assert.equal((await store.payeeBalance("ann", { now: T0 + 2 * HOUR })).totalMsat, 3_000_000 - defaultMaxFeeMsat(4_000_000), "the balance drops by the payout and its fee cap");
+      assert.equal((await store.payeeBalance("ann", { now: T0 + 2 * HOUR })).totalMsat, 3_000_000, "the balance drops by the payout alone: no fee is held back");
       assert.equal(await store.payeeEarned("ann"), 7_000_000, "earned does not");
     });
 
@@ -814,9 +814,9 @@ for (const impl of impls) {
       const r = await reserve(1, 1_000_000, { at: release });
       assert.ok(r.ok);
       assert.deepEqual(r.payout, { seq: 1, key: PKEY(1), worker: "ann", address: ADDR, msat: 1_000_000, maxFeeMsat: 5_000, state: "out", at: release, day: dayOf(release) });
-      // Out of the balance from the moment it is reserved: the amount and its fee cap.
-      assert.deepEqual(await store.payeeBalance("ann", { now: release }), { totalMsat: 3_995_000, heldMsat: 0, withdrawableMsat: 3_995_000 });
-      assert.deepEqual(await store.owedToWorkers({ now: release }), { owedMsat: 3_995_000, heldMsat: 0, withdrawableMsat: 3_995_000, payees: 1 });
+      // Out of the balance from the moment it is reserved: the amount, and no fee.
+      assert.deepEqual(await store.payeeBalance("ann", { now: release }), { totalMsat: 4_000_000, heldMsat: 0, withdrawableMsat: 4_000_000 });
+      assert.deepEqual(await store.owedToWorkers({ now: release }), { owedMsat: 4_000_000, heldMsat: 0, withdrawableMsat: 4_000_000, payees: 1 });
       assert.deepEqual(await store.payoutOf(PKEY(1)), r.payout);
       assert.equal(await store.payoutOf(PKEY(9)), undefined);
     });
@@ -827,7 +827,7 @@ for (const impl of impls) {
       assert.deepEqual(refused(await reserve(1, 1_000_000, { at })), ["payouts_off", 0], "the switch first, off by default");
       await store.setPayoutSettings(ON);
       assert.deepEqual(refused(await reserve(1, 999_999, { at })), ["below_minimum", 1_000_000_000]);
-      assert.deepEqual(refused(await reserve(1, 1_499_000_000, { at })), ["over_balance", 1_000_000_000], "the amount and its fee cap must fit; the day's cap is the least");
+      assert.deepEqual(refused(await reserve(1, 1_500_000_001, { at })), ["over_balance", 1_000_000_000], "the amount must fit what is withdrawable; the day's cap is the least");
       assert.deepEqual(refused(await reserve(1, 1_000_000_001, { at })), ["over_worker_day", 1_000_000_000]);
       assert.equal((await reserve(1, 750_000_000, { at })).ok, true);
       const twice = await reserve(2, 1_000_000, { at });
@@ -907,9 +907,9 @@ for (const impl of impls) {
       await earn("b", { worker: "bob", task: "t2", msat: 6_000_000, hold: HOUR });
       const at = T0 + HOUR;
       assert.ok((await reserve(1, 4_000_000, { worker: "ann", at, fee: 20_000 })).ok);
-      assert.deepEqual(await store.owedToWorkers({ now: at }), { owedMsat: 11_980_000, heldMsat: 0, withdrawableMsat: 11_980_000, payees: 2 });
+      assert.deepEqual(await store.owedToWorkers({ now: at }), { owedMsat: 12_000_000, heldMsat: 0, withdrawableMsat: 12_000_000, payees: 2 });
       assert.deepEqual(await store.payeeBalances(["ann", "bob"], { now: at }), {
-        ann: { totalMsat: 5_980_000, heldMsat: 0, withdrawableMsat: 5_980_000 },
+        ann: { totalMsat: 6_000_000, heldMsat: 0, withdrawableMsat: 6_000_000 },
         bob: { totalMsat: 6_000_000, heldMsat: 0, withdrawableMsat: 6_000_000 },
       });
       assert.deepEqual(await store.payoutsToday({ now: at, worker: "bob" }), { day: dayOf(at), paidMsat: 0, outMsat: 4_000_000, count: 1, workerMsat: 0 });
@@ -926,7 +926,7 @@ for (const impl of impls) {
       await earn("b", { worker: "bob", task: "t2", msat: 5_000_000, hold: HOUR });
       assert.ok((await reserve(2, 4_000_000, { worker: "bob", at: R })).ok);
       assert.equal((await store.takeBack({ lease: "b", why: "bad", at: R })).result, "released");
-      assert.equal((await store.payeeBalance("bob", { now: R })).totalMsat, 5_000_000 - 4_020_000, "counted once");
+      assert.equal((await store.payeeBalance("bob", { now: R })).totalMsat, 5_000_000 - 4_000_000, "counted once");
       // A restore just before the release: held again, then withdrawable — once.
       await earn("c", { worker: "eve", task: "t3", msat: 5_000_000, hold: HOUR });
       await store.takeBack({ lease: "c", why: "review: bad", at: R - 2 });
@@ -934,7 +934,7 @@ for (const impl of impls) {
       assert.ok((await reserve(3, 4_000_000, { worker: "eve", at: R })).ok);
       assert.equal((await store.restore({ lease: "c", at: R })).result, "none");
       assert.equal((await store.takeBack({ lease: "c", why: "late", at: R })).result, "released");
-      assert.deepEqual(await store.owedToWorkers({ now: R }), { owedMsat: 2 * 980_000, heldMsat: 0, withdrawableMsat: 2 * 980_000, payees: 2 });
+      assert.deepEqual(await store.owedToWorkers({ now: R }), { owedMsat: 2 * 1_000_000, heldMsat: 0, withdrawableMsat: 2 * 1_000_000, payees: 2 });
     });
 
     it("one payout on its way per worker: twenty reserves at once, one is out", async () => {
@@ -966,14 +966,27 @@ for (const impl of impls) {
       assert.deepEqual(await store.payoutsToday({ now: at + DAY }), { day: dayOf(at + DAY), paidMsat: 0, outMsat: 0, count: 0 });
     });
 
-    it("payoutMaxMsat: the largest amount whose fee cap fits, under both days' caps; 0 under the minimum", () => {
-      const max = payoutMaxMsat({ withdrawableMsat: 1_005_000, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000 });
-      assert.equal(max, 1_000_000);
-      assert.ok(max + defaultMaxFeeMsat(max) <= 1_005_000 && max + 1 + defaultMaxFeeMsat(max + 1) > 1_005_000);
-      const big = payoutMaxMsat({ withdrawableMsat: 300_000_000, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 0 });
-      assert.ok(big + defaultMaxFeeMsat(big) <= 300_000_000 && big + 1 + defaultMaxFeeMsat(big + 1) > 300_000_000);
+    it("payoutMaxMsat: everything withdrawable, under both days' caps; 0 under the minimum", () => {
+      assert.equal(payoutMaxMsat({ withdrawableMsat: 1_005_000, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000 }), 1_005_000, "no fee is held back");
       assert.equal(payoutMaxMsat({ withdrawableMsat: 300_000_000, workerLeftMsat: 7, serverLeftMsat: 9, minMsat: 0 }), 7);
-      assert.equal(payoutMaxMsat({ withdrawableMsat: 1_004_999, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000 }), 0);
+      assert.equal(payoutMaxMsat({ withdrawableMsat: 999_999, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000 }), 0);
+    });
+
+    it("withdrawing everything: the fee comes out of what is left, never past it; the wallet covers the rest", async () => {
+      await store.setPayoutSettings(ON);
+      await earn("l1", { msat: 10_000_000, hold: HOUR });
+      const at = T0 + HOUR;
+      // All of it: nothing is left for the fee, so the worker is charged the amount alone.
+      assert.ok((await reserve(1, 10_000_000, { at, fee: 50_000 })).ok);
+      const s1 = await store.payoutSettled({ key: PKEY(1), feeMsat: 3_000, at });
+      assert.equal(s1.entry.feeMsat, 3_000, "the wallet's fee is in the books");
+      assert.deepEqual(await store.payeeBalance("ann", { now: at }), { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 });
+      // A little left: the fee takes it, up to the fee, and no more.
+      await earn("l2", { msat: 10_000_000, hold: HOUR, task: "t2", at: at });
+      const later = at + HOUR;
+      assert.ok((await reserve(2, 9_998_000, { at: later, fee: 50_000 })).ok);
+      await store.payoutSettled({ key: PKEY(2), feeMsat: 5_000, at: later });
+      assert.equal((await store.payeeBalance("ann", { now: later })).totalMsat, 0, "2 000 msat left, taken as the fee's share");
     });
 
     it("open holds: every hold no charge has freed", async () => {
@@ -1161,7 +1174,7 @@ describe("the ledger file", () => {
       await two.setPayoutSettings({ on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, by: "bo", at: T0 });
       const key = "e".repeat(64);
       assert.ok((await two.reservePayout({ key, worker: "ann", address: "a_b_1", msat: 1_000_000, maxFeeMsat: 5_000, at: T0 + 1 })).ok);
-      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 995_000);
+      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 1_000_000);
     } finally {
       await two.close();
     }
@@ -1170,7 +1183,7 @@ describe("the ledger file", () => {
     try {
       assert.equal((await three.payoutSettings()).changedBy, "bo");
       assert.deepEqual((await three.payouts({ state: "out" })).map((p) => p.worker), ["ann"]);
-      assert.equal((await three.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 995_000);
+      assert.equal((await three.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 1_000_000);
     } finally {
       await three.close();
     }
@@ -1208,7 +1221,7 @@ describe("the ledger file", () => {
         Array.from({ length: 20 }, (_, i) => (i % 2 ? one : two).reservePayout({ key: (i + 1).toString(16).padStart(64, "0"), worker: "ann", address: "a_b_1", msat: 1_000_000, maxFeeMsat: 5_000, at: T0 + 1 })),
       );
       assert.equal(results.filter((r) => r.ok).length, 1);
-      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 100_000_000 - 1_005_000);
+      assert.equal((await two.payeeBalance("ann", { now: T0 + 1 })).totalMsat, 100_000_000 - 1_000_000);
     } finally {
       await one.close();
       await two.close();
