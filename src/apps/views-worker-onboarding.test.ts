@@ -85,6 +85,11 @@ describe("worker onboarding pure logic", () => {
     assert.equal(fallback.practice, false);
     assert.equal(fallback.total, 5);
 
+    // A type still practicing with nothing to practice is not a starter:
+    // `qualifying` is true while practicing, but the phase decides.
+    const emptyPractice = makeType({ name: "empty", qualifying: true, practice: { done: 0, need: 2, available: 0 } });
+    assert.equal(pickStarterType(makeInfo({ types: [emptyPractice] }), { here: "strut/tasks" }), undefined);
+
     // None eligible when all types are already qualified without practice.
     const none = pickStarterType(
       makeInfo({ types: [makeType({ phase: "qualified", practice: undefined, qualifying: false })] }),
@@ -103,7 +108,7 @@ describe("worker onboarding pure logic", () => {
     assert.equal(pad2(12), "12");
   });
 
-  it("typeStepBadge derives Learn, Practice X/Y, Test X/Y, Earning, and Locked badges", () => {
+  it("typeStepBadge derives Learn, Practice X/Y, Test X/Y and Locked badges, and none once earning", () => {
     // Unseen intro + practicing 0/3 => Learn
     assert.deepEqual(
       typeStepBadge(makeType({ intro: "Look closely.", practice: { done: 0, need: 3, available: 3 } }), en, { seenIntro: false }),
@@ -117,13 +122,10 @@ describe("worker onboarding pure logic", () => {
     // Qualifying 4/10 => Test 4/10
     assert.deepEqual(
       typeStepBadge(makeType({ phase: "qualifying", qualifying: true, qualify: { done: 4, need: 10 } }), en),
-      { label: "Test 4/10", tone: "accent" },
+      { label: "Starter 4/10", tone: "accent" },
     );
-    // Qualified => Earning
-    assert.deepEqual(
-      typeStepBadge(makeType({ phase: "qualified", qualifying: false }), en),
-      { label: "Earning", tone: "done" },
-    );
+    // Qualified => no badge: earning is the normal state
+    assert.equal(typeStepBadge(makeType({ phase: "qualified", qualifying: false }), en), undefined);
     // Locked => Locked: qualify on <Type> first
     assert.deepEqual(
       typeStepBadge(
@@ -143,21 +145,21 @@ describe("worker onboarding pure logic", () => {
         makeType({ phase: "qualifying", qualifying: true, qualify: { done: 3, need: 10 }, payOn: "ok", payMsat: 50_000 }),
         en,
       ),
-      "Test 4 of 10 · paid if right",
+      "Starter task 4 of 10",
     );
     assert.equal(
       qualifyingBannerText(
         makeType({ phase: "qualifying", qualifying: true, qualify: { done: 3, need: 10 }, payOn: undefined, payMsat: 50_000 }),
         en,
       ),
-      "Test 4 of 10",
+      "Starter task 4 of 10",
     );
     assert.equal(
       qualifyingBannerText(
         makeType({ phase: "qualifying", qualifying: true, qualify: { done: 3, need: 10 }, payOn: "ok", payMsat: 0 }),
         en,
       ),
-      "Test 4 of 10",
+      "Starter task 4 of 10",
     );
     assert.equal(qualifyingBannerText(makeType({ phase: "qualified" }), en), undefined);
     assert.equal(

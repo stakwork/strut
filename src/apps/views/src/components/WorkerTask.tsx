@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
   appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
   type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
@@ -389,6 +389,9 @@ interface Sent {
   typeIntro?: LocalText;
   /** True when the task took photo/file attachments. */
   hasAttachments?: boolean;
+  /** A qualifying test: which of how many. Its grade and pay wait for the
+   *  last one, so the sent screen shows neither. */
+  test?: { n: number; of: number };
 }
 
 /** Local state for the clean first-time user onboarding shell. Held in state
@@ -561,7 +564,11 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     }
     const answeredType = held?.type ?? (typeof working === "string" ? working : undefined);
     const typeInfo = answeredType ? me.data?.types.find((t) => t.name === answeredType) : undefined;
-    const isPractice = Boolean(held?.practice || result.practice || practiceMode);
+    // What the server says, not the mode asked for: a check served in practice
+    // mode is still a check, and must not read as a missed practice.
+    const isPractice = Boolean(held?.practice || result.practice);
+    // While qualifying, every task served is a test: count this one in.
+    const q = !isPractice && typeInfo?.phase === "qualifying" ? typeInfo.qualify : undefined;
     setSent({
       ...(held ? { lease: held.lease } : {}),
       ...(answeredType ? { type: answeredType } : {}),
@@ -574,6 +581,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
       ...(isPractice ? { isPractice: true } : {}),
       ...(typeInfo?.intro ? { typeIntro: typeInfo.intro } : {}),
       ...(held?.attachments ? { hasAttachments: true } : {}),
+      ...(q && q.need > 0 ? { test: { n: Math.min(q.done + 1, q.need), of: q.need } } : {}),
     });
     if (onboarding) {
       setOnboarding((prev) => (prev ? { ...prev, done: prev.done + 1, stage: "result" } : null));
@@ -621,7 +629,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     const starterType = me.data?.types.find((t) => t.name === onboarding.type);
     const { segments, filled, current } = onboardingSegments(onboarding.total, onboarding.stage, onboarding.done);
     const sequenceDone = onboarding.done >= onboarding.total;
-    const canQualifyNext = Boolean(starterType && (starterType.phase === "qualifying" || starterType.qualifying));
+    const canQualifyNext = starterType?.phase === "qualifying";
     const stepKicker =
       onboarding.stage === "welcome"
         ? `${title.toUpperCase()} / 01`
@@ -636,7 +644,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
 
     let stageBody: ReactNode;
     if (onboarding.stage === "welcome") {
-      const subline = localText(starterType?.intro, locale) || w.onboardingSubline;
+      const subline = w.onboardingSubline;
       stageBody = (
         <OnboardingWelcome
           kicker={stepKicker}
@@ -689,7 +697,15 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
         />
       );
     } else {
-      stageBody = <Screen icon={<Loader2 className="size-10 animate-spin" />} heading={w.oneMoment} />;
+      // No task in hand (none ready, or not let in): say so, with the way out.
+      stageBody = (
+        <Screen
+          icon={<Loader2 className="size-10 animate-spin [animation-duration:2.4s]" />}
+          heading={w.looking}
+          text={w.noTasksNow}
+          bar={<BackBar onBack={home} />}
+        />
+      );
     }
 
     return (
@@ -760,7 +776,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   } else if (sent) {
     if (sent.isPractice || sent.practice) {
       const needPractice = activeType?.phase === "practicing" && (activeType.practice?.done ?? 0) < (activeType.practice?.need ?? 0);
-      const canQualify = Boolean(activeType && (activeType.phase === "qualifying" || activeType.qualifying) && !needPractice);
+      const canQualify = activeType?.phase === "qualifying" && !needPractice;
       const hasMorePractice = (activeType?.practice?.available ?? 0) > 0;
       body = (
         <PracticeResultScreen
@@ -1577,18 +1593,21 @@ function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon:
  *  as given, and Next task. */
 function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean; onNext: () => void; onHome: () => void }) {
   const w = useWorkerWords();
+  const fmt = useFormats();
   const rows = answerRows(sent.answer, sent.schema, w);
   const urls = useObjectUrls(sent.photos);
+  const test = sent.test;
+  const more = test ? test.n < test.of && next : next;
   return (
     <Screen
-      tone="done"
-      icon={<Check className="size-10" strokeWidth={2.5} />}
-      heading={w.thanks}
-      text={sent.msat > 0 ? (sent.onOk ? w.earnedOnOk : w.earnedHeld) : w.answerIn}
+      tone={test ? "accent" : "done"}
+      icon={test ? <Send className="size-9" strokeWidth={2} /> : <Check className="size-10" strokeWidth={2.5} />}
+      heading={test ? w.testSent(test.n, test.of) : w.thanks}
+      {...(test ? {} : { text: sent.msat > 0 ? (sent.onOk ? w.earnedOnOk : w.earnedHeld) : w.answerIn })}
       bar={
         <div className="flex flex-col gap-2">
-          <Button className={cn("h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={next ? onNext : onHome}>
-            {next ? (
+          <Button className={cn("h-12 w-full rounded-xl text-base font-semibold", ACCENT_BUTTON)} onClick={more ? onNext : onHome}>
+            {more ? (
               <>
                 {w.nextTask} <span aria-hidden>→</span>
               </>
@@ -1596,7 +1615,7 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
               w.done
             )}
           </Button>
-          {next && (
+          {more && (
             <Button variant="ghost" className="h-10 w-full rounded-xl text-sm text-muted-foreground" onClick={onHome}>
               {w.backToWork}
             </Button>
@@ -1604,7 +1623,12 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
         </div>
       }
     >
-      {sent.msat > 0 && (
+      {test && sent.msat > 0 && (
+        <p className="relative inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground tabular-nums">
+          <Zap className="size-4 text-brand" /> {w.testPay(fmt.sats(sent.msat))}
+        </p>
+      )}
+      {!test && sent.msat > 0 && (
         <div className="relative mt-2 flex w-full flex-col items-center gap-2">
           <PayPill msat={sent.msat} earned big className="justify-center" />
           <span className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[13px] font-medium text-muted-foreground">

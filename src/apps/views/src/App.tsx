@@ -664,7 +664,10 @@ function WorkerTaskDemo() {
         {kind === "dashboard" ? (
           <WorkHome onStart={() => {}} />
         ) : (
-          <WorkerTask key={kind} task={WORKER_TASKS[kind]} submit={async (answer, files) => setSent({ answer, files: (files ?? []).map((f) => f.name) })} skip={async () => setSent("skipped")} />
+          <WorkerTask key={kind} task={WORKER_TASKS[kind]} submit={async (answer, files) => {
+            setSent({ answer, files: (files ?? []).map((f) => f.name) });
+            return { ok: true };
+          }} skip={async () => setSent("skipped")} />
         )}
       </div>
       {sent !== null && <pre className="rounded bg-muted p-2 text-xs">{JSON.stringify(sent, null, 2)}</pre>}

@@ -44,7 +44,8 @@ export function pickStarterType(
       total: Math.max(1, withPractice.practice?.need || 1),
     };
   }
-  const withQualify = eligible.find((t) => t.phase === "qualifying" || t.qualifying);
+  // By phase alone: `qualifying` is also true while practicing.
+  const withQualify = eligible.find((t) => t.phase === "qualifying");
   if (withQualify) {
     return {
       type: withQualify,
@@ -82,7 +83,7 @@ export function pad2(n: number): string {
  *  `intro`, `practice`, and `qualify`. */
 export function typeStepBadge(
   type: WorkerType,
-  w: Pick<WorkerWords, "stepLearn" | "stepPractice" | "stepPracticeOpen" | "stepTest" | "stepTesting" | "stepEarning" | "stepLocked">,
+  w: Pick<WorkerWords, "stepLearn" | "stepPractice" | "stepPracticeOpen" | "stepTest" | "stepTesting" | "stepLocked">,
   opts?: { seenIntro?: boolean; labelOfType?: (name: string, title?: LocalText) => string },
 ): StepBadge | undefined {
   if (type.locked) {
@@ -106,22 +107,21 @@ export function typeStepBadge(
       }
       return { label: w.stepTesting, tone: "accent" };
     case "qualified":
-      return { label: w.stepEarning, tone: "done" };
+      // Earning is the normal state: no badge, so the ones that remain mean a step to take.
+      return undefined;
   }
 }
 
 /** Banner line shown on the task screen while qualifying. */
 export function qualifyingBannerText(
   type: WorkerType | undefined,
-  w: Pick<WorkerWords, "qualifyingProgress" | "qualifyingPaidIfRight" | "qualifyingGeneric">,
+  w: Pick<WorkerWords, "qualifyingProgress" | "qualifyingGeneric">,
 ): string | undefined {
   if (!type || (type.phase !== "qualifying" && type.phase !== "waiting")) return undefined;
   const need = type.qualify?.need ?? 0;
   if (need > 0) {
     const current = Math.min((type.qualify?.done ?? 0) + 1, need);
-    return type.payOn === "ok" && type.payMsat > 0
-      ? w.qualifyingPaidIfRight(current, need)
-      : w.qualifyingProgress(current, need);
+    return w.qualifyingProgress(current, need);
   }
   return w.qualifyingGeneric;
 }
