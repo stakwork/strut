@@ -6565,6 +6565,9 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 .share-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .share-card-foot .auto-hint { flex: 1; margin: 0; }
 .share-card-actions { display: inline-flex; align-items: center; gap: var(--sp-2); }
+/* An app's own domain: the label and its box on one line. */
+.share-domain { display: flex; align-items: center; gap: var(--sp-2); font-size: 12px; }
+.share-domain input { flex: 1; min-width: 0; box-sizing: border-box; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--surface-2); color: var(--text); font: inherit; font-size: 12px; }
 
 /* What a card allows: chips that are checkboxes. */
 .share-toggles { display: flex; flex-wrap: wrap; gap: 6px; }

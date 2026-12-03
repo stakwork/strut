@@ -22,11 +22,13 @@ import {
   sameRecord,
   setAttachments,
   setBox,
+  setDomains,
   setPrice,
   setResults,
   setSignIn,
   setVisitorKey,
   setVisitorLimit,
+  shownDomains,
   shownNumber,
   SIGN_IN_METHODS,
   typedNumber,
@@ -112,6 +114,31 @@ function Cascade(props: { needs: api.PublicViewNeeds; onAdd: (checked: Set<strin
         <button class="btn" onClick={props.onCancel}>Cancel</button>
       </div>
     </div>
+  );
+}
+
+/** An app's Domain box over the draft's list. It keeps the text typed
+ *  ("a.com, ") while that reads as the list: shown from the list alone, the
+ *  comma was gone the moment it was typed. Leaving the box shows the list
+ *  as it will be saved (a pasted address is its host by then). */
+function DomainBox(props: { domains: string[] | undefined; onText: (text: string) => void }) {
+  const [text, setText] = useState((props.domains ?? []).join(", "));
+  return (
+    <input
+      type="text"
+      inputMode="url"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck={false}
+      value={shownDomains(text, props.domains)}
+      placeholder="example.com"
+      onInput={(e) => {
+        const typed = (e.target as HTMLInputElement).value;
+        setText(typed);
+        props.onText(typed);
+      }}
+      onBlur={() => setText((props.domains ?? []).join(", "))}
+    />
   );
 }
 
@@ -508,6 +535,11 @@ export function PublicViewPanel(props: { onDirty?: (dirty: boolean) => void }) {
                   <span class="share-card-name">{a.name} {gone(`app:${a.name}`)}</span>
                   <button type="button" class="share-card-x" title="Stop sharing it" aria-label={`Stop sharing ${a.name}`} onClick={() => edit((r) => { r.apps = r.apps.filter((x) => x.name !== a.name); })}><CloseIcon size={12} /></button>
                 </div>
+                <label class="share-domain">
+                  <span>Domain</span>
+                  <DomainBox domains={a.domains} onText={(text) => setDraft(setDomains(draft, a.name, text))} />
+                </label>
+                {!!a.domains?.length && <div class="auto-hint">Point its DNS at the same address as {location.hostname}.</div>}
                 <div class="share-card-foot">
                   <span class="auto-hint">Reads: {a.reads?.length ? a.reads.join(", ") : "runs and the graph only"}</span>
                   {!missing.has(`app:${a.name}`) && saved.surface.apps.some((x) => x.name === a.name) && (

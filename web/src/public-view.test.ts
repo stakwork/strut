@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { boxesOf, capNote, DAILY_CAP_SHARE, checkedOf, emptyRecord, mergeNeeds, needsTick, removeRow, reserveUsd, rowsOf, runHints, setAttachments, setBox, setPrice, setResults, setSignIn, setVisitorKey, setVisitorLimit, shownNumber, DEFAULT_SIGN_IN, visitorsOf, SIGN_IN_METHODS, typedNumber, usd, visitorAppLink, VISITOR_DEFAULT_LIMITS } from "./public-view.js";
+import { boxesOf, capNote, DAILY_CAP_SHARE, checkedOf, emptyRecord, mergeNeeds, needsTick, removeRow, reserveUsd, rowsOf, runHints, setAttachments, setBox, setDomains, setPrice, setResults, setSignIn, setVisitorKey, setVisitorLimit, shownDomains, shownNumber, typedDomains, DEFAULT_SIGN_IN, visitorsOf, SIGN_IN_METHODS, typedNumber, usd, visitorAppLink, VISITOR_DEFAULT_LIMITS } from "./public-view.js";
 import { DAILY_CAP_SHARE as SERVER_DAILY_CAP_SHARE } from "../../src/public-runnable.js";
 import { DEFAULT_SIGN_IN as SERVER_DEFAULT_SIGN_IN, normalizeSurface, VISITOR_METHOD_NAMES } from "../../src/public-surface.js";
 import { DEFAULT_VISITOR_LIMITS } from "../../src/visitors.js";
@@ -214,5 +214,30 @@ describe("the Public view tab's sign-in (plans/app-repos.md §5)", () => {
     const row = { kind: "workflow" as const, name: "w" };
     assert.deepEqual(setBox(rec, row, "definition", true).visitors, { signIn: ["sphinx", "key", "lnurl"] });
     assert.deepEqual(removeRow(setBox(rec, row, "run", true), row).visitors, { signIn: ["sphinx", "key", "lnurl"] });
+  });
+});
+
+describe("an app's own domain", () => {
+  it("reads the names typed: commas or spaces, any case, a pasted address cut to its host, each once", () => {
+    assert.deepEqual(typedDomains("example.com"), ["example.com"]);
+    assert.deepEqual(typedDomains(" Example.com,  www.example.com "), ["example.com", "www.example.com"]);
+    assert.deepEqual(typedDomains("https://example.com/path?x=1 example.com:443"), ["example.com"]);
+    assert.deepEqual(typedDomains(" , "), []);
+  });
+
+  it("sets them on the one app, in the order the server keeps; an empty box is none", () => {
+    const start = { ...emptyRecord(), apps: [{ name: "a", reads: ["x/read"] }, { name: "b" }] };
+    const rec = setDomains(start, "a", "example.com, www.example.com");
+    assert.deepEqual(rec.apps, [{ name: "a", reads: ["x/read"], domains: ["example.com", "www.example.com"] }, { name: "b" }]);
+    // What the tab sends is what the server keeps, key for key: Save leaves nothing to save.
+    assert.equal(JSON.stringify(normalizeSurface(rec)), JSON.stringify(rec));
+    assert.deepEqual(setDomains(rec, "a", ""), start);
+  });
+
+  it("the box keeps the text typed while it reads as the list, and shows the list after a change from outside", () => {
+    assert.equal(shownDomains("example.com, ", ["example.com"]), "example.com, ");
+    assert.equal(shownDomains("Example.com", ["example.com"]), "Example.com");
+    assert.equal(shownDomains("example.com", undefined), "", "discarded");
+    assert.equal(shownDomains("", ["example.com", "www.example.com"]), "example.com, www.example.com", "loaded");
   });
 });
