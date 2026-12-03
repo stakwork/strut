@@ -286,7 +286,8 @@ What it does, each time it runs:
 Refused, before any task is made: in a stranger's public run and in a run
 another strut launched with no person's credential (the trees createStrut
 marks `noRemoteSpend`, as `remote/*` spending is), and as an agent's tool
-(§2.2).
+(§2.2). Since 2026-12-03 a public run its launcher PAID for asks
+(`plans/visitor-tasks.md`); a free one is still refused.
 
 A second form, `to:` a named person with an inline `message` and `answer`
 schema, is an approval inside a workflow. It uses the same store and the
@@ -3606,7 +3607,9 @@ directory, so past one process the answer is another strut.
   (§5.6.7 c).
 - Other things that park: a timer, a proposal awaited in a run, a wait on
   another strut's run.
-- `human` in a public run.
+- ~~`human` in a public run.~~ Built 2026-12-03 for a PRICED public run
+  (`plans/visitor-tasks.md`): its launcher pays the people it asks, out of
+  what the run set aside. A free one still asks nobody.
 
 **Open**
 
@@ -3678,7 +3681,9 @@ merged.
 
 - **The app's own SQLite as the store.** §4.1.
 - **A priced public run as how the client pays.** It answered a question
-  that does not exist on the client's Stadeum (ruling 2).
+  that does not exist on the client's Stadeum (ruling 2). Taken up
+  2026-12-03 for a creator with no Stadeum of their own
+  (`plans/visitor-tasks.md`).
 - **A served box per task type.** No Jamie, and changes only by a git
   push. Another strut is for when one process is not enough.
 - **Paying per task as it is accepted.** It works on one mixer, but a

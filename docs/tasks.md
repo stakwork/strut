@@ -283,6 +283,30 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   { input? }` launches the workflow as the admin, with the items ticked or
   its defaults. `staff/round-items` and `staff/send-round` are those two
   for the Workers app.
+- **Tasks a stranger pays for** (`plans/visitor-tasks.md`; `funds` on the
+  task service's deps, `paidPublicRun` and `endPublicRun` in createStrut,
+  `src/public-runs.ts`, `src/public-tasks.test.ts`). A person with no
+  account posts a task by launching a PRICED workflow anyone may run whose
+  steps include `human`: their payment is their own credit, the launch sets
+  its budget aside from it, and the tasks are made out of that. Staff make
+  each kind once (a task type and such a workflow); a visitor only fills it
+  in. `ensure` still refuses a stranger's FREE public run, a run a public
+  run started and a peer's launch with no person's credential (`refusal`);
+  for a paid one it asks `funds.paid`, then holds the run to what is
+  charged for: one worker a task (`copies` above 1 is `refused:` — answers
+  to a task that then expired would be paid with nothing returned), never
+  a type with `payOn: "ok"` (its pay is booked after the step returned),
+  and the type's pay, in dollars at the rate now, counted against the run's
+  cap by `funds.fund` last, after every other check (an unreadable rate
+  refuses). The count is made once a task: a wake's replay finds the task
+  by its key before any of this. So each creator's budget pays only that
+  creator's tasks, and a run never owes its workers more than it set aside.
+  The run waits as any run does and is charged at its end for every answer
+  that was paid; a run that fails or is cancelled has its open tasks
+  cancelled first. What a template looks like, and what is left out (a
+  reward the creator sets, the creator's own review, tasks by place,
+  answers shown as they arrive), is in the plan and docs/public.md
+  (`src/public-runs.ts`).
 - **Standing task types** (`plans/human-steps.md` §5.7, item 9, ruling 13;
   `standing` on the type, `pickUp` and `launchStanding` in tasks.ts,
   `takeStanding` in the store, `standing.ts`). For work a worker starts: a

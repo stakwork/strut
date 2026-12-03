@@ -602,6 +602,32 @@ every server has one, `strut/tasks`. How to build another, and what the
 person decides first, is on the `Worker Tasks` page under `Workflow
 Builder`, where this server has one.
 
+## Tasks a visitor pays for
+
+A person with no account can post work for this server's workers and pay
+for it themselves. It is three things a person here makes once:
+
+- a TASK TYPE the workers answer (its form, its pay, its check);
+- a workflow anyone may RUN, PRICED and with a per-run cap, whose `human`
+  steps make the tasks: its `input:` is what the visitor fills in, and one
+  number field of it is the visitor's BUDGET in dollars, named on its
+  runnable entry (`budget: "<field>"`), so the invoice follows what each
+  visitor asks for;
+- a public app that grants that workflow: a form, `useLaunch`, and the
+  visitor's own runs with `useRuns` and `useRun`.
+
+The server holds each run to what its visitor paid: a task whose pay would
+pass the budget is refused, so write the page to send a budget that covers
+the answers it asks for. Such a run asks one worker a task (several
+answers are a `foreach` over a count, each a task) and a type that pays
+when the answer is accepted. Put the `human` step in a subflow whose last
+step packs what the visitor is shown (the answer and its files, never
+`by`), with an `onError` on the `human` step for a task nobody took; a
+`foreach` body's own `options` are not read. Declare the workers' files in
+the output's `artifacts` so the page may show them. The run reads
+`waiting` until its tasks are answered, which may be days: say so on the
+page. A free public run cannot ask a person.
+
 ## The assistant
 
 An app whose chat should be the person's ASSISTANT — the one that starts

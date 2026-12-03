@@ -37,7 +37,7 @@ import { zodToFields } from "./ai/schemaHelpers.js";
 import { resolveModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
-import { RunController, runLineage } from "./run-control.js";
+import { RunController, runLineage, type RunControl } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { inviteOf, principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
@@ -47,7 +47,8 @@ import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapab
 import { PAYMENTS_FILE } from "./payments/settings.js";
 import { createPayments, type Payments } from "./payments/wallet.js";
 import type { LightningCapability } from "./payments/lightning.js";
-import type { RateSource } from "./payments/rate.js";
+import { usdForMsat, type RateSource } from "./payments/rate.js";
+import { TASK_LIST_MAX } from "./tasks/task-store.js";
 import { walletRoutes } from "./payments/wallet-routes.js";
 import { earningsRoutes } from "./payments/earnings-routes.js";
 import { taskRoutes } from "./tasks/routes.js";
@@ -69,7 +70,7 @@ import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
 import type { Payer } from "./payments/payer.js";
-import { ledgerPath, openLedger, priceOf, type LedgerStore } from "./payments/ledger.js";
+import { ledgerPath, openLedger, priceOf, usdToMicros, type LedgerStore } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { taskAppProblem } from "./tasks/answer-schema.js";
 import { createTaskTypes } from "./tasks/set-type.js";
@@ -1966,17 +1967,44 @@ export async function createStrut<TServices = unknown>(
     const payer = owner ? undefined : await standingPayer(workflow);
     launchDetached(await workspace.getWorkflow(workflow), { runId, input }, payer ? { principal: payer } : undefined);
   };
+  /** A public run really ended: charged, then let go (src/public-runs.ts).
+   *  First, a task of it still open is closed (plans/visitor-tasks.md §4):
+   *  the charge is the pay its `human` steps returned, so an answer that
+   *  came after it would be paid by nobody. Only a run that failed or was
+   *  cancelled has one. */
+  const endPublicRun = async (workflow: string, runId: string): Promise<void> => {
+    await tasks.cancelRun(workflow, runId).catch((err) => console.error(`[public-runs] closing the open tasks of ${workflow}/${runId} failed:`, err));
+    await publicRuns.ended(workflow, runId);
+  };
+  /** The public run `control` is a step of, when its launcher paid for it:
+   *  the run itself, never one it started (those have no entry of their own
+   *  in src/public-runs.ts, so they ask nobody). */
+  const paidPublicRun = (control: RunControl | undefined): RunController | undefined => {
+    const own = runLineage(control)[0];
+    return own && publicRuns.paid(own.workflow, own.runId) ? own : undefined;
+  };
   const tasks = createTasks({
     open: () => (store instanceof MemoryRunStore ? Promise.resolve(memoryTaskStores()) : openTaskStores({ dataDir })),
     exists: () => !(store instanceof MemoryRunStore) && existsSync(tasksPath(dataDir)),
     // A run that may not ask a person (plans/human-steps.md §3): the trees
     // that never spend credit bought here either — a stranger's public run,
     // a run a peer launched with no person's credential, the runs either
-    // started. A task is work someone is paid for.
+    // started. A task is work someone is paid for. The one exception is a
+    // public run its launcher PAID for (plans/visitor-tasks.md §3): it asks
+    // out of what it set aside, which `funds` holds its tasks' pay to.
     refusal: (control) =>
-      runLineage(control).some((c) => noRemoteSpend.has(c))
-        ? "a stranger's public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3)"
+      runLineage(control).some((c) => noRemoteSpend.has(c)) && !paidPublicRun(control)
+        ? "a stranger's free public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3, plans/visitor-tasks.md §3)"
         : undefined,
+    funds: {
+      paid: (control) => !!paidPublicRun(control),
+      fund: async (control, usd) => {
+        const run = paidPublicRun(control);
+        if (!run) return "this run set nothing aside to pay a person with";
+        const funded = await publicRuns.fund(run.workflow, run.runId, usdToMicros(usd));
+        return funded.ok ? undefined : funded.why;
+      },
+    },
     // `task/file` (plans/human-steps.md §5.5): one of a task's files, read
     // where its run's files are, as `run/files` reads a run's — a test
     // instance's from its test's copy, through the same `fileResult`, so a
@@ -2134,9 +2162,26 @@ export async function createStrut<TServices = unknown>(
   // ledger, so a restart charges it; memory where the run store is.
   const publicRunsMax = opts.publicRuns?.maxInFlight ?? publicRunsMaxFromEnv(bootEnv()["STRUT_PUBLIC_RUNS_MAX"]);
   if (!Number.isInteger(publicRunsMax) || publicRunsMax < 1) throw new Error(`publicRuns.maxInFlight must be a whole number of runs, 1 or more — got ${publicRunsMax}`);
+  /** The pay of a run's answered tasks that no `human` step returned as its
+   *  cost (plans/visitor-tasks.md §4), in dollars at the rate now: the run
+   *  ended before its wake replayed them (a cancel right after an answer),
+   *  or the rate could not be read when one returned. */
+  const unreturnedPayUsd = async (workflow: string, runId: string): Promise<number> => {
+    const answered = await tasks.capability.list({ workflow, runId, status: "settled", limit: TASK_LIST_MAX });
+    if (!answered.length) return 0;
+    const counted = new Set<string>();
+    for (const e of await store.getRunEvents(workflow, runId)) if (e.type === "step.end" && (e.cost ?? 0) > 0) counted.add(e.path);
+    let msat = 0;
+    for (const t of answered) {
+      if (counted.has(t.path)) continue;
+      for (const l of t.leases) if (l.status === "submitted") msat += l.payMsat ?? 0;
+    }
+    return msat ? usdForMsat(msat, await payments.rate.read()) : 0;
+  };
   const publicRuns = createPublicRuns({
     ledger,
     store,
+    unreturned: unreturnedPayUsd,
     ...(store instanceof MemoryRunStore ? {} : { file: publicRunsPath(dataDir) }),
     maxInFlight: publicRunsMax,
     // A priced run whose entry was lost is charged at its item's price now.
@@ -3951,7 +3996,7 @@ export async function createStrut<TServices = unknown>(
       ...(typeof session === "string" ? { session } : {}),
     }));
     if (url) postRunCallback(url, name, res, Date.now() - durationMs, start?.job, start?.startedBy, wake);
-    if (start?.origin === "public") await publicRuns.ended(name, runId);
+    if (start?.origin === "public") await endPublicRun(name, runId);
     return url;
   };
 
@@ -9000,11 +9045,16 @@ export async function createStrut<TServices = unknown>(
       )
       .then(async (res) => {
         // A PARKED run is not over (src/park.ts): nothing is charged, woken
-        // or posted until it really ends, after the wake that resumes it.
-        if (res.status === "waiting") return res;
+        // or posted until it really ends, after the wake that resumes it. A
+        // public one holds no slot in flight while it waits
+        // (plans/visitor-tasks.md §4).
+        if (res.status === "waiting") {
+          if (isPublic) publicRuns.parked(flow.name, runId);
+          return res;
+        }
         // A public run is charged when it ends (src/public-runs.ts): its
         // cost into the ledger's `daily`, which the daily cap reads.
-        if (isPublic) await publicRuns.ended(flow.name, runId);
+        if (isPublic) await endPublicRun(flow.name, runId);
         return res;
       })
       .then(async (res) => {

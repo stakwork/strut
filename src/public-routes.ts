@@ -681,8 +681,11 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const launcherBody = async (name: string, runId: string, open: OpenRun["open"], waitS: number): Promise<Record<string, unknown>> => {
     const runs = deps.launches!.runs;
     const deadline = Date.now() + 1000 * Math.min(PUBLIC_RUN_WAIT_MAX_S, Number.isFinite(waitS) && waitS > 0 ? waitS : 0);
+    // A run that waits for a person (plans/visitor-tasks.md §4) has a
+    // summary and is not over: it reads as `waiting`, never as ended.
+    const over = (s: { status?: unknown } | null | undefined): boolean => !!s && s.status !== "waiting";
     let summary = await store.getRunSummary(name, runId);
-    while (!summary && Date.now() < deadline) {
+    while (!over(summary) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 250));
       summary = await store.getRunSummary(name, runId);
     }
@@ -690,9 +693,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // while (it is tried again) — then the run reads as ended with its charge
     // pending, never as a run still going.
     const chargeBy = Math.min(deadline, Date.now() + LAUNCHER_CHARGE_WAIT_MS);
-    while (summary && runs.pending(name, runId) && Date.now() < chargeBy) await new Promise((r) => setTimeout(r, 100));
-    const ended = !!summary && !runs.pending(name, runId);
-    const chargePending = !!summary && !ended;
+    while (over(summary) && runs.pending(name, runId) && Date.now() < chargeBy) await new Promise((r) => setTimeout(r, 100));
+    const ended = over(summary) && !runs.pending(name, runId);
+    const chargePending = over(summary) && !ended;
     const charged = ended ? await runs.charged(name, runId).catch(() => undefined) : undefined;
     let base: Record<string, unknown>;
     if (summary) base = { ...summary };
@@ -851,11 +854,22 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const disabled = await launches.disabled(name);
     if (disabled) return refuse(409, disabled);
 
+    // The LAUNCHER's budget (plans/visitor-tasks.md §3): an item that names
+    // a field of its input as one runs under that many dollars, at most its
+    // own cap — so what is set aside, and the invoice, follow the launch.
+    let sized = item;
+    if (item.budget !== undefined) {
+      const b = (parsed.data as Record<string, unknown> | null | undefined)?.[item.budget];
+      if (typeof b !== "number" || !Number.isFinite(b) || b <= 0) return refuse(400, `input: ${item.budget}: this run's budget in dollars, a number above 0`);
+      if (item.capUsd !== undefined && b > item.capUsd) return refuse(400, `input: ${item.budget}: at most ${item.capUsd} (dollars) a run of "${name}"`);
+      sized = { ...item, capUsd: b };
+    }
+
     // A priced item's credit token (§4.3 steps 1 to 3), read before the
     // caps: what it may be used for is known without the wallet, and its id
     // scopes the `key` — the same token and key are the same run.
     const priced = isPriced(item);
-    const reserve = priced ? runnableReserve(item) : 0;
+    const reserve = priced ? runnableReserve(sized) : 0;
     const credit = deps.credit;
     let presented: VerifiedToken | undefined;
     let expired = false;
@@ -879,7 +893,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // that run, before any cap counts it twice: the caller is the credit
     // token on a paid launch, else the request's own scope (the visit, for
     // a visitor's page), else the address.
-    const admitted = await launches.runs.admit(item, {
+    const admitted = await launches.runs.admit(sized, {
       ...(await launches.workflowCap(name).then((cap) => (cap !== undefined ? { workflowCapUsd: cap } : {}))),
       ...(typeof key === "string" ? { key, scope: presented ? `token:${presented.tokenId}` : (r.scope ?? (r.actor ? `actor:${r.actor}` : who)) } : {}),
     });
@@ -1095,7 +1109,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         out.push({
           ...r,
           status: summary?.status ?? deps.liveStatus(name, runId),
-          ...(summary && !charged ? { charge_pending: true } : {}),
+          ...(summary && summary.status !== "waiting" && !charged ? { charge_pending: true } : {}),
           token: publicRunToken(name, runId),
           url: `/public/workflows/${enc(name)}/runs/${enc(runId)}`,
         });

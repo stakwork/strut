@@ -519,15 +519,17 @@ interface Exec {
 /** Why `ctx.park(on)` would fail the step in one run, or undefined when
  *  something here can wake the run: a park nobody could wake would leave
  *  the run waiting for good. */
-function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "origin"> | undefined): (on: string) => string | undefined {
+function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "origin" | "credit"> | undefined): (on: string) => string | undefined {
   return (on: string) => {
     const parking = (services as { parking?: ParkingCapability } | null | undefined)?.parking;
     return parkPrefix(on) === null
       ? `"${String(on).slice(0, 80)}" is not a park target (<prefix>:<id>, the prefix lowercase letters)`
       : opts?.noPark
         ? opts.noPark
-        : opts?.origin === "public"
-          ? "a public run cannot wait"
+        : // A public run waits only when its launcher paid for it: it holds
+          // credit, set aside before it started (plans/visitor-tasks.md §2).
+          opts?.origin === "public" && !opts.credit
+          ? "a free public run cannot wait"
           : !parking
             ? "nothing on this server wakes a parked run"
             : !parking.accepts(on)

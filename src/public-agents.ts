@@ -170,7 +170,7 @@ function agentRun(view: Record<string, unknown>, base: string, workflow: string,
 
 /** A run status that means it is still going. Anything else — success,
  *  error, cancelled, stale — has ended, charged or not. */
-const IN_FLIGHT = new Set(["running", "paused", "pending", "cancelling", "pausing", "queued", "starting"]);
+const IN_FLIGHT = new Set(["running", "paused", "pending", "cancelling", "pausing", "queued", "starting", "waiting"]);
 const stillGoing = (view: Record<string, unknown>) => {
   const status = view["status"];
   return typeof status !== "string" || IN_FLIGHT.has(status);

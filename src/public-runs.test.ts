@@ -507,6 +507,67 @@ describe("public runs: the charge, once, across a restart", () => {
     }
   });
 
+  it("a paid run that waits for a person: its pay is held to its cap and kept across a restart; the boot leaves it uncharged and out of flight; its end charges it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-public-runs-wait-"));
+    try {
+      const store = new MemoryRunStore();
+      const ledger = new MemoryLedgerStore();
+      const file = publicRunsPath(dir);
+      const price = { base: 0, markup: usdToMicros(1.2) / 1_000_000 };
+      const item = { kind: "workflow" as const, name: "w", markup: 1.2, capUsd: 2 };
+      const a = createPublicRuns({ ledger: async () => ledger, store, file, maxInFlight: 1, unreturned: async () => 0.25 });
+      const free = await a.admit({ kind: "workflow", name: "free", dailyCapUsd: 5 }, {});
+      assert.equal(free.ok, true);
+      const freeId = (free as { runId: string }).runId;
+      assert.equal(a.paid("free", freeId), false, "a free run pays nobody");
+      assert.deepEqual(await a.fund("free", freeId, usdToMicros(1)), { ok: false, why: `run ${freeId} set nothing aside to pay a person with` });
+      (free as { release(): void }).release();
+
+      await ledger.firstUse({ id: "tok", paymentHash: "hash-tok", askedMsat: 5_000_000, settledMsat: 5_000_000, credit: usdToMicros(5), rate: 100_000, expires: Date.now() + 86_400_000, at: Date.now() });
+      const got = await a.admit(item, {});
+      assert.equal(got.ok, true);
+      const { runId, hold } = got as { runId: string; hold: (h: { token: string; price: typeof price; reserve: number }) => Promise<{ ok: boolean }> };
+      assert.equal((await hold({ token: "tok", price, reserve: usdToMicros(2.4) })).ok, true);
+      assert.equal(a.paid("w", runId), true);
+      // Two tasks at $1 fit a $2 cap; a third does not, and counts nothing.
+      assert.deepEqual(await a.fund("w", runId, usdToMicros(1)), { ok: true });
+      assert.deepEqual(await a.fund("w", runId, usdToMicros(1)), { ok: true });
+      const third = await a.fund("w", runId, usdToMicros(0.5));
+      assert.equal(third.ok, false);
+      assert.match((third as { why: string }).why, /this task pays \$0\.50 and the run has \$0\.00 left of the \$2\.00 it set aside/);
+      assert.equal((JSON.parse(await readFile(file, "utf-8")) as Array<{ pay: number }>)[0]!.pay, usdToMicros(2), "on file");
+
+      // It waits: no slot in flight, still on file.
+      assert.equal(a.inFlight(), 1);
+      a.parked("w", runId);
+      assert.equal(a.inFlight(), 0);
+      assert.equal(a.pending("w", runId), true);
+
+      // A restart. The run's summary says it waits: not charged, not counted.
+      store.summaries.set(`w/${runId}`, { runId, workflow: "w", status: "waiting", origin: "public" } as never);
+      store.events.set(`w/${runId}`, [ev(runId, "run.start", { origin: "public", credit: "tok" })]);
+      const b = createPublicRuns({ ledger: async () => ledger, store, file, maxInFlight: 1, unreturned: async () => 0.25 });
+      await b.load();
+      assert.deepEqual(await b.reconcile(() => false, { holds: true }), [{ workflow: "w", runId, action: "waiting" }]);
+      assert.equal(b.inFlight(), 0);
+      assert.equal(b.pending("w", runId), true);
+      assert.equal((await ledger.token("tok"))!.held, usdToMicros(2.4), "its hold is still open");
+      assert.equal((await b.fund("w", runId, 1)).ok, false, "the pay it had counted came back with the file");
+
+      // Its wake resumes it (counted again), and its end charges it: what its
+      // log spent plus the pay no step returned, by the rule.
+      await b.track("w", runId, 2, "tok");
+      assert.equal(b.inFlight(), 1);
+      putSummary(store, "w", runId, "success", 1);
+      await b.ended("w", runId);
+      assert.equal(await b.charged("w", runId), usdToMicros(1.5), "1.2 × ($1 its log spent + $0.25 of pay no step returned)");
+      assert.equal(b.inFlight(), 0);
+      assert.deepEqual(JSON.parse(await readFile(file, "utf-8")), []);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a public run cut off by a restart is resumed as a public run and charged once, for its whole cost", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-public-runs-resume-"));
     const saved = process.env["STRUT_API_KEY"];

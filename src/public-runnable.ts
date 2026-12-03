@@ -50,10 +50,14 @@ export interface RunnableDeps {
  *  workflow or the steps they run. A workflow that holds one is runnable. */
 const CONTAINER_STEPS: ReadonlySet<string> = new Set(["subflow", "loop", "foreach", "if"]);
 
-/** Steps that park the run (src/park.ts): a public run cannot wait, so one
- *  would only fail `park_refused:` (plans/human-steps.md §3). */
+/** Steps that park the run (src/park.ts). As a public TOOL one is refused:
+ *  a call answers at once. A WORKFLOW that reaches one is runnable only
+ *  priced and with a per-run cap (plans/visitor-tasks.md §1): its run waits
+ *  for a person who is paid, out of what the launcher set aside. A free
+ *  public run cannot wait (`park_refused:`, src/runner.ts). */
 const PARKING_STEPS: ReadonlySet<string> = new Set(["human"]);
-const parksWhy = "waits for a person, and a public run cannot wait (park_refused:)";
+const parksWhy = "waits for a person, and a public tool's call answers at once (park_refused:)";
+const parksFreeWhy = "asks a person, who is paid out of what the run sets aside: give it a price and a per-run cap (capUsd)";
 
 /** The ledger's subject for an item: `workflow:<name>` or `step:<type>`. */
 export const runnableSubject = (r: Pick<PublicRunnable, "kind" | "name">): string => `${r.kind}:${r.name}`;
@@ -181,8 +185,11 @@ export function stepRunnableProblem(type: string, registry: StepRegistry, patter
  *   sealed (a grader, the meta surface);
  * - a step is not one that spends or runs a shell (the app door's list:
  *   the workflow is the unit of spend), nor one of the runner's containers;
- * - neither a step nor a workflow's closure parks (`human`): a public run
- *   cannot wait, so every run would fail `park_refused:`;
+ * - a step does not park (`human`), and a workflow whose closure parks is
+ *   priced, with a per-run cap: its people are paid out of what the run
+ *   sets aside (plans/visitor-tasks.md §1), and a free one's run would only
+ *   fail `park_refused:`;
+ * - a `budget` names a number in the workflow's `input:` block;
  * - a workflow declares `input:` (a stranger's payload is checked against
  *   it, and a form is drawn from it);
  * - a markup has a per-run cap, and a priced item a wallet;
@@ -213,8 +220,13 @@ export async function runnableProblem(item: PublicRunnable, deps: RunnableDeps):
   const reached = sealedInClosure(closure, registry, patterns);
   if (reached) return `${label} reaches the sealed ${reached}`;
   const parks = [...closure.types].find((t) => PARKING_STEPS.has(t));
-  if (parks) return `${label} reaches step "${parks}", which ${parksWhy}`;
+  if (parks && (isFree(price) || item.capUsd === undefined)) return `${label} reaches step "${parks}", which ${parksFreeWhy}`;
   if (flow.inputBlock == null) return `${label} declares no input: block — a stranger's payload is checked against it, and the Run form is drawn from it`;
+  if (item.budget !== undefined) {
+    const field = flow.inputBlock[item.budget];
+    if (!field) return `${label}: budget names "${item.budget}", which its input: block does not declare`;
+    if (field.type !== "number") return `${label}: budget names "${item.budget}", which is a ${field.type} — the launcher's budget is a number, in dollars`;
+  }
   const priced = priceProblem();
   if (priced) return priced;
   if (closureCan(closure, steps, registry, deps.stepSources()).spends) {
@@ -298,8 +310,14 @@ export interface ListedRunnable {
   markup: number;
   /** The most one run may spend, in dollars; null when the item sets none. */
   capUsd: number | null;
-  /** The credit a run needs to start, in dollars: base + markup × capUsd. */
+  /** The credit a run needs to start, in dollars: base + markup × capUsd.
+   *  With `budget`, the most: a launch sets aside base + markup × the
+   *  budget it names. */
   reserve: number;
+  /** The field of `input` that is the launcher's budget in dollars, at most
+   *  `capUsd` (plans/visitor-tasks.md §3): what one launch sets aside
+   *  follows it. */
+  budget?: string;
   results: "output" | "run";
   /** A workflow whose launch may carry files (`attachments`, the chat's caps). */
   attachments?: true;
@@ -389,6 +407,7 @@ export async function listRunnable(
       reserve: microsToUsd(runnableReserve(item)),
       results: item.results ?? "output",
       ...(item.kind === "workflow" && item.attachments ? { attachments: true as const } : {}),
+      ...(item.kind === "workflow" && item.budget ? { budget: item.budget } : {}),
       input,
       recent: { days: recent.days, runs: recent.runs, average: microsToUsd(recent.average), charged: microsToUsd(recent.earned), daily: window.map((d) => perDay.get(d) ?? 0) },
       total: { runs: all?.calls ?? 0, charged: microsToUsd(all?.earned ?? 0) },
