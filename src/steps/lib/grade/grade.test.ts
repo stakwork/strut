@@ -1,5 +1,6 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -258,6 +259,35 @@ describe("grade/judge (§7.4)", () => {
     assert.match(sent.at(-1)!.prompt, /<files>\nnone\n<\/files>$/);
     assert.deepEqual(sent.at(-1)!.files, []);
   });
+
+  it("grades a test answer carrying files: passes task, expected, answer, file list, and visual file parts to the model", async () => {
+    const png = Buffer.from("89504e470d0a1a0a", "hex").toString("base64");
+    const files = [
+      { name: "receipt.png", mediaType: "image/png", data: png },
+      { name: "doc.pdf", mediaType: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64") },
+      { name: "meta.txt", mediaType: "text/plain", data: Buffer.from("hi").toString("base64") },
+    ];
+    reply = "PASS: sharp receipt photo matching expected.";
+    const r = await stepGrader({ registry: () => registry, services: () => services() })({
+      step: "grade/judge",
+      input: { answer: {}, expected: { sharp: true }, show: { ask: "Photo of the receipt." }, type: "receipts", files },
+      config: { model: JUDGE, rubric: "A sharp receipt photo." },
+      principal: "client-billing",
+      maxCostUsd: 0.05,
+      timeoutMs: 10_000,
+    });
+    assert.deepEqual(r, { supports: true, content: "sharp receipt photo matching expected." });
+    const last = sent.at(-1)!;
+    assert.match(last.system, /You grade a worker's answer to a task/);
+    assert.equal(
+      last.prompt,
+      '<rubric>\nA sharp receipt photo.\n</rubric>\n<task>\n{"ask":"Photo of the receipt."}\n</task>\n<expected>\n{"sharp":true}\n</expected>\n<answer>\n{}\n</answer>\n<files>\n1. "receipt.png" (image/png)\n2. "doc.pdf" (application/pdf)\n3. "meta.txt" (text/plain): not shown to you\n</files>',
+    );
+    assert.deepEqual(last.files, [
+      { mediaType: "image/png", filename: "receipt.png" },
+      { mediaType: "application/pdf", filename: "doc.pdf" },
+    ]);
+  });
 });
 
 // ── both ─────────────────────────────────────────────────────────────────────
@@ -370,6 +400,34 @@ describe("a test whose type grades with each, through a strut's task store", () 
       assert.deepEqual(await strut.tasks.capability.submit("erin", { lease: got.lease, answer: {}, attachments: photo, app: "workers" }), { ok: true });
       assert.equal((await json(`/tasks?type=pages`))["tasks"][0].status, "settled");
       assert.ok(auths.at(-1)!.principal === "client-billing" && auths.at(-1)!.maxCostUsd === 0.05, "billed as grading is");
+
+      // A photo test graded by grade/judge: test-instance attachments are
+      // persisted isolated from run artifacts and handed to grade/judge.
+      await json(`/tasks/types/photo-tests`, {
+        method: "PUT",
+        body: JSON.stringify({
+          app: "workers",
+          answer: { type: "object", properties: {} },
+          attachments: { max: 1, min: 1, types: ["image/*"] },
+          tests: { ...tests, grade: { step: "grade/judge", config: { model: JUDGE, rubric: "A sharp photo of the receipt." } } },
+        }),
+      });
+      const { test: photoTest } = await json(`/tasks/tests`, {
+        method: "POST",
+        body: JSON.stringify({ type: "photo-tests", show: { ask: "Photograph the receipt." }, expected: {} }),
+      });
+      await strut.tasks.capability.ensure({ type: "photo-tests", workflow: "w", runId: "r-photo-tests", path: "w/receipt", show: { ask: "Photograph the receipt." } });
+      await json(`/tasks/workers/faye/grants/photo-tests`, { method: "PUT", body: "" });
+      const testTask = (await strut.tasks.capability.next("faye", { app: "workers", type: "photo-tests" })) as WorkerTask;
+      const receipt = [{ name: "receipt.png", mediaType: "image/png", data: Buffer.from("89504e470d0a1a0a", "hex").toString("base64") }];
+      reply = "PASS: crisp photo of the receipt.";
+      assert.deepEqual(await strut.tasks.capability.submit("faye", { lease: testTask.lease, answer: {}, attachments: receipt, app: "workers" }), { ok: true });
+      await strut.tasks.grading();
+      const graded = (await json(`/tasks/tests/${photoTest.id}`))["instances"].find((i: { worker: string }) => i.worker === "faye");
+      assert.deepEqual([graded.grade, graded.note], ["pass", "crisp photo of the receipt."]);
+      assert.deepEqual(sent.at(-1)!.files, [{ mediaType: "image/png", filename: "receipt.png" }], "grade/judge received the test-instance photo");
+      assert.match(sent.at(-1)!.prompt, /<task>\n\{"ask":"Photograph the receipt\."\}\n<\/task>/);
+      assert.equal(existsSync(join(root, "ws", "artifacts", graded.task)), false, "test-instance attachment never written under run artifacts/");
     } finally {
       await strut.close();
     }

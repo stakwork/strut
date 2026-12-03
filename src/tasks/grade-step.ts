@@ -11,7 +11,7 @@
  * - No actor; the grading principal, billed as the client's model calls are.
  * - Under a time limit, then force-cancelled through its `RunController`,
  *   and the type's cost cap as `maxCostUsd`.
- * - Its input is `{ answer, expected, show, type }` — a CHECK's (§5.6.7 c)
+ * - Its input is `{ answer, expected, show, type, files? }` — a CHECK's (§5.6.7 c)
  *   `{ answer, show, type, files? }`, no expected answer, the answer's files
  *   as `{ name, mediaType, data }` with `data` base64 — and its config those
  *   keys as sole expressions (handed over unevaluated) with the rule's own
@@ -53,8 +53,9 @@ export function graderServices(bag: Record<string, unknown>): Record<string, unk
 
 export function stepGrader(o: { registry: () => StepRegistry; services: () => Record<string, unknown> }): (call: GradeCall) => Promise<GradeVerdict> {
   return async (call) => {
-    // A check (§5.6.7 c) has no expected answer and may carry files; a grade
-    // and a comparison carry no files. Only what the call has is handed over.
+    // A check (§5.6.7 c) has no expected answer and may carry files; a test
+    // grade may also carry files when the worker submitted answer attachments.
+    // Only what the call has is handed over.
     const input: Record<string, unknown> = { answer: call.input.answer, show: call.input.show, type: call.input.type };
     if ("expected" in call.input) input["expected"] = call.input.expected;
     if (call.input.files?.length) input["files"] = call.input.files;

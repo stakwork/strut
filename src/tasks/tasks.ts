@@ -138,7 +138,7 @@ import {
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing } from "./task-tests.js";
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
-import { answerAttachments, attachmentRuleOf, type AttachmentRule } from "./answer-files.js";
+import { answerAttachments, attachmentRuleOf, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
 import { levelOf, type Level } from "./levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
 import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant, type WorkerRecord, type WorkerStatus, type WorkerStore } from "./worker-store.js";
@@ -1972,9 +1972,9 @@ export function createTasks(deps: TasksDeps): TasksService {
       const problem = answerProblem(kind.answer, o.answer);
       if (problem) throw new TaskError("bad_answer", problem);
       // §5.6: the files the type takes, checked before anything is written,
-      // then saved in the task's run BEFORE it settles, so the run wakes to
-      // them. A test instance has no run: a page cannot tell it from a task,
-      // so its files are checked alike and dropped (§5.6.5).
+      // then saved BEFORE the task settles: a real task's in its run's
+      // artifacts, a test instance's in `testFiles` under the instance's own
+      // id (isolated from real run directories) so step graders can see them.
       let files: Attachment[];
       try {
         files = answerAttachments(l.type, kind.attachments, o.attachments);
@@ -1989,7 +1989,10 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (kind.check) await checked(kind, kind.check, t!, o.answer, files);
       let attachments: RunAttachment[] | undefined;
       if (files.length) {
-        if (t!.root !== "test") {
+        if (t!.root === "test") {
+          if (!deps.testFiles) throw new TaskError("bad_request", "this server keeps no test files");
+          attachments = await saveTestAnswerAttachments(deps.testFiles, t!.id, files);
+        } else {
           if (!deps.saveAttachments) throw new TaskError("bad_request", "this server keeps no files from workers");
           attachments = await deps.saveAttachments(t!, files);
         }
@@ -2496,7 +2499,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         !t.files.includes(path) &&
         (!!t.reply?.files?.some((f) => f.path === path) || (await s!.tasks.leasesOf([t.id])).some((l) => l.attachments?.some((a) => a.path === path)));
       if (!sent && !t.files.includes(path)) throw new TaskError("not_listed", `${JSON.stringify(path)} is not one of this task's files`);
-      const f = deps.file ? await deps.file(sent ? { ...t, root: "run" } : t, path) : null;
+      const f = deps.file ? await deps.file(sent ? (t.root === "test" ? { ...t, test: t.id } : { ...t, root: "run" }) : t, path) : null;
       if (!f) throw new TaskError("no_file", `${JSON.stringify(path)} is no longer there`);
       return f;
     },
@@ -2790,7 +2793,7 @@ export function createTasks(deps: TasksDeps): TasksService {
   /** The verdict on an answered instance: `equal` here, a step through
    *  `deps.grade`. A grader that cannot run, or gives no verdict, is
    *  `error`, which never moves standing (§7.4). */
-  const verdictOf = async (t: TaskRecord, test: TestRecord | undefined, kind: TaskType | undefined): Promise<{ result: GradeResult; note: string }> => {
+  const verdictOf = async (t: TaskRecord, test: TestRecord | undefined, kind: TaskType | undefined, attachments?: RunAttachment[]): Promise<{ result: GradeResult; note: string }> => {
     if (!test) return { result: "error", note: `test ${t.test} is gone` };
     const rule = test.grade ?? kind?.tests?.grade ?? DEFAULT_TEST_RULES.grade;
     if (rule === "equal") {
@@ -2801,10 +2804,20 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (problem) return { result: "error", note: problem };
     if (!deps.grade) return { result: "error", note: `this server runs no step grader (${rule.step})` };
     try {
+      let files: CheckFile[] | undefined;
+      if (attachments?.length) {
+        if (!deps.testFiles) return { result: "error", note: "this server keeps no test files" };
+        files = [];
+        for (const a of attachments) {
+          const bytes = await deps.testFiles.read(t.id, a.path);
+          if (!bytes) return { result: "error", note: `test answer attachment ${JSON.stringify(a.path)} is missing` };
+          files.push({ name: a.name, mediaType: a.mediaType, data: Buffer.from(bytes).toString("base64") });
+        }
+      }
       const v = await deps.grade({
         step: rule.step,
         ...(rule.config ? { config: rule.config } : {}),
-        input: { answer: t.answer, expected: test.expected, show: t.show, type: t.type },
+        input: { answer: t.answer, expected: test.expected, show: t.show, type: t.type, ...(files?.length ? { files } : {}) },
         ...payerOf(kind),
         maxCostUsd: kind?.tests?.gradeCapUsd ?? DEFAULT_TEST_RULES.gradeCapUsd,
         timeoutMs: deps.gradeTimeoutMs ?? GRADE_TIMEOUT_MS,
@@ -2819,12 +2832,13 @@ export function createTasks(deps: TasksDeps): TasksService {
     const s = await stores();
     const t = await s.tasks.task(id);
     if (!t || t.test === undefined || t.status !== "settled" || t.grade !== undefined) return;
-    const [test, kind] = await Promise.all([s.tasks.test(t.test), s.tasks.type(t.type)]);
-    const v = await verdictOf(t, test, kind);
+    const [test, kind, leases] = await Promise.all([s.tasks.test(t.test), s.tasks.type(t.type), s.tasks.leasesOf([id])]);
+    const worker = t.servedTo!;
+    const lease = leases.find((l) => l.worker === worker && l.status === "submitted");
+    const v = await verdictOf(t, test, kind, lease?.attachments);
     if (closing) return;
     const at = now();
     if (!(await s.tasks.grade({ task: id, grade: v.result, note: v.note, at }))) return;
-    const worker = t.servedTo!;
     if (v.result === "error") {
       const n = (errorsInARow.get(t.type) ?? 0) + 1;
       errorsInARow.set(t.type, n);
@@ -2840,12 +2854,10 @@ export function createTasks(deps: TasksDeps): TasksService {
         console.error(`[tasks] taking back the earning of failed test answer ${id}:`, err),
       );
     } else if (kind?.payOn === "ok" && deps.ledger) {
-      const answered = (await s.tasks.leasesOf([id])).find((l) => l.worker === worker && l.status === "submitted");
-      if (answered?.payMsat) await book(s, answered.id).catch((err) => console.error(`[tasks] booking lease ${answered.id}'s earning on its grade failed; the next sweep books it:`, err));
+      if (lease?.payMsat) await book(s, lease.id).catch((err) => console.error(`[tasks] booking lease ${lease.id}'s earning on its grade failed; the next sweep books it:`, err));
     }
     // §7.5: standing read after each grade; under the threshold, the grant goes.
     if (v.result !== "error" && kind?.tests) await standingCheck(s, worker, kind);
-    const lease = (await s.tasks.leasesOf([id])).find((l) => l.worker === worker && l.status === "submitted");
     const graded: GradedTest = { lease: lease?.id ?? "", task: id, test: t.test, worker, type: t.type, result: v.result, answeredAt: t.settledAt ?? at, at };
     for (const fn of gradedListeners) {
       try {
