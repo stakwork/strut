@@ -27,6 +27,13 @@ export const PLACEMENT_INTERVAL_MS = 500;
 
 const isCorner = (c: unknown): c is AccountCorner => typeof c === "string" && (ACCOUNT_CORNERS as readonly string[]).includes(c);
 
+/** Whether strut draws the widget over this app: always, unless its
+ *  version declares none (`account: { style: none }`), in which case the app
+ *  draws its own sign-out and wallet. */
+export function drawsAccount(declared?: AccountDefault | null): boolean {
+  return declared?.style !== "none";
+}
+
 /** The state before the app says anything: its declared corner (top-right)
  *  and style (`handle` starts collapsed; `pill`, the default, does not). A
  *  value this host does not know falls back to the default. */

@@ -550,7 +550,7 @@ Say where it sits by default in `app.yaml`:
 ```yaml
 account:
   corner: bottom-left   # top-left | top-right (default) | bottom-left | bottom-right
-  style: handle         # pill (default) | handle: starts collapsed, a dot
+  style: handle         # pill (default) | handle: starts collapsed, a dot | none: no widget
 ```
 
 Anything else under `account:` is a build error. At run time the page may move
@@ -558,9 +558,18 @@ or collapse it with `useAccountWidget()` (offered only where the host says so:
 `available`); `setPlacement({ corner?, collapsed? })` rejects an unknown corner.
 The host applies at most one change per 500 ms and holds the latest of the
 ones inside it, so call it on a state change, not every frame. A collapsed
-widget is a small dot that stays on screen and opens on a click: an app can
+widget is a small dot that stays on screen and opens on a click: a page can
 collapse the widget, never hide or remove it. Keep the corner you pick clear of
 the app's own controls; strut does not move the app out of the way.
+
+`style: none` is the one way to have no widget: strut draws none over the app.
+Declare it only for an app that draws its own account screen: a Sign out
+(`useVisitor().signOut`) and, where workers earn, their balance and a Withdraw
+(`useWorker`, `useWithdraw`). Without the widget those are the only ones on the
+page. It is fixed for the version, so the page cannot switch it while it runs,
+and the card that puts the app online tells the admin. strut's own sheets still
+open over the app when it asks: sign-in, the camera, and where a withdrawal
+goes.
 
 ### The camera
 

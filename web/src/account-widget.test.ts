@@ -4,8 +4,7 @@ import { formats } from "@strut/kit/folds";
 import { ACCOUNT_CORNERS } from "@strut/kit/visitor";
 import { HOST_WORDS } from "./words";
 import {
-  appIdentityOf, createPlacementController, creditOf, initialState, parsePlacement, PLACEMENT_INTERVAL_MS, serverNameOf, workerOf,
-} from "./account-widget";
+  appIdentityOf, createPlacementController, creditOf, initialState, parsePlacement, PLACEMENT_INTERVAL_MS, serverNameOf, workerOf, drawsAccount } from "./account-widget";
 
 /** A controller on a clock and timers the test drives. */
 function rig(initial = initialState()) {
@@ -35,6 +34,14 @@ describe("the account widget's default placement", () => {
     assert.deepEqual(initialState({ corner: "bottom-left", style: "pill" }), { corner: "bottom-left", collapsed: false });
     assert.deepEqual(initialState({ corner: "top-left", style: "handle" }), { corner: "top-left", collapsed: true });
     assert.deepEqual(initialState({ corner: "middle", style: "banner" }), { corner: "top-right", collapsed: false });
+  });
+
+  it("is drawn unless the version declares none: `style: none` is the app's own account screen", () => {
+    assert.equal(drawsAccount(), true);
+    assert.equal(drawsAccount(null), true);
+    assert.equal(drawsAccount({ corner: "top-left", style: "handle" }), true);
+    assert.equal(drawsAccount({ style: "banner" }), true, "a value this host does not know draws it");
+    assert.equal(drawsAccount({ style: "none" }), false);
   });
 });
 

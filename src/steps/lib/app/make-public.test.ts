@@ -92,6 +92,12 @@ describe("app/make-public: the merge and the card", () => {
       "shown: the two plain ones, and the danger (runs read whole), never folded",
     );
     assert.deepEqual(f("Who can open it"), { label: "Who can open it", value: "Anyone with the link. To use it, they sign in with their Sphinx account, in the Peel app; anyone else sees it signed out." });
+    assert.equal(f("Account button"), undefined, "nothing to say of an app strut draws its widget over");
+    assert.doesNotMatch(card.summary!, /account button/);
+    // A version that declares no account widget (`account: { style: none }`): said, never folded.
+    const own = makePublicCard({ name: "workers" }, { needs: { ...NEEDS, app: { ...NEEDS.app!, noAccount: true } }, version: "v2", live: { version: "v2", held: false }, listed: false, visitors: { signIn: ["sphinx"], set: false } });
+    assert.deepEqual(own.fields!.find((x) => x.label === "Account button"), { label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
+    assert.match(own.summary!, /It hides the account button: people sign out and withdraw in the app's own page\./);
     assert.deepEqual(f("What else they can see"), { label: "What else they can see", value: "1 workflow, 1 thing the page reads and 1 step on this server, each listed under Details." });
     assert.deepEqual(f("App"), { label: "App", value: "Workers — workers v2", detail: true });
     assert.deepEqual(f("Held at"), { label: "Held at", value: "v2: a later publish is a draft until someone makes it live", detail: true });
