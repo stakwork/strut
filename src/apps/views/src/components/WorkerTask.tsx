@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
   appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
@@ -515,8 +515,9 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   // A first-time worker (level 0, no task done) starts with the starter run
   // however they came. A kind the page was opened on (an invite's) waits:
   // first on the dashboard when the run ends, or the starter itself when it
-  // has practice of its own.
-  useEffect(() => {
+  // has practice of its own. Decided before the first paint with `task/me`'s
+  // answer, so the dashboard never shows for a frame before the welcome.
+  useLayoutEffect(() => {
     if (!signedIn || !me.data || onboardingInit.current) return;
     onboardingInit.current = true;
     if (me.data.holding) return;
