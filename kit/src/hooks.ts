@@ -910,6 +910,41 @@ export interface WorkerTask {
    *  of what media types (`image/*` a family) — `submit(answer, files)`.
    *  Absent: the task type takes none. */
   attachments?: TaskAttachmentRule;
+  /** True when this task is an unpaid, repeatable practice test. Never set
+   *  for hidden check tests or real tasks. */
+  practice?: true;
+}
+
+/** A worker's current test phase for a task type (`task/me`). */
+export type TestPhase = "practicing" | "qualifying" | "waiting" | "qualified";
+
+/** Feedback returned on `task/submit` for a practice test. */
+export interface PracticeFeedback {
+  passed?: boolean;
+  pending?: boolean;
+  expected?: unknown;
+  explain?: LocalText;
+  note?: string;
+}
+
+/** Result of `task/submit` (`useTask().submit`). */
+export interface SubmitTaskResult {
+  ok: true;
+  practice?: PracticeFeedback;
+}
+
+/** Feedback attached to a `task/history` item: graded practice tests carry
+ *  `expected` + `explain` + `note`; missed checks (`grade === "fail"`) carry
+ *  `explain` + `note` ONLY (never `expected`); passed checks remain unmarked. */
+export type WorkerHistoryFeedback =
+  | { kind: "practice"; passed: boolean; expected?: unknown; explain?: LocalText; note?: string }
+  | { kind: "check"; passed: false; explain?: LocalText; note?: string };
+
+/** Prerequisite info for a locked task type (reserved for skill-tree unlocks). */
+export interface WorkerTypeLocked {
+  type: string;
+  title?: LocalText;
+  minStanding?: number;
 }
 
 /** What files a task type takes with an answer (`WorkerTask.attachments`). */
@@ -975,6 +1010,18 @@ export interface WorkerType {
   /** Every task they get of it is a test until they qualify, so tasks
    *  arrive at once. A flag, never a score. */
   qualifying: boolean;
+  /** Current test phase for this type: `practicing`, `qualifying`, `waiting`, or `qualified`. */
+  phase?: TestPhase;
+  /** Practice progress and availability (present when `need > 0` or `available > 0`). */
+  practice?: { done: number; need: number; available: number };
+  /** Qualifying progress (present while `phase` is `qualifying` or `waiting`). */
+  qualify?: { done: number; need: number };
+  /** Short "how to do this well" intro (`TaskType.intro`). */
+  intro?: LocalText;
+  /** `ok`: an answer earns only once marked OK (`TaskType.payOn`). */
+  payOn?: "ok";
+  /** Prerequisite metadata when this open type is locked behind another type. */
+  locked?: WorkerTypeLocked;
   /** There is work of it whenever they ask: their ask makes the task.
    *  Absent from a server before the dashboard. */
   standing?: boolean;
@@ -1012,6 +1059,9 @@ export interface WorkerHistoryItem {
   group?: string;
   /** Staff's verdict on the answer: `rejected` with why is what to fix. */
   review?: { verdict: "ok" | "rejected"; why?: string; at: number };
+  /** Practice result (with expected answer & explain) or missed hidden check
+   *  feedback (explain/note only, never expected). */
+  feedback?: WorkerHistoryFeedback;
 }
 
 /** One of the viewer's groups (`useTaskHistory({ groups: true })`): their
@@ -1056,6 +1106,9 @@ export interface WorkerInfo {
   actor: string;
   /** `new`: not granted anything yet; only `active` takes tasks. */
   status: "new" | "active" | "suspended" | "banned";
+  /** Total submitted leases for this worker across all types (real, check,
+   *  and practice): used to detect first-time level-0 users. */
+  completedTasks?: number;
   /** The task types they hold that this app draws: the app's menu. */
   types: WorkerType[];
   /** The task in their hand now: `useTask` hands it back before any other,
@@ -1107,8 +1160,9 @@ export interface UseTask {
    *  `attachments` rule takes (a photo from `useCamera().capture()`: at
    *  most 10, 5 MB an image, 15 MB together) — saved in the task's run for
    *  the workflow's next steps. Then the next one is asked for, and
-   *  `useWorker()` is read again, so its balance moves. */
-  submit: (answer: unknown, files?: readonly File[]) => Promise<void>;
+   *  `useWorker()` is read again, so its balance moves. Returns `{ ok: true,
+   *  practice? }` (with immediate feedback for practice tasks). */
+  submit: (answer: unknown, files?: readonly File[]) => Promise<SubmitTaskResult>;
   /** Pass on it: it goes to someone else, never back to this worker. */
   skip: (reason?: string) => Promise<void>;
   status: TaskHookStatus;
@@ -1117,6 +1171,8 @@ export interface UseTask {
 
 export interface UseTaskOptions {
   enabled?: boolean;
+  /** When true, request an unpaid, repeatable practice test if one is ready. */
+  practice?: boolean;
 }
 
 /**
@@ -1137,6 +1193,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   /** Moves on each time the task in hand is let go of: asks again. */
   const [round, setRound] = useState(0);
   const enabled = opts.enabled !== false;
+  const practice = opts.practice === true;
   const taskRef = useRef<WorkerTask | null>(null);
   taskRef.current = task;
 
@@ -1164,7 +1221,10 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         await whenVisible(() => stopped);
         if (stopped) return;
         try {
-          const got = await client.run<WorkerTask | { none: true }>(TASK_STEPS.next, compact({ type, wait: TASK_WAIT_S, invite }));
+          const got = await client.run<WorkerTask | { none: true }>(
+            TASK_STEPS.next,
+            compact({ type, wait: TASK_WAIT_S, invite, practice: practice || undefined }),
+          );
           if (stopped) return;
           setError(null);
           if ("none" in got) {
@@ -1190,7 +1250,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
       stopped = true;
       endPause?.();
     };
-  }, [client, type, round, enabled, invite]);
+  }, [client, type, round, enabled, invite, practice]);
 
   // A lease that ran out is someone else's task: let it go and ask again
   // (a clock ahead of the server's just gets the same lease back).
@@ -1203,12 +1263,12 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   }, [task, drop]);
 
   const send = useCallback(
-    async (step: string, config: Record<string, unknown>) => {
+    async <T,>(step: string, config: Record<string, unknown>): Promise<T> => {
       const held = taskRef.current;
       if (!held) throw new Error("no task in hand");
       setStatus("sending");
       try {
-        await client.run(step, { lease: held.lease, ...config });
+        const result = await client.run<T>(step, { lease: held.lease, ...config });
         setError(null);
         drop();
         // An answer earned and a skip let one go: the balance and the
@@ -1216,6 +1276,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         // has one more.
         void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
         void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY });
+        return result;
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
         setError(err);
@@ -1228,13 +1289,16 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
     [client, drop, qc],
   );
   const submit = useCallback(
-    async (answer: unknown, files?: readonly File[]) => {
+    async (answer: unknown, files?: readonly File[]): Promise<SubmitTaskResult> => {
       const attachments = files?.length ? await Promise.all(files.map(fileData)) : undefined;
-      await send(TASK_STEPS.submit, compact({ answer, attachments }));
+      const result = await send<SubmitTaskResult | undefined>(TASK_STEPS.submit, compact({ answer, attachments }));
+      return result && typeof result === "object" && "ok" in result ? result : { ok: true };
     },
     [send],
   );
-  const skip = useCallback((reason?: string) => send(TASK_STEPS.skip, compact({ reason })), [send]);
+  const skip = useCallback(async (reason?: string) => {
+    await send(TASK_STEPS.skip, compact({ reason }));
+  }, [send]);
   return { task, submit, skip, status, error };
 }
 
