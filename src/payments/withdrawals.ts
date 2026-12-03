@@ -22,10 +22,13 @@
  *   drops one: it may have gone.
  * - Every minute `check()` reads what it may (never two checks at once).
  *   Past its invoice's expiry plus `STALE_AFTER_EXPIRY_MS` a payment is
- *   STALE: no more polling — the Sphinx mixer keeps the debit of a payment
- *   the LSP never answered and never refunds it (mixer/src/send.rs
- *   `openpay`), so the daemon answers `pending` forever. A person then
- *   records it as paid or drops it (`resolve`), or reads it once more.
+ *   STALE: no more polling — an older Sphinx mixer keeps the debit of a
+ *   payment the LSP never answered and never refunds it, so the daemon
+ *   answers `pending` forever. (Since sphinx 9fd9fc15 the mixer reconciles
+ *   an open pay with CLN once a minute, mixer/src/outpay.rs, and refunds
+ *   only when CLN shows nothing complete and nothing in flight; a read then
+ *   says how it ended.) A person records it as paid or drops it
+ *   (`resolve`), or reads it once more.
  * - Kept from unattended re-sending: the daemon has no read for a payment,
  *   so its `status` POSTs the invoice again, which PAYS one the daemon never
  *   saw. A daemon payment whose pay call never answered is therefore read in
@@ -52,6 +55,16 @@
  * cancel that came too late ends `settled`. Only a wallet that cannot
  * cancel (an older daemon, a keysend it did not send async) leaves a stale
  * payout to a person, as an invoice's is.
+ *
+ * A WORKER'S PAYOUT TO AN INVOICE (plans/browser-workers.md) is the fourth:
+ * a worker whose sign-in gave no Sphinx address (a browser's key) gave their
+ * host page an invoice. Only payouts.ts starts one (`payout`), after the
+ * ledger reserved it under the invoice's payment hash, which is this file's
+ * key too, so one invoice is one payout. It is kept, read and resolved as
+ * an invoice's send is, with the keysend's two hooks into the ledger. It has
+ * no cancel: past its invoice's expiry plus the margin it is stale and waits
+ * for a person (ruled 2026-12-03). A person's drop gives the reserve back,
+ * so a dropped payment that settles later was paid twice, as an admin's is.
  *
  * RULING 7 (plans/human-steps.md §8.2): every send that is not a worker's —
  * an admin's Withdraw, an accepted `remote/buy-credit` — is refused when the
@@ -216,6 +229,11 @@ export interface Withdrawals {
    *  after the ledger reserved the payout; a refusal before it was sent
    *  fails the payout (its reserve back) and throws. */
   keysend(o: { key: string; address: string; msat: number; maxFeeMsat: number; actor: string }): Promise<WithdrawAnswer>;
+  /** A worker's payout to an INVOICE (plans/browser-workers.md): pay it
+   *  once, keyed by its payment hash, which is the payout's key. Only
+   *  payouts.ts calls it, after the ledger reserved the payout; a refusal
+   *  before it was sent fails the payout (its reserve back) and throws. */
+  payout(o: { invoice: string; msat: number; maxFeeMsat: number; actor: string }): Promise<WithdrawAnswer>;
   /** Read one pending payment now, by its payment hash. */
   read(paymentHash: string): Promise<WithdrawAnswer>;
   /** A person settles a pending one by hand: `paid` records it (with the
@@ -300,7 +318,8 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
         ? await ledger.payoutSettled({
             key: p.paymentHash,
             feeMsat,
-            ...(o.walletHash ? { paymentHash: o.walletHash } : {}),
+            // A keysend's hash is the wallet's; an invoice's is its key.
+            ...(o.walletHash ? { paymentHash: o.walletHash } : p.kind !== "keysend" ? { paymentHash: p.paymentHash } : {}),
             ...(usd !== undefined ? { usd } : {}),
             ...(o.by ? { by: o.by } : {}),
             at: now(),
@@ -455,7 +474,7 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
 
   const api: Withdrawals = {
     async withdraw(o) {
-      if (o.purpose === "worker") throw new WithdrawError(400, "worker_send", "a worker's payout is a keysend from their own withdrawal (task/withdraw), never an invoice");
+      if (o.purpose === "worker") throw new WithdrawError(400, "worker_send", "a worker's payout is their own withdrawal (task/withdraw, POST /visitors/withdraw), never an admin's send");
       let inv;
       try {
         inv = decodeBolt11(o.invoice);
@@ -564,6 +583,51 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
         }
       });
       return answer(key, op, sending);
+    },
+
+    async payout(o) {
+      let inv;
+      try {
+        inv = decodeBolt11(o.invoice);
+      } catch (err) {
+        throw new WithdrawError(400, "not_an_invoice", err instanceof Bolt11Error ? err.message : "not a BOLT11 invoice");
+      }
+      const hash = inv.paymentHash;
+      const p: PendingWithdrawal = {
+        paymentHash: hash,
+        invoice: inv.invoice,
+        msat: o.msat,
+        maxFeeMsat: o.maxFeeMsat,
+        actor: o.actor,
+        purpose: "worker",
+        payer: "",
+        at: now(),
+        expiresAt: inv.expiresAt,
+        answered: false,
+      };
+      /** Refused before it was on file: nothing went, the reserve goes back
+       *  — through the ledger alone, so another send's record is never dropped. */
+      const refuse = async (status: 400 | 409, code: WithdrawErrorCode, why: string): Promise<never> => {
+        await (await deps.ledger()).payoutFailed({ key: hash, why, at: now() });
+        throw new WithdrawError(status, code, why);
+      };
+      // Another send of this invoice is out (an admin's withdrawal, a
+      // purchase): never two, and its record stays as it is.
+      if (await find(hash)) return refuse(409, "reading", "this invoice is already being paid here: make a new one");
+      const payer = await deps.payer();
+      if (!payer) return refuse(409, "no_pay_credential", "the wallet has no pay credential: add the daemon's pay token, or an NWC connection that may pay, under Earnings → Wallet");
+      const sending = { ...p, payer: payer.id };
+      // On file before it goes: a crash mid-pay leaves it to be read.
+      await upsert(sending);
+      const op = once(hash, async () => {
+        try {
+          const r = await payer.pay({ invoice: inv.invoice, maxFeeMsat: o.maxFeeMsat });
+          return await settle(r.balanceBeforeMsat !== undefined ? { ...sending, balanceBeforeMsat: r.balanceBeforeMsat } : sending, r);
+        } catch (err) {
+          return failedCall(sending, err);
+        }
+      });
+      return answer(hash, op, sending);
     },
 
     async read(paymentHash) {

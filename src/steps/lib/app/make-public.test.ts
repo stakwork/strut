@@ -317,7 +317,8 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.deepEqual((await view()).apps, []);
 
     // An admin's yes: the app at v2, its pre-checked lines, held there; the
-    // view had no sign-in set, so Sphinx with the root key.
+    // view had no sign-in set, so Sphinx, or the browser's own key, with the
+    // root key (plans/browser-workers.md).
     const admin = await decide(out.proposal, { cookie: await signIn("ada", "admin") });
     assert.equal(admin.status, 200, JSON.stringify(admin.body));
     assert.equal(admin.body.status, "applied", JSON.stringify(admin.body.result));
@@ -325,13 +326,13 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
       app: "workers",
       version: "v2",
       added: { workflows: ["pets"], steps: ["demo/score"], reads: ["demo/read"], concepts: [] },
-      signIn: ["sphinx"],
+      signIn: ["sphinx", "key"],
       link: "http://localhost/?app=workers&solo=1&public=1",
       peelLink: `peel://open?url=${encodeURIComponent("http://localhost/?app=workers&solo=1&public=1")}`,
     });
     const s = await view();
     assert.deepEqual(s, { ...emptySurface(), workflows: [{ name: "pets", runs: true }], steps: ["demo/score"], apps: [{ name: "workers", reads: ["demo/read"] }] });
-    assert.deepEqual(signInOf(s), ["sphinx"]);
+    assert.deepEqual(signInOf(s), ["sphinx", "key"]);
     assert.equal(await liveOf("workers"), "v2", "held at v2");
     const rel = (await strut.apps.releases("workers"))!;
     assert.equal(rel.releases.at(-1)!.by, "ada", "the admin holds it");

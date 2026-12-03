@@ -180,14 +180,15 @@ describe("the Public view tab's sign-in (plans/app-repos.md §5)", () => {
     assert.deepEqual(SIGN_IN_METHODS.map((m) => m.method).sort(), [...VISITOR_METHOD_NAMES].sort());
     assert.equal(SIGN_IN_METHODS[0].method, "sphinx");
     assert.deepEqual(DEFAULT_SIGN_IN, SERVER_DEFAULT_SIGN_IN);
-    assert.deepEqual(visitorsOf(emptyRecord()), { signIn: ["sphinx"] }, "a record that says nothing offers Sphinx");
+    assert.deepEqual(visitorsOf(emptyRecord()), { signIn: ["sphinx", "key"] }, "a record that says nothing offers Sphinx and the browser's key");
     assert.deepEqual(VISITOR_DEFAULT_LIMITS, DEFAULT_VISITOR_LIMITS);
   });
 
   it("a method on makes the record's visitors, in the tab's order; the last one off is no sign-in, kept as such", () => {
     let rec = setSignIn(emptyRecord(), "nostr", true);
-    rec = setSignIn(rec, "key", true);
-    assert.deepEqual(rec.visitors, { signIn: ["sphinx", "key", "nostr"] }, "added beside the default");
+    rec = setSignIn(rec, "lnurl", true);
+    assert.deepEqual(rec.visitors, { signIn: ["sphinx", "key", "lnurl", "nostr"] }, "added beside the default");
+    rec = setSignIn(rec, "lnurl", false);
     rec = setVisitorKey(rec, true);
     rec = setVisitorLimit(rec, "writesPerDay", "500");
     assert.deepEqual(rec.visitors, { signIn: ["sphinx", "key", "nostr"], visitorKey: "domain", limits: { writesPerDay: 500 } });
@@ -196,19 +197,22 @@ describe("the Public view tab's sign-in (plans/app-repos.md §5)", () => {
     rec = setVisitorLimit(rec, "writesPerDay", "");
     assert.deepEqual(rec.visitors, { signIn: ["sphinx", "key", "nostr"], visitorKey: "domain" }, "an empty box is the default");
     rec = setVisitorKey(rec, false);
-    rec = setSignIn(setSignIn(rec, "key", false), "nostr", false);
+    rec = setSignIn(rec, "nostr", false);
     assert.equal("visitors" in rec, false, "back to the default: nothing to say");
     assert.deepEqual(rec, emptyRecord());
+    rec = setSignIn(rec, "key", false);
+    assert.deepEqual(rec.visitors, { signIn: ["sphinx"] }, "Sphinx alone is a choice, and said");
+    assert.deepEqual(normalizeSurface(rec), rec);
     rec = setSignIn(rec, "sphinx", false);
     assert.deepEqual(rec.visitors, { signIn: [] }, "no method is said, since absent is the default");
     assert.deepEqual(normalizeSurface(rec), rec);
-    assert.deepEqual(setSignIn(setVisitorKey(setSignIn(emptyRecord(), "key", true), true), "key", false).visitors, { signIn: ["sphinx"], visitorKey: "domain" });
+    assert.deepEqual(setSignIn(setVisitorKey(emptyRecord(), true), "key", false).visitors, { signIn: ["sphinx"], visitorKey: "domain" });
   });
 
   it("the other edits keep the record's visitors", () => {
-    const rec = setSignIn(emptyRecord(), "key", true);
+    const rec = setSignIn(emptyRecord(), "lnurl", true);
     const row = { kind: "workflow" as const, name: "w" };
-    assert.deepEqual(setBox(rec, row, "definition", true).visitors, { signIn: ["sphinx", "key"] });
-    assert.deepEqual(removeRow(setBox(rec, row, "run", true), row).visitors, { signIn: ["sphinx", "key"] });
+    assert.deepEqual(setBox(rec, row, "definition", true).visitors, { signIn: ["sphinx", "key", "lnurl"] });
+    assert.deepEqual(removeRow(setBox(rec, row, "run", true), row).visitors, { signIn: ["sphinx", "key", "lnurl"] });
   });
 });

@@ -275,7 +275,7 @@ export const SIGN_IN_METHODS: ReadonlyArray<{ method: SignInMethod; label: strin
 
 /** Strut's defaults when the record names none (src/visitors.ts, src/public-surface.ts). */
 export const VISITOR_DEFAULT_LIMITS = { writesPerDay: 1000, launchesPerDay: 100 } as const;
-export const DEFAULT_SIGN_IN: readonly SignInMethod[] = ["sphinx"];
+export const DEFAULT_SIGN_IN: readonly SignInMethod[] = ["sphinx", "key"];
 
 export function visitorsOf(s: SellingSurface): SellingVisitors {
   return s.visitors ?? { signIn: [...DEFAULT_SIGN_IN] };

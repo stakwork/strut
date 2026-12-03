@@ -532,10 +532,13 @@ export interface Payout {
   /** The order it was reserved in: a page's cursor. */
   seq: number;
   /** 64 hex, made before it is sent: the daemon's idempotency key, the
-   *  pending entry's key and its `withdrawal` entry's `ref`. */
+   *  pending entry's key and its `withdrawal` entry's `ref`. A payout to an
+   *  invoice: the invoice's payment hash, so one invoice is one payout. */
   key: string;
   worker: string;
-  /** The Sphinx address it pays, `<pubkey>_<lsp_pubkey>_<scid>`. */
+  /** Where it pays: the Sphinx address, `<pubkey>_<lsp_pubkey>_<scid>`
+   *  (a keysend); or, for a worker with none (plans/browser-workers.md),
+   *  what they gave — the invoice, or the Lightning address it came from. */
   address: string;
   /** What the worker receives. */
   msat: number;

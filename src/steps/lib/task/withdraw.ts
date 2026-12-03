@@ -11,6 +11,12 @@ import { workerCall } from "./_shared.js";
  * the amount: where it goes is the session's (`workerCall`'s `address`), so
  * the input takes `msat` and nothing else. The worker pays the routing fee,
  * at most its cap.
+ *
+ * A sign-in with a browser's own key carries no address
+ * (plans/browser-workers.md): this step answers it `no_address`, and the
+ * page's HOST answers the page's call in its place, asking the worker for a
+ * Lightning invoice or address and sending it, signed by that key, to `POST
+ * /visitors/withdraw`. The page still names only an amount.
  */
 export default defineStep({
   type: "task/withdraw",
@@ -19,6 +25,7 @@ export default defineStep({
   description:
     "A WORKER's page withdraws what passed its hold (the kit's useWithdraw): { msat }, what they receive, sent by keysend to the Sphinx address their sign-in gave — never one the page names. " +
     "Answers { state: settled | pending | failed, key, msat, feeMsat, maxFeeMsat, error? }: pending is on its way (task/me shows it); the fee, at most maxFeeMsat, comes off their balance. " +
+    "A sign-in with a browser's own key has no Sphinx address (task/me's payout.to is \"lightning\"): the page calls this the same way, and its host asks the worker for a Lightning invoice or address in a sheet of its own. " +
     "A refusal is `code: sentence` — no_address (sign in with Peel), payouts_off, no_pay_credential, no_keysend, wallet_short, wallet_unavailable, below_minimum, payout_out, over_balance, over_worker_day, over_server_day (with the most they may ask now), not_here. Only an app page's own call, as its viewer.",
   input: z
     .object({

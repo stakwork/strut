@@ -31,8 +31,12 @@ export function SignInSheet(props: {
   onDone: (session: VisitorSession | null) => void;
   /** The native wallet that signs as the person's Sphinx account. */
   sphinx?: SignInAsk;
-  /** Why the wallet did not sign them in already. */
+  /** Why the wallet did not sign them in already; with no method, why
+   *  nothing here can. */
   note?: string;
+  /** The server signs in with the Sphinx app and this browser has none:
+   *  offer this page in Peel. */
+  peel?: boolean;
   /** Another server's app: its base, and its host to name. */
   from?: string;
   seller?: string;
@@ -108,6 +112,12 @@ export function SignInSheet(props: {
               {words.waitingForWallet}
             </div>
           </>
+        ) : !methods.length ? (
+          props.peel && (
+            <div class="sign-in-methods">
+              <a class="btn btn-primary" href={`peel://open?url=${encodeURIComponent(location.href)}`}>{words.openInPeel}</a>
+            </div>
+          )
         ) : (
           <>
             <p class="pay-sheet-what">{words.knownByKey}</p>

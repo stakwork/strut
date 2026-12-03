@@ -13,6 +13,9 @@ export interface PayoutRead {
   dayLeftMsat?: unknown;
   maxMsat?: unknown;
   out?: { msat?: unknown } | undefined;
+  /** `lightning`: the sign-in has no Sphinx address, and the page's host asks
+   *  where a withdrawal goes. */
+  to?: unknown;
 }
 
 /** Why a worker with something to withdraw can't now. */
