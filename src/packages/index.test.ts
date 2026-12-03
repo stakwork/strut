@@ -776,10 +776,11 @@ describe("the concept tree across the crawled packages", () => {
       await mcp.close().catch(() => {});
     }
 
-    // A second crawl reads the catalog and no archive again: the pages are kept by digest.
+    // A second crawl reads the catalog and no archive again: the pages are kept
+    // by digest. (And what the box sells, which is the box's word each time.)
     fetched.length = 0;
     await index.crawl();
-    assert.deepEqual(fetched, ["https://pub.example/packages/catalog?public=1"]);
+    assert.deepEqual(fetched, ["https://pub.example/packages/catalog?public=1", "https://pub.example/public/buy"]);
     const hit = (await index.search("civil"))[0]!;
     assert.equal(hit.detail?.concepts, 3);
     // The row gone, the pages go with it.

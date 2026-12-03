@@ -42,6 +42,10 @@ import {
   type Deposit,
   type DepositedRow,
   type DepositInput,
+  type Sale,
+  type SaleInput,
+  type SaleSettledInput,
+  type SoldRow,
   type EarningsQuery,
   type Earning,
   type EarningsRow,
@@ -91,6 +95,7 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly holdByRun = new Map<string, LedgerEntry>();
   private readonly chargeByRun = new Map<string, LedgerEntry>();
   private readonly deposits = new Map<string, Deposit>();
+  private readonly sales = new Map<string, Sale>();
   private readonly days = new Map<string, DailyRow>();
   /** Worker pay: by lease, by task + worker, by worker, by day + type. */
   private readonly pays = new Map<string, Earning>();
@@ -277,6 +282,72 @@ export class MemoryLedgerStore implements LedgerStore {
       out.set(day, r);
     }
     return [...out.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+  }
+
+  async saleInvoice(input: SaleInput): Promise<Sale> {
+    const at = input.at ?? Date.now();
+    need("paymentHash", input.paymentHash);
+    need("package", input.package);
+    positiveInt("msat", input.msat);
+    int("at", at);
+    int("expires", input.expires);
+    const known = this.sales.get(input.paymentHash);
+    if (known) return { ...known };
+    const s: Sale = { paymentHash: input.paymentHash, package: input.package, msat: input.msat, at, expires: input.expires };
+    this.sales.set(input.paymentHash, s);
+    return { ...s };
+  }
+
+  async saleOf(paymentHash: string): Promise<Sale | undefined> {
+    const s = this.sales.get(paymentHash);
+    return s ? { ...s } : undefined;
+  }
+
+  async saleSettled(input: SaleSettledInput): Promise<Sale> {
+    const at = input.at ?? Date.now();
+    positiveInt("msat", input.msat);
+    int("at", at);
+    const s = this.sales.get(input.paymentHash);
+    if (!s) throw new LedgerError("unknown_sale", `no sale was made for ${input.paymentHash}`);
+    if (s.settled === undefined) {
+      s.settled = at;
+      s.settledMsat = input.msat;
+    }
+    return { ...s };
+  }
+
+  async openSales(): Promise<Sale[]> {
+    return [...this.sales.values()]
+      .filter((s) => s.settled === undefined)
+      .sort((a, b) => a.at - b.at || (a.paymentHash < b.paymentHash ? -1 : 1))
+      .map((s) => ({ ...s }));
+  }
+
+  async forgetSales(o: { before: number }): Promise<number> {
+    int("before", o.before);
+    let n = 0;
+    for (const [hash, s] of this.sales) {
+      if (s.settled === undefined && s.expires < o.before) {
+        this.sales.delete(hash);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  async sold(range?: DayRange): Promise<SoldRow[]> {
+    const [from, to] = msRange(range);
+    const out = new Map<string, SoldRow>();
+    for (const s of this.sales.values()) {
+      if (s.settled === undefined || s.settled < from || s.settled >= to) continue;
+      const day = dayOf(s.settled);
+      const key = `${day}\0${s.package}`;
+      const r = out.get(key) ?? { day, package: s.package, count: 0, msat: 0 };
+      r.count++;
+      r.msat += s.settledMsat ?? 0;
+      out.set(key, r);
+    }
+    return [...out.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.package < b.package ? -1 : a.package > b.package ? 1 : 0));
   }
 
   async list(o: EntryListQuery = {}): Promise<LedgerEntry[]> {

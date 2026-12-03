@@ -3,7 +3,9 @@
 // frames (Stadeum's Publishing page) without anyone opening strut's UI. Each
 // public workflow shows its price per run and nothing else; ⇄ adds a charge
 // for usage, the sliders open every other setting, the switch makes it
-// public. Who may sign in is one card under the list. Edits gather in a
+// public. Who may sign in is one card under the list, and under it the
+// public packages anyone may buy, each at the price in sats set here (each
+// row saved on its own, `selling/set-price`). Edits gather in a
 // draft of the public view's record, saved whole (`selling/save`, PUT
 // /public-view), so nothing changes until Save. Reads go through
 // `selling/*` and `earnings/*`, which answer only strut's own page shown to
@@ -19,6 +21,7 @@ import { monthStart, rowFor, type EarningsByItem, type PublicView, type WalletIn
 import { WorkflowRow } from "./components/WorkflowRow";
 import { Visitors } from "./components/Visitors";
 import { AddWorkflow } from "./components/AddWorkflow";
+import { PackagesForSale } from "./components/PackagesForSale";
 
 export default function App() {
   const client = useStrutClient();
@@ -142,6 +145,8 @@ export default function App() {
           <Visitors draft={draft} edit={edit} />
         </>
       )}
+
+      <PackagesForSale {...(all.data?.sold ? { sold: all.data.sold.packages } : {})} />
 
       {dirty && (
         <div className="pointer-events-none fixed inset-x-0 bottom-5 flex justify-center px-4">

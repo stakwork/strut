@@ -15,8 +15,23 @@ export interface EarningsRow {
   margin: number;
 }
 
+/** A package's sales in sats (`earnings/read`'s `sold.packages`). */
+export interface SoldPackage {
+  package: string;
+  count: number;
+  msat: number;
+}
+
 export interface EarningsByItem {
   rows: EarningsRow[];
+  sold?: { packages: SoldPackage[] };
+}
+
+/** `selling/prices` and `selling/set-price`: every public package, with its
+ *  price in sats when it is for sale. */
+export interface PricesView {
+  on: boolean;
+  packages: Array<{ package: string; sats?: number }>;
 }
 
 export interface WalletInfo {

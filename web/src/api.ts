@@ -3087,6 +3087,8 @@ export interface StorePackage {
   commit?: string;
   bundle?: string[];
   installs?: StoreInstalls;
+  /** For sale by the box that lists it: where to ask it for an invoice, and its price. */
+  buy?: { at: string; sats: number };
 }
 export interface StoreConcept {
   name: string;
@@ -3429,6 +3431,11 @@ export const liveCall = (base: string, type: string, config: Record<string, unkn
  *  holds while it is in flight. */
 export const liveRun = (base: string, name: string, runId: string, token: string, wait = 0) =>
   liveSend(`${base}/public/workflows/${encodeURIComponent(name)}/runs/${encodeURIComponent(runId)}${wait > 0 ? `?wait=${wait}` : ""}`, { headers: { accept: "application/json", authorization: `Bearer ${token}` } });
+/** Ask a box for an invoice for one of its packages (`POST /public/buy`): the price is the box's. */
+export const liveBuy = (base: string, pkg: string) =>
+  liveSend(`${base}/public/buy`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ package: pkg }) });
+/** Where a purchase stands there (`GET /public/buy/:payment_hash`). */
+export const liveSale = (base: string, paymentHash: string) => liveSend(`${base}/public/buy/${encodeURIComponent(paymentHash)}`, { headers: { accept: "application/json" } });
 /** The visitor's credit there (`GET /public/credit`). */
 export const liveCredit = (base: string, credential: string) => liveSend(`${base}/public/credit`, { headers: { accept: "application/json", ...l402(credential) } });
 /** Claim an invoice paid without a preimage (`POST /public/credit/claim`). */
@@ -3511,6 +3518,8 @@ export interface EarningsView {
   purchases: { count: number; msat: number; feeMsat: number };
   /** Sats an admin added to the wallet by hand (Add sats): never credit, never earnings. */
   deposited: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }> };
+  /** Public packages sold for their price in sats, in the range. */
+  sold?: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }>; packages: Array<{ package: string; count: number; msat: number }> };
   pending: PendingWithdrawal[];
   wallet?: WalletInfo & {
     balance?: { msat: number; sats: number; usd?: number };

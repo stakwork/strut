@@ -27,6 +27,14 @@
  * (`create table if not exists`), so a ledger file from before it opens
  * unchanged and a strut from before it still opens a file that has it.
  *
+ * And `sales`, one row per payment hash: a PACKAGE SOLD for its price in
+ * sats (a `package_sale`, src/payments/sales.ts). The row is written when
+ * the invoice is made and booked once it settled; one never booked is
+ * forgotten past its expiry, a booked one is kept and never changes. Sats,
+ * never dollars, and never credit: what settled is money the wallet should
+ * hold, so the books check counts it beside deposits. A table of its own,
+ * added the same way.
+ *
  * And WORKER PAY (plans/human-steps.md §8.1), three tables of their own
  * added the same way: what an accepted answer of a paid task type earned
  * its worker, in SATS (msat), never dollars. `pay` is one row per answer
@@ -319,6 +327,48 @@ export interface Deposit {
 
 export interface DepositedRow {
   day: string;
+  count: number;
+  msat: number;
+}
+
+/** A package SOLD for its price in sats (a `package_sale`): one row per
+ *  invoice, made when it was asked for and booked once it settled. */
+export interface Sale {
+  paymentHash: string;
+  /** `publisher/name`. */
+  package: string;
+  /** What the invoice asks: the price. */
+  msat: number;
+  /** Epoch ms, when the invoice was made. */
+  at: number;
+  /** Epoch ms, when the invoice expires. */
+  expires: number;
+  /** Once booked: epoch ms, when it settled. */
+  settled?: number;
+  /** Once booked: what settled. */
+  settledMsat?: number;
+}
+
+export interface SaleInput {
+  paymentHash: string;
+  package: string;
+  msat: number;
+  expires: number;
+  at?: number;
+}
+
+export interface SaleSettledInput {
+  paymentHash: string;
+  /** What settled. */
+  msat: number;
+  /** When it settled, epoch ms. */
+  at?: number;
+}
+
+/** Booked sales by the UTC day they settled and package. */
+export interface SoldRow {
+  day: string;
+  package: string;
   count: number;
   msat: number;
 }
@@ -771,6 +821,24 @@ export interface LedgerStore {
   /** Deposits by day. */
   deposited(range?: DayRange): Promise<DepositedRow[]>;
 
+  // Package sales (a `package_sale` each).
+  /** An invoice made for a sale, kept until it is booked or forgotten. The
+   *  same payment hash again writes nothing and answers the first. */
+  saleInvoice(input: SaleInput): Promise<Sale>;
+  /** The sale an invoice was made for, booked or not. */
+  saleOf(paymentHash: string): Promise<Sale | undefined>;
+  /** Books a sale once its invoice settled, committed with
+   *  `synchronous=full`. One booked already answers as it stands; an
+   *  invoice never made here throws `unknown_sale`. */
+  saleSettled(input: SaleSettledInput): Promise<Sale>;
+  /** The invoices not booked, oldest first: what a sweep reads. */
+  openSales(): Promise<Sale[]>;
+  /** Forgets the invoices never booked whose expiry is before `before`
+   *  (epoch ms); a booked sale is kept. Answers how many went. */
+  forgetSales(o: { before: number }): Promise<number>;
+  /** Booked sales by the day they settled and package. */
+  sold(range?: DayRange): Promise<SoldRow[]>;
+
   token(id: string): Promise<TokenBalance | undefined>;
   /** A token's entries, newest first: `ENTRIES_PAGE` of them, before `before`. */
   entries(token: string, o?: { limit?: number; before?: number }): Promise<LedgerEntry[]>;
@@ -872,7 +940,7 @@ export interface LedgerStore {
 
 export class LedgerError extends Error {
   constructor(
-    readonly code: "unknown_token" | "no_hold" | "payment_reused" | "subject_mismatch" | "unknown_payout" | "payout_failed" | "worker_send",
+    readonly code: "unknown_token" | "no_hold" | "payment_reused" | "subject_mismatch" | "unknown_payout" | "payout_failed" | "worker_send" | "unknown_sale",
     message: string,
   ) {
     super(`${code}: ${message}`);

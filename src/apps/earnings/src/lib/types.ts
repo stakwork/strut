@@ -22,6 +22,8 @@ export interface EarningsView {
   withdrawn: { count: number; msat: number; feeMsat: number; days: Array<{ day: string; count: number; msat: number; feeMsat: number }> };
   purchases: { count: number; msat: number; feeMsat: number };
   deposited: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }> };
+  /** Packages sold for their price in sats, in the range. */
+  sold: { count: number; msat: number; days: Array<{ day: string; count: number; msat: number }>; packages: Array<{ package: string; count: number; msat: number }> };
   pending: PendingSend[];
   wallet?: WalletInfo & {
     balance?: { msat: number; sats: number; usd?: number };

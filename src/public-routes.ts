@@ -25,8 +25,10 @@
  * L402 challenge; so does a priced TOOL (item 6), `POST /public/steps/
  * :type/run { config }`, which answers its output at once (src/public-tools.ts); the credit routes (`GET /public/credit`, `POST
  * /public/credit`, `POST /public/credit/claim`) read a token's balance,
- * sell more and hand a payer with no preimage its credential. The policy
- * behind a launch (the caps, the hold, the charge at the end) is
+ * sell more and hand a payer with no preimage its credential. `/public/buy`
+ * sells this server's public packages for a fixed price in sats
+ * (src/payments/sales.ts): what is for sale, an invoice, where it stands.
+ * The policy behind a launch (the caps, the hold, the charge at the end) is
  * src/public-runs.ts; credit, src/public-credit.ts; the launch itself
  * createStrut's.
  * `/public-view`, the person's door to the record, is mounted by
@@ -59,6 +61,7 @@ import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
 import { JOIN_HEADERS, joinLang, joinPage, joinQrScript } from "./public-join.js";
 import { renamedApp } from "./apps/renamed.js";
+import { SaleError, type Sales } from "./payments/sales.js";
 
 export interface PublicRouteDeps {
   surface: PublicSurfaceService;
@@ -120,6 +123,9 @@ export interface PublicRouteDeps {
   /** Anyone's call of a runnable step (plans/paid-runs.md §6, work item 6;
    *  src/public-tools.ts). Absent: no step is called here. */
   tools?: PublicTools;
+  /** This server's public packages for sale (src/payments/sales.ts): the
+   *  `/public/buy` routes. Absent: nothing is sold here. */
+  buy?: Pick<Sales, "offer" | "buy" | "read">;
 }
 
 /** What the launch and cancel routes need of the server. */
@@ -295,11 +301,11 @@ export interface PublicAppInfo {
  *  reads by path, and these POSTs by name. */
 export const PUBLIC_PATH = /^\/public(?:\/|$)/;
 /** The POSTs anyone may make: a visitor's page calling its app, a launch,
- *  the launcher's cancel, a tool's call, buying credit and claiming it.
- *  Exported from the package (src/index.ts) with `PUBLIC_PATH`, so a host
- *  whose own gate stands in front of strut (mcp's `/lab`) passes exactly
- *  these. */
-export const PUBLIC_POST = /^\/public\/(?:mcp|credit|credit\/claim|workflows\/[^/]+\/(?:run|runs\/[^/]+\/cancel)|steps\/.+\/run)$/;
+ *  the launcher's cancel, a tool's call, buying credit and claiming it, and
+ *  buying a package. Exported from the package (src/index.ts) with
+ *  `PUBLIC_PATH`, so a host whose own gate stands in front of strut (mcp's
+ *  `/lab`) passes exactly these. */
+export const PUBLIC_POST = /^\/public\/(?:mcp|credit|credit\/claim|buy|workflows\/[^/]+\/(?:run|runs\/[^/]+\/cancel)|steps\/.+\/run)$/;
 
 /** How long the launcher's view waits, once the run ended, for its charge
  *  before it answers `charge_pending`. */
@@ -1182,6 +1188,42 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (!macaroon) return c.json({ error: "the body is { macaroon }" }, 400);
     const a = await claimCredit({ macaroon, who: visitorAddress(c) });
     return c.json(a.body, a.status as 200, a.headers);
+  });
+
+  // ── Buying a package (src/payments/sales.ts) ────────────────────────────
+  // This server's public packages that have a price, an invoice for one
+  // made by its own wallet at the price on file, and where that invoice
+  // stands. Buying unlocks nothing: install stays open to everyone.
+  const saleRefusal = (c: Context, err: unknown) => {
+    if (err instanceof SaleError) return c.json({ error: err.message, code: err.code }, err.status, err.status === 429 ? { "retry-after": "60" } : {});
+    throw err;
+  };
+  app.get("/public/buy", async (c) => c.json(deps.buy ? await deps.buy.offer() : { on: false, packages: [] }));
+  app.post("/public/buy", async (c) => {
+    // A server that sells nothing answers so before it reads a body, as credit does.
+    if (!deps.buy || !(await deps.buy.offer()).packages.length) return c.json({ error: "not_for_sale: nothing is for sale here", code: "not_for_sale" }, 404);
+    const raw = await c.req.text();
+    if (Buffer.byteLength(raw) > 4096) return c.json({ error: "the body is over 4 KB" }, 413);
+    let body: { package?: unknown };
+    try {
+      body = raw.trim() ? (JSON.parse(raw) as { package?: unknown }) : {};
+    } catch {
+      return c.json({ error: "the body is not JSON" }, 400);
+    }
+    if (!body || typeof body !== "object" || typeof body.package !== "string" || !body.package) return c.json({ error: "the body is { package: publisher/name }" }, 400);
+    try {
+      return c.json(await deps.buy.buy(body.package, visitorAddress(c)));
+    } catch (err) {
+      return saleRefusal(c, err);
+    }
+  });
+  app.get("/public/buy/:payment_hash", async (c) => {
+    if (!deps.buy) return c.json({ error: "unknown_sale: nothing is sold here", code: "unknown_sale" }, 404);
+    try {
+      return c.json(await deps.buy.read(c.req.param("payment_hash")), 200, { "cache-control": "no-store" });
+    } catch (err) {
+      return saleRefusal(c, err);
+    }
   });
 
   // After the run routes: a version's YAML, the catch-all.

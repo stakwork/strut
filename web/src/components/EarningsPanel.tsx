@@ -130,7 +130,7 @@ export function EarningsPanel() {
             </div>
             {wallet && (wallet.balance || wallet.expectedMsat !== 0) && (
               <div class="auto-hint earnings-check">
-                The books say it should hold {fmtSats(Math.max(0, wallet.expectedMsat))}: everything received and added, less everything sent and its fees
+                The books say it should hold {fmtSats(Math.max(0, wallet.expectedMsat))}: everything received, added and sold, less everything sent and its fees
                 {wallet.pendingMsat > 0 ? `, and less the ${fmtSats(wallet.pendingMsat)} still on its way` : ""}.
                 {wallet.differenceMsat !== undefined && wallet.differenceMsat !== 0 && (
                   <> It holds {fmtSats(Math.abs(wallet.differenceMsat))} {wallet.differenceMsat > 0 ? "more — money that came some other way, or a paid invoice whose credit was never used" : "less — money that left some other way"}.</>
@@ -166,6 +166,12 @@ export function EarningsPanel() {
           </div>
           {view.deposited.count > 0 && (
             <div class="auto-hint">Also added by hand: {fmtSats(view.deposited.msat)} ({view.deposited.count}). Not credit and not earnings: sats this server may spend.</div>
+          )}
+          {view.sold && view.sold.count > 0 && (
+            <div class="auto-hint">
+              Also sold: {fmtSats(view.sold.msat)} from {view.sold.count} sale{view.sold.count === 1 ? "" : "s"} of public packages
+              {" "}({view.sold.packages.map((p) => `${p.package} ${p.count}`).join(", ")}). Paid into the wallet, apart from what runs earned.
+            </div>
           )}
           {view.purchases.count > 0 && (
             <div class="auto-hint">Also paid out: {fmtSats(view.purchases.msat)} for credit bought from other servers ({view.purchases.count}, fees {fmtSats(view.purchases.feeMsat)}).</div>
