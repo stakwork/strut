@@ -123,7 +123,7 @@ describe("the task store on the services bags (plans/human-steps.md §9.2)", () 
         "the step, then the agent's tool call",
       );
       for (const s of seen) {
-        assert.deepEqual(s.keys, ["ensure", "groupStatus", "reply"], "the human step's, task/reply's, and task/group-status's calls alone");
+        assert.deepEqual(s.keys, ["ensure", "groupStatus", "proposeTest", "reply"], "the human step's, task/reply's, task/group-status's, and task/propose-test's calls alone");
         assert.deepEqual(s.reachable, [], "no worker's call and no staff's");
         assert.equal(s.frozen, true);
       }
@@ -155,7 +155,7 @@ export default defineStep({
     try {
       const result = await strut.run("custom", {});
       assert.equal(result.status, "success", JSON.stringify(result.error));
-      assert.deepEqual(result.output, { keys: ["ensure", "groupStatus", "reply"], reachable: [] });
+      assert.deepEqual(result.output, { keys: ["ensure", "groupStatus", "proposeTest", "reply"], reachable: [] });
     } finally {
       await strut.close();
     }

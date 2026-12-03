@@ -95,6 +95,7 @@ import {
   type TestKind,
   type TestRecord,
   type TestRules,
+  type TestStatus,
 } from "./task-store.js";
 import type { LocalText } from "./tasks.js";
 
@@ -198,6 +199,7 @@ create table if not exists tests (
   id text primary key,
   type text not null,
   kind text not null default 'check' check (kind in ('check', 'practice')),
+  status text not null default 'approved' check (status in ('approved', 'draft')),
   show text not null,
   files text not null,
   expected text not null,
@@ -254,6 +256,7 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_group_status", "launched_at", "integer"],
   ["task_types", "intro", "text"],
   ["tests", "kind", "text not null default 'check'"],
+  ["tests", "status", "text not null default 'approved'"],
   ["tests", "explain", "text"],
 ];
 
@@ -519,7 +522,7 @@ export class SqliteTaskStore implements TaskStore {
       // §7.2's takeTest: the check tests this worker may be served, least-served first.
       servable: p(
         `select * from tests x
-          where x.type = ?1 and x.kind = 'check' and x.ready = 1 and x.retired is null
+          where x.type = ?1 and x.kind = 'check' and x.status = 'approved' and x.ready = 1 and x.retired is null
             and (x.from_worker is null or x.from_worker <> ?2)
             and (x.from_task is null or not exists (select 1 from leases l where l.task = x.from_task and l.worker = ?2 and l.status = 'submitted'))
             and not exists (select 1 from tasks t where t.test = x.id and t.served_to = ?2)
@@ -530,7 +533,9 @@ export class SqliteTaskStore implements TaskStore {
       servablePractice: p(
         `select x.*, coalesce((select max(t.seq) from tasks t where t.test = x.id and t.served_to = ?2), 0) as last_seq
            from tests x
-          where x.type = ?1 and x.kind = 'practice' and x.ready = 1 and x.retired is null
+          where x.type = ?1 and x.kind = 'practice' and x.status = 'approved' and x.ready = 1 and x.retired is null
+            and (x.from_worker is null or x.from_worker <> ?2)
+            and (x.from_task is null or not exists (select 1 from leases l where l.task = x.from_task and l.worker = ?2 and l.status = 'submitted'))
           order by last_seq, x.served, x.rowid
           limit 1000`,
       ),
@@ -544,15 +549,16 @@ export class SqliteTaskStore implements TaskStore {
       ),
       served: p("update tests set served = served + 1 where id = ?"),
       insertTest: p(
-        `insert into tests (id, type, kind, show, files, expected, explain, grade, from_task, from_worker, ready, created, created_by)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `insert into tests (id, type, kind, status, show, files, expected, explain, grade, from_task, from_worker, ready, created, created_by)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       test: p("select * from tests where id = ?"),
-      editTest: p("update tests set kind = ?, show = ?, expected = ?, explain = ?, grade = ? where id = ? and served = 0 and retired is null"),
+      editTest: p("update tests set kind = ?, status = ?, show = ?, expected = ?, explain = ?, grade = ? where id = ? and served = 0 and retired is null"),
+      approveTest: p("update tests set kind = ?, status = 'approved', explain = ? where id = ? and retired is null and (status = 'draft' or served = 0)"),
       readyTest: p("update tests set ready = 1 where id = ? and ready = 0"),
       retireTest: p("update tests set retired = ?, retired_by = ? where id = ? and retired is null"),
       retireTestsOf: p("update tests set retired = ?, retired_by = ? where type = ? and retired is null"),
-      readyTests: p("select count(*) as n from tests where type = ? and kind = ? and ready = 1 and retired is null"),
+      readyTests: p("select count(*) as n from tests where type = ? and kind = ? and status = 'approved' and ready = 1 and retired is null"),
       testCounts: p(
         `select test, sum(grade = 'pass') as passed, sum(grade = 'fail') as failed, sum(grade = 'error') as errors
            from tasks where test in (select value from json_each(?)) group by test`,
@@ -1106,6 +1112,7 @@ export class SqliteTaskStore implements TaskStore {
         t.id,
         t.type,
         t.kind ?? "check",
+        t.status ?? "approved",
         JSON.stringify(t.show ?? null),
         JSON.stringify(t.files),
         JSON.stringify(t.expected ?? null),
@@ -1126,7 +1133,7 @@ export class SqliteTaskStore implements TaskStore {
     return row ? testOf(row) : undefined;
   }
 
-  async tests(q: { type?: string; retired?: boolean; kind?: TestKind } = {}): Promise<TestRecord[]> {
+  async tests(q: { type?: string; retired?: boolean; kind?: TestKind; status?: TestStatus; fromTask?: string } = {}): Promise<TestRecord[]> {
     const where: string[] = [];
     const args: string[] = [];
     if (q.type) {
@@ -1138,6 +1145,14 @@ export class SqliteTaskStore implements TaskStore {
       where.push("kind = ?");
       args.push(q.kind);
     }
+    if (q.status) {
+      where.push("status = ?");
+      args.push(q.status);
+    }
+    if (q.fromTask) {
+      where.push("from_task = ?");
+      args.push(q.fromTask);
+    }
     const sql = `select * from tests ${where.length ? `where ${where.join(" and ")}` : ""} order by rowid`;
     return (this.db.prepare(sql).all(...args) as Row[]).map(testOf);
   }
@@ -1146,11 +1161,13 @@ export class SqliteTaskStore implements TaskStore {
     return this.db.tx(() => {
       const row = this.s.test.get(id) as Row | undefined;
       if (!row) return "missing";
-      const kind = change.kind ?? ((opt<TestKind>(row.kind)) ?? "check");
+      const kind = change.kind ?? (opt<TestKind>(row.kind) ?? "check");
+      const status = change.status ?? (opt<TestStatus>(row.status) ?? "approved");
       const explain = change.explain === null ? null : change.explain === undefined ? (row.explain as string | null) : localTextToSql(change.explain);
       const grade = change.grade === null ? null : change.grade === undefined ? (row.grade as string | null) : JSON.stringify(change.grade);
       const changed = this.s.editTest.run(
         kind,
+        status,
         change.show === undefined ? (row.show as string) : JSON.stringify(change.show),
         change.expected === undefined ? (row.expected as string) : JSON.stringify(change.expected),
         explain,
@@ -1158,6 +1175,24 @@ export class SqliteTaskStore implements TaskStore {
         id,
       ).changes;
       return Number(changed) === 1 ? "edited" : "in_use";
+    });
+  }
+
+  async approveTest(id: string, change: { kind: TestKind; explain?: LocalText | null }): Promise<"approved" | "missing" | "retired" | "in_use"> {
+    return this.db.tx(() => {
+      const row = this.s.test.get(id) as Row | undefined;
+      if (!row) return "missing";
+      if (row.retired !== null && row.retired !== undefined) return "retired";
+      const curKind = opt<TestKind>(row.kind) ?? "check";
+      const curStatus = opt<TestStatus>(row.status) ?? "approved";
+      const served = Number(row.served ?? 0);
+      if (curStatus === "approved" && served > 0) {
+        if (curKind === change.kind && change.explain === undefined) return "approved";
+        return "in_use";
+      }
+      const explain = change.explain === null ? null : change.explain === undefined ? (row.explain as string | null) : localTextToSql(change.explain);
+      const changed = this.s.approveTest.run(change.kind, explain, id).changes;
+      return Number(changed) === 1 ? "approved" : "in_use";
     });
   }
 
@@ -1391,6 +1426,7 @@ function testOf(r: Row): TestRecord {
     id: r.id as string,
     type: r.type as string,
     kind: opt<TestKind>(r.kind) ?? "check",
+    status: opt<TestStatus>(r.status) ?? "approved",
     show: JSON.parse(r.show as string),
     files: JSON.parse(r.files as string) as string[],
     expected: JSON.parse(r.expected as string),

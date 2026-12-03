@@ -331,7 +331,7 @@ describe("task/set-type: its input, the merge and the card", () => {
       'Changes the "pet match" task: worker app, questions, time to finish, pay, tests. Workers cannot do it yet: app pets does not grant task/submit: its page cannot answer this type\'s tasks. Its pay goes up from $0.01 (10 sats) to $0.03 (25 sats) each.',
     );
     // Rules merged over the type's own, key by key.
-    const tested = row({ tests: { rate: 0.05, newRate: 0.25, newTasks: 50, practice: 0, qualify: 10, window: 20, minGraded: 10, threshold: 0.8, grade: "equal", gradeCapUsd: 0.05 } });
+    const tested = row({ tests: { rate: 0.05, newRate: 0.25, newTasks: 50, practice: 0, qualify: 10, window: 20, minGraded: 10, threshold: 0.8, grade: "equal", gradeCapUsd: 0.05, harvest: false } });
     assert.equal(field(typeCard({ name: "pet-match", app: "workers", tests: { qualify: 5, threshold: 0.9 } }, { existing: tested }), "What changes")!.value, "tests: qualify 10 → 5, threshold 0.8 → 0.9");
     // A merge the save would refuse: K over the type's own window — a danger, shown.
     const tooMany = typeCard({ name: "pet-match", app: "workers", tests: { window: 4 } }, { existing: tested });

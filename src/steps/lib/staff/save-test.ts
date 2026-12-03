@@ -13,6 +13,7 @@ export default defineStep({
     id: z.string().optional(),
     type: z.string().optional(),
     kind: z.enum(["check", "practice"]).optional(),
+    status: z.enum(["approved", "draft"]).optional(),
     show: z.any().optional(),
     files: z.array(z.string()).optional(),
     expected: z.any().optional(),

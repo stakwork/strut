@@ -1029,7 +1029,7 @@ describe("the task store in a strut", () => {
     async run(cfg, ctx?: StepContext<StrutCapabilities>) {
       const tasks = ctx!.services.tasks!;
       assert.ok(Object.isFrozen(tasks), "the capability is frozen");
-      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus"], "the human step's, task/reply's, and task/group-status's calls alone (§9.2)");
+      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus", "proposeTest"], "the human step's, task/reply's, task/group-status's, and task/propose-test's calls alone (§9.2)");
       const { task, created } = await tasks.ensure({ type: cfg.type, workflow: workflowOf(ctx!), runId: ctx!.runId, path: ctx!.path, show: { hi: 1 } });
       return { id: task.id, created };
     },
