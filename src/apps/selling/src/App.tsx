@@ -3,7 +3,8 @@
 // frames (Stadeum's Publishing page) without anyone opening strut's UI. Each
 // public workflow shows its price per run and nothing else; ⇄ adds a charge
 // for usage, the sliders open every other setting, the switch makes it
-// public. Who may sign in is one card under the list. Edits gather in a
+// public. The apps anyone may open are a list of their own, each with its
+// link. Who may sign in is one card under the lists. Edits gather in a
 // draft of the public view's record, saved whole (`selling/save`, PUT
 // /public-view), so nothing changes until Save. Reads go through
 // `selling/*` and `earnings/*`, which answer only strut's own page shown to
@@ -15,16 +16,18 @@ import { useStrutClient } from "@strut/kit";
 import { newItemDefaults, runnableOf, sameSurface, sellingRows, setPublic, type SellingItemInfo, type SellingSurface } from "@strut/kit/folds";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { monthStart, rowFor, type EarningsByItem, type PublicView, type WalletInfo, type WorkflowChoice } from "./lib/types";
+import { monthStart, rowFor, type AppChoice, type EarningsByItem, type PublicView, type WalletInfo, type WorkflowChoice } from "./lib/types";
 import { WorkflowRow } from "./components/WorkflowRow";
 import { Visitors } from "./components/Visitors";
 import { AddWorkflow } from "./components/AddWorkflow";
+import { Apps } from "./components/Apps";
 
 export default function App() {
   const client = useStrutClient();
   const qc = useQueryClient();
   const view = useQuery({ queryKey: ["selling", "view"], queryFn: () => client.run<PublicView>("selling/view", {}) });
   const workflows = useQuery({ queryKey: ["selling", "workflows"], queryFn: () => client.run<{ workflows: WorkflowChoice[] }>("selling/workflows", {}) });
+  const apps = useQuery({ queryKey: ["selling", "apps"], queryFn: () => client.run<{ apps: AppChoice[] }>("selling/apps", {}) });
   const wallet = useQuery({ queryKey: ["selling", "wallet"], queryFn: () => client.run<WalletInfo>("earnings/wallet", {}) });
   const month = useQuery({ queryKey: ["selling", "month"], queryFn: () => client.run<EarningsByItem>("earnings/read", { by: "item", from: monthStart() }) });
   const all = useQuery({ queryKey: ["selling", "all"], queryFn: () => client.run<EarningsByItem>("earnings/read", { by: "item" }) });
@@ -80,7 +83,7 @@ export default function App() {
     setRows(sellingRows(saved));
     setSaveError(undefined);
   };
-  const error = view.error ?? workflows.error;
+  const error = view.error ?? workflows.error ?? apps.error;
   const receives = wallet.data?.receive || wallet.data?.host;
 
   return (
@@ -139,6 +142,7 @@ export default function App() {
               }}
             />
           </div>
+          <Apps draft={draft} saved={saved} choices={apps.data?.apps ?? []} missing={new Set(view.data?.missing?.apps ?? [])} edit={edit} />
           <Visitors draft={draft} edit={edit} />
         </>
       )}

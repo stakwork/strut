@@ -1,9 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  addApp,
+  appBrings,
   defaultCapUsd,
   hasHiddenSettings,
   newItemDefaults,
+  removeApp,
   reserveUsd,
   runnableOf,
   sellingHints,
@@ -17,6 +20,7 @@ import {
   setVisitorLimit,
   sameSurface,
   visitorsLine,
+  type SellingAppNeeds,
   type SellingItemInfo,
   type SellingSurface,
 } from "./selling.js";
@@ -93,6 +97,52 @@ describe("the selling fold: the record", () => {
     ]);
     assert.deepEqual(sellingHints({ ...free, markup: 2 }, undefined), ["Charging for usage needs the most one run may spend."]);
     assert.deepEqual(newItemDefaults(info({ can: { spends: false, acts: true, code: false } })), {});
+  });
+});
+
+describe("the selling fold: public apps", () => {
+  const needs: SellingAppNeeds = {
+    app: { name: "bench", version: "v3", title: "Bench" },
+    workflows: [
+      { name: "pr-review", runs: true, checked: true, note: "its definition and versions, and every run" },
+      { name: "score", runs: true, checked: true, note: "its definition and versions, and every run" },
+      { name: "gone", runs: true, checked: false, note: "not a workflow on this strut server" },
+    ],
+    reads: [
+      { name: "bench/read", checked: true, note: "a read of this server" },
+      { name: "bench/write", checked: false, note: "a read of this server" },
+    ],
+    steps: [{ name: "cve/lookup", checked: true, note: "its schema" }],
+    concepts: [{ name: "Bench", checked: true, note: "the root and every page under it (3), live" }],
+  };
+
+  it("adds an app with what it brings, and only that; removing it leaves the rest", () => {
+    const s = record();
+    const added = addApp(s, needs);
+    assert.deepEqual(added.apps, [{ name: "acme/desk" }, { name: "bench", reads: ["bench/read"] }]);
+    assert.deepEqual(added.workflows, [{ name: "pr-review", runs: true }, { name: "score", runs: true }]);
+    assert.deepEqual([added.steps, added.concepts], [["cve/lookup"], ["Law", "Bench"]], "a line already there is not added twice");
+    assert.deepEqual(added.runnable, s.runnable, "what anyone may run is not the app's to change");
+    assert.deepEqual(record(), s, "nothing edited in place");
+    assert.ok(sameSurface(addApp(added, needs), added), "adding it again changes nothing");
+
+    const removed = removeApp(added, "bench");
+    assert.deepEqual(removed.apps, [{ name: "acme/desk" }]);
+    assert.deepEqual([removed.workflows, removed.concepts], [added.workflows, added.concepts]);
+    assert.deepEqual(addApp({ workflows: [], runnable: [] }, { ...needs, workflows: [], reads: [], steps: [], concepts: [] }).apps, [{ name: "bench" }]);
+  });
+
+  it("says each line it brings, and one it does not add", () => {
+    assert.deepEqual(appBrings(needs), [
+      "pr-review — its definition and versions, and every run",
+      "score — its definition and versions, and every run",
+      "gone — not added: not a workflow on this strut server",
+      "bench/read — a read of this server",
+      "bench/write — not added: a read of this server",
+      "cve/lookup — its schema",
+      "Bench — the root and every page under it (3), live",
+    ]);
+    assert.deepEqual(appBrings({ app: needs.app, workflows: [], reads: [], steps: [], concepts: [] }), []);
   });
 });
 
