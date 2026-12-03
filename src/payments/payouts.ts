@@ -35,6 +35,7 @@
 import { randomBytes } from "node:crypto";
 import { defaultMaxFeeMsat } from "./fee.js";
 import type { LightningCapability } from "./lightning.js";
+import { parseSphinxAddress } from "./sphinx-address.js";
 import {
   DEFAULT_PAYOUT_SETTINGS,
   payoutMaxMsat,
@@ -144,6 +145,8 @@ export interface PayoutsDeps {
   balanceMs?: number;
   /** A payout's key: 32 random bytes in hex (a test's: its own). */
   key?(): string;
+  /** Optional allowlist of trusted Sphinx LSP compressed pubkeys. */
+  trustedSphinxLsps?: ReadonlySet<string>;
 }
 
 export interface Payouts {
@@ -168,21 +171,22 @@ export interface Payouts {
   sweep(): Promise<number>;
 }
 
-const SPHINX_ADDRESS = /^(0[23][0-9a-f]{64})_(0[23][0-9a-f]{64})_(\d+)$/;
-
-/** A Sphinx address's pubkey (33 bytes, hex), or undefined when it is not
- *  one: `<pubkey>_<lsp_pubkey>_<scid>`, as `parseSphinxAddress`
- *  (kit/src/wallet/protocol.ts) reads it. */
-export function sphinxAddressPubkey(address: string): string | undefined {
-  return SPHINX_ADDRESS.exec(address.trim().toLowerCase())?.[1];
+/** A Sphinx address's pubkey (33 bytes, hex), or undefined when it does not
+ *  strictly parse (`<pubkey>_<lsp_pubkey>_<scid>`, both pubkeys on-curve,
+ *  scid in `1..2^64-1`, bounded length) or its LSP is not in `allowedLsps`. */
+export function sphinxAddressPubkey(address: string, allowedLsps?: ReadonlySet<string>): string | undefined {
+  const parsed = parseSphinxAddress(address);
+  if (!parsed) return undefined;
+  if (allowedLsps && !allowedLsps.has(parsed.lspPubkey)) return undefined;
+  return parsed.pubkey;
 }
 
 /** Whether `address` is `actor`'s own: its pubkey is the key the actor
- *  signed in with (`secp:<x-only>`, the root key's). Only that key can claim
- *  a keysend to it; the route hint only says how to reach it. */
-export function addressIsActors(actor: string, address: string | undefined): boolean {
+ *  signed in with (`secp:<x-only>`, the root key's), and its LSP pubkey is
+ *  valid on-curve (and in `allowedLsps`, when configured). */
+export function addressIsActors(actor: string, address: string | undefined, allowedLsps?: ReadonlySet<string>): boolean {
   if (!address) return false;
-  const pubkey = sphinxAddressPubkey(address);
+  const pubkey = sphinxAddressPubkey(address, allowedLsps);
   const m = /^secp:([0-9a-f]{64})$/.exec(actor);
   return !!pubkey && !!m && pubkey.slice(2) === m[1];
 }
@@ -248,7 +252,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const msat = o?.msat;
       if (!Number.isSafeInteger(msat) || msat <= 0) throw new PayoutError("bad_request", "msat, what you receive, is a whole number of msat above 0");
       // 1. Where it goes: the session's address, the actor's own.
-      if (!addressIsActors(actor, o.address)) {
+      if (!addressIsActors(actor, o.address, deps.trustedSphinxLsps)) {
         throw new PayoutError(
           "no_address",
           o.address
@@ -301,7 +305,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const dayLeftMsat = Math.max(0, s.workerDaySats * 1000 - (today.workerMsat ?? 0));
       const serverLeftMsat = Math.max(0, s.serverDaySats * 1000 - today.paidMsat - today.outMsat);
       const payer = await deps.payer().catch(() => null);
-      const why: PayoutView["why"] = !addressIsActors(actor, o.address) ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : !payer.keysend ? "no_keysend" : undefined;
+      const why: PayoutView["why"] = !addressIsActors(actor, o.address, deps.trustedSphinxLsps) ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : !payer.keysend ? "no_keysend" : undefined;
       const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat }) : 0;
       return { on: !why, ...(why ? { why } : {}), minMsat, dayLeftMsat, maxMsat, ...(out ? { out } : {}) };
     },

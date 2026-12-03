@@ -357,14 +357,19 @@ app frame ──strut/visitor/sign-in──▶ strut's UI ──GET <seller>/vis
 |---|---|
 | `seller` | the strut server the visitor signs in to, as its base URL (`isSellerUrl`, as a purchase's) |
 | `app` | `{ name, version, title }`: the public app whose page asked, as the seller serves it |
-| `challenge` | the seller's `GET /visitors/challenge`: `strut-visitor.<claims>.<hmac>`, claims `{ host, visitorKey, nonce, exp }` as base64url JSON (`visitorChallengeClaims`), `exp` in unix MILLISECONDS. The HMAC is the seller's to check |
+| `challenge` | the seller's `GET /visitors/challenge`: `strut-visitor.<claims>.<hmac>`, claims `{ host, visitorKey, nonce, exp, signAddress? }` as base64url JSON (`visitorChallengeClaims`), `exp` in unix MILLISECONDS. `signAddress: true`: the seller checks an address signed with the challenge (below). The HMAC is the seller's to check |
 
 **The answer** (`SignInAnswer`, read by `readSignInReply`; the
 `sign_in_replies` vectors, §7): `{ result: { key, sig, address?, alias? } }` —
 - `key`: the compressed secp256k1 key that signed, 33 bytes;
 - `sig`: a Lightning signed message over the challenge's UTF-8 bytes, 65
   bytes `[31 + recovery id] ‖ r ‖ s`, a recoverable ECDSA signature over
-  `sha256(sha256("Lightning Signed Message:" ‖ challenge))`. That is what
+  `sha256(sha256("Lightning Signed Message:" ‖ challenge))`. When the
+  answer carries `address` and the challenge claims `signAddress`, the
+  message is `challenge + "\n" + address` instead, so nothing between the
+  wallet and the seller can change the address. A seller takes both; a
+  wallet signs the address only when the claim is there, since an older
+  seller checks the challenge alone. That is what
   sphinx-rs's `sign_bytes` answers (`Sphinxrs.signBytes`), and the
   `sign_in_signatures` vectors (§7) are its real output;
 - `address` (optional): the account's own Sphinx address,

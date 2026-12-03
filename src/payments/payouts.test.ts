@@ -27,7 +27,7 @@ import { readEarnings } from "./earnings.js";
 const T0 = Date.parse("2026-11-13T12:00:00Z");
 const HOUR = 3_600_000;
 /** A worker's root sign-in key, x-only, and the Sphinx address of that key. */
-const X = "c".repeat(64);
+const X = "a".repeat(64);
 const ACTOR = `secp:${X}`;
 const ADDRESS = `02${X}_03${"d".repeat(64)}_1099511627776`;
 const ON = { on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000 };
@@ -278,6 +278,16 @@ for (const impl of impls) {
       assert.equal(payer.calls.length, 0);
       // Either parity of the same key is the key's.
       assert.ok(addressIsActors(ACTOR, `03${X}_03${"d".repeat(64)}_1`));
+      assert.ok(addressIsActors(ACTOR, `02${X}_03${"d".repeat(64)}_18446744073709551615`), "max uint64 scid");
+      // Strict route-hint bounds: scid 0, leading zero, >uint64, off-curve LSP, untrusted LSP.
+      assert.equal(addressIsActors(ACTOR, `02${X}_03${"d".repeat(64)}_0`), false, "scid 0");
+      assert.equal(addressIsActors(ACTOR, `02${X}_03${"d".repeat(64)}_01`), false, "leading zero scid");
+      assert.equal(addressIsActors(ACTOR, `02${X}_03${"d".repeat(64)}_18446744073709551616`), false, "scid > 2^64-1");
+      assert.equal(addressIsActors(ACTOR, `02${X}_03${"d".repeat(64)}_${"9".repeat(40)}`), false, "oversized scid");
+      assert.equal(addressIsActors(ACTOR, `02${X}_03${"b".repeat(64)}_1`), false, "off-curve LSP pubkey");
+      const onlyD = new Set([`03${"d".repeat(64)}`]);
+      assert.equal(addressIsActors(ACTOR, ADDRESS, onlyD), true, "trusted LSP");
+      assert.equal(addressIsActors(ACTOR, `02${X}_03${"ab".repeat(32)}_1`, onlyD), false, "untrusted LSP");
       assert.equal((await pay(ACTOR, ` ${ADDRESS.toUpperCase()} `)).state, "settled");
       assert.equal(payer.keysends()[0]!.address, ADDRESS);
     });

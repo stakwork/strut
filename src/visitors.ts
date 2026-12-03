@@ -29,6 +29,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { bech32Encode } from "./payments/bolt11.js";
+import { parseSphinxAddress } from "./payments/sphinx-address.js";
 import { GRAPH_WRITES } from "./apps/tools.js";
 import { visitorRefusal, VISITOR_METHOD_NAMES, VISITOR_RUN_READS, runnableWorkflow, type PublicSurface } from "./public-surface.js";
 import type { VisitorKeyMode } from "./auth.js";
@@ -118,17 +119,30 @@ export const VERIFIERS: Readonly<Partial<Record<VerifierName, Verifier>>> = {
   },
 };
 
+/** What a Sphinx visitor signs when presenting a payout address: the challenge
+ *  and the normalized lowercase address separated by a newline, binding the
+ *  route hint (`<lsp_pubkey>_<scid>`) to the cryptographic signature. */
+export function sphinxSignInMessage(challenge: string, address?: string): string {
+  return address ? `${challenge}\n${address}` : challenge;
+}
+
 /** The Sphinx address a `sphinx` sign-in may keep (plans/human-steps.md
  *  §8.2): the posted `address` (NOT the client address of the budgets) when
- *  it parses and its pubkey is the compressed `key` that signed — never a
- *  domain's child key's, a payout is encrypted to the address's own key.
+ *  it strictly parses (valid compressed secp256k1 pubkeys on-curve, uint64
+ *  scid in `1..2^64-1`, bounded length), its pubkey is the compressed `key`
+ *  that signed, and (when configured) its LSP pubkey is in `allowedLsps`.
  *  Lower-case, or undefined: dropped, and the sign-in still holds. */
-export function keptSphinxAddress(method: VisitorMethod, key: Uint8Array, sphinxAddress: unknown): string | undefined {
-  if (method !== "sphinx" || typeof sphinxAddress !== "string") return undefined;
-  // The kit's `parseSphinxAddress` shape (engine code cannot import the kit).
-  const address = sphinxAddress.trim().toLowerCase();
-  const m = /^(0[23][0-9a-f]{64})_0[23][0-9a-f]{64}_\d+$/.exec(address);
-  return m && m[1] === hexOf(key) ? address : undefined;
+export function keptSphinxAddress(
+  method: VisitorMethod,
+  key: Uint8Array,
+  sphinxAddress: unknown,
+  allowedLsps?: ReadonlySet<string>,
+): string | undefined {
+  if (method !== "sphinx") return undefined;
+  const parsed = parseSphinxAddress(sphinxAddress);
+  if (!parsed || parsed.pubkey !== hexOf(key)) return undefined;
+  if (allowedLsps && !allowedLsps.has(parsed.lspPubkey)) return undefined;
+  return parsed.address;
 }
 
 // ── Methods ──────────────────────────────────────────────────────────────

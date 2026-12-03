@@ -1113,6 +1113,10 @@ export interface VisitorChallengeClaims {
   visitorKey: "root" | "domain";
   nonce: string;
   exp: number;
+  /** The seller checks a signature over `${challenge}\n${address}`: a wallet
+   *  that sends its address signs it with the challenge. Absent (an older
+   *  strut), it signs the challenge alone. */
+  signAddress?: true;
 }
 
 /** UI → native: sign the visitor in to `seller`'s public `app` by signing
@@ -1136,7 +1140,9 @@ export interface SignInAnswer {
    *  domain's child key's. */
   key: string;
   /** 65 bytes, `[31 + recovery id] ‖ r ‖ s`, over
-   *  sha256(sha256("Lightning Signed Message:" ‖ challenge)). */
+   *  sha256(sha256("Lightning Signed Message:" ‖ message)): the message is
+   *  `${challenge}\n${address}` when the answer carries `address` and the
+   *  challenge claims `signAddress`, else the challenge alone. */
   sig: string;
   /** The account's Sphinx address, `<pubkey>_<lsp_pubkey>_<scid>`, from
    *  `myContactInfo`: only when the answer is the ROOT key's. Its pubkey is
@@ -1179,10 +1185,10 @@ export function visitorChallengeClaims(challenge: unknown): VisitorChallengeClai
     return undefined;
   }
   if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
-  const { host, visitorKey, nonce, exp } = c;
+  const { host, visitorKey, nonce, exp, signAddress } = c;
   if (typeof host !== "string" || !host || typeof nonce !== "string" || !nonce || !isInt(exp, 1)) return undefined;
   if (visitorKey !== "root" && visitorKey !== "domain") return undefined;
-  return { host, visitorKey, nonce, exp };
+  return { host, visitorKey, nonce, exp, ...(signAddress === true ? { signAddress } : {}) };
 }
 
 /** A seller's host name as a challenge names it: the URL's host name, lower

@@ -41,7 +41,7 @@ import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { inviteOf, principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
-import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
+import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, sphinxSignInMessage, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
 import { PAYMENTS_FILE } from "./payments/settings.js";
@@ -255,6 +255,7 @@ import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfacePr
 import { brandProblem, brandStyles, brandStylesFor, normalizeBrand, readBrand, writeBrand } from "./brand.js";
 import { PUBLIC_PATH, PUBLIC_POST, PUBLIC_REQUESTS_PER_MINUTE, publicRoutes } from "./public-routes.js";
 import { DEFAULT_TRUSTED_PROXIES, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
+import { TRUSTED_SPHINX_LSPS_ENV, trustedSphinxLsps, trustedSphinxLspsFromEnv } from "./payments/sphinx-address.js";
 /** How long `GET /llms.txt` keeps a page it built, per base URL. */
 const LLMS_TXT_CACHE_MS = 30_000;
 /** The most an app door's MCP request may be when its caller is known — a
@@ -489,6 +490,11 @@ export interface StrutOptions<TServices = unknown> {
    *  private addresses. A peer outside the set is the visitor itself,
    *  whatever its header says. */
   trustedProxies?: readonly string[];
+  /** Optional allowlist of compressed 33-byte secp256k1 Sphinx LSP pubkeys
+   *  accepted for visitor payout addresses (src/payments/sphinx-address.ts).
+   *  Defaults to `STRUT_TRUSTED_SPHINX_LSPS`; unset/empty allows any valid
+   *  on-curve LSP pubkey. */
+  trustedSphinxLsps?: readonly string[];
 
   /** Max agent steps (tool-call iterations) per chat turn. Raise for longer
    *  autonomous "let it rip" loops. Defaults to `STRUT_CHAT_MAX_STEPS` or 100. */
@@ -1148,6 +1154,9 @@ export async function createStrut<TServices = unknown>(
   const visitorAddress = visitorAddressFor(
     trustedProxies(opts.trustedProxies ?? trustedProxiesFromEnv(bootEnv()[TRUSTED_PROXIES_ENV]) ?? DEFAULT_TRUSTED_PROXIES),
   );
+  // Optional allowlist of trusted Sphinx LSP pubkeys for worker payouts.
+  // Checked as early: an invalid pubkey fails the boot.
+  const allowedSphinxLsps = trustedSphinxLsps(opts.trustedSphinxLsps ?? trustedSphinxLspsFromEnv(bootEnv()[TRUSTED_SPHINX_LSPS_ENV]));
   if (opts.escapeGuard !== false) installEscapeGuard();
   const baseWorkspace: WorkspaceStore = opts.workspace ?? new FileWorkspaceStore();
   // The ONE graph backend everything here reads: the host's, else the
@@ -2186,6 +2195,7 @@ export async function createStrut<TServices = unknown>(
     withdrawals,
     payer: () => payments.payer(),
     lightning: () => payments.lightning(),
+    ...(allowedSphinxLsps ? { trustedSphinxLsps: allowedSphinxLsps } : {}),
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
   });
   // Add sats (§8, §9; src/payments/deposits.ts): an invoice INTO the wallet,
@@ -5505,7 +5515,9 @@ export async function createStrut<TServices = unknown>(
     return c.json({ challenge: minted.challenge, exp: minted.exp, methods, visitorKey });
   });
 
-  app.post(VISITOR_SESSION_PATH, async (c) => {
+  const visitorSessionBody = bodyLimit({ maxSize: PEEL_BODY_MAX_BYTES, onError: (c) => c.json({ error: `the body is at most ${PEEL_BODY_MAX_BYTES} bytes` }, 413) });
+
+  app.post(VISITOR_SESSION_PATH, visitorSessionBody, async (c) => {
     const over = overVisitorBudget(c);
     if (over) return over;
     const raw = await c.req.text();
@@ -5546,16 +5558,23 @@ export async function createStrut<TServices = unknown>(
       if (!actor) return refuse("the signature does not hold for this challenge and key");
     } else if (method === "sphinx") {
       // The person's Sphinx key (their wallet's: specs/WALLET.md §1.2
-      // `sign_in`), a Lightning signed message over the challenge.
+      // `sign_in`), a Lightning signed message over `${challenge}\n${address}`
+      // when it sends an address (the challenge claims `signAddress`), or over
+      // the challenge alone (an older Peel, or no address).
       const key = fromHex(body["key"]);
       const sig = fromHex(body["sig"]);
       if (!key || !sig) return c.json({ error: "key and sig are hex: the compressed secp256k1 key (33 bytes) and the Lightning signed message (65 bytes)" }, 400);
-      actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(challenge), key, sig);
-      if (!actor) return refuse("the signature does not hold for this challenge and key");
       // The account's own address, for a payout (plans/human-steps.md §8.2):
-      // kept in the session only when its pubkey is the key that signed;
-      // else dropped, and the sign-in holds (an older Peel sends none).
-      sphinxAddress = keptSphinxAddress(method, key, body["address"]);
+      // kept only when its pubkey is the key that signed; else dropped, and
+      // the sign-in holds.
+      const address = keptSphinxAddress(method, key, body["address"]);
+      if (address) actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(sphinxSignInMessage(challenge, address)), key, sig);
+      // An older Peel signs the challenge alone, and its address is kept as
+      // before. A newer Peel's signature covers the address, so a changed or
+      // dropped address fails both checks.
+      if (!actor) actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(challenge), key, sig);
+      if (!actor) return refuse("the signature does not hold for this challenge and key");
+      sphinxAddress = address && keptSphinxAddress(method, key, address, allowedSphinxLsps);
     } else if (method === "nostr") {
       const signer = await nostrSigner(c.req.header("authorization"), { url: `${publicUrlOf(c)}${new URL(c.req.url).pathname}`, method: "POST", body: raw }, Date.now(), (u) => {
         try {

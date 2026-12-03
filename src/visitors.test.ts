@@ -29,9 +29,10 @@ import { testBackends } from "./graph/test-util.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
 import type { GraphBackend } from "./graph/backend.js";
 import {
-  ADDRESS_VISITOR_LIMITS, DEFAULT_VISITOR_LIMITS, VERIFIERS, createLnurlLogins, createVisitorBudget, hostOfRequest, lnurlLogin, nostrSigner,
-  offeredMethods, signedInRefusal, visitorLimits, visitorWrite,
+  ADDRESS_VISITOR_LIMITS, DEFAULT_VISITOR_LIMITS, VERIFIERS, createLnurlLogins, createVisitorBudget, hostOfRequest, keptSphinxAddress, lnurlLogin, nostrSigner,
+  offeredMethods, signedInRefusal, sphinxSignInMessage, visitorLimits, visitorWrite,
 } from "./visitors.js";
+import { trustedSphinxLsps } from "./payments/sphinx-address.js";
 
 const hex = (b: ArrayBuffer | Uint8Array) => Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("hex");
 const sha256 = (s: string | Uint8Array) => new Uint8Array(createHash("sha256").update(s).digest());
@@ -493,17 +494,20 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.match(((await off.json()) as { error: string }).error, /not a sign-in this server offers/);
   });
 
-  it("sphinx: an address is kept in the session only when its pubkey is the key that signed; a worker step sees it", async () => {
+  it("sphinx: an address is kept in the session only when it is valid and its own; a signature over it cannot be moved to another; a worker step sees it", async () => {
     await putView({ signIn: ["key", "sphinx"], limits: { writesPerDay: 4, launchesPerDay: 3 } });
     try {
       const post = (body: Record<string, unknown>) => req("/visitors/session", { method: "POST", headers: json, body: JSON.stringify(body) });
       const lsp = `03${"ab".repeat(32)}`;
-      const addressOf = (key: string) => `${key}_${lsp}_1099511627776`;
-      /** Sign in as `priv`, sending `address` (and `method`); the address a worker step then sees. */
-      const seen = async (priv: Uint8Array, address: string | undefined, method = "sphinx") => {
+      const otherLsp = `03${"d".repeat(64)}`;
+      const offCurveLsp = `03${"b".repeat(64)}`;
+      const addressOf = (key: string, l = lsp, scid = "1099511627776") => `${key}_${l}_${scid}`;
+      /** Sign in as `priv`, sending `address` (and `method`); signs `${c}\n${normalized}` when `bind` is true. */
+      const seen = async (priv: Uint8Array, address: string | undefined, o: { method?: string; bind?: boolean } = {}) => {
         const { challenge: c } = await challenge();
         const key = hex(secp256k1.getPublicKey(priv, true));
-        const res = await post({ challenge: c, method, key, sig: hex(lnSign(priv, c)), ...(address ? { address } : {}) });
+        const msg = o.bind && address ? sphinxSignInMessage(c, address.trim().toLowerCase()) : c;
+        const res = await post({ challenge: c, method: o.method ?? "sphinx", key, sig: hex(lnSign(priv, msg)), ...(address ? { address } : {}) });
         assert.equal(res.status, 200, await res.clone().text());
         const got = (await res.json()) as Record<string, unknown>;
         assert.deepEqual(Object.keys(got).sort(), ["actor", "exp", "token"], "the response is unchanged: the page never sees the address");
@@ -512,13 +516,43 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
       };
       const priv = secp256k1.utils.randomPrivateKey();
       const key = hex(secp256k1.getPublicKey(priv, true));
-      assert.equal(await seen(priv, addressOf(key)), addressOf(key), "its own address is kept");
-      assert.equal(await seen(priv, addressOf(key).toUpperCase()), addressOf(key), "kept lower-case");
+      const keyBytes = secp256k1.getPublicKey(priv, true);
+      assert.equal(await seen(priv, addressOf(key), { bind: true }), addressOf(key), "its own signed address is kept");
+      assert.equal(await seen(priv, addressOf(key).toUpperCase(), { bind: true }), addressOf(key), "kept lower-case");
+      assert.equal(await seen(priv, addressOf(key), { bind: false }), addressOf(key), "an older Peel signs the challenge alone, and its address is kept as before");
+      // The challenge tells a newer Peel to sign its address with it.
+      {
+        const { challenge: c } = await challenge();
+        assert.equal(JSON.parse(Buffer.from(c.slice("strut-visitor.".length).split(".")[0]!, "base64url").toString()).signAddress, true, "the challenge claims signAddress");
+      }
+      // A newer Peel's signature covers the address: a changed route hint, or
+      // no address at all, is refused (401).
+      for (const [sent, why] of [[addressOf(key, otherLsp, "1099511627776"), "a changed lsp_pubkey"], [addressOf(key, lsp, "1"), "a changed scid"], [undefined, "a dropped address"]] as const) {
+        const { challenge: c } = await challenge();
+        const sig = hex(lnSign(priv, sphinxSignInMessage(c, addressOf(key, lsp, "1099511627776"))));
+        const res = await post({ challenge: c, method: "sphinx", key, sig, ...(sent ? { address: sent } : {}) });
+        assert.equal(res.status, 401, `${why} is refused`);
+      }
       assert.equal(await seen(priv, addressOf(hex(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true)))), null, "another pubkey is dropped");
       assert.equal(await seen(priv, `${key}:1099511627776`), null, "not an address");
       assert.equal(await seen(priv, undefined), null, "an older Peel sends none");
+      // Strict route-hint bounds: scid 0, leading zero, >2^64-1, oversized, off-curve LSP.
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, lsp, "0")), undefined, "scid 0 dropped");
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, lsp, "01")), undefined, "leading zero scid dropped");
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, lsp, "18446744073709551615")), addressOf(key, lsp, "18446744073709551615"), "max uint64 scid kept");
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, lsp, "18446744073709551616")), undefined, "scid > 2^64-1 dropped");
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, offCurveLsp, "1")), undefined, "off-curve LSP dropped");
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, `${addressOf(key, lsp, "1")}${" ".repeat(40)}`), undefined, "oversized address dropped");
+      // Optional trusted LSP allowlist.
+      assert.throws(() => trustedSphinxLsps([offCurveLsp]), /not a valid compressed secp256k1 pubkey/);
+      const allowed = trustedSphinxLsps([lsp]);
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, lsp), allowed), addressOf(key, lsp), "listed LSP kept");
+      assert.equal(keptSphinxAddress("sphinx", keyBytes, addressOf(key, otherLsp), allowed), undefined, "unlisted LSP dropped");
+      // Oversized body on POST /visitors/session is refused (413).
+      const big = await req("/visitors/session", { method: "POST", headers: json, body: JSON.stringify({ challenge: "x", method: "sphinx", pad: "a".repeat(9 * 1024) }) });
+      assert.equal(big.status, 413, "body over 8 KiB is refused");
       // Signing in again refreshes it.
-      assert.equal(await seen(priv, addressOf(key)), addressOf(key));
+      assert.equal(await seen(priv, addressOf(key), { bind: true }), addressOf(key));
       assert.equal(await seen(priv, undefined), null, "a sign-in with none leaves none");
       // A domain's child key signs, and the root key's address is not its own.
       const child = secp256k1.utils.randomPrivateKey();

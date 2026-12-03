@@ -10,6 +10,7 @@
 import { createHash, webcrypto } from "node:crypto";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { STEP_RUN_TOOL } from "../apps/tools.js";
+import { sphinxSignInMessage } from "../visitors.js";
 
 /** A server's routes, as `strut.app.request` answers a path. */
 export type Fetch = (path: string, init?: RequestInit) => Response | Promise<Response>;
@@ -57,7 +58,7 @@ export const keySignIn = (req: Fetch) => p256Key().then((key) => signIn(req, asy
 export async function sphinxSignIn(req: Fetch, priv: Uint8Array = secp256k1.utils.randomPrivateKey()) {
   const key = hex(secp256k1.getPublicKey(priv, true));
   const address = `${key}_03${"ab".repeat(32)}_1099511627776`;
-  const session = await signIn(req, async (c) => ({ challenge: c, method: "sphinx", key, sig: hex(lnSign(priv, c)), address }));
+  const session = await signIn(req, async (c) => ({ challenge: c, method: "sphinx", key, sig: hex(lnSign(priv, sphinxSignInMessage(c, address))), address }));
   return { ...session, address };
 }
 

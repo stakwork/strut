@@ -951,10 +951,13 @@ export interface VisitorChallenge {
 }
 
 /** A challenge for a visitor of `host`, living a minute — or undefined with
- *  no secret to sign it. */
+ *  no secret to sign it. `signAddress` tells a Sphinx wallet this server
+ *  checks a signature over `${challenge}\n${address}` (`sphinxSignInMessage`):
+ *  a wallet signs its address with the challenge only when the claim is
+ *  there, so a newer Peel still signs in to an older strut. */
 export function visitorChallenge(host: string, visitorKey: VisitorKeyMode, ttlMs = VISITOR_CHALLENGE_MS): { challenge: string; exp: number } | undefined {
   const exp = Date.now() + ttlMs;
-  const signed = signClaims("challenge", { host, visitorKey, nonce: randomBytes(16).toString("hex"), exp });
+  const signed = signClaims("challenge", { host, visitorKey, nonce: randomBytes(16).toString("hex"), exp, signAddress: true });
   return signed ? { challenge: `${CHALLENGE_PREFIX}${signed}`, exp } : undefined;
 }
 
