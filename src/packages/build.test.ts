@@ -159,7 +159,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "strut-build-"));
 });
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 async function writeTree(files: Record<string, string>, name: string): Promise<string> {
@@ -670,7 +670,9 @@ for (const tb of testBackends()) {
     });
     afterEach(async () => {
       for (const s of struts.splice(0)) await s.close?.();
-      await rm(scratch, { recursive: true, force: true });
+      // A detached write (a verify pass, a run's archive) may still land in a
+      // strut's data dir as it closes: retry rather than fail on ENOTEMPTY.
+      await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
     /** A strut on the graph with strut's own Concepts seeded (`Job`, …). */
     const graphStrut = async (name: string, extra: Record<string, unknown> = {}) => {

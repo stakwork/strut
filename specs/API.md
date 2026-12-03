@@ -2437,7 +2437,13 @@ ANOTHER app with `&open=page` (below, "Opening another app as the page"):
 `app` is the key as the link names it (`strut/jamie`, `@<peer>/<name>`,
 a pinned `bench@v3`), `input` the link's `input` as it is — the app's
 own query string, absent for a plain open. The host shows that app as its
-own page in place of this one; the frame changes nothing itself. A link
+own page in place of this one; the frame changes nothing itself. When the
+session a ticket bought runs out (a laptop asleep past its life), the next
+refused request posts that host `{type: "strut:need-ticket"}`; a host that
+answers `{type: "strut:ticket", ticket}` (a fresh one it minted, posted to
+strut's origin) signs the page in again and the request is sent once more,
+with nothing reloaded. No answer within 10 s: the page says the sign-in
+ended, as before. A link
 the page opens to itself changes `input` in place, the URL following
 (replaced, as the full UI does); a file or another app opens in the side
 panel inside the page (below); any other link opens in a new window. A host that frames the page may name its
