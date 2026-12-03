@@ -8,7 +8,7 @@ import { proposalResultLines, proposalsOf } from "../../proposals.js";
 import { isCancelledError } from "../../run-control.js";
 import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, stripExecute, summarize } from "../../compaction.js";
 import { SYSTEM_WRITER } from "../../system-workflows.js";
-import { grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
+import { answerFromText, grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute, relative, sep } from "node:path";
@@ -17,7 +17,7 @@ import { pathInside } from "../../links.js";
 
 // strut's tools for an agent moved to src/agent-tools.ts (shared with
 // acp/prompt); what callers and tests import from here still resolves.
-export { buildRegistryTools, expandAgentTools, holdSubAgent, maskDeep, missingRequired, registryToolModelOutput, wrapToolsWithEmit, wrapToolsWithMask } from "../../agent-tools.js";
+export { answerFromText, buildRegistryTools, expandAgentTools, holdSubAgent, maskDeep, missingRequired, registryToolModelOutput, wrapToolsWithEmit, wrapToolsWithMask } from "../../agent-tools.js";
 
 /**
  * Core AGENT step: a general tool-using agent loop (Vercel AI SDK
@@ -2053,11 +2053,30 @@ const agentStep = defineStep({
           // nothing, and it is not recorded — a call without its result in
           // the session store would fail the thread's next request.
           console.warn("[agent] the forced final-answer turn called a tool instead of answering; nothing to salvage.");
+          noteText(forcedSteps); // keep any prose it wrote for the schema-mode salvage
           return undefined;
         }
         // The record keeps this turn too.
         bankedMessages.push(forcedPrompt, ...((((await forced.response) as any)?.messages ?? []) as any[]));
-        const got: unknown = useSchema ? await (forced as any).output : ((await forced.text) ?? "").trim();
+        // Schema mode reads the parsed object; a refusal under the output
+        // grammar yields no object and `output` REJECTS (NoObjectGeneratedError)
+        // — that is "the forced turn produced no object", the salvage condition,
+        // not a transport fault (those already threw from `drain` above), so
+        // catch it rather than fail the step here.
+        let got: unknown;
+        if (useSchema) {
+          try {
+            got = await (forced as any).output;
+          } catch {
+            got = undefined;
+          }
+        } else {
+          got = ((await forced.text) ?? "").trim();
+        }
+        // No answer this turn — its text is the model's own prose (often a
+        // refusal). Keep it as the last text so the schema-mode salvage relays
+        // the model's actual final words, not an earlier narration.
+        if (got === undefined || got === "") noteText(forcedSteps);
         return got === "" ? undefined : got;
       };
       /** The prompt of the answer turn after a tool ended the turn. */
@@ -2187,9 +2206,28 @@ const agentStep = defineStep({
 
       if (useSchema) {
         if (answer === undefined) {
-          throw new Error(
-            `agent: no structured answer after ${stepsUsed} step(s): the model never called final_answer, and the forced turn produced none`,
+          // The loop AND the forced turn both ended without the object. If the
+          // model nonetheless SAID something — a refusal ("I can't help with
+          // that"), or a stray narration — relay it as the answer instead of
+          // failing the whole run with the words lost: free-text mode (below)
+          // already does this, and schema mode used to leave the person an
+          // opaque engine error where free-text mode shows the model's reply.
+          // The text goes into the schema's answer-like string field; other
+          // required fields get minimal valid values (answerFromText). We keep
+          // the hard failure only when there is no model text to relay (a
+          // genuinely empty response) or no string field to hold it.
+          const salvaged = lastText ? answerFromText(cfg.schema, lastText) : undefined;
+          if (salvaged === undefined) {
+            throw new Error(
+              `agent: no structured answer after ${stepsUsed} step(s): the model never called final_answer, and the forced turn produced none` +
+                (lastText ? ` — its last text did not fit the schema: ${lastText.slice(0, 300)}` : ""),
+            );
+          }
+          console.warn(
+            `[agent] no final_answer and no forced object; relaying the model's last text as the structured answer (${lastText.length} chars).`,
           );
+          console.log(`[agent] completed in ${Date.now() - startTime}ms (${stepsUsed} steps, structured, recovered from text)`);
+          return await finish({ result: JSON.stringify(salvaged), object: salvaged, steps: stepsUsed, usage, cost, recoveredFromText: true });
         }
         // DEGENERATE answer: final_answer was called with required strings
         // that are empty or filler — a model that bailed early (observed live

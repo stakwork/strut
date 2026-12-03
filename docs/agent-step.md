@@ -140,6 +140,20 @@ index. A change in this area updates this file, not AGENTS.md.
   With no steps left, the forced final-answer turn answers. (2026-11-21: one
   orchestrator step held the real answer, refused for malformed JSON, and a
   second call `{ text: "x" }`, which ran: a person was sent "x".)
+  When even the forced turn produces no object — a REFUSAL, where the model
+  declines in prose under the output grammar and emits no parseable JSON
+  (`forced.output` rejects; caught, not a step failure) — schema mode relays
+  the model's last text as the answer rather than failing the run with the
+  words lost: `answerFromText` puts the text in the schema's most answer-like
+  string field (a required one named like a reply first, e.g. `text`) and
+  fills the other required fields with minimal valid values, and the output
+  is marked `recoveredFromText: true`. This mirrors free-text mode, which
+  already returns the last assistant text with a note. The hard "no structured
+  answer" failure remains only when there is no model text at all (a genuinely
+  empty response) or the schema has no string field to hold it. (2026-12-02:
+  orchestrator run 1796254182849 — a pentest report it declined — failed with
+  "no structured answer … the forced turn produced none" where free-text mode
+  would have shown the "I can't help with that".)
   A SCRIPTED turn (`reply`, with `schema`) calls no model: the object is
   the answer, committed to the `session` as a `final_answer` call and its
   result after `prompt` (the thread's first turn freezes this step's
