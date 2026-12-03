@@ -38,7 +38,7 @@ import { PAGE_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
-import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, type BrandStyles } from "./api";
+import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
 import { signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession } from "./visitor-signin";
 import { strutLink } from "./app-links";
 import { mcpPermissions, strangerMcpPermissions } from "./frame-permissions";
@@ -249,6 +249,9 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
   const purse = visitor ? visitorWalletFor(remote ? from : undefined).purse : undefined;
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: visitor ? { credentials: "omit" } : { headers: apiHeaders() },
+    // This server's own door: a 401 is the UI's session, ended (./api
+    // `watchedFetch`). A peer's 401 is the peer's word, passed on as it is.
+    ...(!visitor && !base ? { fetch: watchedFetch } : {}),
     ...(purse
       ? {
           // The visit and its credit; and a signed-in visitor's session —
