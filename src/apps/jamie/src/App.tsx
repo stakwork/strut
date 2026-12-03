@@ -7,8 +7,8 @@
 // viewer's own rights. The thread always shows: wide, the list is docked
 // beside it and folds away (remembered per viewer); narrow — a phone, or a
 // host's side panel open beside the page — it is a drawer over the thread.
-// Connect (the list's header) takes the thread's place until it is closed or
-// a conversation is opened.
+// Opened with `view=peel`, the app is only Peel's link list (./components/Connect),
+// which Stadeum frames on Your settings.
 //
 // The host's address follows the open conversation: opening one (or a new
 // one) opens this page's own link to it, which a host takes in place — strut's
@@ -28,7 +28,7 @@ import { useConversationList } from "./hooks";
 import { ViewerContext } from "./viewer";
 import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
-import { Connect, type Offer } from "./components/Connect";
+import { Connect } from "./components/Connect";
 import { Notice, errorText } from "./components/bits";
 
 /** Narrower than this, the list is a drawer over the thread. */
@@ -47,7 +47,7 @@ function useNarrow() {
 export default function App() {
   const list = useConversationList({});
   const viewer = list.data?.viewer;
-  const input = useToolInput<{ session?: string }>();
+  const input = useToolInput<{ session?: string; view?: string }>();
   const host = useHost();
   const link = useAppLink();
   /** The conversation whose link the page last opened itself: when the host
@@ -93,11 +93,6 @@ export default function App() {
 
   /** A job to show in the open conversation: a click on it in the list. */
   const [focusJob, setFocusJob] = useState<{ job: string; at: number } | null>(null);
-  /** Connect is open in the thread's place. */
-  const [connect, setConnect] = useState(false);
-  /** Connect's waiting link challenge, kept here so it outlives Connect
-   *  closing: reopened, Connect shows it again and sees Peel's link. */
-  const [linkOffer, setLinkOffer] = useState<Offer>(null);
   const open = (id: string, job?: string, asReader = false) => {
     setDraft(null);
     setActive(id);
@@ -105,7 +100,6 @@ export default function App() {
     follow(id);
     setFocusJob(job ? { job, at: Date.now() } : null);
     setDrawer(false);
-    setConnect(false);
   };
   const newChat = () => {
     if (!viewer) return;
@@ -113,12 +107,13 @@ export default function App() {
     setEveryone(false);
     follow(null);
     setDrawer(false);
-    setConnect(false);
   };
   const session = draft ?? (active || null);
   const showList = narrow ? drawer : !listHidden;
   const hideList = () => (narrow ? setDrawer(false) : setListHidden(true));
   const showListAgain = () => (narrow ? setDrawer(true) : setListHidden(false));
+
+  if (input?.view === "peel") return <Connect />;
 
   return (
     <ViewerContext.Provider value={viewer}>
@@ -133,10 +128,6 @@ export default function App() {
               onOpen={open}
               onNewChat={newChat}
               onHide={hideList}
-              onConnect={() => {
-                setConnect(true);
-                setDrawer(false);
-              }}
             />
           </aside>
         )}
@@ -145,8 +136,6 @@ export default function App() {
             <div className="p-6">
               <Notice tone="error">{errorText(list.error)}</Notice>
             </div>
-          ) : connect ? (
-            <Connect offer={linkOffer} setOffer={setLinkOffer} onClose={() => setConnect(false)} />
           ) : (
             <Thread
               session={session}

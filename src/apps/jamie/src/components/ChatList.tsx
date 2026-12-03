@@ -13,7 +13,7 @@
 // server, whoever's, each with whose it is, searched with the rest; one
 // that is not theirs opens as a reader.
 import { useEffect, useRef, useState } from "react";
-import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
 import { useHost } from "@strut/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -36,11 +36,9 @@ export interface ChatListProps {
   onOpen: (id: string, job?: string, asReader?: boolean) => void;
   onNewChat: () => void;
   onHide?: () => void;
-  /** Open Connect: the viewer's linked accounts. */
-  onConnect: () => void;
 }
 
-export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatListProps) {
+export function ChatList({ active, onOpen, onNewChat, onHide }: ChatListProps) {
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE);
@@ -92,9 +90,6 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
             <div className="ml-auto flex items-center">
               <IconButton label="Search chats" onClick={() => setSearching(true)}>
                 <Search />
-              </IconButton>
-              <IconButton label="Connect your Sphinx account" onClick={onConnect}>
-                <Link2 />
               </IconButton>
               <IconButton label="New chat" onClick={onNewChat}>
                 <SquarePen />
