@@ -876,6 +876,12 @@ const LLM_HTTP_TIMEOUT_RETRIES = (() => {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 2;
 })();
 
+/** The fetch a model call is made with: the first response bounded by
+ *  `timeoutMs` (else LLM_HTTP_TIMEOUT_MS), and cancelled with `abortSignal`. */
+export function llmFetch(timeoutMs?: number, abortSignal?: AbortSignal): typeof fetch {
+  return buildTimeoutFetch(timeoutMs ?? DEFAULT_LLM_HTTP_TIMEOUT_MS, abortSignal);
+}
+
 /**
  * Combine any number of AbortSignals (skipping null/undefined) without
  * requiring `AbortSignal.any` (Node ≥20.3). Returns a signal that aborts when

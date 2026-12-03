@@ -1211,9 +1211,10 @@ describe("mid-stream socket death is resumed, not lost", () => {
         { runId: "r", path: "p", scope: {}, input: undefined, emit: async () => {}, services: { secrets }, registry: {} } as any,
       ) as any;
       assert.equal(out.result, "done");
-      // Asked by the provider's env-var NAME, then for the key's workspace
-      // (none here, so no header), and the value reached the wire.
-      assert.deepEqual(asked, ["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"]);
+      // The host's added providers (none: the step's placement, then the
+      // resolve), then the key by the provider's env-var NAME, then the key's
+      // workspace (none here, so no header), and the value reached the wire.
+      assert.deepEqual(asked, ["STRUT_PROVIDERS", "STRUT_PROVIDERS", "ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"]);
       assert.equal(s.heads[0]?.["x-api-key"], "from-store");
       assert.equal(s.heads[0]?.["anthropic-workspace-id"], undefined);
       // The alias resolved to the concrete id on the request.
