@@ -5559,27 +5559,22 @@ export async function createStrut<TServices = unknown>(
     } else if (method === "sphinx") {
       // The person's Sphinx key (their wallet's: specs/WALLET.md §1.2
       // `sign_in`), a Lightning signed message over `${challenge}\n${address}`
-      // when binding a payout address (or `challenge` alone without one).
+      // when it sends an address (the challenge claims `signAddress`), or over
+      // the challenge alone (an older Peel, or no address).
       const key = fromHex(body["key"]);
       const sig = fromHex(body["sig"]);
       if (!key || !sig) return c.json({ error: "key and sig are hex: the compressed secp256k1 key (33 bytes) and the Lightning signed message (65 bytes)" }, 400);
-      // Verify the bound `${challenge}\n${address}` signature first when a
-      // structurally valid own-key address is supplied, so an intermediary or
-      // malicious host page cannot tamper with the route hint (<lsp_pubkey>_<scid>).
-      const parsedAddress = keptSphinxAddress(method, key, body["address"]);
-      if (parsedAddress) {
-        actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(sphinxSignInMessage(challenge, parsedAddress)), key, sig);
-        if (actor) {
-          // Only keep the signed address if its LSP passes the optional allowlist.
-          sphinxAddress = keptSphinxAddress(method, key, parsedAddress, allowedSphinxLsps);
-        }
-      }
-      // Backwards compatibility: an older Peel signs `challenge` alone without
-      // binding `address`. Accept the sign-in, but NEVER keep an unsigned address.
-      if (!actor) {
-        actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(challenge), key, sig);
-      }
+      // The account's own address, for a payout (plans/human-steps.md §8.2):
+      // kept only when its pubkey is the key that signed; else dropped, and
+      // the sign-in holds.
+      const address = keptSphinxAddress(method, key, body["address"]);
+      if (address) actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(sphinxSignInMessage(challenge, address)), key, sig);
+      // An older Peel signs the challenge alone, and its address is kept as
+      // before. A newer Peel's signature covers the address, so a changed or
+      // dropped address fails both checks.
+      if (!actor) actor = await VERIFIERS["ln-message"]!(new TextEncoder().encode(challenge), key, sig);
       if (!actor) return refuse("the signature does not hold for this challenge and key");
+      sphinxAddress = address && keptSphinxAddress(method, key, address, allowedSphinxLsps);
     } else if (method === "nostr") {
       const signer = await nostrSigner(c.req.header("authorization"), { url: `${publicUrlOf(c)}${new URL(c.req.url).pathname}`, method: "POST", body: raw }, Date.now(), (u) => {
         try {

@@ -494,7 +494,7 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.match(((await off.json()) as { error: string }).error, /not a sign-in this server offers/);
   });
 
-  it("sphinx: an address is kept in the session only when it is valid and bound into the signature; a worker step sees it", async () => {
+  it("sphinx: an address is kept in the session only when it is valid and its own; a signature over it cannot be moved to another; a worker step sees it", async () => {
     await putView({ signIn: ["key", "sphinx"], limits: { writesPerDay: 4, launchesPerDay: 3 } });
     try {
       const post = (body: Record<string, unknown>) => req("/visitors/session", { method: "POST", headers: json, body: JSON.stringify(body) });
@@ -519,14 +519,19 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
       const keyBytes = secp256k1.getPublicKey(priv, true);
       assert.equal(await seen(priv, addressOf(key), { bind: true }), addressOf(key), "its own signed address is kept");
       assert.equal(await seen(priv, addressOf(key).toUpperCase(), { bind: true }), addressOf(key), "kept lower-case");
-      assert.equal(await seen(priv, addressOf(key), { bind: false }), null, "unsigned address (legacy Peel) signs in but drops address");
-      // Tampering with the route hint after signing is refused (401).
+      assert.equal(await seen(priv, addressOf(key), { bind: false }), addressOf(key), "an older Peel signs the challenge alone, and its address is kept as before");
+      // The challenge tells a newer Peel to sign its address with it.
       {
         const { challenge: c } = await challenge();
-        const signedAddr = addressOf(key, lsp, "1099511627776");
-        const tamperedAddr = addressOf(key, otherLsp, "1099511627776");
-        const res = await post({ challenge: c, method: "sphinx", key, sig: hex(lnSign(priv, sphinxSignInMessage(c, signedAddr))), address: tamperedAddr });
-        assert.equal(res.status, 401, "tampered lsp_pubkey is refused");
+        assert.equal(JSON.parse(Buffer.from(c.slice("strut-visitor.".length).split(".")[0]!, "base64url").toString()).signAddress, true, "the challenge claims signAddress");
+      }
+      // A newer Peel's signature covers the address: a changed route hint, or
+      // no address at all, is refused (401).
+      for (const [sent, why] of [[addressOf(key, otherLsp, "1099511627776"), "a changed lsp_pubkey"], [addressOf(key, lsp, "1"), "a changed scid"], [undefined, "a dropped address"]] as const) {
+        const { challenge: c } = await challenge();
+        const sig = hex(lnSign(priv, sphinxSignInMessage(c, addressOf(key, lsp, "1099511627776"))));
+        const res = await post({ challenge: c, method: "sphinx", key, sig, ...(sent ? { address: sent } : {}) });
+        assert.equal(res.status, 401, `${why} is refused`);
       }
       assert.equal(await seen(priv, addressOf(hex(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey(), true)))), null, "another pubkey is dropped");
       assert.equal(await seen(priv, `${key}:1099511627776`), null, "not an address");
