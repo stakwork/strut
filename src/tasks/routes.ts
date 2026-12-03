@@ -373,6 +373,10 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["onGroupSubmit"] !== undefined ? { onGroupSubmit: b["onGroupSubmit"] as { workflow: string } | null } : {}),
         ...(b["check"] !== undefined ? { check: b["check"] as { step: string; config?: Record<string, unknown> } | null } : {}),
       };
+      // Every field a type takes is read here: one added to TaskTypeInput and not here fails to compile.
+      type Missed = Exclude<keyof TaskTypeInput, keyof typeof input>;
+      const everyTypeField: [Missed] extends [never] ? true : Missed = true;
+      void everyTypeField;
       // The admin saving a new invite-only type holds it, to try it.
       const who = (await by(c)).by;
       return { type: await tasks.setType(c.req.param("name"), input, who, { holders: [who] }) };
