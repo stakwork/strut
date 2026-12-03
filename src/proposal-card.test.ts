@@ -11,6 +11,7 @@ import createNode from "./steps/lib/graph/create-node.js";
 import editNode from "./steps/lib/graph/edit-node.js";
 import createTriplet from "./steps/lib/graph/create-triplet.js";
 import createBatch from "./steps/lib/graph/create-batch-triplet.js";
+import createSchema from "./steps/lib/graph/create-schema.js";
 import moveNode from "./steps/lib/graph/move-node.js";
 import deleteEdge from "./steps/lib/graph/delete-edge.js";
 import deleteNode from "./steps/lib/graph/delete-node.js";
@@ -70,6 +71,15 @@ describe("proposal card", () => {
     const edited = await describeOf(editPage, { ref_id: "abc", edits: [{ old: "a", new: "b" }], node_data: { description: "d" } });
     assert.equal(edited.title, "Edit page: abc");
     assert.deepEqual(edited.fields.map((f) => f.label), ["description", "Change text"]);
+  });
+
+  it("graph/create-schema: a node type's card, its fields in the person's words; a type that exists only gains fields", async () => {
+    const cfg = { type: "Airport", parent: "Place", type_description: "An airport, by its code.", attributes: { code: "string", city: "?string" } };
+    const c = await describeOf(createSchema, cfg);
+    assert.equal(c.title, "Add node type: Airport");
+    assert.deepEqual(c.fields.map((f) => [f.label, f.value]), [["Under", "Place"], ["Description", "An airport, by its code."], ["Fields", "code: string, city: string (optional)"]]);
+    const known = { services: { graph: { kind: "neo4j", schemas: { schema: async (t: string) => (t === "Airport" ? { type: "Airport" } : null) } } } } as unknown as StepContext<any>;
+    assert.equal((await createSchema.describe!(createSchema.input.parse(cfg), known))?.title, "Add fields to node type: Airport");
   });
 
   it("graph/edit-node", async () => {
