@@ -3,10 +3,11 @@
 // server's apps as them. Link Peel shows a one-time link challenge naming the
 // viewer, as a QR and an Open in Peel link; Peel signs it with its Sphinx key,
 // and the list shows the link while the challenge waits. A link is removed
-// here, which ends Peel's access at once.
-import { useEffect, type Dispatch, type SetStateAction } from "react";
+// here, which ends Peel's access at once. Stadeum frames it on Your settings
+// (this app opened with `view=peel`); it has no page of its own in Jamie.
+import { useEffect, useState } from "react";
 import { useHost } from "@strut/kit";
-import { ArrowLeft, ExternalLink, Link2, Loader2, Trash2 } from "lucide-react";
+import { ExternalLink, Link2, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useLinkOffer, useLinks, useUnlink } from "../hooks";
 import type { AccountLink, LinkOffer } from "../lib/types";
@@ -21,10 +22,9 @@ export const shortKey = (key: string) => (key.length > 16 ? `${key.slice(0, 8)}â
 /** A link challenge Connect shows, and whether Peel has linked through it. */
 export type Offer = (LinkOffer & { linked?: true }) | null;
 
-/** `offer` is the app's, not Connect's own: a challenge still waiting when
- *  Connect closes is shown again when it reopens, and the link Peel made
- *  meanwhile is seen. */
-export function Connect({ offer, setOffer, onClose }: { offer: Offer; setOffer: Dispatch<SetStateAction<Offer>>; onClose: () => void }) {
+/** Peel's link list and Link Peel, drawn alone for a host's settings page. */
+export function Connect() {
+  const [offer, setOffer] = useState<Offer>(null);
   const make = useLinkOffer();
   const waiting = !!offer && !offer.linked && offer.exp > Date.now();
   const links = useLinks(waiting);
@@ -43,15 +43,9 @@ export function Connect({ offer, setOffer, onClose }: { offer: Offer; setOffer: 
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="connect">
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
-        <IconButton label="Back to the chat" onClick={onClose}>
-          <ArrowLeft />
-        </IconButton>
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">Connect</h1>
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6">
-        <div className="mx-auto flex w-full max-w-xl flex-col gap-5">
+    <div className="min-h-screen bg-background px-1 py-1 text-foreground" data-testid="connect">
+      <div className="flex w-full max-w-xl flex-col gap-5">
+        <div className="flex flex-col gap-5">
           <section className="flex flex-col gap-3">
             <div>
               <h2 className="text-sm font-medium">Peel</h2>
