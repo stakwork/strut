@@ -1375,8 +1375,10 @@ describe("listen()", () => {
 
 // ── The gate: with a key configured, nothing is served without it ─────────
 
-/** The visitor's sign-in routes (plans/app-repos.md §5.2): open to anyone. */
-const VISITOR_SIGN_IN_ROUTES = ["GET /visitors", "GET /visitors/challenge", "GET /visitors/lnurl", "POST /visitors/session", "DELETE /visitors/session"];
+/** The visitor's sign-in routes (plans/app-repos.md §5.2): open to anyone.
+ *  And a signed-in visitor's withdrawal (plans/browser-workers.md), which
+ *  checks the visitor's session and their key's signature itself. */
+const VISITOR_SIGN_IN_ROUTES = ["GET /visitors", "GET /visitors/challenge", "GET /visitors/lnurl", "POST /visitors/session", "DELETE /visitors/session", "POST /visitors/withdraw"];
 /** And Peel's link (plans/people-and-hosts.md §2.1): the challenge and the
  *  key's signature are the credential (src/people-link.test.ts). */
 const SIGN_IN_ROUTES = [...VISITOR_SIGN_IN_ROUTES, "POST /people/link", "GET /people/challenge", "POST /people/token"];
@@ -1486,6 +1488,10 @@ describe("the API key gate", () => {
     assert.deepEqual(await (await strut.app.request("/visitors")).json(), { methods: [], visitorKey: "root" });
     assert.equal((await strut.app.request("/visitors/challenge")).status, 404);
     assert.equal((await strut.app.request("/visitors/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ method: "key", challenge: "x" }) })).status, 401);
+    // A withdrawal is the route's own to refuse: nobody is signed in.
+    const withdraw = await strut.app.request("/visitors/withdraw", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ invoice: "lnbc1" }) });
+    assert.equal(withdraw.status, 401);
+    assert.match(((await withdraw.json()) as { error: string }).error, /sign in first/);
     // A POST under /public by any other name is behind the key.
     assert.equal((await strut.app.request("/public/workflows/x/runs/x/pause", { method: "POST" })).status, 401);
     // A path no route answers is not the UI either.

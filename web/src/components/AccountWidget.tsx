@@ -104,6 +104,13 @@ export function AccountWidget(props: {
     setBusy(true);
     setNote(null);
     try {
+      // A sign-in with no Sphinx address: strut's sheet asks where it goes
+      // (plans/browser-workers.md). Closed, nothing was withdrawn.
+      if (worker.lightning && api.withdraw) {
+        const r = await api.withdraw(worker.maxMsat);
+        if (r) setNote(r.state === "pending" ? words.withdrawPendingLightning : words.withdrawnLightning);
+        return;
+      }
       const r = (await api.run("task/withdraw", { msat: worker.maxMsat })) as { state?: string; error?: string };
       setNote(r.state === "failed" ? r.error ?? words.withdrawFailed : r.state === "pending" ? words.withdrawPending(walletName) : words.withdrawn(walletName));
     } catch (err) {
@@ -187,7 +194,7 @@ export function AccountWidget(props: {
                       <button type="button" class="btn btn-primary" disabled={busy} onClick={() => void withdraw()}>
                         {words.withdraw(fmt.sats(worker.maxMsat))}
                       </button>
-                      <div class="account-note" data-testid="withdraw-hint">{words.withdrawHint(walletName)}</div>
+                      <div class="account-note" data-testid="withdraw-hint">{worker.lightning ? words.withdrawLightningHint : words.withdrawHint(walletName)}</div>
                     </>
                   ) : (
                     worker.blocked && <div class="account-note" data-testid="withdraw-blocked">{worker.blocked}</div>

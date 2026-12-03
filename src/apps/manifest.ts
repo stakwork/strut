@@ -114,10 +114,13 @@ export const walletRequestSchema = z
  *  ACCOUNT_CORNERS, ACCOUNT_STYLES). Copied like the wallet's lists;
  *  build.test.ts holds them equal. */
 export const ACCOUNT_CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
-export const ACCOUNT_STYLES = ["pill", "handle"] as const;
+export const ACCOUNT_STYLES = ["pill", "handle", "none"] as const;
 
 /** `account:` — where strut draws the visitor's account widget over the
- *  app by default (`handle` starts collapsed). Defaults: top-right, pill. */
+ *  app by default (`handle` starts collapsed). Defaults: top-right, pill.
+ *  `style: none`: strut draws none over this app, which then draws its own
+ *  sign-out and wallet. A declaration, fixed per version and said on the
+ *  Make-public card (src/public-view.ts): never a page's call while it runs. */
 export const accountSchema = z
   .object({
     corner: z.enum(ACCOUNT_CORNERS).default("top-right"),
@@ -154,7 +157,7 @@ export const permissionsSchema = z
     z.string().refine((p) => (APP_PERMISSIONS as readonly string[]).includes(p), {
       error: (iss) =>
         iss.input === "vibrate"
-          ? `"vibrate" is not a permission: browsers block navigator.vibrate in a cross-origin frame, and no frame attribute turns it on`
+          ? `"vibrate" is not a permission: browsers block navigator.vibrate in a cross-origin frame, and no frame attribute turns it on — play a tap or a buzz with useHaptics() from @strut/kit, which every app has`
           : `"${String(iss.input)}" is not a permission an app can declare — one of ${DECLARED_PERMISSIONS.join(", ")} (${EVERY_APP_PERMISSIONS.join(", ")} are every app's already)`,
     }),
   )

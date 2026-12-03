@@ -976,6 +976,12 @@ export interface WorkerPayout {
   on: boolean;
   /** Why not. `no_address`: sign in with Peel, which sends the account's address. */
   why?: "off" | "no_wallet" | "no_keysend" | "no_address" | "not_here";
+  /** `lightning`: the viewer signed in with their browser's own key, which
+   *  has no Sphinx address. `useWithdraw().withdraw(msat)` is called the same
+   *  way; the page's host then asks them for a Lightning address or invoice
+   *  in a sheet of its own (a page never names where money goes), and a sheet
+   *  they close answers `cancelled: …`. Absent: it goes to their Sphinx account. */
+  to?: "lightning";
   minMsat: number;
   /** This worker's cap left today. */
   dayLeftMsat: number;
@@ -1379,7 +1385,9 @@ export interface UseWithdraw {
   /** Withdraw `msat` to the viewer's own Sphinx account (`task/withdraw`):
    *  `msat` is what they receive, and a fee of at most `maxFeeMsat` comes off
    *  their balance. Throws the refusal (`below_minimum`, `over_balance`,
-   *  `payout_out`, `no_address`, …). The server picks the address, never the page. */
+   *  `payout_out`, `no_address`, …). The server picks the address, never the page.
+   *  Where `payout.to` is `lightning` the host asks the viewer where it goes,
+   *  and the answer's `msat` is what they chose there. */
   withdraw(msat: number): Promise<WithdrawResult>;
   status: "idle" | "sending" | "error";
   error: Error | null;

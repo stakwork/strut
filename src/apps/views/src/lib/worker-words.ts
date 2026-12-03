@@ -48,6 +48,9 @@ const en = {
     `This will withdraw ${sats} directly to your ${wallet || "Peel"} balance.`,
   withdrawSent: (wallet?: string) => `Sent to your ${wallet || "Peel"} balance.`,
   withdrawPending: (wallet?: string) => `On its way to your ${wallet || "Peel"} balance.`,
+  withdrawSentLightning: "Sent.",
+  withdrawPendingLightning: "On its way.",
+  withdrawOutLightning: (sats: string) => `${sats} on the way. You can withdraw again once it arrives.`,
   withdrawFailed: "The withdrawal failed. Your sats are back in your balance.",
   withdrawOut: (sats: string, wallet?: string) =>
     `${sats} on the way to your ${wallet || "Peel"} balance. You can withdraw again once it arrives.`,
@@ -232,6 +235,9 @@ const es: WorkerWords = {
     `Esto retirará ${sats} directamente a tu saldo de ${wallet || "Peel"}.`,
   withdrawSent: (wallet) => `Enviado a tu saldo de ${wallet || "Peel"}.`,
   withdrawPending: (wallet) => `Va en camino a tu saldo de ${wallet || "Peel"}.`,
+  withdrawSentLightning: "Enviado.",
+  withdrawPendingLightning: "Va en camino.",
+  withdrawOutLightning: (sats) => `Tu retiro de ${sats} va en camino. Podrás retirar de nuevo cuando llegue.`,
   withdrawFailed: "El retiro falló. Tus sats volvieron a tu saldo.",
   withdrawOut: (sats, wallet) =>
     `Tu retiro de ${sats} va en camino a tu saldo de ${wallet || "Peel"}. Podrás retirar de nuevo cuando llegue.`,

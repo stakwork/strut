@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
-import { connectAppHost, sellerOf, type AppHostConnection } from "../app-host";
+import { connectAppHost, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
 import { appToolInput, namesApp, peerAppLink } from "../app-links";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
@@ -9,13 +9,14 @@ import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
-import { appIdentityOf, createPlacementController, initialState, serverNameOf, type PlacementController } from "../account-widget";
+import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import type { CameraActionResult, CameraCapture, CameraPhoto } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
+import { WithdrawSheet } from "./WithdrawSheet";
 import { words } from "../words";
-import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession } from "../visitor-signin";
+import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
 
 // ── An app's page, hosted (plans/apps.md §7.3) ─────────────────────────────
 //
@@ -136,9 +137,14 @@ export function AppHost(props: {
   const paymentRef = useRef(payment);
   paymentRef.current = payment;
   /** The visitor's sign-in the page asked for, and where its answer goes. */
-  const [signIn, setSignIn] = useState<{ methods: SignInMethod[]; sphinx?: SignInAsk; note?: string; done: (s: VisitorSession | null) => void } | null>(null);
+  const [signIn, setSignIn] = useState<{ methods: SignInMethod[]; sphinx?: SignInAsk; note?: string; peel?: boolean; done: (s: VisitorSession | null) => void } | null>(null);
   const signInRef = useRef(signIn);
   signInRef.current = signIn;
+  /** A withdrawal the host asks the visitor about (./WithdrawSheet), and
+   *  where its answer goes. */
+  const [withdrawal, setWithdrawal] = useState<(WithdrawAsk & { done: (a: WithdrawAnswer | null) => void }) | null>(null);
+  const withdrawalRef = useRef(withdrawal);
+  withdrawalRef.current = withdrawal;
   /** The photo the page asked for (@strut/kit/camera), and where it goes. */
   const [camera, setCamera] = useState<(CameraCapture & { app: string; done: (p: CameraPhoto | CameraActionResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
@@ -222,14 +228,20 @@ export function AppHost(props: {
         const wallet = nativeWalletOf(window)
           ? nativeWalletApp({ app, title, request: info?.wallet, seller: sellerOf(from) })
           : undefined;
-        const placement = visitor ? createPlacementController(initialState(info?.account)) : undefined;
+        // No widget over an app of this server whose version declares none
+        // (`account: { style: none }`): it draws its own. Another server's
+        // app declares nothing this host honours, so it always gets one.
+        const placement = visitor && (from || drawsAccount(info?.account)) ? createPlacementController(initialState(info?.account)) : undefined;
         if (placement) disposePlacement = () => placement.dispose();
         const resolvedBrand = await brand;
         if (cancelled) return;
         setScheme(resolvedBrand?.scheme);
         conn = await connectAppHost({
           frame,
-          ...(placement ? { account: placement, identity: appIdentityOf(html) } : {}),
+          // The identity whether or not a widget is drawn: the host's own
+          // `task/me` behind its withdraw sheet calls as the app's viewer.
+          ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          ...(placement ? { account: placement } : {}),
           theme: props.theme ?? "dark",
           brand: resolvedBrand,
           ...(visitor ? { visitor: true, visitorApp: { name: app.name, version: app.version, title } } : {}),
@@ -270,7 +282,23 @@ export function AppHost(props: {
                     // with no tap behind it, it asks nobody, so a refusal is
                     // the page's own button, not a sheet.
                     if (o?.silent) return signInSilently(methods, sphinx, from);
-                    if (!methods.length) throw new Error("no sign-in this browser can do here");
+                    // Nothing this browser can do (a server that signs in
+                    // with the Sphinx app alone, opened outside Peel): the
+                    // sheet says so, in place of a button that does nothing.
+                    if (!methods.length) {
+                      const peel = offered.includes("sphinx");
+                      return new Promise<VisitorSession | null>((resolve) => {
+                        setSignIn({
+                          methods: [],
+                          note: peel ? words.signInInPeel : words.noSignInHere,
+                          ...(peel ? { peel } : {}),
+                          done: (s) => {
+                            setSignIn(null);
+                            resolve(s);
+                          },
+                        });
+                      });
+                    }
                     let note: string | undefined;
                     if (sphinx && methods.includes("sphinx")) {
                       try {
@@ -296,6 +324,19 @@ export function AppHost(props: {
                       });
                     });
                   },
+                  // A visitor with no Sphinx address withdraws: strut's
+                  // sheet asks where it goes (plans/browser-workers.md).
+                  onWithdraw: (ask: WithdrawAsk) =>
+                    new Promise<WithdrawAnswer | null>((resolve) => {
+                      withdrawalRef.current?.done(null);
+                      setWithdrawal({
+                        ...ask,
+                        done: (a) => {
+                          setWithdrawal(null);
+                          resolve(a);
+                        },
+                      });
+                    }),
                   onPayment: (p: PaymentRequired, workflow: string, settled: Promise<ClaimEnd>, wallet?: WalletAsk) =>
                     new Promise<PayOutcome>((resolve) => {
                       setPayment({
@@ -358,6 +399,7 @@ export function AppHost(props: {
       // A sheet still open answers its call: the page is going away.
       paymentRef.current?.done(null);
       signInRef.current?.done(null);
+      withdrawalRef.current?.done(null);
       cameraRef.current?.done(null);
       clearTimeout(readyTimer);
       frame.removeEventListener("load", onLoad);
@@ -425,7 +467,18 @@ export function AppHost(props: {
           onDone={signIn.done}
           {...(signIn.sphinx ? { sphinx: signIn.sphinx } : {})}
           {...(signIn.note ? { note: signIn.note } : {})}
+          {...(signIn.peel ? { peel: true } : {})}
           {...(from ? { from, seller: hostOf(from) } : {})}
+        />
+      )}
+      {withdrawal && (
+        <WithdrawSheet
+          minMsat={withdrawal.minMsat}
+          maxMsat={withdrawal.maxMsat}
+          onDone={withdrawal.done}
+          {...(withdrawal.msat ? { msat: withdrawal.msat } : {})}
+          {...(withdrawal.rate ? { rate: withdrawal.rate } : {})}
+          {...(from ? { from } : {})}
         />
       )}
       {state.status !== "ready" && (

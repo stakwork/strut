@@ -58,8 +58,10 @@ export const VISITOR_PASS_THROUGH = {
 
 // ── The account widget (plans: the strut-drawn account widget) ───────────
 // Strut draws the visitor's account widget over a public app, outside its
-// frame. The app may MOVE or COLLAPSE it, never hide it: a collapsed widget
-// is a small handle that stays visible and clickable.
+// frame. The page may MOVE or COLLAPSE it, never hide it: a collapsed widget
+// is a small handle that stays visible and clickable. An app that draws its
+// own sign-out and wallet DECLARES that strut draws none (`app.yaml`'s
+// `account: { style: none }`): fixed per version, never a call from the page.
 
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
  *  when it draws the widget: `{ v: 1 }`. */
@@ -69,9 +71,10 @@ export const ACCOUNT_CAPABILITY = "strut/account";
  *  change inside the window is held and applied later, the latest one). */
 export const ACCOUNT_PLACEMENT_METHOD = "strut/account/placement";
 /** The corners the widget may sit in, and how `app.yaml`'s `account.style`
- *  starts it (`handle`: collapsed). Copied in src/apps/manifest.ts. */
+ *  starts it (`handle`: collapsed; `none`: the host draws no widget, and
+ *  offers the page no `strut/account`). Copied in src/apps/manifest.ts. */
 export const ACCOUNT_CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
-export const ACCOUNT_STYLES = ["pill", "handle"] as const;
+export const ACCOUNT_STYLES = ["pill", "handle", "none"] as const;
 export type AccountCorner = (typeof ACCOUNT_CORNERS)[number];
 export type AccountStyle = (typeof ACCOUNT_STYLES)[number];
 

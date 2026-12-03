@@ -63,7 +63,8 @@ import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
 import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
 import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
-import { createPayouts, walletBalanceMsat } from "./payments/payouts.js";
+import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type PayoutTo } from "./payments/payouts.js";
+import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
@@ -449,8 +450,11 @@ export interface StrutOptions<TServices = unknown> {
    *  is set from `LIGHTNING_*` at boot or `PUT /earnings/wallet`, kept in
    *  `payments.json`; a host's own `services.lightning` wins over both.
    *  `payer`: the host's own payer (src/payments/payer.ts), in place of one
-   *  built from the wallet's pay credential — what Withdraw pays through. */
-  payments?: { rate?: RateSource; payer?: Payer };
+   *  built from the wallet's pay credential — what Withdraw pays through.
+   *  `http`: what a worker's Lightning address is asked for its invoice
+   *  through (plans/browser-workers.md), in place of the guarded fetch that
+   *  reaches no private address — a test's own. */
+  payments?: { rate?: RateSource; payer?: Payer; http?: HttpCapability };
   /** A strut that BUYS (plans/paid-runs.md §10, src/remote.ts): `http`, the
    *  capability the `remote/*` steps reach a seller through, in place of
    *  the guarded one (src/guarded-http.ts) — a test's in-process seller.
@@ -3216,6 +3220,10 @@ export async function createStrut<TServices = unknown>(
    *  gets a credential (src/visitors.ts). */
   const VISITOR_OPEN_READ = /^\/visitors(?:\/challenge|\/lnurl)?$/;
   const VISITOR_SESSION_PATH = "/visitors/session";
+  /** A worker with no Sphinx address withdraws (plans/browser-workers.md):
+   *  open as the sign-in is, since the visitor's session and their key's
+   *  signature are what it checks. */
+  const VISITOR_WITHDRAW_PATH = "/visitors/withdraw";
   /** Peel's link (plans/people-and-hosts.md §2.1): open to anyone, since a
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
@@ -3228,7 +3236,7 @@ export async function createStrut<TServices = unknown>(
     // preflight for them.
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
-      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
     // door while the turn lasts, and nothing else.
@@ -5029,7 +5037,7 @@ export async function createStrut<TServices = unknown>(
     stepSources: () => stepSources,
     app: async (name, version) => {
       const view = await apps.get(name, version).catch(() => null);
-      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
+      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
     },
     walk: (roots) => publicSurface.walk(roots),
   };
@@ -5627,6 +5635,79 @@ export async function createStrut<TServices = unknown>(
   app.delete(VISITOR_SESSION_PATH, (c) => {
     c.header("set-cookie", visitorSessionCookie(undefined, 0, isSecureRequest(c)));
     return c.body(null, 204);
+  });
+
+  // A WORKER WITH NO SPHINX ADDRESS WITHDRAWS (plans/browser-workers.md,
+  // ruled 2026-12-03). A sign-in with the browser's own key carries no
+  // address, so its HOST PAGE asks the worker where the money goes — an
+  // invoice, or a Lightning address and an amount — and posts it here, signed
+  // by that key over a fresh challenge (`payoutMessage`). Never the app's
+  // page: its frame reaches only the app door, where `task/withdraw` still
+  // takes an amount and nothing else (plans/human-steps.md §8.2). The
+  // session says who; the signature says the holder of their key asked for
+  // this destination, so a stolen token moves no money. Then the task
+  // service's own `withdraw`, as the step's: counted, checked, reserved, sent.
+  const payoutHttp: HttpCapability = opts.payments?.http ?? strangerHttp({ timeoutMs: LIGHTNING_ADDRESS_TIMEOUT_MS });
+  app.post(VISITOR_WITHDRAW_PATH, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    c.header("cache-control", "no-store");
+    const session = visitorOf(c);
+    if (!session?.actor) return c.json({ error: "unauthorized: sign in first (POST /visitors/session)" }, 401);
+    const actor = session.actor;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse((await c.req.text()) || "{}") as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "the body is JSON: { challenge, key, sig, invoice }, or { challenge, key, sig, address, msat }" }, 400);
+    }
+    const refuse = (error: string) => c.json({ error: `unauthorized: ${error}` }, 401);
+    const refused = (err: PayoutError) => c.json({ error: err.message, code: err.code, ...err.detail }, err.code === "bad_request" || err.code === "bad_invoice" ? 400 : 409);
+    const challenge = typeof body["challenge"] === "string" ? body["challenge"] : "";
+    const key = fromHex(body["key"]);
+    const sig = fromHex(body["sig"]);
+    if (!key || !sig) return c.json({ error: "key and sig are hex: this browser's public key (SEC1) and its signature (r ‖ s)" }, 400);
+    const invoice = typeof body["invoice"] === "string" && body["invoice"].trim() ? body["invoice"] : undefined;
+    const address = invoice === undefined && typeof body["address"] === "string" ? body["address"] : undefined;
+    const msat = body["msat"];
+    if (invoice === undefined && address === undefined) return c.json({ error: "bad_request: send an invoice, or a Lightning address (name@wallet.com) and msat", code: "bad_request" }, 400);
+    if (address !== undefined && !parseLightningAddress(address)) return c.json({ error: "bad_address: that is not a Lightning address: one looks like name@wallet.com", code: "bad_address" }, 400);
+    if (address !== undefined && (typeof msat !== "number" || !Number.isSafeInteger(msat) || msat <= 0)) {
+      return c.json({ error: "bad_request: msat, what you receive, is a whole number of msat above 0", code: "bad_request" }, 400);
+    }
+    if (!browserKeyOf(actor)) return refused(new PayoutError("no_address", "only a sign-in with this browser's own key withdraws here: sign in with Peel (your Sphinx account) to withdraw"));
+    const claims = readVisitorChallenge(challenge);
+    if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
+    if (claims.host !== requestHost(c)) return refuse(`this challenge was for ${claims.host}`);
+    // Signed over exactly what the page sent: the destination is the key
+    // holder's, whoever carries the session.
+    const message = payoutMessage(challenge, invoice !== undefined ? { invoice } : { address: address!, msat: msat as number });
+    const signer = await VERIFIERS["ecdsa-p256"]!(new TextEncoder().encode(message), key, sig);
+    if (!signer || signer !== actor) return refuse("the signature is not your sign-in key's over this challenge and destination");
+    if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    if (!workerTasks?.withdraw) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
+    try {
+      let to: PayoutTo;
+      if (invoice !== undefined) to = { invoice };
+      else {
+        // Before a stranger's server is asked: withdrawing is open to this
+        // worker, and the amount is one they may ask now.
+        const payout = (await workerTasks.me(actor, {})).payout;
+        if (!payout?.on) return refused(new PayoutError(payout?.why === "off" ? "payouts_off" : "no_pay_credential", payout?.why === "off" ? "withdrawing is turned off on this server" : "this server cannot pay out now"));
+        if ((msat as number) < payout.minMsat) return refused(new PayoutError("below_minimum", `the least one withdrawal may ask is ${payout.minMsat / 1000} sats`, { maxMsat: payout.maxMsat }));
+        if ((msat as number) > payout.maxMsat) {
+          return refused(payout.out ? new PayoutError("payout_out", "your last withdrawal is still on its way: one at a time", { out: payout.out }) : new PayoutError("over_balance", `that is more than you may withdraw now (at most ${payout.maxMsat / 1000} sats)`, { maxMsat: payout.maxMsat }));
+        }
+        const got = await invoiceFromLightningAddress(payoutHttp, address!, msat as number);
+        to = { invoice: got.invoice, to: got.address };
+      }
+      return c.json(await workerTasks.withdraw(actor, to));
+    } catch (err) {
+      if (err instanceof PayoutError) return refused(err);
+      if (err instanceof LightningAddressError) return c.json({ error: `bad_address: ${err.message}`, code: "bad_address" }, 400);
+      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, 409);
+      throw err;
+    }
   });
 
   // LNURL-auth's callback (LUD-04): the WALLET, on a phone, signs `k1` with

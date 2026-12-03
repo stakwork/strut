@@ -20,8 +20,8 @@ import { lightningCapability } from "./lightning.js";
 import { MemoryLedgerStore } from "./ledger-memory.js";
 import { dayOf, openLedger, type LedgerStore } from "./ledger.js";
 import type { Payer } from "./payer.js";
-import { addressIsActors, createPayouts, ORPHAN_AFTER_MS, PayoutError, type PayoutErrorCode } from "./payouts.js";
-import { createWithdrawals, KEYSEND_STALE_MS, WithdrawError } from "./withdrawals.js";
+import { addressIsActors, browserKeyOf, createPayouts, ORPHAN_AFTER_MS, PayoutError, payoutMessage, type PayoutErrorCode } from "./payouts.js";
+import { createWithdrawals, KEYSEND_STALE_MS, STALE_AFTER_EXPIRY_MS, WithdrawError } from "./withdrawals.js";
 import { readEarnings } from "./earnings.js";
 
 const T0 = Date.parse("2026-11-13T12:00:00Z");
@@ -31,6 +31,8 @@ const X = "c".repeat(64);
 const ACTOR = `secp:${X}`;
 const ADDRESS = `02${X}_03${"d".repeat(64)}_1099511627776`;
 const ON = { on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000 };
+/** A worker who signed in with a browser's own key (plans/browser-workers.md): no Sphinx address. */
+const BROWSER = `p256:02${"e".repeat(64)}`;
 
 const refusal = (c: PayoutErrorCode) => (e: unknown) => e instanceof PayoutError && e.code === c;
 
@@ -341,6 +343,139 @@ for (const impl of impls) {
       assert.ok(max + Math.max(5_000, Math.floor(max * 0.005)) <= 30_000_000);
       assert.equal((await payouts.pay(OTHER, { address: otherAddress, msat: max })).state, "settled", "withdraw all");
       assert.equal(await total(OTHER), 30_000_000 - max - Math.ceil(max * 0.001));
+    });
+
+    // ── To an invoice: a sign-in with a browser's own key (plans/browser-workers.md) ──
+
+    it("a browser key's withdrawal goes to the invoice its host sent: the amount is the invoice's, the payout's key its payment hash, the fee the worker's", async () => {
+      await payouts.saveSettings(ON, "admin-1");
+      await earned(10_000_000, { worker: BROWSER });
+      const before = await books();
+      const free = await ledger.payeeBalance(BROWSER, { now });
+      const view = await payouts.view(BROWSER, { balance: free });
+      assert.deepEqual([view.on, view.to, view.why], [true, "lightning", undefined], "open, with no address: their host asks where");
+      assert.ok(view.maxMsat > 0);
+      const inv = invoice(2_000_000);
+      const out = await payouts.pay(BROWSER, { invoice: inv.invoice });
+      assert.deepEqual(out, { state: "settled", key: inv.hash, msat: 2_000_000, feeMsat: 2_000, maxFeeMsat: 10_000 });
+      assert.deepEqual(payer.calls.map((c) => [c.method, c.paymentHash]), [["pay", inv.hash]], "an invoice paid, never a keysend");
+      const p = (await ledger.payoutOf(inv.hash))!;
+      assert.deepEqual([p.state, p.worker, p.address, p.feeMsat, p.paymentHash], ["paid", BROWSER, inv.invoice, 2_000, inv.hash]);
+      assert.deepEqual(paid, [{ key: inv.hash, worker: BROWSER, msat: 2_000_000 }]);
+      assert.equal(await total(BROWSER), 10_000_000 - 2_002_000);
+      const after = await books();
+      assert.equal(after.wallet!.differenceMsat, 0, "the books say what the wallet holds");
+      assert.equal(after.wallet!.coverMsat, before.wallet!.coverMsat, "a payout leaves the cover as it was");
+      assert.deepEqual([after.workers!.paidOut.count, after.withdrawn.count], [1, 0], "a worker's, not the admin's own");
+    });
+
+    it("the row shows the Lightning address the invoice came from, when there was one", async () => {
+      await payouts.saveSettings(ON);
+      await earned(10_000_000, { worker: BROWSER });
+      const inv = invoice(1_500_000);
+      await payouts.pay(BROWSER, { invoice: inv.invoice, to: "ana@wallet.example" });
+      assert.equal((await ledger.payoutOf(inv.hash))!.address, "ana@wallet.example");
+    });
+
+    it("one invoice is one payout: used again it is refused, by the same worker, by another, and after it failed", async () => {
+      await payouts.saveSettings(ON);
+      await earned(10_000_000, { worker: BROWSER });
+      const other = `p256:03${"f".repeat(64)}`;
+      await earned(10_000_000, { worker: other });
+      const inv = invoice(2_000_000);
+      await payouts.pay(BROWSER, { invoice: inv.invoice });
+      await assert.rejects(payouts.pay(BROWSER, { invoice: inv.invoice }), refusal("bad_invoice"));
+      await assert.rejects(payouts.pay(other, { invoice: inv.invoice }), refusal("bad_invoice"));
+      const failed = invoice(2_000_000);
+      payer.outcomes.push("failed");
+      assert.equal((await payouts.pay(other, { invoice: failed.invoice })).state, "failed");
+      await assert.rejects(payouts.pay(other, { invoice: failed.invoice }), /already used here/);
+      assert.deepEqual(payer.calls.filter((c) => c.method === "pay").length, 2, "never sent a second time");
+      assert.deepEqual([await total(BROWSER), await total(other)], [10_000_000 - 2_002_000, 10_000_000]);
+      // An invoice an admin's own Withdraw paid is used too.
+      const admins = invoice(1_000_000);
+      await withdrawals.withdraw({ invoice: admins.invoice, msat: 1_000_000 });
+      await assert.rejects(payouts.pay(other, { invoice: admins.invoice }), refusal("bad_invoice"));
+    });
+
+    it("two at once: one payout, the other meets it on its way; pending never gives the reserve back, failed gives it back once", async () => {
+      await payouts.saveSettings(ON);
+      await earned(10_000_000, { worker: BROWSER });
+      payer.outcomes.push("pending");
+      const a = invoice(3_000_000);
+      const b = invoice(3_000_000);
+      const both = await Promise.allSettled([payouts.pay(BROWSER, { invoice: a.invoice }), payouts.pay(BROWSER, { invoice: b.invoice })]);
+      const went = both.filter((r) => r.status === "fulfilled");
+      const refusedOne = both.filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+      assert.deepEqual([went.length, refusedOne.length], [1, 1]);
+      assert.ok(refusedOne[0]!.reason instanceof PayoutError && refusedOne[0]!.reason.code === "payout_out");
+      assert.equal(payer.calls.filter((c) => c.method === "pay").length, 1);
+      const out = (went[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof payouts.pay>>>).value;
+      assert.equal(out.state, "pending");
+      assert.equal(await total(BROWSER), 10_000_000 - 3_015_000, "out of the balance while on its way");
+      assert.deepEqual(await withdrawals.check(), [{ paymentHash: out.key, state: "pending" }]);
+      assert.equal(await total(BROWSER), 10_000_000 - 3_015_000, "still out: pending is unknown, never failed");
+      // The wallet's read of a failed invoice sends it once more, as the
+      // daemon's does; when that fails too, it has failed.
+      payer.fail(out.key);
+      payer.outcomes.push("failed");
+      assert.deepEqual((await withdrawals.check()).map((c) => c.state), ["failed"]);
+      assert.equal(await total(BROWSER), 10_000_000, "the reserve back");
+      assert.deepEqual(await withdrawals.check(), [], "and only once: nothing is out");
+      assert.equal(await total(BROWSER), 10_000_000);
+      assert.equal((await ledger.payoutOf(out.key))!.state, "failed");
+    });
+
+    it("past its invoice's expiry and the margin it is stale: no more reads, and it waits for a person, whose drop gives the reserve back", async () => {
+      await payouts.saveSettings(ON);
+      await earned(10_000_000, { worker: BROWSER });
+      const hash = createHash("sha256").update(randomBytes(32)).digest("hex");
+      const inv = encodeBolt11({ msat: 2_000_000, paymentHash: hash, timestamp: Math.floor(now / 1000), expirySecs: 600 });
+      payer.outcomes.push("pending");
+      assert.equal((await payouts.pay(BROWSER, { invoice: inv })).state, "pending");
+      now += 600_000 + STALE_AFTER_EXPIRY_MS + 1_000;
+      assert.deepEqual((await withdrawals.check()).map((c) => [c.state, /stale/.test(c.error ?? "")]), [["unread", true]]);
+      const view = await payouts.view(BROWSER, { balance: await ledger.payeeBalance(BROWSER, { now }) });
+      assert.equal(view.out?.stale, true, "stale by its invoice's end, well inside a keysend's day");
+      assert.deepEqual((await payouts.list({ state: "stale" })).payouts.map((p) => p.key), [hash]);
+      const again = await payouts.pay(BROWSER, { invoice: invoice(1_000_000).invoice }).catch((e: unknown) => e);
+      assert.ok(again instanceof PayoutError && again.code === "payout_out" && /staff look at it/.test(again.message));
+      assert.equal(await total(BROWSER), 10_000_000 - 2_010_000, "nothing comes back by itself");
+      const dropped = await payouts.resolve(hash, { action: "drop" }, "admin-1");
+      assert.deepEqual([dropped.action, dropped.payout.state], ["drop", "failed"]);
+      assert.equal(await total(BROWSER), 10_000_000);
+    });
+
+    it("what an invoice must be, and who may send one", async () => {
+      await payouts.saveSettings(ON);
+      await earned(10_000_000, { worker: BROWSER });
+      await earned(10_000_000);
+      await assert.rejects(payouts.pay(BROWSER, { invoice: "not an invoice" }), refusal("bad_invoice"));
+      const hash = () => createHash("sha256").update(randomBytes(32)).digest("hex");
+      await assert.rejects(payouts.pay(BROWSER, { invoice: encodeBolt11({ paymentHash: hash() }) }), /names no amount/);
+      await assert.rejects(payouts.pay(BROWSER, { invoice: encodeBolt11({ msat: 2_000_000, paymentHash: hash(), timestamp: Math.floor(now / 1000) - 7200, expirySecs: 3600 }) }), /has run out/);
+      await assert.rejects(payouts.pay(BROWSER, { invoice: invoice(500_000).invoice }), refusal("below_minimum"));
+      await assert.rejects(payouts.pay(BROWSER, { invoice: invoice(9_999_000).invoice }), refusal("over_balance"));
+      // A Sphinx sign-in's withdrawal is a keysend to its own address, never an invoice.
+      await assert.rejects(payouts.pay(ACTOR, { invoice: invoice(2_000_000).invoice }), refusal("no_address"));
+      // A browser key has no address to keysend to: the step's own call says where to go.
+      await assert.rejects(payouts.pay(BROWSER, { msat: 2_000_000 }), /host asks you for a Lightning invoice/);
+      assert.deepEqual([payer.calls.length, (await ledger.payouts()).length], [0, 0], "nothing reserved, nothing sent");
+      assert.equal(browserKeyOf(BROWSER), `02${"e".repeat(64)}`);
+      assert.equal(browserKeyOf(ACTOR), undefined);
+      assert.equal(payoutMessage("c1", { invoice: "lnbc1" }), "strut-payout:c1:lnbc1");
+      assert.equal(payoutMessage("c1", { address: "ana@wallet.example", msat: 5000 }), "strut-payout:c1:ana@wallet.example:5000");
+    });
+
+    it("an invoice needs only a wallet that pays one: an NWC wallet, which cannot keysend, pays a browser key's withdrawal", async () => {
+      await payouts.saveSettings(ON);
+      await earned(10_000_000, { worker: BROWSER });
+      // A payer with `pay` and `status` alone, as an NWC wallet's is.
+      current = { provider: payer.provider, capsFee: payer.capsFee, id: payer.id, minFeeMsat: payer.minFeeMsat.bind(payer), pay: payer.pay.bind(payer), status: payer.status.bind(payer) } as Payer;
+      assert.equal((await payouts.view(BROWSER, { balance: await ledger.payeeBalance(BROWSER, { now }) })).on, true);
+      assert.equal((await payouts.view(ACTOR, { address: ADDRESS, balance: await ledger.payeeBalance(ACTOR, { now }) })).why, "no_keysend");
+      const inv = invoice(2_000_000);
+      assert.equal((await payouts.pay(BROWSER, { invoice: inv.invoice })).state, "settled");
     });
 
     it("ruling 7: an admin's Withdraw and a purchase are refused when they would leave the wallet short of what workers are owed; a retry of one out only reads", async () => {

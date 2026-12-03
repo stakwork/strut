@@ -1812,8 +1812,9 @@ key and are then that key's actor on this server. Strut keeps no key and no
 account — it checks a signature and keeps a session. The server's public
 view says how one signs in (`visitors`, §17: on a served box,
 `serve.yaml`'s `signIn`, `visitorKey`, `limits`). A record that names no
-method offers `sphinx` once an app is in the public view; `signIn: []` is
-none, and nobody signs in.
+method offers `sphinx` and `key` once an app is in the public view
+(`plans/browser-workers.md`: a browser with no Sphinx wallet signs in with
+a key it makes and keeps); `signIn: []` is none, and nobody signs in.
 
 The visitor may also be another strut server's person: its `remote`
 signs in with a key it keeps for them (method `key`, §21 "Signing in as
@@ -1827,6 +1828,7 @@ Offer `key` for that.
 | POST   | `/visitors/session` | `{ challenge, method, …, name? }` (`name`: the visitor's own name, kept as theirs once the sign-in holds (§13.3); one that is not a string is dropped and the sign-in still holds. Method `sphinx`: `{ challenge, method, key, sig, address?, name? }`, `name` the account's alias from `sign_in`; `address` is the account's own Sphinx address `<pubkey>_<lsp_pubkey>_<scid>`, kept in the session's signed claims for a worker's payout (plans/human-steps.md §8.2) only when its pubkey is the `key` that signed — else dropped, and the sign-in still holds; the answer never carries it) → `200 { actor, token, exp }` + `Set-Cookie: strut_visitor=…` (HttpOnly, SameSite=Lax), or for `lnurl` `202 { pending, … }`. `401 { error }`: a challenge expired, spent, for another host or not strut's; a signature that does not hold; a method not offered. `400`: no such method, or `ticket` (traded at `POST /auth/session`). Open to anyone |
 | DELETE | `/visitors/session` | clears the visitor's cookie → `204` |
 | GET    | `/visitors/lnurl` | LNURL-auth's callback (LUD-04): `?tag=login&k1&sig&key` from the WALLET → `{ status: "OK" }` or `{ status: "ERROR", reason }`. Open to anyone, CORS `*` |
+| POST   | `/visitors/withdraw` | A worker who signed in with `key` withdraws (§22 "Withdraw with no Sphinx address"): `{ challenge, key, sig, invoice }`, or `{ challenge, key, sig, address, msat }` for a Lightning address, with the visitor's session. `challenge` is a fresh one of `GET /visitors/challenge`; `key` and `sig` are hex, the browser's public key (SEC1) and its signature (r ‖ s, ECDSA P-256 over SHA-256) over `strut-payout:<challenge>:<invoice>` or `strut-payout:<challenge>:<address>:<msat>`, each part exactly as sent. → `task/withdraw`'s answer, `{ state, key, msat, feeMsat, maxFeeMsat, error? }`. `401` with no session, a challenge that is spent, expired or another host's, or a signature that is not the session's key's over that challenge and destination; `400 { error, code }` for `bad_request`, `bad_invoice` (not one, no amount, run out, already used here) and `bad_address` (not one, or its server gave no invoice for exactly the amount that carries its metadata's hash); `409 { error, code, maxMsat?, out? }` for the step's refusals (`no_address` for a session that is not a browser key's, `payouts_off`, `below_minimum`, `over_balance`, `payout_out`, …). A HOST page's call: an app's frame reaches only the app door, where `task/withdraw` takes an amount and nothing else. CORS `*` |
 
 **From another origin.** Every `/visitors` route answers CORS `*`, and a
 preflight (`OPTIONS`, open to anyone) allows `content-type`,
@@ -4972,7 +4974,7 @@ someone puts it there. The UI's door is the topbar's **Publish** dialog, its
 | --- | --- |
 | `GET /public-view` | `{ surface, missing }` — the record as kept, and what it names that this server does not hold |
 | `PUT /public-view` | replace the record (body below); `{ surface, missing, held? }`. Every index this server asked to list it (`/publisher/listings`) is pinged after a save, so its store reads the view again within a minute (`plans/public-view-listing.md` §6) |
-| `GET /public-view/needs?app=<name>[&version=<v>]` \| `?workflow=<name>` | what adding it brings along, for the dialog to pre-check (`src/public-view.ts`): an app at `version`, else at the version live now — the lines `app/make-public`'s card lists. A worker's step (`task/*`) is no line: a signed-in worker calls it whatever is ticked |
+| `GET /public-view/needs?app=<name>[&version=<v>]` \| `?workflow=<name>` | what adding it brings along, for the dialog to pre-check (`src/public-view.ts`): an app at `version`, else at the version live now — the lines `app/make-public`'s card lists. A worker's step (`task/*`) is no line: a signed-in worker calls it whatever is ticked. `app.noAccount: true` when the version declares no account widget (`account: { style: none }`), which the card says ("Account button: Hidden…") |
 | `GET /public-view/runnable?workflow=<name>` \| `?step=<type>` | what the "anyone can run it" box shows: what it can do, what its runs here cost, and what the save will ask (below) |
 
 ```json
@@ -5172,7 +5174,7 @@ a `404`, as if it were not there.
 | `GET /public/concepts[?q=]` | `{ concepts: [{ ref_id, name, description?, parent?, root }] }` — every page of every public tree, roots first; `q` words must each hit the name or description |
 | `GET /public/concepts/:name` | `{ ref_id, name, properties, parent?, root, children: [{ name, description? }] }` — `properties.docs` is the page |
 | `GET /public/graph/nodes/:ref_id` | as `/graph/nodes/:ref_id` (§9), for a VISIBLE node |
-| `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
+| `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled; `style: "none"`: the host draws no widget over this app, which draws its own sign-out and wallet); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
 | `GET /public/apps/:name` | one of them |
 | `GET /public/apps/:name/document` | the page: that version's `dist/index.html` with a VISITOR's identity in `<meta name="strut-app-token">` and `<meta name="strut-public-view" content="1">` beside it |
 | `GET /public/brand[?app=]` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when none is set or `app` is in `unbranded` (stripping any `@...` suffix). Never exposes `brand.name` (that rides in each document) or `unbranded` |
@@ -7050,12 +7052,38 @@ alone (anything else is refused). One withdrawal is one payment.
   read; staff record it as paid or drop it (below). Only the worker's
   wallet knows which.
 
+#### Withdraw with no Sphinx address (`plans/browser-workers.md`)
+
+A worker who signed in with their browser's own key (`key`, an actor
+`p256:<hex>`) has no Sphinx address. `task/me`'s `payout.to` is then
+`"lightning"`, and `on` needs only the switch and a wallet that pays an
+invoice (an NWC wallet can). The page calls `task/withdraw { msat }` as
+before and still names no destination: its HOST answers the call with a
+sheet of its own, which takes a Lightning address or an invoice and posts it
+to `POST /visitors/withdraw` (§13.2), signed by the key that signed the
+worker in. A host that draws no such sheet passes the call on, and the step
+answers `no_address`.
+
+- **The amount** is the invoice's. For a Lightning address it is `msat`,
+  and strut asks the address for an invoice of exactly that (LUD-16, LUD-06),
+  through a fetch that reaches no private address, only once `task/me` says
+  the worker may withdraw it.
+- **One invoice is one payout:** the payout's `key` is the invoice's payment
+  hash, and one used here before, by anyone, is `bad_invoice`.
+- **The checks** are the keysend's, without the address and the keysend
+  route; the fee is the worker's, at most the same cap.
+- **Stale** is past the invoice's expiry plus an hour: read no more, it
+  waits for staff, with no cancel and no automatic give-back.
+- **The payout's `address`** (`GET /tasks/payouts`) is what the worker
+  gave: the invoice, or the Lightning address.
+
 `task/me`'s `payout`:
 
 | Field | |
 | --- | --- |
-| `on` | withdrawing is open here now: the switch, a pay credential that can keysend, an address in the session, strut's own task store. The wallet's balance is asked only at a withdrawal |
+| `on` | withdrawing is open here now: the switch, a pay credential that can keysend, an address in the session, strut's own task store. The wallet's balance is asked only at a withdrawal. For a browser key's sign-in (`to: "lightning"`): the switch and a pay credential |
 | `why` | when not `on`: `no_address` (sign in with Peel), `off`, `no_wallet`, `no_keysend`, `not_here` — in that order |
+| `to` | `"lightning"` when the sign-in is a browser's own key, which has no Sphinx address: the page's host asks where a withdrawal goes ("Withdraw with no Sphinx address"). Absent: the session's Sphinx address |
 | `minMsat` | the least one withdrawal may ask |
 | `dayLeftMsat` | this worker's day cap left |
 | `maxMsat` | the most one withdrawal may ask now: the least of the largest amount whose fee cap fits in what is withdrawable, the worker's day left and the server's; 0 under `minMsat`, while one is out, or when not `on` |

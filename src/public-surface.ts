@@ -98,11 +98,12 @@ export interface PublicVisitors {
   limits?: { writesPerDay?: number; launchesPerDay?: number };
 }
 
-/** What a public view offers when its record names no sign-in: a
- *  visitor's Sphinx account, through the wallet that holds it (Peel). A
- *  browser with no such wallet is offered nothing by it, so the page there
- *  stays anonymous. */
-export const DEFAULT_SIGN_IN: PublicVisitors["signIn"] = ["sphinx"];
+/** What a public view offers when its record names no sign-in
+ *  (plans/browser-workers.md, ruled 2026-12-03): a visitor's Sphinx account,
+ *  through the wallet that holds it (Peel), and, in a browser with no such
+ *  wallet, a key the browser makes and keeps (`key`). The host asks the
+ *  wallet first, so in Peel nothing changed. */
+export const DEFAULT_SIGN_IN: PublicVisitors["signIn"] = ["sphinx", "key"];
 
 /** The sign-ins a public view offers: its record's, else the default once
  *  an app is public (before one, there is nothing to sign in to). An empty

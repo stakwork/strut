@@ -40,7 +40,10 @@ export interface NeedLine {
 }
 
 export interface PublicViewNeeds {
-  app?: { name: string; version: string; title: string; summary?: string };
+  /** `noAccount`: the version declares that strut draws no account widget
+   *  over it (`account: { style: none }`): it draws its own sign-out and
+   *  wallet, which the card says. */
+  app?: { name: string; version: string; title: string; summary?: string; noAccount?: true };
   workflow?: string;
   workflows: Array<NeedLine & { runs: boolean }>;
   steps: NeedLine[];
@@ -56,7 +59,7 @@ export interface PublicViewDeps {
   stepSources: () => Record<string, string>;
   /** The app's manifest at the version the public view would serve: the
    *  one named, else the one live now. */
-  app?: (name: string, version?: string) => Promise<{ version: string; title: string; summary?: string; grants: { workflows: string[]; steps: string[] } } | null>;
+  app?: (name: string, version?: string) => Promise<{ version: string; title: string; summary?: string; noAccount?: true; grants: { workflows: string[]; steps: string[] } } | null>;
   walk: (roots: string[]) => Promise<PublicConceptTree>;
 }
 
@@ -113,7 +116,7 @@ export async function publicViewNeeds(deps: PublicViewDeps, q: { app?: string; v
   if (q.app) {
     const app = deps.app ? await deps.app(q.app, q.version) : null;
     if (!app) return { error: `no app "${q.app}"${q.version ? ` at ${q.version}` : ""} on this strut server` };
-    out.app = { name: q.app, version: app.version, title: app.title, ...(app.summary ? { summary: app.summary } : {}) };
+    out.app = { name: q.app, version: app.version, title: app.title, ...(app.summary ? { summary: app.summary } : {}), ...(app.noAccount ? { noAccount: true as const } : {}) };
     workflows = app.grants.workflows;
     runs = true;
     for (const type of app.grants.steps) {
@@ -473,6 +476,9 @@ export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined
     label: "What else they can see",
     value: parts.length ? `${andWords(parts)} on this server, each listed under Details.` : "Nothing else: only this page.",
   });
+  // The version declares no account widget: said, since strut's own
+  // sign-out and Withdraw are then not on the page.
+  if (app.noAccount) fields.push({ label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
 
   // Under Details: the app, its version and hold, each line of the cascade
   // with what it exposes (as the Public view tab shows it), the sign-in.
@@ -518,6 +524,7 @@ export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined
   if (plan.listed) lines.push("It is online already: only what it needs now and is not there yet is added.");
   lines.push(nobody ? "Nobody can sign in to it, so nobody can work in it." : `To use it, people sign in with ${orWords(signIn)}.`);
   lines.push(parts.length ? `It also lets them see ${andWords(parts)} on this server.` : "Nothing else on this server becomes visible.");
+  if (app.noAccount) lines.push("It hides the account button: people sign out and withdraw in the app's own page.");
   // The dangers, said plainly: what a stranger could read or reach.
   const wholeRuns = needs.workflows.filter((w) => w.checked && w.runs).map((w) => w.name);
   if (wholeRuns.length) lines.push(`Anyone with the link can read every run of ${andWords(wholeRuns)}, in full.`);
