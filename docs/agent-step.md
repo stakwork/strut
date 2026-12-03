@@ -106,7 +106,8 @@ index. A change in this area updates this file, not AGENTS.md.
   with no artifacts capability) with built-in general tools (`repo_overview` — adaptive, token-capped
   dir tree with build/dep/migration dirs collapsed; `fulltext_search`;
   `bash`; `str_replace_based_edit_tool` — view/create/str_replace/insert
-  files, sandboxed to `cwd`, a link out of it refused (docs/security.md
+  files, sandboxed to `cwd` and, in `local` mode, strut's temp folder
+  (`editRoots`), a link out of either refused (docs/security.md
   "Links"), and in container mode what it makes handed to the sandbox's
   user, so `bash` can change it (`textEditIn`, docs/agent-launcher.md
   "Owners") (the anthropic provider-defined text-editor
@@ -330,7 +331,10 @@ index. A change in this area updates this file, not AGENTS.md.
     choice. In container mode that is the run's own sandbox, and a `cwd`
     outside its folders (the run's, its job's) fails the step at once:
     `input.cwd` naming a host's own checkout is refused (§2.3). The edit
-    tool stays strut's code, on the same folder. `file_summary` is offered
+    tool stays strut's code, on the same folder, and there it does not reach
+    strut's temp folder: `bash` has its sandbox's own `/tmp`, so a path
+    under strut's is refused (`escapes the working directory`) and a
+    scratch file goes in the working dir or through `bash`. `file_summary` is offered
     when `stakgraph` is on strut's `PATH`, not the sandbox's (the same image
     on a box).
   - **A `bash` command is one unit of run control.** The tool runs the line

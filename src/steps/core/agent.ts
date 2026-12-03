@@ -411,6 +411,17 @@ export function textEdit(input: TextEditInput, roots: string | string[], maxChar
 }
 
 /**
+ * Where the agent's edit tool reaches: the working dir, and in `local` mode
+ * strut's temp folder, which the agent's `bash` shares. Not in container
+ * mode: `bash` has its sandbox's own /tmp there, so a file made in strut's
+ * would be one it never sees, and strut's is outside every sandbox
+ * (plans/agent-containers.md §2.1).
+ */
+export function editRoots(cwd: string, sandboxed: boolean): string[] {
+  return sandboxed ? [cwd] : [cwd, os.tmpdir()];
+}
+
+/**
  * `textEdit` where a sandbox's programs work on the same files (container
  * mode, plans/agent-containers.md §2.3 "Owners"). strut writes a file
  * itself, as root, so what a `create` makes inside one of `folders` (a
@@ -1331,7 +1342,7 @@ const agentStep = defineStep({
     if (provider === "anthropic") {
       const { anthropic } = await import("@ai-sdk/anthropic");
       textEditorTool = anthropic.tools.textEditor_20250728({
-        execute: async (input: TextEditInput) => textEditIn(input, [cwd, os.tmpdir()], resultCap, ctx?.sandbox?.folders),
+        execute: async (input: TextEditInput) => textEditIn(input, editRoots(cwd, !!ctx?.sandbox), resultCap, ctx?.sandbox?.folders),
       });
       providerOptions = { anthropic: { cacheControl: { type: "ephemeral", ttl: cfg.cacheTtl } } };
     }
@@ -1525,7 +1536,7 @@ const agentStep = defineStep({
             old_str: z.string().optional(),
             view_range: z.array(z.number().int()).optional(),
           }) as any,
-          execute: async (input: TextEditInput) => textEditIn(input, [cwd, os.tmpdir()], resultCap, ctx?.sandbox?.folders),
+          execute: async (input: TextEditInput) => textEditIn(input, editRoots(cwd, !!ctx?.sandbox), resultCap, ctx?.sandbox?.folders),
         });
 
     // Apply toolFilter (empty = all). Unknown names are ignored.

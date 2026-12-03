@@ -298,7 +298,8 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   that removes it with no git.
 - `runs.live.test.ts`: real runs in real sandboxes (`npm run test:docker`):
   `exec`, the agent's `bash`, a file its edit tool makes mid-run that its
-  `bash` then changes and removes, a child run's `exec` through `meta/run-step`
+  `bash` then changes and removes, the edit tool refusing strut's temp
+  folder, a child run's `exec` through `meta/run-step`
   in a sandbox of its own that is gone when it ends, no `secrets.json`, no
   other job's folder and no Docker socket in a sandbox, a conversation's
   earlier job read and never written, `no_sandbox:`, the

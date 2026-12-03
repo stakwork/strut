@@ -239,12 +239,15 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     assert.equal(await readFile(join(mine, "file.txt"), "utf8"), "strut wrote this\nand-the-sandbox\n");
   });
 
-  it("what the agent's edit tool makes mid-run is the sandbox user's: its bash changes it, writes beside it and removes it", async () => {
+  it("what the agent's edit tool makes mid-run is the sandbox user's: its bash changes it, writes beside it and removes it; strut's temp folder is out of its reach", async () => {
     // The first bash makes the sandbox, so the hand-off of the whole folder is over before the edit.
+    const inStrutsTmp = join(tmpdir(), `strut-edit-${tag}.txt`);
     const stub = await modelStub([
       { name: "bash", input: { command: "echo first" } },
       { name: "str_replace_based_edit_tool", input: { command: "create", path: "made/by/edit.txt", file_text: "strut wrote this\n" } },
       { name: "bash", input: { command: "echo and-the-sandbox >> made/by/edit.txt && touch made/by/new && stat -c %u made made/by made/by/edit.txt && cat made/by/edit.txt && rm -r made && echo removed" } },
+      // strut's own temp folder: the sandbox's bash would never see a file made there.
+      { name: "str_replace_based_edit_tool", input: { command: "create", path: inStrutsTmp, file_text: "nowhere\n" } },
       { name: "final_answer", input: { answer: "done" } },
     ]);
     try {
@@ -256,6 +259,8 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
       assert.equal(res.status, "success", JSON.stringify(res.error));
       assert.match(stub.bodies[3] ?? "", /1000\\n1000\\n1000\\nstrut wrote this\\nand-the-sandbox\\nremoved/);
       assert.ok(!existsSync(join(jobRoot(settings.dataDir, job), "made")));
+      assert.match(stub.bodies[4] ?? "", /escapes the working directory/);
+      assert.ok(!existsSync(inStrutsTmp));
     } finally {
       stub.close();
     }

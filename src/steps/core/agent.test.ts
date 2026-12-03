@@ -15,6 +15,7 @@ import agent, {
   listedParts,
   repoTree,
   textEdit,
+  editRoots,
   buildRegistryTools,
   expandAgentTools,
   wrapToolsWithEmit,
@@ -743,6 +744,15 @@ describe("textEdit (str_replace_based_edit_tool handler)", () => {
     } finally {
       rmSync(scratchPath, { force: true });
     }
+  });
+
+  it("in container mode strut's temp folder is out of reach: the agent's bash has its sandbox's own", () => {
+    const scratchPath = join(tmpdir(), `strut-scratch-${Date.now()}.py`);
+    assert.deepEqual(editRoots(cwd, false), [cwd, tmpdir()]);
+    assert.deepEqual(editRoots(cwd, true), [cwd]);
+    assert.match(textEdit({ command: "create", path: scratchPath, file_text: "x = 1\n" }, editRoots(cwd, true)), /^Error: path .* escapes the working directory$/);
+    assert.equal(existsSync(scratchPath), false);
+    assert.match(textEdit({ command: "create", path: "in.py", file_text: "x = 1\n" }, editRoots(cwd, true)), /Successfully created/);
   });
 
   it("refuses absolute path outside all roots (e.g. /etc/passwd)", () => {
