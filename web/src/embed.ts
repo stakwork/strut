@@ -155,6 +155,29 @@ export function openInHost(to: { app: string; input?: string }): boolean {
   return postToHost({ type: "strut:open", app: to.app, ...(to.input ? { input: to.input } : {}) });
 }
 
+/** Ask the host that signed this page in (the origin the server vouches
+ *  for) for a fresh sign-in ticket: `{type: "strut:need-ticket"}` out, its
+ *  `{type: "strut:ticket", ticket}` back. Null when nothing frames the page,
+ *  no host is vouched for, or no answer comes within `ms`. */
+export function requestTicket(ms = 10_000): Promise<string | null> {
+  const origin = vouchedEmbedOrigin();
+  if (window.parent === window || !origin) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const done = (ticket: string | null) => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(ticket);
+    };
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== origin || e.source !== window.parent || e.data?.type !== "strut:ticket") return;
+      done(typeof e.data.ticket === "string" && e.data.ticket ? e.data.ticket : null);
+    };
+    const timer = setTimeout(() => done(null), ms);
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage({ type: "strut:need-ticket" }, origin);
+  });
+}
+
 /** `history.replaceState` + tell the embedding host, if there is one. The
  *  entry's state (the back trail, ./nav-trail) is kept unless one is given. */
 export function replaceUrl(url: string | URL, state: unknown = history.state): void {

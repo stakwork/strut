@@ -1,7 +1,7 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
 import { takeTicket } from "./ticket";
-import { vouchedEmbedOrigin } from "./embed";
+import { requestTicket, vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
 import { setVisitorSession } from "./visitor-signin";
 
@@ -268,14 +268,6 @@ function hostActor(): Record<string, string> {
   }
 }
 
-/** The headers every UI request carries — the UI marker (the server's CSRF
- *  rule beside the session cookie) and the key, when this browser holds one
- *  rather than a session. For a request made outside `apiFetch`: the app
- *  host's MCP client (./app-host). */
-export function apiHeaders(): Record<string, string> {
-  return authHeaders();
-}
-
 // The server refused the key (or the lack of one). The app is told once per
 // key — every poll would say it again — and opens Settings → Connection.
 let refused = false;
@@ -288,10 +280,23 @@ export function onUnauthorized(fn: (() => void) | null): void {
  *  nothing but the UI header: the session cookie rides by itself. Every
  *  call goes through here so a gated deployment works without per-call
  *  plumbing. */
-export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const headers = new Headers(init.headers ?? {});
-  for (const [k, v] of Object.entries(authHeaders())) if (!headers.has(k)) headers.set(k, v);
-  const res = await fetch(`${BASE}${path}`, { ...init, headers });
+export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  return credentialedFetch(`${BASE}${path}`, init);
+}
+
+/** `fetch` with the UI's credential, read again for each request (the app
+ *  host's MCP client goes through here too). A tab a host signed in whose
+ *  session ran out (a laptop asleep past its life) is signed in again with a
+ *  fresh ticket from its host and the request sent once more; only when that
+ *  fails is the person told. */
+export async function credentialedFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
+  const send = () => {
+    const headers = new Headers(init.headers ?? {});
+    for (const [k, v] of Object.entries(authHeaders())) if (!headers.has(k)) headers.set(k, v);
+    return fetch(url, { ...init, headers });
+  };
+  let res = await send();
+  if (res.status === 401 && (await renewHostSignIn())) res = await send();
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
@@ -337,8 +342,10 @@ export async function getPeople(actors: string[]): Promise<Record<string, { name
 // renders nothing until it is answered. It wins over whatever this browser
 // held: a key and an earlier session are dropped either way, so a refused
 // ticket never carries on as someone else. The tab is then the host's
-// (`signedInByHost`): when its session ends, the page says to reload from
-// the host, never asks for a key.
+// (`signedInByHost`): when its session ends, a refused request asks the host
+// for a fresh ticket (`strut:need-ticket`, `renewHostSignIn`) and is sent
+// again; only when none comes does the page say to reload from the host. It
+// never asks for a key.
 const HOST_SIGN_IN = "strut/hostSignIn";
 
 /** What the ticket on the URL came to: none was there, its session is set,
@@ -365,6 +372,21 @@ let onHostSignInEnded: (() => void) | null = null;
 /** Told when a host-signed session is refused later (it ran out). */
 export function onHostSignInEnd(fn: (() => void) | null): void {
   onHostSignInEnded = fn;
+}
+
+// One renewal at a time: every request refused meanwhile waits on it.
+let renewal: Promise<boolean> | null = null;
+/** Sign a host's tab in again with a ticket its host mints now (./embed
+ *  `requestTicket`). False for a tab no host signed in, or when no ticket
+ *  comes or it is refused. */
+function renewHostSignIn(): Promise<boolean> {
+  if (!signedInByHost()) return Promise.resolve(false);
+  renewal ??= requestTicket()
+    .then(async (ticket) => !!ticket && (await tradeTicket(ticket)) === "signed-in")
+    .finally(() => {
+      renewal = null;
+    });
+  return renewal;
 }
 
 async function tradeTicket(ticket: string): Promise<TicketSignIn> {
