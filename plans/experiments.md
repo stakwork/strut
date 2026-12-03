@@ -55,6 +55,10 @@
 > seamlessly say like 'do you want me to run an experiment on
 > this?')"*
 >
+> **Ruled (owner, 2026-12-03):** open questions 1, 2 and 4, and that a
+> budget is always set, $100 where a person names none ("Starting
+> one"). Each says what was put to him and what he answered.
+>
 > Only the quoted words are the owner's. The rest is proposed. Read
 > against strut `main` @07101d4b and stakwork/pods `main` @95d6c37, and
 > strut checked again @20fca3ee and, the whole plan, @9369a905.
@@ -205,6 +209,23 @@ Experiments
   cases first.
 - **Nothing is spent before the budget is set.** The steps that run a
   test answer only a job that has one.
+- **A budget is always set** (owner, 2026-12-03, who had asked *"can
+  the user just say 'no budget just go for it'?"*): *"option 2 ($100
+  default so it doesnt stop)"*. Option 2 of three put to him: a budget
+  stays required, and Jamie suggests an amount where the person names
+  none. Asked then whether Jamie starts at $100 without asking again
+  when the person has already said to go: *"Start at $100"*. So:
+  - a person who names an amount gets that amount;
+  - a person who says to go and names none gets $100, with no second
+    question. Their go is the yes;
+  - a person who says neither is asked, as in the owner's example, and
+    Jamie offers $100 (read from option 2, not asked on its own).
+
+  The amount is a line on the `Experiment` page. The cap is still the
+  job's, kept at the gateway. One line changes for it: the reply's
+  `start.budgetUsd` says "only the amount the PERSON gave … never one
+  you chose" (`orchestrator.yaml`), and gains the kind page's default.
+  Proposed: the form's Budget field starts at 100.
 - **Jamie says nothing extra** before he goes (owner).
 - **It ends one of two ways.** It stops improving, which is Jamie's
   call. Or the budget is spent, which is strut's: it starts nothing
@@ -230,8 +251,9 @@ stay after it ends.
 - **Every change he tries is a test.** The diff, a row of dots with it
   and a row without, each side's time and cost, and which did better. A
   change that spans pages shows on each page it touches.
-- **Use it** is the button a test has today. A person presses it. The
-  pages don't change while an experiment runs.
+- **Use it** is the button a test has today. A person presses it. In
+  the experiment's chat it is a card the person accepts (question 2,
+  ruled). The pages don't change while an experiment runs.
 - **A page lists its experiments,** and each opens its chat. The chat is
   about the page (`conversation/start`'s `about`), as a workspace's chat
   is in Code.
@@ -242,7 +264,7 @@ stay after it ends.
 | --- | --- |
 | **A test of a change that spans pages,** either side able to start from an earlier test's change ("A test of several pages") | `test` takes one page's new wording against the page as it is |
 | **A case with a history:** launches that run first, in order, before the one that is judged, and a judge that reads all of it ("A case with a history") | A case is one launch: a workflow and its input. "A case of more than one message" is not built (docs/knowledge.md) |
-| **The test steps as Jamie's tools:** `knowledge/checks`, `add-check`, `cases`, `trial`, `test` and `sample`, for a job with a budget, which is told when a test's last sample is judged | They answer only strut's own page shown to an admin: "a trial spends, and a page's words are an agent's rules" (open question 1). A trial's end wakes nothing |
+| **The test steps as Jamie's tools:** `knowledge/checks`, `add-check`, `cases`, `trial`, `test` and `sample`, for a job with a budget, which is told when a test's last sample is judged | They answer only strut's own page shown to an admin: "a trial spends, and a page's words are an agent's rules" (question 1, ruled: a job with a budget holds them). A trial's end wakes nothing |
 | **The form and the list** in the Knowledge app, and a page's experiments on its card | A page's card has its checks and tests |
 | **The form's budget reaches the job:** `conversation/start`'s `job` takes `budgetUsd`, from a page's call only, where the viewer typed it | Its `job` is a title, a brief, a kind and repositories (`PreparedJob` in `src/core.ts`). Only Jamie's own reply starts a job with a budget |
 | **A sample's files kept with its verdict:** what its run left, for whoever opens the dot | A sample that ran as a job loses them. Strut closes the job once it is judged, and that deletes its directory |
@@ -275,7 +297,9 @@ Three rows give a person an experiment in a Jamie chat, on one page's
 wording:
 
 1. the `Experiment` page;
-2. the test steps as the tools of a job with a budget;
+2. the test steps as the tools of a job with a budget, and
+   `knowledge/use` as a card the person accepts in the chat (questions
+   1 and 2, ruled);
 3. that job told when a test's last sample is judged.
 
 The budget is built, and so is the reply that carries it. The form is
@@ -325,7 +349,9 @@ so the changed side runs as it does today.
 
 Use it puts one page's wording on today (`knowledge/use`). With
 `changes` it lands every page of the test or none: where one of them
-cannot be written, it is refused, saying which (open question 4).
+cannot be written, it is refused, saying which. A package's page is
+written only where its repository is open on the box (question 4,
+ruled).
 
 ### A case with a history
 
@@ -437,6 +463,8 @@ None of it is strut's. It is the pods package's pages and steps.
   Strut's grant is built. `claim` doesn't ask yet.
 - **A trial leaves nothing behind.** Built: a workspace of the sample's
   own, its images deleted with it, its page a file of the job.
+- **A box with stakwork/pods opened as a repo,** so the wording that
+  wins has somewhere to land (question 4, ruled).
 
 The two real setups of hive cost $0.31 and $0.66 in model calls, so $100
 is 150 to 300 setups, before the judges' own calls. A pod's time is the
@@ -463,28 +491,47 @@ Each is the same steps, used by something else:
 
 ## Open questions
 
-1. **Jamie holding the test steps.** Strut keeps them to an admin's own
-   page because a trial spends and a page's words are an agent's rules.
-   Proposed: a budget is the person's yes to the spending, so a job with
-   one holds them. All but `knowledge/use`, which stays a person's: a
-   button, or a card the person accepts (question 2).
-2. **Who uses the result, and where.** A person, with Use it (proposed).
-   Or Jamie, when it stops *"in a good spot"*? And the `[Use it]` the
-   chat shows in "The box is the lab" is not there today: Use it is a
-   button in the Knowledge app. Proposed: a card in the chat, as a page
-   edit is. The job calls `knowledge/use` and the person accepts it
-   (`approve:` in `job.yaml`), so the page's words stay a person's. Or
-   Jamie's reply links the test in the Knowledge app.
+1. **Jamie holding the test steps. Ruled (owner, 2026-12-03): "Yes,
+   agreed",** to the answer proposed here, put to him as one with
+   question 2's. Strut keeps the steps to an admin's own page because a
+   trial spends and a page's words are an agent's rules
+   (`requireAdminPage`). A budget is the person's yes to the spending,
+   so a job with one holds them: `knowledge/checks`, `add-check`,
+   `cases`, `trial`, `test` and `sample`. Not `knowledge/use`, which
+   stays a person's (question 2).
+2. **Who uses the result, and where. Ruled (owner, 2026-12-03), with
+   question 1:** a person, in the chat. The job calls `knowledge/use`
+   and the person accepts it as a card, as a page edit is (`approve:` in
+   `job.yaml`, beside `knowledge/edit-page`), so the page's words stay a
+   person's. It is the `[Use it]` the chat shows in "The box is the
+   lab". Jamie never uses a result himself, and Use it in the Knowledge
+   app stays as it is.
+
+   To look at when it is built: on a page from git the accepted call
+   makes a second proposal, the write into the working copy, which an
+   admin accepts (question 4). A job's page edit does the same today.
 3. **"Mock data prs."** Pull requests that add seed data or stubs to a
    repository, as read above? Or made-up pull requests as data, for an
    app that shows them?
-4. **A package's pages.** Strut never changes a package's page in the
-   graph. Use it writes into a checkout of the package where the box has
-   one, and is refused where it doesn't. The pods package's source is
-   `package/` in stakwork/pods, and boxes follow a published copy. So
-   where does a climb on `Pod Setup` land? The owner's first use waits
-   on this: on a box, a climb on `Pod` and `Pod Setup` finds a better
-   wording and has nowhere to put it.
+4. **A package's pages. Ruled (owner, 2026-12-03): "Option 1",** of
+   three put to him: a change lands only where the package's repository
+   is open on the box; or the box keeps a copy of the page that wins
+   over the package's; or the diff is handed back for a person to carry.
+   So nothing new is kept, and it is as built. Strut never changes a
+   package's page in the graph. Use it makes a proposal into the
+   package's working copy where the package is opened as a repo
+   (Packages → Repos), and that repo's Commit sends the pull request to
+   the repository the package is kept in. Other boxes get it as they get
+   any change to the package. Where the package is not opened, Use it is
+   refused. The pods package's source is `package/` in stakwork/pods, so
+   a climb on `Pod` and `Pod Setup` runs on a box with that repository
+   open.
+
+   Part of the option: an experiment on a page it cannot write says so
+   before the budget is spent. `knowledge/checks` already says where a
+   page's text comes from, and why there is nowhere to write it
+   (`fromGit`). Proposed: a job's `knowledge/test` refuses such a change
+   before any sample runs, with that reason.
 5. **What a question runs on.** A case that only asks something needs a
    workflow that answers in one run. The orchestrator sends what it must
    find out to a job, and a trial holds jobs.
