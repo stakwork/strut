@@ -732,6 +732,10 @@ body.is-resizing-rows * {
   overflow-y: auto;
   z-index: 41;
 }
+/* A confirmation opened over another dialog: above it. */
+.dialog-backdrop.dialog-stacked {
+  z-index: 50;
+}
 .dialog-title {
   font-size: 16px;
   font-weight: 600;
@@ -1146,7 +1150,9 @@ button.artifact-dialog-open { padding: 0; border: 0; background: none; font-fami
   white-space: nowrap;
 }
 .secret-del {
-  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 6px;
   line-height: 1.6;
 }
 

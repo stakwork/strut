@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "preact/hooks";
 import * as api from "../api";
+import { TrashIcon } from "../icons";
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -17,6 +18,7 @@ export function SecretsDialog(props: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [confirmOverwrite, setConfirmOverwrite] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
@@ -128,10 +130,11 @@ export function SecretsDialog(props: { onClose: () => void }) {
               <button
                 class="btn secret-del"
                 disabled={busy}
-                onClick={() => handleDelete(s.name)}
-                title="Delete"
+                onClick={() => setConfirmDelete(s.name)}
+                title="Delete secret"
+                aria-label={`Delete secret ${s.name}`}
               >
-                ✕
+                <TrashIcon />
               </button>
             </div>
           ))}
@@ -182,7 +185,7 @@ export function SecretsDialog(props: { onClose: () => void }) {
         </div>
       </div>
       {confirmOverwrite !== null && (
-        <div class="dialog-backdrop">
+        <div class="dialog-backdrop dialog-stacked">
           <div class="dialog">
             <div class="dialog-title">Overwrite secret?</div>
             <div class="dialog-hint">
@@ -198,6 +201,37 @@ export function SecretsDialog(props: { onClose: () => void }) {
               </button>
               <button class="btn btn-primary" disabled={busy} onClick={doSave}>
                 Overwrite
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmDelete !== null && (
+        <div class="dialog-backdrop dialog-stacked">
+          <div class="dialog">
+            <div class="dialog-title">Delete secret?</div>
+            <div class="dialog-hint">
+              Delete secret <code>{confirmDelete}</code>? Tools that read it
+              will stop working. This cannot be undone.
+            </div>
+            <div class="dialog-actions">
+              <button
+                class="btn"
+                disabled={busy}
+                onClick={() => setConfirmDelete(null)}
+              >
+                Cancel
+              </button>
+              <button
+                class="btn btn-danger"
+                disabled={busy}
+                onClick={() => {
+                  const n = confirmDelete;
+                  setConfirmDelete(null);
+                  handleDelete(n);
+                }}
+              >
+                Delete
               </button>
             </div>
           </div>
