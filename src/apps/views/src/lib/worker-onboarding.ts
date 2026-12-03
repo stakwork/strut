@@ -27,15 +27,16 @@ export function isFirstTimeUser(info: Pick<WorkerInfo, "status" | "xp" | "comple
 
 /** Auto-pick the starter type for a first-time user: first open unlocked type
  *  drawn by this app with ready practice tests, falling back to the first open
- *  unlocked type with qualifying tests. */
+ *  unlocked type with qualifying tests. `prefer` (the kind the page was opened
+ *  on) goes first when it is one. */
 export function pickStarterType(
   info: Pick<WorkerInfo, "status" | "xp" | "completedTasks" | "types">,
-  opts?: { only?: string | undefined; here?: string | undefined },
+  opts?: { only?: string | undefined; here?: string | undefined; prefer?: string | undefined },
 ): StarterPick | undefined {
   if (!isFirstTimeUser(info)) return undefined;
-  const eligible = info.types.filter(
-    (t) => (opts?.only === undefined || t.name === opts.only) && !t.locked && (!opts?.here || t.app === opts.here),
-  );
+  const eligible = info.types
+    .filter((t) => (opts?.only === undefined || t.name === opts.only) && !t.locked && (!opts?.here || t.app === opts.here))
+    .sort((a, b) => Number(b.name === opts?.prefer) - Number(a.name === opts?.prefer));
   const withPractice = eligible.find((t) => (t.practice?.available ?? 0) > 0);
   if (withPractice) {
     return {

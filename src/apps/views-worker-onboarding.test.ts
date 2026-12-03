@@ -53,6 +53,19 @@ describe("worker onboarding pure logic", () => {
     assert.equal(isFirstTimeUser({ status: "active", xp: { sats: 0, level: 0, fromSats: 0, toSats: 1000 } }), false);
   });
 
+  it("pickStarterType puts the kind the page was opened on first, when it is a starter", () => {
+    const bird = makeType({ name: "bird" });
+    const invitedWithPractice = makeType({ name: "invited", practice: { done: 0, need: 2, available: 2 } });
+    const invitedNoPractice = makeType({ name: "invited", phase: "qualifying", qualifying: true, practice: undefined, qualify: { done: 0, need: 3 } });
+    // The invited kind has practice of its own: it is the starter.
+    assert.equal(pickStarterType(makeInfo({ types: [bird, invitedWithPractice] }), { prefer: "invited" })?.type.name, "invited");
+    // It has none: practice comes from another kind, and it waits.
+    assert.equal(pickStarterType(makeInfo({ types: [bird, invitedNoPractice] }), { prefer: "invited" })?.type.name, "bird");
+    // Drawn by another app (as a custom app's kind is): never the starter here.
+    const elsewhere = makeType({ name: "invited", app: "acme/books" });
+    assert.equal(pickStarterType(makeInfo({ types: [elsewhere, bird] }), { here: "strut/tasks", prefer: "invited" })?.type.name, "bird");
+  });
+
   it("pickStarterType picks first open unlocked type with ready practice tests, else qualifying", () => {
     const locked = makeType({ name: "locked-type", locked: { type: "missing-word" } });
     const otherApp = makeType({ name: "other-app", app: "acme/custom" });

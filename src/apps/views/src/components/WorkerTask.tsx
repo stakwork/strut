@@ -512,17 +512,19 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
       setWorking(kind);
     }
   };
-  // Trigger first-time onboarding once `task/me` resolves for a level-0 worker
-  // with 0 completed tasks and an eligible starter type.
+  // A first-time worker (level 0, no task done) starts with the starter run
+  // however they came. A kind the page was opened on (an invite's) waits:
+  // first on the dashboard when the run ends, or the starter itself when it
+  // has practice of its own.
   useEffect(() => {
     if (!signedIn || !me.data || onboardingInit.current) return;
     onboardingInit.current = true;
-    if (!opened && !me.data.holding) {
-      const starter = pickStarterType(me.data, { only: type, here });
-      if (starter) {
-        setOnboarding({ type: starter.type.name, practice: starter.practice, total: starter.total, done: 0, started: false });
-      }
-    }
+    if (me.data.holding) return;
+    const starter = pickStarterType(me.data, { only: type, here, prefer: opened });
+    if (!starter) return;
+    setOnboarding({ type: starter.type.name, practice: starter.practice, total: starter.total, done: 0, started: false });
+    openedOnce.current = true;
+    setHandingOff(false);
   }, [signedIn, me.data, opened, type, here]);
   // Collapse the host's account widget while onboarding, so no balance,
   // `0 sats` or Withdraw distracts a first-time worker.
