@@ -193,6 +193,10 @@ describe("the Workers app — a package's, an admin's, and its page's calls", ()
     const saved = await admin("staff/save-type", { name: "pets", app: "workers", answer: MATCH, open: false, paySats: 10, holdHours: 24, copies: { max: 3, agree: 2 } });
     assert.equal(saved.error, undefined, saved.error);
     assert.equal(saved.result.type.changedBy, "ada", "the admin who did it");
+    // A starter type (given with every invite) saves through the same step.
+    const starter = await admin("staff/save-type", { name: "starter", app: "workers", answer: MATCH, open: false, starter: true });
+    assert.equal(starter.error, undefined, starter.error);
+    assert.equal(starter.result.type.starter, true);
     // A worker signs in and is seen; the admin grants them.
     const wc = strut.tasks.worker;
     await wc.me("w1", { app: "workers" });

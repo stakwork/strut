@@ -17,6 +17,7 @@ export default defineStep({
     withinHours: z.number().optional(),
     enabled: z.boolean().optional(),
     open: z.boolean().optional(),
+    starter: z.boolean().optional(),
     paySats: z.number().optional(),
     holdHours: z.number().optional(),
     payOn: z.enum(["answer", "ok"]).nullable().optional(),
