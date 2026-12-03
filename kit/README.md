@@ -126,8 +126,10 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   `grants.steps`. A WORKER's page (`plans/human-steps.md` §5.3: a person
   answering a workflow's `human` step), the worker always the page's
   signed-in viewer: `useTask(type?)` → `{ task, submit(answer), skip(reason?),
-  status, error }` (`task/next { wait }` held on the server one at a time
-  and none while the page is hidden; `task` is `{ lease, type, show, files,
+  status, empty, error }` (`task/next` one at a time and none while the page
+  is hidden: the first answered at once, `empty` once it says there is
+  none — until then the page is loading — the rest held on the server
+  (`wait`); `task` is `{ lease, type, show, files,
   expires, answer, payMsat }`, `answer` the type's schema, `payMsat` what
   the answer earns, locked when it was taken; dropped when its lease runs
   out or the server says it is gone, and the next asked for; `submit` and

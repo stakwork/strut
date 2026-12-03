@@ -56,6 +56,8 @@ const labelOf = (key: string) => {
 };
 
 const IMAGE_PATH = /\.(png|jpe?g|gif|webp|avif)$/i;
+/** How long a task waits for its photo before it is shown without it. */
+const PHOTO_WAIT_MS = 1_500;
 /** The longest side of a photo chosen from the device: as the host's camera
  *  takes one (`CAMERA_DEFAULT_SIDE`), so a phone's photo fits the 5 MB cap. */
 const CHOSEN_SIDE = 1600;
@@ -268,13 +270,18 @@ function useObjectUrls(files: File[]): string[] {
   return urls;
 }
 
-/** One of a task's own files, drawn when it is an image. */
-function TaskFileImage({ task, path }: { task: Pick<Task, "lease">; path: string }) {
+/** One of a task's own files, drawn when it is an image; `onDone` once it
+ *  has loaded or could not be. */
+function TaskFileImage({ task, path, onDone }: { task: Pick<Task, "lease">; path: string; onDone?: () => void }) {
   const file = useTaskFileUrl(task, path);
-  if (file.error) return null;
+  const failed = !!file.error;
+  useEffect(() => {
+    if (failed) onDone?.();
+  }, [failed]); // eslint-disable-line react-hooks/exhaustive-deps -- once per failure
+  if (failed) return null;
   return (
     <div className="overflow-hidden rounded-2xl border bg-muted/50">
-      {file.url ? <img src={file.url} alt={path} className="max-h-[55vh] w-full object-contain" /> : <div className="aspect-[4/3] w-full animate-pulse bg-muted" />}
+      {file.url ? <img src={file.url} alt={path} onLoad={onDone} onError={onDone} className="max-h-[55vh] w-full object-contain" /> : <div className="aspect-[4/3] w-full animate-pulse bg-muted" />}
     </div>
   );
 }
@@ -288,6 +295,9 @@ export interface WorkerTaskProps {
   skip?: UseTask["skip"];
   /** The send button's text. */
   label?: string;
+  /** Called when the task is ready to look at: its first photo loaded (or
+   *  failed), at once when it shows none. */
+  onReady?: () => void;
   /** Optional status banner above the task heading (e.g. qualifying or practice progress). */
   banner?: ReactNode;
   /** Hide the pay pill: a first-time worker's starter run. */
@@ -304,7 +314,7 @@ export interface WorkerTaskProps {
  * are there. Fit for a type whose answer is plain fields and a photo; a type
  * that needs more (a box on a photo) is drawn by the app's own view.
  */
-export function WorkerTask({ task, submit, skip, label, banner, hidePay = false, className }: WorkerTaskProps) {
+export function WorkerTask({ task, submit, skip, label, banner, hidePay = false, onReady, className }: WorkerTaskProps) {
   const w = useWorkerWords();
   const [photos, setPhotos] = useState<File[]>([]);
   // A new task starts with no photos.
@@ -314,6 +324,9 @@ export function WorkerTask({ task, submit, skip, label, banner, hidePay = false,
   const fields = shownFields(task.show);
   const rule = task.attachments;
   const images = task.files.filter((p) => IMAGE_PATH.test(p));
+  useEffect(() => {
+    if (images.length === 0) onReady?.();
+  }, [task.lease]); // eslint-disable-line react-hooks/exhaustive-deps -- once per task
   const short = rule && photos.length < rule.min ? rule.min - photos.length : 0;
   const waitingFor = short ? w.addToSend(short, rule!.min) : undefined;
   const send = async (answer: Record<string, unknown>) => {
@@ -337,8 +350,8 @@ export function WorkerTask({ task, submit, skip, label, banner, hidePay = false,
           </dl>
         )}
       </div>
-      {images.map((p) => (
-        <TaskFileImage key={p} task={task} path={p} />
+      {images.map((p, i) => (
+        <TaskFileImage key={p} task={task} path={p} {...(i === 0 && onReady ? { onDone: onReady } : {})} />
       ))}
       {rule && <TaskPhotos task={task} photos={photos} onChange={setPhotos} {...(ask ? { title: ask } : {})} />}
       <TaskForm task={task} onSubmit={send} {...(skip ? { onSkip: () => skip() } : {})} label={label ?? w.send} bar {...(waitingFor ? { waitingFor } : {})} />
@@ -485,6 +498,17 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     enabled: signedIn && working !== undefined && !paused && !introType,
     practice: practiceMode,
   });
+  /** The task in hand shown once its photo is there (`WorkerTask`'s
+   *  `onReady`), or after `PHOTO_WAIT_MS`: until then it loads hidden,
+   *  behind the spinner, so it appears whole rather than photo last. */
+  const [readyLease, setReadyLease] = useState<string>();
+  const lease = work.task?.lease;
+  const ready = !!lease && readyLease === lease;
+  useEffect(() => {
+    if (!lease || ready) return;
+    const timer = setTimeout(() => setReadyLease(lease), PHOTO_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [lease, ready]);
   /** The app that draws a kind, when it is not this one. */
   const drawnElsewhere = (kind: string) => {
     const app = me.data?.types.find((t) => t.name === kind)?.app;
@@ -699,15 +723,22 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     }
   } else if (work.task) {
     const bannerText = work.task.practice ? practiceBannerText(activeType, w) : qualifyingBannerText(activeType, w);
+    const shown = work.task.lease;
     body = (
-      <WorkerTask
-        key={work.task.lease}
-        task={work.task}
-        submit={submit}
-        skip={work.skip}
-        hidePay={!!onboarding}
-        {...(bannerText ? { banner: <TaskPhaseBanner text={bannerText} practice={!!work.task.practice} /> } : {})}
-      />
+      <>
+        {!ready && <LoadingNext bar={<BackBar onBack={home} />} />}
+        <div className={cn("flex flex-1 flex-col", !ready && "hidden")}>
+          <WorkerTask
+            key={shown}
+            task={work.task}
+            submit={submit}
+            skip={work.skip}
+            hidePay={!!onboarding}
+            onReady={() => setReadyLease(shown)}
+            {...(bannerText ? { banner: <TaskPhaseBanner text={bannerText} practice={!!work.task.practice} /> } : {})}
+          />
+        </div>
+      </>
     );
   } else if (work.status === "inactive") {
     body = (
@@ -741,6 +772,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
         bar={<BackBar onBack={home} />}
       />
     );
+  } else if (!work.empty) {
+    body = <LoadingNext bar={<BackBar onBack={home} />} />;
   } else {
     body = (
       <Screen
@@ -1518,6 +1551,24 @@ function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon:
         {children}
       </div>
       {bar && <div className="sticky bottom-0 bg-background pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">{bar}</div>}
+    </div>
+  );
+}
+
+/** The next task on its way, before the server has said whether there is
+ *  one: nothing for a moment (most arrive at once), then a small spinner —
+ *  never "no tasks right now" before it is known. */
+function LoadingNext({ bar }: { bar: ReactNode }) {
+  const w = useWorkerWords();
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 200);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div className="flex flex-1 flex-col" role="status" aria-label={w.oneMoment}>
+      <div className="flex flex-1 items-center justify-center py-10">{shown && <Loader2 className="size-6 animate-spin text-muted-foreground" />}</div>
+      <div className="sticky bottom-0 bg-background pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">{bar}</div>
     </div>
   );
 }

@@ -859,18 +859,36 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       setVisibility("visible");
       await until(() => h.result().task?.lease === "l1", "the task");
       assert.equal(h.result().status, "working");
-      assert.deepEqual(calls.slice(0, 2), [{ type: "task/next", config: { wait: TASK_WAIT_S } }, { type: "task/next", config: { wait: TASK_WAIT_S } }]);
+      assert.deepEqual(calls.slice(0, 2), [{ type: "task/next", config: {} }, { type: "task/next", config: { wait: TASK_WAIT_S } }], "the first answered at once, the next held");
       assert.equal(most, 1, "one held call at a time");
       await act(async () => { await h.result().submit({ same: true }); });
       assert.deepEqual(calls[2], { type: "task/submit", config: { lease: "l1", answer: { same: true } } });
       assert.equal(h.result().task, null);
       await until(() => calls.length === 4, "the next ask");
-      assert.equal(calls[3]!.type, "task/next");
+      assert.deepEqual(calls[3], { type: "task/next", config: {} }, "after a task, the first ask answers at once again");
       assert.equal(h.result().status, "waiting");
+      assert.equal(h.result().empty, false, "loading, not empty, until the server says none");
       await h.unmount();
     } finally {
       setVisibility("visible");
     }
+  });
+
+  it("useTask is empty only once the server says there is no task: loading until then", async () => {
+    let answer!: (a: unknown) => void;
+    let nexts = 0;
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.next]: () => (nexts++ === 0 ? new Promise((resolve) => { answer = resolve; }) : new Promise(() => {})),
+    });
+    const h = await renderHook(() => useTask(), { client });
+    await until(() => calls.length === 1, "the first ask");
+    assert.equal(h.result().status, "waiting");
+    assert.equal(h.result().empty, false, "asked, not yet answered");
+    await act(async () => { answer({ none: true }); });
+    await until(() => h.result().empty, "the server said none");
+    await until(() => calls.length === 2, "then held");
+    assert.deepEqual(calls.map((c) => c.config), [{}, { wait: TASK_WAIT_S }]);
+    await h.unmount();
   });
 
   it("submit with files sends them as the answer's attachments, the chat's shape (plans/human-steps.md §5.6)", async () => {
@@ -1082,7 +1100,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ t: useTask("pet-match", { practice: true }), me: useWorker(), history: useTaskHistory() }), { client });
     await until(() => h.result().t.task !== null && h.result().me.data !== undefined && h.result().history.data !== undefined, "loaded");
     assert.equal(h.result().t.task!.practice, true);
-    assert.deepEqual(calls.find((c) => c.type === "task/next")!.config, { type: "pet-match", wait: TASK_WAIT_S, practice: true });
+    assert.deepEqual(calls.find((c) => c.type === "task/next")!.config, { type: "pet-match", practice: true });
     assert.equal(h.result().me.data!.completedTasks, 0);
     assert.equal(h.result().me.data!.types[0]!.phase, "practicing");
     assert.equal(h.result().me.data!.types[0]!.practice?.available, 3);
