@@ -266,3 +266,9 @@ export function appMessage(app: { name: string; version: string }, text: string)
 export function soloTheme(param: string | null | undefined): "light" | "dark" | undefined {
   return param === "light" || param === "dark" ? param : undefined;
 }
+
+/** The standalone page's `&account=`: `none` suppresses strut's account
+ *  overlay widget for a host client that manages identity itself. */
+export function soloAccount(param: string | null | undefined): "none" | undefined {
+  return param === "none" ? "none" : undefined;
+}

@@ -107,6 +107,28 @@ describe("wallet vectors: a native host's capability for the host's own ops (§1
       assert.deepEqual(hostWalletCapabilityOf(v.capability) ?? null, v.expect);
     });
   }
+
+  it("reads account: false when a native host suppresses the account overlay; omits it otherwise", () => {
+    assert.deepEqual(hostWalletCapabilityOf({ version: 1, ops: ["sign_in"], wallet: "Peel", account: false }), {
+      version: 1,
+      ops: ["sign_in"],
+      wallet: "Peel",
+      account: false,
+    });
+    assert.deepEqual(hostWalletCapabilityOf({ version: 1, ops: [], account: false }), {
+      version: 1,
+      ops: [],
+      account: false,
+    });
+    assert.deepEqual(hostWalletCapabilityOf({ version: 1, ops: ["sign_in"], account: true }), {
+      version: 1,
+      ops: ["sign_in"],
+    });
+    assert.deepEqual(hostWalletCapabilityOf({ version: 1, ops: ["sign_in"], account: "none" }), {
+      version: 1,
+      ops: ["sign_in"],
+    });
+  });
 });
 
 describe("wallet vectors: credit purchases (the host's own, §1.2)", () => {
