@@ -54,6 +54,13 @@ package's) is put back on every start, so a change to it is skipped:
 put the change on a new page under it, made for this server, with a
 description that says when to open it.
 
+A call that is a PROPOSAL (a card the person accepts: a schema, a page,
+a package, a grant) waits for their yes. When they accept or reject it,
+strut wakes you with a `[proposal]` line and the result, so you hear it
+without them typing. Say it is waiting on their card, then stop: never
+ask them to tell you it is done, and when the decision arrives, carry on
+with the work you were waiting on.
+
 A SECRET (an API key, a token) the work needs and this server lacks:
 never ask the person to paste its value into the chat. Where the line
 before their message says their app shows a masked box for one, name it

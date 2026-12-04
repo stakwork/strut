@@ -92,6 +92,10 @@ export interface WakeEnd {
    *  no model turn — the outcome is `capped`, and the host shows the job's
    *  end as it is, its error that line. */
   budgetSpent?: string;
+  /** Not a job's end: a decision on a proposal this conversation raised.
+   *  `runId` is then the proposing run and `job` its job (or "proposal"); the
+   *  end is kept once per proposal id and status. */
+  proposal?: { id: string; status: string; step: string; title: string; reason?: string; error?: string };
 }
 
 /** What a session's wakes are, on disk. */
@@ -174,6 +178,21 @@ function jobValues(e: WakeEnd): Record<string, string> {
   };
 }
 
+/** The part of a wake prompt for decided proposals: one line each, then what
+ *  to do. The full result line is the thread's preamble (src/proposals.ts
+ *  `proposalResultLines`, put before the prompt in code). */
+function proposalSection(ends: readonly WakeEnd[]): string {
+  const lines = ends.map((e) => {
+    const p = e.proposal!;
+    const tail = p.reason ? ` · "${line(p.reason)}"` : p.error ? ` · ${line(p.error)}` : "";
+    return `[proposal] ${line(p.id, 64)} ${line(p.status, 20)}: ${line(p.title)}${tail}`;
+  });
+  return (
+    `You were invoked because the person decided proposal(s) you raised in this conversation (strut tells you; they typed nothing):\n${lines.join("\n")}\n\n` +
+    `The result is in the lines above. Never ask the person to confirm it. If it was accepted and applied, carry on with the work you were waiting on; if it failed, say why in a line and fix it or propose again; if it was rejected, drop that step and say what you will do instead, asking only what you cannot go on without. When there is nothing to do or add, reply with exactly \`${WAKE_SILENT}\`.`
+  );
+}
+
 const fill = (s: string, values: Record<string, string>) =>
   s.replace(/\{([a-z]+)\}/g, (whole, k: string) => values[k] ?? whole);
 
@@ -188,7 +207,13 @@ const SECTION = /\{each\}([\s\S]*?)\{\/each\}/;
  * job's words are never read as placeholders. Without a section, the whole
  * template once per end.
  */
-export function wakePrompt(template: string, ends: readonly WakeEnd[]): string {
+export function wakePrompt(template: string, all: readonly WakeEnd[]): string {
+  const proposals = all.filter((e) => e.proposal);
+  if (proposals.length) {
+    const jobs = all.filter((e) => !e.proposal);
+    return [jobs.length ? wakePrompt(template, jobs) : "", proposalSection(proposals)].filter(Boolean).join("\n\n");
+  }
+  const ends = all;
   const silent = { silent: WAKE_SILENT };
   const m = SECTION.exec(template);
   if (!m) return ends.map((e) => fill(template, { ...jobValues(e), ...silent })).join("\n\n");
@@ -332,6 +357,9 @@ export interface Wakes {
   readonly enabled: boolean;
   /** A job turn ended naming `session`: what strut does about it. */
   jobEnded(session: string, end: WakeEnd): Promise<WakeOutcome>;
+  /** A proposal this conversation raised was decided: the same wake, so the
+   *  assistant hears it without the person saying so. */
+  proposalDecided(session: string, end: WakeEnd): Promise<WakeOutcome>;
   /** A wake turn's run ended. `error` is its error's message, if it failed. */
   turnEnded(session: string, runId: string, error?: string): Promise<void>;
   /** A run launched on `session` ended: a waiting wake may go. */
@@ -468,6 +496,9 @@ export function createWakes(deps: WakeDeps): Wakes {
 
   return {
     enabled: deps.enabled,
+    proposalDecided(session, end) {
+      return this.jobEnded(session, end);
+    },
     async jobEnded(session, end) {
       if (!deps.enabled || idProblem(session)) return "none";
       const local = end.source ? undefined : end.startedBy;
@@ -481,14 +512,16 @@ export function createWakes(deps: WakeDeps): Wakes {
       // one the host started itself (`asked`). A host that still wakes on
       // its own never gets two. An end handed in through the door is a host
       // asking.
-      if (!end.source) {
+      if (end.proposal) {
+        if (!anchor.start?.wakeAsked) return "none";
+      } else if (!end.source) {
         const person = end.startedBy ? (launching && !launching.wake ? launching : anchor.start) : undefined;
         if (!end.asked && !person?.wakeAsked) return "none";
       }
       const workflow = local?.workflow ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";
       const flow = await deps.getWorkflow(workflow).catch(() => null);
       if (!flow || typeof flow.params?.["wake"] !== "string") return "none";
-      const key = end.source ? `${end.source}/${end.runId}` : end.runId;
+      const key = end.proposal ? `proposal/${end.proposal.id}/${end.proposal.status}` : end.source ? `${end.source}/${end.runId}` : end.runId;
       const outcome = await withLock(`wake:${session}`, async (): Promise<WakeOutcome> => {
         const f = await read(session);
         if (f.seen.includes(key)) return "none";

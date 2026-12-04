@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import type { WakeEnd } from "./wake.js";
 import { accessedNodesOf, type ProposalDescription, takeUsage, workflowOf, type AnyStepDef, type McpServer, type StepContext, type StepRegistry } from "./core.js";
 import { withLock } from "./jobs.js";
 import { globToRegExp } from "./closure.js";
@@ -707,6 +708,9 @@ export interface DecideDeps {
   stepFor?: (type: string) => Promise<AnyStepDef | undefined>;
   /** Told of each change the decision makes: its `StrutProposal` and the proposal feed (createStrut). */
   changed?: (p: Proposal) => void;
+  /** Told once a decision is final — rejected, applied or failed — so the
+   *  conversation that raised it can hear (src/wake.ts). */
+  decided?: (p: Proposal) => void;
 }
 
 export type DecideOutcome = { status: 200 | 400 | 403 | 404 | 409; body: Proposal | { error: string; proposal?: Proposal } };
@@ -741,6 +745,7 @@ export async function decideProposal(root: string, id: string, decision: Decisio
       p.decision = { action: "reject", at: new Date().toISOString(), ...(decision.by ? { by: decision.by } : {}), ...(decision.reason ? { reason: decision.reason } : {}) };
     }))!;
     tell(p);
+    deps.decided?.(p);
     return { status: 200, body: p };
   }
 
@@ -795,7 +800,29 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     }))!;
   }
   tell(p);
+  deps.decided?.(p);
   return { status: 200, body: p };
+}
+
+/** A decided proposal as the wake keeps it (src/wake.ts `WakeEnd.proposal`):
+ *  the proposing run and job, who decided, and what came of it. */
+export function proposalEnd(p: Proposal): WakeEnd {
+  return {
+    runId: p.by.runId,
+    workflow: p.by.workflow,
+    job: p.by.job ?? "proposal",
+    status: p.status,
+    artifacts: [],
+    // No actor: the wake runs as the conversation's person, not the decider.
+    proposal: {
+      id: p.id,
+      status: p.status,
+      step: p.step,
+      title: p.title,
+      ...(p.decision?.reason ? { reason: p.decision.reason } : {}),
+      ...(p.result?.error ? { error: p.result.error } : {}),
+    },
+  };
 }
 
 /** The step run once, outside any run: the bag (secrets and peers bound to

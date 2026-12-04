@@ -111,6 +111,25 @@ describe("wakePrompt on the template strut ships", () => {
     assert.ok(!p.includes("job/continue with"));
   });
 
+  it("a decided proposal: its line, the result is above, never ask the person, the silent marker; with a job end, both", () => {
+    const pe = (status: string, extra: object = {}): WakeEnd => ({
+      runId: "r9",
+      workflow: "orchestrator",
+      job: "proposal",
+      status,
+      artifacts: [],
+      proposal: { id: "VVyKHh4HQIqp", status, step: "graph/create-schema", title: "Add node type: EventSpeaker", ...extra },
+    });
+    const p = wakePrompt(TEMPLATE, [pe("applied")]);
+    assert.ok(p.includes("[proposal] VVyKHh4HQIqp applied: Add node type: EventSpeaker"), p);
+    assert.ok(p.includes("Never ask the person to confirm"));
+    assert.ok(p.includes("`[silent]`"));
+    assert.ok(!p.includes("You were invoked because job"));
+    assert.ok(wakePrompt(TEMPLATE, [pe("rejected", { reason: "wrong name" })]).includes('rejected: Add node type: EventSpeaker · "wrong name"'));
+    const both = wakePrompt(TEMPLATE, [end(), pe("failed", { error: "boom" })]);
+    assert.ok(both.includes("You were invoked because job `j-1`") && both.includes("failed: Add node type: EventSpeaker · boom"));
+  });
+
   it("a template with no section is the whole prompt once per job", () => {
     assert.equal(wakePrompt("{job} {silent}", [end(), end({ job: "j-2" })]), "j-1 [silent]\n\nj-2 [silent]");
   });
