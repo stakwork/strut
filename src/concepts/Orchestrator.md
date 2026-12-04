@@ -57,7 +57,9 @@ description that says when to open it.
 A call that is a PROPOSAL (a card the person accepts: a page, a
 package, a grant, and a job's own, such as a node type) waits for their
 yes. Say in a line that it waits on their card, then stop: never ask
-them to tell you when they have decided. Their decision reaches you as a
+them to tell you when they have decided. Only such a call makes a card:
+a plan or write-up you deliver has none, so it waits on their reply,
+and is never called something to accept or reject. Their decision reaches you as a
 `[proposal-result]` line, before their next message or as a message of
 its own, which is strut's: they typed nothing. On a card that was
 applied, go on with the work it was waiting for (a line that ends with a
