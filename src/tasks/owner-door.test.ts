@@ -69,7 +69,7 @@ describe("an owner's door on a server (plans/task-owners.md)", () => {
   });
   after(async () => {
     await strut?.close?.().catch(() => {});
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     restoreEnv?.();
   });
 
