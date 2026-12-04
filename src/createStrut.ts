@@ -1,3 +1,4 @@
+import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { compress } from "hono/compress";
@@ -3554,6 +3555,42 @@ export async function createStrut<TServices = unknown>(
       },
       201,
     );
+  });
+
+  // Export a workflow and, recursively, every workflow its subflow steps
+  // name, as one bundle (src/workflow-bundle.ts).
+  app.get("/workflows/:name/export", async (c) => {
+    try {
+      return c.json(await exportBundle(workspace, c.req.param("name")));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+    }
+  });
+
+  // Import a bundle: `mode` "skip" (default) leaves a name already here
+  // alone; "version" publishes it as the next version. One result per workflow.
+  app.post("/workflows/import", async (c) => {
+    const body = await c.req.json<{ bundle?: unknown; mode?: string }>();
+    let bundle;
+    try {
+      bundle = parseBundle(body.bundle);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+    const actor = await resolveActor(c);
+    const opts = httpPublishOptions("ui", actor);
+    const results = await importBundle(
+      {
+        getWorkflowMetadata: (n) => workspace.getWorkflowMetadata(n),
+        getWorkflowSource: (n, v) => workspace.getWorkflowSource(n, v),
+        publishWorkflow: (n, v, y, d, cat) => workspace.publishWorkflow(n, v, y, d, cat, undefined, opts),
+      },
+      bundle,
+      body.mode === "version" ? "version" : "skip",
+    );
+    for (const r of results) if (r.status === "created") await adoptWorkflow(r.name, actor);
+    await rebuildRegistry();
+    return c.json({ results });
   });
 
   app.get("/workflows/:name", async (c) => {
