@@ -72,7 +72,7 @@ for (const impl of ["SQLite", "memory"] as const) {
       await page("ann", "Book");
       await page("ann", "Book");
       await page("bob", "Book");
-      // One of ann's marked ok before: its pay counts toward her percentage.
+      // One of ann's marked ok before: this approval does not mark it, so its pay is no part of her percentage.
       await svc.review({ task: a1.task, verdict: "ok", by: "ada" });
 
       const preview = await svc.reviewGroup({ group: "Book", verdict: "ok", bonus: { percent: 10 }, preview: true, by: "ada" });
@@ -82,11 +82,11 @@ for (const impl of ["SQLite", "memory"] as const) {
         preview: {
           answers: 3,
           workers: [
-            { worker: "ann", answers: 2, payMsat: 8 * SAT, bonusMsat: 1200 },
+            { worker: "ann", answers: 2, payMsat: 8 * SAT, bonusMsat: 800 },
             { worker: "bob", answers: 1, payMsat: 4 * SAT, bonusMsat: 400 },
           ],
           totalPayMsat: 12 * SAT,
-          totalBonusMsat: 1600,
+          totalBonusMsat: 1200,
         },
       });
       assert.equal((await svc.bonuses()).length, 0, "a preview writes nothing");
@@ -94,8 +94,8 @@ for (const impl of ["SQLite", "memory"] as const) {
 
       const done = await svc.reviewGroup({ group: "Book", verdict: "ok", bonus: { percent: 10 }, bonusWhy: "sorry about the upload bug", by: "ada" });
       assert.equal(done.reviewed, 3);
-      assert.deepEqual(done.bonuses!.map((b) => [b.worker, b.msat]), [["ann", 1200], ["bob", 400]]);
-      assert.equal(await total("ann"), 12 * SAT + 1200, "three pages' pay and 10 % of it");
+      assert.deepEqual(done.bonuses!.map((b) => [b.worker, b.msat]), [["ann", 800], ["bob", 400]]);
+      assert.equal(await total("ann"), 12 * SAT + 800, "three pages' pay and 10 % of the two this marked");
       assert.equal(await total("bob"), 4 * SAT + 400);
       const given = await svc.bonuses({ group: "Book" });
       assert.deepEqual(given.map((b) => [b.worker, b.type, b.why, b.by, b.releases]), [
@@ -104,13 +104,35 @@ for (const impl of ["SQLite", "memory"] as const) {
       ], "held for the type's hold, with the note for staff");
 
       const [nums] = await tasks().numbers!({ type: "page" });
-      assert.equal(nums!.spentSats, 16 + 1.6, "spent: the pay and the bonuses");
-      assert.equal(nums!.bonusSats, 1.6);
-      assert.deepEqual(nums!.workers.map((w) => [w.worker, w.earnedSats, w.bonusSats]), [["ann", 12, 1.2], ["bob", 4, 0.4]]);
+      assert.equal(nums!.spentSats, 16 + 1.2, "spent: the pay and the bonuses");
+      assert.equal(nums!.bonusSats, 1.2);
+      assert.deepEqual(nums!.workers.map((w) => [w.worker, w.earnedSats, w.bonusSats]), [["ann", 12, 0.8], ["bob", 4, 0.4]]);
 
       // A later rejection takes the answer's pay back, never the bonus.
       await svc.review({ task: a1.task, verdict: "rejected", why: "blurry", by: "ada" });
-      assert.equal(await total("ann"), 8 * SAT + 1200);
+      assert.equal(await total("ann"), 8 * SAT + 800);
+    });
+
+    it("a percentage counts only the answers this approval marks ok, never those ok'd before: a second bonus never pays twice", async () => {
+      // A group approved with 10 %, then a new answer in it approved with 10 % again.
+      await page("ann", "Book");
+      await page("ann", "Book");
+      const first = await svc.reviewGroup({ group: "Book", verdict: "ok", bonus: { percent: 10 }, by: "ada" });
+      assert.deepEqual(first.bonuses!.map((b) => [b.worker, b.msat]), [["ann", 800]]);
+      await page("ann", "Book");
+      const preview = await svc.reviewGroup({ group: "Book", verdict: "ok", bonus: { percent: 10 }, preview: true });
+      assert.deepEqual(preview.preview!.workers, [{ worker: "ann", answers: 1, payMsat: 4 * SAT, bonusMsat: 400 }]);
+      const second = await svc.reviewGroup({ group: "Book", verdict: "ok", bonus: { percent: 10 }, by: "ada" });
+      assert.deepEqual(second.bonuses!.map((b) => [b.worker, b.msat]), [["ann", 400]], "10 % of the one answer it marked");
+      assert.equal(await total("ann"), 12 * SAT + 800 + 400);
+
+      // A type's approval alike: an answer ok'd one by one before is not counted.
+      const one = await page("bob", undefined);
+      await page("bob", undefined);
+      await svc.review({ task: one.task, verdict: "ok", by: "ada" });
+      const all = await svc.reviewAll({ type: "page", worker: "bob", verdict: "ok", bonus: { percent: 10 }, by: "ada" });
+      assert.equal(all.reviewed, 1);
+      assert.deepEqual(all.bonuses!.map((b) => [b.worker, b.msat]), [["bob", 400]]);
     });
 
     it("fixed sats are given once per worker for each approval, however many tasks", async () => {

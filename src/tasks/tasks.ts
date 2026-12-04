@@ -640,7 +640,7 @@ export interface WorkerBonus {
 }
 
 /** A bonus on an approval: a percentage of the pay of the worker's answers
- *  it marks ok (on a group, with their answers in it marked ok before), or
+ *  it marks ok (never those marked ok before), or
  *  a fixed number of sats once per worker, however many answers. */
 export type BonusRule = { percent: number } | { sats: number };
 
@@ -3066,33 +3066,23 @@ export function createTasks(deps: TasksDeps): TasksService {
   };
 
   /** What an approval's bonus comes to for each worker whose answers it
-   *  marks (`marks`), and its preview. A bonus is counted under one task
-   *  type: answers of several, with a bonus, are refused. */
+   *  marks (`marks`), and its preview: a percentage is of the pay of those
+   *  answers alone, never of answers marked ok before, so a second bonus
+   *  never pays twice on the same answers. A bonus is counted under one
+   *  task type: answers of several, with a bonus, are refused. */
   const bonusPlan = async (s: TaskStores, scope: { group?: string; type?: string }, marks: Lease[], rule: BonusRule | undefined) => {
-    const per = new Map<string, { worker: string; answers: number; payMsat: number; baseMsat: number; bonusMsat: number }>();
+    const per = new Map<string, { worker: string; answers: number; payMsat: number; bonusMsat: number }>();
     for (const l of marks) {
-      const w = per.get(l.worker) ?? { worker: l.worker, answers: 0, payMsat: 0, baseMsat: 0, bonusMsat: 0 };
+      const w = per.get(l.worker) ?? { worker: l.worker, answers: 0, payMsat: 0, bonusMsat: 0 };
       w.answers++;
       w.payMsat += l.payMsat ?? 0;
-      w.baseMsat += l.payMsat ?? 0;
       per.set(l.worker, w);
     }
     const types = [...new Set(marks.map((l) => l.type))];
     if (rule && types.length > 1) throw new TaskError("bad_request", `a bonus is counted under one task type, and these answers are of ${types.join(", ")}: say which (type)`);
     const type = types[0] ?? scope.type;
-    // On a group, a percentage is of the worker's answers in it that are ok
-    // once this is done: those marked ok before count too.
-    if (rule && "percent" in rule && scope.group !== undefined && per.size) {
-      const earlier = await s.tasks.list({ group: scope.group, ...(type ? { type } : {}), review: "ok", limit: TASK_LIST_MAX });
-      const eids = earlier.map((t) => t.id);
-      const ok = new Set((await s.tasks.reviewsOf(eids)).filter((r) => r.verdict === "ok").map((r) => `${r.task}\0${r.worker}`));
-      for (const l of answersOf(await s.tasks.leasesOf(eids))) {
-        const w = per.get(l.worker);
-        if (w && ok.has(`${l.task}\0${l.worker}`)) w.baseMsat += l.payMsat ?? 0;
-      }
-    }
     for (const w of per.values()) {
-      w.bonusMsat = !rule ? 0 : "percent" in rule ? Math.round((w.baseMsat * rule.percent) / 100) : Math.round(rule.sats * 1000);
+      w.bonusMsat = !rule ? 0 : "percent" in rule ? Math.round((w.payMsat * rule.percent) / 100) : Math.round(rule.sats * 1000);
       if (w.bonusMsat > PAY_SATS_MAX * 1000) throw new TaskError("bad_request", `${w.worker}'s bonus would be ${w.bonusMsat / 1000} sats: at most ${PAY_SATS_MAX} a bonus`);
     }
     const workers = [...per.values()].sort((a, b) => b.answers - a.answers || (a.worker < b.worker ? -1 : 1));
