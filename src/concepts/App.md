@@ -620,7 +620,7 @@ const r = await camera.captureOrAction({
   scan: { formats: ["ean_13"] },            // or scan: true for QR codes and product barcodes
   actions: [{ id: "type", label: "Type it" }],
 });
-if (r && "code" in r) useIsbn(r.code.value);  // { format: "ean_13", value: "9780262033848" }
+if (r && "code" in r) setIsbn(r.code.value);  // { format: "ean_13", value: "9780262033848" }
 else if (r && "photo" in r) readItYourself(r.photo); // the person pressed the shutter instead
 ```
 

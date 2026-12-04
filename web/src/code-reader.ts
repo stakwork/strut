@@ -43,16 +43,31 @@ async function nativeReader(formats: readonly CameraScanFormat[]): Promise<CodeR
   }
 }
 
+/** The WebAssembly reader, prepared once for the page. zxing-wasm compares
+ *  its overrides shallowly, so a new `locateFile` on every scan would drop the
+ *  compiled module and compile the .wasm again. A failed load is forgotten,
+ *  so the next scan tries again. */
+let fallback: Promise<DetectorClass> | undefined;
+function wasmReader(): Promise<DetectorClass> {
+  fallback ??= Promise.all([import("barcode-detector/ponyfill"), import("zxing-wasm/reader/zxing_reader.wasm?url")]).then(
+    ([{ BarcodeDetector, prepareZXingModule }, { default: wasm }]) => {
+      prepareZXingModule({ overrides: { locateFile: (path: string, prefix: string) => (path.endsWith(".wasm") ? wasm : prefix + path) } });
+      return BarcodeDetector as unknown as DetectorClass;
+    },
+    (err: unknown) => {
+      fallback = undefined;
+      throw err;
+    },
+  );
+  return fallback;
+}
+
 /** A reader for `formats`: native first, else zxing-cpp in WebAssembly. */
 export async function codeReader(formats: readonly CameraScanFormat[]): Promise<CodeReader> {
   const native = await nativeReader(formats);
   if (native) return native;
-  const [{ BarcodeDetector, prepareZXingModule }, { default: wasm }] = await Promise.all([
-    import("barcode-detector/ponyfill"),
-    import("zxing-wasm/reader/zxing_reader.wasm?url"),
-  ]);
-  prepareZXingModule({ overrides: { locateFile: (path: string, prefix: string) => (path.endsWith(".wasm") ? wasm : prefix + path) } });
-  return wrap(new BarcodeDetector({ formats: [...formats] }) as unknown as Detector);
+  const Fallback = await wasmReader();
+  return wrap(new Fallback({ formats: [...formats] }));
 }
 
 /** What a scan for `formats` asks the person to point at. */
