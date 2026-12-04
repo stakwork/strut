@@ -17,6 +17,16 @@ const input = z.object({
   retake: z.boolean().optional(),
   pick: z.boolean().optional(),
   paySats: z.number().optional(),
+  paySchedule: z
+    .object({
+      startSats: z.number().optional(),
+      minInspectSec: z.number().optional(),
+      perMinuteSats: z.number().optional(),
+      maxMinutes: z.number().optional(),
+      bonusSats: z.number().optional(),
+    })
+    .nullable()
+    .optional(),
   holdHours: z.number().optional(),
   payOn: z.enum(["answer", "ok"]).nullable().optional(),
   limits: z.object({ budgetSats: z.number().optional(), perWorkerDay: z.number().optional() }).nullable().optional(),
