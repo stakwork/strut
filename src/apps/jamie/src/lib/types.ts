@@ -256,7 +256,25 @@ export interface JobView {
   artifacts?: Array<ArtifactRef & { runId?: string }>;
   text?: string;
   claims?: LedgerClaim[] | null;
+  /** What the job keeps alive beyond a run (a pod), as its tool wrote it. */
+  holds?: JobHold[];
   urls?: Record<string, string>;
+}
+
+/** One of a job's holds (src/jobs.ts `JobHold`), the fields the card reads. */
+export interface JobHold {
+  /** The resource's own id (a pod id). */
+  id: string;
+  /** What it is, in the tool's words ("pod"). */
+  kind: string;
+  /** When the hold was last written. */
+  since?: string;
+  /** The tool's note: a pod's is its workspace's name. */
+  note?: string;
+  /** Its address, once it has one. */
+  url?: string;
+  /** More addresses on it, by name (`{ admin: "https://…" }`). */
+  links?: Record<string, string>;
 }
 
 /** `run/get`: a run's summary. */

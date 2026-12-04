@@ -6,7 +6,7 @@
 
 import { parseWalkthrough } from "@strut/kit/folds";
 import { servedFile } from "./artifacts";
-import type { JobView, LastVerify, LedgerClaim } from "./types";
+import type { JobHold, JobView, LastVerify, LedgerClaim } from "./types";
 
 export type Tone = "running" | "ok" | "attention" | "failed" | "muted" | "merged";
 
@@ -108,8 +108,9 @@ const VERDICTS: Array<[state: string, word: string]> = [
  *  is doing and its checklist (`status`, the newest, and its `items`), and
  *  how many of each other thing — recordings, shots, what it holds, the
  *  checks' verdicts — never a list of them. Only updates of the run in
- *  flight (`runId`) when it is known. */
-export function liveStrip(updates: readonly LiveUpdate[], runId?: string): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
+ *  flight (`runId`) when it is known. `holds` (`job/get`'s) name what it
+ *  holds: "pod held: <workspace>". */
+export function liveStrip(updates: readonly LiveUpdate[], runId?: string, holds?: readonly JobHold[]): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
   const mine = runId ? updates.filter((u) => !u.runId || u.runId === runId) : updates;
   let status: string | undefined;
   let items: LiveItem[] = [];
@@ -129,10 +130,15 @@ export function liveStrip(updates: readonly LiveUpdate[], runId?: string): { sta
   }
   const shots = things.filter((u) => u.kind === "image").length;
   if (shots) tally.push(plural(shots, "shot"));
-  const held = things.filter((u) => u.state === "held");
+  // What it holds: each thing (kind and id) once, as its newest update left
+  // it — a hold rewritten with its link is the same pod, a released one none.
+  const latest = new Map<string, LiveUpdate>();
+  for (const u of things) if (u.state === "held" || u.state === "released") latest.set(`${u.kind}\u0000${u.id ?? ""}`, u);
+  const held = [...latest.values()].filter((u) => u.state === "held");
   for (const kind of new Set(held.map((u) => u.kind))) {
-    const n = held.filter((u) => u.kind === kind).length;
-    tally.push(`${n === 1 ? kind : plural(n, kind)} held`);
+    const ones = held.filter((u) => u.kind === kind);
+    const notes = ones.flatMap((u) => holdNote(holds?.find((h) => h.kind === kind && h.id === u.id)) ?? []);
+    tally.push(`${ones.length === 1 ? kind : plural(ones.length, kind)} held${notes.length ? `: ${notes.join(", ")}` : ""}`);
   }
   const evidence = things.filter((u) => u.kind === "evidence");
   if (evidence.length) {
@@ -338,31 +344,99 @@ export function answeredSince(runs: Array<{ runId: string; parentRunId?: string 
   return !!runs?.some((r) => !r.parentRunId && r.runId !== runId && Number(r.runId) > Number(runId));
 }
 
-// ── What the job holds, at its address (plans/job-claims.md §3) ──────────
-// `job/get`'s `urls`: the first hold of each kind that has an address — a
-// pod's app, `{ pod: "https://…" }`, the 12-hour link the pods package keeps
-// on the hold once the agent asks for one — then each hold's named links, a
-// pod's other frontends (`{ pod, admin }`). A row on the card for each, from
-// the job's state rather than the agent's reply: beside the chat (the host's
-// panel, which reads the address from the job itself) or in a tab. The row
-// goes when the hold does.
+// ── What the job holds (plans/job-claims.md §3) ──────────────────────────
+// `job/get`'s `holds`: what the job keeps alive beyond a run, as the tool
+// that claimed it wrote it — a pod, with its workspace's name in `note`, its
+// app's address in `url` (the 12-hour link the pods package keeps on the
+// hold once the agent asks for one) and its other frontends in `links`
+// (`{ admin }`). One row on the card for each, from the job's state rather
+// than the agent's reply, with a button for each address: beside the chat
+// (the host's panel, which reads the address from the job's `urls`) or in a
+// tab. The row goes when the hold does.
 
 export interface HoldLink {
+  /** The address's name: the hold's kind for its own (`pod`), else the link's (`admin`). */
   kind: string;
-  /** "Open pod". */
+  /** "Open app", "Open admin": a named one by its name, never the bare name
+   *  (which reads as a right: "admin" over the pod). */
   label: string;
+  /** What a named one is, for its tooltip: "Another app in this pod: admin · <host>". */
+  hint?: string;
   /** The address itself, for a tab. */
   url: string;
-  /** The strut link the host opens beside the chat: the job and the hold's kind, never the address. */
+  /** What opens it beside the chat: the strut link naming the job and the
+   *  address's name, never the address — or the address itself, where the
+   *  job's `urls` name another hold's under that name (a second pod). */
   beside: string;
+}
+
+export interface HoldView {
+  id: string;
+  kind: string;
+  /** What it is for, in the tool's words: a pod's workspace. */
+  note?: string;
+  /** The Concept page about it, when there may be one: `<workspace> workspace`. */
+  page?: string;
+  since?: string;
+  /** Its own address first, then its named ones. None yet: starting. */
+  links: HoldLink[];
 }
 
 /** The link that opens a job's hold beside the app (the host's side panel). */
 export const holdLink = (job: string, kind: string) => `?job=${encodeURIComponent(job)}&hold=${encodeURIComponent(kind)}`;
 
-/** A row for each hold the job has an http(s) address for. */
-export function holdLinks(job: string, urls: Record<string, string> | undefined): HoldLink[] {
-  return Object.entries(urls ?? {})
-    .filter(([kind, url]) => kind && /^https?:\/\//i.test(url))
-    .map(([kind, url]) => ({ kind, label: `Open ${kind}`, url, beside: holdLink(job, kind) }));
+const web = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/** A hold's note, trimmed; none when it has none. */
+export function holdNote(hold: Pick<JobHold, "note"> | undefined): string | undefined {
+  const note = hold?.note?.trim();
+  return note || undefined;
+}
+
+/** A row for each hold, with a button for each of its http(s) addresses.
+ *  With no `holds` (a server before them), a row for each address in `urls`. */
+export function holdRows(job: string, holds: readonly JobHold[] | undefined, urls: Record<string, string> | undefined): HoldView[] {
+  const link = (name: string, url: string, label: string, hint?: string): HoldLink => ({
+    kind: name,
+    label,
+    ...(hint ? { hint } : {}),
+    url,
+    beside: urls?.[name] === url ? holdLink(job, name) : url,
+  });
+  if (!holds) {
+    return Object.entries(urls ?? {})
+      .filter(([kind, url]) => kind && web(url))
+      .map(([kind, url]) => ({ id: kind, kind, links: [link(kind, url, `Open ${kind}`)] }));
+  }
+  return holds.map((h) => {
+    const note = holdNote(h);
+    const named = Object.entries(h.links ?? {}).filter(([name, url]) => name && name !== h.kind && web(url));
+    return {
+      id: h.id,
+      kind: h.kind,
+      ...(note ? { note } : {}),
+      ...(note && h.kind === "pod" ? { page: `${note} workspace` } : {}),
+      ...(h.since ? { since: h.since } : {}),
+      links: [...(web(h.url) ? [link(h.kind, h.url, "Open app")] : []), ...named.map(([name, url]) => link(name, url, `Open ${name}`, `Another app in this ${h.kind}: ${name} · ${hostOf(url)}`))],
+    };
+  });
+}
+
+/** Opens a Concept page in the Knowledge app, by its ref_id. */
+export const conceptLink = (refId: string) => `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}`;
+
+/** When a hold was taken, short: the time today, else the day and time. */
+export function sinceWords(since: string | undefined, now = new Date()): string | undefined {
+  const t = since ? new Date(since) : null;
+  if (!t || Number.isNaN(t.getTime())) return undefined;
+  const time = t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return t.toDateString() === now.toDateString() ? time : `${t.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }

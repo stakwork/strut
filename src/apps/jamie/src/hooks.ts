@@ -238,6 +238,26 @@ export function useConcepts(query: string | null) {
   });
 }
 
+/** The ref_id of the Concept page named exactly `name` (`graph/find`), or
+ *  null when there is none — or no graph to find it in. */
+export function useConceptPage(name: string | undefined) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "concept-page", name],
+    enabled: !!name,
+    staleTime: 300_000,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const r = await client.run<{ nodes?: Array<{ ref_id: string }> }>("graph/find", { node_type: "Concept", where: { name }, limit: 1 });
+        return r.nodes?.[0]?.ref_id ?? null;
+      } catch {
+        return null;
+      }
+    },
+  });
+}
+
 /** A turn: `run/launch` of the assistant on the conversation's session. */
 export function useSend() {
   const client = useStrutClient();
