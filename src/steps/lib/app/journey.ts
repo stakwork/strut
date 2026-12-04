@@ -19,12 +19,13 @@ export default defineStep({
     "PLAY an app's journeys — the YAML files in its `journeys/` (a one-line `claim` and the steps a person takes) — each on a THROWAWAY copy of this strut (the apps it opens, their workflows, the journey's seeded task types, test personas, a fake camera and wallet; nothing live is touched), in strut's own app host, as app/look opens an app. " +
     "`journey` runs one (its file's name), else all of them; `version` a published version, `path` an app directory not yet published. " +
     "`mode`: `free` (default) — deterministic, the apps' model calls answered from the last full run's recording, `judge` steps not judged; `full` — the apps' real AI, `judge` and `ai` steps ask a model (a few cents a journey). " +
-    "Returns { results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], healed: [{ step, suggested, why }], notJudged, needsFullRun?, walkthrough, cost }] } — a walkthrough (a frame per step) for each. " +
+    "Returns { app, results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], healed: [{ step, suggested, why }], notJudged, needsFullRun?, walkthrough, cost }] } — a walkthrough (a frame per step) for each. " +
     "`healed`: a tap the model found when its words or selector no longer did; the file is NEVER changed — updating the test is the person's choice. `needsFullRun`: free mode had no recording for a model call: run it once in full mode; it says nothing about the app.",
   input: z
     .object({
       app: z.string().describe("The app's name on this server."),
       journey: z.string().optional().describe("One journey, by its file's name (journeys/<name>.yaml); all of them when omitted."),
+      journeys: z.array(z.string()).optional().describe("Only these journeys, by name; the ones the app does not have are left out."),
       version: z.string().optional().describe("A published version; the live one when omitted. Not with `path`."),
       path: z.string().optional().describe("An app directory not yet published, relative to the job's (or run's) directory."),
       job: z.string().optional().describe("With `path`: another job whose directory it is relative to."),
@@ -40,7 +41,7 @@ export default defineStep({
     const runId = ctx.runId || `journey-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const principal = ctx.principal ?? ctx.actor;
     return journeys.run(
-      { app: cfg.app, mode: cfg.mode, ...(cfg.journey ? { journey: cfg.journey } : {}), ...(cfg.version ? { version: cfg.version } : {}), ...(path ? { path } : {}) },
+      { app: cfg.app, mode: cfg.mode, ...(cfg.journey ? { journey: cfg.journey } : {}), ...(cfg.journeys?.length ? { journeys: cfg.journeys } : {}), ...(cfg.version ? { version: cfg.version } : {}), ...(path ? { path } : {}) },
       {
         runId,
         sink: shotSinkOf({ ...ctx, runId }),

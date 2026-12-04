@@ -9,16 +9,18 @@
  * failed, what was expected and seen, and the two choices a person has —
  * fix the app, or update the test.
  */
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import yaml from "js-yaml";
 import type { BrowserService } from "../browser/service.js";
 import { Recording } from "../browser/walkthrough.js";
 import type { ShotSink } from "../browser/shot.js";
 import { pathInside } from "../links.js";
-import { JourneyError, VIEWPORTS, fixturesOf, parseJourney, type Journey, type Persona } from "./journey.js";
+import { VIEWPORTS, fixturesOf, parseJourney, withSelf, type Journey, type Persona } from "./journey.js";
 import { hostFakesScript } from "./fakes.js";
+import { appPersonas, journeyFiles } from "./files.js";
+export { appPersonas, journeyFiles } from "./files.js";
 import { journeyDriver } from "./driver.js";
+import { LiveDataError } from "./guard.js";
 import { openCopy, type CopiedApp, type JourneySource } from "./copy.js";
 import { Recorder, type ModelAccess } from "./recorded.js";
 import { playJourney, type JourneyFailure, type JourneyMode, type JourneyModel } from "./play.js";
@@ -58,63 +60,57 @@ export interface RunJourneysDeps {
 export interface RunJourneysInput {
   app: string;
   journey?: string;
+  /** Only these journeys, by name; any the app does not have are left out. */
+  journeys?: string[];
   version?: string;
   /** An app directory not yet published. */
   path?: string;
   mode: JourneyMode;
 }
 
-/** The journey files of an app directory: `journeys/<slug>.yaml`. */
-export async function journeyFiles(dir: string): Promise<string[]> {
-  try {
-    return (await readdir(join(dir, "journeys")))
-      .filter((f) => /\.ya?ml$/.test(f) && !/^personas\.ya?ml$/.test(f))
-      .map((f) => f.replace(/\.ya?ml$/, ""))
-      .sort();
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw err;
-  }
-}
-
-/** An app's own personas, `journeys/personas.yaml`: `{ <name>: { actor, invited? } }`. */
-export async function appPersonas(dir: string): Promise<Record<string, Persona>> {
-  let text: string;
-  try {
-    text = await readFile(join(dir, "journeys", "personas.yaml"), "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw err;
-  }
-  const raw = (yaml.load(text) ?? {}) as Record<string, { actor?: unknown; invited?: unknown }>;
-  const out: Record<string, Persona> = {};
-  for (const [name, p] of Object.entries(raw)) {
-    if (typeof p?.actor !== "string") throw new JourneyError("journeys/personas.yaml", [`${name}: actor is a string`]);
-    out[name] = { actor: p.actor, invited: p.invited === true };
-  }
-  return out;
-}
-
-/** Read every journey of an app directory, or only `only`. */
-export async function readJourneys(dir: string, only?: string): Promise<{ journeys: Journey[]; personas: Record<string, Persona> }> {
+/** Read every journey of an app directory, or only `only` (one, which must
+ *  exist), or those of `among` it has. */
+export async function readJourneys(dir: string, only?: string, among?: readonly string[]): Promise<{ journeys: Journey[]; personas: Record<string, Persona> }> {
   const personas = await appPersonas(dir);
   const names = await journeyFiles(dir);
   if (only && !names.includes(only)) throw new Error(`no journey "${only}" in journeys/ (${names.join(", ") || "none"})`);
   const journeys: Journey[] = [];
-  for (const name of only ? [only] : names) {
+  for (const name of only ? [only] : among ? names.filter((n) => among.includes(n)) : names) {
     journeys.push(parseJourney(await readFile(join(dir, "journeys", `${name}.yaml`), "utf8"), name, { personas: Object.keys(personas) }));
   }
   return { journeys, personas };
 }
 
 /** Run an app's journeys, one after another, each on a copy of its own. */
-export async function runJourneys(deps: RunJourneysDeps, input: RunJourneysInput, runId: string): Promise<{ results: JourneyResult[] }> {
+export async function runJourneys(deps: RunJourneysDeps, input: RunJourneysInput, runId: string): Promise<JourneysRun> {
   const dir = input.path ?? (await deps.source.apps.versionDir(input.app, input.version))?.path;
   if (!dir) throw new Error(`no app "${input.app}"${input.version ? ` at ${input.version}` : ""} on this server`);
-  const { journeys, personas } = await readJourneys(dir, input.journey);
+  const { journeys, personas } = await readJourneys(dir, input.journey, input.journeys);
   const results: JourneyResult[] = [];
-  for (const [i, j] of journeys.entries()) results.push(await runOne(deps, input, dir, j, personas, `${runId}/journey-${i + 1}`));
-  return { results };
+  for (const [i, j] of journeys.entries()) results.push(await runOne(deps, input, dir, withSelf(j, input.app), personas, `${runId}/journey-${i + 1}`));
+  return { app: input.app, results };
+}
+
+/** One app's journeys, played. */
+export interface JourneysRun {
+  app: string;
+  results: JourneyResult[];
+}
+
+/** The apps on a server that have journeys at their active version, each
+ *  with its journeys' names: `apps` narrows to those (an app named that has
+ *  none is listed with none), `journeys` to those names. */
+export async function listJourneys(apps: JourneySource["apps"], o: { apps?: string[]; journeys?: string[] } = {}): Promise<Array<{ app: string; journeys: string[] }>> {
+  const names = o.apps?.length ? o.apps : (await apps.list()).map((a) => a.name).sort();
+  const out: Array<{ app: string; journeys: string[] }> = [];
+  for (const app of names) {
+    const dir = (await apps.versionDir(app))?.path;
+    if (!dir && o.apps?.length) throw new Error(`no app "${app}" on this server`);
+    const all = dir ? await journeyFiles(dir) : [];
+    const journeys = o.journeys?.length ? all.filter((j) => o.journeys!.includes(j)) : all;
+    if (journeys.length || o.apps?.length) out.push({ app, journeys });
+  }
+  return out;
 }
 
 async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: string, j: Journey, personas: Record<string, Persona>, key: string): Promise<JourneyResult> {
@@ -170,11 +166,15 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
   } catch (err) {
     // The journey could not be played at all: the copy would not start, the
     // browser is gone. A result too, step 0, never a throw.
+    // The live-data guard refused it before anything was made (./guard.ts).
     const seen = err instanceof Error ? err.message : String(err);
     await rec?.finish([seen]).catch(() => undefined);
+    const refused = err instanceof LiveDataError;
     return {
       ...base,
-      failed: { step: 0, verb: "setup", expected: "the journey's throwaway strut and browser", seen },
+      failed: refused
+        ? { step: 0, verb: "live-data", expected: "no step it runs keeps data at a fixed path outside strut", seen }
+        : { step: 0, verb: "setup", expected: "the journey's throwaway strut and browser", seen },
       choices: FAILURE_CHOICES,
       ...(recorder.missing.length ? { needsFullRun: recorder.missing } : {}),
       ...(rec ? { walkthrough: rec.url } : {}),
@@ -188,7 +188,9 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
 /** `ctx.services.journeys`: what `app/journey` calls, built by createStrut
  *  over the server itself (`createJourneys`). */
 export interface JourneysCapability {
-  run(input: RunJourneysInput, call: { runId: string; sink: ShotSink; model?: JourneyModel; principal?: string }): Promise<{ results: JourneyResult[] }>;
+  run(input: RunJourneysInput, call: { runId: string; sink: ShotSink; model?: JourneyModel; principal?: string }): Promise<JourneysRun>;
+  /** The apps with journeys, and their names (`listJourneys`). */
+  list(o?: { apps?: string[]; journeys?: string[] }): Promise<Array<{ app: string; journeys: string[] }>>;
 }
 
 /** The capability over a server: its workspace, apps and steps, the
@@ -201,6 +203,7 @@ export function createJourneys(o: {
   modelAccess?: Omit<ModelAccess, "principal">;
 }): JourneysCapability {
   return {
+    list: (q) => listJourneys(o.source.apps, q),
     async run(input, call) {
       const browser = o.browser();
       if (!browser) throw new Error("app/journey: this server's browser is not strut's own (BrowserService), which journeys drive");

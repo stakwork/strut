@@ -1524,7 +1524,14 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     park: exec.park,
     parkRefusal: exec.parkRefusal,
     ...(exec.aiAuthored ? { aiAuthored: true } : {}),
+    ...(dataRootOf(exec.services) ? { dataRoot: dataRootOf(exec.services) } : {}),
   });
+}
+
+/** The run's data root (`StepContext.dataRoot`): the deployment's data folder. */
+function dataRootOf(services: unknown): string | undefined {
+  const dir = (services as { dataDir?: unknown } | undefined)?.dataDir;
+  return typeof dir === "string" && dir ? dir : undefined;
 }
 
 /** A leaf step's body as one unit of the run's work (RUN_CONTROL_SPEC §2.2). */

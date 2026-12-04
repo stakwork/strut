@@ -78,7 +78,7 @@ const boot = (workspace: WorkspaceStore, extra: Record<string, unknown> = {}) =>
     scheduler: false,
     enableChat: false,
     systemWorkflows: false,
-    browserWorkflows: false,
+    browserWorkflows: false, journeyWorkflows: false,
     privacyWorkflows: false, mediaWorkflows: false,
     job: false,
     orchestrator: false,

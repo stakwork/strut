@@ -25,6 +25,7 @@
  * those paths. Lazy-imported by whoever builds (the publish, `app/build`), as a lib
  * step's SDK is, so the registry build never loads esbuild.
  */
+import { checkJourneys } from "../journeys/files.js";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
@@ -71,6 +72,9 @@ export interface BuildDeps {
   installedApps?: () => Promise<string[]>;
   /** Does a workflow exist? A grant naming one that does not fails the build. */
   workflowExists?: (name: string) => Promise<boolean>;
+  /** Warn when the app has no journeys (`journeys/*.yaml`): an app an agent
+   *  builds or publishes ships with them (plans/app-journeys.md). */
+  expectJourneys?: boolean;
   now?: () => Date;
 }
 
@@ -512,6 +516,16 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     if (size === undefined) errors.push(`screenshots[${i}]: "${shot.file}" is not a file in the app`);
     else if (size > SCREENSHOT_MAX_BYTES) errors.push(`screenshots[${i}]: "${shot.file}" is ${(size / 1e6).toFixed(1)} MB — a screenshot is at most ${SCREENSHOT_MAX_BYTES / 1024 / 1024} MB`);
   }
+  // Journeys (plans/app-journeys.md): each file reads, its fixtures are
+  // there and the apps it opens exist; none at all is a warning when asked.
+  const installed = deps.installedApps ? new Set(await deps.installedApps()) : undefined;
+  const journeys = await checkJourneys(root, {
+    ...(deps.name ? { self: deps.name } : {}),
+    ...(installed ? { appExists: async (n: string) => installed.has(n) } : {}),
+    ...(deps.expectJourneys ? { expect: true } : {}),
+  });
+  errors.push(...journeys.errors);
+  warnings.push(...journeys.warnings);
   const entryFound = await resolveFile(resolve(root, manifest.entry));
   const entryAbs = entryFound && realIn(root, entryFound);
   if (!entryAbs) errors.push(`entry: "${manifest.entry}" is not a file in the app (its default export is the root component)`);

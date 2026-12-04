@@ -84,7 +84,10 @@ const fileSchema = z.object({
   as: text.default("worker"),
   viewport: z.enum(["phone", "small-phone", "desktop"]).default("phone"),
   seed: z.object({
-    task_types: z.array(text).optional(),
+    /** A task type: by name, copied from the server; or written here, `{ name, app, … }` as `PUT /tasks/types/:name` takes it. */
+    task_types: z.array(z.union([text, z.object({ name: text }).passthrough()])).optional(),
+    /** Workflows the copy holds besides the apps' own: `{ <name>: fixtures/<file>.yaml }`. */
+    workflows: z.record(z.string(), text).optional(),
     files: z.record(z.string(), text).optional(),
     app_state: record.optional(),
     graph: z.array(record).optional(),
@@ -143,9 +146,25 @@ export function parseJourney(source: string, name: string, opts: { personas?: re
   });
   if (!personas.has(personaName(parsed.data.as))) problems.push(`as: no persona "${parsed.data.as}" (${[...personas].join(", ")})`);
   if (problems.length) throw new JourneyError(file, problems);
-  // The apps it reaches: opened, or expected on screen after a hop.
+  // The apps it reaches: opened, or expected on screen after a hop — the
+  // app itself (`.`) aside.
   const opened = steps.flatMap((s) => (s.verb === "open" ? [openOf(s.arg).app] : s.verb === "expect" && s.arg.app ? [s.arg.app] : []));
-  return { ...parsed.data, name, apps: [...new Set([...(parsed.data.apps ?? []), ...opened])], steps };
+  return { ...parsed.data, name, apps: [...new Set([...(parsed.data.apps ?? []), ...opened])].filter((a) => a !== SELF), steps };
+}
+
+/** How a journey names the app it is kept with, whatever that is named
+ *  (`open: .`): a starter template's journeys name no app. */
+export const SELF = ".";
+
+/** The journey with `.` read as `app`, the app it is played for. */
+export function withSelf(j: Journey, app: string): Journey {
+  const self = (a: string) => (a === SELF ? app : a);
+  const steps = j.steps.map((s): JourneyStep => {
+    if (s.verb === "open") return { ...s, arg: typeof s.arg === "string" ? self(s.arg) : { ...s.arg, app: self(s.arg.app) } };
+    if (s.verb === "expect" && s.arg.app) return { ...s, arg: { ...s.arg, app: self(s.arg.app) } };
+    return s;
+  });
+  return { ...j, steps };
 }
 
 /** One step as written → its verb and argument, or why it is not one. */
@@ -187,7 +206,7 @@ export function stepLabel(s: JourneyStep): string {
 /** The fixture files a journey names, relative to `journeys/`. */
 export function fixturesOf(j: Journey): string[] {
   const camera = Array.isArray(j.fakes?.camera) ? j.fakes.camera : [];
-  return [...new Set([...camera, ...Object.values(j.seed?.files ?? {})])];
+  return [...new Set([...camera, ...Object.values(j.seed?.files ?? {}), ...Object.values(j.seed?.workflows ?? {})])];
 }
 
 /** A persona as a step names it: `worker`, or `worker@2` — a second

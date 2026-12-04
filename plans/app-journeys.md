@@ -1,7 +1,8 @@
 # Plan: core user journeys as real tests
 
 Status: **approved 2026-12-04**; items 1–2 on branch `feature/app-journeys`,
-one pull request. Item 1 (the runner) is built; item 2 is next.
+one pull request. Items 1 (the runner) and 2 (running on request, the report,
+the convention, the live-data guard) are built; 3–4 are this server's.
 
 ## What v1 is
 
@@ -26,7 +27,8 @@ one pull request. Item 1 (the runner) is built; item 2 is next.
   **update the test**.
 - **Failures never block going live.** When automatic runs come later, a
   failure warns.
-- **Every new app ships with journeys** (item 2).
+- **Every new app ships with journeys**: the App page's Journeys section,
+  `journeys/home.yaml` in the templates, `app/build`'s checks and warning.
 
 ## A journey file
 
@@ -70,8 +72,12 @@ steps:
   → `{ results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen },
   choices?: [fix-app, update-test], healed: [{ step, suggested, why }], notJudged,
   needsFullRun?, walkthrough, cost }] }`.
-- **Workflow `journeys`** (item 2): `{ apps?, journeys?, mode? }` (`full` by
-  default) → `{ passed, failed, healed, cost, report: "journeys-report/index.html", results }`.
+- **Workflow `journeys`** (seeded): `{ apps?, journeys?, mode? }` (`full` by
+  default) → `{ passed, failed, healed, cost, report: "journeys-report/index.html", url, mode, results }`,
+  each result app/journey's with its `app` and `frames`; `report.json` beside the page.
+- **Data root**: `ctx.dataRoot` in a step, `STRUT_DATA_ROOT` in an `exec`
+  script or an agent's bash — the server's data folder (`dataDir`) on a live
+  run, the journey copy's own in a journey.
 - **Choices on a failure**: `fix-app` or `update-test`; Jamie offers both and says which it would pick.
 
 ## Work items
@@ -114,13 +120,55 @@ frame of where it stopped. Unit tests: `journey.test.ts`, `play.test.ts`,
 - `seed.graph` is refused for now: a throwaway strut has no graph.
 - An app's channel socket is not relayed in a journey.
 
-### 2. Running on request, the report, the convention, and the PR — next
+### 2. Running on request, the report, the convention, the live-data guard — built
 
-The seeded `journeys` workflow and its report; the shipped Concept page
-**Journey Tests** under Job; the App and Worker Apps pages' Journeys
-sections; `journeys/home.yaml` in the templates and `app/build`'s journey
-checks; app journeys for `strut/tasks` as the worked example. Ends with the
-pull request for items 1–2.
+| Delivers | Where |
+|---|---|
+| the data root: one folder per run for data strut does not manage | `StepContext.dataRoot` (src/core.ts, set in src/runner.ts from `services.dataDir`); `STRUT_DATA_ROOT` in `exec` (set last, over the config's `env`) and an agent's bash |
+| the live-data guard: a journey refuses to start, naming each step and path | `src/journeys/guard.ts`; `openCopy` reads the closure off the server first (`closureOf`) and refuses before any copy is made; failed `{ step: 0, verb: "live-data" }` |
+| the seeded `journeys` workflow | `src/workflows/journeys.yaml`, `src/journeys/seed.ts`; steps `app/journey-list`, `app/journey` (+ `journeys: [names]`, answers `{ app, results }`), `app/journey-report` |
+| the report: `journeys-report/index.html` and `report.json` | `src/journeys/report.ts` |
+| the shipped Concept page **Journey Tests** under Job | `src/concepts/Journey Tests.md` |
+| the App page's Journeys section (the worker-app loop in it) | `src/concepts/App.md` |
+| `journeys/home.yaml` in the templates; `app/build`'s checks and warning | `src/apps/templates/*/journeys/`, `src/journeys/files.ts` `checkJourneys`, `src/apps/build.ts` |
+| Tasks' own journeys, the worked example | `src/apps/tasks/journeys/` (answer and get paid; "In your hand" and Continue; nothing for the uninvited) |
+
+Checked by `src/journeys/tasks-journeys.live.test.ts` (`npm run
+test:journeys`, a real browser): the `journeys` workflow on `strut/tasks`
+gives a report with a line and frames per journey, all three passing in free
+mode (the worker is paid 50 sats inside the copy, checked with task/report);
+a deliberately broken journey fails at its step with both choices in the
+report; the templates' journeys pass on an app made from each. Without a
+browser (in CI): `guard.test.ts` — a fixture app whose custom step writes to
+a fixed path outside strut is refused before it plays, naming the step and
+the path, and the same step on the data root (and an exec script on
+`$STRUT_DATA_ROOT`) writes only inside the copy, and into the server's data
+folder on a live run; `report.test.ts` — the workflow over a stub
+capability, its report, and app/build's journey checks.
+
+**Differs from the plan as written:**
+
+- The guard reads code, it does not trace it: an absolute path counts when it
+  (or its folder) exists on the machine, outside the system's folders. A
+  path to a script is code and allowed, and the script is read one level
+  deep. A path built at run time from pieces is not seen.
+- The data root is the server's data folder itself (`STRUT_WORKSPACE`), so
+  `<root>/book-scanning` is where book scanning already keeps its data
+  (item 3 changes no live path).
+- A journey can write its own task types and workflows (`seed.task_types`
+  items written out, `seed.workflows` from fixtures), so an app's journeys
+  need nothing on the server; Tasks' journeys use this.
+- `open: .` names the app the journey is kept with, so a template's journey
+  needs no name.
+- `app/build` warns on an app with no journeys only for an agent (the
+  app/build step, app/publish on the meta surface): strut's seeded apps and
+  a person's builds are not told.
+- `GET /apps` lists Tasks when a task type names it, not only when a Workers
+  app is installed (a journey's copy has task types and no Workers app).
+- Jamie's recommendation between fixing the app and updating the test is in
+  its reply (the Journey Tests page says how to pick), not in the HTML.
+- The Worker Apps page is this server's, not strut's: the worker-app loop is
+  in the App page's Journeys section here.
 
 ### 3–4. Book Scanner's app and end-to-end journeys — on the server, after 2
 
