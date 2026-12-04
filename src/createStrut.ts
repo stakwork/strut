@@ -7,7 +7,7 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -789,6 +789,28 @@ export const DEFAULT_RESUME_MAX_LOG_BYTES = 64 * 1024 * 1024;
  *  mtime only when it is older than `since` by more than this. */
 const LOG_MTIME_SLACK_MS = 2_000;
 
+/** `<dataDir>/stopped.json`: written by `markCleanStop` as a process stops
+ *  on purpose (a SIGTERM), taken — removed — by the next one as it is
+ *  constructed, before any run can start. So it is there only when the
+ *  LAST process stopped cleanly: one that crashes later leaves none behind,
+ *  and the boot after it counts its resumes again (§5.3). */
+const CLEAN_STOP_FILE = "stopped.json";
+
+/** Take the clean-stop marker: true when the process before stopped
+ *  cleanly. A marker that cannot be removed counts as a crash: left in
+ *  place it would mark every later boot clean. */
+function takeCleanStop(dataDir: string): boolean {
+  const file = join(dataDir, CLEAN_STOP_FILE);
+  if (!existsSync(file)) return false;
+  try {
+    rmSync(file, { force: true });
+    return true;
+  } catch (err) {
+    console.warn(`[auto-resume] could not remove ${file}; counting the last stop as a crash:`, err);
+    return false;
+  }
+}
+
 export interface AutoResumeOptions {
   /** Ignore cut-off runs whose last event is older than this. Default 7 days. */
   maxAgeMs?: number;
@@ -806,6 +828,12 @@ export interface AutoResumeOptions {
    *  was last written before it (`RunStore.logWrittenAt`) is passed over
    *  unread, summary and all. */
   since?: number;
+  /** The process before STOPPED CLEANLY (`markCleanStop`, on a SIGTERM), so
+   *  what it cut off was a planned restart, not a crash: each resume is
+   *  marked `planned` on its `run.resumed`, which the `maxResumes` guard
+   *  does not count. The boot scan passes it when `<dataDir>/stopped.json`
+   *  was there. */
+  planned?: boolean;
 }
 
 /** One line of the boot-time chat auto-resume report (`autoResumeStaleChats`). */
@@ -1040,6 +1068,13 @@ export interface Strut<TServices = unknown> {
 
   /** Stop the server started by `listen()` (no-op otherwise). */
   close: () => Promise<void>;
+
+  /** Call as the process stops ON PURPOSE (its SIGTERM: an update, a
+   *  backup), before it exits: the next boot resumes the runs this cut off
+   *  as a planned restart (`run.resumed { planned }`), which the crash-loop
+   *  guard does not count (RUN_CONTROL_SPEC §5.3). A host that never calls
+   *  it has every restart counted as a crash. */
+  markCleanStop: () => void;
 
   /** Parked runs (src/park.ts, plans/human-steps.md §2): a SOURCE — what a
    *  step parks on with `ctx.park("<prefix>:<id>")` — registers under its
@@ -2479,6 +2514,9 @@ export async function createStrut<TServices = unknown>(
   /** When this process started — what the NEXT boot's scan reads back as
    *  the previous start (`boot.json`, §5.3). */
   const bootedAt = Date.now();
+  /** The process before this one stopped cleanly (`stopped.json`, taken
+   *  now): the boot scan marks what it resumes `planned`. */
+  const afterCleanStop = takeCleanStop(dataDir);
   const autoResumeChats = enableChat && autoResumeOn(!(chatStore instanceof MemoryChatStore));
   const chatMaxSteps =
     opts.chatMaxSteps ?? Number(bootEnv()["STRUT_CHAT_MAX_STEPS"] ?? 100);
@@ -3971,7 +4009,7 @@ export async function createStrut<TServices = unknown>(
   };
 
   /** Relaunch a prepared durable resume under its ORIGINAL runId (§5). */
-  const launchDurableResume = (p: PreparedResume, how: { woken?: boolean } = {}) => {
+  const launchDurableResume = (p: PreparedResume, how: { woken?: boolean; planned?: boolean } = {}) => {
     launchDetached(
       p.flow,
       {
@@ -3989,6 +4027,7 @@ export async function createStrut<TServices = unknown>(
         journal: p.journal,
         resume: true,
         ...(how.woken ? { woken: true } : {}),
+        ...(how.planned ? { planned: true } : {}),
         ...(p.version ? { version: p.version } : {}),
         ...(p.changed ? { resumeChanged: p.changed } : {}),
         ...(p.runStart.automation ? { origin: "schedule" as const, automation: p.runStart.automation } : {}),
@@ -4146,9 +4185,11 @@ export async function createStrut<TServices = unknown>(
         report(name, runId, "skipped", `last event ${Math.round(ageMs / 3_600_000)}h ago exceeds the ${Math.round(maxAgeMs / 3_600_000)}h age cap`);
         return "seen";
       }
-      // Durable resumes only: an unpause of a live run (`live`) is no
-      // restart, nor is the wake of a parked one (`woken`, src/park.ts).
-      const resumes = events.filter((e) => e.type === "run.resumed" && !e.live && !e.woken).length;
+      // Durable resumes after a crash only: an unpause of a live run
+      // (`live`) is no restart, nor is the wake of a parked one (`woken`,
+      // src/park.ts), nor a resume after a clean stop (`planned`): a run
+      // that lives through many updates and backups is not crash-looping.
+      const resumes = events.filter((e) => e.type === "run.resumed" && !e.live && !e.woken && !e.planned).length;
       if (resumes >= maxResumes) {
         report(name, runId, "skipped", `already resumed ${resumes} times (cap ${maxResumes}) — a step may be crashing the server; resume by hand`);
         return "seen";
@@ -4159,12 +4200,12 @@ export async function createStrut<TServices = unknown>(
         return "seen";
       }
       if (controllers.has(`${name}/${runId}`)) return "seen";
-      launchDurableResume(prepared);
+      launchDurableResume(prepared, o.planned ? { planned: true } : {});
       report(
         name,
         runId,
         "resumed",
-        `replaying ${Object.keys(prepared.journal).length} journaled step(s)${prepared.version ? ` against version ${prepared.version}` : ""}${prepared.callback ? `; run.end goes to ${callbackOrigin(prepared.callback.url)}` : ""}`,
+        `replaying ${Object.keys(prepared.journal).length} journaled step(s)${prepared.version ? ` against version ${prepared.version}` : ""}${prepared.callback ? `; run.end goes to ${callbackOrigin(prepared.callback.url)}` : ""}${o.planned ? "; after a clean stop, not counted as a crash" : ""}`,
       );
       return "seen";
     };
@@ -9024,6 +9065,9 @@ export async function createStrut<TServices = unknown>(
       /** A durable resume that WAKES a parked run (src/park.ts): recorded
        *  on `run.resumed` as `woken`. */
       woken?: boolean;
+      /** Boot's resume after a clean stop: recorded on `run.resumed` as
+       *  `planned` (§5.3). */
+      planned?: boolean;
     },
   ): string {
     const runId = body.runId ?? generateRunId();
@@ -9148,6 +9192,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.resume ? { resume: true } : {}),
         ...(extra?.resumeChanged ? { resumeChanged: extra.resumeChanged } : {}),
         ...(extra?.woken ? { woken: true } : {}),
+        ...(extra?.planned ? { planned: true } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}),
         ...(extra?.origin === "peer" && extra.peerPerson ? { peerPerson: true } : {}),
         ...(extra?.origin === "host" && extra.host ? { host: extra.host } : {}),
@@ -12361,6 +12406,18 @@ export async function createStrut<TServices = unknown>(
   let nodeFilesSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSwept: Promise<void> | undefined;
 
+  /** Record that this process is stopping on purpose (`stopped.json`, read
+   *  by the next boot: its resumes are `planned`, not crashes). Sync: a
+   *  stopping process exits within seconds. */
+  function markCleanStop(): void {
+    try {
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, CLEAN_STOP_FILE), JSON.stringify({ stoppedAt: new Date().toISOString() }) + "\n");
+    } catch (err) {
+      console.warn(`[auto-resume] could not record the clean stop in ${dataDir}:`, err);
+    }
+  }
+
   async function close(): Promise<void> {
     parking.close();
     await serveBooted;
@@ -12455,7 +12512,7 @@ export async function createStrut<TServices = unknown>(
     } catch {
       // never written, or unreadable: newest only
     }
-    await autoResumeStaleRuns({ ...(since !== undefined ? { since } : {}), ...autoResumeOpts });
+    await autoResumeStaleRuns({ ...(since !== undefined ? { since } : {}), ...(afterCleanStop ? { planned: true } : {}), ...autoResumeOpts });
     // The wakes a dead process left: after the scan, so a wake turn it
     // resumed is live and waited on (src/wake.ts).
     await wakes.reconcile().catch((err) => console.error(`[wake] boot reconcile failed:`, err));
@@ -12637,6 +12694,7 @@ export async function createStrut<TServices = unknown>(
     verifier,
     listen,
     close,
+    markCleanStop,
     parking: { register: (prefix, source) => parking.register(prefix, source) },
   };
 }

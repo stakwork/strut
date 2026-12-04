@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile, appendFile, readFile, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2038,6 +2039,8 @@ describe("run control endpoints", () => {
         markers?: RunEvent["type"][];
         /** Pause + unpause pairs of the live run (the unpause marked `live`). */
         unpauses?: number;
+        /** Boot resumes after a clean stop (`run.resumed { planned }`). */
+        plannedResumes?: number;
         terminal?: RunEvent["type"];
         attachments?: RunEvent["attachments"];
         pad?: number;
@@ -2067,6 +2070,7 @@ describe("run control endpoints", () => {
         await store.append("boot", runId, ev("run.paused", "boot"));
         await store.append("boot", runId, ev("run.resumed", "boot", { live: true }));
       }
+      for (let i = 0; i < (extra.plannedResumes ?? 0); i++) await store.append("boot", runId, ev("run.resumed", "boot", { planned: true }));
       await store.append("boot", runId, ev("step.start", "boot/two", { stepType: "flakey" }));
       if (extra.terminal) await store.append("boot", runId, ev(extra.terminal, "boot", { output: { done: true } }));
     }
@@ -2272,6 +2276,69 @@ describe("run control endpoints", () => {
         await waitForSummary(store, "boot", "3000");
       } finally {
         await cleanup();
+      }
+    });
+
+    it("does not count resumes after a clean stop, and marks its own `planned` when the last stop was clean", async () => {
+      const { strut, workspace, store, flakey, cleanup } = await bootServer();
+      try {
+        // Five planned restarts (updates, backups) and four crashes: under the cap.
+        await writeCutOffLog(workspace, store, "1000", {
+          markers: ["run.resumed", "run.resumed", "run.resumed", "run.resumed"],
+          plannedResumes: 5,
+        });
+        const report = await strut.autoResumeStaleRuns({ planned: true });
+        assert.deepEqual(report.map((r) => [r.runId, r.action]), [["1000", "resumed"]]);
+        assert.match(report[0]!.reason, /after a clean stop/);
+        await waitForSummary(store, "boot", "1000");
+        assert.equal(flakey.attempts(), 1);
+        const resumed = (await store.getRunEvents("boot", "1000")).filter((e) => e.type === "run.resumed");
+        assert.equal(resumed.length, 10);
+        assert.equal(resumed.at(-1)!.planned, true);
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it("markCleanStop leaves stopped.json, which the next process takes as it is made: its boot resumes as planned, the one after a crash does not", async () => {
+      const dir = join(tmpdir(), `strut-test-${randomUUID()}`);
+      await mkdir(dir, { recursive: true });
+      const workspace = new WorkspaceManager(dir);
+      await workspace.publishWorkflowByContent("boot", WF);
+      const store = new FileRunStore(dir);
+      const boot = (autoResume: false | { delayMs: number }) =>
+        createStrut({
+          workspace,
+          dataDir: dir,
+          store,
+          registry: { value: valueStep, counter: createCounterStep().stepDef, flakey: createFlakeyStep(0).stepDef } as StepRegistry,
+          serveUi: false,
+          enableChat: false,
+          autoResume,
+        });
+      const resumes = async (runId: string) =>
+        (await store.getRunEvents("boot", runId)).filter((e) => e.type === "run.resumed").map((e) => e.planned ?? false);
+      try {
+        const first = await boot(false);
+        first.markCleanStop();
+        await first.close();
+        assert.ok(existsSync(join(dir, "stopped.json")));
+
+        await writeCutOffLog(workspace, store, "1000");
+        const second = await boot({ delayMs: 0 });
+        assert.equal(existsSync(join(dir, "stopped.json")), false, "taken as the process is made");
+        await waitForSummary(store, "boot", "1000");
+        assert.deepEqual(await resumes("1000"), [true]);
+        // This one dies without a clean stop: a crash.
+        await second.close();
+
+        await writeCutOffLog(workspace, store, "2000");
+        const third = await boot({ delayMs: 0 });
+        await waitForSummary(store, "boot", "2000");
+        assert.deepEqual(await resumes("2000"), [false]);
+        await third.close();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
       }
     });
 

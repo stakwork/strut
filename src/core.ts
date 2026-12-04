@@ -837,6 +837,11 @@ export interface RunEvent {
    *  because what it waited for happened. Never counted as a restart by the
    *  boot-time crash-loop guard. */
   woken?: true;
+  /** On a `run.resumed` boot's auto-resume launched after the process
+   *  before STOPPED CLEANLY (a SIGTERM: an update, a backup; `markCleanStop`
+   *  in createStrut.ts): the run was cut off by a planned restart, not a
+   *  crash. Never counted by the boot-time crash-loop guard (§5.3). */
+  planned?: true;
   /** On a `run.resumed` that UNPAUSED a live run (RUN_CONTROL_SPEC §4) —
    *  not a durable resume after a crash or a failure, which the boot-time
    *  crash-loop guard counts (§5.3). */
