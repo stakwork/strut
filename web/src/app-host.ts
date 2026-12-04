@@ -112,7 +112,8 @@ export interface AppHostHandlers {
   /** The page's live video spots changed (`strut/live-video/*`,
    *  @strut/kit/live-video): the host draws them over the frame
    *  (components/LiveVideoLayer.tsx). Offered only to a page whose app
-   *  declares `live-video`, on this server, where the browser has WebRTC. */
+   *  declares `live-video` and its rooms' servers (`csp.resourceDomains`),
+   *  on this server, where the browser has WebRTC. */
   onLiveVideo?: (spots: LiveVideoSpots) => void;
 }
 
@@ -407,14 +408,17 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // Where the person is, read by THIS page (WebKit gives a sandboxed frame
   // none): for an app that declares `geolocation`, on this server.
   const geolocation = !from && (opts.permissions ?? []).includes("geolocation") ? geolocationOf(window) : undefined;
-  // Pictures from the hosts the app declares, loaded by THIS page (the
-  // frame's own request carries no Referer): on this server, never a
-  // stranger's page, whose hosts would then see this site's name.
-  const imageHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
-  const loadImage = imageHosts.length ? createImageLoader(imageHosts) : undefined;
+  // The hosts the app declares (`csp.resourceDomains`): the only ones THIS
+  // page reaches on its behalf (@strut/kit's declared-hosts). On this
+  // server, never a stranger's page, whose hosts would then see this site's
+  // name.
+  const declaredHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
+  // Pictures from them, loaded by THIS page (the frame's own request
+  // carries no Referer).
+  const loadImage = declaredHosts.length ? createImageLoader(declaredHosts) : undefined;
   // Live video is the host's (the frame may open no WebRTC): for an app that
-  // declares it, on this server, where this browser can join a room.
-  const liveVideoOn = !!opts.handlers.onLiveVideo && !from && (opts.permissions ?? []).includes("live-video") && webrtcOf(window);
+  // declares it, where this browser can join a room, on a server among them.
+  const liveVideoOn = !!opts.handlers.onLiveVideo && !from && declaredHosts.length > 0 && (opts.permissions ?? []).includes("live-video") && webrtcOf(window);
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -433,8 +437,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true } } : {}),
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
-              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: imageHosts } } : {}),
-              ...(liveVideoOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1 } } : {}),
+              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
+              ...(liveVideoOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
             },
           }
         : {}),
@@ -527,7 +531,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
         if (!parsed.ok) throw new Error(parsed.error);
         return set(apply(parsed.params));
       }) as never);
-    handle(LIVE_VIDEO_MOUNT_METHOD, parseLiveVideoMount, (spot) => mountSpot(spots, spot));
+    handle(LIVE_VIDEO_MOUNT_METHOD, (p) => parseLiveVideoMount(p, declaredHosts), (spot) => mountSpot(spots, spot));
     handle(LIVE_VIDEO_RECT_METHOD, parseLiveVideoRectParams, (move) => moveSpot(spots, move));
     handle(LIVE_VIDEO_UNMOUNT_METHOD, parseLiveVideoUnmount, ({ id }) => unmountSpot(spots, id));
   }

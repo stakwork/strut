@@ -12,6 +12,8 @@
 // bytes over. Only from the hosts the app's version declares
 // (`csp.resourceDomains` in app.yaml): the same ones its `<img>` may load.
 
+import { declaredUrl } from "../declared-hosts.js";
+
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
  *  when it loads pictures for this page: `{ v: 1, hosts }`, `hosts` the
  *  app's declared `csp.resourceDomains` (the only ones it loads from). */
@@ -45,37 +47,12 @@ export function imageCapabilityOf(hostCapabilities: unknown): { hosts: string[] 
   return { hosts: Array.isArray(hosts) ? hosts.filter((h): h is string => typeof h === "string") : [] };
 }
 
-/** One declared host as `csp.resourceDomains` writes it: `https://` then a
- *  host (`*.` first for any subdomain), an optional port (`*` for any) and
- *  an optional path. */
-const DOMAIN = /^https:\/\/((?:\*\.)?[a-z0-9.-]+)(?::(\d+|\*))?(\/[^?#]*)?$/i;
-
-function within(u: URL, domain: string): boolean {
-  const m = DOMAIN.exec(domain.trim());
-  if (!m) return false;
-  const host = m[1]!.toLowerCase();
-  const name = u.hostname.toLowerCase();
-  // `*.example.com` is any subdomain, never `example.com` itself (CSP's rule).
-  if (host.startsWith("*.") ? !(name.length > host.length - 1 && name.endsWith(host.slice(1))) : name !== host) return false;
-  if (m[2] !== "*" && (u.port || "443") !== (m[2] ?? "443")) return false;
-  const path = m[3];
-  if (!path || path === "/") return true;
-  return path.endsWith("/") ? u.pathname.startsWith(path) : u.pathname === path;
-}
-
 /** Whether `url` is one a page may ask for: https, no user or password, and
- *  under one of the declared `hosts`. Both sides ask: the page to know
- *  whether to go through the host, the host before it fetches anything. */
+ *  under one of the declared `hosts` (../declared-hosts). Both sides ask:
+ *  the page to know whether to go through the host, the host before it
+ *  fetches anything. */
 export function imageUrlAllowed(url: string, hosts: readonly string[]): boolean {
-  if (typeof url !== "string" || !url || url.length > IMAGE_URL_MAX) return false;
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return false;
-  }
-  if (u.protocol !== "https:" || u.username || u.password) return false;
-  return hosts.some((h) => within(u, h));
+  return declaredUrl(url, hosts, "https:", IMAGE_URL_MAX);
 }
 
 /** A page's load params, checked: `{ url }` and nothing else. */

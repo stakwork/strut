@@ -511,7 +511,7 @@ wallet:
   });
 
   it("keeps the declared frame permissions once each, drops every app's, and names the allowed set for any other", () => {
-    const ok = parseManifest("title: Racer\npermissions: [fullscreen, pointer-lock, gamepad, geolocation, motion, wake-lock, camera, microphone, live-video, clipboard-write, motion]\n");
+    const ok = parseManifest("title: Racer\npermissions: [fullscreen, pointer-lock, gamepad, geolocation, motion, wake-lock, camera, microphone, live-video, clipboard-write, motion]\ncsp: { resourceDomains: [https://rooms.example] }\n");
     assert.ok(ok.ok);
     assert.deepEqual(ok.manifest.permissions, ["geolocation", "motion", "camera", "live-video"], "what it asks for beyond every app's, as declared, the repeat dropped");
     assert.deepEqual([...APP_PERMISSIONS], [...DECLARED_PERMISSIONS, ...EVERY_APP_PERMISSIONS]);
@@ -523,6 +523,12 @@ wallet:
       'app.yaml: permissions[1]: "clipboardWrite" is not a permission an app can declare — one of motion, camera, geolocation, live-video ' +
         "(fullscreen, pointer-lock, gamepad, wake-lock, microphone, clipboard-write are every app's already)",
     );
+    assert.match(
+      errors("permissions: [live-video]\n"),
+      /app\.yaml: permissions: live-video joins rooms only on servers the app declares — list each room server's origin \(https:\/\/…\) under csp\.resourceDomains/,
+      "a room's server is a place the page's words go: it must be declared",
+    );
+    assert.equal(errors("permissions: [live-video]\ncsp: { resourceDomains: [https://rooms.example] }\n"), "");
     assert.match(errors("permissions: [vibrate]\n"), /"vibrate" is not a permission: browsers block navigator\.vibrate in a cross-origin frame.*useHaptics\(\)/);
     assert.match(errors("permissions: fullscreen\n"), /app\.yaml: permissions: .*expected array/);
   });

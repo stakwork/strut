@@ -14,7 +14,9 @@
  * places beyond `data:` and `blob:` the document may load an image, a font
  * or a media file from (§9), and the only ones the host loads a picture
  * from for the page (`useImages`, web/src/host-images.ts): the frame's own
- * request carries no Referer, which a map's tile server asks for. `wallet` is the Lightning wallet connection
+ * request carries no Referer, which a map's tile server asks for. They are
+ * also the only servers the host joins a live video room on (`live-video`).
+ * `wallet` is the Lightning wallet connection
  * the app asks the person's host for (plans/app-payments.md §4,
  * specs/WALLET.md §5): a REQUEST the person grants or narrows in their host,
  * which nothing here grants. `permissions` is what the host's frame grants
@@ -147,8 +149,8 @@ export const accountSchema = z
  * - `live-video` — the HOST joins a live video room and draws its video over
  *   a spot the page reserves (`<LiveVideo />`, @strut/kit/live-video): the
  *   frame's CSP lets it open no WebRTC. Adds nothing to the frame's `allow`;
- *   it says the version may have strut's page connect to a room's server
- *   the app names
+ *   the room's server must be one of `csp.resourceDomains` (`parseManifest`
+ *   refuses the permission with none)
  */
 export const DECLARED_PERMISSIONS = ["motion", "camera", "geolocation", "live-video"] as const;
 /** Every app's already, so listing them changes nothing: a game's
@@ -287,7 +289,9 @@ export const manifestSchema = z
     permissions: permissionsSchema.optional(),
     csp: z
       .object({
-        /** Origins the document may load images, fonts and media from. */
+        /** Origins the document may load images, fonts and media from, and
+         *  the only hosts strut's page reaches for it: the pictures it loads,
+         *  the live video rooms it joins (@strut/kit's declared-hosts). */
         resourceDomains: z.array(z.string().regex(/^https:\/\/[^\s'";]+$/, "a resource domain is an https:// origin")).default([]),
       })
       .strict()
@@ -326,6 +330,10 @@ export function parseManifest(text: string): ManifestResult {
   const errors: string[] = [];
   for (const [i, [s, , t]] of (m.data?.graph?.edges ?? []).entries()) {
     for (const end of [s, t]) if (!m.data?.graph?.types[end]) errors.push(`${MANIFEST_FILE}: data.graph.edges[${i}]: "${end}" is not a declared type`);
+  }
+  // Live video joins rooms only on servers the app declares.
+  if (m.permissions?.includes("live-video") && !m.csp?.resourceDomains.length) {
+    errors.push(`${MANIFEST_FILE}: permissions: live-video joins rooms only on servers the app declares — list each room server's origin (https://…) under csp.resourceDomains`);
   }
   return errors.length ? { ok: false, errors } : { ok: true, manifest: m };
 }

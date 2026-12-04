@@ -165,7 +165,7 @@ refuses the call (the promise rejects, or the event never fires):
 | `motion` | `devicemotion` / `deviceorientation` — tilt controls (no compass heading). Motion can be read to guess what a person types, so ask only when the app is steered by tilting. On iPhone, call `DeviceMotionEvent.requestPermission()` from a tap first |
 | `camera` | a photo from strut's own camera: `useCamera().capture()` (see "The camera"). The frame's own `getUserMedia` is refused by Chrome — an app's frame has an opaque origin — so take photos through the hook |
 | `geolocation` | where the person is, read by strut's own page: `useLocation().read()` (see "Location"). The frame's own `navigator.geolocation` is refused on an iPhone and in Safari — an app's frame has an opaque origin — so ask through the hook |
-| `live-video` | a live video room shown in the page: `<LiveVideo url token />` (see "Live video"). The frame can open no connection of its own, so strut's page joins the room and draws the video over the spot |
+| `live-video` | a live video room shown in the page: `<LiveVideo url token />` (see "Live video"). The frame can open no connection of its own, so strut's page joins the room and draws the video over the spot. Name the room's server under `csp.resourceDomains` too |
 
 `fullscreen`, `pointer-lock`, `gamepad`, `wake-lock`, `microphone` and
 `clipboard-write` are accepted too, so a manifest that lists them still
@@ -403,7 +403,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
 | `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
-| `<LiveVideo url token fit? placeholder? onStatus? />`, `useLiveVideo()` → `{ available }` | a live video room drawn by strut over a spot the page lays out, joined with a server URL and token the app's workflow hands it; needs `live-video` in `permissions:` — see "Live video" |
+| `<LiveVideo url token fit? placeholder? onStatus? />`, `useLiveVideo()` → `{ available }` | a live video room drawn by strut over a spot the page lays out, joined with a server URL and token the app's workflow hands it; needs `live-video` in `permissions:` and the server under `csp.resourceDomains` — see "Live video" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
 | `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
@@ -646,9 +646,15 @@ codes: there the same call takes a photo, so keep reading the photo when no
 
 An app's frame can open no connection of its own — no WebRTC, no socket:
 an app has no `connectDomains` — so it cannot join a live video room. strut
-does, as it draws the camera: list `live-video` in `permissions:`, have the
-app's workflow hand the page a room's server URL and a token for it, and
-reserve a spot:
+does, as it draws the camera: list `live-video` in `permissions:` and the
+room's server under `csp.resourceDomains`, have the app's workflow hand the
+page the server's URL and a token for the room, and reserve a spot:
+
+```yaml
+permissions: [live-video]
+csp:
+  resourceDomains: ["https://rooms.example.com"]  # the room server; covers wss://rooms.example.com
+```
 
 ```tsx
 const watch = useStep("my-app/room-token");             // a step the app grants: { url, token }
@@ -665,8 +671,8 @@ room && <LiveVideo
 />
 ```
 
-strut's page joins the room (LiveKit is the protocol, on whatever server
-the URL names) and draws its video over the frame, lined up with the spot
+strut's page joins the room (LiveKit is the protocol) and draws its video
+over the frame, lined up with the spot
 as it moves, resizes or scrolls. The stream never enters the page: it
 hears only the status — `connecting`, `connected`, `reconnecting`,
 `disconnected` or `error` (with why), whether a video is showing and its
@@ -676,13 +682,16 @@ most 4 at once.
 
 Mint the token in the app's own step or workflow, never in the page, and
 give it only the right to watch that room, for minutes. There is no default
-server: the URL always comes with the token.
+server: the URL always comes with the token, and is a `wss://` URL under a
+host in `csp.resourceDomains` — strut joins no other, and the build refuses
+`live-video` with none declared.
 
 The video is drawn over the page, so draw nothing of the page's over the
 spot — it would be under the video — and put controls beside it. Clicks on
 the spot still reach the page. `available` is false where strut draws no
 live video (no `live-video` in `permissions:`, an app hosted from another
-server, a browser without WebRTC); the spot then shows its placeholder.
+server, a browser without WebRTC); the spot then shows its placeholder. A
+server not declared is an `error` status naming `csp.resourceDomains`.
 
 ### Haptics
 

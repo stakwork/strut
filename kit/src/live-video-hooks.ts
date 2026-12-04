@@ -15,7 +15,8 @@ export function useLiveVideo(): UseLiveVideo {
 }
 
 export interface LiveVideoProps {
-  /** The room's server, `wss://…`, as the app's workflow handed it over with the token. */
+  /** The room's server, `wss://…`, as the app's workflow handed it over with
+   *  the token: under a host app.yaml declares in `csp.resourceDomains`. */
   url: string;
   /** A token for the room, minted by the app's workflow: subscribe-only and short-lived. */
   token: string;

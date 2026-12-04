@@ -18,41 +18,61 @@ import {
 } from "./index.js";
 
 const rect = { left: 10, top: 20, width: 640, height: 360 };
+/** What app.yaml's `csp.resourceDomains` declares: the room servers the host may join. */
+const HOSTS = ["https://rooms.example", "https://*.livekit.example"];
 const errorOf = (r: { ok: true } | { ok: false; error: string } | { ok: boolean }) => (r as { error?: string }).error ?? "";
 
 describe("the host's live video contract", () => {
   it("is available only when the host offers it", () => {
-    assert.equal(liveVideoCapabilityOf({}), false);
-    assert.equal(liveVideoCapabilityOf({ experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 2 } } }), false);
-    assert.equal(liveVideoCapabilityOf({ experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 1 } } }), true);
+    assert.equal(liveVideoCapabilityOf({}), null);
+    assert.equal(liveVideoCapabilityOf({ experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 2 } } }), null);
+    assert.deepEqual(liveVideoCapabilityOf({ experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 1, hosts: [...HOSTS, 7] } } }), { hosts: HOSTS });
+    assert.deepEqual(liveVideoCapabilityOf({ experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 1 } } }), { hosts: [] });
     assert.equal(NO_LIVE_VIDEO.available(), false);
   });
 
   it("a mount names the room's server and token: no default server, defaults for the rest", () => {
-    assert.deepEqual(parseLiveVideoMount({ id: "lv_1", url: "wss://rooms.example/", token: "jwt", rect }), {
+    assert.deepEqual(parseLiveVideoMount({ id: "lv_1", url: "wss://rooms.example/", token: "jwt", rect }, HOSTS), {
       ok: true,
       params: { id: "lv_1", url: "wss://rooms.example/", token: "jwt", rect, fit: "cover", visible: true },
     });
-    assert.deepEqual(parseLiveVideoMount({ id: "a", url: "ws://127.0.0.1:7880", token: "t", rect, fit: "contain", visible: false }), {
+    assert.deepEqual(parseLiveVideoMount({ id: "a", url: "wss://eu.livekit.example", token: "t", rect, fit: "contain", visible: false }, HOSTS), {
       ok: true,
-      params: { id: "a", url: "ws://127.0.0.1:7880", token: "t", rect, fit: "contain", visible: false },
+      params: { id: "a", url: "wss://eu.livekit.example", token: "t", rect, fit: "contain", visible: false },
     });
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", token: "t", rect })), /url is the room's server/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "", token: "t", rect })), /url/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "wss://x", rect })), /token/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "wss://x", token: "t" })), /rect/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "wss://x", token: "t", rect: { ...rect, width: -1 } })), /rect/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a b", url: "wss://x", token: "t", rect })), /id is 1 to 64/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "wss://x", token: "t", rect, fit: "fill" })), /fit/);
-    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "wss://x", token: "t", rect, room: "r" })), /unknown field "room"/);
-    assert.match(errorOf(parseLiveVideoMount(null)), /params are an object/);
+    const W = "wss://rooms.example";
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", token: "t", rect }, HOSTS)), /url is the room's server/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "", token: "t", rect }, HOSTS)), /url/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: "wss://elsewhere.example", token: "t", rect }, HOSTS)), /csp\.resourceDomains/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: W, token: "t", rect }, [])), /csp\.resourceDomains/, "no declared server, no room");
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: W, rect }, HOSTS)), /token/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: W, token: "t" }, HOSTS)), /rect/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: W, token: "t", rect: { ...rect, width: -1 } }, HOSTS)), /rect/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a b", url: W, token: "t", rect }, HOSTS)), /id is 1 to 64/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: W, token: "t", rect, fit: "fill" }, HOSTS)), /fit/);
+    assert.match(errorOf(parseLiveVideoMount({ id: "a", url: W, token: "t", rect, room: "r" }, HOSTS)), /unknown field "room"/);
+    assert.match(errorOf(parseLiveVideoMount(null, HOSTS)), /params are an object/);
   });
 
-  it("joins only a ws(s) server, with no credentials in its URL", () => {
-    assert.equal(liveVideoUrlOf("wss://rooms.example:443/rtc"), "wss://rooms.example:443/rtc");
-    for (const bad of ["https://rooms.example", "http://x", "javascript:alert(1)", "wss://user:pw@rooms.example", "not a url", "", 7, undefined]) {
-      assert.equal(liveVideoUrlOf(bad), null, String(bad));
+  it("joins only a wss server the app declares, with no credentials in its URL", () => {
+    assert.equal(liveVideoUrlOf("wss://rooms.example:443/rtc", HOSTS), "wss://rooms.example:443/rtc");
+    assert.equal(liveVideoUrlOf("wss://a.livekit.example", HOSTS), "wss://a.livekit.example", "a subdomain of a *. entry");
+    for (const bad of [
+      "wss://livekit.example", // the name itself is not a subdomain of *.livekit.example
+      "wss://elsewhere.example/?d=secret", // undeclared: the URL would carry the page's words there
+      "wss://rooms.example:7880", // another port than the declared origin's
+      "ws://rooms.example", // plain ws: is not under an https:// origin
+      "https://rooms.example",
+      "javascript:alert(1)",
+      "wss://user:pw@rooms.example",
+      "not a url",
+      "",
+      7,
+      undefined,
+    ]) {
+      assert.equal(liveVideoUrlOf(bad, HOSTS), null, String(bad));
     }
+    assert.equal(liveVideoUrlOf("wss://rooms.example", []), null, "nothing declared, nothing joined");
   });
 
   it("checks a move, an unmount and a status", () => {
@@ -71,7 +91,7 @@ describe("the host's live video contract", () => {
     let notify: ((params: unknown) => void) | undefined;
     let offered = true;
     const client = createBridgeLiveVideo({
-      getHostCapabilities: () => (offered ? { experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 1 } } } : {}),
+      getHostCapabilities: () => (offered ? { experimental: { [LIVE_VIDEO_CAPABILITY]: { v: 1, hosts: HOSTS } } } : {}),
       request: async (r) => (asked.push(r), { ok: true }),
       setNotificationHandler: (method, _schema, handler) => {
         if (method === LIVE_VIDEO_STATUS_METHOD) notify = handler;
@@ -87,6 +107,7 @@ describe("the host's live video contract", () => {
     stop();
     notify?.({ id: "a", state: "disconnected", hasVideo: false });
     await client.unmount("a");
+    await assert.rejects(client.mount({ id: "b", url: "wss://elsewhere.example", token: "t", rect }), /csp\.resourceDomains/, "an undeclared server is refused before the host is asked");
     assert.deepEqual(asked.map((r) => r.method), [LIVE_VIDEO_MOUNT_METHOD, LIVE_VIDEO_RECT_METHOD, LIVE_VIDEO_UNMOUNT_METHOD]);
     assert.deepEqual(asked[1]!.params, { id: "a", rect: { ...rect, top: 40 }, visible: true });
     assert.deepEqual(heard, [{ id: "a", state: "connected", hasVideo: true }]);

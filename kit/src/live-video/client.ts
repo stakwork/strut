@@ -10,6 +10,8 @@ import {
   LIVE_VIDEO_STATUS_METHOD,
   LIVE_VIDEO_UNMOUNT_METHOD,
   liveVideoCapabilityOf,
+  liveVideoUrlError,
+  liveVideoUrlOf,
   parseLiveVideoStatus,
   type LiveVideoMountParams,
   type LiveVideoRect,
@@ -26,7 +28,8 @@ export interface LiveVideoBridgeApp {
 
 export interface LiveVideoClient {
   available(): boolean;
-  /** Draw a room's video over a spot (the same id again replaces its room). */
+  /** Draw a room's video over a spot (the same id again replaces its room).
+   *  Rejects a server the app does not declare, without asking the host. */
   mount(params: LiveVideoMountParams): Promise<void>;
   /** The spot moved, resized, or showed or hid. */
   move(id: string, rect: LiveVideoRect, visible?: boolean): Promise<void>;
@@ -43,7 +46,8 @@ const NO_LIVE_VIDEO_ERROR = "this page's host draws no live video (declare live-
  *  no status is missed; the capability is read once the host has answered. */
 export function createBridgeLiveVideo(app: LiveVideoBridgeApp): LiveVideoClient {
   const listeners = new Map<string, Set<(status: LiveVideoStatus) => void>>();
-  const available = () => liveVideoCapabilityOf(app.getHostCapabilities());
+  const capability = () => liveVideoCapabilityOf(app.getHostCapabilities());
+  const available = () => !!capability();
   const ask = async (method: string, params: Record<string, unknown>) => {
     if (!available()) throw new Error(NO_LIVE_VIDEO_ERROR);
     await app.request({ method, params }, LIVE_VIDEO_PASS_THROUGH, { timeout: REQUEST_TIMEOUT_MS });
@@ -57,7 +61,11 @@ export function createBridgeLiveVideo(app: LiveVideoBridgeApp): LiveVideoClient 
 
   return {
     available,
-    mount: (params) => ask(LIVE_VIDEO_MOUNT_METHOD, { ...params }),
+    mount: async (params) => {
+      const hosts = capability()?.hosts;
+      if (hosts && !liveVideoUrlOf(params.url, hosts)) throw new Error(liveVideoUrlError(LIVE_VIDEO_MOUNT_METHOD));
+      await ask(LIVE_VIDEO_MOUNT_METHOD, { ...params });
+    },
     move: (id, rect, visible) => ask(LIVE_VIDEO_RECT_METHOD, { id, rect, ...(visible === undefined ? {} : { visible }) }),
     unmount: (id) => ask(LIVE_VIDEO_UNMOUNT_METHOD, { id }),
     watch(id, listener) {

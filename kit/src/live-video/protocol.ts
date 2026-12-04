@@ -8,13 +8,17 @@
 // The stream never enters the frame: the page learns only the status
 // (connecting, a video showing, its size, an error). Video only: the room's
 // audio is not played. The room is a LiveKit
-// room — LiveKit is the protocol — on whatever server the URL names, with a
-// token the app's own workflow minted. Offered to a page whose app declares
-// `live-video` in its `permissions:`.
+// room — LiveKit is the protocol — with a token the app's own workflow
+// minted, on a server the app's version declares under `csp.resourceDomains`
+// (../declared-hosts): the URL is a place the page's words go, so it may
+// name no host the page could not already load from. Offered to a page whose
+// app declares `live-video` in its `permissions:`.
+
+import { declaredUrl } from "../declared-hosts.js";
 
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
- *  when it draws live video for the page: `{ v: 1, max }`, `max` the most
- *  spots it draws at once. */
+ *  when it draws live video for the page: `{ v: 1, hosts }`, `hosts` the
+ *  app's declared `csp.resourceDomains` (the only servers it joins). */
 export const LIVE_VIDEO_CAPABILITY = "strut/live-video";
 /** Page → host: show a room's video in a spot. `LiveVideoMountParams` →
  *  `{ ok: true }`. The same `id` again replaces that spot's room. */
@@ -55,7 +59,7 @@ export type LiveVideoState = "connecting" | "connected" | "reconnecting" | "disc
 export interface LiveVideoMountParams {
   /** The spot's id, unique in the page: 1 to `LIVE_VIDEO_ID_MAX` of a-z, A-Z, 0-9, `_`, `-`. */
   id: string;
-  /** The room's server, `wss://…` (`ws://` only where the browser allows it, a local one). */
+  /** The room's server, `wss://…`, under a host the app declares in `csp.resourceDomains`. */
   url: string;
   /** A token for that room, minted by the app's workflow: let it only subscribe, and expire soon. */
   token: string;
@@ -92,10 +96,13 @@ export interface LiveVideoStatus {
 /** A mount as the host acts on it: the defaults filled in. */
 export type LiveVideoSpot = Required<LiveVideoMountParams>;
 
-/** Whether the host draws live video for this page. */
-export function liveVideoCapabilityOf(hostCapabilities: unknown): boolean {
+/** The servers the host joins rooms on for this page, or null when it draws
+ *  no live video. */
+export function liveVideoCapabilityOf(hostCapabilities: unknown): { hosts: string[] } | null {
   const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[LIVE_VIDEO_CAPABILITY];
-  return typeof c === "object" && c !== null && (c as { v?: unknown }).v === 1;
+  if (typeof c !== "object" || c === null || (c as { v?: unknown }).v !== 1) return null;
+  const hosts = (c as { hosts?: unknown }).hosts;
+  return { hosts: Array.isArray(hosts) ? hosts.filter((h): h is string => typeof h === "string") : [] };
 }
 
 type Parsed<T> = { ok: true; params: T } | { ok: false; error: string };
@@ -123,27 +130,23 @@ export function parseLiveVideoRect(v: unknown): LiveVideoRect | null {
   return { left, top, width, height };
 }
 
-/** A room's server URL as the host joins it: `wss:`, or `ws:` (which a
- *  secure page reaches only on the same machine); no credentials in it. */
-export function liveVideoUrlOf(v: unknown): string | null {
-  if (typeof v !== "string" || !v || v.length > LIVE_VIDEO_URL_MAX) return null;
-  let u: URL;
-  try {
-    u = new URL(v);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== "wss:" && u.protocol !== "ws:") return null;
-  if (u.username || u.password) return null;
-  return v;
+/** A room's server URL as the host joins it: `wss:`, no credentials, under
+ *  one of the app's declared `hosts`; null otherwise. */
+export function liveVideoUrlOf(v: unknown, hosts: readonly string[]): string | null {
+  return declaredUrl(v, hosts, "wss:", LIVE_VIDEO_URL_MAX) ? (v as string) : null;
 }
 
-export function parseLiveVideoMount(params: unknown): Parsed<LiveVideoSpot> {
+/** Why a mount's url is refused, in the words a page's author acts on. */
+export function liveVideoUrlError(method: string): string {
+  return `${method}: url is the room's server, a wss:// URL with no credentials, under a host the app declares (its https:// origin in app.yaml's csp.resourceDomains)`;
+}
+
+export function parseLiveVideoMount(params: unknown, hosts: readonly string[]): Parsed<LiveVideoSpot> {
   const M = LIVE_VIDEO_MOUNT_METHOD;
   const p = objectOf(params, M, ["id", "url", "token", "rect", "fit", "visible"]);
   if (typeof p === "string") return { ok: false, error: p };
-  const url = liveVideoUrlOf(p["url"]);
-  if (!url) return { ok: false, error: `${M}: url is the room's server, a wss:// (or ws://) URL with no credentials in it` };
+  const url = liveVideoUrlOf(p["url"], hosts);
+  if (!url) return { ok: false, error: liveVideoUrlError(M) };
   if (typeof p["token"] !== "string" || !p["token"] || p["token"].length > LIVE_VIDEO_TOKEN_MAX) {
     return { ok: false, error: `${M}: token is the room's token, 1 to ${LIVE_VIDEO_TOKEN_MAX} characters` };
   }
