@@ -385,6 +385,10 @@ export interface WorkerPageProps {
    *  draws opens that app on it when tapped (`appLink(app, { type })`),
    *  whose Back returns here. strut/tasks's, the server's one work link. */
   everyApp?: boolean;
+  /** Show the top-level header (icon and title) when not inside a task.
+   *  Default true. When false, the header only appears when navigating back
+   *  from a task or showing onboarding progress. */
+  header?: boolean;
   className?: string;
 }
 
@@ -442,7 +446,7 @@ interface OnboardingState {
  * admin — the page shown in their assistant's chat — is signed in already,
  * and works and earns as themselves.
  */
-export function WorkerPage({ type, title: named, subtitle: line, icon, intro, everyApp = false, className }: WorkerPageProps) {
+export function WorkerPage({ type, title: named, subtitle: line, icon, intro, everyApp = false, header = true, className }: WorkerPageProps) {
   const locale = useLocale();
   const w = useWorkerWords();
   const visitor = useVisitor();
@@ -794,15 +798,16 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
 
   const back = signedIn && working !== undefined && !sent;
   const progress = onboarding && onboardingSegments(onboarding.total, !onboarding.started ? "welcome" : sent ? "result" : "task", onboarding.done);
+  const showHeader = Boolean(progress || back || header);
   return (
     <div className={cn("mx-auto flex min-h-dvh w-full max-w-xl flex-col bg-background text-foreground", className)} data-testid="worker-page">
       {progress ? (
-        // First-time worker: the app's name and their progress, nothing else.
+        // First-time worker: the app's name (when header is shown) and their progress, nothing else.
         <header className="sticky top-0 z-20 flex flex-col gap-3 bg-background/95 px-5 pt-4 pb-3 backdrop-blur">
-          <div className="truncate text-lg font-bold tracking-tight">{title}</div>
+          {header && <div className="truncate text-lg font-bold tracking-tight">{title}</div>}
           <OnboardingProgressBar segments={progress.segments} filled={progress.filled} />
         </header>
-      ) : (
+      ) : back || header ? (
         <header className={cn("sticky top-0 z-20 flex items-center gap-2.5 bg-background/90 px-4 pt-3.5 pb-3 backdrop-blur", account.available && "pr-44")}>
           {back ? (
             <button type="button" aria-label={w.backToWork} onClick={home} className="grid size-8 shrink-0 place-items-center rounded-[10px] border bg-card text-foreground [&_svg]:size-4">
@@ -816,8 +821,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
             {(back && working ? title : subtitle) && <div className="truncate text-xs text-muted-foreground">{back && working ? title : subtitle}</div>}
           </div>
         </header>
-      )}
-      <main className={cn("flex flex-1 flex-col px-4 pt-1", onboarding && "px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]")}>{body}</main>
+      ) : null}
+      <main className={cn("flex flex-1 flex-col px-4", showHeader ? "pt-1" : "pt-4", onboarding && "px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]")}>{body}</main>
     </div>
   );
 }

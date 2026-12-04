@@ -44,13 +44,13 @@
  *   its tasks, answers, verdicts (`ok`, `rejected`, `unreviewed`),
  *   `workers` and the status staff set (`status`, `statusAt`, `statusBy`,
  *   `why`); `status=open|done` those with it
- * - `POST /tasks/groups/review { group, type?, verdict, why?, extra?,
- *   extraWhy?, key? }` → `{ reviewed, more, extra? }`: the same verdict on
+ * - `POST /tasks/groups/review { group, type?, verdict, why?, adjustment?,
+ *   adjustmentWhy?, key? }` → `{ reviewed, more, adjustments? }`: the same verdict on
  *   every answer in the group with none yet (§9.6), one review each; a
- *   verdict given stays. With `ok`, `extra` ({ percent } of the pay of the
- *   answers it marks, or { sats } once per worker) pays each a bonus
- * - `POST /tasks/extra-pay { worker, type, sats, kind?, why?, key? }` →
- *   `{ extra }`: extra pay with no approval, paid at once
+ *   verdict given stays. With `ok`, `adjustment` ({ percent } of the pay of the
+ *   answers it marks, or { sats } once per worker) pays each an adjustment
+ * - `POST /tasks/adjustments { worker, type, sats, kind?, why?, key? }` →
+ *   `{ adjustment }`: an adjustment with no approval, paid at once
  * - `POST /tasks/groups/status { type, group, status, why? }` → the group:
  *   its status `open` or `done`, every change kept with who and when;
  *   `404 unknown_group` for a group with no task
@@ -147,8 +147,8 @@ export interface TaskRoutesDeps {
   review?: TasksService["review"];
   /** §9.6 over a group of tasks: the service's, as `review`. */
   reviewGroup?: TasksService["reviewGroup"];
-  /** Extra pay with no approval: the service's, as `review`. */
-  payExtra?: TasksService["payExtra"];
+  /** An adjustment with no approval: the service's, as `review`. */
+  adjust?: TasksService["adjust"];
   /** A group's status (open or done): the service's, as `review`. */
   setGroupStatus?: TasksService["setGroupStatus"];
   /** The staff's tests (§7.1): the service's, never on a capability.
@@ -595,8 +595,8 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         throw err;
       }
     });
-  staffWrite("/tasks/groups/review", ["group", "type", "verdict", "why", "extra", "extraWhy", "key"], deps.reviewGroup);
-  staffWrite("/tasks/extra-pay", ["worker", "type", "sats", "kind", "why", "key"], deps.payExtra);
+  staffWrite("/tasks/groups/review", ["group", "type", "verdict", "why", "adjustment", "adjustmentWhy", "key"], deps.reviewGroup);
+  staffWrite("/tasks/adjustments", ["worker", "type", "sats", "kind", "why", "key"], deps.adjust);
 
   app.post("/tasks/groups/status", async (c) => {
     const refused = await refuse(c);

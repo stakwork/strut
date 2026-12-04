@@ -9,9 +9,9 @@ import {
   creditFor,
   dayOf,
   earningOf,
-  extraPayOf,
-  type ExtraPay,
-  type ExtraPayTotal,
+  adjustmentOf,
+  type Adjustment,
+  type AdjustmentTotal,
   int,
   LedgerError,
   msRange,
@@ -100,7 +100,7 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly payByTaskWorker = new Map<string, string>();
   private readonly payeeRows = new Map<string, { accepted: number; takenBack: number; withdrawn: number; out: number; answers: number; firstAt: number; lastAt: number }>();
   private readonly payDays = new Map<string, PayDailyRow>();
-  private readonly extras = new Map<string, ExtraPay>();
+  private readonly adjustments = new Map<string, Adjustment>();
   private readonly restores: PayRestore[] = [];
   /** Payouts (plans/human-steps.md §8.2), in the order they were reserved. */
   private readonly payoutList: Payout[] = [];
@@ -545,20 +545,20 @@ export class MemoryLedgerStore implements LedgerStore {
     return out;
   }
 
-  async extraPay(input: ExtraPay): Promise<{ row: ExtraPay; existing: boolean }> {
-    const x = extraPayOf(input);
-    const known = this.extras.get(x.key);
+  async adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }> {
+    const x = adjustmentOf(input);
+    const known = this.adjustments.get(x.key);
     if (known) return { row: { ...known }, existing: true };
-    this.extras.set(x.key, x);
+    this.adjustments.set(x.key, x);
     const p = this.payeeRows.get(x.worker) ?? { accepted: 0, takenBack: 0, withdrawn: 0, out: 0, answers: 0, firstAt: x.at, lastAt: x.at };
     this.payeeRows.set(x.worker, { ...p, accepted: p.accepted + x.msat, firstAt: Math.min(p.firstAt, x.at), lastAt: Math.max(p.lastAt, x.at) });
     this.payDay(x).msat += x.msat;
     return { row: { ...x }, existing: false };
   }
 
-  async extraPayTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<ExtraPayTotal[]> {
-    const sums = new Map<string, ExtraPayTotal>();
-    for (const x of this.extras.values()) {
+  async adjustmentTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<AdjustmentTotal[]> {
+    const sums = new Map<string, AdjustmentTotal>();
+    for (const x of this.adjustments.values()) {
       if (x.at < (q.since ?? 0) || (q.types && !q.types.includes(x.type))) continue;
       const t = sums.get(k(x.type, x.kind)) ?? { type: x.type, kind: x.kind, msat: 0 };
       t.msat += x.msat;

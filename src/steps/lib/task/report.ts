@@ -14,7 +14,7 @@ export default defineStep({
   type: "task/report",
   effect: "read",
   description:
-    "How the work by people is going: for each task type (one with `type`), what it has paid in all (`spentSats`: answers' pay and extra pay, of which `bonusSats` bonuses; plus `workingSats` on the tasks being worked) against its limits (`limits`: budgetSats, perWorkerDay), " +
+    "How the work by people is going: for each task type (one with `type`), what it has paid in all (`spentSats`: answers' pay and adjustments, of which `adjustmentSats` adjustments; plus `workingSats` on the tasks being worked) against its limits (`limits`: budgetSats, perWorkerDay), " +
     "and for the last `days` (7 by default, at most 90) how many were answered and, per worker, answered, minutes spent on them, answers per hour and sats earned. Answers { types }. Use it to answer how the work is going, what it has cost, and who did what — never build an app or a workflow for that.",
   input: z.object({
     type: z.string().min(1).optional().describe("One task type's name; left out, every type."),
