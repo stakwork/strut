@@ -12,6 +12,9 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { encodeId } from "../session-store.js";
+import { AGENTS, AGENTS_MANIFEST, agentsSet, type AgentsManifest } from "./agents.js";
+
+export { AGENTS };
 
 /** What the launcher is told by whoever builds it. It reads nothing else:
  *  no environment variable, no file. */
@@ -32,8 +35,13 @@ export interface LauncherSettings {
   dataDir: string;
   /** The custom steps folder (`<workspace>/steps/custom`), mounted read-only. */
   stepsDir: string;
-  /** The agent programs volume (`strut-agents`), mounted read-only at `/opt/agents`. */
+  /** The agent programs volumes' prefix (`strut-agents`): a set of pins is
+   *  the volume `<prefix>-<set>` (`agentsVolumeName`), mounted read-only at
+   *  `/opt/agents`. */
   agentsVolume: string;
+  /** What the agent programs volume holds. Absent: strut's pins
+   *  (`AGENTS_MANIFEST`, ./agents.ts). */
+  agents?: AgentsManifest;
   /** Where Docker finds strut's folders (§2.3). Absent: they are real folders
    *  on Docker's host, bind-mounted (a laptop, strut not in Docker). Set: strut's
    *  data is the named volume `name`, mounted in strut's container at `at`, and
@@ -56,9 +64,8 @@ export interface SandboxRequest {
 
 /** The sandbox's user (§2.1): the image's `node` user. */
 export const SANDBOX_USER = "1000:1000";
-/** Where a home folder and the agent programs are mounted. */
+/** Where a home folder is mounted. The agent programs are at `AGENTS`. */
 export const HOME = "/home/agent";
-export const AGENTS = "/opt/agents";
 /** The label on what lives and goes with a sandbox (it, its throwaway home),
  *  for finding leftovers. A person's home is `strut.home` instead. */
 export const LABEL = "strut.sandbox";
@@ -69,6 +76,9 @@ const RUN_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const PERSON_HOME_RE = /^strut-home-[0-9a-f]{16}$/;
 
 export const sandboxName = (run: string) => `strut-sandbox-${run}`;
+
+/** The agent programs volume of these settings' set of pins (§2.5). */
+export const agentsVolumeName = (s: LauncherSettings) => `${s.agentsVolume}-${agentsSet(s.agents ?? AGENTS_MANIFEST)}`;
 
 /** A person's home folder volume (§2.4): `strut-home-<sha256(person), 16 hex>`. */
 export function homeVolume(person: string): string {
@@ -120,7 +130,7 @@ export function sandboxCreate(req: SandboxRequest, s: LauncherSettings): { name:
     ...f.reads.map((r) => folderMount(r, s, true)),
     folderMount(f.steps, s, true),
     { Type: "volume", Source: home, Target: HOME, VolumeOptions: { NoCopy: true } },
-    { Type: "volume", Source: s.agentsVolume, Target: AGENTS, ReadOnly: true },
+    { Type: "volume", Source: agentsVolumeName(s), Target: AGENTS, ReadOnly: true },
   ];
   return {
     name: sandboxName(req.run),
@@ -222,7 +232,7 @@ export function sandboxProblems(create: { name: string; body: unknown }, s: Laun
       return problem ? { kind, problem } : { kind, mount: folderMount(target, s, readOnly) };
     }
     if (target === HOME) return { kind: "home folder", mount: { Type: "volume", Source: "", Target: HOME, VolumeOptions: { NoCopy: true } } };
-    if (target === AGENTS) return { kind: "agent programs", mount: { Type: "volume", Source: s.agentsVolume, Target: AGENTS, ReadOnly: true } };
+    if (target === AGENTS) return { kind: "agent programs", mount: { Type: "volume", Source: agentsVolumeName(s), Target: AGENTS, ReadOnly: true } };
     return null;
   };
   const seen = new Set<string>();
@@ -250,7 +260,7 @@ export function sandboxProblems(create: { name: string; body: unknown }, s: Laun
         no(`the home folder must be a person's home volume or ${throwawayHome(run)}, with volume-nocopy`);
       }
     } else if (!same(m, want.mount)) {
-      const how = want.kind === "agent programs" ? `volume ${s.agentsVolume}` : s.dataVolume ? `a subpath of volume ${s.dataVolume.name}` : "a bind of the same path";
+      const how = want.kind === "agent programs" ? `volume ${agentsVolumeName(s)}` : s.dataVolume ? `a subpath of volume ${s.dataVolume.name}` : "a bind of the same path";
       no(`the ${want.kind} must be ${how}${want.mount["ReadOnly"] ? ", read-only" : ""}, and nothing more`);
     }
   }

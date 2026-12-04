@@ -231,7 +231,7 @@ import { callbackOrigin, parseCallback, parseLaunchCallback, postCallback, roomA
 import { createEventsSink, parseSinkUrl, type EventsSink } from "./events-sink.js";
 import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
-import { createTurnDoors, listenBase } from "./turn-doors.js";
+import { createTurnDoors, listenBase, sandboxListenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
 import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
@@ -1802,9 +1802,17 @@ export async function createStrut<TServices = unknown>(
   // person until it settles, then sends the job one turn the same way.
   // An outside coding agent's turn (acp/prompt, src/turn-doors.ts): strut's
   // tools for it, at a URL on the address `listen()` bound — the agent runs
-  // on this machine — else the public URL a host gave.
+  // on this machine — else the public URL a host gave. An agent in a run's
+  // sandbox gets the address a sandbox reaches strut at
+  // (`STRUT_SANDBOX_STRUT_URL`, else the host's name in Docker Desktop).
   let listeningAt: string | undefined;
-  const turnDoors = createTurnDoors(() => listeningAt ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined));
+  let listeningPort: number | undefined;
+  const publicBase = opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined;
+  const sandboxStrutUrl = bootEnv()["STRUT_SANDBOX_STRUT_URL"]?.trim().replace(/\/+$/, "") || undefined;
+  const turnDoors = createTurnDoors(
+    () => listeningAt ?? publicBase,
+    () => sandboxStrutUrl ?? (listeningPort !== undefined ? sandboxListenBase(listeningPort) : publicBase),
+  );
   const followUps = createFollowUps({
     dataDir,
     person: turnPerson,
@@ -12539,6 +12547,7 @@ export async function createStrut<TServices = unknown>(
     });
     console.log(`strut server: http://${hostname ?? "localhost"}:${bound}`);
     listeningAt = listenBase(hostname, bound);
+    listeningPort = bound;
     // Structured ready line for a host that spawned us (desktop app): one
     // JSON object on its own stdout line, after the human ones.
     const readyKey = bootEnv()["STRUT_READY_KEY"] ? bootEnv()["STRUT_API_KEY"] : undefined;
@@ -12635,6 +12644,7 @@ export async function createStrut<TServices = unknown>(
     if (!s) return;
     httpServer = null;
     listeningAt = undefined;
+    listeningPort = undefined;
     if (!s.listening) return; // bind failed or already closed
     await new Promise<void>((resolveClose, reject) => {
       s.close((e) => (e ? reject(e) : resolveClose()));

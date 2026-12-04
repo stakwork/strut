@@ -55,8 +55,12 @@ STRUT_TEST_S3_ENDPOINT=http://localhost:9100 STRUT_TEST_S3_BUCKET=strut-test STR
 # strut's image when one is local (ghcr.io/stakwork/strut:*), otherwise
 # node:22-bookworm-slim (pulled when missing), says which, logs its timings,
 # and removes every sandbox and volume it made. Also container mode's runs
-# (runs.live.test.ts): exec, bash, a child run, the walls, the boot sweep.
+# (runs.live.test.ts): exec, bash, a child run, the walls, the boot sweep, an
+# ACP agent's turn (a stand-in) reaching its door from its sandbox.
 npm run test:docker
+# + strut's real agent programs: fills a volume from npm (about 1 GB, about
+# 35 s) and has each pinned agent answer ACP's initialize in a sandbox.
+STRUT_TEST_AGENTS=1 npm run test:docker
 # The same runs with strut in a container of its own image, as root, its data
 # in a volume, as on a box: the owner hand-off and the SSH agent's socket,
 # which Docker Desktop can't carry from a Mac. This checkout's src/ over the

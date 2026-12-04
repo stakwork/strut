@@ -18,7 +18,9 @@ import { isTurnToken, turnToken } from "./auth.js";
  * The URL is on the address this server listens on (`listen()`), loopback
  * when it listens on every interface: an agent started the local way runs on
  * the same machine. A strut a host mounts without `listen()` uses its public
- * URL; with neither, no door opens.
+ * URL; with neither, no door opens. An agent in a run's sandbox (container
+ * mode) is handed the address a sandbox reaches strut at instead
+ * (`sandboxBase`): loopback there is the sandbox itself.
  */
 
 /** A turn's door, as the agent is handed it. */
@@ -33,18 +35,20 @@ export interface TurnDoor {
 /** `ctx.services.turnDoors`: open a door to `tools` for one turn, or
  *  undefined when this server has no address an agent can reach. */
 export interface TurnDoorsCapability {
-  open(o: { tools: ToolSet; instructions: string }): TurnDoor | undefined;
+  /** `sandbox`: the agent runs in a run's sandbox, so the URL is on the
+   *  address a sandbox reaches strut at. */
+  open(o: { tools: ToolSet; instructions: string; sandbox?: boolean }): TurnDoor | undefined;
 }
 
 /** The path of a turn's door, its id the one capture. */
 export const TURN_DOOR_PATH = /^\/mcp\/turns\/([^/]+)$/;
 
-export function createTurnDoors(base: () => string | undefined) {
+export function createTurnDoors(base: () => string | undefined, sandboxBase: () => string | undefined = () => undefined) {
   const open = new Map<string, { tools: ToolSet; instructions: string }>();
   return {
     capability: {
-      open(o) {
-        const at = base();
+      open({ sandbox, ...o }) {
+        const at = sandbox ? sandboxBase() : base();
         if (!at) return undefined;
         const id = randomUUID();
         open.set(id, o);
@@ -67,6 +71,11 @@ export function createTurnDoors(base: () => string | undefined) {
     },
   };
 }
+
+/** The base a sandbox reaches a server listening on `port` at, on this
+ *  machine: Docker Desktop's name for the host (`STRUT_SANDBOX_STRUT_URL`
+ *  says otherwise). */
+export const sandboxListenBase = (port: number) => `http://host.docker.internal:${port}`;
 
 /** The base a turn's door is reached at on a server listening on
  *  `hostname:port`: loopback for every interface. */
