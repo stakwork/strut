@@ -1,3 +1,4 @@
+import { networkRetryDelay, retryNetworkOnly } from "./network-error.js";
 import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { StrutClient } from "./client.js";
@@ -22,13 +23,13 @@ const LocationContext = createContext<LocationClient>(NO_LOCATION);
 const ImagesContext = createContext<ImageClient>(NO_IMAGES);
 
 /** The query defaults every hook runs under: a step result is deterministic
- *  (no retry), an iframe gets focus events it should not refetch on, and a
+ *  (no retry, but a network failure is retried quietly: see network-error.ts), an iframe gets focus events it should not refetch on, and a
  *  read stays fresh for a few seconds so two components asking for the same
  *  runs make one call. */
 export function createKitQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
-      queries: { retry: false, refetchOnWindowFocus: false, staleTime: 5_000 },
+      queries: { retry: retryNetworkOnly, retryDelay: networkRetryDelay, refetchOnReconnect: true, refetchOnWindowFocus: false, staleTime: 5_000 },
       mutations: { retry: false },
     },
   });

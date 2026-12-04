@@ -1392,7 +1392,6 @@ export function useOpenTasks(
     queryKey: [...OPEN_QUERY_KEY, type ?? ""],
     queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(TASK_STEPS.list, compact({ type })),
     enabled: opts.enabled ?? true,
-    retry: false,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
 }
@@ -1416,7 +1415,6 @@ export function useTaskHistory(
     queryKey: Object.keys(input).length ? [...HISTORY_QUERY_KEY, input] : HISTORY_QUERY_KEY,
     queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(TASK_STEPS.history, input),
     enabled: opts.enabled ?? true,
-    retry: false,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
 }
@@ -1501,7 +1499,6 @@ export function useTaskFile(task: Pick<WorkerTask, "lease"> | null | undefined, 
     queryFn: () => client.run<RunFile>(TASK_STEPS.file, { lease, path, ...(opts.all ? { all: true } : {}) }),
     enabled: (opts.enabled ?? true) && !!lease && !!path,
     staleTime: Infinity,
-    retry: false,
   });
 }
 
