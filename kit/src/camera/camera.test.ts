@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { CAMERA_ACTIONS_MAX, CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_DEFAULT_SIDE, NO_CAMERA, cameraTitle, createBridgeCamera, parseCaptureParams } from "./index.js";
+import { CAMERA_ACTIONS_MAX, CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_DEFAULT_SIDE, CAMERA_SCAN_DEFAULT_FORMATS, NO_CAMERA, cameraTitle, createBridgeCamera, parseCaptureParams, scannedCode } from "./index.js";
 
 describe("the host's camera contract", () => {
   it("is available only when the host offers it; capture asks the host and answers a File, null when cancelled", async () => {
@@ -76,5 +76,44 @@ describe("the host's camera contract", () => {
     asked.length = 0;
     await mk({ v: 1 }).captureOrAction({ title: "t", actions });
     assert.deepEqual(asked[0]!.params, { title: "t" });
+  });
+
+  it("checks a page's scan: off by default, true for the default formats, or the formats named", () => {
+    assert.equal("scan" in (parseCaptureParams({}) as { params: object }).params, false);
+    assert.equal("scan" in (parseCaptureParams({ scan: false }) as { params: object }).params, false);
+    assert.deepEqual((parseCaptureParams({ scan: true }) as { params: { scan: unknown } }).params.scan, { formats: CAMERA_SCAN_DEFAULT_FORMATS });
+    assert.deepEqual((parseCaptureParams({ scan: {} }) as { params: { scan: unknown } }).params.scan, { formats: CAMERA_SCAN_DEFAULT_FORMATS });
+    assert.deepEqual((parseCaptureParams({ scan: { formats: ["ean_13", "ean_13"] } }) as { params: { scan: unknown } }).params.scan, { formats: ["ean_13"] });
+    const bad = (scan: unknown) => (parseCaptureParams({ scan }) as { error?: string }).error;
+    assert.match(bad("yes")!, /scan is true, false or \{ formats\? \}/);
+    assert.match(bad({ formats: [] })!, /scan is/);
+    assert.match(bad({ formats: ["aztec_ish"] })!, /scan is/);
+    assert.match(bad({ formats: ["qr_code"], area: 1 })!, /scan is/);
+  });
+
+  it("hands over only a code of a format asked for", () => {
+    assert.deepEqual(scannedCode("ean_13", "9780262033848", ["ean_13"]), { code: { format: "ean_13", value: "9780262033848" } });
+    assert.equal(scannedCode("qr_code", "https://x", ["ean_13"]), null);
+    assert.equal(scannedCode("ean_13", "", ["ean_13"]), null);
+    assert.equal(scannedCode("ean_13", "x".repeat(5000), ["ean_13"]), null);
+  });
+
+  it("sends scan only to a host that reads codes, and answers the code it read", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    const answer = { code: { format: "ean_13", value: "9780262033848" } };
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), answer) });
+    const scanning = mk({ v: 1, actions: true, scan: true });
+    assert.equal(scanning.scanAvailable(), true);
+    assert.deepEqual(await scanning.captureOrAction({ title: "Back cover", scan: { formats: ["ean_13"] } }), answer);
+    assert.deepEqual(asked[0]!.params, { title: "Back cover", scan: { formats: ["ean_13"] } });
+    // capture() keeps its File | null shape: a code is no photo.
+    assert.equal(await scanning.capture({ scan: true }), null);
+    // An older host never sees the field: its camera takes a photo, as before.
+    asked.length = 0;
+    const older = mk({ v: 1, actions: true });
+    assert.equal(older.scanAvailable(), false);
+    await older.captureOrAction({ title: "t", scan: true });
+    assert.deepEqual(asked[0]!.params, { title: "t" });
+    assert.equal(NO_CAMERA.scanAvailable(), false);
   });
 });

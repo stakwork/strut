@@ -401,7 +401,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
-| `useCamera()` → `{ available, capture({ facing?, maxSide?, title?, review? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel); needs `camera` in `permissions:` — see "The camera" |
+| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
 | `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
@@ -607,6 +607,38 @@ the shutter hands each photo over at once, one tap a photo, with no Retake
 or Use photo. Ask again as soon as one comes back, with the next title
 (`"Page 13"`), and check or send the last one in the background: a page
 that waits for its server before it asks again makes the person wait too.
+
+#### Scanning a barcode or QR code
+
+For the one step that reads a code (a book's ISBN on its back cover, a QR
+code on a label), turn on SCAN MODE for that capture alone with `scan`:
+
+```tsx
+const camera = useCamera();
+const r = await camera.captureOrAction({
+  title: "The barcode on the back cover",
+  scan: { formats: ["ean_13"] },            // or scan: true for QR codes and product barcodes
+  actions: [{ id: "type", label: "Type it" }],
+});
+if (r && "code" in r) setIsbn(r.code.value);  // { format: "ean_13", value: "9780262033848" }
+else if (r && "photo" in r) readItYourself(r.photo); // the person pressed the shutter instead
+```
+
+The viewfinder then shows a scanner's frame and a line saying what to point
+at, reads the live picture as it comes, outlines the code where it is the
+moment one reads (with one short vibration where the phone can play it), and answers `{ code: { format, value } }` with no shutter
+press. The shutter stays, so a code that will not read can still be
+photographed. `formats` is any of `qr_code`, `ean_13`, `ean_8`, `upc_a`,
+`upc_e`, `code_128`, `code_39`, `itf`, `data_matrix`, `pdf417`; `scan: true`
+reads `qr_code`, `ean_13`, `ean_8`, `upc_a` and `upc_e`. Name only what the
+step expects: fewer formats read faster and catch nothing by mistake. Every
+other capture leaves `scan` out and is the plain camera. It reads with the
+browser's own barcode reader where there is one, and with strut's own
+elsewhere (an iPhone), so it works in every browser strut's camera does.
+
+`scanAvailable` is false on an older strut whose camera does not read
+codes: there the same call takes a photo, so keep reading the photo when no
+`code` comes back.
 
 ### Haptics
 
