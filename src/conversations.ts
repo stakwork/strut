@@ -486,6 +486,8 @@ export interface Conversations extends ConversationsCapability {
   ): Promise<ConversationEffort | undefined>;
   /** …and ended. */
   ended(id: string, runId: string, status: string): Promise<void>;
+  /** A live turn's state changed (e.g. cancelling): bump rev so `wait` wakes. */
+  touch(id: string): Promise<void>;
   /** The record on file, or null: never built here, so a session that is
    *  no conversation costs a file read (the graph projection's reader). */
   record(id: string): Promise<ConversationRecord | null>;
@@ -1000,6 +1002,10 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         rec.jobs = withJobs(rec.jobs ?? [], [jobs]);
         return rec;
       });
+    },
+
+    async touch(id) {
+      await mutate(id, (rec) => (rec ? rec : false));
     },
 
     record: conversationRecords(deps.dataDir).record,

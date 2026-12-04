@@ -1749,6 +1749,22 @@ const agentStep = defineStep({
       }
     }
     let closeMcp: (() => Promise<void>) | undefined;
+    // Abort any in-flight LLM stream the moment the run starts cancelling,
+    // rather than waiting for the active model call to finish (same polling
+    // idiom as bash / exec / git steps).
+    const cancelAc = ctx?.control ? new AbortController() : undefined;
+    const unwatchCancel = ctx?.control
+      ? (() => {
+          const control = ctx.control;
+          if (control.state === "cancelling") cancelAc!.abort();
+          const timer = setInterval(() => {
+            if (control.state === "cancelling") cancelAc!.abort();
+          }, 100);
+          timer.unref?.();
+          return () => clearInterval(timer);
+        })()
+      : undefined;
+    const abortSignal = cancelAc?.signal;
     // What the loop spent, banked step by step (below): out here so a turn
     // that FAILS still reports it — the error carries it (`withUsage`) and
     // the runner puts it on the `step.error`, so the run's totals, and the
@@ -1970,7 +1986,16 @@ const agentStep = defineStep({
         const startedAt = Date.now();
         if (path) await emit!({ type: "step.start", path, stepType: "compaction", input: { at: where, messages: before.length, tokens } });
         try {
-          const got = await summarize({ streamText, model, system: instructions, tools, ...callSettings, messages: before, retain: cfg.retain ?? AGENT_RETAIN });
+          const got = await summarize({
+            streamText,
+            model,
+            system: instructions,
+            tools,
+            ...callSettings,
+            messages: before,
+            retain: cfg.retain ?? AGENT_RETAIN,
+            ...(abortSignal ? { abortSignal } : {}),
+          });
           bankedUsage = addUsage(bankedUsage, got.usage);
           bankedCost += costOf(got.usage);
           if (got.summary === undefined) throw new Error(`the summary ended with finishReason "${got.finishReason}"`);
@@ -1988,6 +2013,7 @@ const agentStep = defineStep({
           if (path) await emit!({ type: "step.end", path, stepType: "compaction", output: summarizeForEvent(got.summary), durationMs: Date.now() - startedAt });
           return true;
         } catch (e) {
+          if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
           if (isCancelledError(e)) throw e;
           const message = e instanceof Error ? e.message : String(e);
           console.warn(`[agent] compaction at ${where} failed (${message}); continuing uncompacted.`);
@@ -2089,8 +2115,18 @@ const agentStep = defineStep({
         }
         // Budget already spent by banked steps must not be handed out again.
         const remaining = Math.max(1, cfg.maxSteps - bankedSteps.length);
-        const attempt = await makeRunner(remaining).stream({ messages: conversation() as any });
+        let attempt: Awaited<ReturnType<ReturnType<typeof makeRunner>["stream"]>>;
+        try {
+          attempt = await makeRunner(remaining).stream({
+            messages: conversation() as any,
+            ...(abortSignal ? { abortSignal } : {}),
+          });
+        } catch (e) {
+          if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
+          throw e;
+        }
         const failure = await streamFailure(attempt, replyTap);
+        if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
         if (failure !== undefined) {
           // A stop tool already ran in the severed step: never resume into
           // the tool loop (it would ask again) — the answer turn follows.
@@ -2145,6 +2181,7 @@ const agentStep = defineStep({
       // run asks nothing more. Those fail the step, as in the main loop.
       const drain = async (continuation: Parameters<typeof streamFailure>[0]) => {
         const failure = await streamFailure(continuation, replyTap);
+        if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
         if (failure === undefined) return;
         throw isTransientStreamError(failure) ? failure : streamError(failure, bankedSteps.length);
       };
@@ -2170,6 +2207,8 @@ const agentStep = defineStep({
        *  task, what was generated): the turn is committed to the session
        *  store, which holds the rest, and the output says where it sits. */
       const finish = async (out: Record<string, unknown>) => {
+        // Never commit a cancelled turn to the session store.
+        if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
         const turn = [{ role: "system", content: system }, ...lead, task, ...messages];
         if (compactions) out = { ...out, compactions };
         if (stoppedBy) out = { ...out, stopped: { tool: stoppedBy } };
@@ -2250,6 +2289,7 @@ const agentStep = defineStep({
           system: instructions,
           tools: stripExecute(tools),
           ...callSettings,
+          ...(abortSignal ? { abortSignal } : {}),
           ...(useSchema ? { output: Output.object({ schema: jsonSchema(cfg.schema) }) } : {}),
           // The conversation as the model saw it — the thread, this turn's
           // task, what was generated; from the compaction boundary, if there
@@ -2343,7 +2383,16 @@ const agentStep = defineStep({
         // The record keeps the nudge that drives these turns (onStepEnd banks
         // what they generate); the request is the conversation as it stands.
         bankedMessages.push(nudge);
-        const nudged = await nudger.stream({ messages: conversation() as any });
+        let nudged: Awaited<ReturnType<typeof nudger.stream>>;
+        try {
+          nudged = await nudger.stream({
+            messages: conversation() as any,
+            ...(abortSignal ? { abortSignal } : {}),
+          });
+        } catch (e) {
+          if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
+          throw e;
+        }
         await drain(nudged);
         const nudgedSteps = (await nudged.steps) ?? [];
         stepsUsed += nudgedSteps.length;
@@ -2512,6 +2561,7 @@ const agentStep = defineStep({
       }
       throw e;
     } finally {
+      unwatchCancel?.();
       session?.release();
       await closeMcp?.();
       // The turn is over, answered or not: its `step.end` (or its failure)
