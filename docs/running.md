@@ -123,7 +123,9 @@ npm run build && node --import tsx build/server.js
 # build:kit, so `prepare` builds it too): scripts/build-kit.mjs installs the kit's
 # dependency set into kit/node_modules from kit/yarn.lock (yarn v1; never into
 # strut's node_modules, which carries no React) and runs its `build:vendor`.
-# ~7 s warm; a cold cache downloads ~410 MB in ~15 s.
+# ~7 s warm; a cold cache downloads ~410 MB in ~15 s. It empties kit/vendor (and
+# the library build kit/dist) rather than removing it: in a pod started from an
+# image, each git-ignored folder is a mount point, which can't be removed.
 npm run build:kit           # the vendor layer alone
 npm run test:app-build      # builds the fixture app (src/apps/__fixtures__/hello) with build/ against it
 # Where each deployment finds it (src/apps/kit.ts: `@strut/kit` when pinned, else <strut>/kit):
