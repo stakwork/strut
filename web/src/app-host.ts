@@ -24,7 +24,10 @@
 // this page plays it on the device, which the frame cannot. An app that
 // declares `geolocation` may ask where the person is (`strut/location/read`,
 // @strut/kit/location): this page asks the browser, since WebKit gives a
-// sandboxed frame no location at all.
+// sandboxed frame no location at all. An app that declares outside hosts for
+// its pictures (`csp.resourceDomains`) may ask this page to load one
+// (`strut/image/load`, @strut/kit/image, ./host-images): the frame's own
+// request carries no Referer, which a map's tile server asks for.
 import { LOCALE } from "./words";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext, McpUiTheme } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -44,6 +47,8 @@ import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
+import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
+import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
 import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
@@ -148,6 +153,11 @@ export interface AppHostOptions {
    *  Apps' own four are reported in `ui/initialize` as
    *  `hostCapabilities.sandbox.permissions`. */
   permissions?: string[];
+  /** The hosts the version declares for its pictures (its build.json's
+   *  `resourceDomains`, app.yaml's `csp.resourceDomains`): this page loads a
+   *  picture from them when the page asks (`experimental["strut/image"]`,
+   *  ./host-images). */
+  resourceDomains?: string[];
   /** A visitor's account widget (./account-widget): offered to the page as
    *  `experimental["strut/account"]`, its `strut/account/placement` moving or
    *  collapsing it under the controller's limits. */
@@ -388,6 +398,11 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // Where the person is, read by THIS page (WebKit gives a sandboxed frame
   // none): for an app that declares `geolocation`, on this server.
   const geolocation = !from && (opts.permissions ?? []).includes("geolocation") ? geolocationOf(window) : undefined;
+  // Pictures from the hosts the app declares, loaded by THIS page (the
+  // frame's own request carries no Referer): on this server, never a
+  // stranger's page, whose hosts would then see this site's name.
+  const imageHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
+  const loadImage = imageHosts.length ? createImageLoader(imageHosts) : undefined;
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -396,7 +411,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation
+      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage
         ? {
             experimental: {
               ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
@@ -406,6 +421,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true } } : {}),
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
+              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: imageHosts } } : {}),
             },
           }
         : {}),
@@ -477,6 +493,13 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     // The browser asks the person, naming this site; a page not on screen reads none.
     bridge.setRequestHandler(LOCATION_READ_METHOD as never, { params: LOCATION_PASS_THROUGH } as never, (async () =>
       readPosition(geolocation, { visible: () => document.visibilityState === "visible" })) as never);
+  }
+  if (loadImage) {
+    bridge.setRequestHandler(IMAGE_LOAD_METHOD as never, { params: IMAGE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseLoadParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return loadImage(parsed.url);
+    }) as never);
   }
   bridge.onmessage = async (params) => {
     const text = (params.content ?? [])

@@ -2396,6 +2396,9 @@ export interface AppBuildInfo {
   wallet?: ConnectionRequest;
   account?: { corner?: string; style?: string };
   permissions?: string[];
+  /** The hosts its pictures may come from (`csp.resourceDomains`): this
+   *  page loads one for it when asked (./host-images). */
+  resourceDomains?: string[];
 }
 export async function fetchAppBuildInfo(
   name: string, version: string, token: string, peer?: string,
@@ -3241,6 +3244,8 @@ export interface PublicAppInfo {
   icon?: string;
   /** The browser features its frame is granted (./frame-permissions). */
   permissions?: string[];
+  /** The hosts its pictures may come from (./host-images). */
+  resourceDomains?: string[];
   /** The wallet connection its version requests (its build's `wallet`):
    *  what a native host's sheet asks the visitor for (specs/WALLET.md §1.1).
    *  Another server's is checked before it is used (./native-pay

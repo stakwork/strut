@@ -13,7 +13,7 @@ export {
   BridgeHost, StaticHost, createStaticHost, DEFAULT_HOST_STATE, HOST_WALLET_CONTEXT,
   type BridgeApp, type DisplayMode, type HostContext, type HostState, type StrutHost, type Theme,
 } from "./host.js";
-export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, useStrutHaptics, useStrutLocation, type StrutProviderProps } from "./provider.js";
+export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, useStrutHaptics, useStrutLocation, useStrutImages, type StrutProviderProps } from "./provider.js";
 export { useWallet, useTransaction, TRANSACTION_POLL_MS, type UseWallet, type UseTransaction } from "./wallet-hooks.js";
 export * from "./wallet/index.js";
 export { useChannel, newChannel, type UseChannel, type UseChannelOptions } from "./channel-hooks.js";
@@ -26,6 +26,8 @@ export { useHaptics, type UseHaptics } from "./haptics-hooks.js";
 export * from "./haptics/index.js";
 export { useLocation, type UseLocation } from "./location-hooks.js";
 export * from "./location/index.js";
+export { useImages, useHostImage, type UseImages, type UseHostImage } from "./image-hooks.js";
+export * from "./image/index.js";
 export {
   RUN_STEPS, JOB_STEPS, LIVE_INTERVAL_MS, RUN_WAIT_MS, RUN_EVENTS_MAX, runKeys, isInFlight, anyInFlight, eventsSettled, fileData,
   useRuns, useRun, useRunEvents, useWorkProducts, useTranscript, useTranscripts, useRunFile, useRunFileUrl, runFileBlob, useLaunch, useUpload, useCancel, useWorkflow, useStep, useToolInput, useAppLink, useShareLink, useHost, useApp, useLocale, useWords, useFormats,

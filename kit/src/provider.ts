@@ -8,6 +8,7 @@ import { NO_ACCOUNT, NO_VISITOR, type AccountClient, type VisitorClient } from "
 import { NO_CAMERA, type CameraClient } from "./camera/client.js";
 import { NO_HAPTICS, type HapticsClient } from "./haptics/client.js";
 import { NO_LOCATION, type LocationClient } from "./location/client.js";
+import { NO_IMAGES, type ImageClient } from "./image/client.js";
 
 const ClientContext = createContext<StrutClient | null>(null);
 const HostContext = createContext<StrutHost | null>(null);
@@ -18,6 +19,7 @@ const AccountContext = createContext<AccountClient>(NO_ACCOUNT);
 const CameraContext = createContext<CameraClient>(NO_CAMERA);
 const HapticsContext = createContext<HapticsClient>(NO_HAPTICS);
 const LocationContext = createContext<LocationClient>(NO_LOCATION);
+const ImagesContext = createContext<ImageClient>(NO_IMAGES);
 
 /** The query defaults every hook runs under: a step result is deterministic
  *  (no retry), an iframe gets focus events it should not refetch on, and a
@@ -51,6 +53,8 @@ export interface StrutProviderProps {
   haptics?: HapticsClient;
   /** The host's location; a page with none gets `NO_LOCATION`. */
   location?: LocationClient;
+  /** The host's pictures; a page with none gets `NO_IMAGES`. */
+  images?: ImageClient;
   queryClient?: QueryClient;
   children?: ReactNode;
 }
@@ -58,7 +62,7 @@ export interface StrutProviderProps {
 /** What an app is mounted under (§2.4): the client, the host and a
  *  react-query client. A host's own page wraps kit components in it with its
  *  own client. */
-export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, queryClient, children }: StrutProviderProps) {
+export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, images, queryClient, children }: StrutProviderProps) {
   const qc = useMemo(() => queryClient ?? createKitQueryClient(), [queryClient]);
   const h = useMemo(() => host ?? createStaticHost(), [host]);
   return createElement(
@@ -73,7 +77,7 @@ export function StrutProvider({ client, host, wallet, channels, visitor, account
         createElement(
           ChannelsContext.Provider,
           { value: channels ?? NO_CHANNELS },
-          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(QueryClientProvider, { client: qc }, children)))))),
+          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(ImagesContext.Provider, { value: images ?? NO_IMAGES }, createElement(QueryClientProvider, { client: qc }, children))))))),
         ),
       ),
     ),
@@ -130,4 +134,9 @@ export function useStrutHaptics(): HapticsClient {
 /** The location client of the nearest `StrutProvider` — what `useLocation` is over. */
 export function useStrutLocation(): LocationClient {
   return useContext(LocationContext);
+}
+
+/** The pictures client of the nearest `StrutProvider` — what `useImages` is over. */
+export function useStrutImages(): ImageClient {
+  return useContext(ImagesContext);
 }

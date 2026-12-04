@@ -282,6 +282,10 @@ export interface PublicAppInfo {
   /** The browser features the version's frame is granted (`app.yaml`'s
    *  `permissions:`), which a visitor's host sets before the document loads. */
   permissions?: string[];
+  /** The hosts the version's pictures may come from (`app.yaml`'s
+   *  `csp.resourceDomains`, already in its document's CSP): a visitor's host
+   *  loads a picture from one for the page when asked. */
+  resourceDomains?: string[];
   /** The wallet connection the version REQUESTS (its `dist/build.json`'s
    *  `wallet`, as a member's host reads it, specs/WALLET.md §1.1): what a
    *  native host's connect sheet asks the visitor for. Nothing else of the

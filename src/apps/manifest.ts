@@ -12,7 +12,9 @@
  * against the graph at every build and registered at publish
  * (./graph-types.ts), and the only types a page may write. `csp.resourceDomains` are the only
  * places beyond `data:` and `blob:` the document may load an image, a font
- * or a media file from (§9). `wallet` is the Lightning wallet connection
+ * or a media file from (§9), and the only ones the host loads a picture
+ * from for the page (`useImages`, web/src/host-images.ts): the frame's own
+ * request carries no Referer, which a map's tile server asks for. `wallet` is the Lightning wallet connection
  * the app asks the person's host for (plans/app-payments.md §4,
  * specs/WALLET.md §5): a REQUEST the person grants or narrows in their host,
  * which nothing here grants. `permissions` is what the host's frame grants

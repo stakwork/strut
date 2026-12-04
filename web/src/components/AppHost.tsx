@@ -215,6 +215,9 @@ export function AppHost(props: {
         // wallet request is the person's to grant, on the native host's
         // sheet, never this host's.
         const permissions = !from && Array.isArray(info?.permissions) ? info.permissions : undefined;
+        // The hosts its pictures may come from: this page loads one when asked.
+        const declared = from ? undefined : (info as { resourceDomains?: unknown } | null)?.resourceDomains;
+        const resourceDomains = Array.isArray(declared) ? declared.filter((h): h is string => typeof h === "string") : undefined;
         // In a native host's web view (Peel), the version's wallet request,
         // for its wallet: read only there, and only an app that asks for one
         // is offered a wallet (specs/WALLET.md §1.1). A visitor's page too,
@@ -249,6 +252,7 @@ export function AppHost(props: {
           ...(app.peer ? { base: api.peerBase(app.peer) } : {}),
           ...(wallet ? { wallet } : {}),
           ...(permissions ? { permissions } : {}),
+          ...(resourceDomains?.length ? { resourceDomains } : {}),
           ...(props.page ? { page: props.page } : {}),
           // Channels as the signed-in viewer: a peer's app's are relayed to
           // the peer; a visitor's once they signed in.
