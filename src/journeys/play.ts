@@ -1,8 +1,9 @@
 /**
  * PLAY a journey (plans/app-journeys.md "How it runs" 3): its steps in
- * order, each through a `JourneyDriver` (./driver.ts: strut's app host in
- * the server's browser), with a frame after each for the walkthrough. Pure
- * over its deps, so the rules are tested without a browser:
+ * order, each through a `JourneyDriver` — strut's app host (./driver.ts) or
+ * a plain browser page (./web-driver.ts) — with a frame after each for the
+ * walkthrough. Pure over its deps, so the rules are tested without a
+ * browser:
  *
  * - The first step that does not hold ends the journey: `failed` says which
  *   step, what it expected and what was seen. Nothing after it runs.
@@ -10,8 +11,11 @@
  *   In `free` mode it is listed under `notJudged` and the journey goes on.
  * - A `tap` finds what it names or fails: a model never guesses what a
  *   step meant, so a journey passes only on what its file says.
+ * - A person with sign-in steps (`signIn`) is signed in once per play, the
+ *   first time a session of theirs opens; failing to is the step that
+ *   switched to them (step 0: the journey's own `as`).
  */
-import { atPath, openOf, personaName, stepLabel, type Journey, type JourneyStep, type Persona } from "./journey.js";
+import { atPath, personaName, stepLabel, type Journey, type JourneyStep, type Persona, type StepArg } from "./journey.js";
 
 export type JourneyMode = "free" | "full";
 
@@ -27,28 +31,42 @@ export interface Looked {
 export type TapTarget = string | { text?: string; selector?: string; near?: string; exact?: boolean };
 
 /** What playing a journey needs of the browser. Every method throws on a
- *  step that does not hold, with what it saw in the message. */
-export interface JourneyDriver {
+ *  step that does not hold, with what it saw in the message. `P` is a
+ *  persona as the target knows one: an actor on a throwaway strut
+ *  (`Persona`), or how a browser becomes someone (`WebPersona`). */
+export interface JourneyDriver<P = Persona> {
   /** Switch to `persona`'s session: the next `open` is theirs. */
-  as(persona: Persona & { name: string }): Promise<void>;
-  open(app: string, input?: Record<string, string>): Promise<void>;
+  as(persona: P & { name: string }): Promise<void>;
+  /** The current person's sign-in steps (`PlayDeps.signIn`) just ran:
+   *  keep what signed them in for their other sessions. */
+  signedIn?(): Promise<void>;
+  /** Open what an `open` step names, as written: an app (`openOf`) or a
+   *  path on a link (`webOpenOf`). */
+  open(target: StepArg<"open">): Promise<void>;
   tap(t: TapTarget): Promise<void>;
   fill(f: { label?: string; placeholder?: string; selector?: string; value: string }): Promise<void>;
   press(p: string | { key: string; selector?: string }): Promise<void>;
   wait(w: number | string | { text?: string; selector?: string; ms?: number }): Promise<void>;
   scroll(s: "down" | "up" | { selector?: string; dy?: number }): Promise<void>;
-  back(where: "app" | "host"): Promise<void>;
+  /** `app`: the app's own back arrow. `host`, or bare (null): the
+   *  driver's own Back — the host's, or a browser's history. */
+  back(where: "app" | "host" | null): Promise<void>;
   reload(): Promise<void>;
   network(mode: "offline" | "slow" | "normal"): Promise<void>;
   /** The fake camera hands over its next `n` photos (taps the host's shutter). */
-  shoot(n: number): Promise<void>;
+  shoot?(n: number): Promise<void>;
+  /** Put a fixture file in a file field. */
+  upload?(u: StepArg<"upload">): Promise<void>;
   /** The expectations not holding once `timeoutMs` ran out (empty: all hold). */
   expect(e: Expectations): Promise<string[]>;
   look(): Promise<Looked>;
 }
 
 export interface Expectations {
+  /** The app the host shows (app journeys). */
   app?: string;
+  /** Where the page is (web journeys): a glob, else a substring. */
+  url?: string;
   text?: string[];
   no_text?: string[];
   selector?: string[];
@@ -68,21 +86,31 @@ export interface JourneyModel {
   judge(q: { sentence: string; looked: Looked }): Promise<ModelAnswer<{ holds: boolean; why: string }>>;
 }
 
-export interface PlayDeps {
-  driver: JourneyDriver;
+/** On a check's answer: what the check said (a command's output), for a
+ *  failure's `seen`. Never read as one of its paths. */
+export const CHECK_SAID = Symbol("journey check said");
+
+export interface PlayDeps<P = Persona> {
+  driver: JourneyDriver<P>;
   mode: JourneyMode;
   /** Absent: no model here — a `judge` in full mode then fails saying so. */
   model?: JourneyModel;
-  /** Call a step or workflow on the throwaway strut (`check`). */
-  check(c: { step?: string; workflow?: string; config?: Record<string, unknown>; input?: Record<string, unknown> }): Promise<unknown>;
+  /** Answer a `check` — a step or workflow on the throwaway strut, a
+   *  command where a web app runs — as a value its `expect` reads by dot path. */
+  check(c: StepArg<"check">): Promise<unknown>;
   /** The persona a step names. */
-  persona(name: string): Persona | undefined;
+  persona(name: string): P | undefined;
+  /** The steps that sign `person` in, if any (a web persona's `sign_in`). */
+  signIn?(person: string): readonly JourneyStep[] | undefined;
+  /** A step as the driver gets it: its values filled in. Captions and
+   *  failures show it as written. */
+  resolve?(s: JourneyStep): JourneyStep;
   /** Take the walkthrough's frame of where the page is now. */
   frame(caption: string, step?: JourneyStep, failed?: string): Promise<void>;
 }
 
 export interface JourneyFailure {
-  /** 1-based, as a person counts the file's steps. */
+  /** 1-based, as a person counts the file's steps; 0 before the first. */
   step: number;
   verb: string;
   expected: string;
@@ -98,47 +126,74 @@ export interface Played {
   cost: number;
 }
 
+type Unmet = { expected: string; seen: string } | undefined;
+
 /** Play `j` to its end or its first failure. Never throws for the app's
  *  sake: only the instrument breaking (no browser) escapes. */
-export async function playJourney(j: Journey, deps: PlayDeps): Promise<Played> {
+export async function playJourney<P>(j: Journey, deps: PlayDeps<P>): Promise<Played> {
   const out: Played = { pass: true, notJudged: [], cost: 0 };
-  const { driver } = deps;
-  const fail = async (s: JourneyStep, expected: string, seen: string) => {
+  const signedIn = new Set<string>();
+  const fail = async (at: { step: number; verb: string; label: string; s?: JourneyStep }, expected: string, seen: string) => {
     out.pass = false;
-    out.failed = { step: s.index + 1, verb: s.verb, expected, seen };
-    await deps.frame(stepLabel(s), s, `${expected} — ${seen}`).catch(() => undefined);
+    out.failed = { step: at.step, verb: at.verb, expected, seen };
+    await deps.frame(at.label, at.s, `${expected} — ${seen}`).catch(() => undefined);
+    return out;
   };
-  await switchTo(j.as, deps);
+  const start = { step: 0, verb: "as", label: `as: ${j.as}` };
+  try {
+    const unmet = await switchTo(j.as, deps, signedIn, out);
+    if (unmet) return await fail(start, unmet.expected, unmet.seen);
+  } catch (err) {
+    return await fail(start, start.label, errorText(err));
+  }
   for (const s of j.steps) {
+    const at = { step: s.index + 1, verb: s.verb, label: stepLabel(s), s };
     try {
-      const failure = await playStep(s, deps, out);
-      if (failure) return await fail(s, failure.expected, failure.seen).then(() => out);
+      const unmet = await playStep(s, deps, out, signedIn);
+      if (unmet) return await fail(at, unmet.expected, unmet.seen);
     } catch (err) {
-      await fail(s, stepLabel(s), errorText(err));
-      return out;
+      return await fail(at, at.label, errorText(err));
     }
-    await deps.frame(stepLabel(s), s);
+    await deps.frame(at.label, s);
   }
   return out;
 }
 
-async function switchTo(as: string, deps: PlayDeps): Promise<void> {
-  const p = deps.persona(personaName(as));
+/** Switch to `as`'s session; the first time one of this person's opens in
+ *  this play, sign them in (a frame after each of those steps). */
+async function switchTo<P>(as: string, deps: PlayDeps<P>, signedIn: Set<string>, out: Played): Promise<Unmet> {
+  const person = personaName(as);
+  const p = deps.persona(person);
   if (!p) throw new Error(`no persona "${as}"`);
   await deps.driver.as({ ...p, name: as });
+  const steps = deps.signIn?.(person);
+  if (!steps?.length || signedIn.has(person)) return undefined;
+  signedIn.add(person);
+  for (const s of steps) {
+    const where = `${person} signs in (personas.yaml, sign_in step ${s.index + 1}: ${stepLabel(s)})`;
+    let unmet: Unmet;
+    try {
+      unmet = await playStep(s, deps, out, signedIn);
+    } catch (err) {
+      return { expected: where, seen: errorText(err) };
+    }
+    if (unmet) return { expected: `${where}: ${unmet.expected}`, seen: unmet.seen };
+    await deps.frame(`${person} signs in · ${stepLabel(s)}`, s);
+  }
+  await deps.driver.signedIn?.();
+  return undefined;
 }
 
 /** One step: undefined when it holds, else what failed. Throws when the
  *  driver could not do it (an element not there), which fails it too. */
-async function playStep(s: JourneyStep, deps: PlayDeps, out: Played): Promise<{ expected: string; seen: string } | undefined> {
+async function playStep<P>(written: JourneyStep, deps: PlayDeps<P>, out: Played, signedIn: Set<string>): Promise<Unmet> {
   const { driver } = deps;
+  const s = deps.resolve ? deps.resolve(written) : written;
   switch (s.verb) {
     case "as":
-      return void (await switchTo(s.arg, deps));
-    case "open": {
-      const o = openOf(s.arg);
-      return void (await driver.open(o.app, o.input));
-    }
+      return switchTo(s.arg, deps, signedIn, out);
+    case "open":
+      return void (await driver.open(s.arg));
     case "tap":
       return void (await driver.tap(s.arg));
     case "fill":
@@ -150,13 +205,17 @@ async function playStep(s: JourneyStep, deps: PlayDeps, out: Played): Promise<{ 
     case "scroll":
       return void (await driver.scroll(s.arg));
     case "back":
-      return void (await driver.back(s.arg ?? "host"));
+      return void (await driver.back(s.arg));
     case "reload":
       return void (await driver.reload());
     case "network":
       return void (await driver.network(s.arg));
     case "shoot":
+      if (!driver.shoot) throw new Error("this browser has no camera to shoot with");
       return void (await driver.shoot(s.arg));
+    case "upload":
+      if (!driver.upload) throw new Error("this browser has no file to upload");
+      return void (await driver.upload(s.arg));
     case "expect": {
       const missing = await driver.expect(s.arg);
       if (!missing.length) return undefined;
@@ -167,9 +226,10 @@ async function playStep(s: JourneyStep, deps: PlayDeps, out: Played): Promise<{ 
       const got = await deps.check(s.arg);
       const wrong = Object.entries(s.arg.expect).filter(([path, want]) => !sameValue(atPath(got, path), want));
       if (!wrong.length) return undefined;
+      const said = got && typeof got === "object" ? (got as { [CHECK_SAID]?: string })[CHECK_SAID] : undefined;
       return {
         expected: wrong.map(([path, want]) => `${path} = ${JSON.stringify(want)}`).join("; "),
-        seen: wrong.map(([path]) => `${path} = ${JSON.stringify(atPath(got, path)) ?? "nothing"}`).join("; "),
+        seen: wrong.map(([path]) => `${path} = ${JSON.stringify(atPath(got, path)) ?? "nothing"}`).join("; ") + (said ? ` — it said: ${said}` : ""),
       };
     }
     case "judge": {
@@ -197,6 +257,6 @@ function seenOf(l: Looked | undefined): string {
   return `${l.app ? `${l.app}: ` : ""}${words.length > 300 ? `${words.slice(0, 300)}…` : words || "(no text)"}`;
 }
 
-function errorText(err: unknown): string {
+export function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).split("\n")[0]!.slice(0, 500);
 }
