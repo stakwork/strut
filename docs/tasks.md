@@ -306,7 +306,36 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   cancelled first. What a template looks like, and what is left out (a
   reward the creator sets, the creator's own review, tasks by place,
   answers shown as they arrive), is in the plan and docs/public.md
-  (`src/public-runs.ts`).
+  (`src/public-runs.ts`). On an OWNER's type (below) a paid public run asks
+  only when the owner opted the type in (`publicRuns`), and pays from its
+  own credit, never the owner's account.
+- **Task owners** (`plans/task-owners.md`; `src/payments/accounts.ts`,
+  `payerFor`, `setAside`, `releaseUnneeded` and the owner's door in
+  tasks.ts, `src/steps/lib/owner/`; task-owners.test.ts,
+  task-owner-access.test.ts, owner-door.test.ts, accounts.test.ts). A type
+  may name an OWNER (`TaskType.owner`, null the house): an id with an
+  account in the ledger, in msat, and MEMBERS who act for it
+  (`owner_members`, `admin` or `member`). WHO PAYS a task is decided once,
+  when it is made: a paid public run's credit, else the type's owner, else
+  the house — and the task keeps it (`TaskRecord.payer`). For an owner,
+  `ensure` sets the pay of every answer the task may ask aside from its
+  account in one ledger transaction with the type's `budgetSats`, or
+  refuses (`insufficient_funds:`, `limit_reached:`) before anything is made;
+  `book` writes the worker's earning and the owner's charge in one ledger
+  transaction (`pay({ owner })`), the hold first; what an ended task no
+  longer needs is released when it leaves `open`, after a booking, after a
+  rejection of a type that pays on OK, and by the sweep; a take-back
+  refunds it (`takeBack`), a restore charges it again; an adjustment on the
+  type is charged to the owner or refused. Only the owner's members' runs
+  (the run's principal) and admins' (`adminRun`) make its tasks. Its
+  members reach its types, tasks, files, numbers, money and grants through
+  the OWNER's door — `owner/*` steps, `worker: true`, on an app page's own
+  call, every call checking the viewer is a member — with workers as
+  pseudonyms. Its save keeps what an admin set, and refuses what would make
+  a task ask more answers than it set aside pay for (pay, `copies`); admins open accounts, credit them by hand, take Lightning
+  deposits for them and name members through `/tasks/owners…` and the
+  `staff/*owner*` steps. The books count what owners hold beside what
+  workers are owed.
 - **Taking a task again** (`retake` on the type; `OPEN_TO` and `HAND_OUT`
   in `task-store-sqlite.ts`, `open_` and `takeable` in the memory store;
   asked for 2026-12-03, when a worker who put an errand down could not get
@@ -754,7 +783,11 @@ the WORKER's door to the task store (plans/human-steps.md §5.1), thin over `ctx
 
 ### `src/steps/lib/staff/`
 
-the STAFF's door to the task store (plans/human-steps.md §9.3; specs/API.md §14.15), for an admin's page alone (the Workers app; strut's own admin pages): each step is one `/tasks…` route made in process in the viewer's name through `ctx.services.staffAdmin` (createStrut's `staffAdminDoor`, `inProcessDoor` over `STAFF_ROUTES`: no other path), which the app door hands to the bag of ONE call — a first-party page's shown to an admin (src/apps/tools.ts `adminBag`, which also leaves the deployment's `onRunEvent` out) — and to nothing else; `_door.ts` `staffCall` refuses without it (`../_admin-door.ts` `adminDoorOf`, the check `earnings/*` shares) and throws a route's refusal with its `code` first. staff/stats, types, save-type, delete-type, round-items and send-round (Send a round: `GET`/`POST /tasks/types/:name/round`), type-workflows (the editor's When there is work: `GET /tasks/workflows?type=`, the rounds deps' `workflowsFor`), workers, worker, set-worker, grant, revoke, tasks (with `review`, the review queue, and `group`), task, file, take-back (5a), review (§9.6: `PUT /tasks/:id/review`), groups (`GET /tasks/groups`) and review-group (`POST /tasks/groups/review`) for the Groups tab, tests, test, save-test (a new test, or with `id` a change before it is served), test-file (base64 bytes, sent raw), test-from-task, retire-test (item 4), and item 5b's payouts (§8.2): staff/payouts (`GET /tasks/payouts`), staff/save-payouts (`PUT /tasks/payouts/settings`), staff/payout-read and staff/payout-resolve (`POST /tasks/payouts/:key/read` and `…/resolve`) — the Workers app grants them with its Payouts tab (item 5b's PR 3); staff/save-payouts takes `inviteSats` too. §5.8's invites: staff/invite { sats?, type? } (`POST /tasks/invites`; `effect: "write"` — the wallet pays the mixer; adds `qrSvg`, the link as a QR code, as staff/types' share), staff/invites {} (`GET /tasks/invites`), staff/tasks-online {} (`POST /tasks/online`, Tasks into the public view) and staff/cancel-invite { code } (`POST /tasks/invites/:code/cancel`), for the Invite a worker panel and the Workers tab's list. A route's in-process request is `http://strut.invalid`, so the invite routes take the base the share links use (`lastBase`, where the page's own request came, with any mount path). The ones that write an expected answer list `expected` in `redact`; none is kept as a run (`keptFromApp`). `effect` read or write, as their routes
+the STAFF's door to the task store (plans/human-steps.md §9.3; specs/API.md §14.15), for an admin's page alone (the Workers app; strut's own admin pages): each step is one `/tasks…` route made in process in the viewer's name through `ctx.services.staffAdmin` (createStrut's `staffAdminDoor`, `inProcessDoor` over `STAFF_ROUTES`: no other path), which the app door hands to the bag of ONE call — a first-party page's shown to an admin (src/apps/tools.ts `adminBag`, which also leaves the deployment's `onRunEvent` out) — and to nothing else; `_door.ts` `staffCall` refuses without it (`../_admin-door.ts` `adminDoorOf`, the check `earnings/*` shares) and throws a route's refusal with its `code` first. staff/stats, types, save-type, delete-type, round-items and send-round (Send a round: `GET`/`POST /tasks/types/:name/round`), type-workflows (the editor's When there is work: `GET /tasks/workflows?type=`, the rounds deps' `workflowsFor`), workers, worker, set-worker, grant, revoke, tasks (with `review`, the review queue, and `group`), task, file, take-back (5a), review (§9.6: `PUT /tasks/:id/review`), groups (`GET /tasks/groups`) and review-group (`POST /tasks/groups/review`) for the Groups tab, tests, test, save-test (a new test, or with `id` a change before it is served), test-file (base64 bytes, sent raw), test-from-task, retire-test (item 4), and item 5b's payouts (§8.2): staff/payouts (`GET /tasks/payouts`), staff/save-payouts (`PUT /tasks/payouts/settings`), staff/payout-read and staff/payout-resolve (`POST /tasks/payouts/:key/read` and `…/resolve`) — the Workers app grants them with its Payouts tab (item 5b's PR 3); staff/save-payouts takes `inviteSats` too. Owners (plans/task-owners.md): staff/owners, owner, open-owner, owner-credit, owner-deposit, owner-deposit-read (`/tasks/owners…`), and staff/owner-members, set-owner-member, remove-owner-member (`/tasks/owners/:owner/members…`); staff/save-type takes `owner` and `publicRuns`. §5.8's invites: staff/invite { sats?, type? } (`POST /tasks/invites`; `effect: "write"` — the wallet pays the mixer; adds `qrSvg`, the link as a QR code, as staff/types' share), staff/invites {} (`GET /tasks/invites`), staff/tasks-online {} (`POST /tasks/online`, Tasks into the public view) and staff/cancel-invite { code } (`POST /tasks/invites/:code/cancel`), for the Invite a worker panel and the Workers tab's list. A route's in-process request is `http://strut.invalid`, so the invite routes take the base the share links use (`lastBase`, where the page's own request came, with any mount path). The ones that write an expected answer list `expected` in `redact`; none is kept as a run (`keptFromApp`). `effect` read or write, as their routes
+
+### `src/steps/lib/owner/`
+
+an OWNER's door to the task store (plans/task-owners.md, part 2), for an app opened by one of an owner's members: each step decides from its own caller (`ctx.actor`, the page's viewer), runs only as an app page's own call (`_shared.ts` `ownerCall`), is `worker: true`, and reaches `TasksService.owner` on its own call's bag (`OWNER_TASKS`, beside the worker's calls in createStrut's `workerServicesOf`), never the shared bag. owner/mine, account, deposit, deposit-read, types, save-type (`_type.ts`: the fields an owner's door saves, `.strict()`), tasks, task, file, report, workers, grant, revoke, members, set-member, remove-member. The task store checks membership on every call and answers for that owner alone.
 
 ### `src/steps/lib/grade/`
 

@@ -125,7 +125,7 @@
 import type { Context, Hono } from "hono";
 import { TASK_STATUSES, VERDICTS, type GroupStatus, type TaskStatus, type Verdict } from "./task-store.js";
 import { WORKER_STATUSES, type WorkerStatus } from "./worker-store.js";
-import { TaskError, type PayOn, type TaskErrorCode, type TaskTypeInput, type TasksCapability, type TasksService } from "./tasks.js";
+import { TaskError, type OwnerRole, type PayOn, type TaskErrorCode, type TaskTypeInput, type TasksCapability, type TasksService } from "./tasks.js";
 import { TEST_FILE_MAX_BYTES } from "./test-files.js";
 import { PAYOUT_STATES, type PayoutState } from "../payments/ledger.js";
 import { PayoutError, type PayoutErrorCode, type Payouts } from "../payments/payouts.js";
@@ -391,6 +391,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["onGroupSubmit"] !== undefined ? { onGroupSubmit: b["onGroupSubmit"] as { workflow: string } | null } : {}),
         ...(b["check"] !== undefined ? { check: b["check"] as { step: string; config?: Record<string, unknown> } | null } : {}),
         ...(b["owner"] !== undefined ? { owner: b["owner"] as string | null } : {}),
+        ...(b["publicRuns"] !== undefined ? { publicRuns: b["publicRuns"] as boolean } : {}),
       };
       // Every field a type takes is read here: one added to TaskTypeInput and not here fails to compile.
       type Missed = Exclude<keyof TaskTypeInput, keyof typeof input>;
@@ -627,6 +628,16 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
       return o.credit({ owner: c.req.param("owner"), kind: b["kind"] as "deposit" | "adjustment", sats: b["sats"] as number, ...(b["key"] !== undefined ? { key: b["key"] as string } : {}), ...(b["why"] !== undefined ? { why: b["why"] as string } : {}) }, (await by(c)).by);
     }),
   );
+  // Who acts for an owner (part 2): admins here; an owner's own admins on its door.
+  app.get("/tasks/owners/:owner/members", (c) => ownersAnswer(c, async (o) => ({ members: await o.members(c.req.param("owner")) })));
+  app.put("/tasks/owners/:owner/members/:actor", (c) =>
+    ownersAnswer(c, async (o) => {
+      const b = await body(c);
+      for (const k of Object.keys(b)) if (k !== "role") throw new TaskError("bad_request", `a member is its role alone, not ${k}`);
+      return { member: await o.setMember(c.req.param("owner"), c.req.param("actor"), b["role"] as OwnerRole, (await by(c)).by) };
+    }),
+  );
+  app.delete("/tasks/owners/:owner/members/:actor", (c) => ownersAnswer(c, async (o) => o.removeMember(c.req.param("owner"), c.req.param("actor"))));
   /** A deposit's answer as the earnings routes give one, its time in ISO. */
   const depositView = (a: DepositAnswer) => {
     const { deposit, ...rest } = a;

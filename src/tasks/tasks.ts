@@ -78,7 +78,7 @@
  * Nothing is made until something is asked of it: no file on a strut that
  * never runs a `human` step, and a staff READ on such a strut answers empty.
  */
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { runLineage, type RunControl } from "../run-control.js";
 import type { TaskDb } from "./db.js";
@@ -87,6 +87,7 @@ import type { RunAttachment } from "../core.js";
 import { generateRunId } from "../store.js";
 import { LedgerError, ZERO_BALANCE, type Earning, type Adjustment, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
 import { ownerProblem, type Account, type AccountEntry } from "../payments/accounts.js";
+import type { DepositAnswer, Deposits } from "../payments/deposits.js";
 import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
 import {
@@ -139,9 +140,12 @@ import {
   type TestRecord,
   type TestRules,
   type LimitRule,
+  type OwnerMember,
+  type OwnerRole,
+  OWNER_ROLES,
 } from "./task-store.js";
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
-import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
+import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, DEFAULT_COPIES_RULE, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
 import { answerAttachments, attachmentRuleOf, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
 import { levelOf, type Level } from "./levels.js";
@@ -150,6 +154,8 @@ import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant,
 
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
+export type { OwnerMember, OwnerRole } from "./task-store.js";
+export { OWNER_ROLES } from "./task-store.js";
 export type { CopiesRule, GradeResult, GradeRule, GroupStatus, NonStaffGroupStatus, OnGroupSubmitRule, Lease, PayOn, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
 export type { Adjustment, PayeeBalance } from "../payments/ledger.js";
 export type { AttachmentRule } from "./answer-files.js";
@@ -371,6 +377,10 @@ export interface EnsureOptions {
   /** The run asking: refused where the deps' `refusal` says (a run that
    *  may not ask a person, plans/human-steps.md §3). */
   control?: RunControl;
+  /** Who the run asking is billed to (`StepContext.principal`): on an
+   *  owner's type, one of the owner's members, unless the run is an
+   *  admin's (plans/task-owners.md). */
+  principal?: string;
   /** Called once, and only when the task is MADE: the `files` entries as
    *  the task keeps them — each pattern expanded, each path checked on disk
    *  (src/tasks/files.ts). A task made already keeps the list it was made
@@ -455,6 +465,62 @@ export interface TaskTypeInput {
    *  account is open here, which pays for its tasks. Left out, it keeps
    *  what the type had, as `starter` does; null: the house's. */
   owner?: string | null;
+  /** An owner's type a paid public run may ask too (`TaskType.publicRuns`).
+   *  Left out, it keeps what the type had, as `starter` does. */
+  publicRuns?: boolean;
+}
+
+/** A type as an owner's door saves it (plans/task-owners.md): what an admin
+ *  alone sets is not among its fields. */
+export type OwnerTypeInput = Omit<TaskTypeInput, "owner" | "starter" | "standing" | "round" | "onGroupSubmit" | "check">;
+/** The fields an owner's door refuses, an admin's alone: who owns a type, a
+ *  starter, a workflow a type launches, a check billed to the server. */
+export const OWNER_DOOR_REFUSED = ["owner", "starter", "standing", "round", "onGroupSubmit", "check"] as const;
+
+/** A worker as an owner's door shows them: a pseudonym of their own on that
+ *  owner's door (never their actor, name or address), their level, and the
+ *  owner's types they hold a live grant of. */
+export interface OwnerWorker {
+  worker: string;
+  level: number;
+  grants: string[];
+}
+
+/** An OWNER's door (plans/task-owners.md): what an app opened by one of an
+ *  owner's members calls, as that member — the page's viewer, `actor`,
+ *  never a field a page writes — for that owner alone. Every call checks
+ *  the actor is a member (an `admin` of it, to change its members); every
+ *  read is the owner's types', tasks' and money's alone, with workers as
+ *  pseudonyms. Suspending and banning workers, payouts and the house's
+ *  types stay an admin's. */
+export interface OwnerTasksCapability {
+  /** The owners `actor` acts for, each with its role and account. */
+  mine(actor: string): Promise<Array<{ owner: OwnerView; role: OwnerRole }>>;
+  /** Its account and entries, newest first. */
+  account(actor: string, owner: string, o?: { before?: number; limit?: number }): Promise<{ owner: OwnerView; entries: AccountEntry[] }>;
+  /** An invoice into the server's wallet that credits the account once it
+   *  settles, and its read. */
+  deposit(actor: string, owner: string, sats: number): Promise<DepositAnswer>;
+  depositRead(actor: string, owner: string, paymentHash: string): Promise<DepositAnswer>;
+  types(actor: string, owner: string): Promise<Array<Omit<TaskType, "changedBy">>>;
+  /** Saves `<owner>/<name>` whole (a bare name is prefixed): owned by
+   *  `owner`, drawn by one of the shared worker apps, its graders and
+   *  comparators `equal`. A new paid type is invite-only; pay and who takes
+   *  it, once a type exists, are an admin's to change. */
+  saveType(actor: string, owner: string, name: string, input: OwnerTypeInput): Promise<TaskType>;
+  tasks(actor: string, owner: string, q?: { type?: string; status?: TaskListQuery["status"]; group?: string; review?: TaskListQuery["review"]; before?: number; limit?: number }): Promise<TaskView[]>;
+  task(actor: string, owner: string, id: string): Promise<TaskView>;
+  file(actor: string, owner: string, id: string, path: string): Promise<RunFile>;
+  /** Its types' numbers (`numbers`), workers as pseudonyms. */
+  report(actor: string, owner: string, q?: { type?: string; days?: number }): Promise<TypeNumbers[]>;
+  /** The server's workers who may be granted its types: active ones. */
+  workers(actor: string, owner: string): Promise<OwnerWorker[]>;
+  grant(actor: string, owner: string, worker: string, type: string): Promise<OwnerWorker>;
+  revoke(actor: string, owner: string, worker: string, type: string, why?: string): Promise<OwnerWorker>;
+  members(actor: string, owner: string): Promise<OwnerMember[]>;
+  /** An owner's admin's alone. */
+  setMember(actor: string, owner: string, member: string, role: OwnerRole): Promise<OwnerMember>;
+  removeMember(actor: string, owner: string, member: string): Promise<{ removed: boolean }>;
 }
 
 /** An owner as staff read it: its account, and the task types it owns. */
@@ -475,6 +541,10 @@ export interface OwnersService {
    *  person's correction (an `adjustment`, + or −; a − never takes more
    *  than is free). `key` makes a retry write it once. */
   credit(o: { owner: string; kind: "deposit" | "adjustment"; sats: number; key?: string; why?: string }, by?: string): Promise<{ owner: OwnerView; entry: AccountEntry; existing: boolean }>;
+  /** Who acts for an owner, with what role (part 2). */
+  members(owner: string): Promise<OwnerMember[]>;
+  setMember(owner: string, actor: string, role: OwnerRole, by?: string): Promise<OwnerMember>;
+  removeMember(owner: string, actor: string): Promise<{ removed: boolean }>;
 }
 
 /** §5.7: what a standing type's pick-up is made of — its workflow's first
@@ -1092,6 +1162,9 @@ export interface TasksService {
   /** The owners and their accounts (plans/task-owners.md): an admin's
    *  (`/tasks/owners…`); never on a capability. */
   owners: OwnersService;
+  /** Frozen: an owner's door, for its members' app pages
+   *  (`ownerServices`), never the shared bag. */
+  owner: OwnerTasksCapability;
   /** §7.1: the staff's tests, for the test routes alone. */
   tests: TestAuthoring;
   /** §7.9: every test instance graded. Returns the unsubscribe. */
@@ -1204,6 +1277,15 @@ export interface TasksDeps {
     paid(control: RunControl | undefined): boolean;
     fund(control: RunControl | undefined, usd: number): Promise<string | undefined>;
   };
+  /** Whether the run `control` belongs to is an ADMIN's (plans/task-owners.md):
+   *  it may make tasks of any owner's types. Left out: none is. */
+  adminRun?(control: RunControl | undefined): Promise<boolean>;
+  /** The apps an owner's type may be drawn by: the shared worker apps.
+   *  Left out: none, and an owner's door saves no type. */
+  workerApps?(): Promise<string[]>;
+  /** An owner's deposit invoice (src/payments/deposits.ts). Left out: an
+   *  owner's door takes no deposit. */
+  deposits?: Pick<Deposits, "ask" | "read">;
   /** Whether a store is on file already, so a read or the timer opens one
    *  only then. Left out: never (memory). */
   exists?(): boolean;
@@ -2096,6 +2178,16 @@ export function createTasks(deps: TasksDeps): TasksService {
       const kind = await s.tasks.type(type);
       if (!kind) throw new TaskError("unknown_type", `no task type ${type} here; an admin adds it`);
       if (!kind.enabled) throw new TaskError("type_disabled", `task type ${type} is turned off`);
+      // An owner's type (plans/task-owners.md): only its own members' runs,
+      // or an admin's, make its tasks — or a paid public run, where its
+      // owner opened the type to them.
+      if (kind.owner) {
+        if (deps.funds?.paid(o.control)) {
+          if (!kind.publicRuns) throw new TaskError("refused", `task type ${type} is ${kind.owner}'s, and it is not open to paid public runs (publicRuns)`);
+        } else if (!(await actsFor(s, o, kind.owner))) {
+          throw new TaskError("refused", `task type ${type} is ${kind.owner}'s: only a run of one of its members, or an admin's, makes its tasks`);
+        }
+      }
       // §7.6: each copy is paid work, so how many a step may ask is the
       // type's, an admin's.
       const max = kind.copies?.max ?? 1;
@@ -2703,6 +2795,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (pick && tests) throw new TaskError("bad_request", "a task type whose workers pick their task (pick) has no tests: a test is served in place of a task, and a list would show which tasks are not tests");
       const changedBy = by ?? existed?.changedBy;
       const owner = await ownerOk(input.owner, existed?.owner);
+      if (input.publicRuns !== undefined && typeof input.publicRuns !== "boolean") throw new TaskError("bad_request", "publicRuns is true or false");
+      const publicRuns = input.publicRuns ?? existed?.publicRuns ?? false;
       // Ruling 12: whether a paid open type qualifies newcomers is the
       // admin's; nothing here refuses one for want of tests.
       const saved = await s.tasks.putType({
@@ -2731,6 +2825,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(onGroupSubmit ? { onGroupSubmit } : {}),
         ...(check ? { check } : {}),
         ...(owner ? { owner } : {}),
+        ...(publicRuns ? { publicRuns } : {}),
         changedAt: now(),
         // A save that names nobody (a script's, on the API key alone) keeps
         // the last person who saved it: they still pay for its graders.
@@ -3198,6 +3293,236 @@ export function createTasks(deps: TasksDeps): TasksService {
       const r = await ledger.accountCredit({ owner: o.owner, kind: o.kind, msat, key: o.key === undefined ? randomId() : need("key", o.key), ...(by ? { actor: by } : {}), ...(why ? { why } : {}), at: now() });
       if (!r.ok) throw new TaskError("insufficient_funds", `${o.owner}'s account has ${r.account.freeMsat / 1000} sats free; the adjustment takes ${-msat / 1000}`);
       return { owner: (await ownerViews([r.account]))[0]!, entry: r.entry, existing: r.existing };
+    },
+    async members(owner) {
+      await accountOrThrow(owner);
+      const s = await storesIfAny();
+      return s ? s.tasks.members(owner) : [];
+    },
+    async setMember(owner, actor, role, by) {
+      await accountOrThrow(owner);
+      actorOk(actor);
+      if (!OWNER_ROLES.includes(role)) throw new TaskError("bad_request", `role is ${OWNER_ROLES.join(" or ")}`);
+      return (await stores()).tasks.putMember({ owner, actor, role, at: now(), ...(by ? { by } : {}) });
+    },
+    async removeMember(owner, actor) {
+      await accountOrThrow(owner);
+      const s = await storesIfAny();
+      return { removed: s ? await s.tasks.removeMember(owner, actor) : false };
+    },
+  };
+
+  // ── an owner's door (plans/task-owners.md, part 2) ─────────────────────
+  /** Whether the run asking may make tasks of `owner`'s types: its
+   *  principal is one of the owner's members, or the run is an admin's. */
+  const actsFor = async (s: TaskStores, o: EnsureOptions, owner: string): Promise<boolean> => {
+    if (o.principal && (await s.tasks.membershipsOf(o.principal)).some((m) => m.owner === owner)) return true;
+    return (await deps.adminRun?.(o.control)) === true;
+  };
+  /** `actor`'s membership of `owner` (an admin's, with `admin`), or refused. */
+  const memberOf = async (actor: string, owner: string, role?: OwnerRole): Promise<{ s: TaskStores; member: OwnerMember }> => {
+    actorOk(actor);
+    if (typeof owner !== "string" || ownerProblem(owner)) throw new TaskError("bad_request", "owner is an owner's id");
+    const s = await storesIfAny();
+    const member = s ? (await s.tasks.membershipsOf(actor)).find((m) => m.owner === owner) : undefined;
+    if (!s || !member) throw new TaskError("refused", `you do not act for ${owner}`);
+    if (role === "admin" && member.role !== "admin") throw new TaskError("refused", `only ${owner}'s admins change who acts for it`);
+    return { s, member };
+  };
+  /** A worker's pseudonym on `owner`'s door: keyed by the store's salt, so
+   *  it says nothing of their actor, and differs from owner to owner. */
+  const pseudonymOf = (salt: string, owner: string, actor: string) => `w-${createHmac("sha256", salt).update(`${owner}\0${actor}`).digest("hex").slice(0, 16)}`;
+  /** A task as an owner reads it: its workers as pseudonyms, and no staff
+   *  actor (who reviewed, who took an earning back). */
+  const ownerTaskView = (t: TaskView, alias: (actor: string) => string): TaskView => {
+    const { by, servedTo: _s, test: _t, ...rest } = t;
+    return {
+      ...rest,
+      ...(by ? { by: alias(by) } : {}),
+      leases: t.leases.map((l) => {
+        const { earning, review, ...lease } = l;
+        const { takenBackBy: _b, ...e } = earning ?? ({} as LeaseEarning);
+        const { by: _r, ...v } = review ?? ({} as LeaseReview);
+        return { ...lease, worker: alias(l.worker), ...(earning ? { earning: e as LeaseEarning } : {}), ...(review ? { review: v as LeaseReview } : {}) };
+      }),
+    };
+  };
+  /** The owner's own type, or refused as if there were none. */
+  const ownedType = async (s: TaskStores, owner: string, name: string): Promise<TaskType> => {
+    const kind = typeof name === "string" ? await s.tasks.type(name) : undefined;
+    if (!kind || kind.owner !== owner) throw new TaskError("unknown_type", `no task type ${name} of ${owner}'s`);
+    return kind;
+  };
+  const ownedTask = async (s: TaskStores, owner: string, id: string): Promise<TaskView> => {
+    const t = typeof id === "string" ? await capability.task(id) : undefined;
+    const kind = t && t.test === undefined ? await s.tasks.type(t.type) : undefined;
+    if (!t || kind?.owner !== owner) throw new TaskError("unknown_task", `no task ${id} of ${owner}'s`);
+    return t;
+  };
+  /** The active workers, each by their pseudonym on `owner`'s door. */
+  const ownerWorkers = async (s: TaskStores, owner: string): Promise<Array<{ record: WorkerRecord; view: OwnerWorker }>> => {
+    const [salt, list, types] = await Promise.all([s.tasks.salt(), s.workers.list({ status: "active" }), s.tasks.types()]);
+    const owned = new Set(types.filter((k) => k.owner === owner).map((k) => k.name));
+    const ledger = list.length ? await deps.ledgerIfAny?.() : null;
+    return Promise.all(
+      list.map(async (w) => ({
+        record: w,
+        view: {
+          worker: pseudonymOf(salt, owner, w.actor),
+          level: levelOf(Math.floor((ledger ? await ledger.payeeEarned(w.actor) : 0) / 1000)).level,
+          grants: liveGrants(w).filter((g) => owned.has(g)),
+        },
+      })),
+    );
+  };
+  const workerByAlias = async (s: TaskStores, owner: string, worker: string) => {
+    const found = (await ownerWorkers(s, owner)).find((w) => w.view.worker === worker);
+    if (!found) throw new TaskError("unknown_worker", `no worker ${worker} here`);
+    return found;
+  };
+  /** A grader or comparator an owner's type may name: `equal` alone, since
+   *  a step's model calls are billed to the server. */
+  const equalOnly = (input: OwnerTypeInput) => {
+    const grade = (input.tests as { grade?: unknown } | null | undefined)?.grade;
+    const compare = (input.copies as { compare?: unknown } | null | undefined)?.compare;
+    if ((grade !== undefined && grade !== "equal") || (compare !== undefined && compare !== "equal")) {
+      throw new TaskError("refused", "an owner's type grades and compares answers by equal: a step grader is billed to the server, so an admin sets one");
+    }
+  };
+  /** How many workers a disagreement may ask in all under a copies rule:
+   *  its `max` when it asks one more, else none past the task's own. */
+  const moreUpTo = (rule: Partial<CopiesRule> | null | undefined): number =>
+    rule && (rule.onDisagree ?? DEFAULT_COPIES_RULE.onDisagree) === "more" ? (rule.max ?? DEFAULT_COPIES_RULE.max) : 0;
+  const ownerDoor: OwnerTasksCapability = {
+    async mine(actor) {
+      actorOk(actor);
+      const s = await storesIfAny();
+      const mine = s ? await s.tasks.membershipsOf(actor) : [];
+      const ledger = mine.length ? await deps.ledgerIfAny?.() : null;
+      const accounts = ledger ? (await Promise.all(mine.map((m) => ledger.account(m.owner)))).filter((a): a is Account => !!a) : [];
+      const views = new Map((await ownerViews(accounts)).map((v) => [v.owner, v]));
+      return mine.filter((m) => views.has(m.owner)).map((m) => ({ owner: views.get(m.owner)!, role: m.role }));
+    },
+    async account(actor, owner, o = {}) {
+      await memberOf(actor, owner);
+      return owners.get(owner, o);
+    },
+    async deposit(actor, owner, sats) {
+      await memberOf(actor, owner);
+      await accountOrThrow(owner);
+      if (!deps.deposits) throw new TaskError("refused", "this server takes no deposits for owners");
+      return deps.deposits.ask({ sats, owner, actor });
+    },
+    async depositRead(actor, owner, paymentHash) {
+      await memberOf(actor, owner);
+      if (!deps.deposits) throw new TaskError("refused", "this server takes no deposits for owners");
+      if (typeof paymentHash !== "string" || !/^[0-9a-f]{64}$/i.test(paymentHash)) throw new TaskError("bad_request", "paymentHash is 64 hex characters");
+      const a = await deps.deposits.read(paymentHash.toLowerCase());
+      if ((a.owner ?? a.deposit?.owner) !== owner) throw new TaskError("unknown_owner", `deposit ${paymentHash} is not ${owner}'s`);
+      return a;
+    },
+    async types(actor, owner) {
+      const { s } = await memberOf(actor, owner);
+      return (await s.tasks.types()).filter((k) => k.owner === owner).map(({ changedBy: _c, ...k }) => k);
+    },
+    async saveType(actor, owner, name, input) {
+      await memberOf(actor, owner);
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "a type is { app, answer, … }");
+      for (const k of OWNER_DOOR_REFUSED) {
+        if ((input as Record<string, unknown>)[k] !== undefined && (input as Record<string, unknown>)[k] !== null) throw new TaskError("refused", `${k} is an admin's to set on a task type`);
+      }
+      if (typeof name !== "string" || !name) throw new TaskError("bad_request", "a task type's name is required");
+      const full = name.startsWith(`${owner}/`) ? name : `${owner}/${name}`;
+      const apps = (await deps.workerApps?.()) ?? [];
+      if (!apps.includes(input.app)) throw new TaskError("refused", `an owner's type is drawn by one of the shared worker apps (${apps.join(", ") || "none here"}), not ${input.app}`);
+      equalOnly(input);
+      const s = await stores();
+      const existed = await s.tasks.type(full);
+      if (existed && existed.owner !== owner) throw new TaskError("refused", `task type ${full} is not ${owner}'s`);
+      const open = input.open ?? true;
+      const pay = input.paySats ?? 0;
+      if (existed) {
+        // Pay and who takes it reach workers: an admin changes them.
+        if (pay !== (existed.paySats ?? 0)) throw new TaskError("refused", `the pay of ${full} is an admin's to change, on a card (task/set-type)`);
+        if (open !== existed.open) throw new TaskError("refused", `who takes ${full} (open) is an admin's to change, on a card (task/set-type)`);
+        // A task sets aside pay for the most answers its type could ask when
+        // it was made (`mostAnswers`); a disagreement asking past that would
+        // be the house's to pay, so asking more is an admin's to change.
+        if (moreUpTo(input.copies) > moreUpTo(existed.copies)) {
+          throw new TaskError("refused", `asking more workers of ${full} when answers disagree (copies.max, copies.onDisagree) is an admin's to change, on a card (task/set-type)`);
+        }
+      } else if (open && pay > 0) {
+        throw new TaskError("refused", "a new paid type is invite-only (open: false): a paid type open to every worker needs its tests ready first, which an admin makes");
+      }
+      // The type is saved whole, and the door sends none of what an admin
+      // alone sets: it keeps what the type has.
+      const kept = existed ? { standing: existed.standing, round: existed.round, onGroupSubmit: existed.onGroupSubmit, check: existed.check } : {};
+      return capability.setType(full, { ...input, ...kept, owner }, actor, { holders: [actor] });
+    },
+    async tasks(actor, owner, q = {}) {
+      const { s } = await memberOf(actor, owner);
+      const types = q.type !== undefined ? [(await ownedType(s, owner, q.type)).name] : (await s.tasks.types()).filter((k) => k.owner === owner).map((k) => k.name);
+      const limit = q.limit ?? 100;
+      const pages = await Promise.all(
+        types.map((type) =>
+          capability.list({ type, test: false, limit, ...(q.status ? { status: q.status } : {}), ...(q.group ? { group: q.group } : {}), ...(q.review ? { review: q.review } : {}), ...(q.before ? { before: q.before } : {}) }),
+        ),
+      );
+      const salt = await s.tasks.salt();
+      return pages
+        .flat()
+        .sort((a, b) => b.seq - a.seq)
+        .slice(0, limit)
+        .map((t) => ownerTaskView(t, (w) => pseudonymOf(salt, owner, w)));
+    },
+    async task(actor, owner, id) {
+      const { s } = await memberOf(actor, owner);
+      const salt = await s.tasks.salt();
+      return ownerTaskView(await ownedTask(s, owner, id), (w) => pseudonymOf(salt, owner, w));
+    },
+    async file(actor, owner, id, path) {
+      const { s } = await memberOf(actor, owner);
+      await ownedTask(s, owner, id);
+      return capability.taskFile(id, path);
+    },
+    async report(actor, owner, q = {}) {
+      const { s } = await memberOf(actor, owner);
+      if (q.type !== undefined) await ownedType(s, owner, q.type);
+      const owned = new Set((await s.tasks.types()).filter((k) => k.owner === owner).map((k) => k.name));
+      const salt = await s.tasks.salt();
+      const rows = await capability.numbers({ ...(q.type !== undefined ? { type: q.type } : {}), ...(q.days !== undefined ? { days: q.days } : {}) });
+      return rows.filter((r) => owned.has(r.type)).map((r) => ({ ...r, workers: r.workers.map((w) => ({ ...w, worker: pseudonymOf(salt, owner, w.worker) })) }));
+    },
+    async workers(actor, owner) {
+      const { s } = await memberOf(actor, owner);
+      return (await ownerWorkers(s, owner)).map((w) => w.view);
+    },
+    async grant(actor, owner, worker, type) {
+      const { s } = await memberOf(actor, owner);
+      await ownedType(s, owner, type);
+      const w = await workerByAlias(s, owner, worker);
+      await capability.grant(w.record.actor, type, actor);
+      return (await workerByAlias(s, owner, worker)).view;
+    },
+    async revoke(actor, owner, worker, type, why) {
+      const { s } = await memberOf(actor, owner);
+      await ownedType(s, owner, type);
+      const w = await workerByAlias(s, owner, worker);
+      await capability.revoke(w.record.actor, type, { by: actor, ...(why ? { why } : {}) });
+      return (await workerByAlias(s, owner, worker)).view;
+    },
+    async members(actor, owner) {
+      const { s } = await memberOf(actor, owner);
+      return s.tasks.members(owner);
+    },
+    async setMember(actor, owner, member, role) {
+      await memberOf(actor, owner, "admin");
+      return owners.setMember(owner, member, role, actor);
+    },
+    async removeMember(actor, owner, member) {
+      await memberOf(actor, owner, "admin");
+      if (member === actor) throw new TaskError("refused", `an admin of ${owner} does not remove themself: another admin does`);
+      return owners.removeMember(owner, member);
     },
   };
 
@@ -3744,6 +4069,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     adjust,
     setGroupStatus,
     owners,
+    owner: Object.freeze(ownerDoor),
     tests,
     onGraded(listener) {
       gradedListeners.add(listener);

@@ -42,6 +42,7 @@
  * `settle`'s own transaction when the service hands it a decider (`equal`),
  * else later by `decide`, guarded, while no lease can be taken.
  */
+import { randomBytes } from "node:crypto";
 import type { LocalText } from "./tasks.js";
 import type { AnswerSchema } from "./answer-schema.js";
 import type { AttachmentRule } from "./answer-files.js";
@@ -271,6 +272,11 @@ export interface TaskType {
    *  (src/payments/accounts.ts) its tasks' pay is set aside from and charged
    *  to. Absent: the house's, paid from the wallet. */
   owner?: string;
+  /** An owner's type a PAID PUBLIC RUN may ask too (plans/visitor-tasks.md),
+   *  out of the run's own credit: the owner opted it in. Absent: only the
+   *  owner's members' runs and admins' make its tasks. A house type needs
+   *  none. */
+  publicRuns?: true;
 }
 
 export interface TaskRecord {
@@ -854,6 +860,33 @@ export interface TaskStore {
   putReview(r: ReviewRecord): Promise<ReviewRecord>;
   /** §9.6: the verdicts on these tasks' answers. */
   reviewsOf(taskIds: string[]): Promise<ReviewRecord[]>;
+
+  // Owners' members (plans/task-owners.md): who acts for an owner.
+  /** An owner's members, by actor. */
+  members(owner: string): Promise<OwnerMember[]>;
+  /** The owners `actor` acts for. */
+  membershipsOf(actor: string): Promise<OwnerMember[]>;
+  /** Adds a member or changes its role. */
+  putMember(m: OwnerMember): Promise<OwnerMember>;
+  /** False when `actor` was not a member. */
+  removeMember(owner: string, actor: string): Promise<boolean>;
+  /** A random value made once per store and kept: what a worker's
+   *  pseudonym on an owner's door is keyed by. */
+  salt(): Promise<string>;
+}
+
+/** A role an actor holds for an owner: an `admin` also manages its members. */
+export type OwnerRole = "admin" | "member";
+export const OWNER_ROLES: readonly OwnerRole[] = ["admin", "member"];
+
+/** One actor acting for one owner (plans/task-owners.md). */
+export interface OwnerMember {
+  owner: string;
+  actor: string;
+  role: OwnerRole;
+  /** Epoch ms, and who, of the last change. */
+  at: number;
+  by?: string;
 }
 
 /** A copies task's answers, in the order given: its submitted leases by when
@@ -902,6 +935,30 @@ export class MemoryTaskStore implements TaskStore {
   private readonly groupStatusRows: GroupStatusRecord[] = [];
   private groupStatusSeq = 0;
   private seq = 0;
+  private readonly memberRows = new Map<string, OwnerMember>();
+  private saltValue: string | undefined;
+
+  async members(owner: string): Promise<OwnerMember[]> {
+    return [...this.memberRows.values()].filter((m) => m.owner === owner).sort((a, b) => (a.actor < b.actor ? -1 : 1)).map(clone);
+  }
+
+  async membershipsOf(actor: string): Promise<OwnerMember[]> {
+    return [...this.memberRows.values()].filter((m) => m.actor === actor).sort((a, b) => (a.owner < b.owner ? -1 : 1)).map(clone);
+  }
+
+  async putMember(m: OwnerMember): Promise<OwnerMember> {
+    this.memberRows.set(`${m.owner}\0${m.actor}`, clone(m));
+    return clone(m);
+  }
+
+  async removeMember(owner: string, actor: string): Promise<boolean> {
+    return this.memberRows.delete(`${owner}\0${actor}`);
+  }
+
+  async salt(): Promise<string> {
+    this.saltValue ??= randomBytes(32).toString("hex");
+    return this.saltValue;
+  }
 
   async types(): Promise<TaskType[]> {
     return [...this.kinds.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map(clone);

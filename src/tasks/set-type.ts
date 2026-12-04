@@ -230,7 +230,11 @@ export const typeChangeInput = z.object({
     .min(1)
     .nullable()
     .optional()
-    .describe("Who OWNS the type and pays for its tasks: an owner whose account is open on this server. Each task's pay for every answer it may ask is set aside from the owner's balance when the task is made (a task the balance cannot cover is refused, `insufficient_funds`), and charged as answers are accepted. Left out, keeps the type's; null: the house's, paid from the wallet."),
+    .describe("Who OWNS the type and pays for its tasks: an owner whose account is open on this server. Each task's pay for every answer it may ask is set aside from the owner's balance when the task is made (a task the balance cannot cover is refused, `insufficient_funds`), and charged as answers are accepted. Only the owner's members' runs, and admins', make its tasks. Left out, keeps the type's; null: the house's, paid from the wallet."),
+  publicRuns: z
+    .boolean()
+    .optional()
+    .describe("true: an owner's type a PAID public run may ask too, out of the run's own credit. Left out, a type keeps what it had."),
 });
 
 /** What `task/set-type` asks, as its schema parsed it. */
@@ -310,7 +314,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner" | "publicRuns"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -375,6 +379,8 @@ export function mergeType(
   // Its owner is whole too: given, it replaces; null is the house.
   const owner = change.owner === undefined ? existing?.owner : change.owner;
   if (owner !== undefined) out.owner = owner;
+  const publicRuns = change.publicRuns ?? existing?.publicRuns;
+  if (publicRuns !== undefined) out.publicRuns = publicRuns;
   return out;
 }
 
@@ -473,6 +479,7 @@ interface Planned {
   onGroupSubmit?: OnGroupSubmitRule;
   check?: CheckRule;
   owner?: string;
+  publicRuns?: true;
 }
 
 /** Who pays a type's tasks, in the card's words (plans/task-owners.md). */
@@ -506,6 +513,7 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.onGroupSubmit ? { onGroupSubmit: t.onGroupSubmit } : {}),
   ...(t.check ? { check: t.check } : {}),
   ...(t.owner ? { owner: t.owner } : {}),
+  ...(t.publicRuns ? { publicRuns: true as const } : {}),
 });
 
 interface Problems {
@@ -562,6 +570,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(merged.onGroupSubmit ? { onGroupSubmit: merged.onGroupSubmit } : {}),
       ...(merged.check ? { check: merged.check } : {}),
       ...(merged.owner ? { owner: merged.owner } : {}),
+      ...(merged.publicRuns ? { publicRuns: true as const } : {}),
     },
     problems,
   };
@@ -807,6 +816,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (before.onGroupSubmit?.workflow !== after.onGroupSubmit?.workflow) line("onGroupSubmit", before.onGroupSubmit?.workflow ?? "none", after.onGroupSubmit?.workflow ?? "none");
     if (!sameJson(before.check ?? null, after.check ?? null)) line("check", checkWords(before.check) || "not checked", checkWords(after.check) || "not checked");
     if (before.owner !== after.owner) line("paid by", ownerWords(before.owner), ownerWords(after.owner));
+    if (!!before.publicRuns !== !!after.publicRuns) changes.push(after.publicRuns ? "paid public runs may ask it too" : "paid public runs may no longer ask it");
   }
   const shapeChanged = !!before && after.answer !== undefined && !sameJson(before.answer, after.answer);
   const payBefore = before?.paySats ?? 0;
@@ -832,7 +842,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     fields.push({ label: "On group submit", value: `Runs the workflow ${after.onGroupSubmit.workflow} when a group is submitted.` });
   }
   if (after.owner) {
-    fields.push({ label: "Paid by", value: `${ownerWords(after.owner)}: each task's pay is set aside from it when the task is sent out, and a task it cannot cover is not sent.` });
+    fields.push({ label: "Paid by", value: `${ownerWords(after.owner)}: each task's pay is set aside from it when the task is sent out, and a task it cannot cover is not sent. Only its members' workflows, and an admin's, send them${after.publicRuns ? ", and paid public runs, from their own credit" : ""}.` });
   }
   // §5.6.7 c: what an answer must pass before it is accepted, and so paid,
   // in the person's words: shown when there is a check or pay, else under
