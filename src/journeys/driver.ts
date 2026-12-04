@@ -10,9 +10,9 @@
  */
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
-import type { FrameLocator, Locator, Page } from "playwright-core";
+import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 import { flattenObs, withoutHostRefusals, type BrowserService, type HostedNetwork, type StrutFetch, type Viewport } from "../browser/service.js";
-import { atPath, type Persona } from "./journey.js";
+import { atPath, openOf, type Persona } from "./journey.js";
 import { CAMERA_GLOBAL } from "./fakes.js";
 import { sameValue, type Expectations, type JourneyDriver, type Looked, type TapTarget } from "./play.js";
 
@@ -56,7 +56,8 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
       current = p.name;
       if (!sessions.has(p.name)) sessions.set(p.name, { actor: p.actor, network: "normal", opened: false });
     },
-    async open(app, input) {
+    async open(arg) {
+      const { app, input } = openOf(arg);
       const s = session();
       const r = await o.browser.hostApp(
         key(),
@@ -109,7 +110,7 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
     async back(where) {
       if (where === "app") {
         // The app's own back arrow: what a person taps at its top left.
-        await driver.tap({ selector: 'button[aria-label="Back"], [aria-label="Back"], button:has-text("Back"), a:has-text("Back")' });
+        await driver.tap({ selector: APP_BACK });
         return;
       }
       await inPage("back", async (page, _frame, wait) => {
@@ -200,8 +201,30 @@ async function scopeOf(page: Page, frame: FrameLocator): Promise<Page | FrameLoc
 }
 
 /** The visible match, the first when several. */
-function visible(loc: Locator): Locator {
+export function visible(loc: Locator): Locator {
   return loc.filter({ visible: true }).first();
+}
+
+/** An app's own back arrow: what a person taps at its top left (`back: app`). */
+export const APP_BACK = 'button[aria-label="Back"], [aria-label="Back"], button:has-text("Back"), a:has-text("Back")';
+
+/** Where a tap's words may be, best first: a button or link named so, a
+ *  tab, then any element with them — inside `near`'s holder when it names
+ *  one (a row, a card). */
+export function tapCandidates(scope: Page | Frame | FrameLocator, q: { text?: string; selector?: string; near?: string; exact?: boolean }): Locator[] {
+  let within: Page | Frame | FrameLocator | Locator = scope;
+  if (q.near) {
+    const holder = scope.locator("li, tr, article, section, [role=listitem], [role=row], div").filter({ hasText: q.near });
+    within = q.text ? holder.filter({ hasText: q.text }).last() : holder.last();
+  }
+  if (q.selector) return [within.locator(q.selector)];
+  const exact = q.exact ?? false;
+  return [
+    within.getByRole("button", { name: q.text, exact }),
+    within.getByRole("link", { name: q.text, exact }),
+    within.getByRole("tab", { name: q.text, exact }),
+    within.getByText(q.text!, { exact }),
+  ];
 }
 
 /** A tap's target as a person names it: a selector, else its words —
@@ -210,22 +233,11 @@ function visible(loc: Locator): Locator {
 async function find(page: Page, frame: FrameLocator, t: TapTarget, wait: number): Promise<Locator> {
   const scope = await scopeOf(page, frame);
   const q = typeof t === "string" ? { text: t } : t;
-  let within: Page | FrameLocator | Locator = scope;
-  if (q.near) {
-    const holder = scope.locator("li, tr, article, section, [role=listitem], [role=row], div").filter({ hasText: q.near });
-    within = q.text ? holder.filter({ hasText: q.text }).last() : holder.last();
-  }
-  if (q.selector) return visible(within.locator(q.selector));
-  const exact = q.exact ?? false;
-  const candidates = [
-    within.getByRole("button", { name: q.text, exact }),
-    within.getByRole("link", { name: q.text, exact }),
-    within.getByRole("tab", { name: q.text, exact }),
-    within.getByText(q.text!, { exact }),
-  ];
+  const candidates = tapCandidates(scope, q);
   const deadline = Date.now() + wait;
   for (;;) {
     for (const c of candidates) if (await visible(c).count()) return visible(c);
+    if (q.selector) return visible(candidates[0]!);
     if (Date.now() >= deadline) throw new Error(`nothing to tap that says "${q.text}"${q.near ? ` near "${q.near}"` : ""}`);
     await page.waitForTimeout(150);
   }

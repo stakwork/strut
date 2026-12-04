@@ -9,6 +9,8 @@ on a THROWAWAY copy of this strut — the apps it opens, their workflows,
 test people, a fake camera and wallet — so nothing live is touched, and
 pay, tasks and data are the copy's own.
 
+Tests of something that is not an app here: a page under this one says how.
+
 ## Running them
 
 When the person asks to run the tests, run the `journeys` workflow:

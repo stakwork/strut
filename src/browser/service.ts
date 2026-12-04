@@ -1577,6 +1577,13 @@ export class BrowserService {
     return this.call(key, verb, timeoutMs, (s, ms) => fn(s.page, appFrame(s.page), ms));
   }
 
+  /** Run `fn` on the page under `key` — one `page(key)` opened, the newest
+   *  when a popup replaced it — with the per-call cap in ms, bounded like
+   *  every verb (src/journeys/web-driver.ts). */
+  async withPage<T>(key: string, verb: string, timeoutMs: number | undefined, fn: (page: Page, ms: number) => Promise<T>): Promise<T> {
+    return this.call(key, verb, timeoutMs, (s, ms) => fn(s.page, ms));
+  }
+
   /** Wait for the host to show an app again (after a hop, Back or a reload). */
   async hostedShown(key: string, timeoutMs = LOOK_READY_MS): Promise<{ rendered: boolean; hostError?: string }> {
     return this.call(key, "app", timeoutMs, (s, ms) => appShown(s.page, ms));
