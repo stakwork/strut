@@ -8,14 +8,15 @@
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
 import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Bot, ChevronRight, Circle, CircleCheck, ExternalLink, LoaderCircle, Monitor } from "lucide-react";
+import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, LoaderCircle, Monitor } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, type HoldLink, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { useConceptPage } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
-import type { ArtifactRef, JobView } from "../lib/types";
+import type { ArtifactRef, JobHold, JobView } from "../lib/types";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
@@ -68,7 +69,7 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
     if (wasRunning.current && !running) void view.refetch();
     wasRunning.current = running;
   }, [running]);
-  const holds = holdLinks(job, view.data?.urls);
+  const holds = holdRows(job, view.data?.holds, view.data?.urls);
   const [open, setOpen] = useState(false);
   const out = (run.data?.output ?? {}) as JobOutput;
   // A build on another strut (builder.yaml's `remote`): named in the title
@@ -109,8 +110,8 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
         {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
         <Pill tone={look.tone} spin={running}>{look.label}</Pill>
       </button>
-      {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} />}
-      {holds.map((h) => <HoldRow key={h.kind} link={h} />)}
+      {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} {...(view.data?.holds ? { holds: view.data.holds } : {})} />}
+      {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
       {!open && ask && (
         <div className="border-t px-3 py-2">
           <Markdown text={askMarkdown(ask)} />
@@ -151,28 +152,57 @@ function claimsRun(runs: JobView["runs"], runId: string, workflow?: string): { w
   return newest ? { workflow: newest.workflow, runId: newest.runId } : { workflow: workflow ?? "job", runId };
 }
 
-/** What the job holds at an address: beside the chat (the host reads the
- *  address from the job), or in a tab — the way that always works. */
-function HoldRow({ link }: { link: HoldLink }) {
+/** One thing the job holds, a row: what it is and what for (a pod's
+ *  workspace, linked to its Concept page when it has one), since when, and
+ *  a button for each of its addresses — beside the chat (the host reads the
+ *  address from the job) — and its own in a tab, the way that always works.
+ *  Before it has an address, "starting…". */
+function HoldRow({ hold }: { hold: HoldView }) {
   const host = useHost();
+  const page = useConceptPage(hold.page);
+  const since = sinceWords(hold.since);
+  const name = hold.page ?? hold.note;
+  const main = hold.links[0];
+  const button = "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground";
   return (
-    <div className="flex items-center gap-1 border-t px-3 py-1.5" data-testid="job-hold" data-kind={link.kind}>
-      <button type="button" onClick={() => void host.openLink(link.beside)} title="Open beside the chat" className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded text-left text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    <div className="flex items-center gap-1 border-t px-3 py-1.5" data-testid="job-hold" data-kind={hold.kind} data-hold={hold.id}>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
         <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate">{link.label}</span>
-      </button>
-      <button type="button" onClick={() => void host.openLink(link.url)} title="Open in a new tab" aria-label={`${link.label} in a new tab`} className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground">
-        <ExternalLink className="size-3" />
-        Tab
-      </button>
+        <span className="shrink-0 capitalize">{hold.kind}</span>
+        {name && <span className="shrink-0 text-muted-foreground">·</span>}
+        {name && page.data ? (
+          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
+            <span className="truncate">{name}</span>
+            <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
+          </button>
+        ) : (
+          name && <span className="truncate">{name}</span>
+        )}
+        {since && <span className="shrink-0 text-xs text-muted-foreground">· since {since}</span>}
+      </div>
+      {!main ? (
+        <span className="shrink-0 text-xs text-muted-foreground" data-testid="job-hold-starting">starting…</span>
+      ) : (
+        <>
+          {hold.links.map((l) => (
+            <button key={l.kind} type="button" onClick={() => void host.openLink(l.beside)} title="Open beside the chat" className={button} data-link={l.kind}>
+              {l.label}
+            </button>
+          ))}
+          <button type="button" onClick={() => void host.openLink(main.url)} title="Open in a new tab" aria-label={`${main.label} in a new tab`} className={button}>
+            <ExternalLink className="size-3" />
+            Tab
+          </button>
+        </>
+      )}
     </div>
   );
 }
 
 /** What the job is doing while its turn runs: its own line, its checklist, the newest shot, the rest counted. */
-function LiveStrip({ job, runId, workflow }: { job: string; runId: string; workflow?: string }) {
+function LiveStrip({ job, runId, workflow, holds }: { job: string; runId: string; workflow?: string; holds?: JobHold[] }) {
   const { updates } = useJobUpdates(job);
-  const { status, items, tally, shot } = liveStrip(updates, runId);
+  const { status, items, tally, shot } = liveStrip(updates, runId, holds);
   if (!status && tally.length === 0) return null;
   return (
     <div className="space-y-1 border-t px-3 py-2" data-testid="job-live">

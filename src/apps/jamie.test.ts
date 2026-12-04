@@ -28,7 +28,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
@@ -320,16 +320,59 @@ describe("strut/jamie — the pure parts", () => {
 
   it("a job's card: a row for each hold with an address, opened beside the chat by the job and kind — never the address", () => {
     const pod = "https://p1a2b3-3000.stakwork.bot/_pods/open/tok";
-    assert.deepEqual(holdLinks("j 1", { pod }), [{ kind: "pod", label: "Open pod", url: pod, beside: "?job=j%201&hold=pod" }]);
-    assert.deepEqual(holdLinks("j", undefined), []);
-    const admin = "https://p-5173.example/_pods/open/t";
+    assert.deepEqual(holdRows("j 1", undefined, { pod }), [{ id: "pod", kind: "pod", links: [{ kind: "pod", label: "Open pod", url: pod, beside: "?job=j%201&hold=pod" }] }], "a server with no holds: a row for each address");
+    assert.deepEqual(holdRows("j", undefined, undefined), []);
+    assert.deepEqual(holdRows("j", undefined, { pod: "javascript:alert(1)", box: "/relative" }), [], "only an http(s) address");
+  });
+
+  it("a job's card: one row per pod, its workspace and links together, starting until it has an address", () => {
+    const since = "2026-11-04T14:02:00Z";
+    const pod = "https://p1-3000.example/_pods/open/a";
+    const admin = "https://p1-5173.example/_pods/open/b";
+    const other = "https://p2-3000.example/_pods/open/c";
+    const holds = [
+      { id: "p1", kind: "pod", note: "hive", since, url: pod, links: { admin, pod } },
+      { id: "p2", kind: "pod", note: " ", url: other },
+      { id: "p3", kind: "pod", note: "web", since },
+    ];
+    const rows = holdRows("j", holds, { pod, admin });
+    assert.deepEqual(rows[0], {
+      id: "p1",
+      kind: "pod",
+      note: "hive",
+      page: "hive workspace",
+      since,
+      links: [
+        { kind: "pod", label: "Open app", url: pod, beside: "?job=j&hold=pod" },
+        { kind: "admin", label: "admin", url: admin, beside: "?job=j&hold=admin" },
+      ],
+    }, "its own address first, then its named ones, in one row; a named link repeating the kind is not twice");
+    assert.deepEqual(rows[1], { id: "p2", kind: "pod", links: [{ kind: "pod", label: "Open app", url: other, beside: other }] }, "a second pod's address is not the job's `urls.pod`: beside opens the address; a blank note names nothing");
+    assert.deepEqual(rows[2]!.links, [], "no address yet: starting");
+    assert.equal(rows[2]!.page, "web workspace");
+    assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
+    assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");
+    const now = new Date(2026, 10, 4, 18, 0);
+    assert.match(sinceWords(new Date(2026, 10, 4, 14, 2).toISOString(), now)!, /14:02|2:02/);
+    assert.match(sinceWords(new Date(2026, 10, 2, 9, 5).toISOString(), now)!, /2.*(09:05|9:05)/, "another day: the day too");
+    assert.equal(sinceWords(undefined, now), undefined);
+    assert.equal(sinceWords("not a date", now), undefined);
+  });
+
+  it("a job's live strip counts each pod once, by its id, as its newest update left it, named by its workspace", () => {
+    const at = "2026-11-04T10:00:00Z";
+    const url = "https://p1-3000.example/_pods/open/a";
+    const updates = [
+      { kind: "pod", at, id: "p1", state: "held" },
+      { kind: "pod", at, id: "p1", state: "held", url },
+    ];
+    assert.deepEqual(liveStrip(updates, "r1").tally, ["pod held"], "a link rewrites the hold: still one pod");
+    assert.deepEqual(liveStrip(updates, "r1", [{ id: "p1", kind: "pod", note: "hive" }]).tally, ["pod held: hive"]);
+    assert.deepEqual(liveStrip([...updates, { kind: "pod", at, id: "p1", state: "released" }], "r1").tally, [], "let go: none held");
     assert.deepEqual(
-      holdLinks("j", { pod, admin }).map((l) => [l.label, l.beside]),
-      [["Open pod", "?job=j&hold=pod"], ["Open admin", "?job=j&hold=admin"]],
-      "a pod's named frontend is a row of its own",
+      liveStrip([...updates, { kind: "pod", at, id: "p2", state: "held" }], "r1", [{ id: "p1", kind: "pod", note: "hive" }, { id: "p2", kind: "pod", note: "web" }]).tally,
+      ["2 pods held: hive, web"],
     );
-    assert.deepEqual(holdLinks("j", {}), [], "no hold has an address: no row");
-    assert.deepEqual(holdLinks("j", { pod: "javascript:alert(1)", box: "/relative" }), [], "only an http(s) address");
   });
 
   it("a job's card: its pill, and the live strip's line and tally for the run in flight", () => {
