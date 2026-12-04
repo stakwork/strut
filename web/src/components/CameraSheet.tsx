@@ -3,6 +3,7 @@ import { scannedCode, type CameraAction, type CameraActionResult, type CameraPho
 import { pageHaptics } from "../app-host";
 import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { words } from "../words";
+import { sharedCamera } from "../camera-stream";
 
 // ── The host's camera (@strut/kit/camera) ──────────────────────────────────
 //
@@ -92,23 +93,30 @@ export function CameraSheet(props: {
   // Scan mode: the code caught, outlined in the viewfinder's coordinates.
   const [caught, setCaught] = useState<{ value: string; outline: Point[] } | null>(null);
 
-  // The camera, while the sheet is open.
+  // The camera, while the sheet is open: the page's held stream
+  // (../camera-stream), so the next photo asks the browser for nothing.
   useEffect(() => {
     setReady(false);
-    let stream: MediaStream | undefined;
+    const camera = sharedCamera();
+    if (!camera) return void setError(words.noCamera);
+    const size = streamSize(props.maxSide);
+    const el = video.current;
     let gone = false;
-    navigator.mediaDevices
-      ?.getUserMedia({ video: { facingMode: props.facing, ...streamSize(props.maxSide), frameRate: { ideal: 30, max: 30 } }, audio: false })
+    const hold = camera.hold(`${props.facing}:${size.width.ideal}`, {
+      video: { facingMode: props.facing, ...size, frameRate: { ideal: 30, max: 30 } },
+      audio: false,
+    });
+    hold.stream
       .then((s) => {
-        if (gone) return s.getTracks().forEach((t) => t.stop());
-        stream = s;
-        if (video.current) video.current.srcObject = s;
+        if (!gone && el) el.srcObject = s;
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-    if (!navigator.mediaDevices) setError(words.noCamera);
+      .catch((err: unknown) => {
+        if (!gone) setError(err instanceof Error ? err.message : String(err));
+      });
     return () => {
       gone = true;
-      stream?.getTracks().forEach((t) => t.stop());
+      if (el) el.srcObject = null;
+      hold.release();
     };
   }, [props.facing]);
 

@@ -233,6 +233,14 @@ export const TRIAL_HELD = "held: this run is a trial, so nothing it starts leave
  * record of typed interfaces (graph store, file system, LLM client, …)
  * whose concrete implementations are swapped per environment.
  */
+/** A step's own records beside the run log (`StepContext.records`). */
+export interface StepRecords {
+  append(record: unknown): Promise<void>;
+  /** Every record appended since the last `drop`, oldest first. */
+  read(): Promise<unknown[]>;
+  drop(): Promise<void>;
+}
+
 export interface StepContext<TServices = unknown> {
   runId: string;
   path: string;
@@ -284,6 +292,12 @@ export interface StepContext<TServices = unknown> {
    *  skip completed iterations (RUN_CONTROL_SPEC §5/§6). Absent on a fresh
    *  run or when there is nothing journaled under this step. */
   journal?: Record<string, unknown>;
+  /** This step's own records, kept beside the run log while it runs and
+   *  served by nothing (`RunStore.appendStepRecord`): what it needs to go on
+   *  when the process dies under it, read back when a durable resume runs it
+   *  again. The step drops them when it ends. Absent outside the runner and
+   *  on a store that keeps none. */
+  records?: StepRecords;
   /** True when this step is executing as an AGENT'S TOOL CALL (granted via
    *  `agentTools`) rather than as a step of the workflow's DAG. A step that
    *  acts on the caller's authority reads it: what a harness workflow does
@@ -300,6 +314,14 @@ export interface StepContext<TServices = unknown> {
    *  runner sets it, a subflow keeps it, and an agent's tool calls inherit
    *  it. Each step is then held to reach, as resolved (src/reach.ts). */
   aiAuthored?: boolean;
+  /** The DATA ROOT (plans/app-journeys.md "Data root"): the one folder a
+   *  step keeps data under that strut does not manage itself — a ledger, a
+   *  database of its own, photos. The server's data folder on a live run,
+   *  and the throwaway copy's on a journey's (src/journeys/copy.ts), so a
+   *  step that keeps its data here never reaches live data from a test.
+   *  `exec` hands it to its child as `STRUT_DATA_ROOT`. Set by the runner
+   *  from `ctx.services.dataDir`; absent on a bare in-code bag. */
+  dataRoot?: string;
   /** Set only when the step runs as an ACCEPTED proposal (src/proposals.ts
    *  `applyProposal`): which one, and who proposed it. A step that must
    *  only ever run on a person's yes requires it (`meta/set-automation`). */
@@ -829,6 +851,11 @@ export interface RunEvent {
    *  because what it waited for happened. Never counted as a restart by the
    *  boot-time crash-loop guard. */
   woken?: true;
+  /** On a `run.resumed` boot's auto-resume launched after the process
+   *  before STOPPED CLEANLY (a SIGTERM: an update, a backup; `markCleanStop`
+   *  in createStrut.ts): the run was cut off by a planned restart, not a
+   *  crash. Never counted by the boot-time crash-loop guard (§5.3). */
+  planned?: true;
   /** On a `run.resumed` that UNPAUSED a live run (RUN_CONTROL_SPEC §4) —
    *  not a durable resume after a crash or a failure, which the boot-time
    *  crash-loop guard counts (§5.3). */

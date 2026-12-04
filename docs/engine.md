@@ -602,6 +602,11 @@ nothing).
   handling or a failed launch settles the run as an error
   (`settleUnfinishedRun`, runner.ts). Iterative code steps consume
   `ctx.journal` to resume completed iterations (harvey/evolve-loop does).
+  A step can keep records of its own beside the log while it runs
+  (`ctx.records`, `RunStore.appendStepRecord`), dropped when it ends: an
+  `agent` step the process died in goes on from the turn it banked there
+  instead of starting it over (docs/agent-step.md "A turn a restart cut
+  off").
   A step whose run held something in this process's memory puts it back
   when it is replayed: `StepDef.onReplay(cfg, ctx, output)`, called with
   the step's resolved config before its `step.replayed`, as one unit of the
@@ -615,7 +620,13 @@ nothing).
   (`RunStore.clearRunSummary`), so a summary always means the latest
   attempt finished and a resumed run reads as live everywhere. A log over
   `STRUT_RESUME_MAX_LOG_BYTES` (64 MB) is never read: the boot scan skips
-  it by its size, `POST …/resume` answers 413.
+  it by its size, `POST …/resume` answers 413. The boot scan's crash-loop
+  guard (5 durable resumes) does not count a resume after a CLEAN STOP:
+  `strut.markCleanStop()`, called by the default server's SIGTERM handler,
+  writes `<dataDir>/stopped.json`; the next process takes it as it is
+  constructed and marks its resumes `run.resumed { planned: true }`
+  (RUN_CONTROL_SPEC §5.3). A run that lives through many updates and
+  backups is not taken for a crash loop.
 
 - **Parked runs — a run that waits outside memory** (`src/park.ts`,
   RUN_CONTROL_SPEC §5.6, plans/human-steps.md §2). `ctx.park("<prefix>:<id>")`
@@ -718,7 +729,7 @@ resume journal: step.end outputs → {path→output}; `from` invalidation; `chan
 
 ### `src/store.ts`
 
-RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tailJsonl / tailFromPolling. Keys are workflow names, plus two non-workflow buckets no workflow listing can see: `step:<type>` → steps/<type>/runs/ (kept run_step runs), `check:<id>` → checks/<id>/runs/ (paid check runs; the verifier keeps their spend tally beside it, checks/<id>/spend.json — src/check-spend.ts). The archive tier's store half (`useArchive`, `archiveRun`, restore before a read, `local()` / `localRuns` for scans): "The archive tier for run logs" above
+RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tailJsonl / tailFromPolling. Keys are workflow names, plus two non-workflow buckets no workflow listing can see: `step:<type>` → steps/<type>/runs/ (kept run_step runs), `check:<id>` → checks/<id>/runs/ (paid check runs; the verifier keeps their spend tally beside it, checks/<id>/spend.json — src/check-spend.ts). The archive tier's store half (`useArchive`, `archiveRun`, restore before a read, `local()` / `localRuns` for scans): "The archive tier for run logs" above. A step's own records (`appendStepRecord` / `stepRecords` / `dropStepRecords`, optional): `<run>/steps/<encoded path>.jsonl` beside the log, served by nothing, gone with the run's eviction; the runner hands them to the step at that path as `ctx.records`, and the step drops them when it ends — the agent step banks its turn there (docs/agent-step.md "A turn a restart cut off")
 
 ### `src/run-archive.ts`
 
@@ -750,7 +761,7 @@ the SPOT CHECK's engine (plans/spot-check.md): `buildProvenance(events, subject)
 
 ### `src/run-view.ts`
 
-the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring.ts): foldRun (the event log → the step tree, by path: `wf/sub/child`, `wf/each#3`, `wf/agent/042-bash`, `wf/step/onError`) + buildRunView — ONE level open (`path` picks which; that node is `focus` with its payloads), everything below rolled up (count / status histogram / by step type / last ids), the deepest errors first with the siblings before each, long lists kept head + tail + errors with `{ omitted }` gaps, previews, and a char budget (20k) that tightens in fixed levels and says so in `hint`. Size follows the DAG, never the execution; a transcript is never in it
+the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring.ts): foldRun (the event log → the step tree, by path: `wf/sub/child`, `wf/each#3`, `wf/agent/042-bash`, `wf/step/onError`; an agent's `#turn/0` marker and `reply.delta` are left out) + buildRunView — ONE level open (`path` picks which; that node is `focus` with its payloads), everything below rolled up (count / status histogram / by step type / last ids), the deepest errors first with the siblings before each, long lists kept head + tail + errors with `{ omitted }` gaps, previews, and a char budget (20k) that tightens in fixed levels and says so in `hint`. Size follows the DAG, never the execution; a transcript is never in it
 
 ### `src/workspace.ts`
 

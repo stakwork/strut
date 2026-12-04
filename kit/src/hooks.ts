@@ -1160,10 +1160,10 @@ export interface WorkerInfo {
    *  (`perBtc.USD`, `perBtc.EUR`, …; `fiatOfMsat`). Absent when none can be read. */
   rate?: { perBtc: Record<string, number>; at: string; source: string };
   /** Their XP: everything they ever earned here in whole sats (withdrawing
-   *  never lowers it), and the level it reaches — Level 1 at 1k sats, 2 at
-   *  2.5k, 3 at 5k, then from 10k round steps, ten times as much every ten
-   *  levels, and the last, 118, at 21M BTC. `fromSats` is
-   *  where this level starts, `toSats` where the next does (absent at the
+   *  never lowers it), and the level it reaches — starting at Level 1 (0 sats),
+   *  Level 2 at 1k sats, 3 at 2.5k, 4 at 5k, then from 10k round steps, ten
+   *  times as much every ten levels, and the last, 119, at 21M BTC. `fromSats`
+   *  is where this level starts, `toSats` where the next does (absent at the
    *  top). Absent on a server without it. */
   xp?: { sats: number; level: number; fromSats: number; toSats?: number };
 }

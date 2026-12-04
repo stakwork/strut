@@ -340,7 +340,18 @@ a run whose last event is older than **7 days** is skipped; a run with
 **5** or more durable `run.resumed` markers is skipped (a step that
 deterministically kills the server must not loop forever) — the
 `run.resumed` the control routes write when they UNPAUSE a live run is
-marked `live: true` and never counted. Every
+marked `live: true` and never counted, and nor is one after a CLEAN
+STOP. A process stopped on purpose (its SIGTERM: an update, a nightly
+backup) calls `strut.markCleanStop()` before it exits — the default
+server's and the desktop launcher's stop handlers do — which writes
+`<dataDir>/stopped.json`. The next process takes (removes) it as it is
+constructed, before any run can start, and its boot scan marks each
+resume `run.resumed { planned: true }`. So the marker is there only when
+the LAST process stopped cleanly: one that crashes, or dies with its
+event loop stuck where no handler runs, leaves none, and its resumes
+count. A run that lives through many restarts is not taken for a crash
+loop; a host that never calls `markCleanStop` has every restart counted.
+Every
 decision is logged as `[auto-resume] wf/run: resumed|finalized|skipped —
 reason`, and the same DAG resolution as the endpoint applies (pinned
 version by hash; refused, never forced, when no version matches).
@@ -573,7 +584,8 @@ on the run's own version, its `run.resumed` marked `woken: true`:
 - **A crash while parking** (after `run.waiting`, before the summary)
   leaves a cut-off run: boot's auto-resume resumes it, and its steps park
   again on what they made.
-- **Not counted:** the crash-loop guard of §5.3 skips `woken` resumes.
+- **Not counted:** the crash-loop guard of §5.3 skips `woken` resumes
+  (and `planned` ones, after a clean stop).
 - A wake of a run that no longer waits (cancelled, ended, resumed by
   hand) does nothing.
 
