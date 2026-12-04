@@ -145,7 +145,7 @@ import {
   OWNER_ROLES,
 } from "./task-store.js";
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
-import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
+import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, DEFAULT_COPIES_RULE, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
 import { answerAttachments, attachmentRuleOf, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
 import { levelOf, type Level } from "./levels.js";
@@ -3389,6 +3389,10 @@ export function createTasks(deps: TasksDeps): TasksService {
       throw new TaskError("refused", "an owner's type grades and compares answers by equal: a step grader is billed to the server, so an admin sets one");
     }
   };
+  /** How many workers a disagreement may ask in all under a copies rule:
+   *  its `max` when it asks one more, else none past the task's own. */
+  const moreUpTo = (rule: Partial<CopiesRule> | null | undefined): number =>
+    rule && (rule.onDisagree ?? DEFAULT_COPIES_RULE.onDisagree) === "more" ? (rule.max ?? DEFAULT_COPIES_RULE.max) : 0;
   const ownerDoor: OwnerTasksCapability = {
     async mine(actor) {
       actorOk(actor);
@@ -3441,10 +3445,19 @@ export function createTasks(deps: TasksDeps): TasksService {
         // Pay and who takes it reach workers: an admin changes them.
         if (pay !== (existed.paySats ?? 0)) throw new TaskError("refused", `the pay of ${full} is an admin's to change, on a card (task/set-type)`);
         if (open !== existed.open) throw new TaskError("refused", `who takes ${full} (open) is an admin's to change, on a card (task/set-type)`);
+        // A task sets aside pay for the most answers its type could ask when
+        // it was made (`mostAnswers`); a disagreement asking past that would
+        // be the house's to pay, so asking more is an admin's to change.
+        if (moreUpTo(input.copies) > moreUpTo(existed.copies)) {
+          throw new TaskError("refused", `asking more workers of ${full} when answers disagree (copies.max, copies.onDisagree) is an admin's to change, on a card (task/set-type)`);
+        }
       } else if (open && pay > 0) {
         throw new TaskError("refused", "a new paid type is invite-only (open: false): a paid type open to every worker needs its tests ready first, which an admin makes");
       }
-      return capability.setType(full, { ...input, owner }, actor, { holders: [actor] });
+      // The type is saved whole, and the door sends none of what an admin
+      // alone sets: it keeps what the type has.
+      const kept = existed ? { standing: existed.standing, round: existed.round, onGroupSubmit: existed.onGroupSubmit, check: existed.check } : {};
+      return capability.setType(full, { ...input, ...kept, owner }, actor, { holders: [actor] });
     },
     async tasks(actor, owner, q = {}) {
       const { s } = await memberOf(actor, owner);

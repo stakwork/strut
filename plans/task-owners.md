@@ -162,7 +162,12 @@ call checks the viewer is a member of the owner it names.
   are drawn by); graders and comparators are `equal`. A new paid type is
   invite-only, since a paid open type needs tests an admin makes; once a type
   exists, its pay and `open` are changed by an admin, on `task/set-type`'s
-  card.
+  card, and so is asking more workers when answers disagree (a higher
+  `copies.max`, or `onDisagree: "more"` where it was not): a task sets aside
+  pay for the most answers its type could ask when it was made, and an
+  answer past that would be the house's to pay. A save keeps what an admin
+  set (`standing`, `round`, `onGroupSubmit`, `check`), since the type is
+  saved whole and the door sends none of it.
 - **Reads** (`owner/types`, `owner/tasks`, `owner/task`, `owner/file`,
   `owner/report`, `owner/account`, `owner/mine`): the owner's types, tasks,
   answers, files, numbers and money alone. Test instances are never shown.

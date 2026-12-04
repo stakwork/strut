@@ -331,7 +331,8 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   members reach its types, tasks, files, numbers, money and grants through
   the OWNER's door — `owner/*` steps, `worker: true`, on an app page's own
   call, every call checking the viewer is a member — with workers as
-  pseudonyms; admins open accounts, credit them by hand, take Lightning
+  pseudonyms. Its save keeps what an admin set, and refuses what would make
+  a task ask more answers than it set aside pay for (pay, `copies`); admins open accounts, credit them by hand, take Lightning
   deposits for them and name members through `/tasks/owners…` and the
   `staff/*owner*` steps. The books count what owners hold beside what
   workers are owed.

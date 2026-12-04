@@ -52,6 +52,8 @@ for (const impl of IMPLS) {
         ledgerIfAny: async () => books,
         adminRun: async (control) => !!control && adminRuns.has(control as RunController),
         workerApps: async () => [APP],
+        // An admin may give an owner's type a workflow to start on a group's submission.
+        onGroupSubmit: async () => undefined,
       });
       // Two owners, each with a member (and acme an admin of its own), and a house type.
       for (const [owner, sats] of [["acme", 1000], ["beta", 1000]] as const) {
@@ -71,8 +73,11 @@ for (const impl of IMPLS) {
     });
 
     let n = 0;
-    const ask = (type: string, o: { principal?: string; control?: RunController } = {}) =>
-      tasks().ensure({ type, workflow: "label", runId: `r${n}`, path: `label/ask#${n++}`, show: { n } }, { ...(o.principal ? { principal: o.principal } : {}), ...(o.control ? { control: o.control } : {}) });
+    const ask = (type: string, o: { principal?: string; control?: RunController; copies?: number } = {}) =>
+      tasks().ensure(
+        { type, workflow: "label", runId: `r${n}`, path: `label/ask#${n++}`, show: { n }, ...(o.copies ? { copies: o.copies } : {}) },
+        { ...(o.principal ? { principal: o.principal } : {}), ...(o.control ? { control: o.control } : {}) },
+      );
 
     it("only the owner's members' runs, or an admin's, make tasks of its types", async () => {
       assert.ok((await ask("acme/label", { principal: "abe" })).created, "a member's run");
@@ -102,6 +107,30 @@ for (const impl of IMPLS) {
       }
       assert.deepEqual((await door().types("ada", "acme")).map((t) => t.name), ["acme/label"]);
       assert.equal((await door().account("abe", "acme")).owner.freeMsat, 1000 * SAT);
+    });
+
+    it("a member's save keeps what an admin set on the type", async () => {
+      await door().saveType("abe", "acme", "sort", { app: APP, answer: LABEL, open: false });
+      await tasks().setType("acme/sort", { app: APP, answer: LABEL, open: false, owner: "acme", onGroupSubmit: { workflow: "after" } }, "admin");
+      const saved = await door().saveType("abe", "acme", "sort", { app: APP, answer: LABEL, open: false, title: "Sort" });
+      assert.equal(saved.title, "Sort");
+      assert.deepEqual(saved.onGroupSubmit, { workflow: "after" }, "the admin's workflow is kept");
+      await door().saveType("abe", "acme", "sort", { app: APP, answer: LABEL, open: false, onGroupSubmit: null } as never);
+      assert.deepEqual((await tasks().types()).find((t) => t.name === "acme/sort")!.onGroupSubmit, { workflow: "after" }, "nor does a null turn it off");
+    });
+
+    it("a member's save never lets a task ask more workers than it set aside pay for", async () => {
+      const copies = (o: { max: number; onDisagree: "more" | "fail" }) => ({ ...o, agree: 2, compare: "equal" as const });
+      const save = (c: ReturnType<typeof copies>) => door().saveType("abe", "acme", "pair", { app: APP, answer: LABEL, open: false, paySats: 10, copies: c });
+      await save(copies({ max: 2, onDisagree: "more" }));
+      const made = await ask("acme/pair", { principal: "abe", copies: 2 });
+      assert.equal((await books.accountHoldOf(made.task.id))!.msat, 20 * SAT, "set aside for two answers");
+      await assert.rejects(save(copies({ max: 3, onDisagree: "more" })), refused("refused", /asking more workers of acme\/pair/), "a higher max");
+      await save(copies({ max: 2, onDisagree: "more" }));
+      await save(copies({ max: 3, onDisagree: "fail" }));
+      await assert.rejects(save(copies({ max: 3, onDisagree: "more" })), refused("refused", /asking more workers/), "asking more where it asked none");
+      // An admin may: it is the house's call.
+      await tasks().setType("acme/pair", { app: APP, answer: LABEL, open: false, paySats: 10, owner: "acme", copies: copies({ max: 3, onDisagree: "more" }) }, "admin");
     });
 
     it("a member saves its owner's types only: named under it, owned by it, with what an admin keeps out", async () => {

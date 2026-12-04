@@ -6667,7 +6667,7 @@ payouts and the house's types stay an admin's.
 | `owner/deposit` | `{ owner, sats }` | a deposit invoice that credits the account once it settles |
 | `owner/deposit-read` | `{ owner, paymentHash }` | `{ state, owner, deposit? }` |
 | `owner/types` | `{ owner }` | `{ types }` |
-| `owner/save-type` | `{ owner, name, app, answer, …OwnerTypeInput }` | `{ type }`: saved whole as `<owner>/<name>` (a bare name is prefixed), owned by `owner`. `owner`, `starter`, `standing`, `round`, `onGroupSubmit` and `check` are refused; `app` is one of the shared worker apps (Tasks, and the apps the house's types are drawn by); graders and comparators are `equal`. A new paid type is invite-only; once a type exists, its pay and `open` are an admin's (`task/set-type`) |
+| `owner/save-type` | `{ owner, name, app, answer, …OwnerTypeInput }` | `{ type }`: saved whole as `<owner>/<name>` (a bare name is prefixed), owned by `owner`. `owner`, `starter`, `standing`, `round`, `onGroupSubmit` and `check` are refused; `app` is one of the shared worker apps (Tasks, and the apps the house's types are drawn by); graders and comparators are `equal`. A new paid type is invite-only; once a type exists, its pay, `open` and asking more workers on a disagreement (a higher `copies.max`, or `onDisagree: "more"`) are an admin's (`task/set-type`), and a save keeps the `standing`, `round`, `onGroupSubmit` and `check` an admin set |
 | `owner/tasks` | `{ owner, type?, status?, group?, review?, before?, limit? }` | `{ tasks }`: the owner's real tasks newest first, as `GET /tasks` answers them, workers as pseudonyms and no staff actor |
 | `owner/task` | `{ owner, id }` | `{ task }` |
 | `owner/file` | `{ owner, task, path }` | one of the task's files, as `staff/file` answers it |
