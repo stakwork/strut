@@ -1132,6 +1132,7 @@ const LEVEL_STEPS = 5;
  */
 function LevelStrip({ xp, pendingMsat }: { xp: NonNullable<WorkerInfo["xp"]>; pendingMsat?: number }) {
   const w = useWorkerWords();
+  const level = Math.max(1, xp.level);
   const to = xp.toSats;
   const pendingSats = Math.floor((pendingMsat ?? 0) / 1000);
   const shareOf = (sats: number) => (to === undefined ? 1 : Math.min(1, Math.max(0, (sats - xp.fromSats) / (to - xp.fromSats))));
@@ -1139,15 +1140,15 @@ function LevelStrip({ xp, pendingMsat }: { xp: NonNullable<WorkerInfo["xp"]>; pe
   const pendingShare = shareOf(xp.sats + pendingSats) - share;
   return (
     <div className={cn("flex items-center gap-3 border-t px-4 py-3", ACCENT_TINT)} data-testid="level">
-      <div className={cn("grid size-8 shrink-0 place-items-center rounded-[10px] text-[15px] font-bold tabular-nums", ACCENT_FILL)}>{xp.level}</div>
+      <div className={cn("grid size-8 shrink-0 place-items-center rounded-[10px] text-[15px] font-bold tabular-nums", ACCENT_FILL)}>{level}</div>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap justify-between gap-x-3 text-[13px]">
-          <span className="font-semibold">{w.level(xp.level)}</span>
+          <span className="font-semibold">{w.level(level)}</span>
           {to === undefined && <span className="text-muted-foreground">{w.topLevel}</span>}
         </div>
         <div
           role="progressbar"
-          aria-label={to === undefined ? w.topLevel : w.level(xp.level)}
+          aria-label={to === undefined ? w.topLevel : w.level(level)}
           aria-valuemin={xp.fromSats}
           aria-valuemax={to ?? xp.sats}
           aria-valuenow={xp.sats}
