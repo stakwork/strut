@@ -34,7 +34,9 @@ import { MemoryRunStore } from "../store.js";
 import { docker, DockerError } from "./docker.js";
 import { createLauncher, type Launcher } from "./launcher.js";
 import { launcherSettings, sandboxRule } from "./runs.js";
-import { homeVolume, sandboxName, type LauncherSettings } from "./shape.js";
+import { agentsVolumeName, homeVolume, sandboxName, type LauncherSettings } from "./shape.js";
+import { createTurnDoors, sandboxListenBase } from "../turn-doors.js";
+import { networkInterfaces } from "node:os";
 
 const live = process.env["STRUT_TEST_DOCKER"] === "1";
 const host = process.env["DOCKER_HOST"];
@@ -151,7 +153,7 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
 
   after(async () => {
     await launcher?.sweep().catch(() => {});
-    for (const v of [settings?.agentsVolume, homeVolume(person)]) if (v) await api.call("DELETE", `/volumes/${v}`).catch(() => {});
+    for (const v of [settings && agentsVolumeName(settings), homeVolume(person)]) if (v) await api.call("DELETE", `/volumes/${v}`).catch(() => {});
     if (root) await rm(root, { recursive: true, force: true });
   });
 
@@ -308,5 +310,65 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     assert.ok(await gone(sandboxName(`dead${tag}`)));
     assert.equal(existsSync(join(settings.dataDir, "sandboxes", `dead${tag}`)), false);
     await p.exit.catch(() => {}); // ended with its sandbox
+  });
+
+  it("an ACP agent's turn: in the run's sandbox and the job's folder, on a gateway grant revoked at the end, its door reached from there", async () => {
+    // strut's door on this machine; from a sandbox, through the host's name
+    // (or, with strut in a container, that container's own address).
+    const hits: string[] = [];
+    const door = http.createServer((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+    await new Promise<void>((r) => door.listen(0, dataSpec ? "0.0.0.0" : "127.0.0.1", r));
+    const port = (door.address() as { port: number }).port;
+    const ip = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address;
+    const doors = createTurnDoors(() => undefined, () => (dataSpec ? `http://${ip}:${port}` : sandboxListenBase(port)));
+    const revoked: string[] = [];
+    const llm = {
+      grant: async () => ({ id: "g-live", env: { ANTHROPIC_BASE_URL: "https://gateway.example/anthropic", ANTHROPIC_API_KEY: "vk-live" }, expiresAt: "2099-01-01T00:00:00Z" }),
+      revoke: async (id: string) => void revoked.push(id),
+    };
+    const folder = jobRoot(settings.dataDir, job);
+    await writeFile(
+      join(folder, "agent.cjs"),
+      `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let servers = [];
+rl.on("line", async (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
+  if (m.method === "session/prompt") {
+    const s = servers[0];
+    const headers = Object.fromEntries((s ? s.headers : []).map((h) => [h.name, h.value]));
+    const door = s ? await fetch(s.url, { method: "POST", headers, body: "{}" }).then((r) => r.status, (e) => String(e.cause?.code ?? e)) : null;
+    fs.writeFileSync("acp-turn.json", JSON.stringify({ uid: process.getuid(), home: process.env.HOME, cwd: process.cwd(), base: process.env.ANTHROPIC_BASE_URL ?? null, door, url: s?.url ?? null }));
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+    try {
+      const wf = flow("live-acp", {
+        input: z.any(),
+        steps: [step("t", "acp/prompt", { agent: `node ${join(folder, "agent.cjs")}`, cwd: folder, prompt: "go", mode: "auto", agentTools: ["test/sandbox-there"] })],
+      });
+      const res = await runWorkflow(wf, {}, registry, { services: { ...services, turnDoors: doors.capability, llm }, job, actor: person });
+      assert.equal(res.status, "success", JSON.stringify(res.error));
+      assert.equal((res.output as { text: string }).text, "Done.");
+      const seen = JSON.parse(await readFile(join(folder, "acp-turn.json"), "utf8"));
+      assert.deepEqual([seen.uid, seen.home, seen.cwd, seen.base], [1000, "/home/agent", folder, "https://gateway.example/anthropic"]);
+      assert.equal(seen.door, 200, `the door at ${seen.url} answers from the sandbox`);
+      assert.match(hits[0] ?? "", /^POST \/mcp\/turns\/[0-9a-f-]{36}$/);
+      assert.deepEqual(revoked, ["g-live"]);
+      assert.ok(await gone(sandboxName(res.runId)));
+    } finally {
+      door.close();
+    }
   });
 });

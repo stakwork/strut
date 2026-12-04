@@ -107,11 +107,22 @@ export function sandboxRule(launcher: Launcher, s: LauncherSettings, opts: { rea
         onFailure?.(err);
         throw err;
       }));
+    // An agent program (§2.5) waits for its volume to be filled as well.
+    // A fill that fails fails that program alone, not the run's sandbox.
+    const withAgents = () =>
+      make().then(async (box) => {
+        try {
+          await launcher.agents();
+        } catch (e) {
+          throw new Error(`the agent programs are not installed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        return box;
+      });
     const start: StartProgram = (p) => {
       const problem = cwdProblem(p.cwd, folders);
       if (problem) throw new Error(problem);
       if (removed) throw new Error("no_sandbox: the run has ended, and its sandbox with it");
-      return later(make(), p);
+      return later(p.cmd.startsWith(`${AGENTS}/`) ? withAgents() : make(), p);
     };
     return {
       start,

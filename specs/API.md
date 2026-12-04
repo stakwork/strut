@@ -1505,7 +1505,10 @@ proposal, §12), the run's MCP servers, and with `schema` the `final_answer`
 tool — served over MCP like `/mcp` (stateless, `toolsetServer`). The agent
 gets the door in `session/new` and `session/load` as `mcpServers: [{ type:
 "http", name: "strut", url, headers: [{ name: "authorization", value:
-"Bearer <turn token>" }] }]`; nobody else is handed it.
+"Bearer <turn token>" }] }]`; nobody else is handed it. An agent in a
+run's sandbox (container mode) gets the URL on the address a sandbox
+reaches strut at (`STRUT_SANDBOX_STRUT_URL`, else
+`http://host.docker.internal:<port>`).
 
 | Method | Path | Response |
 | ------ | ---- | -------- |

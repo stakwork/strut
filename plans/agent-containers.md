@@ -1,11 +1,12 @@
 # Agent containers: a sandbox for each run, and Claude Code and other ACP agents in it
 
-> **Status (2026-11-29): proposed. Built: work items 1, the seam
+> **Status (2026-12-04): proposed. Built: work items 1, the seam
 > (stakwork/strut#947), 2, the launcher module, the link rule and container
 > mode in process (stakwork/strut#952, stakwork/strut#955,
-> stakwork/strut#958), 6, strut's tools over MCP (stakwork/strut#949), and
-> 8, any agent turn on an ACP agent (stakwork/strut#951); the rest is
-> not.** Written from a
+> stakwork/strut#958), 3, the ACP agent in the sandbox (stakwork/strut#1064),
+> 6, strut's tools
+> over MCP (stakwork/strut#949), and 8, any agent turn on an ACP agent
+> (stakwork/strut#951); the rest is not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
 > ruled on apps, custom steps and a sign-in UI (Decided 17, 18, 21). In
@@ -375,18 +376,23 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
 
 ### 2.5 The agent programs
 
-- **One volume,** `strut-agents`. Sandboxes mount it read-only, so no
-  agent can change what the next person runs.
-- **Who fills it:** the launcher, on first use, in a container of strut's
-  image that can write the volume: `npm install --prefix
-  /opt/agents/<set>` of the pinned packages, then it moves `current` to
-  the new set. A version bump is a new set; the old one goes when no
-  sandbox uses it. npm in strut's image (11.19) skips a package's install
-  script unless it is approved, Claude Code's among them, so the install
-  approves the pinned packages' scripts (found 2026-11-28).
-- **One list of pins,** replacing `ACP_PRESETS`' `npx -y` commands
-  (prompt.ts:35). Gemini's ACP flag there, `--experimental-acp`, is
-  deprecated: the list uses `--acp`.
+- **A volume for each set of pins,** `strut-agents-<set>`, `<set>` a hash
+  of the pins. Sandboxes mount it read-only, so no agent can change what
+  the next person runs. (This section first had one volume, `strut-agents`,
+  with a folder per set and a `current` link. Built with a volume per set,
+  a bump never changes what a running sandbox sees, and Docker refuses to
+  remove a volume a container uses, so the old set goes at a boot sweep
+  once nothing uses it.)
+- **Who fills it:** the launcher, on the first agent start in a process,
+  in a container of strut's image as the sandbox's user that can write the
+  volume: `npm install` of the pinned packages. A `.ready` file says it is
+  filled. npm in strut's image (11.19) skips a package's install script
+  unless the project's `allowScripts` approves it. Built (2026-12-04): only
+  opencode's is approved, pinned to its version; Claude's adapter at its
+  pin has none, and Gemini runs without its `node-pty` and `keytar`.
+- **One list of pins** (src/agent-launcher/agents.ts), which `ACP_PRESETS`'
+  `npx -y` commands read too. Gemini's ACP flag, `--experimental-acp`, is
+  deprecated: both use `--acp`.
 - **Unpacked sizes on npm, 2026-11-27:**
   - Claude Code's linux-x64 binary package
     (`@anthropic-ai/claude-agent-sdk-linux-x64`): about 400 MB
@@ -888,8 +894,9 @@ built and stays unused by strut.
    cost of the `chown -R` before a turn, or a shared group instead?
    Measured 2026-11-29: `chown -hR` of 50,000 files in a volume, about
    45 ms.
-5. Codex's and Gemini's login file paths (§6), and whether each agent
-   supports HTTP MCP servers (§8).
+5. Codex's and Gemini's login file paths (§6). *Answered for §8
+   (2026-12-04):* each of the four pinned agents says in `initialize` that
+   it takes HTTP MCP servers.
 6. *Answered (Decided 20):* a sandbox for each run. No folder is linked.
 7. Anthropic's answer on own logins (above), including a turn nobody is
    at the keyboard for: a wake, an orchestrator's turn (§9.1).
@@ -949,7 +956,10 @@ isn't protected before it.
 3. **The ACP agent in the sandbox.** The agent programs volume and its
    pins (install scripts approved, Gemini's `--acp`), home folder volumes
    handed to the sandbox's user, the grant. Gateway grants only. The live
-   suite runs a stand-in ACP agent. Docs: `docs/agent-step.md`.
+   suite runs a stand-in ACP agent. Docs: `docs/agent-step.md`. **Built**
+   (stakwork/strut#1064): also the door's address a sandbox reaches strut at
+   (`STRUT_SANDBOX_STRUT_URL`, §8), and a live check that each real agent
+   starts from the volume.
 4. **Custom steps in the sandbox.** The runner and its small `strut`, the
    stand-in, the inspect
    at create and edit, the stored definition (a schema entry in

@@ -10,7 +10,9 @@ import { isImageType, listedFileSchema, loadListedFiles, loadRunAttachments, typ
 import { encodeId, idProblem, threadAttachments, type SessionsCapability } from "../../../session-store.js";
 import { startLocal } from "../../../shell.js";
 import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-tools.js";
+import type { LlmGrant, LlmGrants } from "../../../llm.js";
 import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
+import { AGENT_PINS, sandboxCommand, type AgentPin } from "../../../agent-launcher/agents.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
 
 /**
@@ -60,16 +62,30 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  *
  * The `agent` step runs this step's `run` when it is handed an `agent`
  * (plans/agent-containers.md §9.1): one turn's code for both.
+ *
+ * In container mode (the run has a sandbox, plans/agent-containers.md §4) the
+ * agent starts in the run's sandbox: a preset from the agent programs
+ * volume (src/agent-launcher/agents.ts), a command line as it is. Its model
+ * calls go through a gateway grant billed to the run's person, in its
+ * variables alone and revoked when the turn ends (§6); with none, the turn
+ * fails `no_login:`. Its MCP door is on the address a sandbox reaches strut at.
  */
 
-/** Pinned adapter versions: an unpinned `npx -y` reuses whatever is cached. */
+/** In `local` mode: the adapters through `npx` at their pins (an unpinned
+ *  `npx -y` reuses whatever is cached), the rest as the person installed
+ *  them. In container mode a pinned one starts from the agent programs
+ *  volume instead (`parseAgent`). */
+const npx = (p: AgentPin) => ["npx", "-y", `${p.package}@${p.version}`];
 export const ACP_PRESETS: Record<string, string[]> = {
-  claude: ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.93.0"],
-  codex: ["npx", "-y", "@agentclientprotocol/codex-acp@2.2.2"],
+  claude: npx(AGENT_PINS.claude),
+  codex: npx(AGENT_PINS.codex),
   goose: ["goose", "acp"],
-  gemini: ["gemini", "--experimental-acp"],
+  gemini: ["gemini", "--acp"],
   opencode: ["opencode", "acp"],
 };
+
+/** How long a turn's grant lasts at most. It is revoked when the turn ends. */
+const GRANT_HOURS = 12;
 
 type Mode = "plan" | "edit" | "auto";
 
@@ -87,8 +103,16 @@ const ALLOWED_KINDS: Record<Mode, Set<string> | "all"> = {
   auto: "all",
 };
 
-export function parseAgent(agent: string): string[] {
-  const preset = ACP_PRESETS[agent.trim()];
+/** The command for `agent`: a preset, or a command line. `sandbox`: in a
+ *  run's sandbox, where a preset starts from the agent programs volume. */
+export function parseAgent(agent: string, sandbox = false): string[] {
+  const name = agent.trim();
+  const preset = ACP_PRESETS[name];
+  if (preset && sandbox) {
+    const pin = (AGENT_PINS as Record<string, AgentPin>)[name];
+    if (!pin) throw new Error(`acp/prompt: ${name} can't run in a sandbox: it has no npm package to install`);
+    return sandboxCommand(pin);
+  }
   if (preset) return preset;
   // A command line: whitespace-separated, double quotes group.
   const parts = agent.match(/"[^"]*"|\S+/g) ?? [];
@@ -256,7 +280,8 @@ export default defineStep({
     cost: z.number().optional().describe("this turn's spend in USD, when the agent reports it"),
   }),
   async run(cfg, ctx: StepContext) {
-    const [cmd, ...args] = parseAgent(cfg.agent);
+    const inSandbox = !!ctx.sandbox;
+    const [cmd, ...args] = parseAgent(cfg.agent, inSandbox);
     if (!cmd) throw new Error("acp/prompt: `agent` is empty");
     if (cfg.session !== undefined) {
       const problem = idProblem(cfg.session);
@@ -378,11 +403,29 @@ export default defineStep({
       return outcome as PermissionOutcome;
     };
 
+    // In a sandbox the agent's model calls go through a grant (§6): its
+    // variables on top of the step's own, for this turn alone.
+    const grants = inSandbox ? (ctx.services as { llm?: LlmGrants } | undefined)?.llm : undefined;
+    const grant: LlmGrant | null = grants ? await grants.grant({ name: ctx.path ?? "acp", hours: GRANT_HOURS }) : null;
+    if (inSandbox && !grant) {
+      throw new Error(`no_login: ${cfg.agent} has no model login in a sandbox, and this strut has no gateway grant for this run`);
+    }
+    const release = async () => {
+      if (grant) await grants!.revoke(grant.id).catch((e: unknown) => console.warn(`[acp/prompt] grant ${grant.id} not revoked:`, e));
+    };
+    const env = grant ? { ...cfg.env, ...grant.env } : cfg.env;
+
     // Started the run's way (`ctx.startProgram`, src/shell.ts), with the
     // shell basics plus the step's own env: never the server's (STRUT_* keys,
     // provider keys).
     const start = ctx.startProgram ?? startLocal;
-    const agent = start({ cmd, args, cwd: cfg.cwd, ...(cfg.env ? { env: cfg.env } : {}), stdin: true });
+    let agent;
+    try {
+      agent = start({ cmd, args, cwd: cfg.cwd, ...(env ? { env } : {}), stdin: true });
+    } catch (e) {
+      await release();
+      throw e;
+    }
     const client = new AcpClient(agent, cmd, { update: onUpdate, permission: onPermission });
 
     // strut's tools for this turn (src/agent-tools.ts), built as the agent
@@ -435,6 +478,8 @@ export default defineStep({
       for (const name of Object.keys(tools)) served.add(name);
       door = doors.open({
         tools,
+        // The agent in a sandbox reaches strut at the address a sandbox does.
+        ...(inSandbox ? { sandbox: true } : {}),
         instructions:
           "strut's tools for this turn: each runs on the strut server, as the person whose turn this is." +
           (cfg.schema != null ? " End the turn by calling final_answer with your answer: it is the reply the person gets." : ""),
@@ -559,6 +604,7 @@ export default defineStep({
       door?.close();
       await client.close();
       await closeMcp?.();
+      await release();
     }
   },
 });

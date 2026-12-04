@@ -14,7 +14,8 @@ import type { Duplex } from "node:stream";
 import { closed } from "../shell.js";
 import { demux, docker } from "./docker.js";
 import { createLauncher, startIn } from "./launcher.js";
-import { homeVolume, sandboxCreate, type LauncherSettings } from "./shape.js";
+import { AGENTS_MANIFEST } from "./agents.js";
+import { agentsVolumeName, homeVolume, sandboxCreate, type LauncherSettings } from "./shape.js";
 
 const frame = (stream: number, text: string) => {
   const data = Buffer.from(text);
@@ -368,5 +369,88 @@ describe("making and removing a sandbox (createLauncher) against a fake Docker",
     await assert.rejects(createLauncher(settings()).sandbox({ run: "6" }), /docker POST \/containers\/create\?name=strut-sandbox-6: 404 No such image/);
     assert.deepEqual(lines().slice(-2), ["DELETE /v1.45/containers/strut-sandbox-6?force=true", "DELETE /v1.45/volumes/strut-sandbox-6-home"]);
     await assert.rejects(stat(join(dir, "data", "sandboxes", "6")), { code: "ENOENT" });
+  });
+});
+
+describe("the agent programs (launcher.agents, the sweep) against a fake Docker", () => {
+  const settings = (): LauncherSettings => ({
+    socketPath,
+    image: "ghcr.io/stakwork/strut:stable",
+    network: "strut-agents",
+    limits: { pids: 512, memory: 2 * 1024 ** 3, cpus: 2 },
+    dataDir: join(dir, "data"),
+    stepsDir: join(dir, "data", "steps"),
+    agentsVolume: "strut-agents",
+  });
+
+  it("makes the set's volume, hands it to the sandbox's user, and fills it as that user from npm, once in a process", async () => {
+    const s = settings();
+    const volume = agentsVolumeName(s);
+    const launcher = createLauncher(s);
+    await Promise.all([launcher.agents(), launcher.agents()]);
+    assert.deepEqual(lines(), [
+      `GET /v1.45/volumes/${volume}`,
+      "POST /v1.45/volumes/create",
+      "POST /v1.45/containers/create",
+      "POST /v1.45/containers/chown-1/start",
+      "POST /v1.45/containers/chown-1/wait",
+      "DELETE /v1.45/containers/chown-1?force=true",
+      "POST /v1.45/containers/create",
+      "POST /v1.45/containers/chown-1/start",
+      "POST /v1.45/containers/chown-1/wait",
+      "DELETE /v1.45/containers/chown-1?force=true",
+    ]);
+    assert.deepEqual(calls[1]!.body, { Name: volume, Labels: { "strut.agents": volume.slice("strut-agents-".length) } });
+    assert.deepEqual(calls[2]!.body.Entrypoint, ["chown", "1000:1000", "/opt/agents"]);
+    const fill = calls[6]!.body;
+    assert.equal(fill.User, "1000:1000", "npm and any install script run as the sandbox's user");
+    assert.equal(fill.Tty, true);
+    assert.deepEqual(fill.Labels, { "strut.sandbox": "fill" });
+    assert.deepEqual(fill.Entrypoint.slice(0, 2), ["/bin/sh", "-c"]);
+    assert.match(fill.Entrypoint[2], /flock 9; \[ -f \.ready \] && exit 0; .* npm install; touch \.ready/);
+    assert.deepEqual(JSON.parse(fill.Entrypoint[4]), AGENTS_MANIFEST);
+    assert.deepEqual(fill.HostConfig.Mounts, [{ Type: "volume", Source: volume, Target: "/opt/agents", VolumeOptions: { NoCopy: true } }]);
+    assert.deepEqual([fill.HostConfig.NetworkMode, fill.HostConfig.CapDrop, fill.HostConfig.SecurityOpt], ["strut-agents", ["ALL"], ["no-new-privileges"]]);
+
+    calls = [];
+    await launcher.agents();
+    assert.deepEqual(calls, [], "filled in this process: nothing more");
+  });
+
+  it("says why a fill failed, from the container's log, and tries again on the next call", async () => {
+    const launcher = createLauncher(settings());
+    let fills = 0;
+    reply = (c) => {
+      if (c.method === "GET" && c.url.startsWith("/v1.45/volumes/")) return [200, {}];
+      if (c.url === "/v1.45/containers/chown-1/wait" && calls.filter((x) => x.url === "/v1.45/containers/create").length % 2 === 0) {
+        return [200, { StatusCode: ++fills === 1 ? 1 : 0 }];
+      }
+      if (c.url.startsWith("/v1.45/containers/chown-1/logs")) return [200, "npm error 404 Not Found - GET https://registry.npmjs.org/nope\n"];
+      return undefined;
+    };
+    await assert.rejects(launcher.agents(), /installing the agent programs into strut-agents-[0-9a-f]{12} failed \(exit 1\): npm error 404 Not Found/);
+    assert.ok(lines().includes("DELETE /v1.45/containers/chown-1?force=true"), "the fill container is removed");
+    await launcher.agents();
+    assert.equal(fills, 2);
+  });
+
+  it("the sweep removes ended fill containers and every other set's volume no container uses", async () => {
+    const s = settings();
+    const current = agentsVolumeName(s);
+    reply = (c) => {
+      if (c.url.startsWith("/v1.45/containers/json")) return [200, c.url.includes("fill") ? [{ Id: "fill-9" }] : []];
+      if (c.method === "GET" && c.url.startsWith("/v1.45/volumes?")) {
+        return [200, { Volumes: [{ Name: current }, { Name: "strut-agents-0123456789ab" }, { Name: "strut-agents-aaaaaaaaaaaa" }, { Name: "strut-agents-mine" }] }];
+      }
+      if (c.url === "/v1.45/volumes/strut-agents-aaaaaaaaaaaa") return [409, { message: "volume is in use" }];
+      return undefined;
+    };
+    await createLauncher(s).sweep();
+    const deleted = lines().filter((l) => l.startsWith("DELETE"));
+    assert.deepEqual(deleted, [
+      "DELETE /v1.45/containers/fill-9?force=true",
+      "DELETE /v1.45/volumes/strut-agents-0123456789ab",
+      "DELETE /v1.45/volumes/strut-agents-aaaaaaaaaaaa",
+    ], "never the current set, never a volume that isn't a set's; one in use stays (409)");
   });
 });

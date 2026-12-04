@@ -9,13 +9,16 @@ index. A change in this area updates this file, not AGENTS.md.
 
 ## Status
 
-Work item 2 of `plans/agent-containers.md` is built: the module (#952),
-the link rule (#955, docs/security.md "Links") and container mode in
-strut's own process (`STRUT_AGENT_LAUNCHER=docker`, below). Not yet:
+Work items 2 and 3 of `plans/agent-containers.md` are built: the module
+(#952), the link rule (#955, docs/security.md "Links"), container mode in
+strut's own process (#958, `STRUT_AGENT_LAUNCHER=docker`, below), and the
+agent programs volume with an ACP agent running in a run's sandbox on a
+gateway grant ("The agent programs", below; docs/agent-step.md "An ACP
+agent in a run's sandbox"). Not yet:
 
-- **The agent programs volume** and an ACP agent really running in a sandbox
-  (item 3). `acp/prompt` already starts its agent through the run's
-  sandbox, which has no agents in it yet.
+- **A person's own login** for an agent (item 7): until then an ACP agent
+  in a sandbox runs only on a gateway grant, so a box without the
+  Mothership's grants runs none (`no_login:`).
 - **Custom steps in the sandbox** (item 4). Until then a custom step's code
   runs in strut's own process in container mode too. Nothing gates it
   (Decided 18).
@@ -27,10 +30,11 @@ strut's own process (`STRUT_AGENT_LAUNCHER=docker`, below). Not yet:
 
 | File | What it does |
 | --- | --- |
-| `shape.ts` | Pure. `LauncherSettings`, `sandboxCreate` (the create call for a run's sandbox), `sandboxProblems` (the shape check), `cwdProblem`, `homeVolume` |
+| `agents.ts` | Pure. The agents a sandbox runs: `AGENT_PINS` (each one's npm package, exact version, program and ACP arguments), `agentsManifest` (the `package.json` the fill installs), `agentsSet` (12 hex of it), `sandboxCommand`, `AGENTS` (`/opt/agents`). acp/prompt's `npx` presets read the same pins |
+| `shape.ts` | Pure. `LauncherSettings`, `sandboxCreate` (the create call for a run's sandbox), `sandboxProblems` (the shape check), `cwdProblem`, `homeVolume`, `agentsVolumeName` |
 | `docker.ts` | Docker's API over its Unix socket with `node:http` and `socketPath`: `docker(socketPath)` gives `call` (JSON) and `upgrade` (the connection `exec/start` hands over). `demux` splits Docker's frames. Every path is under `/v1.45` |
-| `launcher.ts` | `createLauncher(settings).sandbox({ run, job?, person? })` makes and starts a sandbox: `{ name, folders, start, remove }`. `startIn` is the `StartProgram` (src/shell.ts) behind `start`. `sweep()` removes what a dead process left |
-| `runs.ts` | Container mode in a run. `launcherMode` (`STRUT_AGENT_LAUNCHER`), `launcherSettings` (from the environment), `sandboxRule` (the bag's `sandboxFor`: a sandbox for each run), `handToSandbox` (the owner hand-off). Light: steps import it, and it loads no launcher |
+| `launcher.ts` | `createLauncher(settings).sandbox({ run, job?, person? })` makes and starts a sandbox: `{ name, folders, start, remove }`. `startIn` is the `StartProgram` (src/shell.ts) behind `start`. `agents()` fills the agent programs volume, once a process. `sweep()` removes what a dead process left, and other sets' agent programs |
+| `runs.ts` | Container mode in a run. `launcherMode` (`STRUT_AGENT_LAUNCHER`), `launcherSettings` (from the environment), `sandboxRule` (the bag's `sandboxFor`: a sandbox for each run; an agent program waits for `agents()`), `handToSandbox` (the owner hand-off). Light: steps import it, and it loads no launcher |
 
 No Docker CLI and no dependency. The launcher's settings come in as an
 argument: it reads no environment variable and no file but the folders it
@@ -49,7 +53,8 @@ mounts. `runs.ts` reads the environment, through `bootEnv()`.
 | `runtime` | Docker's runtime, e.g. `runsc` for gVisor. Absent: Docker's own |
 | `dataDir` | strut's data folder: `artifacts/<run>`, `sandboxes/<run>`, `jobs/<job>` are under it |
 | `stepsDir` | the custom steps folder (`<workspace>/steps/custom`) |
-| `agentsVolume` | the agent programs volume (`strut-agents`) |
+| `agentsVolume` | the agent programs volumes' prefix (`strut-agents`): a set of pins is `<prefix>-<set>` |
+| `agents` | what the agent programs volume holds. Absent: strut's pins (`AGENTS_MANIFEST`); a test passes a set of its own |
 | `dataVolume` | `{ name, at }` when strut's data is a named volume mounted in strut's container at `at` (a Stadeum box). Absent: strut's folders are real folders on Docker's host (a laptop) |
 
 ## A sandbox
@@ -71,7 +76,8 @@ mounts. `runs.ts` reads the environment, through `bootEnv()`.
     conversation started)
   - the custom steps folder, read-only
   - the home folder at `/home/agent`, with `volume-nocopy`
-  - the agent programs volume at `/opt/agents`, read-only
+  - the agent programs volume of strut's set of pins at `/opt/agents`,
+    read-only (`agentsVolumeName`)
 
 **The two mount sources (§2.3).** Without `dataVolume` a folder is a bind of
 the same path. With it, it is a `volume` mount of `dataVolume.name` with
@@ -129,6 +135,56 @@ isn't, before asking Docker.
   which §2.4 named: strut's image has no `/home/agent`, so an anonymous
   volume there is root's and the sandbox's user can't write to it (found
   2026-11-28).
+
+## The agent programs
+
+The ACP agents a sandbox runs (§2.5), from npm, installed once on a
+machine and mounted read-only in every sandbox, so no agent can change what
+the next person runs. Nothing is added to strut's image.
+
+- **The pins** (`AGENT_PINS`, agents.ts): Claude's and Codex's ACP adapters
+  (`@agentclientprotocol/claude-agent-acp`, `codex-acp`), `@google/gemini-cli`
+  (`gemini --acp`) and `opencode-ai` (`opencode acp`), each at an exact
+  version. goose isn't on npm, so no sandbox has it. `local` mode's `npx`
+  presets read the same pins for the two adapters.
+- **One volume per set** of pins: `strut-agents-<set>`, `<set>` being 12
+  hex of the `package.json` the fill installs (`agentsManifest`). A bump is
+  a new set, so it never changes what a running sandbox sees, and Docker
+  tells when no container uses an old one. (§2.5 had one volume with a
+  `current` link and a set per folder.)
+- **The fill** (`launcher.agents()`), on the first agent start in a process
+  (an exec or `bash` never waits for it). It makes the volume when it isn't
+  there (label `strut.agents=<set>`), hands its top folder to the sandbox's
+  user (the hand-over container of "Home folders"; a sandbox that mounted the
+  volume first made it root's), then runs one container of strut's image as
+  that user (`1000:1000`, every capability dropped, no new privileges, the
+  sandbox's limits and network) that writes the manifest and runs
+  `npm install` in the volume. A `.ready` file says a fill finished, so
+  another process's fill exits at once, and `flock` holds a second fill on
+  the same volume (another strut on the same Docker) until the first is
+  done. A TTY, so its log comes back as plain text: a failed fill says the
+  last 15 lines, and the next agent start tries again. At most 15 minutes.
+- **Install scripts.** npm 11.19 runs a dependency's install script only
+  when the project's `allowScripts` approves it. The manifest approves one,
+  pinned to its version: opencode's, which puts its program for the
+  platform in place (without it, linux-x64 has a 479-byte stand-in). Gemini's
+  `node-pty` and `@github/keytar` scripts stay skipped, and Gemini runs
+  without them.
+- **Starting one.** A program under `/opt/agents/` in a run's sandbox
+  (`sandboxRule`) starts once the sandbox is made AND the fill is done. A
+  fill that fails fails that program alone, with `the agent programs are not
+  installed: …`; the run's sandbox is fine.
+- **Old sets.** The boot sweep lists the volumes named `<prefix>-<12 hex>`
+  and deletes every one but this set's. Docker refuses (409) one a
+  container uses, which stays until a later sweep. Two struts of different
+  versions on one Docker each remove the other's set when no container uses
+  it, and fill theirs again on its next agent start.
+- **Measured** on 2026-12-04, the Mac of "Measured" below (load 8 to 13):
+  strut's set filled in 33 s from npm (about 1 GB). From the volume, in a
+  sandbox, `initialize` answered in 193 ms (claude), 228 ms (codex),
+  1117 ms (gemini) and 841 ms (opencode), each saying it takes an HTTP MCP
+  server. A fill of one small package took 1.1 s; the next process's look
+  (hand-over and fill containers, `.ready` there) 0.35 s.
 
 ## Starting a program
 
@@ -281,15 +337,25 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   mount, another image, user or network, privileges, capabilities, the
   host's namespaces, another command or variable; and a working directory
   outside the mounts.
+- `agents.test.ts`: the manifest installs every pin at its exact version
+  and approves only opencode's script, at its version; a bump is another
+  set; a preset's command in a sandbox and on a person's own machine; goose
+  refused in a sandbox.
 - `docker.test.ts`: `demux` on canned frames cut anywhere, and the requests
   the launcher sends, against a fake Docker on a temporary Unix socket
-  (including the upgraded `exec/start`).
+  (including the upgraded `exec/start`); the fill (its volume, the hand-over,
+  its container as the sandbox's user, once a process, a failure's log and
+  the retry) and the sweep of other sets' volumes.
 - `launcher.live.test.ts`: real sandboxes, skipped unless
   `STRUT_TEST_DOCKER=1` (`npm run test:docker`, docs/running.md). It uses
   strut's image when one is local, otherwise `node:22-bookworm-slim`, and
-  says which.
+  says which. The agent programs with a set of one small package: filled
+  once, read-only in a sandbox, an older set's volume swept. With
+  `STRUT_TEST_AGENTS=1` too, strut's real set: each pinned agent answers
+  `initialize` from the volume.
 - `runs.test.ts`: container mode in a run, offline, over a fake launcher:
-  none for a run with no program, one for each run and each child run (same
+  an agent program waiting for the fill, and a failed fill failing it
+  alone; none for a run with no program, one for each run and each child run (same
   job and person), removed on success, error and cancel, `no_sandbox:` with
   nothing started locally, the working directory and the agent step's `cwd`
   refused outside the folders; a conversation's jobs given to its next
@@ -303,7 +369,10 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   in a sandbox of its own that is gone when it ends, no `secrets.json`, no
   other job's folder and no Docker socket in a sandbox, a conversation's
   earlier job read and never written, `no_sandbox:`, the
-  boot sweep, and `ssh-add -L` listing the person's key with no key file.
+  boot sweep, `ssh-add -L` listing the person's key with no key file, and
+  an ACP agent's turn (a stand-in in the job's folder) as the sandbox's
+  user on a grant's variables, reaching its door from the sandbox, the
+  grant revoked at the end.
   `npm run test:docker:linux` (scripts/test-docker-linux.sh) runs it with
   strut in a container of its image, as root, its data in a volume: the
   owner hand-off, subpath mounts and the SSH case, which a Mac skips.
