@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { accessedNodesOf, type ProposalDescription, takeUsage, workflowOf, type AnyStepDef, type McpServer, type StepContext, type StepRegistry } from "./core.js";
+import { accessedNodesOf, type ProposalDescription, takeUsage, TRIAL_HELD, withAccessedNodes, workflowOf, type AccessedNode, type AnyStepDef, type McpServer, type StepContext, type StepRegistry } from "./core.js";
 import { withLock } from "./jobs.js";
 import { globToRegExp } from "./closure.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
@@ -130,7 +130,7 @@ export interface ProposalFilter {
 export const PROPOSAL_RESULT_PREFIX = "[proposal-result]";
 /** `GET /proposals` with no `limit`: the newest this many. */
 export const PROPOSAL_LIST_DEFAULT = 200;
-const DECIDED: ReadonlySet<ProposalStatus> = new Set(["rejected", "applied", "failed"]);
+export const DECIDED: ReadonlySet<ProposalStatus> = new Set(["rejected", "applied", "failed"]);
 
 export function proposalsRoot(dataDir: string): string {
   return join(dataDir, "proposals");
@@ -494,22 +494,60 @@ export function proposalsCapability(
   };
 }
 
+/** What a gated step of a workflow waits on while the person decides
+ *  (`requireApproval`): `proposal:<id>`. createStrut's source wakes the run
+ *  once the proposal is decided. */
+export const PROPOSAL_PARK_PREFIX = "proposal";
+
 /**
  * A step that reaches past this strut (`strut/run-workflow`: another org's
  * strut) runs only on a person's yes when the HOST gates it — whatever the
  * route. A host's `approve:` holds back the agent's TOOL call; the same
- * step can also be reached as a workflow step (the builder's `remote`, a
- * builder job started with `peer` by `job/start` or `meta/run-workflow`),
- * through `meta/run-step`, or as an ungated tool of another agent. So the
- * step itself refuses unless it runs as an accepted proposal
- * (`ctx.proposal`). No host gate: nothing changes.
+ * step can also be reached as a workflow step (a scheduled workflow, the
+ * builder's `remote`, a builder job started with `peer` by `job/start` or
+ * `meta/run-workflow`), through `meta/run-step`, or as an ungated tool of
+ * another agent. No host gate, or a run of the step as an accepted proposal
+ * (`ctx.proposal`): undefined, and the step runs.
+ *
+ * Otherwise a step of a workflow run ASKS: the call is recorded as a
+ * proposal (`proposeCall`, the record an agent's gated tool call writes)
+ * and the run parks on it until the person decides. Their yes applies the
+ * step there and then, as for any proposal; the run wakes and the step
+ * returns what that gave (`{ output }`). A no, or a failed apply, fails the
+ * step. Where nothing could wake the run — an agent's tool call,
+ * `meta/run-step`, a free public run, a host's own proposals — it is
+ * refused, as before. A trial asks no one.
  */
-export function requireApproval(type: string, ctx: StepContext): void {
-  if (ctx.proposal || !proposalsOf(ctx.services)?.hostGates?.(type)) return;
-  throw new Error(
-    `${type} needs the person's approval on this strut server (its host gates it), and this call is not an approved proposal. ` +
-      `Ask for it as a tool call the person approves; a workflow step, meta/run-step or a launch with \`peer\` cannot reach it.`,
-  );
+export async function requireApproval(type: string, input: unknown, ctx: StepContext): Promise<{ output: unknown } | undefined> {
+  const cap = proposalsOf(ctx.services);
+  if (ctx.proposal || !cap?.hostGates?.(type)) return undefined;
+  if (ctx.trial) throw new Error(`${TRIAL_HELD} — ${type} needs the person's approval here, and a trial asks no one`);
+  const def = ctx.registry?.[type];
+  const cannotWait = !ctx.park
+    ? "it runs outside a workflow run"
+    : ctx.agentTool
+      ? "an agent's tool call cannot wait for the answer"
+      : !def
+        ? `"${type}" is not in this run's registry, so a yes could not apply it`
+        : ctx.parkRefusal?.(PROPOSAL_PARK_PREFIX);
+  if (cannotWait || !ctx.park || !def) {
+    throw new Error(
+      `${type} needs the person's approval on this strut server (its host gates it), and this call cannot wait for it: ${cannotWait}. ` +
+        `Ask for it as a tool call the person approves.`,
+    );
+  }
+  const asked = await proposeCall(type, def, input, undefined, ctx);
+  const p = DECIDED.has(asked.status) ? await cap.get(asked.proposal) : null;
+  if (!p) return ctx.park(`${PROPOSAL_PARK_PREFIX}:${asked.proposal}`);
+  if (p.status === "rejected") {
+    throw new Error(`rejected: the person did not allow ${type} (proposal ${p.id})${p.decision?.reason ? `: ${p.decision.reason}` : ""}`);
+  }
+  if (p.status === "failed") throw new Error(`${p.result?.error ?? "the apply failed"} (proposal ${p.id}, applied on the person's yes)`);
+  // Applied: what the step gave there, with the graph nodes it touched,
+  // which the record keeps beside its output.
+  const output = p.result?.output;
+  const nodes = p.result?.nodes as AccessedNode[] | undefined;
+  return { output: nodes?.length ? withAccessedNodes(output, nodes) : output };
 }
 
 export function proposalsOf(services: unknown): ProposalsCapability | undefined {

@@ -661,7 +661,12 @@ nothing).
   waits on in the run overview and the step's flyout. strut's own source
   is the task store, `task`: the `human` core step (specs/SPEC.md §4.1.9)
   makes a task and parks on it, and a worker's answer, the task's expiry
-  or a cancel wakes the run.
+  or a cancel wakes the run. The other is the proposals, `proposal`: a
+  host-gated step of a workflow asks and parks on its proposal
+  (`requireApproval`, [jobs](jobs.md) "PROPOSALS"); once it is applied,
+  rejected or failed, only a run parked on it wakes (an agent's proposal
+  from a run waiting on something else does not), and a cancel of the
+  waiting run rejects a proposal still pending.
 
 - **`RunStore.append/finalize`** take `(workflow, runId, ...)`
   — the workflow name is the first param. `MemoryRunStore` keys

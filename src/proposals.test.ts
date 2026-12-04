@@ -22,6 +22,7 @@ import {
   proposalsCapability,
   proposalsRoot,
   readProposal,
+  requireApproval,
   type Proposal,
 } from "./proposals.js";
 import { personToken } from "./auth.js";
@@ -776,5 +777,29 @@ describe("proposals", () => {
       assert.equal(((await gated(c).execute({ name: "w" }, { strutToolPath: "wf/turn/009-dev_write" })) as { status: string }).status, "pending");
       assert.deepEqual(asked, []);
     });
+  });
+});
+
+describe("requireApproval: a step that reaches past this strut", () => {
+  const gates = (on: boolean) => ({ proposals: { hostGates: (t: string) => on && t === "far/call" } });
+  const ctx = (extra: Record<string, unknown>) => ({ runId: "r", path: "wf/far", scope: {}, input: {}, emit: async () => {}, ...extra }) as unknown as StepContext;
+
+  it("runs at once with no host gate, or as an accepted proposal", async () => {
+    assert.equal(await requireApproval("far/call", {}, ctx({ services: gates(false) })), undefined);
+    assert.equal(await requireApproval("far/call", {}, ctx({ services: gates(true), proposal: { id: "p1", by: { workflow: "wf", runId: "r" } } })), undefined);
+  });
+
+  it("asks no one in a trial, and is refused where its run could not wait", async () => {
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: gates(true), trial: { id: "t" } })), /^Error: held: this run is a trial.*far\/call needs the person's approval here, and a trial asks no one/);
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: gates(true) })), /far\/call needs the person's approval .* cannot wait for it: it runs outside a workflow run\. Ask for it as a tool call the person approves\./);
+    const park = () => {
+      throw new Error("parked");
+    };
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: gates(true), park, registry: {} })), /cannot wait for it: "far\/call" is not in this run's registry/);
+    const far = defineStep({ type: "far/call", input: z.object({}), output: z.any(), run: async () => "ran" });
+    await assert.rejects(
+      requireApproval("far/call", {}, ctx({ services: gates(true), park, registry: { "far/call": far }, parkRefusal: () => "a free public run cannot wait" })),
+      /cannot wait for it: a free public run cannot wait/,
+    );
   });
 });

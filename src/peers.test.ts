@@ -1024,55 +1024,113 @@ describe("strut/run-workflow across two struts", () => {
     }
   });
 
-  it("a host that gates strut/run-workflow: no route reaches the peer but an approved proposal (a workflow step, meta/run-workflow or job/start of a builder with peer)", async () => {
+  it("a host that gates strut/run-workflow: a workflow step asks and waits for the person's yes, and nothing reaches the peer before it", async () => {
     const dir = join(tmpdir(), `strut-peer-gated-${randomUUID()}`);
     await mkdir(dir, { recursive: true });
     const { peers } = (await (await caller.app.request("/peers", { headers: auth })).json()) as { peers: Array<{ baseUrl: string }> };
     const gated = await createStrut({
       workspace: new WorkspaceManager(dir),
-      store: new MemoryRunStore(),
       serveUi: false,
       enableChat: false,
       scheduler: false,
+      autoResume: false,
+      wakeDelayMs: 0,
       peers: [{ id: "cloud", baseUrl: peers[0]!.baseUrl, token: KEY, label: "Cloud" }],
       // Peel's delta: the agent's peer tool asks first.
       orchestrator: { approve: ["strut/run-workflow"] },
       job: { approve: ["strut/run-workflow"] },
     });
+    type Asked = { id: string; step: string; status: string; input: { peer: string; workflow: string; input: unknown }; by: { workflow: string; runId: string } };
+    const json = { ...auth, "content-type": "application/json" };
+    const go = async (wf: string, body: Record<string, unknown>) => {
+      const res = await gated.app.request(`/workflows/${wf}/run`, { method: "POST", headers: json, body: JSON.stringify(body) });
+      assert.equal(res.status, 202, await res.clone().text());
+      const runId = ((await res.json()) as { runId: string }).runId;
+      return { runId, summary: await settled(gated, wf, runId) };
+    };
+    /** The run's summary once it no longer waits (a woken run writes a new one). */
+    const ended = async (wf: string, runId: string): Promise<RunSummary> => {
+      for (let i = 0; i < 600; i++) {
+        const s = await gated.store.getRunSummary(wf, runId);
+        if (s && s.status !== "waiting") return s;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`run ${wf}/${runId} still waits`);
+    };
+    const askedBy = async (runId: string): Promise<Asked> => {
+      const { proposals } = (await (await gated.app.request(`/proposals?runId=${runId}`, { headers: auth })).json()) as { proposals: Array<{ id: string }> };
+      assert.equal(proposals.length, 1, `one proposal for run ${runId}`);
+      return (await (await gated.app.request(`/proposals/${proposals[0]!.id}`, { headers: auth })).json()) as Asked;
+    };
+    const decide = async (id: string, body: Record<string, unknown>) =>
+      (await (await gated.app.request(`/proposals/${id}/decide`, { method: "POST", headers: json, body: JSON.stringify(body) })).json()) as { status: string; result?: { output?: Far; error?: string } };
     try {
       const echoRuns = async () => (await peer.store.listRuns("echo")).length + (await peer.store.listRuns("builder")).length;
       const before = await echoRuns();
-      const refusal = /strut\/run-workflow needs the person's approval on this strut/;
-      const go = async (wf: string, body: Record<string, unknown>) => {
-        const res = await gated.app.request(`/workflows/${wf}/run`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
-        assert.equal(res.status, 202, await res.clone().text());
-        return settled(gated, wf, ((await res.json()) as { runId: string }).runId);
-      };
+      await gated.workspace.publishWorkflow("call", "v1", { steps: [{ id: "far", type: "strut/run-workflow", config: { peer: "cloud", workflow: "echo", input: { name: "{{ input.name }}" } } }] });
 
-      // A workflow step.
-      await gated.workspace.publishWorkflow("call", "v1", { steps: [{ id: "far", type: "strut/run-workflow", config: { peer: "cloud", workflow: "echo", input: { name: "x" } } }] });
-      const step = await go("call", { input: {} });
-      assert.equal(step.status, "error");
-      assert.match(step.error?.message ?? "", refusal);
+      // A workflow step (a scheduled run is one): it asks, and its run waits.
+      const yes = await go("call", { input: { name: "x" } });
+      assert.equal(yes.summary.status, "waiting", JSON.stringify(yes.summary.error));
+      const asked = await askedBy(yes.runId);
+      assert.equal(asked.step, "strut/run-workflow");
+      assert.equal(asked.status, "pending");
+      assert.deepEqual([asked.input.peer, asked.input.workflow, asked.input.input], ["cloud", "echo", { name: "x" }]);
+      assert.deepEqual([asked.by.workflow, asked.by.runId], ["call", yes.runId]);
+      assert.equal(await echoRuns(), before, "nothing reached the peer before the yes");
 
-      // The builder's `remote` branch, launched with input.peer — what job/start { peer } and meta/run-workflow do.
+      // The person's yes runs the call; the run wakes with what it gave.
+      const applied = await decide(asked.id, { action: "accept" });
+      assert.equal(applied.status, "applied", JSON.stringify(applied.result));
+      const done = await ended("call", yes.runId);
+      assert.equal(done.status, "success", JSON.stringify(done.error));
+      assert.equal((done.output as Far).output, "hi x");
+      assert.equal((done.output as Far).status, "success");
+      assert.equal(await echoRuns(), before + 1, "the peer ran it once");
+
+      // A no fails the step with the person's reason; nothing reaches the peer.
+      const no = await go("call", { input: { name: "y" } });
+      assert.equal(no.summary.status, "waiting");
+      assert.equal((await decide((await askedBy(no.runId)).id, { action: "reject", reason: "not today" })).status, "rejected");
+      const refused = await ended("call", no.runId);
+      assert.equal(refused.status, "error");
+      assert.match(refused.error?.message ?? "", /rejected: the person did not allow strut\/run-workflow \(proposal [^)]+\): not today/);
+
+      // A waiting run cancelled: its card is taken back.
+      const gone = await go("call", { input: { name: "z" } });
+      const card = await askedBy(gone.runId);
+      // Once the run has let go of its controller: cancelled where it waits.
+      for (let i = 0; i < 200; i++) {
+        const active = (await (await gated.app.request("/runs/active", { headers: auth })).json()) as Array<{ runId: string }>;
+        if (!active.some((r) => r.runId === gone.runId)) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const cancel = await gated.app.request(`/workflows/call/runs/${gone.runId}/cancel`, { method: "POST", headers: auth });
+      assert.ok(cancel.ok, await cancel.clone().text());
+      for (let i = 0; i < 200 && (await askedBy(gone.runId)).status === "pending"; i++) await new Promise((r) => setTimeout(r, 25));
+      assert.equal((await askedBy(gone.runId)).status, "rejected", `proposal ${card.id}`);
+      assert.equal(await echoRuns(), before + 1);
+
+      // The builder's `remote` branch, launched with input.peer (what
+      // job/start { peer } and meta/run-workflow do): it asks too.
       const build = await go("builder", { job: "b-1", input: { prompt: "Build hello on cloud", peer: "cloud" } });
-      assert.equal(build.status, "error");
-      assert.match(build.error?.message ?? "", refusal);
-      const authoring = (gated.services as { authoring: { runWorkflow(n: string, i: unknown): Promise<{ status?: string; error?: { message: string } }> } }).authoring;
-      const nested = await authoring.runWorkflow("builder", { prompt: "Build hello on cloud", peer: "cloud" });
-      assert.equal(nested.status, "error");
-      assert.match(nested.error?.message ?? "", refusal);
-      // job/start { workflow: builder, peer } launches that same builder run.
+      assert.equal(build.summary.status, "waiting", JSON.stringify(build.summary.error));
+      assert.equal((await askedBy(build.runId)).input.workflow, "builder");
+
+      // Where nothing could wake a run, the call is refused as before: an
+      // agent's ungated tool call, and meta/run-step's one-step run.
       const reg = gated.getRegistry();
-      const started = (await reg["job/start"]!.run(
-        { workflow: "builder", title: "Build", prompt: "Build hello on cloud", peer: "cloud" },
-        { runId: "r-orch", path: "orchestrator/turn/001-job_start", scope: {}, input: {}, emit: async () => {}, services: gated.services, registry: reg, agentTool: true } as never,
-      )) as { runId: string };
-      const viaJob = await settled(gated, "builder", started.runId);
-      assert.equal(viaJob.status, "error");
-      assert.match(viaJob.error?.message ?? "", refusal);
-      assert.equal(await echoRuns(), before, "nothing reached the peer");
+      await assert.rejects(
+        reg["strut/run-workflow"]!.run(
+          { peer: "cloud", workflow: "echo", input: {}, wait: true },
+          { runId: "r-orch", path: "orchestrator/turn/001-strut_run_workflow", scope: {}, input: {}, emit: async () => {}, services: gated.services, registry: reg, agentTool: true, park: () => { throw new Error("parked"); } } as never,
+        ),
+        /strut\/run-workflow needs the person's approval on this strut server \(its host gates it\), and this call cannot wait for it: an agent's tool call cannot wait/,
+      );
+      const authoring = (gated.services as { authoring: { runStep(t: string, a: unknown): Promise<unknown> } }).authoring;
+      const oneStep = JSON.stringify(await authoring.runStep("strut/run-workflow", { config: { peer: "cloud", workflow: "echo", input: {} } }));
+      assert.match(oneStep, /cannot wait for it: a single-step run cannot wait/);
+      assert.equal(await echoRuns(), before + 1, "nothing else reached the peer");
 
       // The agent's tool call as a proposal: accepted, it runs once.
       const proposals = (gated.services as { proposals: { propose(p: unknown): Promise<{ id: string }> } }).proposals;
@@ -1082,7 +1140,7 @@ describe("strut/run-workflow across two struts", () => {
         title: "Run a workflow on another strut.",
         by: { workflow: "orchestrator", runId: "r-orch", path: "orchestrator/turn/002-strut_run_workflow" },
       });
-      const decided = (await (await gated.app.request(`/proposals/${p.id}/decide`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) })).json()) as { status: string; result?: { output?: Far; error?: string } };
+      const decided = await decide(p.id, { action: "accept" });
       assert.equal(decided.status, "applied", JSON.stringify(decided.result));
       assert.equal(decided.result?.output?.output, "hi approved");
     } finally {
