@@ -4,7 +4,7 @@
 > (stakwork/strut#947), 2, the launcher module, the link rule and container
 > mode in process (stakwork/strut#952, stakwork/strut#955,
 > stakwork/strut#958), 3, the ACP agent in the sandbox (stakwork/strut#1064),
-> 4, custom steps in the sandbox, 6, strut's tools
+> 4, custom steps in the sandbox (stakwork/strut#1071), 6, strut's tools
 > over MCP (stakwork/strut#949), and 8, any agent turn on an ACP agent
 > (stakwork/strut#951); the rest is not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
@@ -990,7 +990,7 @@ isn't protected before it.
    src/graph/strut-schemas.ts and a conformance case, as any new
    workspace field), the list of calls that cross. The runner is tested
    offline as a local child. Docs: `docs/engine.md`, `docs/builder.md`.
-   **Built** (2026-12-04), with the differences in §5: the runner's code
+   **Built** (stakwork/strut#1071), with the differences in §5: the runner's code
    from strut, the definition kept by hash in the data folder (no schema
    entry). Also: the cassette leaves `sandboxFor` alone, which a cassette
    run in container mode broke.
