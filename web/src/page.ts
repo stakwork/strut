@@ -24,7 +24,8 @@ export interface ServedBox {
 export type Page =
   | { kind: "store" }
   | { kind: "unserved" }
-  | { kind: "app"; app: string; input: string | null; visitor: boolean; from?: string; theme?: "light" | "dark" }
+  /** `noAccount`: the host client asked for no account widget (`?account=none`). */
+  | { kind: "app"; app: string; input: string | null; visitor: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }
   /** A `from` this host does not open (./remote-app `remoteBase`): why. */
   | { kind: "refused"; message: string }
   | { kind: "artifact"; artifact: string }
