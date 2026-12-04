@@ -164,7 +164,7 @@ refuses the call (the promise rejects, or the event never fires):
 |---|---|
 | `motion` | `devicemotion` / `deviceorientation` — tilt controls (no compass heading). Motion can be read to guess what a person types, so ask only when the app is steered by tilting. On iPhone, call `DeviceMotionEvent.requestPermission()` from a tap first |
 | `camera` | a photo from strut's own camera: `useCamera().capture()` (see "The camera"). The frame's own `getUserMedia` is refused by Chrome — an app's frame has an opaque origin — so take photos through the hook |
-| `geolocation` | `navigator.geolocation` — the browser still asks the person |
+| `geolocation` | where the person is, read by strut's own page: `useLocation().read()` (see "Location"). The frame's own `navigator.geolocation` is refused on an iPhone and in Safari — an app's frame has an opaque origin — so ask through the hook |
 
 `fullscreen`, `pointer-lock`, `gamepad`, `wake-lock`, `microphone` and
 `clipboard-write` are accepted too, so a manifest that lists them still
@@ -403,6 +403,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
 | `useCamera()` → `{ available, capture({ facing?, maxSide?, title?, review? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel); needs `camera` in `permissions:` — see "The camera" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
+| `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
 | `useVisitor()` → `{ available, actor, signIn(), signOut() }` | on a public page, who is playing: a visitor may SIGN IN, and then the page's calls are theirs — their own `useAppState`, channels, rows (see "Signed-in visitors"). `signIn({ silent: true })` as the page loads signs in only when nobody has to say yes (in Peel, a page Peel already lets sign them in), drawing nothing; keep a Sign in button for the rest |
 | `useWords({ en, es })`, `useLocale()`, `useFormats()` | the page's LANGUAGE: `useWords` hands back the screen's words in it — an object per language, the same keys in each, English when the page's language has none (strut speaks `en` and `es`; any other, `pt-BR` too, is English) — `useLocale()` the locale itself (`es-MX`: the link's `lang=`, else the browser's), `useFormats()` numbers, sats and times written its way (`number`, `sats(msat)`, `ago`, `until`, `day`). A page for people who may not read English (workers) writes every word through `useWords` |
 | `useNames(actors)` → `{ data: { [actor]: name } }` | `people/names` (grant it): the names of the people behind actor ids, to SHOW — `data[actor] ?? <what you showed before>`, the actor stays the person; a visitor's page gets the visitor's own name alone |
@@ -634,6 +635,28 @@ Two plays closer than 50 ms are one, a buzz plays at most once a second, and
 nothing plays while the page is not on screen. Keep them for moments that
 matter (a hit, a match, a turn that is the person's): a tap on every frame of
 a game or every keystroke is noise.
+
+### Location
+
+An app's frame cannot count on asking where the person is: an iPhone's
+browsers and Safari refuse `navigator.geolocation` to a frame like an app's,
+whatever the person's settings say. So strut's own page asks, for an app that
+lists `geolocation` in `permissions:`:
+
+```tsx
+const location = useLocation();
+const r = await location.read();
+if (r.ok) save({ lat: r.lat, lng: r.lng, accuracy: r.accuracy });
+```
+
+`read` answers `{ ok: true, lat, lng, accuracy? }` (degrees, and how close the
+fix is in metres) or `{ ok: false, why }`: `denied` when the person or their
+browser said no, `unavailable` when the device found no position. It never
+throws. The browser asks the person the first time, naming the site, not the
+app, so ask when the page needs it and say why on the page. Read again for a
+fresh position; a person who said no is not asked twice by a page that keeps
+calling, so offer one button to try again and work without a position when
+there is none.
 
 ## Worker apps
 
