@@ -1090,19 +1090,6 @@ export interface WorkerHistoryItem {
   feedback?: WorkerHistoryFeedback;
 }
 
-/** A bonus the viewer was given here (`task/history`'s `bonuses`): the
- *  amount, when its hold ends (then it can be withdrawn) and whether it was
- *  taken back. Never why, nor who gave it. */
-export interface WorkerBonus {
-  id: string;
-  type: string;
-  group?: string;
-  msat: number;
-  at: number;
-  releases: number;
-  takenBack?: true;
-}
-
 /** One of the viewer's groups (`useTaskHistory({ groups: true })`): their
  *  own answers in it and how staff reviewed them. */
 export interface WorkerTaskGroup {
@@ -1417,19 +1404,18 @@ export function useOpenTasks(
  *  workflow replied (`reply`), the group it put the task in (`group`) and
  *  staff's verdict (`review`, a rejection's `why` is what to fix). With
  *  `group`, every answer of theirs in that group instead; with `groups`,
- *  also their groups and each one's verdicts; `bonuses`, the bonuses they
- *  were given (absent with none). Grant `task/history`. An answer or a skip in
+ *  also their groups and each one's verdicts. Grant `task/history`. An answer or a skip in
  *  `useTask` reads it again; `refetchInterval` (ms) reads it again while the
  *  page is shown, to wait for a reply after an answer. */
 export function useTaskHistory(
   opts: { enabled?: boolean; all?: boolean; group?: string; groups?: boolean; refetchInterval?: number | false } = {},
-): UseQueryResult<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[]; bonuses?: WorkerBonus[] }> {
+): UseQueryResult<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }> {
   const client = useStrutClient();
   const input = { ...(opts.all ? { all: true } : {}), ...(opts.group ? { group: opts.group } : {}), ...(opts.groups ? { groups: true } : {}) };
   return useQuery({
     // Under the history's key, so an answer's refresh reaches every read of it.
     queryKey: Object.keys(input).length ? [...HISTORY_QUERY_KEY, input] : HISTORY_QUERY_KEY,
-    queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[]; bonuses?: WorkerBonus[] }>(TASK_STEPS.history, input),
+    queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(TASK_STEPS.history, input),
     enabled: opts.enabled ?? true,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });

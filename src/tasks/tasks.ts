@@ -85,7 +85,7 @@ import type { TaskDb } from "./db.js";
 import type { RunFile } from "../runs.js";
 import type { RunAttachment } from "../core.js";
 import { generateRunId } from "../store.js";
-import { ZERO_BALANCE, type Bonus, type BonusQuery, type BonusTakeBackResult, type Earning, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
+import { ZERO_BALANCE, type Earning, type ExtraPay, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
 import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
 import {
@@ -150,7 +150,7 @@ import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant,
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
 export type { CopiesRule, GradeResult, GradeRule, GroupStatus, NonStaffGroupStatus, OnGroupSubmitRule, Lease, PayOn, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
-export type { Bonus, BonusQuery, BonusTakeBackResult, PayeeBalance } from "../payments/ledger.js";
+export type { ExtraPay, PayeeBalance } from "../payments/ledger.js";
 export type { AttachmentRule } from "./answer-files.js";
 export type { Standing } from "./task-tests.js";
 export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, NON_STAFF_GROUP_STATUSES, PAY_ON, TASK_STATUSES, VERDICTS } from "./task-store.js";
@@ -628,59 +628,6 @@ export interface WorkerHistoryItem {
   review?: { verdict: Verdict; why?: string; at: number; byRun?: true };
 }
 
-/** A bonus as the worker reads it (`task/history`): the amount and its hold,
- *  never the note nor who gave it. */
-export interface WorkerBonus {
-  id: string;
-  type: string;
-  group?: string;
-  msat: number;
-  at: number;
-  releases: number;
-  takenBack?: true;
-}
-
-/** A bonus on an approval: a percentage of the pay of the worker's answers
- *  it marks ok (never those marked ok before), or
- *  a fixed number of sats once per worker, however many answers. */
-export type BonusRule = { percent: number } | { sats: number };
-
-/** The most a bonus percentage may be. */
-export const BONUS_PERCENT_MAX = 1000;
-
-/** What an approval's verdict is, and its bonus: `bonus` and `bonusWhy` (a
- *  note for staff alone) only with `ok`; `preview` writes nothing and says
- *  what it would do; `key` makes a retried call give each bonus once. */
-export interface ApprovalInput {
-  verdict: Verdict;
-  why?: string;
-  by?: string;
-  bonus?: BonusRule;
-  bonusWhy?: string;
-  preview?: boolean;
-  key?: string;
-}
-
-/** What an approval would do, per worker: their answers it marks, those
- *  answers' pay and their bonus; `budgetLeftMsat` what the type's budget
- *  would have left after it (negative: over, which is warned of, never
- *  refused). */
-export interface ApprovalPreview {
-  answers: number;
-  workers: Array<{ worker: string; answers: number; payMsat: number; bonusMsat: number }>;
-  totalPayMsat: number;
-  totalBonusMsat: number;
-  budgetLeftMsat?: number;
-}
-
-export interface ApprovalResult {
-  reviewed: number;
-  more: boolean;
-  /** The bonuses it gave, one per worker. */
-  bonuses?: Array<{ worker: string; msat: number; id: string }>;
-  preview?: ApprovalPreview;
-}
-
 /** An answer's earning as staff read it (§8.1): booked in the ledger. */
 export type LeaseEarning = Pick<Earning, "msat" | "at" | "releases" | "takenBack" | "takenBackWhy" | "takenBackBy">;
 /** A verdict as staff read it, on its answer's lease (§9.6): `until` is when
@@ -881,6 +828,10 @@ export function percentiles(xs: readonly number[]): Percentiles | undefined {
   return { p50: at(0.5), p90: at(0.9) };
 }
 
+/** Extra pay on an approval: a whole percentage (1 to 1000) of the pay of
+ *  the answers it marks ok, or sats once per worker. */
+export type ExtraRule = { percent: number } | { sats: number };
+
 /** A type's numbers (`numbers`): what it has paid in all (`spentSats`,
  *  answered, and `workingSats` on the leases being worked) against its
  *  limits, and what each worker did of it in the last `days`. */
@@ -891,15 +842,14 @@ export interface TypeNumbers {
   open: boolean;
   paySats?: number;
   limits?: LimitRule;
-  /** Answers' pay and bonuses, in all. */
+  /** Answers' pay and extra pay, in all. */
   spentSats: number;
-  /** Of which bonuses. */
+  /** Of which extra pay of kind "bonus". */
   bonusSats: number;
   workingSats: number;
   days: number;
   answered: number;
-  /** `earnedSats` their answers' pay, `bonusSats` their bonuses, in the last `days`. */
-  workers: Array<{ worker: string; answered: number; workMinutes: number; perHour?: number; earnedSats: number; bonusSats: number }>;
+  workers: Array<{ worker: string; answered: number; workMinutes: number; perHour?: number; earnedSats: number }>;
 }
 
 export interface TasksCapability {
@@ -972,7 +922,7 @@ export interface TasksCapability {
    *  their dashboard's history. With `group`, every answer of theirs in
    *  that group instead (at most `TASK_LIST_MAX`); with `groups`, also
    *  their groups (`TaskGroup`, their own answers counted, no `workers`). */
-  history(actor: string, o?: { app?: string; apps?: string[]; group?: string; groups?: boolean }): Promise<{ items: WorkerHistoryItem[]; groups?: TaskGroup[]; bonuses?: WorkerBonus[] }>;
+  history(actor: string, o?: { app?: string; apps?: string[]; group?: string; groups?: boolean }): Promise<{ items: WorkerHistoryItem[]; groups?: TaskGroup[] }>;
   /** A worker's page moves one of their own groups (`type`, `group` where
    *  they have ≥1 submitted lease, drawn by `app`) between `open` and
    *  `submitted` (never to or from `done`: `group_done`). Answers the
@@ -1085,22 +1035,13 @@ export interface TasksService {
    *  stays. At most `TASK_LIST_MAX` tasks a call: `more` when there may be
    *  others. A person's act (`POST /tasks/groups/review`); never on a
    *  capability. */
-  reviewGroup(o: { group: string; type?: string } & ApprovalInput): Promise<ApprovalResult>;
-  /** §9.6 over a task type: `ok` on every answer of it with no verdict yet
-   *  (`worker`'s alone when given), one `review` each, with a bonus as
-   *  `reviewGroup`'s (a percentage of the pay of the answers it marks). At
-   *  most `TASK_LIST_MAX` tasks a call. A person's act (`POST
-   *  /tasks/review-all`); never on a capability. */
-  reviewAll(o: { type: string; worker?: string } & ApprovalInput): Promise<ApprovalResult>;
-  /** A bonus with no approval: `sats` to `worker`, counted under `type`
-   *  (and `group`), held for the type's hold. Over the type's budget it is
-   *  given all the same. A person's act (`POST /tasks/bonus`). */
-  giveBonus(o: { worker: string; type: string; sats: number; why?: string; group?: string; key?: string; by?: string }): Promise<{ bonus: Bonus }>;
-  /** The bonuses given, newest first, with their notes: staff's read. */
-  bonuses(q?: BonusQuery): Promise<Bonus[]>;
-  /** Takes a bonus back while it is held; past its hold it is the worker's
-   *  (`released`). A person's act. */
-  takeBackBonus(o: { id: string; why: string; by?: string }): Promise<BonusTakeBackResult>;
+  /** With `ok`, `extra` pays each worker whose answers it marks a bonus
+   *  (`extraWhy` its note for staff), counted under one task type; `key`
+   *  makes a retry pay it once. */
+  reviewGroup(o: { group: string; type?: string; verdict: Verdict; why?: string; by?: string; extra?: ExtraRule; extraWhy?: string; key?: string }): Promise<{ reviewed: number; more: boolean; extra?: Array<{ worker: string; msat: number }> }>;
+  /** Extra pay with no approval: `sats` to `worker`, counted under `type`,
+   *  paid at once. A person's act (`POST /tasks/extra-pay`). */
+  payExtra(o: { worker: string; type: string; sats: number; kind?: string; why?: string; key?: string; by?: string }): Promise<{ extra: ExtraPay }>;
   /** A group's status, `open` or `done`, kept with who set it, when and
    *  why beside every change before; answers the group as it now stands.
    *  A person's act (`POST /tasks/groups/status`); never on a capability. */
@@ -1529,26 +1470,19 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
     const budgeted = kinds.filter((k) => k.limits?.budgetSats !== undefined && k.paySats);
     if (budgeted.length) {
-      const spent = await spentMsat(s, budgeted.map((k) => k.name), at);
+      const names = budgeted.map((k) => k.name);
+      const [all, extra] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), extraTotals(names)]);
       for (const k of budgeted) {
-        if ((spent.get(k.name) ?? 0) + Math.round(k.paySats! * 1000) > Math.round(k.limits!.budgetSats! * 1000)) out.set(k.name, `${plainText(k.title) ?? k.name} has used its budget: there is no more of this work`);
+        const spent = [...all, ...extra].filter((x) => x.type === k.name).reduce((n, x) => n + ("msat" in x ? x.msat : x.payMsat + x.openPayMsat), 0);
+        if (spent + Math.round(k.paySats! * 1000) > Math.round(k.limits!.budgetSats! * 1000)) out.set(k.name, `${plainText(k.title) ?? k.name} has used its budget: there is no more of this work`);
       }
     }
     return out;
   };
-  /** What each of `types` has spent against its budget: its answers' pay,
-   *  the pay of the leases being worked, and its bonuses not taken back. */
-  const spentMsat = async (s: TaskStores, types: string[], at: number): Promise<Map<string, number>> => {
-    const [all, bonus] = await Promise.all([s.tasks.totals({ types, since: 0, now: at }), bonusTotals(types, 0)]);
-    const out = new Map<string, number>();
-    for (const x of all) out.set(x.type, (out.get(x.type) ?? 0) + x.payMsat + x.openPayMsat);
-    for (const b of bonus) out.set(b.type, (out.get(b.type) ?? 0) + b.msat);
-    return out;
-  };
-  /** The ledger's bonus totals for `types` since `since`; none without a ledger. */
-  const bonusTotals = async (types: string[], since: number) => {
+  /** The ledger's extra pay by type and kind; none without a ledger. */
+  const extraTotals = async (types: string[]) => {
     const ledger = await deps.ledgerIfAny?.();
-    return ledger ? ledger.bonusTotals({ types, since }) : [];
+    return ledger ? ledger.extraPayTotals({ types }) : [];
   };
   /** §7.2 step 2, §7.5: the types `w` may be served now — `qualifying` (tests
    *  alone, oldest grant first) and `open` (real tasks) — with the standing
@@ -2495,23 +2429,6 @@ export function createTasks(deps: TasksDeps): TasksService {
       }
       const gradeNotes = gradedTests.length ? await s.tasks.gradeNotes(gradedTests.map((t) => t.id)) : {};
       const groups = o.groups ? (await s.tasks.groups({ worker: w.actor, types: [...kinds.keys()].filter(mine) })).map(({ workers: _w, statusBy: _b, ...g }) => g) : undefined;
-      // Their bonuses: the amount and its hold, never the note nor who gave it.
-      const bonusLedger = await deps.ledgerIfAny?.();
-      const bonuses = bonusLedger
-        ? (await bonusLedger.bonusesFor({ worker: w.actor, ...(o.group ? { group: o.group } : {}), limit: RECENT_LEASES }))
-            .filter((b) => mine(b.type))
-            .map(
-              (b): WorkerBonus => ({
-                id: b.id,
-                type: b.type,
-                ...(b.group !== undefined ? { group: b.group } : {}),
-                msat: b.msat,
-                at: b.at,
-                releases: b.releases,
-                ...(b.takenBack !== undefined ? { takenBack: true as const } : {}),
-              }),
-            )
-        : [];
       return {
         items: leases.map((l): WorkerHistoryItem => {
           const e = earned.get(l.id);
@@ -2571,7 +2488,6 @@ export function createTasks(deps: TasksDeps): TasksService {
           };
         }),
         ...(groups ? { groups } : {}),
-        ...(bonuses.length ? { bonuses } : {}),
       };
     },
 
@@ -2801,21 +2717,11 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (q.type !== undefined && !kinds.length) throw new TaskError("unknown_type", `no task type ${q.type} here`);
       if (!s || !kinds.length) return [];
       const names = kinds.map((k) => k.name);
-      const since = at - days * DAY_MS;
-      const [all, recent, bonusAll, bonusRecent] = await Promise.all([
-        s.tasks.totals({ types: names, since: 0, now: at }),
-        s.tasks.totals({ types: names, since, now: at }),
-        bonusTotals(names, 0),
-        bonusTotals(names, since),
-      ]);
+      const [all, recent, extra] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), s.tasks.totals({ types: names, since: at - days * DAY_MS, now: at }), extraTotals(names)]);
       const sats = (msat: number) => Math.round(msat) / 1000;
       return kinds.map((k): TypeNumbers => {
         const mine = recent.filter((r) => r.type === k.name && r.answered > 0);
         const ofAll = all.filter((r) => r.type === k.name);
-        const bonusMsat = bonusAll.filter((b) => b.type === k.name).reduce((n, b) => n + b.msat, 0);
-        const bonusOf = new Map(bonusRecent.filter((b) => b.type === k.name).map((b) => [b.worker, b.msat]));
-        // A worker given a bonus in the window with no answer in it is listed too.
-        const bonusOnly = [...bonusOf.keys()].filter((w) => !mine.some((r) => r.worker === w));
         return {
           type: k.name,
           ...(k.title ? { title: k.title } : {}),
@@ -2823,25 +2729,17 @@ export function createTasks(deps: TasksDeps): TasksService {
           open: k.open,
           ...(k.paySats ? { paySats: k.paySats } : {}),
           ...(k.limits ? { limits: k.limits } : {}),
-          spentSats: sats(ofAll.reduce((n, r) => n + r.payMsat, 0) + bonusMsat),
-          bonusSats: sats(bonusMsat),
+          spentSats: sats(ofAll.reduce((n, r) => n + r.payMsat, 0) + extra.filter((x) => x.type === k.name).reduce((n, x) => n + x.msat, 0)),
+          bonusSats: sats(extra.filter((x) => x.type === k.name && x.kind === "bonus").reduce((n, x) => n + x.msat, 0)),
           workingSats: sats(ofAll.reduce((n, r) => n + r.openPayMsat, 0)),
           days,
           answered: mine.reduce((n, r) => n + r.answered, 0),
-          workers: [
-            ...mine.map((r) => {
+          workers: mine
+            .map((r) => {
               const workMinutes = Math.round(r.workMs / 60_000);
-              return {
-                worker: r.worker,
-                answered: r.answered,
-                workMinutes,
-                ...(r.workMs >= 60_000 ? { perHour: Math.round((r.answered * HOUR_MS) / r.workMs) } : {}),
-                earnedSats: sats(r.payMsat),
-                bonusSats: sats(bonusOf.get(r.worker) ?? 0),
-              };
-            }),
-            ...bonusOnly.map((worker) => ({ worker, answered: 0, workMinutes: 0, earnedSats: 0, bonusSats: sats(bonusOf.get(worker)!) })),
-          ].sort((a, b) => b.answered - a.answered),
+              return { worker: r.worker, answered: r.answered, workMinutes, ...(r.workMs >= 60_000 ? { perHour: Math.round((r.answered * HOUR_MS) / r.workMs) } : {}), earnedSats: sats(r.payMsat) };
+            })
+            .sort((a, b) => b.answered - a.answered),
         };
       });
     },
@@ -3011,32 +2909,17 @@ export function createTasks(deps: TasksDeps): TasksService {
     return { task: t.id, worker: l.worker, lease: l.id, review: leaseReview(row, until, at), ...(earning ? { earning: leaseEarning(earning) } : {}) };
   };
 
-  /** An approval's input checked: the verdict, why a rejection is, and a
-   *  bonus only with `ok`. */
-  const approvalOf = (o: ApprovalInput): { rule?: BonusRule; bonusWhy?: string } => {
+  const reviewGroup: TasksService["reviewGroup"] = async (o) => {
+    if (!o || typeof o !== "object") throw new TaskError("bad_request", "a group's review is { group, type?, verdict, why? }");
+    const group = groupOf(o.group);
+    if (o.type !== undefined && typeof o.type !== "string") throw new TaskError("bad_request", "type is a task type's name");
     if (!VERDICTS.includes(o.verdict)) throw new TaskError("bad_request", `verdict is ${VERDICTS.join(" or ")}`);
     if (o.verdict === "rejected" && !(typeof o.why === "string" && o.why.trim())) throw new TaskError("bad_request", "a rejection says why");
-    if (o.key !== undefined && (typeof o.key !== "string" || !o.key || o.key.length > ACTOR_MAX)) throw new TaskError("bad_request", "key is a short string");
-    const bonusWhy = o.bonusWhy === undefined || o.bonusWhy === null ? undefined : text("bonusWhy", o.bonusWhy).trim() || undefined;
-    if (o.bonus === undefined || o.bonus === null) {
-      if (bonusWhy) throw new TaskError("bad_request", "bonusWhy is the note of a bonus: give a bonus with it");
-      return {};
-    }
-    if (o.verdict !== "ok") throw new TaskError("bad_request", "a bonus comes with ok, never with a rejection");
-    return { rule: bonusRuleOf(o.bonus), ...(bonusWhy ? { bonusWhy } : {}) };
-  };
-
-  /** §9.6 over a set of answers with no verdict yet — a group's (of one
-   *  type when asked), or a type's (of one worker when asked) — one `review`
-   *  each, a verdict given staying; then a bonus to each worker whose
-   *  answers it marked. `preview` writes nothing and says what it would do. */
-  const approve = async (scope: { group?: string; type?: string; worker?: string }, o: ApprovalInput): Promise<ApprovalResult> => {
-    const { rule, bonusWhy } = approvalOf(o);
+    const rule = o.extra === undefined ? undefined : extraRuleOf(o.extra);
+    if (rule && o.verdict !== "ok") throw new TaskError("bad_request", "extra pay comes with ok, never with a rejection");
     const s = await storesIfAny();
-    const empty = { answers: 0, workers: [], totalPayMsat: 0, totalBonusMsat: 0 };
-    if (!s) return { reviewed: 0, more: false, ...(o.preview ? { preview: empty } : {}) };
-    const where = { ...(scope.group !== undefined ? { group: scope.group } : {}), ...(scope.type !== undefined ? { type: scope.type } : {}) };
-    const tasks = await s.tasks.list({ ...where, ...(scope.worker !== undefined ? { by: scope.worker } : {}), review: "none", limit: TASK_LIST_MAX });
+    if (!s) return { reviewed: 0, more: false };
+    const tasks = await s.tasks.list({ group, ...(o.type ? { type: o.type } : {}), review: "none", limit: TASK_LIST_MAX });
     const ids = tasks.map((t) => t.id);
     const leases = await s.tasks.leasesOf(ids);
     const given = new Set((await s.tasks.reviewsOf(ids)).map((r) => `${r.task}\0${r.worker}`));
@@ -3044,130 +2927,54 @@ export function createTasks(deps: TasksDeps): TasksService {
     const marks: Array<{ task: string; lease: Lease; several: boolean }> = [];
     for (const t of [...tasks].reverse()) {
       const answers = answersOf(leases.filter((l) => l.task === t.id));
-      for (const l of answers) {
-        if (given.has(`${t.id}\0${l.worker}`) || (scope.worker !== undefined && l.worker !== scope.worker)) continue;
-        marks.push({ task: t.id, lease: l, several: answers.length > 1 });
+      for (const l of answers) if (!given.has(`${t.id}\0${l.worker}`)) marks.push({ task: t.id, lease: l, several: answers.length > 1 });
+    }
+    // Extra pay per worker, from the answers this call marks alone.
+    const extra = new Map<string, number>();
+    const types = [...new Set(marks.map((m) => m.lease.type))];
+    if (rule && marks.length) {
+      if (types.length > 1) throw new TaskError("bad_request", `extra pay counts under one task type, and these answers are of ${types.join(", ")}: say which (type)`);
+      if (!deps.ledger) throw new TaskError("bad_request", "extra pay is paid from this server's ledger, and it has none");
+      for (const m of marks) extra.set(m.lease.worker, (extra.get(m.lease.worker) ?? 0) + (m.lease.payMsat ?? 0));
+      for (const [w, pay] of extra) {
+        const msat = "percent" in rule ? Math.round((pay * rule.percent) / 100) : Math.round(rule.sats * 1000);
+        if (msat > PAY_SATS_MAX * 1000) throw new TaskError("bad_request", `${w}'s extra pay would be ${msat / 1000} sats: at most ${PAY_SATS_MAX}`);
+        extra.set(w, msat);
       }
     }
-    const more = tasks.length >= TASK_LIST_MAX;
-    const plan = rule || o.preview ? await bonusPlan(s, scope, marks.map((m) => m.lease), rule) : { give: [], preview: undefined, type: undefined };
-    if (o.preview) return { reviewed: 0, more, preview: plan.preview! };
-    if (plan.give.length && !deps.ledger) throw new TaskError("bad_request", "a bonus is paid from this server's ledger, and it has none");
-    let reviewed = 0;
     for (const m of marks) {
       await review({ task: m.task, ...(m.several ? { worker: m.lease.worker } : {}), verdict: o.verdict, ...(o.why !== undefined ? { why: o.why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
-      reviewed++;
     }
-    if (!plan.give.length) return { reviewed, more };
-    const key = o.key ?? randomId();
-    const bonuses: NonNullable<ApprovalResult["bonuses"]> = [];
-    for (const g of plan.give) {
-      const b = await grant(s, { worker: g.worker, type: plan.type!, msat: g.bonusMsat, key: `${key}:${g.worker}`, ...(scope.group !== undefined ? { group: scope.group } : {}), ...(bonusWhy ? { why: bonusWhy } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
-      bonuses.push({ worker: b.worker, msat: b.msat, id: b.id });
+    const out = { reviewed: marks.length, more: tasks.length >= TASK_LIST_MAX };
+    if (!rule) return out;
+    const key = o.key === undefined ? randomId() : need("key", o.key);
+    const why = o.extraWhy === undefined ? undefined : text("extraWhy", o.extraWhy).trim();
+    const paid: Array<{ worker: string; msat: number }> = [];
+    for (const [worker, msat] of extra) {
+      if (msat <= 0) continue;
+      await payOut({ key: `${key}:${worker}`, worker, kind: "bonus", type: types[0]!, msat, ref: group, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
+      paid.push({ worker, msat });
     }
-    return { reviewed, more, bonuses };
+    return { ...out, extra: paid };
   };
 
-  /** What an approval's bonus comes to for each worker whose answers it
-   *  marks (`marks`), and its preview: a percentage is of the pay of those
-   *  answers alone, never of answers marked ok before, so a second bonus
-   *  never pays twice on the same answers. A bonus is counted under one
-   *  task type: answers of several, with a bonus, are refused. */
-  const bonusPlan = async (s: TaskStores, scope: { group?: string; type?: string }, marks: Lease[], rule: BonusRule | undefined) => {
-    const per = new Map<string, { worker: string; answers: number; payMsat: number; bonusMsat: number }>();
-    for (const l of marks) {
-      const w = per.get(l.worker) ?? { worker: l.worker, answers: 0, payMsat: 0, bonusMsat: 0 };
-      w.answers++;
-      w.payMsat += l.payMsat ?? 0;
-      per.set(l.worker, w);
-    }
-    const types = [...new Set(marks.map((l) => l.type))];
-    if (rule && types.length > 1) throw new TaskError("bad_request", `a bonus is counted under one task type, and these answers are of ${types.join(", ")}: say which (type)`);
-    const type = types[0] ?? scope.type;
-    for (const w of per.values()) {
-      w.bonusMsat = !rule ? 0 : "percent" in rule ? Math.round((w.payMsat * rule.percent) / 100) : Math.round(rule.sats * 1000);
-      if (w.bonusMsat > PAY_SATS_MAX * 1000) throw new TaskError("bad_request", `${w.worker}'s bonus would be ${w.bonusMsat / 1000} sats: at most ${PAY_SATS_MAX} a bonus`);
-    }
-    const workers = [...per.values()].sort((a, b) => b.answers - a.answers || (a.worker < b.worker ? -1 : 1));
-    const totalBonusMsat = workers.reduce((n, w) => n + w.bonusMsat, 0);
-    const kind = type ? await s.tasks.type(type) : undefined;
-    const budget = kind?.limits?.budgetSats;
-    const budgetLeftMsat = budget !== undefined ? Math.round(budget * 1000) - ((await spentMsat(s, [kind!.name], now())).get(kind!.name) ?? 0) - totalBonusMsat : undefined;
-    const preview: ApprovalPreview = {
-      answers: marks.length,
-      workers: workers.map(({ worker, answers, payMsat, bonusMsat }) => ({ worker, answers, payMsat, bonusMsat })),
-      totalPayMsat: workers.reduce((n, w) => n + w.payMsat, 0),
-      totalBonusMsat,
-      ...(budgetLeftMsat !== undefined ? { budgetLeftMsat } : {}),
-    };
-    return { type, preview, give: workers.filter((w) => w.bonusMsat > 0) };
-  };
+  /** Writes extra pay in the ledger, paid now. */
+  const payOut = async (x: Omit<ExtraPay, "at">) => (await (await deps.ledger!()).extraPay({ ...x, at: now() })).row;
 
-  /** Writes one bonus in the ledger, held for its type's hold from now. */
-  const grant = async (s: TaskStores, o: { worker: string; type: string; msat: number; key: string; group?: string; why?: string; by?: string }): Promise<Bonus> => {
-    const kind = await s.tasks.type(o.type);
-    const at = now();
-    const ledger = await deps.ledger!();
-    const { bonus } = await ledger.bonus({
-      id: randomId(),
-      key: o.key,
-      worker: o.worker,
-      type: o.type,
-      ...(o.group !== undefined ? { group: o.group } : {}),
-      msat: o.msat,
-      at,
-      releases: at + Math.round((kind?.holdHours ?? DEFAULT_HOLD_HOURS) * HOUR_MS),
-      ...(o.why ? { why: o.why } : {}),
-      ...(o.by !== undefined ? { by: o.by } : {}),
-    });
-    return bonus;
-  };
-
-  const reviewGroup: TasksService["reviewGroup"] = async (o) => {
-    if (!o || typeof o !== "object") throw new TaskError("bad_request", "a group's review is { group, type?, verdict, why?, bonus?, bonusWhy?, preview?, key? }");
-    const group = groupOf(o.group);
-    if (o.type !== undefined && typeof o.type !== "string") throw new TaskError("bad_request", "type is a task type's name");
-    return approve({ group, ...(o.type ? { type: o.type } : {}) }, o);
-  };
-
-  const reviewAll: TasksService["reviewAll"] = async (o) => {
-    if (!o || typeof o !== "object") throw new TaskError("bad_request", "a type's review is { type, worker?, verdict, why?, bonus?, bonusWhy?, preview?, key? }");
-    const type = need("type", o.type);
-    if (o.worker !== undefined) actorOk(o.worker);
-    const s = await storesIfAny();
-    if (!s || !(await s.tasks.type(type))) throw new TaskError("unknown_type", `no task type ${type} here`);
-    return approve({ type, ...(o.worker !== undefined ? { worker: o.worker } : {}) }, o);
-  };
-
-  const giveBonus: TasksService["giveBonus"] = async (o) => {
-    if (!o || typeof o !== "object") throw new TaskError("bad_request", "a bonus is { worker, type, sats, why?, group?, key? }");
+  const payExtra: TasksService["payExtra"] = async (o) => {
+    if (!o || typeof o !== "object") throw new TaskError("bad_request", "extra pay is { worker, type, sats, kind?, why?, key? }");
     actorOk(o.worker);
     const type = need("type", o.type);
-    const { sats } = bonusRuleOf({ sats: o.sats }) as { sats: number };
-    const why = o.why === undefined || o.why === null ? undefined : text("why", o.why).trim() || undefined;
-    const group = o.group === undefined || o.group === null ? undefined : groupOf(o.group);
-    if (o.key !== undefined && (typeof o.key !== "string" || !o.key || o.key.length > ACTOR_MAX)) throw new TaskError("bad_request", "key is a short string");
+    const { sats } = extraRuleOf({ sats: o.sats }) as { sats: number };
+    const kind = o.kind === undefined ? "bonus" : need("kind", o.kind);
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(kind)) throw new TaskError("bad_request", "kind is a short lowercase word");
+    const why = o.why === undefined ? undefined : text("why", o.why).trim();
     const s = await storesIfAny();
     if (!s || !(await s.tasks.type(type))) throw new TaskError("unknown_type", `no task type ${type} here`);
     if (!(await s.workers.get(o.worker))) throw new TaskError("unknown_worker", `no worker ${o.worker} here`);
-    if (!deps.ledger) throw new TaskError("bad_request", "a bonus is paid from this server's ledger, and it has none");
-    const bonus = await grant(s, { worker: o.worker, type, msat: Math.round(sats * 1000), key: o.key ?? randomId(), ...(group ? { group } : {}), ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
-    return { bonus };
-  };
-
-  const bonuses: TasksService["bonuses"] = async (q = {}) => {
-    for (const k of ["worker", "type", "group"] as const) if (q[k] !== undefined && (typeof q[k] !== "string" || !q[k])) throw new TaskError("bad_request", `${k} is a name`);
-    const ledger = await deps.ledgerIfAny?.();
-    return ledger ? ledger.bonusesFor(q) : [];
-  };
-
-  const takeBackBonus: TasksService["takeBackBonus"] = async (o) => {
-    const id = need("id", o?.id);
-    const why = text("why", o.why).trim();
-    if (!why) throw new TaskError("bad_request", "a take-back says why");
-    const ledger = await deps.ledgerIfAny?.();
-    if (!ledger) return { id, result: "none" };
-    return ledger.takeBackBonus({ id, why, ...(o.by !== undefined ? { by: o.by } : {}), at: now() });
+    if (!deps.ledger) throw new TaskError("bad_request", "extra pay is paid from this server's ledger, and it has none");
+    const key = o.key === undefined ? randomId() : need("key", o.key);
+    return { extra: await payOut({ key, worker: o.worker, kind, type, msat: Math.round(sats * 1000), ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) }) };
   };
 
   const setGroupStatus: TasksService["setGroupStatus"] = async (o) => {
@@ -3698,10 +3505,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     takeBack,
     review,
     reviewGroup,
-    reviewAll,
-    giveBonus,
-    bonuses,
-    takeBackBonus,
+    payExtra,
     setGroupStatus,
     tests,
     onGraded(listener) {
@@ -3746,6 +3550,17 @@ function grantsOf(w: WorkerRecord): Map<string, Grant> {
   return new Map(w.grants.filter((g) => g.revokedAt === undefined).map((g) => [g.type, g]));
 }
 
+/** Extra pay's rule checked: a whole percentage from 1 to 1000, or sats
+ *  above 0 to the msat, at most `PAY_SATS_MAX`. */
+function extraRuleOf(v: unknown): ExtraRule {
+  const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  const keys = Object.keys(o).join();
+  if (keys === "percent" && Number.isSafeInteger(o.percent) && (o.percent as number) >= 1 && (o.percent as number) <= 1000) return { percent: o.percent as number };
+  const n = o.sats as number;
+  if (keys === "sats" && typeof n === "number" && n > 0 && n <= PAY_SATS_MAX && Math.abs(n * 1000 - Math.round(n * 1000)) < 1e-6) return { sats: n };
+  throw new TaskError("bad_request", `extra pay is { percent } (a whole number from 1 to 1000) or { sats } (above 0, at most ${PAY_SATS_MAX}, to the msat)`);
+}
+
 function randomId(): string {
   return randomBytes(16).toString("hex");
 }
@@ -3782,26 +3597,6 @@ function hours(v: unknown): number {
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
-
-/** A bonus's rule checked: a whole percentage from 1 to `BONUS_PERCENT_MAX`,
- *  or sats above 0 to the msat, at most `PAY_SATS_MAX`. */
-function bonusRuleOf(v: unknown): BonusRule {
-  const o = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-  const keys = o ? Object.keys(o) : [];
-  if (o && keys.length === 1 && keys[0] === "percent") {
-    const p = o.percent;
-    if (typeof p !== "number" || !Number.isSafeInteger(p) || p < 1 || p > BONUS_PERCENT_MAX) throw new TaskError("bad_request", `a bonus's percent is a whole number from 1 to ${BONUS_PERCENT_MAX}`);
-    return { percent: p };
-  }
-  if (o && keys.length === 1 && keys[0] === "sats") {
-    const n = o.sats;
-    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > PAY_SATS_MAX || Math.abs(n * 1000 - Math.round(n * 1000)) > 1e-6) {
-      throw new TaskError("bad_request", `a bonus's sats is a number above 0, at most ${PAY_SATS_MAX}, to the msat`);
-    }
-    return { sats: Math.round(n * 1000) / 1000 };
-  }
-  throw new TaskError("bad_request", "a bonus is { percent } or { sats }");
-}
 
 /** A type's pay: sats to the msat, 0 to `PAY_SATS_MAX`; 0 (or none) is unpaid. */
 function payOk(v: unknown): number | undefined {

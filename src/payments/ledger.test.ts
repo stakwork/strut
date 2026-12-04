@@ -774,86 +774,6 @@ for (const impl of impls) {
       store.reservePayout({ key: PKEY(n), worker: o.worker ?? "ann", address: ADDR, msat, maxFeeMsat: o.fee ?? defaultMaxFeeMsat(msat), at: o.at ?? T0 + 72 * HOUR });
     const refused = (r: Awaited<ReturnType<typeof reserve>>) => (r.ok ? "ok" : [r.reason, r.maxMsat]);
 
-    // ── bonuses ──────────────────────────────────────────────────────────
-
-    const give = (id: string, o: { worker?: string; type?: string; group?: string; msat?: number; at?: number; hold?: number; key?: string; why?: string } = {}) => {
-      const at = o.at ?? T0;
-      return store.bonus({
-        id,
-        key: o.key ?? `key-${id}`,
-        worker: o.worker ?? "ann",
-        type: o.type ?? "pet-match",
-        ...(o.group !== undefined ? { group: o.group } : {}),
-        msat: o.msat ?? 5_000,
-        at,
-        releases: at + (o.hold ?? 72 * HOUR),
-        ...(o.why !== undefined ? { why: o.why } : {}),
-        by: "admin-1",
-      });
-    };
-
-    it("a bonus is its own entry: in the balance, XP and the day's msat beside pay, held like pay; the same key gives it once", async () => {
-      await earn("l1", { msat: 10_000 });
-      const first = await give("b1", { msat: 1_000, group: "Book one", why: "sorry about the upload bug" });
-      assert.equal(first.existing, false);
-      assert.deepEqual(first.bonus, {
-        id: "b1", key: "key-b1", worker: "ann", type: "pet-match", group: "Book one", msat: 1_000, at: T0, releases: T0 + 72 * HOUR, why: "sorry about the upload bug", by: "admin-1",
-      });
-      const again = await give("b2", { key: "key-b1", msat: 9_000 });
-      assert.equal(again.existing, true, "the same key answers the first bonus");
-      assert.deepEqual(again.bonus, first.bonus);
-      assert.deepEqual(await store.payeeBalance("ann", { now: T0 }), { totalMsat: 11_000, heldMsat: 11_000, withdrawableMsat: 0, nextReleaseAt: T0 + 72 * HOUR });
-      assert.deepEqual(await store.payeeBalance("ann", { now: T0 + 72 * HOUR }), { totalMsat: 11_000, heldMsat: 0, withdrawableMsat: 11_000 });
-      assert.deepEqual(await store.payeeBalances(["ann"], { now: T0 }), { ann: { totalMsat: 11_000, heldMsat: 11_000, withdrawableMsat: 0, nextReleaseAt: T0 + 72 * HOUR } });
-      assert.equal(await store.payeeEarned("ann"), 11_000, "XP counts it");
-      assert.deepEqual(await store.owedToWorkers({ now: T0 }), { owedMsat: 11_000, heldMsat: 11_000, withdrawableMsat: 0, payees: 1 });
-      assert.deepEqual(
-        (await store.payDaily()).map((r) => [r.day, r.type, r.answers, r.msat]),
-        [["2026-11-10", "pet-match", 1, 11_000]],
-        "the day's msat, not its answers",
-      );
-      // A worker with a bonus and no pay.
-      await give("b3", { worker: "bob", msat: 2_000, hold: 0 });
-      assert.deepEqual(await store.payeeBalance("bob", { now: T0 }), { totalMsat: 2_000, heldMsat: 0, withdrawableMsat: 2_000 });
-      await assert.rejects(give("x", { msat: 0 }), RangeError);
-      await assert.rejects(give("x", { msat: 1.5 }), RangeError);
-      await assert.rejects(give("x", { hold: -1 }), RangeError);
-    });
-
-    it("bonuses read newest first, by worker, type and group; their totals by type and worker leave out what was taken back", async () => {
-      await give("b1", { msat: 1_000, at: T0 });
-      await give("b2", { worker: "bob", type: "label", msat: 2_000, at: T0 + 1, group: "g" });
-      await give("b3", { msat: 3_000, at: T0 + 2, group: "g" });
-      assert.deepEqual((await store.bonusesFor()).map((b) => b.id), ["b3", "b2", "b1"]);
-      assert.deepEqual((await store.bonusesFor({ worker: "ann" })).map((b) => b.id), ["b3", "b1"]);
-      assert.deepEqual((await store.bonusesFor({ group: "g" })).map((b) => b.id), ["b3", "b2"]);
-      assert.deepEqual((await store.bonusesFor({ type: "label" })).map((b) => b.id), ["b2"]);
-      assert.deepEqual((await store.bonusesFor({ before: T0 + 2, limit: 1 })).map((b) => b.id), ["b2"]);
-      assert.deepEqual(await store.bonusTotals(), [
-        { type: "label", worker: "bob", msat: 2_000 },
-        { type: "pet-match", worker: "ann", msat: 4_000 },
-      ]);
-      assert.deepEqual(await store.bonusTotals({ types: ["pet-match"], since: T0 + 1 }), [{ type: "pet-match", worker: "ann", msat: 3_000 }]);
-      await store.takeBackBonus({ id: "b3", why: "a slip", at: T0 + 3 });
-      assert.deepEqual(await store.bonusTotals({ types: ["pet-match"] }), [{ type: "pet-match", worker: "ann", msat: 1_000 }]);
-    });
-
-    it("a bonus is taken back inside its hold, once; past it, it is the worker's", async () => {
-      await give("b1", { msat: 4_000 });
-      await give("b2", { msat: 6_000, at: T0 + 1, hold: HOUR });
-      const at = T0 + 30 * 60_000;
-      const taken = await store.takeBackBonus({ id: "b1", why: "a slip", by: "admin-2", at });
-      assert.equal(taken.result, "taken");
-      assert.deepEqual([taken.bonus!.takenBack, taken.bonus!.takenBackWhy, taken.bonus!.takenBackBy], [at, "a slip", "admin-2"]);
-      assert.equal((await store.takeBackBonus({ id: "b1", why: "again", at: at + 1 })).bonus!.takenBackWhy, "a slip", "the first take-back stands");
-      assert.deepEqual(await store.payeeBalance("ann", { now: at }), { totalMsat: 6_000, heldMsat: 6_000, withdrawableMsat: 0, nextReleaseAt: T0 + 1 + HOUR });
-      assert.equal(await store.payeeEarned("ann"), 6_000);
-      assert.deepEqual((await store.payDaily()).map((r) => [r.msat, r.takenBackAnswers, r.takenBackMsat]), [[10_000, 0, 4_000]]);
-      assert.equal((await store.takeBackBonus({ id: "b2", why: "too late", at: T0 + 1 + HOUR })).result, "released");
-      assert.deepEqual(await store.takeBackBonus({ id: "nope", why: "x", at }), { id: "nope", result: "none" });
-      await assert.rejects(store.takeBackBonus({ id: "b2", why: "", at }), RangeError);
-    });
-
     it("payout settings: off until an admin saves them, saved whole with who and when, refused with a cap under the minimum", async () => {
       assert.deepEqual(await store.payoutSettings(), DEFAULT_PAYOUT_SETTINGS);
       assert.deepEqual(DEFAULT_PAYOUT_SETTINGS, { on: false, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, inviteSats: 100 }, "ruled");
@@ -1146,22 +1066,6 @@ describe("the ledger file", () => {
       assert.throws(() => db.exec("update pay_restores set restored = 0"), /kept/);
       assert.throws(() => db.exec("delete from pay_restores"), /kept/);
       assert.equal((db.prepare("select count(*) n from pay_restores").get() as { n: number }).n, 1);
-    } finally {
-      db.close();
-    }
-  });
-
-  it("a bonus row changes only by its take-back, once, and is never deleted", async () => {
-    const store = await openLedger({ dataDir: dir });
-    await store.bonus({ id: "b1", key: "k1", worker: "ann", type: "pet-match", msat: 1_000, at: T0, releases: T0 + DAY });
-    await store.close();
-    const db = new DatabaseSync(ledgerPath(dir));
-    const refused = /take-back, once/;
-    try {
-      assert.throws(() => db.exec("update bonuses set msat = 1 where id = 'b1'"), refused);
-      assert.throws(() => db.exec("delete from bonuses where id = 'b1'"), /kept/);
-      db.exec(`update bonuses set taken_back = ${T0}, taken_back_why = 'slip' where id = 'b1'`);
-      assert.throws(() => db.exec("update bonuses set taken_back = null, taken_back_why = null where id = 'b1'"), refused, "never undone");
     } finally {
       db.close();
     }

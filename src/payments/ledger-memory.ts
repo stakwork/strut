@@ -5,20 +5,13 @@
  * each is one step, as a transaction is on the file.
  */
 import {
-  bonusOf,
-  BONUS_PAGE,
-  BONUS_PAGE_MAX,
-  type Bonus,
-  type BonusQuery,
-  type BonusInput,
-  type BonusResult,
-  type BonusTakeBackInput,
-  type BonusTakeBackResult,
-  type BonusTotal,
   chargeFor,
   creditFor,
   dayOf,
   earningOf,
+  extraPayOf,
+  type ExtraPay,
+  type ExtraPayTotal,
   int,
   LedgerError,
   msRange,
@@ -107,9 +100,7 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly payByTaskWorker = new Map<string, string>();
   private readonly payeeRows = new Map<string, { accepted: number; takenBack: number; withdrawn: number; out: number; answers: number; firstAt: number; lastAt: number }>();
   private readonly payDays = new Map<string, PayDailyRow>();
-  /** Bonuses in the order given, and by key. */
-  private readonly bonusList: Bonus[] = [];
-  private readonly bonusByKey = new Map<string, Bonus>();
+  private readonly extras = new Map<string, ExtraPay>();
   private readonly restores: PayRestore[] = [];
   /** Payouts (plans/human-steps.md §8.2), in the order they were reserved. */
   private readonly payoutList: Payout[] = [];
@@ -554,69 +545,26 @@ export class MemoryLedgerStore implements LedgerStore {
     return out;
   }
 
-  // ── bonuses ─────────────────────────────────────────────────────────────
-
-  async bonus(input: BonusInput): Promise<BonusResult> {
-    const b = bonusOf(input);
-    const known = this.bonusByKey.get(b.key);
-    if (known) return { bonus: { ...known }, existing: true };
-    if (this.bonusList.some((x) => x.id === b.id)) throw new Error(`UNIQUE constraint failed: bonuses.id (${b.id})`);
-    this.bonusList.push(b);
-    this.bonusByKey.set(b.key, b);
-    const p = this.payeeRows.get(b.worker);
-    if (p) {
-      p.accepted += b.msat;
-      p.firstAt = Math.min(p.firstAt, b.at);
-      p.lastAt = Math.max(p.lastAt, b.at);
-    } else {
-      this.payeeRows.set(b.worker, { accepted: b.msat, takenBack: 0, withdrawn: 0, out: 0, answers: 0, firstAt: b.at, lastAt: b.at });
-    }
-    this.payDay(b).msat += b.msat;
-    return { bonus: { ...b }, existing: false };
+  async extraPay(input: ExtraPay): Promise<{ row: ExtraPay; existing: boolean }> {
+    const x = extraPayOf(input);
+    const known = this.extras.get(x.key);
+    if (known) return { row: { ...known }, existing: true };
+    this.extras.set(x.key, x);
+    const p = this.payeeRows.get(x.worker) ?? { accepted: 0, takenBack: 0, withdrawn: 0, out: 0, answers: 0, firstAt: x.at, lastAt: x.at };
+    this.payeeRows.set(x.worker, { ...p, accepted: p.accepted + x.msat, firstAt: Math.min(p.firstAt, x.at), lastAt: Math.max(p.lastAt, x.at) });
+    this.payDay(x).msat += x.msat;
+    return { row: { ...x }, existing: false };
   }
 
-  async bonusesFor(q: BonusQuery = {}): Promise<Bonus[]> {
-    const limit = pageLimit(q.limit, BONUS_PAGE, BONUS_PAGE_MAX);
-    const before = q.before ?? Number.MAX_SAFE_INTEGER;
-    const out: Bonus[] = [];
-    // Newest first: by `at`, then the later given.
-    const sorted = this.bonusList.map((b, i) => [b, i] as const).sort((x, y) => y[0].at - x[0].at || y[1] - x[1]);
-    for (const [b] of sorted) {
-      if (out.length >= limit) break;
-      if ((q.worker !== undefined && b.worker !== q.worker) || (q.type !== undefined && b.type !== q.type) || (q.group !== undefined && b.group !== q.group) || b.at >= before) continue;
-      out.push({ ...b });
+  async extraPayTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<ExtraPayTotal[]> {
+    const sums = new Map<string, ExtraPayTotal>();
+    for (const x of this.extras.values()) {
+      if (x.at < (q.since ?? 0) || (q.types && !q.types.includes(x.type))) continue;
+      const t = sums.get(k(x.type, x.kind)) ?? { type: x.type, kind: x.kind, msat: 0 };
+      t.msat += x.msat;
+      sums.set(k(x.type, x.kind), t);
     }
-    return out;
-  }
-
-  async bonusTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<BonusTotal[]> {
-    const since = q.since ?? 0;
-    const types = q.types ? new Set(q.types) : undefined;
-    const sums = new Map<string, BonusTotal>();
-    for (const b of this.bonusList) {
-      if (b.takenBack !== undefined || b.at < since || (types && !types.has(b.type))) continue;
-      const key = k(b.type, b.worker);
-      const t = sums.get(key) ?? { type: b.type, worker: b.worker, msat: 0 };
-      t.msat += b.msat;
-      sums.set(key, t);
-    }
-    return [...sums.values()].sort((a, b) => (a.type < b.type ? -1 : a.type > b.type ? 1 : a.worker < b.worker ? -1 : a.worker > b.worker ? 1 : 0));
-  }
-
-  async takeBackBonus(input: BonusTakeBackInput): Promise<BonusTakeBackResult> {
-    const at = input.at ?? Date.now();
-    need("id", input.id);
-    need("why", input.why);
-    int("at", at);
-    const b = this.bonusList.find((x) => x.id === input.id);
-    if (!b) return { id: input.id, result: "none" };
-    if (b.takenBack === undefined && b.releases > at) {
-      Object.assign(b, { takenBack: at, takenBackWhy: input.why, ...(input.by !== undefined ? { takenBackBy: input.by } : {}) });
-      this.payeeRows.get(b.worker)!.takenBack += b.msat;
-      this.payDay(b).takenBackMsat += b.msat;
-      return { id: input.id, result: "taken", bonus: { ...b } };
-    }
-    return { id: input.id, result: b.takenBack !== undefined ? "taken" : "released", bonus: { ...b } };
+    return [...sums.values()];
   }
 
   private payDay(e: Pick<Earning, "at" | "type">): PayDailyRow {
@@ -635,7 +583,7 @@ export class MemoryLedgerStore implements LedgerStore {
     if (!p) return undefined;
     let held = 0;
     let next: number | undefined;
-    for (const e of [...this.pays.values(), ...this.bonusList]) {
+    for (const e of this.pays.values()) {
       if (e.worker !== worker || e.takenBack !== undefined || e.releases <= now) continue;
       held += e.msat;
       next = next === undefined ? e.releases : Math.min(next, e.releases);

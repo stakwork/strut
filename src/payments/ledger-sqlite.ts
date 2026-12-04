@@ -12,20 +12,13 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  bonusOf,
-  BONUS_PAGE,
-  BONUS_PAGE_MAX,
-  type Bonus,
-  type BonusQuery,
-  type BonusInput,
-  type BonusResult,
-  type BonusTakeBackInput,
-  type BonusTakeBackResult,
-  type BonusTotal,
   chargeFor,
   creditFor,
   dayOf,
   earningOf,
+  extraPayOf,
+  type ExtraPay,
+  type ExtraPayTotal,
   int,
   LedgerError,
   msRange,
@@ -238,36 +231,24 @@ create table if not exists pay_daily (
   primary key (day, type)
 ) strict, without rowid;
 
--- Bonuses: sats given to a worker beside their answers' pay, one row each,
--- in the payee's accepted and the day's msat like pay. Changed only by its
--- take-back, once; never deleted.
-create table if not exists bonuses (
-  id text primary key,
-  key text not null unique,
+-- Extra pay: sats beside an answer's pay (kind "bonus" for now), paid at
+-- once, in the payee's accepted and the day's msat. Never changed or deleted.
+create table if not exists extra_pay (
+  key text primary key,
   worker text not null,
+  kind text not null,
   type text not null,
-  grp text,
   msat integer not null check (msat > 0),
   at integer not null,
-  releases integer not null,
-  why text not null,
+  why text,
   by_actor text,
-  taken_back integer,
-  taken_back_why text,
-  taken_back_by text
+  ref text
 ) strict;
-create index if not exists bonuses_held_worker on bonuses(worker, releases) where taken_back is null;
-create index if not exists bonuses_by_worker on bonuses(worker, at);
-create index if not exists bonuses_by_type on bonuses(type, at);
-create index if not exists bonuses_by_group on bonuses(grp, at) where grp is not null;
-create trigger if not exists bonuses_take_back_once before update on bonuses
-  when not (old.taken_back is null and new.taken_back is not null)
-    or new.id is not old.id or new.key is not old.key or new.worker is not old.worker or new.type is not old.type
-    or new.grp is not old.grp or new.msat is not old.msat or new.at is not old.at or new.releases is not old.releases
-    or new.why is not old.why or new.by_actor is not old.by_actor
-  begin select raise(abort, 'a bonus changes only by its take-back, once'); end;
-create trigger if not exists bonuses_kept before delete on bonuses
-  begin select raise(abort, 'bonuses are kept'); end;
+create index if not exists extra_pay_by_type on extra_pay(type, at);
+create trigger if not exists extra_pay_kept_update before update on extra_pay
+  begin select raise(abort, 'extra pay is never changed'); end;
+create trigger if not exists extra_pay_kept_delete before delete on extra_pay
+  begin select raise(abort, 'extra pay is kept'); end;
 
 -- Payouts (plans/human-steps.md §8.2): one row per payout key, out until it
 -- is paid or failed, once, and never deleted. One payout per worker on its
@@ -452,6 +433,22 @@ export class SqliteLedgerStore implements LedgerStore {
         `insert into pay_daily (day, type, answers, msat) values (?, ?, 1, ?)
          on conflict (day, type) do update set answers = answers + 1, msat = msat + excluded.msat`,
       ),
+      extraPayOf: p("select * from extra_pay where key = ?"),
+      insertExtraPay: p("insert into extra_pay (key, worker, kind, type, msat, at, why, by_actor, ref) values (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+      payeeExtra: p(
+        `insert into payees (worker, accepted, answers, first_at, last_at) values (?1, ?2, 0, ?3, ?3)
+         on conflict (worker) do update set accepted = accepted + excluded.accepted,
+           first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)`,
+      ),
+      payDayExtra: p(
+        `insert into pay_daily (day, type, answers, msat) values (?, ?, 0, ?)
+         on conflict (day, type) do update set msat = msat + excluded.msat`,
+      ),
+      extraPayTotals: p(
+        `select type, kind, sum(msat) msat from extra_pay
+          where at >= ?2 and (?1 is null or type in (select value from json_each(?1)))
+          group by type, kind order by type, kind`,
+      ),
       // The one guarded write of a take-back: held, and not taken back yet.
       takeBack: p(
         `update pay set taken_back = ?1, taken_back_why = ?2, taken_back_by = ?3
@@ -469,21 +466,14 @@ export class SqliteLedgerStore implements LedgerStore {
       payDayRestored: p("update pay_daily set taken_back_answers = taken_back_answers - 1, taken_back_msat = taken_back_msat - ? where day = ? and type = ?"),
       payDayTakenBack: p("update pay_daily set taken_back_answers = taken_back_answers + 1, taken_back_msat = taken_back_msat + ? where day = ? and type = ?"),
       payeeRow: p("select * from payees where worker = ?"),
-      // What of a worker's earnings is held: their answers' pay and their bonuses.
       held: p(
-        `select coalesce(sum(msat), 0) held, min(releases) next from (
-           select msat, releases from pay where worker = ?1 and taken_back is null and releases > ?2
-           union all
-           select msat, releases from bonuses where worker = ?1 and taken_back is null and releases > ?2)`,
+        `select coalesce(sum(msat), 0) held, min(releases) next from pay
+          where worker = ? and taken_back is null and releases > ?`,
       ),
       payeeRows: p("select * from payees where worker in (select value from json_each(?))"),
       heldBy: p(
-        `select worker, coalesce(sum(msat), 0) held, min(releases) next from (
-           select worker, msat, releases from pay
-            where worker in (select value from json_each(?1)) and taken_back is null and releases > ?2
-           union all
-           select worker, msat, releases from bonuses
-            where worker in (select value from json_each(?1)) and taken_back is null and releases > ?2)
+        `select worker, coalesce(sum(msat), 0) held, min(releases) next from pay
+          where worker in (select value from json_each(?1)) and taken_back is null and releases > ?2
           group by worker`,
       ),
       payDaily: p("select * from pay_daily where day >= ? and day <= ? order by day, type"),
@@ -493,41 +483,10 @@ export class SqliteLedgerStore implements LedgerStore {
       owed: p(
         `select count(*) payees, coalesce(sum(total), 0) owed, coalesce(sum(min(total, held)), 0) held from (
            select p.accepted - p.taken_back - p.withdrawn - p.out total,
-                  coalesce((select sum(msat) from pay where worker = p.worker and taken_back is null and releases > ?1), 0)
-                  + coalesce((select sum(msat) from bonuses where worker = p.worker and taken_back is null and releases > ?1), 0) held
+                  coalesce((select sum(msat) from pay where worker = p.worker and taken_back is null and releases > ?), 0) held
              from payees p)
           where total > 0`,
       ),
-      bonusOf: p("select * from bonuses where id = ?"),
-      bonusByKey: p("select * from bonuses where key = ?"),
-      insertBonus: p(
-        `insert into bonuses (id, key, worker, type, grp, msat, at, releases, why, by_actor)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ),
-      payeeBonus: p(
-        `insert into payees (worker, accepted, answers, first_at, last_at) values (?1, ?2, 0, ?3, ?3)
-         on conflict (worker) do update set accepted = accepted + excluded.accepted,
-           first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)`,
-      ),
-      payDayBonus: p(
-        `insert into pay_daily (day, type, answers, msat) values (?, ?, 0, ?)
-         on conflict (day, type) do update set msat = msat + excluded.msat`,
-      ),
-      bonuses: p(
-        `select * from bonuses
-          where (?1 is null or worker = ?1) and (?2 is null or type = ?2) and (?3 is null or grp = ?3) and at < ?4
-          order by at desc, rowid desc limit ?5`,
-      ),
-      bonusTotals: p(
-        `select type, worker, sum(msat) msat from bonuses
-          where taken_back is null and at >= ?2 and (?1 is null or type in (select value from json_each(?1)))
-          group by type, worker order by type, worker`,
-      ),
-      takeBackBonus: p(
-        `update bonuses set taken_back = ?1, taken_back_why = ?2, taken_back_by = ?3
-          where id = ?4 and taken_back is null and releases > ?1`,
-      ),
-      payDayBonusTakenBack: p("update pay_daily set taken_back_msat = taken_back_msat + ? where day = ? and type = ?"),
       payoutOf: p("select rowid seq, * from payouts where key = ?"),
       payoutOut: p("select rowid seq, * from payouts where worker = ? and state = 'out'"),
       workerToday: p("select coalesce(sum(msat), 0) msat from payouts where worker = ? and day = ? and state != 'failed'"),
@@ -935,46 +894,21 @@ export class SqliteLedgerStore implements LedgerStore {
     return { owedMsat, heldMsat, withdrawableMsat: owedMsat - heldMsat, payees: Number(r.payees ?? 0) };
   }
 
-  // ── bonuses ─────────────────────────────────────────────────────────────
-
-  async bonus(input: BonusInput): Promise<BonusResult> {
-    const b = bonusOf(input);
+  async extraPay(input: ExtraPay): Promise<{ row: ExtraPay; existing: boolean }> {
+    const x = extraPayOf(input);
     return this.tx(() => {
-      const known = this.s.bonusByKey.get(b.key) as Row | undefined;
-      if (known) return { bonus: bonusRow(known), existing: true };
-      this.s.insertBonus.run(b.id, b.key, b.worker, b.type, b.group ?? null, b.msat, b.at, b.releases, b.why, b.by ?? null);
-      this.s.payeeBonus.run(b.worker, b.msat, b.at);
-      this.s.payDayBonus.run(dayOf(b.at), b.type, b.msat);
-      return { bonus: b, existing: false };
+      const known = this.s.extraPayOf.get(x.key) as Row | undefined;
+      if (known) return { row: extraPayRow(known), existing: true };
+      this.s.insertExtraPay.run(x.key, x.worker, x.kind, x.type, x.msat, x.at, x.why ?? null, x.by ?? null, x.ref ?? null);
+      this.s.payeeExtra.run(x.worker, x.msat, x.at);
+      this.s.payDayExtra.run(dayOf(x.at), x.type, x.msat);
+      return { row: x, existing: false };
     }, true);
   }
 
-  async bonusesFor(q: BonusQuery = {}): Promise<Bonus[]> {
-    const rows = this.live().s.bonuses.all(q.worker ?? null, q.type ?? null, q.group ?? null, q.before ?? Number.MAX_SAFE_INTEGER, pageLimit(q.limit, BONUS_PAGE, BONUS_PAGE_MAX)) as Row[];
-    return rows.map(bonusRow);
-  }
-
-  async bonusTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<BonusTotal[]> {
-    const rows = this.live().s.bonusTotals.all(q.types ? JSON.stringify(q.types) : null, q.since ?? 0) as Row[];
-    return rows.map((r) => ({ type: r.type as string, worker: r.worker as string, msat: Number(r.msat) }));
-  }
-
-  async takeBackBonus(input: BonusTakeBackInput): Promise<BonusTakeBackResult> {
-    const at = input.at ?? Date.now();
-    need("id", input.id);
-    need("why", input.why);
-    int("at", at);
-    return this.tx<BonusTakeBackResult>(() => {
-      const row = this.s.bonusOf.get(input.id) as Row | undefined;
-      if (!row) return { id: input.id, result: "none" };
-      if (Number(this.s.takeBackBonus.run(at, input.why, input.by ?? null, input.id).changes) === 1) {
-        this.s.payeeTakenBack.run(row.msat as number, row.worker as string);
-        this.s.payDayBonusTakenBack.run(row.msat as number, dayOf(row.at as number), row.type as string);
-        return { id: input.id, result: "taken", bonus: bonusRow(this.s.bonusOf.get(input.id) as Row) };
-      }
-      const bonus = bonusRow(row);
-      return { id: input.id, result: bonus.takenBack !== undefined ? "taken" : "released", bonus };
-    }, true);
+  async extraPayTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<ExtraPayTotal[]> {
+    const rows = this.live().s.extraPayTotals.all(q.types ? JSON.stringify(q.types) : null, q.since ?? 0) as Row[];
+    return rows.map((r) => ({ type: r.type as string, kind: r.kind as string, msat: Number(r.msat) }));
   }
 
   // ── payouts (plans/human-steps.md §8.2) ─────────────────────────────────
@@ -1251,6 +1185,20 @@ function holdOf(r: Row): OpenHold {
   return h;
 }
 
+function extraPayRow(r: Row): ExtraPay {
+  return extraPayOf({
+    key: r.key as string,
+    worker: r.worker as string,
+    kind: r.kind as string,
+    type: r.type as string,
+    msat: Number(r.msat),
+    at: Number(r.at),
+    why: (r.why as string | null) ?? undefined,
+    by: (r.by_actor as string | null) ?? undefined,
+    ref: (r.ref as string | null) ?? undefined,
+  });
+}
+
 function earningRow(r: Row): Earning {
   const e: Earning = {
     lease: r.lease as string,
@@ -1268,25 +1216,6 @@ function earningRow(r: Row): Earning {
   if (r.taken_back_why !== null && r.taken_back_why !== undefined) e.takenBackWhy = r.taken_back_why as string;
   if (r.taken_back_by !== null && r.taken_back_by !== undefined) e.takenBackBy = r.taken_back_by as string;
   return e;
-}
-
-function bonusRow(r: Row): Bonus {
-  const b: Bonus = {
-    id: r.id as string,
-    key: r.key as string,
-    worker: r.worker as string,
-    type: r.type as string,
-    msat: r.msat as number,
-    at: r.at as number,
-    releases: r.releases as number,
-    why: r.why as string,
-  };
-  if (r.grp !== null && r.grp !== undefined) b.group = r.grp as string;
-  if (r.by_actor !== null && r.by_actor !== undefined) b.by = r.by_actor as string;
-  if (r.taken_back !== null && r.taken_back !== undefined) b.takenBack = r.taken_back as number;
-  if (r.taken_back_why !== null && r.taken_back_why !== undefined) b.takenBackWhy = r.taken_back_why as string;
-  if (r.taken_back_by !== null && r.taken_back_by !== undefined) b.takenBackBy = r.taken_back_by as string;
-  return b;
 }
 
 /** A payee's row and the sum of its held earnings (absent: none held). */

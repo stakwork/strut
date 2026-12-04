@@ -25,7 +25,7 @@ export default defineStep({
     "reply { show?, files?, at } on an answer the workflow replied to (its task/reply step): what it told them, and files [{ name, mediaType, size, path }] they open with task/file { lease, path } — poll it after an answer to wait for one. " +
     "group: the group the workflow put the task in (task/reply's group: a book, a batch); review { verdict: ok | rejected, why?, at, byRun? } on an answer staff reviewed — a rejection's why is what to fix; byRun: true when the task's own workflow gave the verdict with its reply (task/reply's verdict), whose reply is then the message to the worker. " +
     "Only the task types this app draws — with all: true, those of every app the viewer can open here — at most the 50 newest; with group, every answer of theirs in that group instead (at most 1000). " +
-    "bonuses: [{ id, type, group?, msat, at, releases, takenBack? }] when they were given any: a bonus's amount and when its hold ends, never why. groups: true adds groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }], their own groups (only their own answers counted), the one with the newest task first; status open | done as staff set it, when and why. Only an app page's own call, as its viewer.",
+    "groups: true adds groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }], their own groups (only their own answers counted), the one with the newest task first; status open | done as staff set it, when and why. Only an app page's own call, as its viewer.",
   input: z.object({ all: z.boolean().optional(), group: z.string().min(1).max(GROUP_MAX).optional(), groups: z.boolean().optional() }),
   output: z.object({
     items: z.array(
@@ -73,19 +73,6 @@ export default defineStep({
           status: z.enum(GROUP_STATUSES).optional(),
           statusAt: z.number().optional(),
           why: z.string().optional(),
-        }),
-      )
-      .optional(),
-    bonuses: z
-      .array(
-        z.object({
-          id: z.string(),
-          type: z.string(),
-          group: z.string().optional(),
-          msat: z.number(),
-          at: z.number(),
-          releases: z.number(),
-          takenBack: z.literal(true).optional(),
         }),
       )
       .optional(),
