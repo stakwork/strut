@@ -13,6 +13,7 @@ import { createRegistry } from "../../registry.js";
 import { MemoryRunStore } from "../../../store.js";
 import type { ProposalsCapability } from "../../../proposals.js";
 import { standInMcp } from "../../../test-util/mcp-server.js";
+import { startLocal } from "../../../shell.js";
 import acpStep from "./prompt.js";
 import agentStep from "../../core/agent.js";
 import { jobRoot, readJobRecord } from "../../../jobs.js";
@@ -360,6 +361,87 @@ describe("acp/prompt: strut's tools over MCP", () => {
       { runId: "r1", path: "wf/turn", scope: {}, input: {}, emit: async () => {}, services: strut.services, registry: strut.getRegistry() } as any,
     );
     assert.deepEqual(out, { result: JSON.stringify({ text: "On it." }), object: { text: "On it." }, text: "", session: { id: "conv-1" } });
+  });
+
+  // ── container mode (plans/agent-containers.md §4, §6): the run has a
+  // sandbox. Its `startProgram` here records what it is asked to start and
+  // runs a stand-in that says what it was handed, instead of the program.
+
+  /** Answers initialize (HTTP MCP servers taken), records the door, the
+   *  model variables it got and its own command, and replies. */
+  const SANDBOXED_AGENT = `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let servers = [];
+rl.on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
+  if (m.method === "session/prompt") {
+    const env = Object.fromEntries(["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "MINE"].map((k) => [k, process.env[k] ?? null]));
+    fs.writeFileSync("sandboxed.json", JSON.stringify({ servers, env }));
+    if (process.env.FAKE_FAIL) process.exit(3);
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done in the sandbox." } } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+
+  const sandboxedTurn = async (cfg: Record<string, unknown>, opts: { grant?: "none" | "null"; env?: Record<string, string> } = {}) => {
+    const file = join(dir, "sandboxed-agent.cjs");
+    await writeFile(file, SANDBOXED_AGENT);
+    const started: Array<{ cmd: string; args: string[]; env?: Record<string, string> }> = [];
+    const grants: Array<{ name: string; hours: number }> = [];
+    const revoked: string[] = [];
+    const llm = {
+      grant: async (req: { name: string; hours: number }) => {
+        grants.push(req);
+        return opts.grant === "null" ? null : { id: "g-1", env: { ANTHROPIC_BASE_URL: "https://gateway.example/anthropic", ANTHROPIC_API_KEY: "vk-grant", OPENAI_API_KEY: "vk-grant" }, expiresAt: "2099-01-01T00:00:00Z" };
+      },
+      revoke: async (id: string) => void revoked.push(id),
+    };
+    const startProgram = (req: any) => {
+      started.push({ cmd: req.cmd, args: req.args, ...(req.env ? { env: req.env } : {}) });
+      return startLocal({ ...req, cmd: process.execPath, args: [file], env: { ...req.env, ...opts.env } });
+    };
+    const services = opts.grant === "none" ? strut.services : { ...strut.services, llm };
+    const run = acpStep.run(
+      acpStep.input.parse({ agent: "claude", cwd: dir, prompt: "go", mode: "auto", agentTools: ["dev/write"], ...cfg }) as any,
+      { runId: "r1", path: "wf/local", scope: {}, input: {}, emit: async () => {}, services, registry: strut.getRegistry(), actor: "alice", sandbox: { folders: [dir], sockets: dir }, startProgram } as any,
+    );
+    return { run, started, grants, revoked };
+  };
+
+  it("in a run's sandbox: a preset starts from the agent programs volume, on a gateway grant billed to the run, revoked when the turn ends", async () => {
+    const { run, started, grants, revoked } = await sandboxedTurn({ env: { MINE: "the step's own" } });
+    const out = (await run) as any;
+    assert.equal(out.text, "Done in the sandbox.");
+    assert.deepEqual(started.map((s) => [s.cmd, s.args]), [["/opt/agents/node_modules/.bin/claude-agent-acp", []]]);
+    assert.deepEqual(grants, [{ name: "wf/local", hours: 12 }], "named after the step, as its model calls are billed");
+    assert.deepEqual(revoked, ["g-1"]);
+    const seen = JSON.parse(await readFile(join(dir, "sandboxed.json"), "utf8"));
+    assert.deepEqual(seen.env, { ANTHROPIC_BASE_URL: "https://gateway.example/anthropic", ANTHROPIC_API_KEY: "vk-grant", OPENAI_API_KEY: "vk-grant", MINE: "the step's own" });
+    // Loopback in a sandbox is the sandbox: the door is on the host's name there.
+    const port = new URL(base).port;
+    assert.match(seen.servers[0].url, new RegExp(`^http://host\\.docker\\.internal:${port}/mcp/turns/[0-9a-f-]{36}$`));
+  });
+
+  it("in a run's sandbox with no gateway grant: no_login:, and the agent never starts", async () => {
+    for (const grant of ["none", "null"] as const) {
+      const { run, started } = await sandboxedTurn({}, { grant });
+      await assert.rejects(run, /^Error: no_login: claude has no model login in a sandbox, and this strut has no gateway grant for this run$/);
+      assert.deepEqual(started, []);
+    }
+  });
+
+  it("in a run's sandbox: a turn that fails still revokes its grant; goose isn't there", async () => {
+    const { run, revoked } = await sandboxedTurn({}, { env: { FAKE_FAIL: "1" } });
+    await assert.rejects(run, /acp: \/opt\/agents\/node_modules\/\.bin\/claude-agent-acp exited \(3\)/);
+    assert.deepEqual(revoked, ["g-1"]);
+    const goose = await sandboxedTurn({ agent: "goose" });
+    await assert.rejects(goose.run, /goose can't run in a sandbox: it has no npm package to install/);
+    assert.deepEqual(goose.grants, [], "refused before a grant is made");
   });
 });
 

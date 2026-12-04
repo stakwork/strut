@@ -10,7 +10,7 @@ import { ConfirmButton } from "./ConfirmButton";
 import { ChevronRightIcon, CloseIcon, FileIcon } from "../icons";
 import { ListingLines } from "./ListingLines";
 import { CopyButton } from "./CopyButton";
-import { CreateRepo, PackageRepos } from "./PackageRepos";
+import { CreateRepo, MoveToRepo, PackageRepos } from "./PackageRepos";
 
 // ── Packages (the Publish dialog's Packages tab) ────────────────────────────
 //
@@ -1017,6 +1017,7 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
                     </li>
                   ))}
                 </ul>
+                {p.door === "install" && p.digest && <MoveToRepo pkg={p} onMoved={() => api.listInstalledPackages().then(setInstalled, failed("installed"))} />}
               </div>
             ))}
           </div>}

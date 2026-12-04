@@ -143,8 +143,10 @@ describe("the orchestrator workflow strut ships", () => {
     );
     assert.ok(system.includes("When it is one under `Workflow Builder`, the kind is `Workflow Builder`, and you name the one under it in the job's prompt."), system);
     assert.doesNotMatch(system, /workflow: builder/, "the orchestrator no longer picks a workflow");
-    // An app that is also in a repository is changed here (§7).
-    assert.ok(system.includes("The one exception is an app whose line in Recent Work says `repo …, opened here`: it is changed on this server, in place, so it is a build, even when the person names its repository."), system);
+    // Anything of a package installed or opened here is changed here (§7;
+    // the Packages page), even when the person names its repository.
+    assert.ok(system.includes("The one exception is anything of a PACKAGE installed or opened here (Recent Packages, an item's line saying `package …` or `repo …, opened here`, `GET /packages`): it is changed on this server, in place, even when the person names its repository or says *fork*."), system);
+    assert.ok(system.includes("Start it as kind `Workflow Builder` with \"follow the Packages page\" in the brief, and never with that repository in `repos`."), system);
     // Code in a repository is a code job's, whatever the person calls it
     // and whichever peer holds it: "an interface for peel" (a phone app)
     // once went to a builder on the peer that lists Peel's repositories.

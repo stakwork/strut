@@ -136,7 +136,7 @@ import { installSystemWorkflows } from "./system-workflows.js";
 import { PEERS_FILE, checkPeer, checkSelf, parsePeersEnv, parseSelfEnv, peerIdProblem, peerInfo, peerStore, peersCapability, personProblem, type Peer, type ReachedPeer, type SelfInfo } from "./peers.js";
 import { globToRegExp, grantWidenedBy, stepHashesFor } from "./closure.js";
 import { stepStats } from "./step-stats.js";
-import { aiWroteVersion, buildAuthoringCapability } from "./authoring.js";
+import { aiWroteVersion, buildAuthoringCapability, type Origin } from "./authoring.js";
 import type { ReachPolicy } from "./reach.js";
 import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
@@ -160,6 +160,7 @@ import { packArchive, packTar } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
+import { originResolver, strutRepository } from "./packages/origin.js";
 import { PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore } from "./packages/publisher.js";
 import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
@@ -185,7 +186,7 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, listInstalledPackages, withMissingSecrets } from "./packages/installed.js";
+import { holdsItsOwn, listInstalledPackages, withMissingSecrets, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
@@ -232,12 +233,13 @@ import { callbackOrigin, parseCallback, parseLaunchCallback, postCallback, roomA
 import { createEventsSink, parseSinkUrl, type EventsSink } from "./events-sink.js";
 import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
-import { createTurnDoors, listenBase } from "./turn-doors.js";
+import { createTurnDoors, listenBase, sandboxListenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
 import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
+import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
@@ -970,7 +972,7 @@ export interface Strut<TServices = unknown> {
      *  (read with the token for its host, src/git-hosts.ts), or a bare name
      *  looked up in the indexes this strut follows — the first that lists
      *  its publisher, or the one `index` names. */
-    install(ref: string, opts?: Pick<InstallOptions, "digest" | "url" | "commit" | "actor" | "door" | "adoptPages" | "progress"> & { index?: string }): Promise<InstallResult>;
+    install(ref: string, opts?: Pick<InstallOptions, "digest" | "url" | "commit" | "actor" | "door" | "adoptLocal" | "takeOver" | "progress"> & { index?: string }): Promise<InstallResult>;
     uninstall(pkg: string, opts?: { door?: PackageDoor }): Promise<UninstallResult>;
     /** The first-boot installs (`STRUT_PACKAGES`, `StrutOptions.packages`;
      *  src/packages/boot.ts): settles once each listed package was installed,
@@ -1339,6 +1341,9 @@ export async function createStrut<TServices = unknown>(
   if (devSets && "sets" in devSets) console.log(`[concepts] dev: a change to strut's own pages is proposed into ${STRUT_CONCEPTS.dir} (${DEV_CONCEPTS_ENV}=1)`);
   else if (devSets && bootEnv()[DEV_CONCEPTS_ENV] === "1") console.log(`[concepts] ${DEV_CONCEPTS_ENV}=1 is not honoured: ${devSets.off}`);
   let reposForSources: Repos | undefined;
+  /** Where a workflow's or step's name comes from — a package installed or
+   *  opened here (src/packages/origin.ts) — set once the package doors are. */
+  let packageOrigins: (() => Promise<Origin>) | undefined;
   const conceptSources: ConceptSources | undefined = graph
     ? createConceptSources({
         graph,
@@ -1803,9 +1808,17 @@ export async function createStrut<TServices = unknown>(
   // person until it settles, then sends the job one turn the same way.
   // An outside coding agent's turn (acp/prompt, src/turn-doors.ts): strut's
   // tools for it, at a URL on the address `listen()` bound — the agent runs
-  // on this machine — else the public URL a host gave.
+  // on this machine — else the public URL a host gave. An agent in a run's
+  // sandbox gets the address a sandbox reaches strut at
+  // (`STRUT_SANDBOX_STRUT_URL`, else the host's name in Docker Desktop).
   let listeningAt: string | undefined;
-  const turnDoors = createTurnDoors(() => listeningAt ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined));
+  let listeningPort: number | undefined;
+  const publicBase = opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined;
+  const sandboxStrutUrl = bootEnv()["STRUT_SANDBOX_STRUT_URL"]?.trim().replace(/\/+$/, "") || undefined;
+  const turnDoors = createTurnDoors(
+    () => listeningAt ?? publicBase,
+    () => sandboxStrutUrl ?? (listeningPort !== undefined ? sandboxListenBase(listeningPort) : publicBase),
+  );
   const followUps = createFollowUps({
     dataDir,
     person: turnPerson,
@@ -1840,9 +1853,13 @@ export async function createStrut<TServices = unknown>(
   // launcher in this process (`sandboxFor`, the runner's rule). No sandbox
   // is made before the sweep of what a dead process left is done.
   let sandboxFor: SandboxFor | undefined;
+  // A custom step's code runs there too (src/step-runner.ts): the registry
+  // holds a stand-in for each, built from its definition, read in a sandbox.
+  let sandboxedCustomSteps: SandboxedSteps | undefined;
   if (programsIn === "docker") {
     const { createLauncher } = await import("./agent-launcher/launcher.js");
-    const settings = launcherSettings(dataDir);
+    // The custom steps folder a sandbox mounts is the one the registry loads.
+    const settings = { ...launcherSettings(dataDir), stepsDir: resolve(await workspace.materializeCustomSteps()) };
     await mkdir(settings.stepsDir, { recursive: true }); // Docker mounts only what exists
     const launcher = createLauncher(settings);
     const swept = launcher.sweep().then(
@@ -1850,6 +1867,7 @@ export async function createStrut<TServices = unknown>(
       (err: unknown) => console.error("[sandbox] the sweep of what a dead process left failed:", err),
     );
     sandboxFor = sandboxRule(launcher, settings, { ready: swept });
+    sandboxedCustomSteps = sandboxedSteps({ sandboxFor, cacheDir: join(dataDir, "steps", "_definitions") });
   }
   const services = {
     ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
@@ -2624,6 +2642,9 @@ export async function createStrut<TServices = unknown>(
       // Whether an app's package is opened here as a repository: what
       // `origin` says of it (the repos are built further down).
       repoOf: (pkg) => repos.get(pkg),
+      // Whether a subscription keeps its package up to date, and from where:
+      // one read serves a listing's apps, which ask at once.
+      followedOf: (pkg) => (followedRead ??= followedPackages().finally(() => (followedRead = undefined))).then((m) => m.get(pkg)),
       // Each new version's one-line summary, by a small model (src/apps/summary.ts).
       summarize: llmSummarizer({ ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) }),
       // An app's declared graph types are registered here, on Neo4j.
@@ -2671,7 +2692,11 @@ export async function createStrut<TServices = unknown>(
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
   const workspaceRegistry = async () =>
-    buildRegistry(await workspace.materializeCustomSteps(), { loadVersion: loadStepVersion, fences: await workspaceFences(workspace) });
+    buildRegistry(await workspace.materializeCustomSteps(), {
+      loadVersion: loadStepVersion,
+      fences: await workspaceFences(workspace),
+      ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
+    });
   async function rebuildRegistry(): Promise<void> {
     if (registryWasInjected) return; // consumer owns the registry
     const bundle = await workspaceRegistry();
@@ -3169,6 +3194,7 @@ export async function createStrut<TServices = unknown>(
       claims: claimsAuthoring,
       verifier,
       publishingEnabled: !registryWasInjected,
+      origins: async () => (packageOrigins ? packageOrigins() : () => undefined),
       getRegistry: async () => {
         await rebuildRegistry();
         return registry;
@@ -6427,7 +6453,7 @@ export async function createStrut<TServices = unknown>(
   // applies the result. Git merges; strut writes files and applies trees. A
   // person's act like install — behind the key, one write at a time — or an
   // accepted `package/commit` proposal (the door below).
-  const repoInstall = (ref: string, o: { digest: string; commit: string; actor?: string; adoptPages?: boolean }) =>
+  const repoInstall = (ref: string, o: { digest: string; commit: string; actor?: string; adoptLocal?: boolean; takeOver?: boolean }) =>
     installs.start({ ref, door: "repo", ...(o.actor ? { actor: o.actor } : {}) }, (progress) =>
       recorded(
         () =>
@@ -6439,7 +6465,8 @@ export async function createStrut<TServices = unknown>(
             forget: forgetWorkflow,
             progress,
             ...(o.actor ? { actor: o.actor } : {}),
-            ...(o.adoptPages ? { adoptPages: true } : {}),
+            ...(o.adoptLocal ? { adoptLocal: true } : {}),
+            ...(o.takeOver ? { takeOver: true } : {}),
           }),
         (res) => ({ cause: res ? `repo ${res.package}@${o.commit.slice(0, 12)}` : `repo ${ref}`, ...(o.actor ? { actor: o.actor } : {}) }),
       ).then(withItsBrowser),
@@ -6474,6 +6501,25 @@ export async function createStrut<TServices = unknown>(
   });
   packages.repos = repos;
   reposForSources = repos;
+  /** The packages a subscription installed here (the distro door), each
+   *  with the `git+` ref it follows — a bundle part's own; none for a
+   *  catalog's. A change to one is a code change in that repository, never
+   *  an edit here (the `Packages` page). */
+  let followedRead: Promise<Map<string, { ref?: string }>> | undefined;
+  const followedPackages = async (installed?: InstalledPackage[]): Promise<Map<string, { ref?: string }>> => {
+    const distro = (installed ?? (await listInstalledPackages(packageDeps))).filter((p) => p.door === "distro");
+    if (!distro.length) return new Map();
+    const refs = new Map<string, string>();
+    // A bundle lists every part's packages under its own ref too: its parts come after, and win.
+    for (const s of await subscriptions.list().catch(() => [])) {
+      for (const x of [s, ...(s.parts ?? [])]) if (x.ref?.startsWith("git+")) for (const p of x.packages) refs.set(p.package, x.ref);
+    }
+    return new Map(distro.map((p) => [p.package, refs.has(p.package) ? { ref: refs.get(p.package)! } : {}]));
+  };
+  packageOrigins = async () => {
+    const installed = await listInstalledPackages(packageDeps);
+    return originResolver(installed.map((p) => p.package), await repos.records().catch(() => []), strutRepository(), await followedPackages(installed));
+  };
   // An OPEN repo's prefix takes new names (src/workspace.ts `OpenPackages`):
   // the author adds a workflow, step or app to the package from any door,
   // and the next Commit writes it. Every other installed package keeps the
@@ -6483,7 +6529,7 @@ export async function createStrut<TServices = unknown>(
   const repoError = (c: Context, err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
     const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
-    const status = ({ package_repo_not_open: 404, package_repo_open: 409, package_repo_merging: 409, package_repo_not_empty: 409, push_rejected: 409, no_push_permission: 403, package_repo_unreachable: 502 } as Record<string, 403 | 404 | 409 | 502>)[code];
+    const status = ({ package_repo_not_open: 404, package_repo_open: 409, package_repo_merging: 409, package_repo_not_empty: 409, package_repo_unrelated: 409, package_cache_missing: 409, push_rejected: 409, no_push_permission: 403, package_repo_unreachable: 502 } as Record<string, 403 | 404 | 409 | 502>)[code];
     return status ? c.json({ error: message }, status) : packageError(c, err);
   };
   const repoOf = (c: Context) => `${c.req.param("publisher")}/${c.req.param("name")}`;
@@ -6545,6 +6591,31 @@ export async function createStrut<TServices = unknown>(
         }),
       );
       return c.json(created, 201);
+    } catch (err) {
+      return repoError(c, err);
+    }
+  });
+  // MOVE TO A REPO (src/packages/repos.ts `adopt`): a package installed
+  // here, its edits kept as the repo's pending edits — opened in place over
+  // its install. Also `package/move-to-repo`'s apply, below.
+  app.post("/packages/repos/adopt", async (c) => {
+    if (registryWasInjected) return c.json({ error: "Moving a package to a repo is disabled when the registry is provided at construction time" }, 409);
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    if (typeof body["package"] !== "string" || typeof body["url"] !== "string" || !body["url"] || !str(body["ref"]) || !str(body["path"])) {
+      return c.json({ error: "package is the installed package (publisher/name); url the repository to move it to — its own, a fork of it, or an empty one; ref (a branch) and path (the folder holding strut.yaml) are strings" }, 400);
+    }
+    const actor = await resolveActor(c);
+    try {
+      const moved = await oneAtATime(() =>
+        repos.adopt({
+          package: body["package"] as string,
+          url: body["url"] as string,
+          ...(body["ref"] ? { ref: body["ref"] as string } : {}),
+          ...(body["path"] ? { path: body["path"] as string } : {}),
+          ...(actor ? { actor } : {}),
+        }),
+      );
+      return c.json(moved, 201);
     } catch (err) {
       return repoError(c, err);
     }
@@ -6622,9 +6693,58 @@ export async function createStrut<TServices = unknown>(
     const r = await repos.get(pkg);
     return r ? { url: r.url, branch: r.branch, ...(r.path ? { path: r.path } : {}), commit: r.commit, forked: [...r.added, ...r.forked, ...r.deleted], ...(r.message ? { message: r.message } : {}) } : undefined;
   };
-  // `package/commit-message`'s door: a note on the repo's record that the
+  // A package installed here and not opened as a repo: what package/commit,
+  // package/commit-message and package/move-to-repo say of it.
+  packagesBag["installed"] ??= async (pkg: string) => {
+    const installed = await listInstalledPackages(packageDeps);
+    const p = installed.find((x) => x.package === pkg);
+    if (!p) return undefined;
+    const message = await repos.pendingMessage(pkg);
+    const follows = p.door === "distro" ? (await followedPackages(installed)).get(pkg)?.ref : undefined;
+    return {
+      ...(p.door ? { door: p.door } : {}),
+      ...(p.version ? { version: p.version } : {}),
+      ...(p.source ? { source: p.source.ref } : {}),
+      ...(follows ? { follows } : {}),
+      edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
+      ...(message ? { message } : {}),
+    };
+  };
+  // `package/recent`'s read (Recent Work's `Recent Packages`): the fold, each
+  // package with its repo when it is opened here, and the `git+` ref it
+  // follows when a subscription keeps it up to date.
+  packagesBag["list"] ??= async () => {
+    const opened = new Map((await repos.records().catch(() => [])).map((r) => [r.package, r.url]));
+    const installed = await listInstalledPackages(packageDeps);
+    const followed = await followedPackages(installed);
+    return installed.map((p) => ({
+      package: p.package,
+      ...(p.version ? { version: p.version } : {}),
+      ...(p.door ? { door: p.door } : {}),
+      ...(p.source ? { source: p.source.ref } : {}),
+      ...(followed.get(p.package)?.ref ? { follows: followed.get(p.package)!.ref } : {}),
+      edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
+      ...(opened.get(p.package) ? { repo: opened.get(p.package) } : {}),
+    }));
+  };
+  // `package/commit-message`'s door: a note on the repo's record (or, for a
+  // package not opened, beside it until it is moved to one) that the
   // person's Commit starts from — nothing leaves the server, so no ask.
   packagesBag["saveMessage"] ??= (pkg: string, message: string) => oneAtATime(() => repos.setMessage(pkg, message));
+  // `package/move-to-repo`'s door: a move only as the apply of an ACCEPTED
+  // proposal of that step for this very package and repository.
+  packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string; actor?: string }) => {
+    const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
+    const asked = (rec?.input ?? {}) as { package?: unknown; url?: unknown; ref?: unknown; path?: unknown };
+    if (!rec || rec.step !== "package/move-to-repo" || rec.status !== "accepted" || asked.package !== pkg || asked.url !== o.url || asked.ref !== o.ref || asked.path !== o.path) {
+      throw new Error(
+        `package_move_needs_person: moving ${pkg} to a repo runs only as the apply of a proposal a person accepted for it` +
+          (rec ? ` (proposal ${rec.id} is ${rec.status}, for ${rec.step}${asked.package ? ` ${String(asked.package)}` : ""})` : ""),
+      );
+    }
+    if (registryWasInjected) throw new Error("package_unsupported: moving a package to a repo is disabled when the registry is provided at construction time");
+    return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+  };
   packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; message?: unknown; branch?: unknown; pr?: unknown };
@@ -12566,6 +12686,7 @@ export async function createStrut<TServices = unknown>(
     });
     console.log(`strut server: http://${hostname ?? "localhost"}:${bound}`);
     listeningAt = listenBase(hostname, bound);
+    listeningPort = bound;
     // Structured ready line for a host that spawned us (desktop app): one
     // JSON object on its own stdout line, after the human ones.
     const readyKey = bootEnv()["STRUT_READY_KEY"] ? bootEnv()["STRUT_API_KEY"] : undefined;
@@ -12662,6 +12783,7 @@ export async function createStrut<TServices = unknown>(
     if (!s) return;
     httpServer = null;
     listeningAt = undefined;
+    listeningPort = undefined;
     if (!s.listening) return; // bind failed or already closed
     await new Promise<void>((resolveClose, reject) => {
       s.close((e) => (e ? reject(e) : resolveClose()));

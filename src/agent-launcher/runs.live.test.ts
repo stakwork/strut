@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { buildAuthoringCapability } from "../authoring.js";
-import { fileArtifactsCapability, shellCapability } from "../capabilities.js";
+import { fileArtifactsCapability, httpCapability, shellCapability } from "../capabilities.js";
 import { defineStep, flow, step, type StepRegistry } from "../core.js";
 import { jobRoot } from "../jobs.js";
 import { runWorkflow } from "../runner.js";
@@ -34,7 +34,12 @@ import { MemoryRunStore } from "../store.js";
 import { docker, DockerError } from "./docker.js";
 import { createLauncher, type Launcher } from "./launcher.js";
 import { launcherSettings, sandboxRule } from "./runs.js";
-import { homeVolume, sandboxName, type LauncherSettings } from "./shape.js";
+import { agentsVolumeName, homeVolume, sandboxName, type LauncherSettings } from "./shape.js";
+import { createTurnDoors, sandboxListenBase } from "../turn-doors.js";
+import { FileWorkspaceStore } from "../workspace.js";
+import { buildRegistry } from "../steps/registry.js";
+import { sandboxedSteps } from "../step-runner.js";
+import { networkInterfaces } from "node:os";
 
 const live = process.env["STRUT_TEST_DOCKER"] === "1";
 const host = process.env["DOCKER_HOST"];
@@ -151,7 +156,7 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
 
   after(async () => {
     await launcher?.sweep().catch(() => {});
-    for (const v of [settings?.agentsVolume, homeVolume(person)]) if (v) await api.call("DELETE", `/volumes/${v}`).catch(() => {});
+    for (const v of [settings && agentsVolumeName(settings), homeVolume(person)]) if (v) await api.call("DELETE", `/volumes/${v}`).catch(() => {});
     if (root) await rm(root, { recursive: true, force: true });
   });
 
@@ -308,5 +313,122 @@ describe("container mode live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     assert.ok(await gone(sandboxName(`dead${tag}`)));
     assert.equal(existsSync(join(settings.dataDir, "sandboxes", `dead${tag}`)), false);
     await p.exit.catch(() => {}); // ended with its sandbox
+  });
+
+  it("an ACP agent's turn: in the run's sandbox and the job's folder, on a gateway grant revoked at the end, its door reached from there", async () => {
+    // strut's door on this machine; from a sandbox, through the host's name
+    // (or, with strut in a container, that container's own address).
+    const hits: string[] = [];
+    const door = http.createServer((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+    await new Promise<void>((r) => door.listen(0, dataSpec ? "0.0.0.0" : "127.0.0.1", r));
+    const port = (door.address() as { port: number }).port;
+    const ip = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address;
+    const doors = createTurnDoors(() => undefined, () => (dataSpec ? `http://${ip}:${port}` : sandboxListenBase(port)));
+    const revoked: string[] = [];
+    const llm = {
+      grant: async () => ({ id: "g-live", env: { ANTHROPIC_BASE_URL: "https://gateway.example/anthropic", ANTHROPIC_API_KEY: "vk-live" }, expiresAt: "2099-01-01T00:00:00Z" }),
+      revoke: async (id: string) => void revoked.push(id),
+    };
+    const folder = jobRoot(settings.dataDir, job);
+    await writeFile(
+      join(folder, "agent.cjs"),
+      `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let servers = [];
+rl.on("line", async (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
+  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "s1" } }); }
+  if (m.method === "session/prompt") {
+    const s = servers[0];
+    const headers = Object.fromEntries((s ? s.headers : []).map((h) => [h.name, h.value]));
+    const door = s ? await fetch(s.url, { method: "POST", headers, body: "{}" }).then((r) => r.status, (e) => String(e.cause?.code ?? e)) : null;
+    fs.writeFileSync("acp-turn.json", JSON.stringify({ uid: process.getuid(), home: process.env.HOME, cwd: process.cwd(), base: process.env.ANTHROPIC_BASE_URL ?? null, door, url: s?.url ?? null }));
+    send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } } });
+    return send({ id: m.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+    try {
+      const wf = flow("live-acp", {
+        input: z.any(),
+        steps: [step("t", "acp/prompt", { agent: `node ${join(folder, "agent.cjs")}`, cwd: folder, prompt: "go", mode: "auto", agentTools: ["test/sandbox-there"] })],
+      });
+      const res = await runWorkflow(wf, {}, registry, { services: { ...services, turnDoors: doors.capability, llm }, job, actor: person });
+      assert.equal(res.status, "success", JSON.stringify(res.error));
+      assert.equal((res.output as { text: string }).text, "Done.");
+      const seen = JSON.parse(await readFile(join(folder, "acp-turn.json"), "utf8"));
+      assert.deepEqual([seen.uid, seen.home, seen.cwd, seen.base], [1000, "/home/agent", folder, "https://gateway.example/anthropic"]);
+      assert.equal(seen.door, 200, `the door at ${seen.url} answers from the sandbox`);
+      assert.match(hits[0] ?? "", /^POST \/mcp\/turns\/[0-9a-f-]{36}$/);
+      assert.deepEqual(revoked, ["g-live"]);
+      assert.ok(await gone(sandboxName(res.runId)));
+    } finally {
+      door.close();
+    }
+  });
+
+  it("a custom step: written, run, edited and run again with no ask, its code in each run's sandbox as the sandbox's user; its http call recorded by a cassette", async () => {
+    // strut's side of the wire: a page only this machine serves.
+    const page = http.createServer((_req, res) => res.end("the page"));
+    await new Promise<void>((r) => page.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(page.address() as { port: number }).port}/page`;
+    // The workspace's custom steps folder is the one every sandbox mounts.
+    const workspace = new FileWorkspaceStore(settings.dataDir);
+    assert.equal(await workspace.materializeCustomSteps(), settings.stepsDir);
+    const sandboxed = sandboxedSteps({ sandboxFor: services["sandboxFor"] as never, cacheDir: join(settings.dataDir, "steps", "_definitions") });
+    const getRegistry = async () => (await buildRegistry(await workspace.materializeCustomSteps(), { sandboxed })).registry;
+    const bag: Record<string, unknown> = { ...services, http: httpCapability() };
+    const authoring = buildAuthoringCapability({ workspace, store: new MemoryRunStore(), getRegistry, services: bag, dataDir: settings.dataDir });
+    bag["authoring"] = authoring;
+    const code = (says: string) => `import { z, defineStep, dumpYaml } from "strut";
+
+export default defineStep({
+  type: "live/probe",
+  description: "Where it runs.",
+  input: z.object({ url: z.string() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    const page = await ctx.services.http(cfg.url);
+    let refused = "";
+    try { await ctx.services.secrets.forPrincipal("pk:someone"); } catch (e: any) { refused = e.message; }
+    return { says: "${says}", uid: process.getuid?.(), cwd: process.cwd(), body: page.body, refused, yaml: dumpYaml({ b: 2 }) };
+  },
+});
+`;
+    try {
+      let t = performance.now();
+      const made = (await authoring.createStep("live/probe", code("one"))) as Record<string, unknown>;
+      const create = performance.now() - t;
+      assert.equal(made["ok"], true, JSON.stringify(made));
+      t = performance.now();
+      const first = await authoring.runStep("live/probe", { config: { url }, cassette: "record" });
+      const run = performance.now() - t;
+      assert.equal(first.status, "success", JSON.stringify(first.error));
+      const out = first.output as Record<string, unknown>;
+      assert.deepEqual([out["says"], out["uid"], out["cwd"], out["body"], out["yaml"]], ["one", 1000, join(settings.dataDir, "artifacts", first.runId), "the page", "b: 2\n"]);
+      assert.match(String(out["refused"]), /secrets\.forPrincipal is not one a custom step reaches/);
+      assert.equal(first.recorded, 1, "the http call went home, through the cassette");
+      assert.ok(await gone(sandboxName(first.runId)));
+
+      const edited = (await authoring.editStep("live/probe", { edits: [{ old: '"one"', new: '"two"' }] } as never)) as Record<string, unknown>;
+      assert.equal(edited["ok"], true, JSON.stringify(edited));
+      const second = await authoring.runStep("live/probe", { config: { url } });
+      assert.equal(second.status, "success", JSON.stringify(second.error));
+      assert.equal((second.output as Record<string, unknown>)["says"], "two", "the edit runs at once");
+
+      const broken = (await authoring.editStep("live/probe", { edits: [{ old: "export default", new: "throw new Error('not today'); export default" }] } as never)) as Record<string, unknown>;
+      assert.match(String(broken["error"]), /failed to load: .*not today/, "its import error, read in a sandbox");
+      console.log(`[runs live] a custom step: create (its definition read in a throwaway sandbox) ${Math.round(create)} ms; a run of it (sandbox, runner, the step, removal) ${Math.round(run)} ms`);
+    } finally {
+      page.close();
+    }
   });
 });

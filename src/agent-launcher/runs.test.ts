@@ -30,12 +30,14 @@ import type { LauncherSettings, SandboxRequest } from "./shape.js";
  */
 
 /** A launcher that records each sandbox it is asked for and each program
- *  started in one, or refuses with `fail`. */
-function fakeLauncher(fail?: string) {
+ *  started in one, or refuses with `fail`. An agent program (under
+ *  /opt/agents) runs as `true`; `agents` is its fill. */
+function fakeLauncher(fail?: string, agents: () => Promise<void> = async () => {}) {
   const made: SandboxRequest[] = [];
   const removed: string[] = [];
   const started: Array<{ run: string; cmd: string; cwd: string }> = [];
   const launcher: Launcher = {
+    agents,
     async sandbox(req) {
       made.push(req);
       if (fail) throw new Error(fail);
@@ -44,7 +46,7 @@ function fakeLauncher(fail?: string) {
         folders: [],
         start: (p) => {
           started.push({ run: req.run, cmd: p.cmd, cwd: p.cwd });
-          return startLocal(p);
+          return startLocal(p.cmd.startsWith("/opt/agents/") ? { ...p, cmd: "true", args: [] } : p);
         },
         remove: async () => void removed.push(req.run),
       };
@@ -123,6 +125,30 @@ describe("a sandbox for each run (container mode, a fake launcher)", () => {
     artifacts: fileArtifactsCapability(join(settings.dataDir, "artifacts")),
     dataDir: settings.dataDir,
     sandboxFor: sandboxRule(launcher, settings),
+  });
+
+  it("an agent program waits for the agent programs to be filled; a fill that fails fails that program alone", async () => {
+    const order: string[] = [];
+    let fails = true;
+    const fake = fakeLauncher(undefined, async () => {
+      order.push("fill");
+      if (fails) throw new Error("installing the agent programs into strut-agents-0123456789ab failed (exit 1): npm error 404");
+    });
+    let failure: Error | undefined;
+    const box = sandboxRule(fake.launcher, settings)({ run: "ag1", onFailure: (e) => (failure = e) });
+    const cwd = box.folders[0]!;
+    mkdirSync(cwd, { recursive: true });
+    const agent = { cmd: "/opt/agents/node_modules/.bin/claude-agent-acp", args: [], cwd };
+    await assert.rejects(box.start(agent).exit, /^Error: the agent programs are not installed: installing the agent programs into strut-agents-0123456789ab failed/);
+    assert.equal(failure, undefined, "the run's sandbox is fine");
+    assert.deepEqual(fake.started, [], "the agent never started");
+    assert.deepEqual(await box.start({ cmd: "true", args: [], cwd }).exit, { code: 0, signal: null }, "another program starts as ever");
+    fails = false;
+    order.push("start");
+    assert.deepEqual(await box.start(agent).exit, { code: 0, signal: null });
+    assert.deepEqual(order, ["fill", "start", "fill"]);
+    assert.deepEqual(fake.started.map((s) => s.cmd), ["true", "/opt/agents/node_modules/.bin/claude-agent-acp"]);
+    await box.remove();
   });
 
   it("a run that starts no program has none", async () => {

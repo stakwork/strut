@@ -250,8 +250,22 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  is, the commit installed, what the workspace changed since, and the
    *  commit message saved for those edits. */
   repo?(pkg: string): Promise<{ url: string; branch: string; path?: string; commit: string; forkOf?: string; forked: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+  /** A package installed here (not opened as a repo, or opened): its door,
+   *  where it came from, the items edited here, and the commit message saved
+   *  for those edits while it is not opened (`saveMessage`). `follows`: the
+   *  `git+` ref a subscription keeps it up to date from (door `distro`). */
+  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; follows?: string; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+  /** Every package installed or opened here (`GET /packages`' fold): its
+   *  door, where it came from, what is edited here, and the repository it is
+   *  opened from or the `git+` ref it is followed from (package/recent). */
+  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; edited: Array<{ kind: string; name: string }>; repo?: string }>>;
+  /** `package/move-to-repo`'s door (src/packages/repos.ts `adopt`): moves an
+   *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
+   *  of that step for this very package and repository. */
+  moveToRepo?(pkg: string, opts: { proposal: string; url: string; ref?: string; path?: string; actor?: string }): Promise<unknown>;
   /** `package/commit-message`'s door: save the commit message for a repo's
-   *  edits (blank clears it). A note on file, nothing pushed. */
+   *  edits (blank clears it) — or a package's installed here and not opened,
+   *  kept for its first Commit once moved. A note on file, nothing pushed. */
   saveMessage?(pkg: string, message: string): Promise<void>;
   /** `package/commit`'s door (plans/app-repos.md §3.3): commits and pushes
    *  ONLY as the apply of an ACCEPTED proposal of that step for this very

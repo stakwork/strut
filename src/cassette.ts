@@ -46,6 +46,11 @@ export interface WithCassetteOptions {
   secretsService?: string | null;
 }
 
+/** What the bag carries for the engine itself, not a service a step calls:
+ *  never recorded or replayed. `sandboxFor` gives a run its sandbox in
+ *  container mode (src/shell.ts); wrapped, it handed the runner a promise. */
+const NOT_A_SERVICE = new Set(["sandboxFor"]);
+
 export function emptyCassette(): Cassette {
   return { entries: [] };
 }
@@ -159,7 +164,7 @@ export function withCassette<TServices extends Record<string, unknown>>(
     get(target, prop) {
       const name = String(prop);
       const svc = target[prop as keyof TServices];
-      if (svc == null) return svc;
+      if (svc == null || NOT_A_SERVICE.has(name)) return svc;
       return wrapService(name, svc);
     },
   }) as TServices;

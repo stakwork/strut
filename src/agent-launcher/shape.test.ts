@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cwdProblem, homeVolume, sandboxCreate, sandboxProblems, throwawayHome, type LauncherSettings } from "./shape.js";
+import { AGENTS_MANIFEST, agentsManifest, agentsSet } from "./agents.js";
+import { agentsVolumeName, cwdProblem, homeVolume, sandboxCreate, sandboxProblems, throwawayHome, type LauncherSettings } from "./shape.js";
 
 const settings: LauncherSettings = {
   socketPath: "/var/run/docker.sock",
@@ -41,8 +42,21 @@ describe("the shape check (agent-launcher/shape.ts)", () => {
       { Type: "bind", Source: "/data/jobs/abc%2Freview", Target: "/data/jobs/abc%2Freview" },
       { Type: "bind", Source: "/data/workspace/steps/custom", Target: "/data/workspace/steps/custom", ReadOnly: true },
       { Type: "volume", Source: homeVolume("pk:alice"), Target: "/home/agent", VolumeOptions: { NoCopy: true } },
-      { Type: "volume", Source: "strut-agents", Target: "/opt/agents", ReadOnly: true },
+      { Type: "volume", Source: `strut-agents-${agentsSet(AGENTS_MANIFEST)}`, Target: "/opt/agents", ReadOnly: true },
     ]);
+  });
+
+  it("mounts the agent programs of strut's own set of pins, and refuses another set's or a writable one (§2.5)", () => {
+    assert.match(agentsVolumeName(settings), /^strut-agents-[0-9a-f]{12}$/);
+    const other = { ...settings, agents: agentsManifest({ x: { package: "x", version: "1.0.0", bin: "x", args: [] } }) };
+    assert.notEqual(agentsVolumeName(other), agentsVolumeName(settings), "a set of its own");
+    const c = good();
+    mounts(c)[5].Source = agentsVolumeName(other);
+    refused(c, /the agent programs must be volume strut-agents-[0-9a-f]{12}, read-only/);
+    assert.deepEqual(sandboxProblems(good(undefined, other), other), [], "a test's own set passes with its own settings");
+    const rw = good();
+    delete mounts(rw)[5].ReadOnly;
+    refused(rw, /the agent programs must be volume .*, read-only/);
   });
 
   it("names a person's home by a hash, and gives a run with no person its own", () => {

@@ -200,6 +200,20 @@ describe("git/checkout + git/diff", () => {
     assert.equal((res.output as Record<string, unknown>)["sha"], head);
   });
 
+  it("says when the repository is a package's on this server — opened here, or installed from it — and checks it out all the same", async () => {
+    const one = mk("co", z.object({ repo: z.string() }), step("checkout", "git/checkout", { repo: "{{ input.repo }}" }));
+    const withPackages = (list: Array<{ package: string; repo?: string; source?: string }>) => ({ ...services(), packages: { list: async () => list.map((p) => ({ ...p, edited: [] })) } });
+    const opened = await runWorkflow(one, { repo: originUrl }, registry, { services: withPackages([{ package: "acme/moon", repo: originUrl }]) });
+    assert.equal(opened.status, "success", JSON.stringify(opened));
+    const hint = (opened.output as { package?: { name: string; hint: string } }).package;
+    assert.equal(hint?.name, "acme/moon");
+    assert.match(hint?.hint ?? "", /opened on this server as the package acme\/moon: change .* HERE, on the server, and commit them with package\/commit/);
+    const installed = await runWorkflow(one, { repo: originUrl }, registry, { services: withPackages([{ package: "acme/moon", source: `git+${originUrl}@main` }]) });
+    assert.match((installed.output as { package?: { hint: string } }).package?.hint ?? "", /installed on this server from this repository: .*package\/move-to-repo/);
+    const other = await runWorkflow(one, { repo: originUrl }, registry, { services: withPackages([{ package: "acme/sun", repo: "https://github.com/acme/sun" }]) });
+    assert.equal((other.output as { package?: unknown }).package, undefined);
+  });
+
   it("nothing changed → an empty diff, zero files, no scan", async () => {
     const quiet = mk(
       "quiet",
