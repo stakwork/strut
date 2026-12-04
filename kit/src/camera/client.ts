@@ -1,7 +1,7 @@
 /** The app's side of the host's camera (./protocol): `available` when the
  *  host offers `experimental["strut/camera"]`; `capture` asks it for a photo
  *  and answers it as a `File`, or null when the person cancelled. No React. */
-import { CAMERA_CAPTURE_METHOD, CAMERA_CAPTURE_TIMEOUT_MS, CAMERA_PASS_THROUGH, cameraActionsOf, cameraCapabilityOf, cameraTitle, type CameraCaptureParams } from "./protocol.js";
+import { CAMERA_CAPTURE_METHOD, CAMERA_CAPTURE_TIMEOUT_MS, CAMERA_PASS_THROUGH, cameraActionsOf, cameraCapabilityOf, cameraScanOf, cameraTitle, type CameraCaptureParams, type CameraScanResult } from "./protocol.js";
 
 /** What of the MCP Apps `App` the client uses. */
 export interface CameraBridgeApp {
@@ -9,12 +9,16 @@ export interface CameraBridgeApp {
   request(r: { method: string; params?: Record<string, unknown> }, schema: unknown, options?: { timeout?: number }): Promise<unknown>;
 }
 
-/** What `captureOrAction` answers: the photo, or the id of the action the
- *  person tapped; null when they cancelled. */
-export type CameraOutcome = { photo: File } | { action: string } | null;
+/** What `captureOrAction` answers: the photo, the id of the action the
+ *  person tapped, or the code it read (asked with `scan`); null when they
+ *  cancelled. */
+export type CameraOutcome = { photo: File } | { action: string } | CameraScanResult | null;
 
 export interface CameraClient {
   available(): boolean;
+  /** The host also reads codes (`scan`); a host that does not gets no
+   *  `scan` sent, and its camera takes a photo as before. */
+  scanAvailable(): boolean;
   /** The photo, or null when cancelled (or an action was tapped: use `captureOrAction` to tell). */
   capture(params?: CameraCaptureParams): Promise<File | null>;
   /** Like `capture`, and tells an action's tap from a cancel. A host that
@@ -33,10 +37,13 @@ export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
     const sent: Record<string, unknown> = typeof rest.title === "string" ? { ...rest, title: cameraTitle(rest.title) } : { ...rest };
     // Actions only to a host that draws them; an older one would refuse the field.
     if (actions?.length && cameraActionsOf(app.getHostCapabilities())) sent["actions"] = actions;
+    // Scan likewise: an older host takes the photo, which the page may read itself.
+    if (!rest.scan || !cameraScanOf(app.getHostCapabilities())) delete sent["scan"];
     const r = (await app.request({ method: CAMERA_CAPTURE_METHOD, params: sent }, CAMERA_PASS_THROUGH, { timeout: CAMERA_CAPTURE_TIMEOUT_MS })) as {
-      cancelled?: unknown; action?: unknown; name?: unknown; mediaType?: unknown; data?: unknown;
+      cancelled?: unknown; action?: unknown; code?: { format?: unknown; value?: unknown }; name?: unknown; mediaType?: unknown; data?: unknown;
     } | undefined;
     if (r && typeof r.action === "string") return { action: r.action };
+    if (r && r.code && typeof r.code.value === "string" && typeof r.code.format === "string") return { code: { format: r.code.format, value: r.code.value } } as CameraScanResult;
     if (!r || r.cancelled === true || typeof r.data !== "string") return null;
     const bin = atob(r.data);
     const bytes = new Uint8Array(bin.length);
@@ -46,6 +53,7 @@ export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
   };
   return {
     available,
+    scanAvailable: () => cameraScanOf(app.getHostCapabilities()),
     captureOrAction,
     async capture(params = {}) {
       const o = await captureOrAction(params);
@@ -56,6 +64,7 @@ export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
 
 export const NO_CAMERA: CameraClient = {
   available: () => false,
+  scanAvailable: () => false,
   capture: async () => {
     throw new Error(NO_CAMERA_ERROR);
   },

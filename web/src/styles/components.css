@@ -6453,6 +6453,24 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
   position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: #000; color: #fff;
 }
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+/* Scan mode: a reticle says a code is expected; the code caught is outlined where it is. */
+.camera-scan { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); pointer-events: none; --cam-caught: #22c55e; }
+.camera-reticle { position: relative; width: min(78vw, 360px); aspect-ratio: 16 / 10; border-radius: 14px; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35); overflow: hidden;
+  background:
+    linear-gradient(#fff, #fff) top left / 28px 4px no-repeat, linear-gradient(#fff, #fff) top left / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) top right / 28px 4px no-repeat, linear-gradient(#fff, #fff) top right / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) bottom left / 28px 4px no-repeat, linear-gradient(#fff, #fff) bottom left / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) bottom right / 28px 4px no-repeat, linear-gradient(#fff, #fff) bottom right / 4px 28px no-repeat; }
+.camera-reticle.is-square { width: min(64vw, 280px); aspect-ratio: 1; }
+.camera-reticle-line { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; border-radius: 2px; background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.9); animation: camera-scan-line 1.8s ease-in-out infinite alternate; }
+@keyframes camera-scan-line { from { top: 18%; } to { top: 82%; } }
+@media (prefers-reduced-motion: reduce) { .camera-reticle-line { animation: none; } }
+.camera-scan.is-caught .camera-reticle { box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.5); filter: drop-shadow(0 0 6px var(--cam-caught));
+  background-image: linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)); }
+.camera-scan-outline { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+.camera-scan-outline polygon { fill: rgba(34, 197, 94, 0.25); stroke: var(--cam-caught); stroke-width: 3; stroke-linejoin: round; }
+.camera-scan-hint { position: relative; z-index: 2; max-width: 80vw; padding: 6px 14px; border-radius: 999px; background: var(--cam-scrim); color: #fff; font-size: 14px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
+.camera-scan.is-caught .camera-scan-hint { background: var(--cam-caught); color: #04210f; }
 .camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); font-size: 13px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
 .camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: rgba(255, 255, 255, 0.85); }
 .camera-title { margin-top: 2px; color: #fff; font-size: 14px; font-weight: 600; }

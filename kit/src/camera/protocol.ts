@@ -9,8 +9,9 @@
 
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
  *  when it draws the camera: `{ v: 1 }`, plus `actions: true` when it draws
- *  a page's `actions` (a host without it refuses the field, so a client sends
- *  `actions` only when `cameraActionsOf` says so). */
+ *  a page's `actions` and `scan: true` when it reads codes (`scan`). A host
+ *  without one refuses that field, so a client sends `actions` only when
+ *  `cameraActionsOf` says so, and `scan` only when `cameraScanOf` does. */
 export const CAMERA_CAPABILITY = "strut/camera";
 /** Page → host: take a photo. `{ facing?, maxSide?, title?, review? }` → a
  *  `CameraPhoto`, or `{ cancelled: true }` when the person closed the sheet. */
@@ -24,6 +25,28 @@ export const CAMERA_MAX_SIDE = 4096;
 /** The most actions a page may add, and the longest label (one line, cut). */
 export const CAMERA_ACTIONS_MAX = 2;
 export const CAMERA_ACTION_LABEL_MAX = 24;
+
+/** The codes a scan may look for, as the browser's BarcodeDetector names them. */
+export const CAMERA_SCAN_FORMATS = ["qr_code", "ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf", "data_matrix", "pdf417"] as const;
+export type CameraScanFormat = (typeof CAMERA_SCAN_FORMATS)[number];
+/** What a scan looks for when the page names nothing: QR codes and the
+ *  barcodes on products and books (an ISBN is an EAN-13). */
+export const CAMERA_SCAN_DEFAULT_FORMATS: CameraScanFormat[] = ["qr_code", "ean_13", "ean_8", "upc_a", "upc_e"];
+/** The longest code value a host hands over. */
+export const CAMERA_SCAN_VALUE_MAX = 4096;
+
+/** SCAN MODE: the viewfinder looks for a code as the person points the
+ *  camera, frames it, and hands its value over the moment it reads one — no
+ *  shutter. The shutter stays, for a photo when no code reads. */
+export interface CameraScan {
+  /** Which codes to read; `CAMERA_SCAN_DEFAULT_FORMATS` when left out. */
+  formats?: CameraScanFormat[];
+}
+
+/** What the host answers when it read a code. */
+export interface CameraScanResult {
+  code: { format: CameraScanFormat; value: string };
+}
 
 /** A button the page adds beside the shutter ("Finish book"): tapping it
  *  closes the camera and answers `{ action: id }` instead of a photo. */
@@ -48,10 +71,15 @@ export interface CameraCaptureParams {
   /** Up to `CAMERA_ACTIONS_MAX` buttons beside the shutter on the live
    *  viewfinder (not on the Retake / Use photo screen). Cancel stays. */
   actions?: CameraAction[];
+  /** Read a code as well as take a photo: `true`, or which codes. Off by
+   *  default; the answer is then `{ code }` when one reads. */
+  scan?: boolean | CameraScan;
 }
 
-/** A page's capture params as the host acts on them (`parseCaptureParams`). */
-export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review">> & Pick<CameraCaptureParams, "title" | "actions">;
+/** A page's capture params as the host acts on them (`parseCaptureParams`):
+ *  `scan` is there only when on, with its formats filled in. */
+export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review">> &
+  Pick<CameraCaptureParams, "title" | "actions"> & { scan?: { formats: CameraScanFormat[] } };
 
 /** What the host answers when the person tapped one of the page's actions. */
 export interface CameraActionResult {
@@ -79,6 +107,19 @@ export function cameraActionsOf(hostCapabilities: unknown): boolean {
   return cameraCapabilityOf(hostCapabilities) && (c as { actions?: unknown }).actions === true;
 }
 
+/** Whether the host also reads codes (`scan`). */
+export function cameraScanOf(hostCapabilities: unknown): boolean {
+  const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[CAMERA_CAPABILITY];
+  return cameraCapabilityOf(hostCapabilities) && (c as { scan?: unknown }).scan === true;
+}
+
+/** A code as the host hands it over, or null when it is not one a page asked for. */
+export function scannedCode(format: unknown, value: unknown, formats: readonly CameraScanFormat[]): CameraScanResult | null {
+  if (typeof format !== "string" || !(formats as readonly string[]).includes(format)) return null;
+  if (typeof value !== "string" || !value || value.length > CAMERA_SCAN_VALUE_MAX) return null;
+  return { code: { format: format as CameraScanFormat, value } };
+}
+
 /** An action's label as the camera shows it: one line, cut with "…". */
 export function cameraActionLabel(label: string): string {
   const line = label.replace(/\s+/g, " ").trim();
@@ -98,11 +139,26 @@ export function cameraTitle(title: string): string {
 
 const ACTION_ID = /^[a-z0-9_-]{1,32}$/;
 
-/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions? }` and nothing else. */
+const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan"];
+
+/** A page's `scan`, checked: off, or the formats to read. */
+function parseScan(v: unknown): { ok: true; scan?: { formats: CameraScanFormat[] } } | { ok: false; error: string } {
+  if (v === undefined || v === false) return { ok: true };
+  if (v === true) return { ok: true, scan: { formats: [...CAMERA_SCAN_DEFAULT_FORMATS] } };
+  const bad = { ok: false as const, error: `capture: scan is true, false or { formats? }: formats a list of ${CAMERA_SCAN_FORMATS.join(", ")}` };
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return bad;
+  for (const k of Object.keys(v)) if (k !== "formats") return bad;
+  const f = (v as { formats?: unknown }).formats;
+  if (f === undefined) return { ok: true, scan: { formats: [...CAMERA_SCAN_DEFAULT_FORMATS] } };
+  if (!Array.isArray(f) || !f.length || f.some((x) => !(CAMERA_SCAN_FORMATS as readonly unknown[]).includes(x))) return bad;
+  return { ok: true, scan: { formats: [...new Set(f as CameraScanFormat[])] } };
+}
+
+/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan? }` and nothing else. */
 export function parseCaptureParams(params: unknown): { ok: true; params: CameraCapture } | { ok: false; error: string } {
   const p = (params ?? {}) as Record<string, unknown>;
-  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions? }" };
-  for (const k of Object.keys(p)) if (k !== "facing" && k !== "maxSide" && k !== "title" && k !== "review" && k !== "actions") return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review and actions)` };
+  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan? }" };
+  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions and scan)` };
   if (p["facing"] !== undefined && p["facing"] !== "environment" && p["facing"] !== "user") return { ok: false, error: 'capture: facing is "environment" or "user"' };
   const side = p["maxSide"];
   if (side !== undefined && (typeof side !== "number" || !Number.isInteger(side) || side < 64 || side > CAMERA_MAX_SIDE)) return { ok: false, error: `capture: maxSide is a whole number of pixels, 64 to ${CAMERA_MAX_SIDE}` };
@@ -120,10 +176,13 @@ export function parseCaptureParams(params: unknown): { ok: true; params: CameraC
       actions.push({ id: x["id"], label });
     }
   }
+  const scan = parseScan(p["scan"]);
+  if (!scan.ok) return scan;
   return {
     ok: true,
     params: {
       ...(actions.length ? { actions } : {}),
+      ...(scan.scan ? { scan: scan.scan } : {}),
       facing: (p["facing"] as "environment" | "user" | undefined) ?? "environment",
       maxSide: (side as number | undefined) ?? CAMERA_DEFAULT_SIDE,
       review: p["review"] !== false,
