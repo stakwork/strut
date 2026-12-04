@@ -9,19 +9,17 @@ index. A change in this area updates this file, not AGENTS.md.
 
 ## Status
 
-Work items 2 and 3 of `plans/agent-containers.md` are built: the module
-(#952), the link rule (#955, docs/security.md "Links"), container mode in
-strut's own process (#958, `STRUT_AGENT_LAUNCHER=docker`, below), and the
-agent programs volume with an ACP agent running in a run's sandbox on a
-gateway grant ("The agent programs", below; docs/agent-step.md "An ACP
-agent in a run's sandbox"). Not yet:
+Work items 2, 3 and 4 of `plans/agent-containers.md` are built: the
+module (#952), the link rule (#955, docs/security.md "Links"), container
+mode in strut's own process (#958, `STRUT_AGENT_LAUNCHER=docker`, below),
+the agent programs volume with an ACP agent running in a run's sandbox on a
+gateway grant (#1064, "The agent programs", below; docs/agent-step.md "An
+ACP agent in a run's sandbox"), and a custom step's code in the run's
+sandbox (docs/engine.md "Custom steps in the sandbox"). Not yet:
 
 - **A person's own login** for an agent (item 7): until then an ACP agent
   in a sandbox runs only on a gateway grant, so a box without the
   Mothership's grants runs none (`no_login:`).
-- **Custom steps in the sandbox** (item 4). Until then a custom step's code
-  runs in strut's own process in container mode too. Nothing gates it
-  (Decided 18).
 - **The launcher container**, its socket protocol and `STRUT_API_KEY`
   required (item 5). Container mode in process is for a machine where
   strut's folders are real folders on Docker's host: a laptop.
@@ -52,7 +50,7 @@ mounts. `runs.ts` reads the environment, through `bootEnv()`.
 | `limits` | `pids`, `memory` (bytes), `cpus`: the same for every sandbox |
 | `runtime` | Docker's runtime, e.g. `runsc` for gVisor. Absent: Docker's own |
 | `dataDir` | strut's data folder: `artifacts/<run>`, `sandboxes/<run>`, `jobs/<job>` are under it |
-| `stepsDir` | the custom steps folder (`<workspace>/steps/custom`) |
+| `stepsDir` | the custom steps folder: the one the registry loads (`materializeCustomSteps`), so a step's runner imports the same file |
 | `agentsVolume` | the agent programs volumes' prefix (`strut-agents`): a set of pins is `<prefix>-<set>` |
 | `agents` | what the agent programs volume holds. Absent: strut's pins (`AGENTS_MANIFEST`); a test passes a set of its own |
 | `dataVolume` | `{ name, at }` when strut's data is a named volume mounted in strut's container at `at` (a Stadeum box). Absent: strut's folders are real folders on Docker's host (a laptop) |
@@ -234,7 +232,8 @@ one already gone is done. A failed `sandbox()` removes what it made.
 launcher (`launcherSettings`: Docker's socket from `DOCKER_HOST` when it is
 `unix://…`, else `/var/run/docker.sock`; `STRUT_SANDBOX_IMAGE`, default
 `ghcr.io/stakwork/strut:stable`; the `bridge` network; 1024 processes,
-4 GiB and 2 CPUs for every sandbox; `<dataDir>/steps/custom`, made at boot)
+4 GiB and 2 CPUs for every sandbox; the workspace's custom steps folder,
+`materializeCustomSteps()`: `<dataDir>/steps/_graph` on a graph workspace)
 and puts `sandboxRule(launcher)` in the services bag as `sandboxFor`. The
 runner asks it for each run (docs/engine.md "Shell").
 
@@ -372,7 +371,8 @@ folder (`artifacts/proposal:<id>`) is outside both and is refused.
   boot sweep, `ssh-add -L` listing the person's key with no key file, and
   an ACP agent's turn (a stand-in in the job's folder) as the sandbox's
   user on a grant's variables, reaching its door from the sandbox, the
-  grant revoked at the end.
+  grant revoked at the end, and a custom step written, run with a cassette,
+  edited and run again, its code in each run's sandbox as uid 1000.
   `npm run test:docker:linux` (scripts/test-docker-linux.sh) runs it with
   strut in a container of its image, as root, its data in a volume: the
   owner hand-off, subpath mounts and the SSH case, which a Mac skips.

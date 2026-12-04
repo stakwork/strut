@@ -126,7 +126,10 @@ index. A change in this area updates this file, not AGENTS.md.
   with no ceiling at the source (`AiDeps.documentMaxChars`) and are skipped
   on replay: a 50k workflow is read whole, and `edit_workflow` /
   `edit_step` take `edits` (exact-string replacements) so even a cut one
-  is editable without being resent. (2) The system prompt is
+  is editable without being resent. In container mode the step a publish
+  makes runs in the run's sandbox, and the load error they hand back is
+  the one its import gave there (docs/engine.md "Custom steps in the
+  sandbox"). (2) The system prompt is
   rendered on a chat's first turn and stored (`ChatStore.getSystem` /
   `setSystem`, `chats/<id>/system.md`), then replayed verbatim: a step
   published mid-chat never re-renders the steps tree, and the model

@@ -97,6 +97,16 @@ describe("withCassette record/replay", () => {
     return (res.body as { data: Array<{ id: string }> }).data.map((c) => c.id);
   }
 
+  it("leaves the engine's own sandboxFor alone: a run's sandbox, never a recorded call (container mode)", () => {
+    const sandboxFor = () => ({ start: () => undefined, folders: [], sockets: "", remove: async () => {} });
+    for (const mode of ["record", "replay"] as const) {
+      const cassette = emptyCassette();
+      const wrapped = withCassette({ sandboxFor } as Record<string, unknown>, { mode, cassette });
+      assert.equal(wrapped["sandboxFor"], sandboxFor);
+      assert.deepEqual(cassette.entries, []);
+    }
+  });
+
   it("records a live call, then replays it offline without hitting fetch", async () => {
     const cassette = emptyCassette();
 

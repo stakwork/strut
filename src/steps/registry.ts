@@ -7,6 +7,7 @@ import type { AnyStepDef, StepRegistry } from "../core.js";
 import { parseStepRef } from "../step-ref.js";
 import { formatStepLint, lintStepSource } from "../step-lint.js";
 import { fenceStep, type Fence } from "../packages/fence.js";
+import type { SandboxedSteps } from "../step-runner.js";
 
 /** Where a registered step type came from. */
 export type StepSource = "core" | "lib" | "custom";
@@ -42,8 +43,24 @@ const PINS: unique symbol = Symbol.for("strut.pins");
 interface Pins {
   load: StepVersionLoader;
   cache: Map<string, Promise<ResolvedStep>>;
+  /** Container mode: a pinned version's stand-in, as an active step's. */
+  sandboxed?: SandboxedSteps;
 }
 type PinnableRegistry = StepRegistry & { [PINS]?: Pins };
+
+/** Why each custom step that didn't load didn't, in container mode, where
+ *  strut never imports one to ask (`loadErrorOf`). Non-enumerable, as PINS. */
+const LOAD_ERRORS: unique symbol = Symbol.for("strut.loadErrors");
+type ErrorsRegistry = StepRegistry & { [LOAD_ERRORS]?: Record<string, string> };
+
+/** Container mode: why the custom step `name` didn't load into `registry`
+ *  (its import error, read in a sandbox), or undefined when the registry
+ *  doesn't know (local mode: `stepLoadError` imports the file to ask). */
+export function loadErrorOf(registry: StepRegistry, name: string): string | undefined {
+  const errors = (registry as ErrorsRegistry)[LOAD_ERRORS];
+  if (!errors) return undefined;
+  return errors[name] ?? "it did not appear in the registry: check it imports only 'strut' and has a valid defineStep default export";
+}
 
 /**
  * Look a step reference up: a bare type is the registry entry (the active
@@ -67,8 +84,9 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
     pending = (async () => {
       const { path, hash, upstream } = await pins.load(type, version);
       await warnPastServices(path, ref);
-      const imported = await importStepDef(path);
-      const def = upstream ? fenceStep(imported, upstream) : imported;
+      // Container mode: a version's code runs in the sandbox, as an active
+      // one's; a package's, behind its fence, in this process.
+      const def = upstream ? fenceStep(await importStepDef(path), upstream) : pins.sandboxed ? await sandboxedStep(pins.sandboxed, path) : await importStepDef(path);
       // Also answer a plain `registry["type@vN"]` from now on (still hidden
       // from `Object.keys`): the sync lookups — validate, the agent's tool
       // building — see a pin that has been resolved once.
@@ -83,9 +101,10 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
 }
 
 /** Give a registry a version loader (see `resolveStep`). */
-export function withStepVersions(registry: StepRegistry, sources: StepSources, load: StepVersionLoader): StepRegistry {
+export function withStepVersions(registry: StepRegistry, sources: StepSources, load: StepVersionLoader, sandboxed?: SandboxedSteps): StepRegistry {
   registerStrutResolver(); // an archived version `import "strut"`s like an active one
   const pins: Pins = {
+    ...(sandboxed ? { sandboxed } : {}),
     cache: new Map(),
     load: async (name, version) => {
       const tier = sources[name];
@@ -279,6 +298,14 @@ async function loadStepFile(filePath: string): Promise<AnyStepDef | null> {
   }
 }
 
+/** One file's stand-in in container mode, or its import error thrown. */
+async function sandboxedStep(sandboxed: SandboxedSteps, filePath: string): Promise<AnyStepDef> {
+  const url = await hashedUrl(pathToFileURL(filePath));
+  const got = (await sandboxed.define([url])).get(url)!;
+  if ("error" in got) throw new Error(got.error);
+  return sandboxed.standIn(got, url);
+}
+
 /** Import a step file, throwing on failure — for a PINNED version, whose
  *  load error is the step's error (the discovery loader above stays quiet:
  *  a broken active step simply doesn't exist). */
@@ -347,6 +374,11 @@ export async function buildRegistry(
     /** Custom steps whose active version came from a package, by type: each
      *  runs behind its package's fence (src/packages/fence.ts). */
     fences?: Record<string, Fence>;
+    /** Container mode (plans/agent-containers.md §5): no custom step is
+     *  imported here. Each is a stand-in built from its definition, read in
+     *  a sandbox, whose code runs in the run's sandbox (src/step-runner.ts).
+     *  A package's step, behind its fence, is imported here as before. */
+    sandboxed?: SandboxedSteps;
   },
 ): Promise<RegistryBundle> {
   // Custom steps `import "strut"`; make that resolve to this strut wherever the workspace lives.
@@ -361,14 +393,16 @@ export async function buildRegistry(
   await loadStepsFrom(LIB_DIR, registry, sources, "lib");
 
   if (customDir) {
-    await loadStepsFrom(customDir, registry, sources, "custom");
+    const errors = opts?.sandboxed ? await loadSandboxed(customDir, registry, sources, opts.sandboxed, new Set(Object.keys(opts.fences ?? {}))) : undefined;
+    if (!errors) await loadStepsFrom(customDir, registry, sources, "custom");
+    else Object.defineProperty(registry, LOAD_ERRORS, { value: errors, enumerable: false, configurable: true });
     for (const [name, fence] of Object.entries(opts?.fences ?? {})) {
       if (sources[name] === "custom") registry[name] = fenceStep(registry[name]!, fence);
     }
   }
 
   // `type@vN` references resolve through the workspace's version archive.
-  if (opts?.loadVersion) withStepVersions(registry, sources, opts.loadVersion);
+  if (opts?.loadVersion) withStepVersions(registry, sources, opts.loadVersion, opts.sandboxed);
 
   return { registry, sources };
 }
@@ -399,6 +433,52 @@ async function loadStepsFrom(
       sources[name] = tier;
     }
   }
+}
+
+/**
+ * The custom tier in container mode: every step file a stand-in from its
+ * definition (`sandboxed.define`, all the files at once), save the ones in
+ * `inProcess` (a package's, behind its fence), imported here as before.
+ * Returns why each that didn't load didn't.
+ */
+async function loadSandboxed(
+  baseDir: string,
+  registry: StepRegistry,
+  sources: StepSources,
+  sandboxed: SandboxedSteps,
+  inProcess: ReadonlySet<string>,
+): Promise<Record<string, string>> {
+  const errors: Record<string, string> = {};
+  const found: Array<{ name: string; file: string; url: string }> = [];
+  for (const file of await findStepFiles(baseDir)) {
+    const name = stepNameFromPath(file, baseDir);
+    if (name in registry) {
+      console.warn(`Warning: custom step "${name}" conflicts with existing step, skipping`);
+      continue;
+    }
+    await warnPastServices(file, name);
+    if (inProcess.has(name)) {
+      const def = await loadStepFile(file);
+      if (def) {
+        registry[name] = def;
+        sources[name] = "custom";
+      }
+      continue;
+    }
+    found.push({ name, file, url: await hashedUrl(pathToFileURL(file)) });
+  }
+  const defs = found.length ? await sandboxed.define(found.map((f) => f.url)) : new Map();
+  for (const { name, file, url } of found) {
+    const got = defs.get(url);
+    if (!got || "error" in got) {
+      errors[name] = got?.error ?? "no definition came back";
+      console.warn(`Warning: failed to load step from ${file}: ${errors[name]}`);
+      continue;
+    }
+    registry[name] = sandboxed.standIn(got, url);
+    sources[name] = "custom";
+  }
+  return errors;
 }
 
 /**

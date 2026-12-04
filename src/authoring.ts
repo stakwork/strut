@@ -19,7 +19,7 @@ import {
   type SubjectInput,
 } from "./claims-authoring.js";
 import { CLAIMS_OFF } from "./claims-schemas.js";
-import { resolveStep, stepLoadError } from "./steps/registry.js";
+import { loadErrorOf, resolveStep, stepLoadError } from "./steps/registry.js";
 import { baseType } from "./step-ref.js";
 import type { CassetteMode } from "./cassette.js";
 import type { SecretInfo } from "./secret-store.js";
@@ -430,6 +430,10 @@ async function verifyLoaded(
 ): Promise<{ loaded: boolean; loadError?: string }> {
   const fresh = await deps.getRegistry();
   if (fresh[name]) return { loaded: true };
+  // Container mode: the registry read it in a sandbox and kept why; never
+  // imported here.
+  const known = loadErrorOf(fresh, name);
+  if (known !== undefined) return { loaded: false, loadError: known };
   const err = await stepLoadError(
     join(await deps.workspace.materializeCustomSteps(), `${name}.ts`),
   );

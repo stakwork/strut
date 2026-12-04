@@ -144,8 +144,9 @@ it runs in a folder a sandbox can write (§4): the history's git
 (`history.ts`), a package's and the index's git (`packages/`), Concept
 sources' `git ls-files` (dev mode, strut's own folders), the job sweep and
 `DELETE /jobs/:id` (strut's own shell, and no git on a cache in a job's
-folder), the owner hand-off's `chown`, and a custom step's code, which is
-imported into strut's process until work item 4 moves it.
+folder), the owner hand-off's `chown`, and a package's own steps (an admin
+installed them, behind their fence). A custom step's code runs in the run's
+sandbox ("Custom steps in the sandbox", below).
 
 - **`exec` step:** `cmd` + `args`, no shell (templated values are never
   re-parsed; `cmd: bash, args: ["-c", …]` for a pipeline). `script` writes
@@ -173,6 +174,78 @@ imported into strut's process until work item 4 moves it.
 - **Environment ≠ step:** what's on PATH (python, ffmpeg, yt-dlp) is the
   deployment's business — the Dockerfile / `env.manifest` (EVOLVE_SPEC §4)
   on servers, the host's PATH on desktop. The step just spawns.
+
+## Custom steps in the sandbox
+
+In container mode (plans/agent-containers.md §5) a custom step's code never
+runs in strut's process: the registry holds a STAND-IN for it, and its code
+runs in the run's sandbox (`src/step-runner.ts`). Writing one is unchanged:
+`meta/create-step`, `meta/run-step`, `meta/edit-step`, the same source,
+no ask (Decided 18). `local` mode imports the file in process, as before.
+
+- **Its definition.** When the registry is built (boot, and after every
+  publish), each custom step file it hasn't met is imported in a throwaway
+  sandbox (no job, no person; one for every such file) and its definition
+  sent back as data (`StepDefinition`): its type, description, secrets,
+  effect and the rest, its input and output schemas as JSON Schema
+  (`z.toJSONSchema`, `io: "input"` for the config), and which of
+  `describe`, `answerGated`, `onReplay` it has. It is kept by the file's
+  hash (that of the file and every file it imports by a relative path,
+  `hashedUrl`) in `<dataDir>/steps/_definitions/<hash>.json`: derived,
+  read again when missing, so not in the workspace. An import error the
+  runner reports is kept the same way, and is what `create_step` /
+  `edit_step` hand back (`loadErrorOf`); a sandbox that can't start keeps
+  nothing.
+- **The stand-in** (`standInStep`) is an ordinary step: the definition's
+  data, its schemas back as zod (`z.fromJSONSchema`; defaults and
+  descriptions survive, a refinement or a transform doesn't, and needn't:
+  the runner parses the config again with the real schema), and a `run`
+  (and the functions it has) that asks the run's runner. `after.when` is
+  synchronous and doesn't cross, so a stand-in's `after` waits for every
+  pending proposal of its `after.step`. The engine, `GET /steps`, an
+  agent's tools and the canvas read it as any step. A pinned version
+  (`type@vN`) is one too.
+- **The runner.** One `node` per run's sandbox, started on the run's first
+  custom step, kept while the run lasts (one runner for every custom step
+  of the run, a `foreach` of a thousand included) and ended with the
+  sandbox. strut hands it its code (`RUNNER`, `node -e`), so it speaks this
+  strut's protocol whatever image the sandbox runs; from strut's image
+  (`/usr/src/strut`) it takes tsx, zod and `src/yaml.ts`. In it, `"strut"`
+  is a module of `z`, `defineStep`, `dumpYaml` and `loadYaml` alone, and a
+  step's own output on stdout goes to stderr. A child run (`meta/run-step`)
+  has a sandbox, and a runner, of its own.
+- **The wire:** JSON lines over its stdin and stdout, bytes as
+  `{ $bytes }`. The context it is sent is data: the run, the path, the
+  workflow, the input, the job, the person, the attachments, the settings.
+  `ctx.emit` sends the event back. `ctx.registry`, `ctx.control`,
+  `ctx.park` and `ctx.onRunEnd` don't cross. A cancel stops strut's wait
+  (the run's checkpoint raises its error); the step itself ends with the
+  sandbox.
+- **`ctx.services` goes home.** In the runner it is a proxy: each call is a
+  message to strut, made on the run's own services, as the run's person, so
+  a cassette records it and masking applies. Only the calls in `CROSSING`:
+  `http`, `secrets.get`, `shell` (in the run's sandbox), `artifacts.*` (the
+  run's own files alone), and `graph.reader`'s reads. Any other, such as
+  `secrets.forPrincipal`, answers with an error that names it. Adding one
+  is adding its name.
+- **A package's steps** (a custom step whose active version came from a
+  package) stay in strut's process, behind their fence: installing was an
+  admin's yes (open question 10, as proposed).
+- **The cassette** never wraps the bag's `sandboxFor`: it is the engine's,
+  not a service a step calls (`NOT_A_SERVICE`, src/cassette.ts).
+- **Measured** (2026-12-04, a busy Mac): in strut's image, Node with tsx,
+  the small `strut` and one step imported and its schema read: 0.19 s. A
+  `meta/run-step` of a custom step, its sandbox, runner and removal
+  included: 0.56 to 0.67 s; a create, its definition read in a throwaway
+  sandbox: 0.69 to 0.85 s. With strut in a container, its data in a volume
+  (load 15 to 22): 2.2 s each.
+
+Tests: `src/step-runner.test.ts` (the runner as a local child: a
+definition, a run whose services go home and the refusals, a throw, a
+step that doesn't load kept by hash, a helper's change read again, a
+sandbox that can't start, no sandbox, a package's step in process), and
+`src/agent-launcher/runs.live.test.ts` (written, run with a cassette,
+edited and run again in real sandboxes, as uid 1000).
 
 ## Key concepts
 
@@ -839,7 +912,11 @@ run/list, get, events, transcript, launch, cancel, workflow, files, provenance (
 
 ### `src/steps/registry.ts`
 
-auto-discovery: buildRegistry() core (static) + lib (dynamic) + workspace custom/ (dynamic); createRegistry() for in-code steps
+auto-discovery: buildRegistry() core (static) + lib (dynamic) + workspace custom/ (dynamic; in container mode, `sandboxed`, a stand-in for each, built from its definition, a package's step imported as before, and `loadErrorOf` the reason one didn't load); createRegistry() for in-code steps
+
+### `src/step-runner.ts`
+
+custom steps in the sandbox ("Custom steps in the sandbox", above): `RUNNER` (the runner's code, handed to `node -e`), `startRunner(start, cwd, root?)` → `{ inspect, call, exited }`, `standInStep`, `sandboxedSteps({ sandboxFor, cacheDir, root? })` → `{ define, standIn }` (what `buildRegistry`'s `sandboxed` takes), `CROSSING`, `StepDefinition`, `IMAGE_STRUT_ROOT`
 
 ### `src/*.test.ts`
 
