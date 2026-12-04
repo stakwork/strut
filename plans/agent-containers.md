@@ -3,7 +3,8 @@
 > **Status (2026-12-04): proposed. Built: work items 1, the seam
 > (stakwork/strut#947), 2, the launcher module, the link rule and container
 > mode in process (stakwork/strut#952, stakwork/strut#955,
-> stakwork/strut#958), 3, the ACP agent in the sandbox, 6, strut's tools
+> stakwork/strut#958), 3, the ACP agent in the sandbox (stakwork/strut#1064),
+> 6, strut's tools
 > over MCP (stakwork/strut#949), and 8, any agent turn on an ACP agent
 > (stakwork/strut#951); the rest is not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
@@ -956,7 +957,7 @@ isn't protected before it.
    pins (install scripts approved, Gemini's `--acp`), home folder volumes
    handed to the sandbox's user, the grant. Gateway grants only. The live
    suite runs a stand-in ACP agent. Docs: `docs/agent-step.md`. **Built**
-   (2026-12-04): also the door's address a sandbox reaches strut at
+   (stakwork/strut#1064): also the door's address a sandbox reaches strut at
    (`STRUT_SANDBOX_STRUT_URL`, §8), and a live check that each real agent
    starts from the volume.
 4. **Custom steps in the sandbox.** The runner and its small `strut`, the
