@@ -615,7 +615,13 @@ nothing).
   (`RunStore.clearRunSummary`), so a summary always means the latest
   attempt finished and a resumed run reads as live everywhere. A log over
   `STRUT_RESUME_MAX_LOG_BYTES` (64 MB) is never read: the boot scan skips
-  it by its size, `POST …/resume` answers 413.
+  it by its size, `POST …/resume` answers 413. The boot scan's crash-loop
+  guard (5 durable resumes) does not count a resume after a CLEAN STOP:
+  `strut.markCleanStop()`, called by the default server's SIGTERM handler,
+  writes `<dataDir>/stopped.json`; the next process takes it as it is
+  constructed and marks its resumes `run.resumed { planned: true }`
+  (RUN_CONTROL_SPEC §5.3). A run that lives through many updates and
+  backups is not taken for a crash loop.
 
 - **Parked runs — a run that waits outside memory** (`src/park.ts`,
   RUN_CONTROL_SPEC §5.6, plans/human-steps.md §2). `ctx.park("<prefix>:<id>")`

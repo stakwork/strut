@@ -258,6 +258,10 @@ export interface RunOptions<TServices = unknown> {
    *  `run.resumed` as `woken: true`, which the crash-loop guard does not
    *  count. */
   woken?: boolean;
+  /** With `resume`: boot resumed it after a clean stop — recorded on
+   *  `run.resumed` as `planned: true`, which the crash-loop guard does not
+   *  count. */
+  planned?: boolean;
 }
 
 /** Sentinel returned by steps that were skipped because their `when` didn't match. */
@@ -816,6 +820,7 @@ async function executeRun<TServices = unknown>(
       ...(opts.workflowHash ? { workflowHash: opts.workflowHash } : {}),
       ...(opts.resumeChanged ? { changed: opts.resumeChanged } : {}),
       ...(opts.woken ? { woken: true as const } : {}),
+      ...(opts.planned ? { planned: true as const } : {}),
       ...(opts.callback ? { callback: opts.callback } : {}),
       ...(opts.mcp?.length ? { mcp: mcpOrigins(opts.mcp) } : {}),
     });
