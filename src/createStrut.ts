@@ -233,7 +233,7 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
@@ -1362,8 +1362,9 @@ export async function createStrut<TServices = unknown>(
   // durable resume (§5) marked `woken`. The waiting runs are kept beside the
   // run store's kind, so a source's registration at the next boot finds
   // what settled while no process listened.
+  const waitingRuns = store instanceof MemoryRunStore ? new MemoryWaitingIndex() : new FileWaitingIndex(dataDir);
   const parking = createParking({
-    index: store instanceof MemoryRunStore ? new MemoryWaitingIndex() : new FileWaitingIndex(dataDir),
+    index: waitingRuns,
     delayMs: opts.wakeDelayMs ?? 1000,
     isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
     holdReason: () => drain.refusal() ?? null,
@@ -1628,9 +1629,13 @@ export async function createStrut<TServices = unknown>(
   // Each change is also an event on the proposal feed (plans/live-feeds.md,
   // "Proposal feed"): `proposal/changes` and `GET /proposals/changes` read it.
   const proposalChanges = createProposalFeed();
+  /** Wakes the run a decided proposal's step waits in (the `proposal`
+   *  park source, registered at the end). */
+  let proposalDecided: ((p: Proposal) => void) | undefined;
   const proposalChanged = (p: Proposal) => {
     proposalChanges.push(p);
     projectProposal?.(p);
+    proposalDecided?.(p);
   };
   const ownProposals: ProposalsCapability = proposalsCapability(dataDir, {
     changed: proposalChanged,
@@ -12635,6 +12640,37 @@ export async function createStrut<TServices = unknown>(
     tasks.onSettle((settled) => {
       for (const t of settled) taskWaker.wake(t.workflow, t.runId);
     });
+  }
+  // The proposals are the `proposal` SOURCE: a gated step of a workflow
+  // parks on `proposal:<id>` while the person decides (proposals.ts
+  // `requireApproval`); once it is applied, rejected or failed, its run
+  // wakes and the step finds the decision. A cancel of the waiting run
+  // rejects the proposal, so no card asks for a call nothing waits on.
+  // Only when the bag's proposals are this server's own.
+  if ((services as Record<string, unknown>)["proposals"] === ownProposals) {
+    const proposalOf = (on: string) => on.slice(PROPOSAL_PARK_PREFIX.length + 1);
+    const proposalWaker = parking.register(PROPOSAL_PARK_PREFIX, {
+      settled: async (on) => {
+        const p = await ownProposals.get(proposalOf(on));
+        return !p || DECIDED.has(p.status);
+      },
+      cancelled: async (on) => {
+        const id = proposalOf(on);
+        if ((await ownProposals.get(id))?.status === "pending") await decide(id, { action: "reject", reason: "the run that asked for it was cancelled" });
+      },
+    });
+    // Most proposals are an agent's, whose run waits on something else or
+    // nothing: only a run parked on this one is woken.
+    proposalDecided = (p) => {
+      if (!DECIDED.has(p.status)) return;
+      const on = `${PROPOSAL_PARK_PREFIX}:${p.id}`;
+      void waitingRuns
+        .list()
+        .then((runs) => {
+          if (runs.some((r) => r.workflow === p.by.workflow && r.runId === p.by.runId && r.on.includes(on))) proposalWaker.wake(p.by.workflow, p.by.runId);
+        })
+        .catch((err) => console.error(`[parking] waking the run that waits on proposal ${p.id} failed:`, err));
+    };
   }
   // The task store's sweep (plans/human-steps.md §4.3 rule 8): now and every
   // minute, wherever a store is — dead leases let go, tasks past their time

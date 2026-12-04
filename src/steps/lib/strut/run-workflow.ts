@@ -53,6 +53,16 @@ export function tagArtifacts(output: unknown, peer: string, job: string | undefi
   return { ...(output as Record<string, unknown>), artifacts: tagged };
 }
 
+const OUTPUT = z.object({
+  peer: z.string(),
+  workflow: z.string(),
+  runId: z.string(),
+  status: z.enum(["success", "error", "cancelled", "waiting", "running"]),
+  output: z.any().optional(),
+  error: z.object({ message: z.string() }).optional(),
+  durationMs: z.number().optional(),
+});
+
 /**
  * Dispatch-through (plans/federation.md §2.2): run a workflow on ANOTHER
  * strut — a peer this one has on file (`GET /peers`) — and wait for its
@@ -100,15 +110,7 @@ export default defineStep({
       .optional()
       .describe("true → the peer delivers this run's callbacks, and those of the jobs it starts, to the person's ROOM there (callback and jobCallback { room: true }): for a run whose jobs finish after it returns — another strut server's orchestrator. The peer record's token must be a person's credential, or the peer refuses the launch."),
   }),
-  output: z.object({
-    peer: z.string(),
-    workflow: z.string(),
-    runId: z.string(),
-    status: z.enum(["success", "error", "cancelled", "waiting", "running"]),
-    output: z.any().optional(),
-    error: z.object({ message: z.string() }).optional(),
-    durationMs: z.number().optional(),
-  }),
+  output: OUTPUT,
   async run(cfg, ctx: StepContext<StrutCapabilities & { peers?: PeersCapability }>) {
     const peers = ctx.services?.peers;
     if (!peers) {
@@ -116,8 +118,11 @@ export default defineStep({
         "strut/run-workflow needs the peers capability (ctx.services.peers) — the standard strut server provides it; a bare runWorkflow bag does not",
       );
     }
-    // Another org's strut: when the host gates this step, only a person's yes reaches it.
-    requireApproval("strut/run-workflow", ctx);
+    // Another org's strut: when the host gates this step, only a person's
+    // yes reaches it. In a workflow the step asks and waits; their yes ran
+    // it, and this is what that gave.
+    const approved = await requireApproval("strut/run-workflow", cfg, ctx);
+    if (approved) return approved.output as z.infer<typeof OUTPUT>;
     // A trial reaches no other strut (src/trials.ts): the run there is held.
     if (ctx.trial) throw new Error(`${TRIAL_HELD} — the workflow on "${cfg.peer}" was not run`);
 
