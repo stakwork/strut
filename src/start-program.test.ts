@@ -11,16 +11,17 @@ import { buildAuthoringCapability } from "./authoring.js";
 import { shellCapability } from "./capabilities.js";
 import { flow, step, type StepRegistry } from "./core.js";
 import { runWorkflow } from "./runner.js";
-import type { ProgramRequest, StartProgram } from "./shell.js";
+import type { ProgramRequest, SandboxFor, StartProgram } from "./shell.js";
 import { createRegistry } from "./steps/registry.js";
 import { MemoryRunStore } from "./store.js";
 import { WorkspaceManager } from "./workspace.js";
 
 /**
  * The seam (src/shell.ts `StartProgram`, plans/agent-containers.md §1): a run
- * holds one function that starts every program it runs. These runs are
- * launched with a stand-in that spawns nothing — it answers from memory — so
- * a step that went around it would fail (no such program here) or spawn.
+ * holds one function that starts every program it runs, its sandbox's, from
+ * the bag's rule (`sandboxFor`). These runs get a stand-in that spawns
+ * nothing — it answers from memory — so a step that went around it would
+ * fail (no such program here) or spawn.
  */
 
 interface Started {
@@ -55,6 +56,23 @@ function fakeStart(behave: (p: Started) => void): { start: StartProgram; started
   return { start, started };
 }
 
+/** A rule giving every run a "sandbox" over `start`, its folders `folders`:
+ *  records which run started which program, and which runs' were removed. */
+function standIn(start: StartProgram, folders: string[]) {
+  const byRun: Array<[run: string, arg: string | undefined]> = [];
+  const removed: string[] = [];
+  const sandboxFor: SandboxFor = ({ run }) => ({
+    start: (req) => {
+      byRun.push([run, req.args[0]]);
+      return start(req);
+    },
+    folders,
+    sockets: folders[0]!,
+    remove: async () => void removed.push(run),
+  });
+  return { sandboxFor, byRun, removed };
+}
+
 /** Every program says what it was asked to run, and where, then exits 0. */
 const echoing = () =>
   fakeStart(({ req, stdout, end }) =>
@@ -81,19 +99,20 @@ describe("a run's programs start through its own StartProgram", () => {
   it("exec: the run's, over the shell the bag holds", async () => {
     const { start, started } = echoing();
     const wf = flow("seam-exec", { input: z.any(), steps: [step("x", "exec", { cmd: NOWHERE, args: ["--a", "b"], cwd: dir })] });
-    const res = await runWorkflow(wf, {}, registry, { startProgram: start, services: { shell: shellCapability() } });
+    const res = await runWorkflow(wf, {}, registry, { services: { shell: shellCapability(), sandboxFor: standIn(start, [dir]).sandboxFor } });
     assert.equal(res.status, "success", JSON.stringify(res.error));
     assert.equal((res.output as { stdout: string }).stdout, `stand-in ran: ${NOWHERE} --a b in ${dir}\n`);
     assert.deepEqual(started, [{ cmd: NOWHERE, args: ["--a", "b"], cwd: dir, env: {} }]);
   });
 
-  it("exec through meta/run-step, meta/run-workflow and a subflow: the CALLING run's", async () => {
+  it("exec through meta/run-step and meta/run-workflow: the child run's own; a subflow: the calling run's", async () => {
     const workspace = new WorkspaceManager(join(dir, "ws"));
     const child = `name: seam-child\nsteps:\n  - id: x\n    type: exec\n    config:\n      cmd: ${NOWHERE}\n      args: ["child"]\n      cwd: ${dir}\n`;
     await workspace.publishWorkflowByContent("seam-child", child);
-    const services: Record<string, unknown> = { shell: shellCapability() };
-    services["authoring"] = buildAuthoringCapability({ workspace, store: new MemoryRunStore(), getRegistry: async () => registry, services });
     const { start, started } = echoing();
+    const rule = standIn(start, [dir]);
+    const services: Record<string, unknown> = { shell: shellCapability(), sandboxFor: rule.sandboxFor };
+    services["authoring"] = buildAuthoringCapability({ workspace, store: new MemoryRunStore(), getRegistry: async () => registry, services });
     const wf = flow("seam-caller", {
       input: z.any(),
       steps: [
@@ -103,10 +122,20 @@ describe("a run's programs start through its own StartProgram", () => {
         step("sub", "subflow", { workflow: "seam-child" }),
       ],
     });
-    const res = await runWorkflow(wf, {}, registry, { startProgram: start, services, workspace });
+    const res = await runWorkflow(wf, {}, registry, { services, workspace });
     assert.equal(res.status, "success", JSON.stringify(res.error));
-    // Each one went to the caller's start function: none spawned.
+    // None spawned: each went to a sandbox's start function.
     assert.deepEqual(started.map((r) => r.args[0]).sort(), ["child", "child", "nested", "own"]);
+    // The subflow is the calling run; each child run had a sandbox of its own,
+    // removed when it ended, as the caller's was.
+    const runOf = (arg: string) => rule.byRun.filter(([, a]) => a === arg).map(([run]) => run);
+    const caller = res.runId;
+    assert.deepEqual(runOf("own"), [caller]);
+    assert.equal(runOf("child").filter((r) => r === caller).length, 1, "the subflow's exec");
+    const children = [...runOf("nested"), ...runOf("child").filter((r) => r !== caller)];
+    assert.equal(new Set(children).size, 2);
+    assert.ok(!children.includes(caller));
+    assert.deepEqual([...rule.removed].sort(), [caller, ...children].sort());
   });
 
   it("the agent step's bash: the run's", async (t) => {
@@ -147,7 +176,7 @@ describe("a run's programs start through its own StartProgram", () => {
       input: z.any(),
       steps: [step("a", "agent", { cwd: dir, system: "sys", prompt: "go", model: "claude-sonnet-4-5", finalAnswer: "Report.", toolFilter: ["bash"] })],
     });
-    const res = await runWorkflow(wf, {}, registry, { startProgram: start, services: {} });
+    const res = await runWorkflow(wf, {}, registry, { services: { sandboxFor: standIn(start, [dir]).sandboxFor } });
     assert.equal(res.status, "success", JSON.stringify(res.error));
     assert.equal(started.length, 1);
     assert.equal(started[0]!.args.at(-1), `${NOWHERE} --built`, "the command line went to the run's start function");
@@ -175,7 +204,7 @@ describe("a run's programs start through its own StartProgram", () => {
       input: z.any(),
       steps: [step("work", "acp/prompt", { agent: `${NOWHERE} --acp`, cwd: dir, prompt: "hi", mode: "auto", env: { KEY: "v" } })],
     });
-    const res = await runWorkflow(wf, {}, registry, { startProgram: start, services: { dataDir: dir } });
+    const res = await runWorkflow(wf, {}, registry, { services: { dataDir: dir, sandboxFor: standIn(start, [dir]).sandboxFor } });
     assert.equal(res.status, "success", JSON.stringify(res.error));
     assert.equal((res.output as { text: string }).text, `hello from ${NOWHERE} with KEY=v`);
     assert.deepEqual(started, [{ cmd: NOWHERE, args: ["--acp"], cwd: dir, env: { KEY: "v" }, stdin: true }]);

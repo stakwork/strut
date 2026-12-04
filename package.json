@@ -49,7 +49,8 @@
     "test:gateway": "tsx scripts/gateway-smoke.ts",
     "bench:memory-graph": "tsx scripts/bench-memory-graph.ts",
     "test:graph": "node scripts/test-graph.mjs",
-    "test:docker": "STRUT_TEST_DOCKER=1 tsx --test src/agent-launcher/launcher.live.test.ts",
+    "test:docker": "STRUT_TEST_DOCKER=1 tsx --test src/agent-launcher/launcher.live.test.ts src/agent-launcher/runs.live.test.ts",
+    "test:docker:linux": "sh scripts/test-docker-linux.sh",
     "test:archive": "tsx --test src/run-archive.live.test.ts",
     "test:app-build": "node scripts/check-app-build.mjs"
   },

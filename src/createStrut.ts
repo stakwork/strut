@@ -236,6 +236,8 @@ import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
 import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
+import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
+import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -1210,9 +1212,15 @@ export async function createStrut<TServices = unknown>(
   // dataDir; anything else → in-memory). No capability is gated on it —
   // every store is the full interface. An explicitly passed store always wins.
   const fileBacked = baseWorkspace instanceof FileWorkspaceStore;
-  const dataDir =
+  // Where a run's programs start: `local`, or container mode (below). A
+  // value strut doesn't know stops the boot here.
+  const programsIn = launcherMode();
+  const dataDirAsGiven =
     opts.dataDir ??
     (fileBacked ? baseWorkspace.path : (bootEnv()["STRUT_WORKSPACE"] ?? "./workspace"));
+  // In container mode a path a step makes of it is a sandbox's folder, which
+  // is absolute (plans/agent-containers.md §2.1: the same path both sides).
+  const dataDir = programsIn === "docker" ? resolve(dataDirAsGiven) : dataDirAsGiven;
   // FILES ON A NODE (src/node-files.ts, plans/package-seams.md §1): every
   // package's folder on every node, under `<dataDir>/nodes`. A write lands
   // only on a node the graph holds live; a delete for good takes them
@@ -1822,9 +1830,26 @@ export async function createStrut<TServices = unknown>(
         ...(f.by.actor ? { actor: f.by.actor } : {}),
         ...(f.by.principal ? { principal: f.by.principal } : {}),
       };
-      return def.run(input, ctx);
+      // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
+      return inOwnSandbox(ctx, ctx.runId, (c) => def.run(input, c));
     },
   });
+  // Container mode (plans/agent-containers.md §1, `STRUT_AGENT_LAUNCHER`):
+  // every run starts its programs in a sandbox of its own, through the
+  // launcher in this process (`sandboxFor`, the runner's rule). No sandbox
+  // is made before the sweep of what a dead process left is done.
+  let sandboxFor: SandboxFor | undefined;
+  if (programsIn === "docker") {
+    const { createLauncher } = await import("./agent-launcher/launcher.js");
+    const settings = launcherSettings(dataDir);
+    await mkdir(settings.stepsDir, { recursive: true }); // Docker mounts only what exists
+    const launcher = createLauncher(settings);
+    const swept = launcher.sweep().then(
+      (runs) => void (runs.length && console.log(`[sandbox] removed the sandboxes of ${runs.length} run(s) a dead process left`)),
+      (err: unknown) => console.error("[sandbox] the sweep of what a dead process left failed:", err),
+    );
+    sandboxFor = sandboxRule(launcher, settings, { ready: swept });
+  }
   const services = {
     ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
       string,
@@ -1925,6 +1950,7 @@ export async function createStrut<TServices = unknown>(
     // The LLM auth seam, for the model-building call sites (llm.ts).
     ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}),
     ...(opts.settings ? { settings: opts.settings } : {}),
+    ...(sandboxFor ? { sandboxFor } : {}),
     ...((opts.services ?? {}) as Record<string, unknown>),
   } as TServices;
   // A name no step reads (env.ts `hiddenFromSteps`: the wallet's LIGHTNING_*
@@ -9194,11 +9220,19 @@ export async function createStrut<TServices = unknown>(
       // its first turn: every run of it with a `reasoning` knob runs at it,
       // whatever its launch sends — the lock is the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
+      // Container mode: a conversation's turn reads the jobs it started
+      // with the agent's own tools too, from folders its sandbox mounts
+      // read-only (plans/agent-containers.md §2.3).
+      const readJobs =
+        conversation && (bag as { sandboxFor?: SandboxFor }).sandboxFor
+          ? (await conversations.record(conversation).catch(() => null))?.jobs
+          : undefined;
       return runWorkflow(flow, body.input ?? {}, registry, {
         runId,
         store,
         workspace,
         services: bag,
+        ...(readJobs?.length ? { readJobs } : {}),
         params,
         settings: body.settings,
         paramOverrides: body.paramOverrides,
@@ -10713,6 +10747,29 @@ export async function createStrut<TServices = unknown>(
 
   // ── The builder's tools: what every door shares ──────────────────────────
 
+  /** Container mode: where the builder's `bash` runs on the MCP door
+   *  (plans/agent-containers.md §4). A sandbox for each call, removed after
+   *  it, since the door has no turn's end to remove one at; on the person's
+   *  own builder folder (`<dataDir>/artifacts/builder-<hash>`), which stays,
+   *  so a repository one call clones is there for the next. One call at a
+   *  time per person: the sandbox's name is the folder's. A chat turn has one
+   *  sandbox for the whole turn instead (`launchChatTurn`). */
+  /** The bag's rule, as the runner reads it: a host's own wins. */
+  const bagSandboxFor = (services as { sandboxFor?: SandboxFor }).sandboxFor;
+  const builderSandbox =
+    (actor: string | undefined) =>
+    <T>(use: (box: RunSandbox) => Promise<T>): Promise<T> => {
+      const run = `builder-${createHash("sha256").update(actor ?? "").digest("hex").slice(0, 16)}`;
+      return withLock(`sandbox:${run}`, async () => {
+        const box = bagSandboxFor!({ run, ...(actor ? { person: actor } : {}) });
+        try {
+          return await use(box);
+        } finally {
+          await box.remove();
+        }
+      });
+    };
+
   /** The `AiDeps` the chat turn and the MCP door (`POST /mcp`) both spread,
    *  then add their own to: the chat its per-turn caps, web tools, model
    *  catalog, verify watch, elicitation and the notifying detach; MCP its
@@ -10730,8 +10787,9 @@ export async function createStrut<TServices = unknown>(
     // list_workflows / get_workflow / run_workflow — as this actor reaches them.
     peers: peersFor(actor),
     // Build-time bash for the builder, cwd'd at the local data dir
-    // (scrubbed env — see shell.ts).
-    shell: { cwd: dataDir },
+    // (scrubbed env — see shell.ts). In container mode a sandbox for each
+    // call instead, in the person's builder folder (`builderSandbox`).
+    shell: { cwd: dataDir, ...(bagSandboxFor ? { sandbox: builderSandbox(actor) } : {}) },
     // Read-only graph_query (+ graph_get), when there is a graph backend.
     graph,
     // The claim tools + `claims` arg, and verify_run / add_evidence +
@@ -10838,6 +10896,11 @@ export async function createStrut<TServices = unknown>(
     ): void {
       void (async () => {
         let outcome: { status: "done" | "error"; text?: string; error?: { message: string }; stopped?: true } = { status: "done" };
+        // Container mode: the turn's `bash` runs in one sandbox, made at its
+        // first command and removed when the turn ends, on the chat's own
+        // folder (`<dataDir>/artifacts/chat-<chat>`), which stays between
+        // turns (plans/agent-containers.md §4). A chat has one turn at a time.
+        let turnSandbox: RunSandbox | undefined;
         // Synchronous (before any await): run-notifications arriving during
         // this turn must queue rather than launching a concurrent turn.
         notifier.turnStarted(chatId);
@@ -10867,6 +10930,7 @@ export async function createStrut<TServices = unknown>(
           // throws here and lands in the stream as chat.error, naming it.
           const meta = await chatStore.getMeta(chatId);
           const actor = meta?.actor;
+          if (bagSandboxFor) turnSandbox = bagSandboxFor({ run: `chat-${chatId.replace(/[^A-Za-z0-9_.-]+/g, "-")}`, ...(actor ? { person: actor } : {}) });
           const llm = await resolveModel({
             model: meta?.model ?? (await defaultModel(chatModel, secretsCap)),
             secrets: secretsCap,
@@ -10889,6 +10953,7 @@ export async function createStrut<TServices = unknown>(
 
           const deps = {
             ...builderDeps(actor),
+            ...(turnSandbox ? { shell: { cwd: dataDir, sandbox: <T>(use: (box: RunSandbox) => Promise<T>) => use(turnSandbox!) } } : {}),
             // A chat started over the assistant MCP door: its tool results
             // carry absolute links (an artifact's with its read token), so
             // the reply text the caller reads can be shared as it is.
@@ -11227,6 +11292,7 @@ export async function createStrut<TServices = unknown>(
           await chatStore.setMeta(chatId, { status: "error" });
         } finally {
           turnAborts.delete(chatId);
+          await turnSandbox?.remove().catch((err: unknown) => console.error(`[chat ${chatId}] turn ${turn}: its sandbox was not removed:`, err));
           // Drain run-notifications that queued during this turn — delivers
           // them all in ONE follow-up turn (launched via startTurn above).
           try {

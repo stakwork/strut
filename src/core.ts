@@ -378,11 +378,16 @@ export interface StepContext<TServices = unknown> {
    *  plans/agent-containers.md §1): what the `agent` step's `bash` and search
    *  tools and `acp/prompt` start theirs with, and what the runner builds the
    *  run's `services.shell` over (so `exec`, git and the rest). The RUN's,
-   *  never a step's config: set by the root's launch, kept by its subflows
-   *  and an agent's tool calls, and handed to a run it starts (meta/run-step,
-   *  meta/run-workflow: `RunCaller`). Absent: `startLocal`, a child of this
-   *  process. */
+   *  never a step's config: in container mode its own sandbox's
+   *  (`services.sandboxFor`), kept by its subflows and an agent's tool calls;
+   *  a run it starts gets a sandbox of its own. Absent: `startLocal`, a
+   *  child of this process. */
   startProgram?: StartProgram;
+  /** Container mode: the run's sandbox, where `startProgram` starts every
+   *  program (plans/agent-containers.md §2). `folders` are where a program
+   *  may start, the run's own first; `sockets` is the run's socket folder.
+   *  Absent in `local` mode. */
+  sandbox?: { folders: readonly string[]; sockets: string };
   /** Who launched this run — an opaque string the host resolved from the
    *  request (plans/mothership-cost-control.md §2). Strut stores and forwards
    *  it, never interprets it. Absent when nobody is known. */

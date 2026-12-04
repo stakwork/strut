@@ -12,7 +12,7 @@ import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMa
 import { SYSTEM_WRITER } from "../../system-workflows.js";
 import { answerFromText, grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
-import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute, relative, sep } from "node:path";
 import os from "node:os";
 import { pathInside } from "../../links.js";
@@ -78,6 +78,8 @@ export { answerFromText, buildRegistryTools, expandAgentTools, holdSubAgent, mas
 // shared with the chat builder's bash tool.
 
 import { runCmd, runShellProcess, killGroups, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
+import { cwdProblem } from "../../agent-launcher/shape.js";
+import { handToSandbox } from "../../agent-launcher/runs.js";
 /** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
  *  here because it is part of the agent step's tested surface. */
 export { maskSecretValues } from "../../shell.js";
@@ -333,8 +335,10 @@ function resolveInCwd(p: string, roots: string | string[]): string {
  * (1-indexed line numbers, exactly-one-match str_replace, `insert_line` 0 =
  * top-of-file) so it backs both the provider-defined anthropic tool and the
  * generic fallback. Returns a human-readable string (errors as `Error: …`).
+ * `made` is given what a `create` made that was not there: the first folder
+ * it made, else the file (`textEditIn`).
  */
-export function textEdit(input: TextEditInput, roots: string | string[], maxChars = FILE_VIEW_MAX_CHARS): string {
+export function textEdit(input: TextEditInput, roots: string | string[], maxChars = FILE_VIEW_MAX_CHARS, made?: string[]): string {
   let target: string;
   try {
     target = resolveInCwd(input.path, roots);
@@ -369,8 +373,9 @@ export function textEdit(input: TextEditInput, roots: string | string[], maxChar
     }
 
     case "create": {
-      mkdirSync(dirname(target), { recursive: true });
+      const fresh = mkdirSync(dirname(target), { recursive: true }) ?? (existsSync(target) ? undefined : target);
       writeFileSync(target, input.file_text ?? "");
+      if (fresh) made?.push(fresh);
       return `Successfully created ${input.path}`;
     }
 
@@ -405,6 +410,42 @@ export function textEdit(input: TextEditInput, roots: string | string[], maxChar
     default:
       return `Error: unknown command "${(input as { command?: string }).command}"`;
   }
+}
+
+/**
+ * Where the agent's edit tool reaches: the working dir, and in `local` mode
+ * strut's temp folder, which the agent's `bash` shares. Not in container
+ * mode: `bash` has its sandbox's own /tmp there, so a file made in strut's
+ * would be one it never sees, and strut's is outside every sandbox
+ * (plans/agent-containers.md §2.1).
+ */
+export function editRoots(cwd: string, sandboxed: boolean): string[] {
+  return sandboxed ? [cwd] : [cwd, os.tmpdir()];
+}
+
+/**
+ * `textEdit` where a sandbox's programs work on the same files (container
+ * mode, plans/agent-containers.md §2.3 "Owners"). strut writes a file
+ * itself, as root, so what a `create` makes inside one of `folders` (a
+ * sandbox's) is handed to the sandbox's user: its `bash` can then change it,
+ * write beside it and remove it. Without `folders` (`local` mode), `textEdit`
+ * as it is.
+ */
+export async function textEditIn(input: TextEditInput, roots: string | string[], maxChars: number | undefined, folders: readonly string[] | undefined): Promise<string> {
+  const made: string[] = [];
+  const out = textEdit(input, roots, maxChars, made);
+  if (folders && made.length) {
+    // `made` holds real paths (the link rule), so each folder's real path too.
+    const real = folders.flatMap((f) => {
+      try {
+        return [realpathSync(f)];
+      } catch {
+        return []; // not on strut's side: the sandbox's home
+      }
+    });
+    await handToSandbox(...made.filter((p) => real.some((f) => p.startsWith(f + sep))));
+  }
+  return out;
 }
 
 /**
@@ -1350,6 +1391,10 @@ const agentStep = defineStep({
     const artifacts = (ctx?.services as { artifacts?: ArtifactsCapability } | undefined)?.artifacts;
     if (!cfg.cwd && !(artifacts && ctx?.runId)) throw new Error("agent: no artifacts capability in ctx.services — set `cwd`");
     const cwd = cfg.cwd || (await artifacts!.dir(ctx!.runId));
+    // Container mode: the run's sandbox mounts the run's folder and its
+    // job's, nothing else, so a host's own checkout is refused (§2.3).
+    const outside = ctx?.sandbox ? cwdProblem(cwd, ctx.sandbox.folders) : null;
+    if (outside) throw new Error(`agent: ${outside}: in container mode an agent works in its run's or its job's folder`);
 
     if (cfg.session !== undefined) {
       const problem = idProblem(cfg.session);
@@ -1406,7 +1451,7 @@ const agentStep = defineStep({
     if (provider === "anthropic") {
       const { anthropic } = await import("@ai-sdk/anthropic");
       textEditorTool = anthropic.tools.textEditor_20250728({
-        execute: async (input: TextEditInput) => textEdit(input, [cwd, os.tmpdir()], resultCap),
+        execute: async (input: TextEditInput) => textEditIn(input, editRoots(cwd, !!ctx?.sandbox), resultCap, ctx?.sandbox?.folders),
       });
       providerOptions = { anthropic: { cacheControl: { type: "ephemeral", ttl: cfg.cacheTtl } } };
     }
@@ -1456,8 +1501,11 @@ const agentStep = defineStep({
     if (cfg.sshKeys.length && process.platform !== "win32") {
       const secrets = (ctx?.services as { secrets?: SecretsCapability } | undefined)?.secrets;
       if (!secrets) throw new Error("agent: sshKeys requires the secrets capability (ctx.services.secrets)");
-      const sshAgent = await serveSshAgent(async () =>
-        (await Promise.all(cfg.sshKeys.map((name: string) => secrets.get(name)))).filter((v): v is string => !!v),
+      // In container mode its socket is in the run's socket folder, which the
+      // sandbox mounts (plans/agent-containers.md §4).
+      const sshAgent = await serveSshAgent(
+        async () => (await Promise.all(cfg.sshKeys.map((name: string) => secrets.get(name)))).filter((v): v is string => !!v),
+        ctx?.sandbox ? { dir: ctx.sandbox.sockets } : {},
       );
       ctx?.onRunEnd?.(() => sshAgent.close());
       bashEnv["SSH_AUTH_SOCK"] = sshAgent.socket;
@@ -1597,7 +1645,7 @@ const agentStep = defineStep({
             old_str: z.string().optional(),
             view_range: z.array(z.number().int()).optional(),
           }) as any,
-          execute: async (input: TextEditInput) => textEdit(input, [cwd, os.tmpdir()], resultCap),
+          execute: async (input: TextEditInput) => textEditIn(input, editRoots(cwd, !!ctx?.sandbox), resultCap, ctx?.sandbox?.folders),
         });
 
     // Apply toolFilter (empty = all). Unknown names are ignored.

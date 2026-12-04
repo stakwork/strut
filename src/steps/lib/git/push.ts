@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { ShellCapability, StrutCapabilities } from "../../../capabilities.js";
-import { jobRoot } from "../../../jobs.js";
+import { SANDBOX_CACHE_DIR, jobRoot } from "../../../jobs.js";
 import { cancelSignal, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
 
 const EXAMPLE = `- id: push
@@ -30,7 +30,8 @@ const within = (path: string, root: string) => path === root || path.startsWith(
  * one `git/checkout` made for this run or its job — under the run's own
  * directory (an accepted proposal's: the run that proposed it) or the
  * job's, `<dataDir>/jobs/<job>` — whose repository is one of checkout's
- * caches, `<dataDir>/repos/`. Read as git reads it, every symlink resolved:
+ * caches, `<dataDir>/repos/` (in container mode, the one in that directory,
+ * `cacheFor`). Read as git reads it, every symlink resolved:
  * a path that climbs out with `..` or a link, another job's checkout, a
  * repository made in the job's directory by hand, or one elsewhere on the
  * server's disk is refused. Not isolation: the agent's bash reaches the
@@ -49,12 +50,13 @@ async function notOwnWorkingCopy(path: string, ctx: GitCtx, shell: ShellCapabili
   const where = await git(shell, ["rev-parse", "--show-toplevel", "--git-common-dir"], o);
   if (where.code !== 0) return `${path} is not a git working copy`;
   const [top, common] = where.stdout.trim().split("\n");
-  const [realTop, realCommon, caches] = await Promise.all([real(top ?? ""), real(resolve(path, common ?? "")), real(join(dataDir, "repos"))]);
+  const cacheRoots = ctx.sandbox ? roots.map((r) => join(r, SANDBOX_CACHE_DIR)) : [join(dataDir, "repos")];
+  const [realTop, realCommon, caches] = await Promise.all([real(top ?? ""), real(resolve(path, common ?? "")), Promise.all(cacheRoots.map(real))]);
   const own = (await Promise.all(roots.map(real))).filter((r): r is string => !!r);
   if (!realTop || !own.some((r) => within(realTop, r))) {
     return `${path} is not in this ${ctx.job ? "job's" : "run's"} own directory — git/push pushes a working copy git/checkout made for this ${ctx.job ? "job" : "run"}`;
   }
-  if (!realCommon || !caches || !within(realCommon, caches)) return `${path} is not a working copy git/checkout made — git/push pushes one of those alone`;
+  if (!realCommon || !caches.some((c) => !!c && within(realCommon, c))) return `${path} is not a working copy git/checkout made — git/push pushes one of those alone`;
   return undefined;
 }
 

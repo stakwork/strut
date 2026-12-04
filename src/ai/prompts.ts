@@ -47,8 +47,11 @@ export interface AiDeps {
    *  with cwd at the server's data dir (artifacts/ and a scratch/ dir for
    *  clones/experiments are visible) under a SCRUBBED
    *  env (see shell.ts — server API keys never reach model-authored
-   *  commands). Optional: without it the bash tool isn't offered. */
-  shell?: { cwd: string };
+   *  commands). Optional: without it the bash tool isn't offered.
+   *  `sandbox`, in container mode (plans/agent-containers.md §4): each
+   *  command runs in a sandbox it hands `use`, in the sandbox's own folder
+   *  (`folders[0]`), never in the data dir. The file tool stays on `cwd`. */
+  shell?: { cwd: string; sandbox?: <T>(use: (box: import("../shell.js").RunSandbox) => Promise<T>) => Promise<T> };
   /** The strut graph backend, when the deployment has one (the graph-backed
    *  workspace, or any wired Neo4j). Offers the read-only `graph_query`
    *  tool so the builder can verify what its `graph/*` steps wrote. Optional:

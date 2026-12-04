@@ -10,6 +10,7 @@ import {
 } from "../../capabilities.js";
 import { maskSecretValues, killGroups, type Leftover } from "../../shell.js";
 import { pathInside } from "../../links.js";
+import { handToSandbox } from "../../agent-launcher/runs.js";
 
 const EXAMPLE = `- id: download
   type: exec
@@ -155,7 +156,9 @@ export default defineStep({
       }
       pathInside(base, cwd); // nor through a link (src/links.ts)
     }
-    await mkdir(cwd, { recursive: true });
+    // What this writes before the program starts (container mode: in a
+    // folder the run's sandbox mounts) is handed to the sandbox's user.
+    const written = [await mkdir(cwd, { recursive: true })];
 
     const args = cfg.args.map(String);
     if (cfg.script !== undefined) {
@@ -165,10 +168,12 @@ export default defineStep({
       }
       // Written at its real path, never through a link out of the working dir (src/links.ts).
       const real = pathInside(cwd, file);
-      await mkdir(dirname(real), { recursive: true });
+      written.push(await mkdir(dirname(real), { recursive: true }));
       await writeFile(real, cfg.script);
+      written.push(real);
       args.push(join(cwd, file));
     }
+    await handToSandbox(...written.filter((p): p is string => !!p));
 
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(cfg.env)) env[k] = String(v);

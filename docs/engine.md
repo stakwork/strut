@@ -105,18 +105,47 @@ variables, in a process group of its own. It is the only spawn in the engine
 (`env.test.ts`).
 
 The function belongs to the RUN, never to a step's config
-(plans/agent-containers.md §1): `RunOptions.startProgram`, handed to every
-step as `ctx.startProgram`. A run that has one gets `services.shell` built
-over it (the runner's `bindProgram`, over whatever shell the bag holds), so
-`exec`, git and a custom step's shell-out start their programs the run's
-way; the `agent` step's `bash` and search tools and `acp/prompt` read
-`ctx.startProgram` themselves. A subflow and an agent's tool calls share the
-run's, and a run it starts through `meta/run-step` or `meta/run-workflow`
-gets it in `RunCaller`, set by the runner over whatever the step sends: so
-`meta/run-step { type: exec }` runs where the caller's own `exec` would.
-Absent everywhere today, so every program is `startLocal`'s. Nothing records
-it on `run.start`. Tests: `start-program.test.ts` (a stand-in that spawns
-nothing).
+(plans/agent-containers.md §1), handed to every step as `ctx.startProgram`.
+A run that has one gets `services.shell` built over it (the runner's
+`bindProgram`, over whatever shell the bag holds), so `exec`, git and a
+custom step's shell-out start their programs the run's way; the `agent`
+step's `bash` and search tools and `acp/prompt` read `ctx.startProgram`
+themselves. A subflow and an agent's tool calls share the run's. In `local`
+mode (the default) no run has one, and every program is `startLocal`'s.
+
+**Container mode: a sandbox for each run.** With `STRUT_AGENT_LAUNCHER=docker`
+the services bag holds the deployment's rule, `sandboxFor` (`shell.ts`
+`SandboxFor`; built in `agent-launcher/runs.ts`, docs/agent-launcher.md). The
+runner asks it for each run (`{ run, job, person }`, the person being the
+actor, none on a public run; `reads`, the jobs the run's conversation
+started, which strut's launch passes as `RunOptions.readJobs` and the
+sandbox mounts read-only) and gets a `RunSandbox`: `start`, the
+`folders` a program may start in (the run's own first), the run's
+`sockets` folder, `remove`. The run's `startProgram` is that `start`, and
+`ctx.sandbox` says `{ folders, sockets }`. Nothing is made until the run
+starts its first program, so a run that starts none has none. The sandbox
+is removed last in the run's `finally`, after the step disposers (one may
+still start a program in it): success, error, cancel, a park. A child run
+(`meta/run-step`, `meta/run-workflow`) is a run, launched with the same bag:
+it gets a sandbox of its own on the same job and person, so `meta/run-step
+{ type: exec }` never runs in strut's own container (Decided 16 and 20).
+`RunCaller` carries no start function. A sandbox that can't be made fails
+every program of the run with `no_sandbox: …`, never a local spawn
+(Decided 19): the runner cancels the run's controller, and the run ends
+`error` with that message, also when a step read the failure as a result
+(an agent's `bash`). A step strut runs outside any run (a proposal's apply,
+a follow-up's look, a hold's release) gets a sandbox of its own the same way
+(`inOwnSandbox`). Nothing records the sandbox on `run.start`. Tests:
+`start-program.test.ts` (a stand-in that spawns nothing),
+`agent-launcher/runs.test.ts` (a fake launcher), `runs.live.test.ts`.
+
+What still runs in strut's own container in container mode, because none of
+it runs in a folder a sandbox can write (§4): the history's git
+(`history.ts`), a package's and the index's git (`packages/`), Concept
+sources' `git ls-files` (dev mode, strut's own folders), the job sweep and
+`DELETE /jobs/:id` (strut's own shell, and no git on a cache in a job's
+folder), the owner hand-off's `chown`, and a custom step's code, which is
+imported into strut's process until work item 4 moves it.
 
 - **`exec` step:** `cmd` + `args`, no shell (templated values are never
   re-parsed; `cmd: bash, args: ["-c", …]` for a pipeline). `script` writes
@@ -790,7 +819,7 @@ a local model in a WORKER THREAD: `ModelWorker` builds an object in the worker f
 
 ### `src/shell.ts`
 
-every child process strut spawns: the seam (`StartProgram`, `Program`, `startLocal` — the one spawn; see "Shell" above), env scrubbing (allowlist, never process.env), runCmd/runShell (agent search tools + builder bash), runProcess / runShellProcess (the shell capability / exec step / the agent's bash: exit code, stdin, abort → process-group kill, head+tail output cap, `onLeftover` + `killGroups`). Each runner takes a `StartProgram`, `startLocal` by default
+every child process strut spawns: the seam (`StartProgram`, `Program`, `startLocal` — the one spawn; see "Shell" above), container mode's types (`RunSandbox`, `SandboxFor`) and `inOwnSandbox` (a step run outside any run), env scrubbing (allowlist, never process.env), runCmd/runShell (agent search tools + builder bash), runProcess / runShellProcess (the shell capability / exec step / the agent's bash: exit code, stdin, abort → process-group kill, head+tail output cap, `onLeftover` + `killGroups`). Each runner takes a `StartProgram`, `startLocal` by default
 
 ### `src/index.ts`
 
