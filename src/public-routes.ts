@@ -57,7 +57,7 @@ import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES
 import { parseAttachments, type Attachment } from "./ai/attachments.js";
 import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
-import { JOIN_HEADERS, joinLang, joinPage, joinQrScript } from "./public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
 import { renamedApp } from "./apps/renamed.js";
 
 export interface PublicRouteDeps {
@@ -435,10 +435,15 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // meta refresh, its `#…` kept. Only while the invite is open; never cached.
   app.get("/public/i/:code", async (c) => {
     const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
-    const link = await deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined);
-    if (!link) return c.text("This invite link is not valid any more.", 404, { "cache-control": "no-store" });
+    const [link, siteName] = await Promise.all([
+      deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined),
+      deps.serverName?.().catch(() => undefined),
+    ]);
+    if (!link) {
+      const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
+      return c.body(joinExpiredPage(siteName, lang), 404, { ...JOIN_EXPIRED_HEADERS });
+    }
     const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}`;
-    const siteName = await deps.serverName?.().catch(() => undefined);
     return c.body(invitePreviewPage({ link, url, base, siteName }), 200, { ...INVITE_PREVIEW_HEADERS });
   });
   app.get(PEEL_ICON_PATH, (c) => c.body(PEEL_ICON, 200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }));

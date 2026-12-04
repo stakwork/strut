@@ -24,7 +24,7 @@ import { INVITE_PREVIEW } from "../invite-preview.js";
 import inviteStep from "../steps/lib/staff/invite.js";
 import invitesStep from "../steps/lib/staff/invites.js";
 import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
-import { JOIN_HEADERS, JOIN_PAGE, JOIN_SCRIPT, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_PAGE, JOIN_SCRIPT, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
 import { LightningError } from "./lightning.js";
 import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
@@ -445,7 +445,17 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal(listed.invites.find((i) => i.code === made.code)?.label, "Class A");
     for (const bad of ["nope", "AAAAAAAAAAA", "a".repeat(40), "..%2Fbalance"]) assert.equal((await req(`/public/i/${bad}`, { redirect: "manual" })).status, 404, bad);
     await cancelInviteStep.run({ code: made.code }, ctx as never);
-    assert.equal((await req(`/public/i/${code}`, { redirect: "manual" })).status, 404, "cancelled: the short link stops with the invite");
+    const expired = await req(`/public/i/${code}`, { redirect: "manual" });
+    assert.equal(expired.status, 404, "cancelled: the short link stops with the invite");
+    assert.equal(expired.headers.get("content-type"), JOIN_EXPIRED_HEADERS["content-type"]);
+    assert.equal(expired.headers.get("cache-control"), "no-store");
+    assert.equal(expired.headers.get("content-security-policy"), JOIN_EXPIRED_HEADERS["content-security-policy"]);
+    const expiredHtml = await expired.text();
+    assert.equal(expiredHtml, joinExpiredPage());
+    assert.ok(!/<script/i.test(expiredHtml));
+    const expiredEs = await req(`/public/i/${code}?lang=es`, { redirect: "manual" });
+    assert.equal(expiredEs.status, 404);
+    assert.equal(await expiredEs.text(), joinExpiredPage(undefined, "es"));
   });
 
   it("GET /public/join answers without the key: the static page, its script pinned by hash; the QR library beside it", async () => {
