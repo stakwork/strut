@@ -128,6 +128,21 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
   in-process with the run's actor — so it works over a Playwright server,
   a CDP Chrome or a local one alike, with no route from the browser to
   strut and no credential in it. A session of its own, closed after.
+- **A hosted page** (`hostApp`, `withHosted`, `hostedShown`; the journey
+  runner, src/journeys/ and docs/apps.md "Journeys"): an app opened as
+  `lookAtApp` opens it, but answered by ANOTHER strut in this process (a
+  journey's throwaway copy: `host.strut`, its channel socket none unless
+  given), on a session under a key the caller names and keeps until it
+  disposes it. `host.init` runs in the host page before its own scripts
+  (`page.addInitScript`: the journey's fake camera and wallet);
+  `host.network` is asked at every request — `offline` aborts it
+  (`internetdisconnected`), `slow` answers it `SLOW_NETWORK_MS` late. The
+  page is routed once (`routed`); a later `hostApp` on the same key goes to
+  the next app in the same page, a history entry the host's Back returns
+  through. `withHosted` runs a function on the page and the app's frame
+  under the per-call cap, as every verb is bounded. Not on `StrutBrowser`:
+  the journeys capability takes strut's own `BrowserService`
+  (`playwrightOf`).
 - **A look that streams** (`streamApp`, `GET /apps/look/stream`,
   `src/browser/look-stream.ts`; stadeum plans/call-canvas.md §6.2): an app
   opened as `lookAtApp` opens it (the same `openApp`), at 1280×720, kept

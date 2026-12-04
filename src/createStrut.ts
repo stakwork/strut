@@ -245,6 +245,7 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
+import { createJourneys } from "./journeys/runner.js";
 import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
@@ -2532,6 +2533,21 @@ export async function createStrut<TServices = unknown>(
       ...(graph ? { graph } : {}),
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
+  // app's journeys on a throwaway copy of this server, in its browser.
+  (services as Record<string, unknown>)["journeys"] ??= createJourneys({
+    source: {
+      workspace,
+      apps,
+      registry: () => registry,
+      request: (path, init = {}) => sendInProcess(new Request(`http://localhost${path}`, init)),
+      ...(opts.kit ? { kit: opts.kit } : {}),
+      webDist,
+    },
+    browser: () => playwrightOf((services as Record<string, unknown>)["browser"]),
+    dataDir,
+    modelAccess: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
+  });
   /** A package's Workers app, published by its install
    *  (src/apps/workers-app.ts): with no database of its own yet, it takes
    *  strut/workers' database and viewers' state before its migrations run,

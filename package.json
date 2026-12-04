@@ -45,6 +45,7 @@
     "test:privacy": "STRUT_PRIVACY_LIVE=1 tsx --test src/privacy/privacy.live.test.ts",
     "test:browser": "tsx --test src/browser/service.live.test.ts",
     "test:app-look": "STRUT_TEST_APP_LOOK=1 tsx --test src/apps/look.live.test.ts",
+    "test:journeys": "STRUT_TEST_JOURNEYS=1 tsx --test src/journeys/journeys.live.test.ts",
     "test:gateway": "tsx scripts/gateway-smoke.ts",
     "bench:memory-graph": "tsx scripts/bench-memory-graph.ts",
     "test:graph": "node scripts/test-graph.mjs",
