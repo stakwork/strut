@@ -21,6 +21,7 @@ import {
   wakeContext,
   wakeFilePath,
   wakeLine,
+  wakeMarkOf,
   wakePrompt,
   type WakeEnd,
   type WakeFile,
@@ -110,6 +111,39 @@ describe("wakePrompt on the template strut ships", () => {
     assert.ok(p.includes("job `j-1` (\"Flights to Lisbon\") on @acme — which @acme's assistant started for this conversation"));
     assert.ok(p.includes("To continue it: hand the go-ahead to @acme's assistant, naming job `j-1`."));
     assert.ok(!p.includes("job/continue with"));
+  });
+
+  it("a decided proposal is its line alone, after the jobs: what to do on one is the page's, not the code's", () => {
+    const pe = (id: string, line: string, job?: string): WakeEnd => ({
+      runId: "r9",
+      workflow: "orchestrator",
+      ...(job ? { job } : {}),
+      status: "applied",
+      artifacts: [],
+      proposal: { id, status: "applied", line },
+    });
+    const own = '[proposal-result] VVyKHh4HQIqp applied · knowledge/add-page "Add page: Speakers"';
+    const jobs = '[proposal-result] Q2 rejected · graph/create-schema "Add node type: EventSpeaker" · "wrong name" · job j-7';
+    assert.equal(wakePrompt(TEMPLATE, [pe("VVyKHh4HQIqp", own)]), own);
+    assert.equal(wakePrompt(TEMPLATE, [pe("VVyKHh4HQIqp", own), pe("Q2", jobs, "j-7")]), `${own}\n${jobs}`);
+    const both = wakePrompt(TEMPLATE, [pe("Q2", jobs, "j-7"), end()]);
+    assert.ok(both.startsWith("You were invoked because job `j-1`"), both);
+    assert.ok(both.endsWith(`\n\n${jobs}`), both);
+    assert.ok(!both.includes("You were invoked because job `j-7`"));
+  });
+
+  it("a wake's mark: the jobs first, then each decision by its proposal id, with the run and the job that proposed it", () => {
+    const decided: WakeEnd = { runId: "r7", workflow: "job", job: "j-7", status: "applied", artifacts: [], proposal: { id: "Q2", status: "applied", line: "x" } };
+    const own: WakeEnd = { runId: "r8", workflow: "orchestrator", status: "applied", artifacts: [], proposal: { id: "Q3", status: "applied", line: "y" } };
+    assert.deepEqual(wakeMarkOf([decided, end(), own]), {
+      job: "j-1",
+      runId: end().runId,
+      also: [
+        { job: "j-7", runId: "r7", proposal: "Q2" },
+        { runId: "r8", proposal: "Q3" },
+      ],
+    });
+    assert.deepEqual(wakeMarkOf([own]), { runId: "r8", proposal: "Q3" });
   });
 
   it("a template with no section is the whole prompt once per job", () => {
@@ -319,6 +353,50 @@ describe("the wake through a whole strut", () => {
     assert.equal(seen.wake[0].model, "claude-sonnet-4-5");
     const lines = await turns("c-1");
     assert.deepEqual(lines.map((t) => !!t.wake), [false, true], "the session's turn line marks the wake");
+  });
+
+  it("a decided card wakes the conversation it was made in: a job's names the job; the turn's own is said once; a decision is heard once", async () => {
+    const { strut, seen, ends, say, wakeEnds, idle } = await boot({
+      reply: (body) =>
+        lastUser(body).includes("add speakers")
+          ? { text: "Looking into it.", start: { brief: "Add a speaker type", title: "Speakers" }, artifacts: [] }
+          : { text: "[silent]", artifacts: [] },
+    });
+    const turn = await say({ prompt: "add speakers", session: "c-1" });
+    const jobEnd = await until(() => ends.find((e) => e.workflow === "job"), "the job's end");
+    await until(() => wakeEnds()[0], "the job's wake");
+    await idle();
+    const proposals = (strut.services as any).proposals;
+    const decidedWake = async (card: any) => {
+      const before = seen.person.length;
+      const out = await proposals.decide(card.id, { action: "reject", reason: "not now", by: "alice" });
+      assert.equal(out.status, 200);
+      const wake = await until(() => wakeEnds().find((e) => e.wake.proposal === card.id || e.wake.also?.some((w: any) => w.proposal === card.id)), "the decision's wake");
+      await until(() => (seen.person.length > before ? true : undefined), "the wake's request");
+      return { wake, prompt: lastUser(seen.person.at(-1)) };
+    };
+
+    // A job's card: made in the job's own thread, heard in the conversation
+    // that started it (`by.conversation`, which a live run's propose reads
+    // off its `startedBy`).
+    const jobs = await proposals.propose({ step: "dev/schema", input: {}, title: "Add node type: Speaker", by: { workflow: "job", runId: jobEnd.runId, path: "job/agent", job: jobEnd.job, session: jobEnd.job, conversation: "c-1", actor: "alice" } });
+    const a = await decidedWake(jobs);
+    assert.deepEqual(a.wake.wake, { job: jobEnd.job, runId: jobEnd.runId, proposal: jobs.id });
+    assert.ok(a.prompt.includes(`[proposal-result] ${jobs.id} rejected · dev/schema \\"Add node type: Speaker\\" · \\"not now\\" · job ${jobEnd.job}`), a.prompt);
+    assert.ok(!a.prompt.includes("<<<job reply"), "no job's section");
+    await idle();
+
+    // The turn's own card: its line is the prompt, and the preamble does not say it again.
+    const own = await proposals.propose({ step: "dev/page", input: {}, title: "Add page: Speakers", by: { workflow: ORCHESTRATOR_WORKFLOW, runId: turn.body.runId, path: "orchestrator/turn", session: "c-1", actor: "alice" } });
+    const b = await decidedWake(own);
+    assert.deepEqual(b.wake.wake, { runId: turn.body.runId, proposal: own.id });
+    assert.equal(b.prompt.split(`[proposal-result] ${own.id} `).length, 2, b.prompt);
+    await idle();
+
+    // Decided again (a 409): no second wake.
+    assert.equal((await proposals.decide(own.id, { action: "reject", by: "alice" })).status, 409);
+    await idle();
+    assert.equal(wakeEnds().filter((e) => e.wake.proposal).length, 2);
   });
 
   it("a wake turn's run.end carries what the job run it woke on delivered, as the conversation index shows it; nothing delivered, none", async () => {

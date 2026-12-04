@@ -623,13 +623,20 @@ export interface StartedBy {
 
 /** On a WAKE turn (src/wake.ts, plans/jamie-app.md §1): the job run it woke
  *  on — `peer` when that run was another strut's (`POST
- *  /conversations/wake`) — and `also` the others when several jobs ended
- *  while the conversation was busy and went as one turn. */
-export interface WakeMark {
-  job: string;
+ *  /conversations/wake`) — and `also` the others when several ended while
+ *  the conversation was busy and went as one turn. A DECISION it woke on is
+ *  `proposal` (the card's id) with the run that proposed it and that run's
+ *  job, if any; the jobs come first. */
+export interface WakeMark extends WakeOn {
+  also?: WakeOn[];
+}
+
+/** One thing a wake turn woke on: a job's run, or a decided proposal. */
+export interface WakeOn {
+  job?: string;
   runId: string;
   peer?: string;
-  also?: Array<{ job: string; runId: string; peer?: string }>;
+  proposal?: string;
 }
 
 export type AppRef = WorkspaceAppRef;

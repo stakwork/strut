@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import type { WakeEnd } from "./wake.js";
 import { accessedNodesOf, type ProposalDescription, takeUsage, workflowOf, type AnyStepDef, type McpServer, type StepContext, type StepRegistry } from "./core.js";
 import { withLock } from "./jobs.js";
 import { globToRegExp } from "./closure.js";
@@ -24,9 +25,12 @@ import { fenceRefused } from "./packages/fence.js";
  * /proposals/:id/decide`: on accept strut runs the step then and there with
  * the recorded input (the person's edits merged, re-parsed by the step's
  * own schema) under a minimal context — `releaseWith`'s shape (jobs.ts) —
- * and records the result; on reject it records the reason. Never a model
- * turn. The proposing session is told on its next turn, in code
- * (`[proposal-result]` lines before the prompt).
+ * and records the result; on reject it records the reason. The apply is
+ * never a model turn. The proposing session is told on its next turn, in
+ * code (`[proposal-result]` lines before the prompt); and the conversation
+ * it was made in is woken with that line where its host asked for wakes
+ * (`DecideDeps.decided` → src/wake.ts), so it goes on without the person
+ * saying it was decided.
  *
  * Nothing here knows what is proposed: the step is the contract, its schema
  * the validation, its `run` the apply. There are no proposal types.
@@ -187,8 +191,9 @@ function seesInList(viewer: NonNullable<ProposalFilter["viewer"]>, p: Pick<Propo
   return visibleTo(viewer.scope, viewer.actor, p, { host: viewer.host }) || (viewer.admin === true && !threadOf(p));
 }
 
-/** The thread a proposal shows in (`visibleTo`): its conversation, else its session. */
-function threadOf(p: Pick<Proposal, "by">): string | undefined {
+/** The thread a proposal shows in (`visibleTo`), and the conversation its
+ *  decision wakes: its conversation, else its session. */
+export function threadOf(p: Pick<Proposal, "by">): string | undefined {
   return p.by.conversation ?? p.by.session;
 }
 
@@ -707,6 +712,10 @@ export interface DecideDeps {
   stepFor?: (type: string) => Promise<AnyStepDef | undefined>;
   /** Told of each change the decision makes: its `StrutProposal` and the proposal feed (createStrut). */
   changed?: (p: Proposal) => void;
+  /** Told once a decision is final — rejected, applied or failed, never
+   *  the `accepted` in between — so the conversation it was made in hears
+   *  it (createStrut: src/wake.ts). */
+  decided?: (p: Proposal) => void;
 }
 
 export type DecideOutcome = { status: 200 | 400 | 403 | 404 | 409; body: Proposal | { error: string; proposal?: Proposal } };
@@ -741,6 +750,7 @@ export async function decideProposal(root: string, id: string, decision: Decisio
       p.decision = { action: "reject", at: new Date().toISOString(), ...(decision.by ? { by: decision.by } : {}), ...(decision.reason ? { reason: decision.reason } : {}) };
     }))!;
     tell(p);
+    deps.decided?.(p);
     return { status: 200, body: p };
   }
 
@@ -795,7 +805,26 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     }))!;
   }
   tell(p);
+  deps.decided?.(p);
   return { status: 200, body: p };
+}
+
+/** A decided proposal as the wake keeps it (src/wake.ts `WakeEnd.proposal`),
+ *  for the conversation it was made in (`threadOf`): the proposing run and
+ *  job, and the decision's `[proposal-result]` line — the one the proposing
+ *  session's next turn opens with — naming the job when a job made it, so
+ *  the conversation knows which job waits on it. No actor: the wake runs as
+ *  the conversation's person, not the decider. */
+export function proposalEnd(p: Proposal): WakeEnd {
+  const byJob = p.by.job && p.by.session !== threadOf(p) ? ` · job ${p.by.job}` : "";
+  return {
+    runId: p.by.runId,
+    workflow: p.by.workflow,
+    ...(p.by.job ? { job: p.by.job } : {}),
+    status: p.status,
+    artifacts: [],
+    proposal: { id: p.id, status: p.status, line: proposalResultLines([p])[0]! + byJob },
+  };
 }
 
 /** The step run once, outside any run: the bag (secrets and peers bound to
