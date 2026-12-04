@@ -10,7 +10,9 @@
  * All control is COOPERATIVE, at boundaries: the current unit of work (an LLM
  * call, a grader subprocess) completes — and is paid for, its output landing
  * in the journal — and the run consults `checkpoint()` before starting the
- * next unit. The runner awaits `checkpoint()` between DAG steps, loop/foreach
+ * next unit. A cancel (never a pause) also stops what a step can stop: the
+ * agent step aborts its model call in flight, and `exec`, `git` and the
+ * agent's `bash` tool kill their subprocess; each watches `state`. The runner awaits `checkpoint()` between DAG steps, loop/foreach
  * iterations and retry attempts; leaf steps with long internal loops (the
  * agent step's tool loop, evolve-loop's generations) opt in via
  * `ctx.control`.
