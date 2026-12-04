@@ -132,6 +132,7 @@ import { PayoutError, type PayoutErrorCode, type Payouts } from "../payments/pay
 import { WithdrawError } from "../payments/withdrawals.js";
 import { entryView } from "../payments/earnings-routes.js";
 import { InviteError, type Invites } from "../payments/invites.js";
+import { DepositError, type DepositAnswer, type Deposits } from "../payments/deposits.js";
 import type { RoundItems } from "./round.js";
 
 export interface TaskRoutesDeps {
@@ -151,6 +152,12 @@ export interface TaskRoutesDeps {
   adjust?: TasksService["adjust"];
   /** A group's status (open or done): the service's, as `review`. */
   setGroupStatus?: TasksService["setGroupStatus"];
+  /** The owners and their accounts (plans/task-owners.md): the service's,
+   *  as `review`. Absent (a host's own store): the owner routes answer 501. */
+  owners?: TasksService["owners"];
+  /** An invoice into the wallet that credits an owner once it settles
+   *  (src/payments/deposits.ts). Absent: the deposit routes answer 501. */
+  deposits?: Pick<Deposits, "ask" | "read">;
   /** The staff's tests (§7.1): the service's, never on a capability.
    *  Absent (a host's own store): the test routes answer 501. */
   tests?: TasksService["tests"];
@@ -205,6 +212,8 @@ const STATUS: Partial<Record<TaskErrorCode, 400 | 404 | 409>> = {
   no_answer: 404,
   in_use: 409,
   final: 409,
+  unknown_owner: 404,
+  insufficient_funds: 409,
 };
 
 export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
@@ -381,6 +390,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["round"] !== undefined ? { round: b["round"] as { workflow: string } | null } : {}),
         ...(b["onGroupSubmit"] !== undefined ? { onGroupSubmit: b["onGroupSubmit"] as { workflow: string } | null } : {}),
         ...(b["check"] !== undefined ? { check: b["check"] as { step: string; config?: Record<string, unknown> } | null } : {}),
+        ...(b["owner"] !== undefined ? { owner: b["owner"] as string | null } : {}),
       };
       // Every field a type takes is read here: one added to TaskTypeInput and not here fails to compile.
       type Missed = Exclude<keyof TaskTypeInput, keyof typeof input>;
@@ -597,6 +607,63 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     });
   staffWrite("/tasks/groups/review", ["group", "type", "verdict", "why", "adjustment", "adjustmentWhy", "key"], deps.reviewGroup);
   staffWrite("/tasks/adjustments", ["worker", "type", "sats", "kind", "why", "key"], deps.adjust);
+
+  // ── owners (plans/task-owners.md): before `/tasks/:id`, which would take `owners` for an id ──
+  const ownersAnswer = (c: Context, fn: (o: NonNullable<TaskRoutesDeps["owners"]>) => Promise<Record<string, unknown>>) =>
+    deps.owners ? answer(c, () => fn(deps.owners!)) : refuse(c).then((r) => r ?? c.json({ error: "this server's task store is its host's: owners are not available here", code: "not_available" }, 501));
+  app.get("/tasks/owners", (c) => ownersAnswer(c, async (o) => ({ owners: await o.list() })));
+  app.put("/tasks/owners/:owner", (c) => ownersAnswer(c, async (o) => ({ owner: await o.open(c.req.param("owner"), (await by(c)).by) })));
+  app.get("/tasks/owners/:owner", (c) =>
+    ownersAnswer(c, async (o) => {
+      const [before, limit] = [c.req.query("before"), c.req.query("limit")].map((v) => (v ? Number(v) : undefined));
+      for (const v of [before, limit]) if (v !== undefined && (!Number.isSafeInteger(v) || v <= 0)) throw new TaskError("bad_request", "before and limit are whole numbers above 0");
+      return o.get(c.req.param("owner"), { ...(before !== undefined ? { before } : {}), ...(limit !== undefined ? { limit } : {}) });
+    }),
+  );
+  app.post("/tasks/owners/:owner/credit", (c) =>
+    ownersAnswer(c, async (o) => {
+      const b = await body(c);
+      for (const k of Object.keys(b)) if (!["kind", "sats", "key", "why"].includes(k)) throw new TaskError("bad_request", `a credit is kind, sats, key and why, not ${k}`);
+      return o.credit({ owner: c.req.param("owner"), kind: b["kind"] as "deposit" | "adjustment", sats: b["sats"] as number, ...(b["key"] !== undefined ? { key: b["key"] as string } : {}), ...(b["why"] !== undefined ? { why: b["why"] as string } : {}) }, (await by(c)).by);
+    }),
+  );
+  /** A deposit's answer as the earnings routes give one, its time in ISO. */
+  const depositView = (a: DepositAnswer) => {
+    const { deposit, ...rest } = a;
+    return { ...rest, ...(deposit ? { deposit: { ...deposit, at: new Date(deposit.at).toISOString() } } : {}) };
+  };
+  const depositAnswer = async (c: Context, fn: (d: NonNullable<TaskRoutesDeps["deposits"]>, o: NonNullable<TaskRoutesDeps["owners"]>) => Promise<Record<string, unknown>>) => {
+    const refused = await refuse(c);
+    if (refused) return refused;
+    if (!deps.deposits || !deps.owners) return c.json({ error: "this server takes no deposits for owners", code: "not_available" }, 501);
+    try {
+      return c.json(await fn(deps.deposits, deps.owners));
+    } catch (err) {
+      if (err instanceof DepositError) return c.json({ error: err.message, code: err.code }, err.status);
+      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
+      throw err;
+    }
+  };
+  // An invoice into this server's wallet that credits the owner's account
+  // once it settles: what an owner pays to top up its balance.
+  app.post("/tasks/owners/:owner/deposits", (c) =>
+    depositAnswer(c, async (d, o) => {
+      const b = await body(c);
+      for (const k of Object.keys(b)) if (k !== "sats") throw new TaskError("bad_request", `a deposit takes sats alone, not ${k}`);
+      const owner = (await o.get(c.req.param("owner"), { limit: 1 })).owner.owner;
+      const actor = (await by(c)).by;
+      return depositView(await d.ask({ sats: b["sats"] as number, owner, ...(actor ? { actor } : {}) }));
+    }),
+  );
+  app.get("/tasks/owners/:owner/deposits/:paymentHash", (c) =>
+    depositAnswer(c, async (d) => {
+      const hash = c.req.param("paymentHash");
+      if (!/^[0-9a-fA-F]{64}$/.test(hash)) throw new TaskError("bad_request", "paymentHash is 64 hex characters");
+      const a = await d.read(hash.toLowerCase());
+      if ((a.owner ?? a.deposit?.owner) !== c.req.param("owner")) throw new TaskError("unknown_owner", `deposit ${hash} is not ${c.req.param("owner")}'s`);
+      return depositView(a);
+    }),
+  );
 
   app.post("/tasks/groups/status", async (c) => {
     const refused = await refuse(c);

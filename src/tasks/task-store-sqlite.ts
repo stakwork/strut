@@ -128,6 +128,7 @@ create table if not exists ${name} (
   launched_at integer,
   reply text,
   group_key text,
+  payer text,
   unique (workflow, run_id, path)
 ) strict;`;
 
@@ -176,7 +177,8 @@ create table if not exists task_types (
   pay_on text,
   starter integer,
   retake integer,
-  pick integer
+  pick integer,
+  owner text
 ) strict;
 ${TASKS_TABLE("tasks")}
 
@@ -263,6 +265,8 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "retake", "integer"],
   ["task_types", "pick", "integer"],
   ["task_types", "pay_unit", "text"],
+  ["task_types", "owner", "text"],
+  ["tasks", "payer", "text"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -290,6 +294,7 @@ create index if not exists leases_worker_taken on leases(worker, taken);
 create index if not exists reviews_rejected on reviews(worker) where verdict = 'rejected';
 create index if not exists tasks_unlaunched on tasks(settled_at) where standing = 1 and status = 'settled' and launched_at is null;
 create index if not exists tasks_group on tasks(group_key, type) where group_key is not null;
+create index if not exists task_types_owner on task_types(owner) where owner is not null;
 create index if not exists task_group_status_key on task_group_status(type, group_key);
 create index if not exists task_group_status_unlaunched on task_group_status(at) where status = 'submitted' and launched_at is null;
 `;
@@ -355,19 +360,19 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, owner)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, pay_unit = excluded.pay_unit, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
-           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick`,
+           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, owner = excluded.owner`,
       ),
       deleteType: p("delete from task_types where name = ?"),
       openOfType: p("select 1 from tasks where type = ? and status = 'open' limit 1"),
       insertTask: p(
-        `insert into tasks (id, type, workflow, run_id, path, show, files, root, job, status, created, due, copies)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+        `insert into tasks (id, type, workflow, run_id, path, show, files, root, job, status, created, due, copies, payer)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
          on conflict (workflow, run_id, path) do nothing`,
       ),
       byKey: p("select * from tasks where workflow = ? and run_id = ? and path = ?"),
@@ -681,6 +686,7 @@ export class SqliteTaskStore implements TaskStore {
         t.starter ? 1 : null,
         t.retake ? 1 : null,
         t.pick ? 1 : null,
+        t.owner ?? null,
       );
       return typeOf(this.s.type.get(t.name) as Row);
     });
@@ -710,6 +716,7 @@ export class SqliteTaskStore implements TaskStore {
         t.created,
         t.due,
         t.copies ?? 1,
+        t.payer ?? null,
       ).changes;
       return { task: taskOf(this.s.byKey.get(t.workflow, t.runId, t.path) as Row), created: Number(changed) === 1 };
     });
@@ -1378,6 +1385,8 @@ function typeOf(r: Row): TaskType {
   if (limits !== undefined) t.limits = JSON.parse(limits) as LimitRule;
   const by = opt<string>(r.changed_by);
   if (by !== undefined) t.changedBy = by;
+  const owner = opt<string>(r.owner);
+  if (owner !== undefined) t.owner = owner;
   return t;
 }
 
@@ -1399,6 +1408,8 @@ function taskOf(r: Row): TaskRecord {
   };
   const job = opt<string>(r.job);
   if (job !== undefined) t.job = job;
+  const payer = opt<string>(r.payer);
+  if (payer !== undefined) t.payer = payer;
   const settledAt = opt<number>(r.settled_at);
   if (settledAt !== undefined) t.settledAt = settledAt;
   const answer = opt<string>(r.answer);

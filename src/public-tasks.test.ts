@@ -72,7 +72,7 @@ describe("a paid public run that asks a person", () => {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  const boot = async (o: { runnable: unknown[]; workflows?: Record<string, string>; type?: Record<string, unknown>; maxInFlight?: number; wakeDelayMs?: number; onDisk?: boolean }) => {
+  const boot = async (o: { runnable: unknown[]; workflows?: Record<string, string>; type?: Record<string, unknown>; maxInFlight?: number; wakeDelayMs?: number; onDisk?: boolean; owner?: { owner: string; sats: number } }) => {
     const wallet = new FakeWallet();
     const strut = await createStrut({
       workspace: new WorkspaceManager(join(dir, "ws")),
@@ -94,6 +94,10 @@ describe("a paid public run that asks a person", () => {
       await strut.workspace.setWorkflowOwner(name, "owner-1");
     }
     const t = strut.tasks.capability;
+    if (o.owner) {
+      await strut.tasks.owners.open(o.owner.owner);
+      await strut.tasks.owners.credit({ owner: o.owner.owner, kind: "deposit", sats: o.owner.sats, key: "seed" });
+    }
     await t.setType(TYPE, {
       app: "workers",
       answer: { type: "object", properties: { done: { type: "boolean" } }, required: ["done"] },
@@ -189,6 +193,21 @@ describe("a paid public run that asks a person", () => {
     assert.equal(done.charged, 2.4, "1.2 × what the workers were paid");
     const bal = await credit(r.credential);
     assert.deepEqual({ paid: bal.paid_usd, spent: bal.spent_usd, held: bal.held_usd, remaining: bal.remaining_usd }, { paid: 3.6, spent: 2.4, held: 0, remaining: 1.2 });
+  });
+
+  it("on a type an owner pays for (plans/task-owners.md), a paid public run still pays its tasks from its own credit", async () => {
+    // 100 sats in the owner's account would not cover one task's 1000.
+    const { strut, paidLaunch, view, openTasks, until, answer } = await boot({ runnable: [ITEM], owner: { owner: "acme", sats: 100 }, type: { owner: "acme" } });
+    const r = await paidLaunch("errand", { count: 1, budget_usd: 2 });
+    const [made] = await openTasks(r.runId, 1);
+    assert.equal(made!.payer, undefined, "the run pays, not the owner");
+    await until("errand", r.runId, "waiting");
+    await answer();
+    const done = await view("errand", r.runId, r.token, 10);
+    assert.equal(done.status, "success");
+    assert.equal(done.charged, 1.2, "the run is charged its answer's pay, plus the markup");
+    const acme = (await strut.tasks.owners.get("acme")).owner;
+    assert.deepEqual([acme.heldMsat, acme.spentMsat, acme.freeMsat], [0, 0, 100_000], "the owner's account is untouched");
   });
 
   it("a task whose pay would pass the budget is refused before it is made, and a run that ends with tasks open closes them", async () => {

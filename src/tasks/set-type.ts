@@ -225,6 +225,12 @@ export const typeChangeInput = z.object({
         "One that fails is REFUSED with the check's reason, in the task's language: the worker keeps the task and sends it again, and nothing is saved, started or paid for it. " +
         "This is how pay waits on a check: a check a workflow runs after the answer comes too late, since an accepted answer is paid at once. Each answer costs one model call, billed to this server. null: none.",
     ),
+  owner: z
+    .string()
+    .min(1)
+    .nullable()
+    .optional()
+    .describe("Who OWNS the type and pays for its tasks: an owner whose account is open on this server. Each task's pay for every answer it may ask is set aside from the owner's balance when the task is made (a task the balance cannot cover is refused, `insufficient_funds`), and charged as answers are accepted. Left out, keeps the type's; null: the house's, paid from the wallet."),
 });
 
 /** What `task/set-type` asks, as its schema parsed it. */
@@ -304,7 +310,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -366,6 +372,9 @@ export function mergeType(
   // And the check (§5.6.7 c): its step and config together.
   const check = change.check === undefined ? existing?.check : change.check;
   if (check !== undefined) out.check = check;
+  // Its owner is whole too: given, it replaces; null is the house.
+  const owner = change.owner === undefined ? existing?.owner : change.owner;
+  if (owner !== undefined) out.owner = owner;
   return out;
 }
 
@@ -463,7 +472,11 @@ interface Planned {
   round?: RoundRule;
   onGroupSubmit?: OnGroupSubmitRule;
   check?: CheckRule;
+  owner?: string;
 }
+
+/** Who pays a type's tasks, in the card's words (plans/task-owners.md). */
+const ownerWords = (owner: string | undefined): string => (owner ? `${owner}'s account` : "this server's wallet");
 
 /** A title as the card writes it: a map's texts joined, `Scan book / Escanear libro`. */
 const titleText = (t: LocalText | undefined): string | undefined => (t === undefined ? undefined : typeof t === "string" ? t : Object.values(t).join(" / "));
@@ -492,6 +505,7 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.round ? { round: t.round } : {}),
   ...(t.onGroupSubmit ? { onGroupSubmit: t.onGroupSubmit } : {}),
   ...(t.check ? { check: t.check } : {}),
+  ...(t.owner ? { owner: t.owner } : {}),
 });
 
 interface Problems {
@@ -547,6 +561,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(merged.round ? { round: merged.round } : {}),
       ...(merged.onGroupSubmit ? { onGroupSubmit: merged.onGroupSubmit } : {}),
       ...(merged.check ? { check: merged.check } : {}),
+      ...(merged.owner ? { owner: merged.owner } : {}),
     },
     problems,
   };
@@ -791,6 +806,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (before.standing?.workflow !== after.standing?.workflow || before.round?.workflow !== after.round?.workflow) line("when", whenWords(before), whenWords(after));
     if (before.onGroupSubmit?.workflow !== after.onGroupSubmit?.workflow) line("onGroupSubmit", before.onGroupSubmit?.workflow ?? "none", after.onGroupSubmit?.workflow ?? "none");
     if (!sameJson(before.check ?? null, after.check ?? null)) line("check", checkWords(before.check) || "not checked", checkWords(after.check) || "not checked");
+    if (before.owner !== after.owner) line("paid by", ownerWords(before.owner), ownerWords(after.owner));
   }
   const shapeChanged = !!before && after.answer !== undefined && !sameJson(before.answer, after.answer);
   const payBefore = before?.paySats ?? 0;
@@ -814,6 +830,9 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   });
   if (after.onGroupSubmit) {
     fields.push({ label: "On group submit", value: `Runs the workflow ${after.onGroupSubmit.workflow} when a group is submitted.` });
+  }
+  if (after.owner) {
+    fields.push({ label: "Paid by", value: `${ownerWords(after.owner)}: each task's pay is set aside from it when the task is sent out, and a task it cannot cover is not sent.` });
   }
   // §5.6.7 c: what an answer must pass before it is accepted, and so paid,
   // in the person's words: shown when there is a check or pay, else under
