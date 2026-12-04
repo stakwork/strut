@@ -5,6 +5,8 @@ import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type R
 import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
 import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
 import { proposalResultLines, proposalsOf } from "../../proposals.js";
+import { RESTART_PREFIX } from "../../ai/notifier.js";
+import { randomUUID } from "node:crypto";
 import { isCancelledError } from "../../run-control.js";
 import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, stripExecute, summarize } from "../../compaction.js";
 import { SYSTEM_WRITER } from "../../system-workflows.js";
@@ -754,6 +756,114 @@ const STREAM_ERROR_NUDGE =
   "nothing after the interruption was received. Continue from where the conversation " +
   "actually is: any tool call you were about to make never executed — issue it now, and " +
   "do not repeat work already done or text already written.";
+
+// ── a turn a restart cut off ─────────────────────────────────────────────────
+//
+// A turn banks itself in the run log as it goes, as synthetic `step.end`
+// records at `<path>#turn/…`: the per-step journal a durable resume hands
+// back as `ctx.journal` (job/start's launch record is another), and that
+// "re-run from here" and a changed upstream step drop. A step the process
+// died in has no `step.end`, so a resume runs it again, and it goes on from
+// these instead of starting over (docs/agent-step.md "A turn a restart cut
+// off").
+
+/** `#turn/0`, before the first model call: what the turn sends after the
+ *  thread, as sent. */
+export interface TurnStart {
+  /** One turn's records: another turn at the same path never mixes in. */
+  id: string;
+  /** The thread's length when the turn began: a thread another turn moved
+   *  on since is not continued. */
+  thread: number;
+  /** A compaction at open. */
+  lead: unknown[];
+  /** The task's text: the cwd preamble and the proposal lines change while
+   *  the turn works, so it is never built again. Its files are the run's,
+   *  read again as they were. */
+  prompt: string;
+  /** What the record held before the first model call (the checklist's note). */
+  messages: unknown[];
+  /** The proposals the task told (`markReported` at the commit). */
+  told: string[];
+}
+
+/** `#turn/<k>`, as model step k ends (the SDK awaits it before the next
+ *  call): what the record gained since `#turn/<k-1>`, and the totals. */
+export interface TurnStep {
+  id: string;
+  messages: unknown[];
+  steps: number;
+  usage: TokenUsage;
+  cost: number;
+  context: number;
+  /** The tool-call counter (`NNN` of the calls' event paths). */
+  calls: number;
+  compactions: number;
+  compactedAt?: number;
+  /** A tool ended the turn (`withStop`): only its answer turn is left. */
+  stopped?: string;
+}
+
+/** `#turn/<k>/<toolCallId>`, as a tool call of step k starts, before it runs. */
+export interface TurnCall {
+  id: string;
+  tool: string;
+  input: unknown;
+}
+
+export interface BankedTurn {
+  start: TurnStart;
+  /** Everything the record held at the last banked step, `start.messages` first. */
+  messages: unknown[];
+  last?: TurnStep;
+  /** The calls of the step the cut fell in: started, results not kept. */
+  cut: TurnCall[];
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** The turn banked at `path` in `journal`, or undefined when there is none
+ *  to continue: none banked, one a failure or a cancel voided, or one whose
+ *  thread another turn has moved on (`thread`: its length now). */
+export function bankedTurn(journal: Record<string, unknown> | undefined, path: string, thread: number): BankedTurn | undefined {
+  const start = journal?.[`${path}#turn/0`];
+  if (!isRecord(start) || typeof start["id"] !== "string" || typeof start["prompt"] !== "string") return undefined;
+  const begun = start as unknown as TurnStart;
+  if (begun.thread !== thread) {
+    console.warn(`[agent] a turn at ${path} was cut off, but its thread moved on since (${begun.thread} → ${thread} messages); starting over.`);
+    return undefined;
+  }
+  const messages = [...(begun.messages ?? [])];
+  let last: TurnStep | undefined;
+  let k = 1;
+  for (;;) {
+    const step = journal![`${path}#turn/${k}`];
+    if (!isRecord(step) || step["id"] !== begun.id) break;
+    last = step as unknown as TurnStep;
+    messages.push(...(last.messages ?? []));
+    k++;
+  }
+  const prefix = `${path}#turn/${k}/`;
+  const cut = Object.entries(journal!)
+    .filter(([key, v]) => key.startsWith(prefix) && isRecord(v) && v["id"] === begun.id)
+    .map(([, v]) => v as unknown as TurnCall);
+  return { start: begun, messages, ...(last ? { last } : {}), cut };
+}
+
+/** The user turn a continued turn goes on with: what the model cannot see
+ *  for itself, as the builder chat's `[restart-notification]` says it. */
+export function restartNote(cut: TurnCall[]): string {
+  const lines = [`${RESTART_PREFIX} The server restarted during this turn and cut it off; the messages above are every step it finished.`];
+  if (cut.length) {
+    const call = (c: TurnCall) => {
+      const input = JSON.stringify(c.input) ?? "";
+      return `${c.tool} ${input.length > 300 ? `${input.slice(0, 300)}…` : input}`;
+    };
+    lines.push(`In flight when it stopped, result not recorded: ${cut.map(call).join("; ")}. Check whether each took effect before repeating it.`);
+  }
+  lines.push("Go on with the task from where the messages above leave off.");
+  return lines.join("\n");
+}
 
 /** The run's attachments (`ctx.attachments`) as user-message parts, read
  *  back from the run's artifacts. */
@@ -1648,6 +1758,9 @@ const agentStep = defineStep({
     const bankedSteps: any[] = [];
     let bankedUsage = emptyUsage();
     let bankedCost = 0;
+    /** Voids the turn's records in the run log, once it has any: a turn that
+     *  failed or was cancelled is not continued by a resume. */
+    let voidTurn: (() => Promise<void>) | undefined;
     try {
       // Web tools — web_search + web_fetch on EVERY provider (aieo: native on
       // anthropic; Exa search + guarded HTTP fetch elsewhere — and everywhere
@@ -1680,16 +1793,46 @@ const agentStep = defineStep({
       // (trackChecklist) — its notes go in below, after the message and when
       // the agent has gone quiet.
       const checklist = trackChecklist(tools, ctx);
+      // A turn a restart cut off goes on from what it banked in the run log
+      // (`bankedTurn`, above). A sub-agent's turn is its parent's tool call:
+      // the parent's record names it, and it banks nothing of its own.
+      const bankPath = typeof ctx?.emit === "function" && ctx.path && !ctx.agentTool ? ctx.path : undefined;
+      const resumed = bankPath ? bankedTurn(ctx!.journal, bankPath, session?.messages.length ?? 0) : undefined;
+      const turnId = resumed?.start.id ?? randomUUID();
+      /** One record of this turn at `<path>#turn/<key>`; `null` voids the turn. */
+      const bank = async (key: string, record: Record<string, unknown> | null): Promise<void> => {
+        if (!bankPath) return;
+        const emit = ctx!.emit as unknown as (e: Record<string, unknown>) => Promise<void>;
+        await emit({ type: "step.end", path: `${bankPath}#turn/${key}`, output: record && { id: turnId, ...record } });
+      };
+      if (resumed) voidTurn = () => bank("0", null);
+      // Each call is banked as it starts, before it runs, under the model
+      // step it belongs to: what a resume names when the cut falls inside
+      // that step.
+      if (bankPath) {
+        for (const [name, t] of Object.entries(tools)) {
+          const run = t?.execute;
+          if (name === "final_answer" || typeof run !== "function") continue;
+          t.execute = async (input: unknown, opts: { toolCallId?: string } | undefined) => {
+            await bank(`${bankedSteps.length + 1}/${opts?.toolCallId ?? randomUUID()}`, { tool: name, input });
+            return run(input, opts);
+          };
+        }
+      }
       // Steps that completed BEFORE a mid-stream failure are unreachable through
       // the stream's result promises — `steps`, `responseMessages`, `usage` and
       // `text` all reject with the stream error — so the only way to keep that
       // work is to bank each step as it finishes. Cumulative across resume
       // attempts, which is exactly what a continuation needs to replay.
       const bankedMessages: any[] = [];
+      /** How much of `bankedMessages` is in the run log's records. */
+      let inLog = 0;
       // The context after the latest model call: what it read plus what it wrote.
       let contextUsed = 0;
       // Shared by the main loop and the premature-stop nudge continuation.
-      const onStepEnd = (sf: any) => {
+      // Banks the step in the run log too: the SDK awaits this before its
+      // next model call, so a step is on record before the next one starts.
+      const onStepEnd = (sf: any): Promise<void> => {
         bankedSteps.push(sf);
         // Per-step in v7 (v6 made these cumulative, so banking them duplicated history).
         bankedMessages.push(...((sf.response?.messages ?? []) as any[]));
@@ -1697,6 +1840,19 @@ const agentStep = defineStep({
         bankedUsage = addUsage(bankedUsage, stepUsage);
         bankedCost += stepCost(sf);
         contextUsed = stepUsage.inputTokens + stepUsage.cacheReadTokens + stepUsage.cacheWriteTokens + stepUsage.outputTokens;
+        const saved = bank(String(bankedSteps.length), {
+          // The step's messages, and any note the loop put in before them.
+          messages: bankedMessages.slice(inLog),
+          steps: bankedSteps.length,
+          usage: bankedUsage,
+          cost: bankedCost,
+          context: contextUsed,
+          calls: calls.n,
+          compactions,
+          ...(compactedAt !== undefined ? { compactedAt } : {}),
+          ...(stoppedBy !== undefined ? { stopped: stoppedBy } : {}),
+        }).catch((err: unknown) => console.warn(`[agent] could not bank step ${bankedSteps.length} in the run log:`, err));
+        inLog = bankedMessages.length;
         // A length finish means the generation was TRUNCATED at the output
         // cap — a cut-off tool call never executes, so the loop dies with no
         // error. Make the cause loud instead of silent.
@@ -1705,12 +1861,12 @@ const agentStep = defineStep({
             `[agent] TRUNCATED: generation hit maxOutputTokens=${maxOutputTokens} (finish=length, out:${sf.usage?.outputTokens ?? "?"}). A cut-off tool call never executed. Raise STRUT_MAX_OUTPUT_TOKENS or split the write.`,
           );
         }
-        if (!Array.isArray(sf.content)) return;
-        for (const c of sf.content) {
+        for (const c of Array.isArray(sf.content) ? sf.content : []) {
           if (c.type === "tool-call" && c.toolName !== "final_answer") {
             console.log("[agent] TOOL CALL:", c.toolName, ":", JSON.stringify(c.input));
           }
         }
+        return saved;
       };
       // Cooperative boundary BETWEEN tool calls (RUN_CONTROL_SPEC §4) — the
       // single highest-value checkpoint in long agent sessions: a pause parks
@@ -1767,7 +1923,9 @@ const agentStep = defineStep({
       // seen live as "other side closed" at ~3min, killing whole runs.
       // Streaming keeps bytes flowing; we drain the stream and then await the
       // aggregate fields, which have the same shapes generate() returned.
-      const basePrompt = preamble ? `${preamble}\n\n${cfg.prompt}` : cfg.prompt;
+      // A continued turn sends the text its first request sent: the cwd and
+      // the proposals told have moved on since.
+      const basePrompt = resumed ? resumed.start.prompt : preamble ? `${preamble}\n\n${cfg.prompt}` : cfg.prompt;
       // The files the run was launched with, after the prompt's text — the
       // parts the builder chat makes of a message's attachments. A
       // sub-agent's prompt is its caller's words: the files stay with the
@@ -1851,8 +2009,51 @@ const agentStep = defineStep({
       // turn's first call, and the next turn replays from that summary. (With
       // compaction off, `openSession` refused it: `session_full:`.)
       const lastTurn = session?.turns[session.turns.length - 1];
-      if (session && lastTurn?.context && overMark({ used: lastTurn.context.used, limit: resolved.contextLimit }, compactAt)) {
+      if (!resumed && session && lastTurn?.context && overMark({ used: lastTurn.context.used, limit: resolved.contextLimit }, compactAt)) {
         await compact("open", lastTurn.context.used);
+      }
+
+      if (resumed) {
+        // A turn a restart cut off: its record as banked — the compaction at
+        // open, everything up to its last finished step — and its totals,
+        // then one note of what the model cannot see for itself. The request
+        // is the one the cut turn would have sent next, byte for byte, with
+        // the note after it: nothing already sent changes, and the step the
+        // cut fell in was never sent back to the model.
+        lead.push(...(resumed.start.lead as any[]));
+        if (lead.length) prior = [];
+        bankedMessages.push(...(resumed.messages as any[]));
+        const last = resumed.last;
+        if (last) {
+          bankedSteps.push(...Array.from({ length: last.steps }, () => ({})));
+          bankedUsage = last.usage;
+          bankedCost = last.cost;
+          contextUsed = last.context;
+          // A call made again gets the number the cut one had: job_start
+          // finds the job it started under it (`launchOnce`).
+          calls.n = last.calls;
+          compactions = last.compactions;
+          compactedAt = last.compactedAt;
+          stoppedBy = last.stopped;
+        }
+        inLog = bankedMessages.length;
+        if (last || resumed.cut.length) bankedMessages.push({ role: "user", content: restartNote(resumed.cut) });
+        console.warn(
+          `[agent] continuing a turn a restart cut off at ${bankPath}: ${last?.steps ?? 0} step(s) banked, ${resumed.cut.length} call(s) in flight.`,
+        );
+      } else {
+        // The checklist's first note (trackChecklist): right after the turn's
+        // message, the last thing the model reads before it starts.
+        if (checklist) bankedMessages.push({ role: "user", content: checklist.first });
+        await bank("0", {
+          thread: session?.messages.length ?? 0,
+          lead: [...lead],
+          prompt: basePrompt,
+          messages: [...bankedMessages],
+          told: toTell.map((p) => p.id),
+        });
+        inLog = bankedMessages.length;
+        if (bankPath) voidTurn = () => bank("0", null);
       }
 
       // Streaming keeps the socket alive but cannot make it immortal: the body
@@ -1871,10 +2072,13 @@ const agentStep = defineStep({
           : undefined;
       let streamErrorContinuations = 0;
       let res!: { text: any };
-      // The checklist's first note (trackChecklist): right after the turn's
-      // message, the last thing the model reads before it starts.
-      if (checklist) bankedMessages.push({ role: "user", content: checklist.first });
       for (;;) {
+        // A continued turn a tool had ended goes straight to its answer turn:
+        // the tool loop would ask again.
+        if (stoppedBy) {
+          res = { text: "" };
+          break;
+        }
         // Budget already spent by banked steps must not be handed out again.
         const remaining = Math.max(1, cfg.maxSteps - bankedSteps.length);
         const attempt = await makeRunner(remaining).stream({ messages: conversation() as any });
@@ -1990,7 +2194,9 @@ const agentStep = defineStep({
           // `system` the model never read, so the run does not observe those
           // pages (`subjectsOfRun`, src/verify.ts).
           out = { ...out, session: { id: session.id, turn: line.turn, offset: line.offset, ...(session.system != null && session.system !== cfg.system ? { keptSystem: true as const } : {}) } };
-          if (toTell.length) await proposalsOf(ctx?.services)?.markReported(toTell.map((p) => p.id)).catch(() => {});
+          // What the task told: a continued turn's, the first request's.
+          const toldIds = resumed ? resumed.start.told : toTell.map((p) => p.id);
+          if (toldIds.length) await proposalsOf(ctx?.services)?.markReported(toldIds).catch(() => {});
         }
         const spent = { modelCalls: out["steps"] as number, usage: out["usage"] as TokenUsage, cost: out["cost"] as number };
         return withUsage(withMessages(cfg.returnMessages ? { ...out, messages: turn } : out, turn), spent);
@@ -2289,6 +2495,7 @@ const agentStep = defineStep({
       console.log(`[agent] completed in ${Date.now() - startTime}ms (${stepsUsed} steps)`);
       return await finish({ result: final, steps: stepsUsed, usage, cost });
     } catch (e) {
+      await voidTurn?.().catch(() => {});
       if (!isCancelledError(e) && (bankedSteps.length || bankedCost)) {
         try {
           withUsage(e, { modelCalls: bankedSteps.length, usage: bankedUsage, cost: bankedCost });

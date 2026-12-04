@@ -84,6 +84,19 @@ describe("run-view: the fold", () => {
     assert.equal(each.children.get("#1")!.children.get("a")!.status, "error");
   });
 
+  it("leaves out what an agent banks of its turn for a resume", () => {
+    const l = log();
+    l.ev("run.start", "wf");
+    l.start("wf/agent", "agent");
+    l.end("wf/agent#turn/0", undefined, { output: { id: "t", prompt: "go" } });
+    l.end("wf/agent#turn/1/toolu_1", undefined, { output: { id: "t", tool: "bash", input: {} } });
+    l.start("wf/agent/001-bash", "tool:bash").end("wf/agent/001-bash", "tool:bash", { output: "ok" });
+    l.end("wf/agent#turn/1", undefined, { output: { id: "t", messages: [] } });
+    l.end("wf/agent", "agent", { output: { result: "done" } });
+    l.ev("run.end", "wf");
+    assert.deepEqual([...foldRun(l.events).children.get("agent")!.children.keys()], ["001-bash"]);
+  });
+
   it("reads a slashed workflow name as the run, not as steps: the root is the run event's path", () => {
     const l = log();
     l.ev("run.start", "acme/linear/sync");

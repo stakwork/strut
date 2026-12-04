@@ -602,6 +602,9 @@ nothing).
   handling or a failed launch settles the run as an error
   (`settleUnfinishedRun`, runner.ts). Iterative code steps consume
   `ctx.journal` to resume completed iterations (harvey/evolve-loop does).
+  An `agent` step the process died in goes on from the turn it banked
+  under `<path>#turn/…` instead of starting it over (docs/agent-step.md
+  "A turn a restart cut off").
   A step whose run held something in this process's memory puts it back
   when it is replayed: `StepDef.onReplay(cfg, ctx, output)`, called with
   the step's resolved config before its `step.replayed`, as one unit of the
@@ -750,7 +753,7 @@ the SPOT CHECK's engine (plans/spot-check.md): `buildProvenance(events, subject)
 
 ### `src/run-view.ts`
 
-the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring.ts): foldRun (the event log → the step tree, by path: `wf/sub/child`, `wf/each#3`, `wf/agent/042-bash`, `wf/step/onError`) + buildRunView — ONE level open (`path` picks which; that node is `focus` with its payloads), everything below rolled up (count / status histogram / by step type / last ids), the deepest errors first with the siblings before each, long lists kept head + tail + errors with `{ omitted }` gaps, previews, and a char budget (20k) that tightens in fixed levels and says so in `hint`. Size follows the DAG, never the execution; a transcript is never in it
+the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring.ts): foldRun (the event log → the step tree, by path: `wf/sub/child`, `wf/each#3`, `wf/agent/042-bash`, `wf/step/onError`; an agent's `#turn/…` records and `reply.delta` are left out) + buildRunView — ONE level open (`path` picks which; that node is `focus` with its payloads), everything below rolled up (count / status histogram / by step type / last ids), the deepest errors first with the siblings before each, long lists kept head + tail + errors with `{ omitted }` gaps, previews, and a char budget (20k) that tightens in fixed levels and says so in `hint`. Size follows the DAG, never the execution; a transcript is never in it
 
 ### `src/workspace.ts`
 
