@@ -359,11 +359,16 @@ describe("strut/jamie — the pure parts", () => {
       since,
       links: [
         { kind: "pod", label: "Open app", url: pod, beside: "?job=j&hold=pod" },
-        { kind: "admin", label: "admin", url: admin, beside: "?job=j&hold=admin" },
+        { kind: "admin", label: "Open admin", hint: "Another app in this pod: admin · p1-5173.example", url: admin, beside: "?job=j&hold=admin" },
       ],
     }, "its own address first, then its named ones, in one row; a named link repeating the kind is not twice");
     assert.deepEqual(rows[1], { id: "p2", kind: "pod", links: [{ kind: "pod", label: "Open app", url: other, beside: other }] }, "a second pod's address is not the job's `urls.pod`: beside opens the address; a blank note names nothing");
     assert.deepEqual(rows[2]!.links, [], "no address yet: starting");
+    const workers = "https://p4-8080.example/_pods/open/d";
+    const labels = (h: (typeof holds)[number]) => holdRows("j", [h], {})[0]!.links.map((l) => l.label);
+    assert.deepEqual(labels({ id: "p4", kind: "pod", url: pod }), ["Open app"], "only its main link");
+    assert.deepEqual(labels({ id: "p4", kind: "pod", url: pod, links: { workers } }), ["Open app", "Open workers"], "a named link by its name, never bare");
+    assert.equal(holdRows("j", [{ id: "p4", kind: "pod", url: pod, links: { workers } }], {})[0]!.links[1]!.hint, "Another app in this pod: workers · p4-8080.example");
     assert.equal(rows[2]!.page, "web workspace");
     assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
     assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");

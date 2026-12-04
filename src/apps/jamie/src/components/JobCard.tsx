@@ -185,7 +185,7 @@ function HoldRow({ hold }: { hold: HoldView }) {
       ) : (
         <>
           {hold.links.map((l) => (
-            <button key={l.kind} type="button" onClick={() => void host.openLink(l.beside)} title="Open beside the chat" className={button} data-link={l.kind}>
+            <button key={l.kind} type="button" onClick={() => void host.openLink(l.beside)} title={l.hint ?? "Open beside the chat"} className={button} data-link={l.kind}>
               {l.label}
             </button>
           ))}

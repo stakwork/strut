@@ -357,8 +357,11 @@ export function answeredSince(runs: Array<{ runId: string; parentRunId?: string 
 export interface HoldLink {
   /** The address's name: the hold's kind for its own (`pod`), else the link's (`admin`). */
   kind: string;
-  /** "Open app", "admin". */
+  /** "Open app", "Open admin": a named one by its name, never the bare name
+   *  (which reads as a right: "admin" over the pod). */
   label: string;
+  /** What a named one is, for its tooltip: "Another app in this pod: admin · <host>". */
+  hint?: string;
   /** The address itself, for a tab. */
   url: string;
   /** What opens it beside the chat: the strut link naming the job and the
@@ -384,6 +387,14 @@ export const holdLink = (job: string, kind: string) => `?job=${encodeURIComponen
 
 const web = (url: unknown): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
 
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
 /** A hold's note, trimmed; none when it has none. */
 export function holdNote(hold: Pick<JobHold, "note"> | undefined): string | undefined {
   const note = hold?.note?.trim();
@@ -393,9 +404,10 @@ export function holdNote(hold: Pick<JobHold, "note"> | undefined): string | unde
 /** A row for each hold, with a button for each of its http(s) addresses.
  *  With no `holds` (a server before them), a row for each address in `urls`. */
 export function holdRows(job: string, holds: readonly JobHold[] | undefined, urls: Record<string, string> | undefined): HoldView[] {
-  const link = (name: string, url: string, label: string): HoldLink => ({
+  const link = (name: string, url: string, label: string, hint?: string): HoldLink => ({
     kind: name,
     label,
+    ...(hint ? { hint } : {}),
     url,
     beside: urls?.[name] === url ? holdLink(job, name) : url,
   });
@@ -413,7 +425,7 @@ export function holdRows(job: string, holds: readonly JobHold[] | undefined, url
       ...(note ? { note } : {}),
       ...(note && h.kind === "pod" ? { page: `${note} workspace` } : {}),
       ...(h.since ? { since: h.since } : {}),
-      links: [...(web(h.url) ? [link(h.kind, h.url, "Open app")] : []), ...named.map(([name, url]) => link(name, url, name))],
+      links: [...(web(h.url) ? [link(h.kind, h.url, "Open app")] : []), ...named.map(([name, url]) => link(name, url, `Open ${name}`, `Another app in this ${h.kind}: ${name} · ${hostOf(url)}`))],
     };
   });
 }
