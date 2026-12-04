@@ -123,6 +123,8 @@ const NOT_A_PAGES: Record<string, string> = {
   "channel/send": "a page sends with useChannel, over its host's socket (plans/app-channels.md); channel/send is for the app's own steps and workflows, which strut stamps as themselves",
   "channel/read": "a page reads with useChannel, over its host's socket (plans/app-channels.md); channel/read is for the app's own steps and workflows",
   "channel/derive": "a page that could derive a room's name could derive any room's: a gatekeeper step the app grants calls channel/derive and hands the name to the players it lets in (plans/app-channels.md §6)",
+  "channel/device-token": "a page that could mint a device token could put any device in any channel: a gatekeeper step the app grants calls channel/device-token and hands the token to the device it lets in (plans/app-channels.md §6)",
+  "channel/revoke": "a page that could revoke could put anyone out of any channel: the app's own steps and workflows revoke (plans/app-channels.md §6)",
 };
 
 /** Families this strut does not serve to an app yet, by work item. */
