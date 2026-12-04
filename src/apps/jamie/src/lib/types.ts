@@ -194,6 +194,23 @@ export interface ConversationTurn {
   error?: string;
   proposals: ProposalBrief[];
   jobs: TurnJob[];
+  /** What the turn's run took, once it settled. */
+  details?: TurnDetails;
+}
+
+/** strut's `TurnDetails`: shown under a turn when details are on. */
+export interface TurnDetails {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  model?: string;
+  reasoning?: string;
+  modelCalls?: number;
+  tokens?: number;
+  /** Dollars. */
+  cost?: number;
+  /** Calls per tool. */
+  tools?: Record<string, number>;
 }
 
 /** `conversation/get`. */

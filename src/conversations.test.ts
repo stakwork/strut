@@ -10,8 +10,8 @@ import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { Scope } from "./auth.js";
-import type { RunEvent } from "./core.js";
-import { createConversations, isConversationFlow, pullRequestsOf, titleOf, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
+import type { RunEvent, RunSummary } from "./core.js";
+import { createConversations, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
 import { countReads } from "./test-util/count-reads.js";
 import { encodeId } from "./session-store.js";
 import listStep from "./steps/lib/conversation/list.js";
@@ -69,6 +69,47 @@ describe("conversations: the pure parts", () => {
       ],
     );
     assert.deepEqual(pullRequestsOf(undefined), []);
+  });
+
+  it("turnDetails: timing and spend from the summary, model and effort from the first agent, calls per tool", () => {
+    const ev = (e: Partial<RunEvent>) => ({ ts: "t", workflow: "orchestrator", runId: "r", ...e }) as RunEvent;
+    const summary = {
+      runId: "r",
+      workflow: "orchestrator",
+      startedAt: "2026-12-04T19:16:28.710Z",
+      finishedAt: "2026-12-04T19:16:37.702Z",
+      durationMs: 8992,
+      status: "success",
+      input: {},
+      stepCounts: {
+        agent: { success: 2, error: 0, lastAt: "t" },
+        "tool:job_start": { success: 1, error: 0, lastAt: "t" },
+        "tool:graph_search": { success: 2, error: 1, lastAt: "t" },
+      },
+      totals: { modelCalls: 3, usage: { inputTokens: 4, cacheReadTokens: 30, cacheWriteTokens: 1, outputTokens: 9, totalTokens: 44 }, cost: 0.03 },
+    } as RunSummary;
+    const events = [
+      ev({ type: "step.start", path: "o/rules", stepType: "context/concept", input: { model: "not-this" } }),
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "anthropic/claude-opus-5-5", reasoning: "medium" } }),
+      ev({ type: "step.start", path: "o/turn/002-sub", stepType: "agent", input: { model: "haiku" } }),
+    ];
+    assert.deepEqual(turnDetails(summary, events), {
+      startedAt: "2026-12-04T19:16:28.710Z",
+      finishedAt: "2026-12-04T19:16:37.702Z",
+      durationMs: 8992,
+      model: "anthropic/claude-opus-5-5",
+      reasoning: "medium",
+      modelCalls: 3,
+      tokens: 44,
+      cost: 0.03,
+      tools: { job_start: 1, graph_search: 3 },
+    });
+    // A run that called no model and no tool: its timing alone.
+    assert.deepEqual(turnDetails({ ...summary, stepCounts: {}, totals: undefined }, []), {
+      startedAt: summary.startedAt,
+      finishedAt: summary.finishedAt,
+      durationMs: 8992,
+    });
   });
 
   it("withJobs: each turn's jobs, a job seen again moved to the end", () => {
@@ -363,6 +404,12 @@ describe("conversations through a whole strut", () => {
         [0, first, "alice", "success", "@acme-web\nflights to Lisbon?", "Hello."],
       ],
     );
+    // Each settled turn carries what its run took.
+    const details = view.turns[0].details;
+    assert.equal(details.model, "claude-sonnet-5-5");
+    assert.equal(details.reasoning, "medium");
+    assert.equal(details.modelCalls, 1);
+    assert.ok(details.tokens > 0 && details.durationMs >= 0 && details.startedAt && details.finishedAt, JSON.stringify(details));
     assert.equal((await list("carol")).body.conversations.length, 0, "not carol's");
     assert.equal((await get("carol", "c-1")).status, 404);
   });

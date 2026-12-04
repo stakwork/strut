@@ -357,6 +357,49 @@ export interface ConversationTurn {
   error?: string;
   proposals: ProposalBrief[];
   jobs: TurnJob[];
+  /** What the turn's run took, once it settled (`turnDetails`). */
+  details?: TurnDetails;
+}
+
+/** What a settled turn's run took, read off its summary and log: what a
+ *  person sees behind a turn when they ask for its details. */
+export interface TurnDetails {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  /** The model and effort its agent ran on, as resolved at its start (a
+   *  turn on the default model names the model it got). */
+  model?: string;
+  reasoning?: string;
+  modelCalls?: number;
+  tokens?: number;
+  /** Dollars. */
+  cost?: number;
+  /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
+  tools?: Record<string, number>;
+}
+
+/** A settled run's details (`TurnDetails`): its timing and spend from the
+ *  summary, the model and effort from its first agent step's config. */
+export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): TurnDetails {
+  const agent = objectOf(events.find((e) => e.type === "step.start" && e.stepType === "agent")?.["input"]);
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const model = text(agent?.["model"]);
+  const reasoning = text(agent?.["reasoning"]);
+  const tools: Record<string, number> = {};
+  for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
+    if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
+  }
+  const spent = summary.totals;
+  return {
+    startedAt: summary.startedAt,
+    finishedAt: summary.finishedAt,
+    durationMs: summary.durationMs,
+    ...(model ? { model } : {}),
+    ...(reasoning ? { reasoning } : {}),
+    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, cost: spent.cost } : {}),
+    ...(Object.keys(tools).length ? { tools } : {}),
+  };
 }
 
 export interface ConversationView {
@@ -934,6 +977,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       ...(artifacts?.length ? { artifacts } : {}),
       ...(error ? { error } : {}),
       jobs: turnJobs(events),
+      // A parked run's summary is not its end.
+      ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
     };
     if (ended) {
       if (settled.size >= TURN_CACHE_MAX) settled.delete(settled.keys().next().value!);
