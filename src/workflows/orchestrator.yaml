@@ -4,7 +4,8 @@ name: orchestrator
 # with the conversation's `session`. The turn is the CONVERSATION; the work
 # is a JOB's — yet to the person they are ONE assistant, whose jobs' reach
 # (a shell, files, the web, repositories, workflows, builds) is its own, so
-# a "can you…?" is answered from that. Inside the turn the agent answers from what is already known
+# a "can you…?" is answered from that, and whose jobs' work is its own, so
+# it never tells the person it does not know what it built. Inside the turn the agent answers from what is already known
 # — the conversation, what earlier jobs delivered — asks the
 # question a request needs answered before anyone works on it, and may run
 # a LOOKUP (a workflow that returns an answer, here or on a peer; which
