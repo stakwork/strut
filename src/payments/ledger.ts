@@ -521,6 +521,92 @@ export interface PayDailyRow {
   takenBackMsat: number;
 }
 
+// ── Bonuses ─────────────────────────────────────────────────────────────
+
+/** A bonus: sats given to a worker beside their answers' pay — on an
+ *  approval (a percentage of the pay, or a fixed amount once per worker) or
+ *  on its own. Its own entry, never on a `pay` row: it raises the payee's
+ *  `accepted` and the day's `msat` (not `answers`), so the balance, XP,
+ *  withdrawals and the daily totals count it. Held until `releases`, like
+ *  pay; taken back only by hand inside that hold, never by a rejection. */
+export interface BonusInput {
+  /** Its id, made by the caller. */
+  id: string;
+  /** A retry key: the same key answers the first bonus and writes nothing. */
+  key: string;
+  worker: string;
+  /** The task type it counts under (its budget, its numbers). */
+  type: string;
+  /** The group it was given on, when it was. */
+  group?: string;
+  /** Whole msat > 0. */
+  msat: number;
+  at: number;
+  /** When it can be withdrawn: `at` plus the type's hold. */
+  releases: number;
+  /** A note for staff alone; never shown to the worker. */
+  why?: string;
+  by?: string;
+}
+
+export interface Bonus {
+  id: string;
+  key: string;
+  worker: string;
+  type: string;
+  group?: string;
+  msat: number;
+  at: number;
+  releases: number;
+  /** "" when none was given. */
+  why: string;
+  by?: string;
+  /** When it was taken back, why and by whom; it no longer counts. */
+  takenBack?: number;
+  takenBackWhy?: string;
+  takenBackBy?: string;
+}
+
+export interface BonusResult {
+  bonus: Bonus;
+  /** true: the key gave it already; nothing was written. */
+  existing: boolean;
+}
+
+/** Bonuses newest first, of one worker, type or group, a page at a time. */
+export interface BonusQuery {
+  worker?: string;
+  type?: string;
+  group?: string;
+  /** An `at`: bonuses given before it. */
+  before?: number;
+  limit?: number;
+}
+
+/** What bonuses not taken back come to, by type and worker. */
+export interface BonusTotal {
+  type: string;
+  worker: string;
+  msat: number;
+}
+
+export interface BonusTakeBackInput {
+  id: string;
+  why: string;
+  by?: string;
+  at?: number;
+}
+
+/** As `TakeBackResult`, for one bonus. */
+export interface BonusTakeBackResult {
+  id: string;
+  result: "taken" | "released" | "none";
+  bonus?: Bonus;
+}
+
+export const BONUS_PAGE = 50;
+export const BONUS_PAGE_MAX = 500;
+
 // ── Payouts (plans/human-steps.md §8.2, item 5b) ────────────────────────
 
 /** A payout's state: on its way, paid, or failed (its reserve given back). */
@@ -840,6 +926,18 @@ export interface LedgerStore {
    *  no longer owed (`payees.out`). */
   owedToWorkers(o?: { now?: number }): Promise<WorkersOwed>;
 
+  // Bonuses.
+  /** Gives a bonus: its row, the payee's `accepted` and the day's `msat`, in
+   *  one transaction committed with `synchronous=full`. The same `key`
+   *  again writes nothing and answers the first. */
+  bonus(input: BonusInput): Promise<BonusResult>;
+  /** Bonuses newest first (`BONUS_PAGE`, at most `BONUS_PAGE_MAX`). */
+  bonusesFor(q?: BonusQuery): Promise<Bonus[]>;
+  /** Bonuses not taken back, given at or after `since`, by type and worker. */
+  bonusTotals(q?: { types?: readonly string[]; since?: number }): Promise<BonusTotal[]>;
+  /** Takes a bonus back while it is held, as `takeBack` an earning. */
+  takeBackBonus(input: BonusTakeBackInput): Promise<BonusTakeBackResult>;
+
   // Payouts (plans/human-steps.md §8.2).
   /** The payout's reserve, one transaction committed with
    *  `synchronous=full`: the switch, the minimum, one payout on its way per
@@ -983,6 +1081,30 @@ export function earningOf(input: PayInput): Earning {
     workflow: input.workflow ?? "",
     runId: input.runId ?? "",
     path: input.path ?? "",
+  };
+}
+
+/** A `bonus(…)` input checked, as the row it writes. */
+export function bonusOf(input: BonusInput): Bonus {
+  for (const k of ["id", "key", "worker", "type"] as const) {
+    if (typeof input[k] !== "string" || !input[k]) throw new RangeError(`${k} is required`);
+  }
+  if (input.group !== undefined && (typeof input.group !== "string" || !input.group)) throw new RangeError("group is a name");
+  positiveInt("msat", input.msat);
+  int("at", input.at);
+  int("releases", input.releases);
+  if (input.releases < input.at) throw new RangeError(`releases must not come before at: ${input.releases} < ${input.at}`);
+  return {
+    id: input.id,
+    key: input.key,
+    worker: input.worker,
+    type: input.type,
+    ...(input.group !== undefined ? { group: input.group } : {}),
+    msat: input.msat,
+    at: input.at,
+    releases: input.releases,
+    why: input.why ?? "",
+    ...(input.by !== undefined ? { by: input.by } : {}),
   };
 }
 

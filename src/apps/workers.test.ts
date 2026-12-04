@@ -277,6 +277,27 @@ describe("the Workers app — a package's, an admin's, and its page's calls", ()
     assert.deepEqual((await admin("staff/groups", { status: "submitted" })).result, { groups: [] });
     assert.match((await admin("staff/group-status", { type: "pets", group: "Book one", status: "done" })).error ?? "", /unknown_group/);
     assert.match((await admin("staff/group-status", { type: "pets", group: "Book one", status: "submitted" })).error ?? "", /unknown_group/);
+    // Bonuses: given with no approval, in the admin's name; read with the
+    // note by staff, without it by the worker; taken back inside the hold.
+    assert.match((await admin("staff/review-group", { group: "Book one", verdict: "rejected", why: "x", bonus: { sats: 5 } })).error ?? "", /bad_request: a bonus comes with ok/);
+    const pv = await admin("staff/review-all", { type: "pets", verdict: "ok", bonus: { percent: 10 }, preview: true });
+    assert.equal(pv.error, undefined, pv.error);
+    assert.deepEqual(pv.result, { reviewed: 0, more: false, preview: { answers: 0, workers: [], totalPayMsat: 0, totalBonusMsat: 0 } }, "nothing left to review");
+    const given = await admin("staff/bonus", { worker: "w1", type: "pets", sats: 5, why: "sorry about the upload bug" });
+    assert.equal(given.error, undefined, given.error);
+    assert.deepEqual([given.result.bonus.msat, given.result.bonus.by, given.result.bonus.why], [5_000, "ada", "sorry about the upload bug"]);
+    assert.match((await admin("staff/bonus", { worker: "nobody", type: "pets", sats: 5 })).error ?? "", /unknown_worker/);
+    const listed = await admin("staff/bonuses", { worker: "w1" });
+    assert.deepEqual(listed.result.bonuses.map((b: { id: string }) => b.id), [given.result.bonus.id]);
+    const numbers = (await admin("staff/numbers", { type: "pets" })).result.types[0];
+    assert.deepEqual([numbers.bonusSats, numbers.spentSats, numbers.workers[0].bonusSats], [5, 15, 5], "spent: the answer's pay and the bonus");
+    const hist = await wc.history!("w1", { app: "workers" });
+    assert.deepEqual(hist.bonuses?.map((b) => b.msat), [5_000]);
+    assert.ok(!JSON.stringify(hist).includes("upload bug"), "the note is the admins' alone");
+    const tb = await admin("staff/take-back-bonus", { id: given.result.bonus.id, why: "a slip" });
+    assert.equal(tb.error, undefined, tb.error);
+    assert.equal(tb.result.result, "taken");
+    assert.match((await admin("staff/take-back-bonus", { id: "nope", why: "x" })).error ?? "", /unknown_bonus/);
     assert.equal((await strut.store.getRunEvents("pets", runId)).length, events, "the run is not touched");
     assert.deepEqual(await strut.store.getRunSummary("pets", runId), summary);
   });
@@ -312,9 +333,12 @@ describe("the Workers app — a package's, an admin's, and its page's calls", ()
       "staff/save-type": { name: "x", app: "workers", answer: MATCH },
       "staff/review": { task: "t1", verdict: "ok" },
       "staff/review-group": { group: "g", verdict: "ok" },
+      "staff/review-all": { type: "pets", verdict: "ok" },
+      "staff/bonus": { worker: "w1", type: "pets", sats: 5 },
+      "staff/take-back-bonus": { id: "b", why: "x" },
       "staff/group-status": { type: "pets", group: "g", status: "done" },
     };
-    for (const type of ["staff/stats", "staff/types", "staff/workers", "staff/tests", "staff/save-type", "staff/grant", "staff/review", "staff/groups", "staff/review-group", "staff/group-status"]) {
+    for (const type of ["staff/stats", "staff/types", "staff/workers", "staff/tests", "staff/save-type", "staff/grant", "staff/review", "staff/groups", "staff/review-group", "staff/group-status", "staff/review-all", "staff/bonus", "staff/bonuses", "staff/take-back-bonus"]) {
       const r = await member(type, configs[type] ?? {});
       assert.ok(r.error, type);
       assert.match(r.error, /admin/, type);

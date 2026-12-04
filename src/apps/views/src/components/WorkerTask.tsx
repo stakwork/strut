@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
   appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
-  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
+  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerBonus, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -884,6 +884,7 @@ export function WorkHome({
   const titleOf = (name: string) => info.types.find((t) => t.name === name)?.title;
   // A task of a group is drawn by its group's row; the rest stay a flat list.
   const items = history.data?.items.filter((i) => !i.group && (only === undefined || i.type === only)) ?? [];
+  const bonuses = history.data?.bonuses?.filter((b) => only === undefined || b.type === only) ?? [];
   const groups = (history.data?.groups ?? []).filter((g) => only === undefined || g.type === only);
   /** A kind another app draws: it opens there. */
   const elsewhere = (t: WorkerType) => !!here && t.app !== here;
@@ -953,11 +954,18 @@ export function WorkHome({
       {!history.error && (
         <section className="flex flex-col gap-2.5">
           <h2 className="text-xs font-semibold tracking-wide text-brand uppercase">{w.yourWork}</h2>
-          {items.length === 0 && groups.length === 0 ? (
+          {items.length === 0 && groups.length === 0 && bonuses.length === 0 ? (
             <p className="text-sm text-muted-foreground">{w.nothingYet}</p>
           ) : (
             <>
               <WorkGroups groups={groups} all={all} titleOf={titleOf} />
+              {bonuses.length > 0 && (
+                <ul className="flex flex-col divide-y rounded-2xl border bg-card" data-testid="work-bonuses">
+                  {bonuses.map((b) => (
+                    <BonusRow key={b.id} bonus={b} title={titleOf(b.type)} />
+                  ))}
+                </ul>
+              )}
               {items.length > 0 && (
                 <ul className="flex flex-col divide-y rounded-2xl border bg-card" data-testid="work-history">
                   {items.map((i) => (
@@ -1319,6 +1327,38 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
       )}
       {item.review?.verdict === "rejected" && item.review.why && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive">{w.toFix(item.review.why)}</div>}
       {item.reply && <ReplyLine item={item} reply={item.reply} />}
+    </li>
+  );
+}
+
+/** A bonus they were given: "Bonus +N sats", the kind of work it was for,
+ *  and its hold as an answer's earning shows it. Never why. */
+function BonusRow({ bonus, title }: { bonus: WorkerBonus; title?: LocalText | undefined }) {
+  const w = useWorkerWords();
+  const locale = useLocale();
+  const fmt = useFormats();
+  const sats = useSatsWithFiat();
+  const badge = bonus.takenBack ? (
+    <Badge tone="error">{w.notPaid}</Badge>
+  ) : bonus.releases > Date.now() ? (
+    <Badge>{w.heldClears(fmt.day(bonus.releases))}</Badge>
+  ) : (
+    <Badge tone="done">{w.cleared}</Badge>
+  );
+  return (
+    <li className="flex min-w-0 items-center gap-3 px-4 py-3" data-testid="bonus-row">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[15px] font-medium">
+          {w.bonus} +{sats(bonus.msat)}
+        </div>
+        <div className="truncate text-xs text-muted-foreground">
+          {fmt.ago(bonus.at)} · {bonus.group ?? typeLabel(bonus.type, title, locale)}
+        </div>
+      </div>
+      <div className="flex flex-col items-end gap-1">
+        <span className={cn("text-sm font-semibold tabular-nums", bonus.takenBack && "text-muted-foreground line-through")}>+{sats(bonus.msat)}</span>
+        {badge}
+      </div>
     </li>
   );
 }
