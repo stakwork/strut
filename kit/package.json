@@ -55,6 +55,10 @@
       "types": "./dist/image/index.d.ts",
       "import": "./dist/image/index.js"
     },
+    "./live-video": {
+      "types": "./dist/live-video/index.d.ts",
+      "import": "./dist/live-video/index.js"
+    },
     "./node": {
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"

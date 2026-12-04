@@ -583,7 +583,7 @@ export function sessionTtlMs(): number {
  *  read token, a channel ticket, a sign-in ticket, a visitor's challenge,
  *  a worker invite, a link challenge. The kind is in the HMAC input, so one
  *  is never accepted as another. */
-type ClaimsKind = "session" | "person" | "catalog" | "channel" | "ticket" | "challenge" | "invite" | "link";
+type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device-channel" | "ticket" | "challenge" | "invite" | "link";
 
 function sign(kind: ClaimsKind, payload: string, secret: string): string {
   return createHmac("sha256", secret).update(`${kind}:${payload}`).digest("base64url");
@@ -1281,6 +1281,92 @@ export function channelTicketOf(c: Context): ChannelTicket | undefined {
   if (c.req.method !== "GET" || c.req.path !== CHANNEL_SOCKET_PATH) return undefined;
   const t = c.req.query("ticket")?.trim();
   return t ? verifyChannelTicket(t) : undefined;
+}
+
+// ── External device channel tokens ─────────────────────────────────────────
+//
+// A signed, short-lived token minted by a workflow/step (`channel/device-token`)
+// so an external vehicle, robot daemon, or simulator can attach directly to
+// ONE epoch-scoped channel via `GET /channels/device?token=...`. Every message
+// published over that socket is stamped `from: { device }`, and the socket is
+// disconnected immediately on token expiry or epoch rotation.
+
+const DEVICE_CHANNEL_PREFIX = "strut-device.";
+/** Default device token TTL (10 minutes). */
+export const DEVICE_CHANNEL_TOKEN_MS = 10 * 60_000;
+/** The one route a device channel token opens. */
+export const DEVICE_CHANNEL_SOCKET_PATH = "/channels/device";
+
+export interface DeviceChannelToken {
+  app: string;
+  version: string;
+  channel: string;
+  device: string;
+  epoch?: number;
+  exp: number;
+}
+
+/** Mint a signed device channel token scoped to one app, channel, and device. */
+export function deviceChannelToken(
+  claims: { app: string; version?: string; channel: string; device: string; epoch?: number },
+  ttlMs = DEVICE_CHANNEL_TOKEN_MS,
+): { token: string; exp: number } {
+  const exp = Date.now() + ttlMs;
+  const body = {
+    app: claims.app,
+    version: claims.version ?? "v1",
+    channel: claims.channel,
+    device: claims.device,
+    ...(claims.epoch !== undefined ? { epoch: claims.epoch } : {}),
+    exp,
+  };
+  const signed = signClaims("device-channel", body);
+  return { token: `${DEVICE_CHANNEL_PREFIX}${signed ?? `${Buffer.from(JSON.stringify(body)).toString("base64url")}.`}`, exp };
+}
+
+/** Verify a device channel token and return its claims if valid and unexpired. */
+export function verifyDeviceChannelToken(token: string, now = Date.now()): DeviceChannelToken | undefined {
+  if (!token.startsWith(DEVICE_CHANNEL_PREFIX)) return undefined;
+  const rest = token.slice(DEVICE_CHANNEL_PREFIX.length);
+  let claims: Record<string, unknown> | undefined;
+  if (tokenSecret()) {
+    claims = readClaims("device-channel", rest, now);
+  } else if (rest.endsWith(".") && rest.indexOf(".") === rest.length - 1) {
+    try {
+      const parsed = JSON.parse(Buffer.from(rest.slice(0, -1), "base64url").toString("utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && typeof (parsed as { exp?: unknown }).exp === "number" && (parsed as { exp: number }).exp > now) {
+        claims = parsed as Record<string, unknown>;
+      }
+    } catch {
+      claims = undefined;
+    }
+  }
+  if (
+    !claims ||
+    typeof claims["app"] !== "string" || !claims["app"] ||
+    typeof claims["version"] !== "string" || !claims["version"] ||
+    typeof claims["channel"] !== "string" || !claims["channel"] ||
+    typeof claims["device"] !== "string" || !claims["device"]
+  ) {
+    return undefined;
+  }
+  const epoch = claims["epoch"];
+  if (epoch !== undefined && (typeof epoch !== "number" || !Number.isInteger(epoch) || epoch < 0)) return undefined;
+  return {
+    app: claims["app"],
+    version: claims["version"],
+    channel: claims["channel"],
+    device: claims["device"],
+    ...(typeof epoch === "number" ? { epoch } : {}),
+    exp: claims["exp"] as number,
+  };
+}
+
+/** The device token an upgrade of `GET /channels/device` carries as `?token=`, verified. */
+export function deviceChannelTokenOf(c: Context): DeviceChannelToken | undefined {
+  if (c.req.method !== "GET" || c.req.path !== DEVICE_CHANNEL_SOCKET_PATH) return undefined;
+  const t = c.req.query("token")?.trim();
+  return t ? verifyDeviceChannelToken(t) : undefined;
 }
 
 /**

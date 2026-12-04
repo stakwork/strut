@@ -76,6 +76,8 @@ export interface ChannelSender {
   client?: string;
   /** A step or workflow: its type or name. */
   code?: string;
+  /** An external device connected via the device channel bridge. */
+  device?: string;
 }
 
 export interface ChannelMessage {
@@ -89,6 +91,7 @@ export interface ChannelMessage {
 
 export interface ChannelMember {
   actor?: string;
+  device?: string;
   client: string;
   /** When it joined (ms). */
   since: number;
@@ -147,11 +150,26 @@ export interface Channels {
    *  `CHANNEL_REJOIN_MS` (or while that socket still looks open here, which
    *  it then replaces). */
   connect(app: ChannelApp, opts: { actor?: string; transport: ChannelTransport; rejoin?: string }): ChannelConnection;
+  /** An external device socket bound to ONE epoch-scoped channel (`GET /channels/device?token=...`).
+   *  Auto-joins `channel`, stamps every message `from: { device }`, enforces the
+   *  same 8 KB / 30 Hz limits, and disconnects immediately on expiry or epoch rotation. */
+  connectDevice(
+    app: ChannelApp,
+    opts: { channel: string; device: string; epoch?: number; expiresAt: number; transport: ChannelTransport },
+  ): ChannelConnection;
+  /** Disconnect every socket (operator or device) currently on `channel` immediately
+   *  (e.g. on epoch rotation). Returns the number of sockets removed/terminated. */
+  revoke(app: ChannelApp, channel: string, reason?: string): number;
+  /** Disconnect any active device socket for `(app, device)`, optionally only those
+   *  whose epoch is below `belowEpoch`. Returns the number of sockets terminated. */
+  revokeDevice(app: ChannelApp, device: string, opts?: { belowEpoch?: number; reason?: string }): number;
   /** A step or workflow sends, stamped `code`. Throws a `ChannelError` naming the limit. */
   send(app: ChannelApp, from: { actor?: string; code: string }, channel: string, messages: ChannelInput[]): { cursor: string };
   /** A step or workflow reads: what came after `since` (everything kept
    *  without one), waiting up to `wait` ms while there is nothing new. */
   read(app: ChannelApp, channel: string, opts?: { since?: string; wait?: number; limit?: number; signal?: AbortSignal }): Promise<ChannelRead>;
+  /** Subscribe to accepted messages across channels (server-side observers, e.g. task activity accounting). Returns an unsubscribe function. */
+  onMessage?(fn: (ev: { app: string; channel: string; message: ChannelMessage }) => void): () => void;
   /** Pending leaves, pings and idle channels. Runs every `CHANNEL_TICK_MS` unless `timers: false`. */
   tick(): void;
   /** Stop the timers and let every waiting read answer. */
@@ -179,6 +197,7 @@ interface Entry {
 interface Member {
   client: string;
   actor?: string;
+  device?: string;
   since: number;
   /** The socket in it; none while it waits to come back. */
   conn?: Conn;
@@ -198,6 +217,10 @@ interface Channel {
 interface Conn {
   client: string;
   actor?: string;
+  device?: string;
+  boundChannel?: string;
+  epoch?: number;
+  expiresAt?: number;
   app: string;
   transport: ChannelTransport;
   channels: Set<Channel>;
@@ -228,6 +251,8 @@ const newClientId = () => randomBytes(9).toString("base64url");
 const socketSender = (actor: string | undefined, client: string) => `c:${actor ?? ""}\u0000${client}`;
 /** A step or workflow is one sender whoever set it off: its states are the code's. */
 const codeSender = (code: string) => `x:${code}`;
+/** An external device is one sender by its device id. */
+const deviceSender = (device: string) => `d:${device}`;
 
 export function createChannels(opts: ChannelsOptions = {}): Channels {
   const now = opts.now ?? Date.now;
@@ -241,8 +266,14 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
   let lastPing = now();
   /** Makes each event's feed key its own: no later message replaces it. */
   let events = 0;
+  const messageListeners = new Set<(ev: { app: string; channel: string; message: ChannelMessage }) => void>();
 
-  const member = (m: Member): ChannelMember => ({ ...(m.actor !== undefined ? { actor: m.actor } : {}), client: m.client, since: m.since });
+  const member = (m: Member): ChannelMember => ({
+    ...(m.actor !== undefined ? { actor: m.actor } : {}),
+    ...(m.device !== undefined ? { device: m.device } : {}),
+    client: m.client,
+    since: m.since,
+  });
   const membersOf = (ch: Channel) => [...ch.members.values()].map(member);
 
   const deliver = (conn: Conn, frame: ChannelFrame) => {
@@ -294,7 +325,7 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
   const leave = (ch: Channel, m: Member) => {
     ch.members.delete(m.client);
     m.conn?.channels.delete(ch);
-    const sender = socketSender(m.actor, m.client);
+    const sender = m.device !== undefined ? deviceSender(m.device) : socketSender(m.actor, m.client);
     ch.feed.remove((e) => e.sender === sender && e.message.key !== undefined);
     ch.touchedAt = now();
     broadcast(ch, { op: "presence", channel: ch.name, left: member(m) });
@@ -345,6 +376,13 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
     for (const entry of ready) {
       ch.feed.push(entry);
       broadcast(ch, { op: "message", channel: ch.name, cursor: ch.feed.cursor(), message: entry.message });
+      for (const fn of messageListeners) {
+        try {
+          fn({ app: ch.app, channel: ch.name, message: entry.message });
+        } catch {
+          // Observer errors never break message delivery.
+        }
+      }
     }
     ch.touchedAt = at;
     return ch.feed.cursor();
@@ -356,10 +394,11 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
     conn.closed = true;
     if (clients.get(conn.client) === conn) clients.delete(conn.client);
     const t = now();
+    const immediate = clean || conn.device !== undefined;
     for (const ch of [...conn.channels]) {
       const m = ch.members.get(conn.client);
       if (!m || m.conn !== conn) continue;
-      if (clean) {
+      if (immediate) {
         leave(ch, m);
       } else {
         m.conn = undefined;
@@ -367,7 +406,19 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       }
     }
     conn.channels.clear();
-    if (!clean) reserved.set(conn.client, { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), app: conn.app, until: t + CHANNEL_REJOIN_MS });
+    if (!immediate) reserved.set(conn.client, { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), app: conn.app, until: t + CHANNEL_REJOIN_MS });
+  };
+
+  /** Immediately disconnect a socket with an error frame (expiry or revocation). */
+  const kickConn = (conn: Conn, error: string, channel?: string) => {
+    if (conn.closed) return;
+    deliver(conn, { op: "error", ...(channel !== undefined ? { channel } : {}), error });
+    closeConn(conn, true);
+    try {
+      conn.transport.terminate?.();
+    } catch {
+      // socket already closing
+    }
   };
 
   const socketDoor = (conn: Conn): ChannelConnection => {
@@ -389,7 +440,12 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       let m = ch.members.get(conn.client);
       const fresh = !m;
       if (!m) {
-        m = { client: conn.client, ...(conn.actor !== undefined ? { actor: conn.actor } : {}), since: now() };
+        m = {
+          client: conn.client,
+          ...(conn.actor !== undefined ? { actor: conn.actor } : {}),
+          ...(conn.device !== undefined ? { device: conn.device } : {}),
+          since: now(),
+        };
         ch.members.set(conn.client, m);
       }
       m.conn = conn;
@@ -413,11 +469,18 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       client: conn.client,
       receive(frame) {
         if (conn.closed) return;
+        if (conn.expiresAt !== undefined && now() >= conn.expiresAt) {
+          kickConn(conn, "device token expired", conn.boundChannel);
+          return;
+        }
         if (!isRecord(frame)) return refuse("a frame is a JSON object with an op: join, leave or send");
-        const name = frame["channel"];
-        const problem = channelNameProblem(name);
-        if (problem) return refuse(problem, typeof name === "string" ? name : undefined);
-        const channel = name as string;
+        const rawName = frame["channel"] === undefined && conn.boundChannel !== undefined ? conn.boundChannel : frame["channel"];
+        const problem = channelNameProblem(rawName);
+        if (problem) return refuse(problem, typeof rawName === "string" ? rawName : undefined);
+        const channel = rawName as string;
+        if (conn.boundChannel !== undefined && channel !== conn.boundChannel) {
+          return refuse(`device token is scoped to channel "${conn.boundChannel}"`, channel);
+        }
         switch (frame["op"]) {
           case "join":
             return join(channel, frame["since"]);
@@ -431,7 +494,11 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
             const ch = channelOf(conn.app, channel, false);
             if (!ch || ch.members.get(conn.client)?.conn !== conn) return refuse("join the channel before sending to it", channel);
             try {
-              push(ch, socketSender(conn.actor, conn.client), { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), client: conn.client }, frame["messages"]);
+              const sender = conn.device !== undefined ? deviceSender(conn.device) : socketSender(conn.actor, conn.client);
+              const from: ChannelSender = conn.device !== undefined
+                ? { device: conn.device }
+                : { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), client: conn.client };
+              push(ch, sender, from, frame["messages"]);
             } catch (err) {
               if (!(err instanceof ChannelError)) throw err;
               refuse(err.message, channel);
@@ -484,6 +551,70 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       return socketDoor(conn);
     },
 
+    connectDevice(app, { channel, device, epoch, expiresAt, transport }) {
+      const problem = channelNameProblem(channel);
+      if (problem) throw new ChannelError(problem);
+      if (!device) throw new ChannelError("device id is required");
+      const appKey = channelAppKey(app);
+      const conn: Conn = {
+        client: `dev_${newClientId()}`,
+        device,
+        boundChannel: channel,
+        ...(epoch !== undefined ? { epoch } : {}),
+        expiresAt,
+        app: appKey,
+        transport,
+        channels: new Set(),
+        alive: true,
+        closed: false,
+      };
+      clients.set(conn.client, conn);
+      const door = socketDoor(conn);
+      if (now() >= expiresAt) {
+        kickConn(conn, "device token expired", channel);
+      } else {
+        // Auto-join the device to its single epoch-scoped channel.
+        door.receive({ op: "join", channel });
+      }
+      return door;
+    },
+
+    revoke(app, name, reason = "channel revoked") {
+      const appKey = channelAppKey(app);
+      const ch = channelOf(appKey, name, false);
+      if (!ch) return 0;
+      let count = 0;
+      for (const m of [...ch.members.values()]) {
+        const c = m.conn;
+        if (c) {
+          count++;
+          if (c.boundChannel === name) {
+            kickConn(c, reason, name);
+          } else {
+            deliver(c, { op: "error", channel: name, error: reason });
+            leave(ch, m);
+          }
+        } else {
+          leave(ch, m);
+        }
+      }
+      drop(ch);
+      return count;
+    },
+
+    revokeDevice(app, device, o = {}) {
+      const appKey = channelAppKey(app);
+      const reason = o.reason ?? "epoch rotated";
+      let count = 0;
+      for (const conn of [...clients.values()]) {
+        if (conn.app !== appKey || conn.device !== device) continue;
+        if (o.belowEpoch !== undefined && conn.epoch !== undefined && conn.epoch >= o.belowEpoch) continue;
+        count++;
+        kickConn(conn, reason, conn.boundChannel);
+      }
+      return count;
+    },
+
     send(app, from, name, messages) {
       const problem = channelNameProblem(name);
       if (problem) throw new ChannelError(problem);
@@ -511,6 +642,13 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
         ...(read.more ? { more: true as const } : {}),
         messages: read.items.map((e) => e.message),
         members: membersOf(ch),
+      };
+    },
+
+    onMessage(fn) {
+      messageListeners.add(fn);
+      return () => {
+        messageListeners.delete(fn);
       };
     },
 

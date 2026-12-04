@@ -46,6 +46,13 @@ import type { LocalText } from "./tasks.js";
 import type { AnswerSchema } from "./answer-schema.js";
 import type { AttachmentRule } from "./answer-files.js";
 import type { RunAttachment } from "../core.js";
+import {
+  accumulateActivity,
+  payScheduleBonusMsat,
+  payScheduleMaxMsat,
+  type PaySchedule,
+} from "./pay-schedule.js";
+export type { PaySchedule, PayScheduleInput, PayBreakdown } from "./pay-schedule.js";
 
 export const TASK_STATUSES = ["open", "settled", "expired", "cancelled", "disputed"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -232,6 +239,10 @@ export interface TaskType {
   /** What one accepted answer earns, in sats to the msat (§8.1); absent:
    *  unpaid. Stamped on a lease when it is taken. */
   paySats?: number;
+  /** Optional 3-part variable pay schedule (start/inspection + server-measured
+   *  active minutes + bonus on verdict: "ok"). When set, overrides fixed `paySats`
+   *  for lease stamping and worst-case budget reservation. */
+  paySchedule?: PaySchedule;
   /** How long an earning waits before it can be withdrawn, in hours. */
   holdHours: number;
   /** When an answer earns (`PAY_ON`): `"ok"`, only once a verdict says
@@ -316,6 +327,13 @@ export interface TaskRecord {
    *  `task/reply`'s `group` (a book's pages, a batch's ballots): staff read
    *  and review a group together, a worker reads theirs. */
   group?: string;
+  /** Monotonic session epoch, starting at 1 and incremented whenever a lease
+   *  hands off (skip) or expires so prior session tokens/channels are revoked. */
+  epoch?: number;
+  /** Number of prior attempts (skipped or expired leases) preserved across handoffs. */
+  attempts?: number;
+  /** Optional note left by the previous worker on handoff (`task/skip`). */
+  handoffNote?: string;
 }
 
 /** The most characters a task's `group` holds. */
@@ -416,6 +434,18 @@ export interface Lease {
   /** The files its answer carried (§5.6), saved under the task's run's
    *  artifacts; absent with none, and on a test instance (dropped). */
   attachments?: RunAttachment[];
+  /** Stamped 3-part pay schedule when taken on a `paySchedule` task type. */
+  paySchedule?: PaySchedule;
+  /** Server-measured active control time (ms) accumulated from verified channel heartbeats/commands. */
+  activeMs?: number;
+  /** Server timestamp (epoch ms) of the last verified heartbeat/command for this lease. */
+  lastActivityAt?: number;
+  /** Actual msat settled in the ledger for a `paySchedule` lease (start + time + bonus). */
+  settledPayMsat?: number;
+  /** Optional handoff note left by this worker when skipping. */
+  handoffNote?: string;
+  /** The task's session epoch when this lease was taken. */
+  epoch?: number;
 }
 
 /** A task that left `open`: what its run's wake needs. */
@@ -747,17 +777,23 @@ export interface TaskStore {
    *  last answer and a step comparator's decision). */
   undecided(limit: number): Promise<TaskRecord[]>;
   /** The lease, `worker`'s and live, becomes `skipped`; its task stays open
-   *  for someone else. False when the guard failed. */
-  skip(o: { lease: string; worker: string; reason?: string; now: number }): Promise<boolean>;
+   *  for someone else, rotating its epoch and preserving `handoffNote` and attempts. False when the guard failed. */
+  skip(o: { lease: string; worker: string; reason?: string; handoffNote?: string; now: number }): Promise<boolean>;
+  /** Records a server-verified activity heartbeat/command on an open lease,
+   *  accumulating active control time (ms) without trusting client timestamps. */
+  recordActivity(lease: string, at: number, gapMaxMs?: number): Promise<{ activeMs: number; lastActivityAt: number } | undefined>;
+  /** Updates the settled payout total (msat) recorded on a `paySchedule` lease. */
+  setSettledPay(lease: string, settledPayMsat: number): Promise<void>;
   /** Every open lease of `worker` (of `types`, when given) expires now, and
    *  its task is free again. How many. */
   release(o: { worker: string; types?: string[]; reason: string; now: number }): Promise<number>;
   /** The open task (by id) or the open tasks of a run become `cancelled`,
    *  their open leases expired. */
   cancel(which: { id: string } | { workflow: string; runId: string }, now: number): Promise<TaskSettled[]>;
-  /** Rule 8: open leases past their expiry become `expired`; open tasks
-   *  past due become `expired`, their open leases with them. */
-  sweep(now: number): Promise<{ leases: number; expired: TaskSettled[] }>;
+  /** Rule 8: open leases past their expiry become `expired` (rotating their
+   *  open task's epoch & attempt count); open tasks past due become `expired`,
+   *  their open leases with them. */
+  sweep(now: number): Promise<{ leases: number; expired: TaskSettled[]; expiredLeases?: Lease[] }>;
   /** §8.1: a submitted lease's earning was booked in the ledger. Once. */
   booked(lease: string, at: number): Promise<void>;
   /** Submitted leases with pay whose earning is not booked yet and that
@@ -853,8 +889,12 @@ export function settledOf(t: TaskRecord): TaskSettled {
   return { id: t.id, type: t.type, workflow: t.workflow, runId: t.runId, path: t.path, status: t.status as TaskSettled["status"] };
 }
 
-/** A type's pay as a lease stamps it: whole msat, or undefined when unpaid. */
-export function payMsatOf(t: Pick<TaskType, "paySats"> | undefined): number | undefined {
+/** A type's pay as a lease stamps it: whole msat (worst-case cap for a `paySchedule`), or undefined when unpaid. */
+export function payMsatOf(t: Pick<TaskType, "paySats" | "paySchedule"> | undefined): number | undefined {
+  if (t?.paySchedule) {
+    const msat = payScheduleMaxMsat(t.paySchedule);
+    return msat > 0 ? msat : undefined;
+  }
   const msat = t?.paySats ? Math.round(t.paySats * 1000) : 0;
   return msat > 0 ? msat : undefined;
 }
@@ -978,7 +1018,11 @@ export class MemoryTaskStore implements TaskStore {
 
   async recentLeases(worker: string, limit: number, o: { worked?: boolean } = {}): Promise<Lease[]> {
     return [...this.leases.values()]
-      .filter((l) => l.worker === worker && (!o.worked || l.status === "open" || l.status === "submitted"))
+      .filter(
+        (l) =>
+          l.worker === worker &&
+          (!o.worked || l.status === "open" || l.status === "submitted" || (l.paySchedule !== undefined && (l.settledPayMsat ?? 0) > 0)),
+      )
       .reverse()
       .sort((a, b) => b.taken - a.taken)
       .slice(0, Math.max(0, limit))
@@ -1015,10 +1059,20 @@ export class MemoryTaskStore implements TaskStore {
       if (l.status === "submitted") {
         r.answered++;
         r.workMs += Math.max(0, (l.closed ?? l.taken) - l.taken);
-        r.payMsat += l.payMsat ?? 0;
+        if (l.paySchedule) {
+          r.payMsat += l.settledPayMsat ?? 0;
+          const verdict = this.reviewRows.get(reviewKey(l.task, l.worker))?.verdict;
+          if (!verdict && l.paySchedule.bonusSats > 0) {
+            r.openPayMsat += payScheduleBonusMsat(l.paySchedule);
+          }
+        } else {
+          r.payMsat += l.payMsat ?? 0;
+        }
       } else if (l.status === "open" && l.expires > q.now) {
         r.open++;
         r.openPayMsat += l.payMsat ?? 0;
+      } else if ((l.status === "skipped" || l.status === "expired") && l.paySchedule && l.settledPayMsat) {
+        r.payMsat += l.settledPayMsat;
       }
     }
     return [...rows.values()];
@@ -1153,7 +1207,10 @@ export class MemoryTaskStore implements TaskStore {
     if (!t) return undefined;
     // A `retake` type's task taken again: the new lease takes the dead one's place.
     for (const [id, l] of this.leases) if (l.task === t.id && l.worker === o.worker) this.leases.delete(id);
-    return clone(this.lease_(o.id, t, o.worker, o.now));
+    const unsweptExpired = [...this.leases.values()].filter((l) => l.task === t.id && l.status === "open" && l.expires <= o.now).length;
+    const lease = this.lease_(o.id, t, o.worker, o.now);
+    if (unsweptExpired > 0) lease.epoch = (t.epoch ?? 1) + unsweptExpired;
+    return clone(lease);
   }
 
   /** A lease on `t` for `worker`, the type's pay stamped (§8.1) unless `unpaid`. */
@@ -1169,6 +1226,8 @@ export class MemoryTaskStore implements TaskStore {
       expires: now + kind.leaseSeconds * 1000,
       status: "open",
       ...(pay ? { payMsat: pay } : {}),
+      ...(!unpaid && kind.paySchedule ? { paySchedule: clone(kind.paySchedule) } : {}),
+      ...(t.epoch !== undefined ? { epoch: t.epoch } : {}),
     };
     this.leases.set(lease.id, lease);
     return lease;
@@ -1229,12 +1288,38 @@ export class MemoryTaskStore implements TaskStore {
     });
   }
 
-  async skip(o: { lease: string; worker: string; reason?: string; now: number }): Promise<boolean> {
+  async skip(o: { lease: string; worker: string; reason?: string; handoffNote?: string; now: number }): Promise<boolean> {
     const l = this.leases.get(o.lease);
     if (!l || l.worker !== o.worker || !live(l, o.now)) return false;
-    Object.assign(l, { status: "skipped", closed: o.now, ...(o.reason === undefined ? {} : { reason: o.reason }) });
+    Object.assign(l, {
+      status: "skipped",
+      closed: o.now,
+      ...(o.reason === undefined ? {} : { reason: o.reason }),
+      ...(o.handoffNote === undefined ? {} : { handoffNote: o.handoffNote }),
+    });
+    const t = this.tasks.get(l.task);
+    if (t && t.status === "open" && t.test === undefined && !t.standing) {
+      t.epoch = (t.epoch ?? 1) + 1;
+      t.attempts = (t.attempts ?? 0) + 1;
+      if (o.handoffNote !== undefined) t.handoffNote = o.handoffNote;
+    }
     this.closeInstances(o.now);
     return true;
+  }
+
+  async recordActivity(lease: string, at: number, gapMaxMs?: number): Promise<{ activeMs: number; lastActivityAt: number } | undefined> {
+    const l = this.leases.get(lease);
+    if (!l || l.status !== "open") return undefined;
+    const clamped = Math.max(l.taken, Math.min(at, l.expires));
+    const next = accumulateActivity(l.activeMs ?? 0, l.lastActivityAt, clamped, gapMaxMs);
+    l.activeMs = next.activeMs;
+    l.lastActivityAt = next.lastActivityAt;
+    return next;
+  }
+
+  async setSettledPay(lease: string, settledPayMsat: number): Promise<void> {
+    const l = this.leases.get(lease);
+    if (l) l.settledPayMsat = Math.max(0, Math.round(settledPayMsat));
   }
 
   async release(o: { worker: string; types?: string[]; reason: string; now: number }): Promise<number> {
@@ -1255,17 +1340,24 @@ export class MemoryTaskStore implements TaskStore {
     return hit.map((t) => this.close(t, "cancelled", now));
   }
 
-  async sweep(now: number): Promise<{ leases: number; expired: TaskSettled[] }> {
+  async sweep(now: number): Promise<{ leases: number; expired: TaskSettled[]; expiredLeases?: Lease[] }> {
     const expired = [...this.tasks.values()].filter((t) => t.status === "open" && t.test === undefined && !t.standing && t.due <= now).map((t) => this.close(t, "expired", now));
     let leases = 0;
+    const expiredLeases: Lease[] = [];
     for (const l of this.leases.values()) {
       if (l.status === "open" && l.expires <= now) {
         Object.assign(l, { status: "expired", closed: now });
+        const t = this.tasks.get(l.task);
+        if (t && t.status === "open" && t.test === undefined && !t.standing) {
+          t.epoch = (t.epoch ?? 1) + 1;
+          t.attempts = (t.attempts ?? 0) + 1;
+        }
         leases++;
+        expiredLeases.push(clone(l));
       }
     }
     this.closeInstances(now);
-    return { leases, expired };
+    return { leases, expired, ...(expiredLeases.length ? { expiredLeases } : {}) };
   }
 
   async booked(lease: string, at: number): Promise<void> {
@@ -1275,13 +1367,17 @@ export class MemoryTaskStore implements TaskStore {
 
   async unbooked(limit: number): Promise<Lease[]> {
     return [...this.leases.values()]
-      .filter(
-        (l) =>
+      .filter((l) => {
+        if (l.bookedAt !== undefined) return false;
+        if (l.paySchedule !== undefined) {
+          return l.status === "submitted" || l.status === "skipped" || l.status === "expired";
+        }
+        return (
           l.status === "submitted" &&
           l.payMsat !== undefined &&
-          l.bookedAt === undefined &&
-          earnsNow(this.kinds.get(l.type), this.reviewRows.get(reviewKey(l.task, l.worker))?.verdict, this.tasks.get(l.task)?.grade),
-      )
+          earnsNow(this.kinds.get(l.type), this.reviewRows.get(reviewKey(l.task, l.worker))?.verdict, this.tasks.get(l.task)?.grade)
+        );
+      })
       .sort((a, b) => (a.closed ?? 0) - (b.closed ?? 0))
       .slice(0, Math.max(0, limit))
       .map(clone);
@@ -1290,7 +1386,15 @@ export class MemoryTaskStore implements TaskStore {
   async pendingPay(worker: string): Promise<number> {
     let msat = 0;
     for (const l of this.leases.values()) {
-      if (l.worker !== worker || l.status !== "submitted" || l.payMsat === undefined || l.bookedAt !== undefined) continue;
+      if (l.worker !== worker || l.status !== "submitted") continue;
+      if (l.paySchedule) {
+        if (l.paySchedule.bonusSats <= 0) continue;
+        const verdict = this.reviewRows.get(reviewKey(l.task, l.worker))?.verdict;
+        if (verdict !== undefined || this.tasks.get(l.task)?.grade === "fail") continue;
+        msat += payScheduleBonusMsat(l.paySchedule);
+        continue;
+      }
+      if (l.payMsat === undefined || l.bookedAt !== undefined) continue;
       if (this.kinds.get(l.type)?.payOn !== "ok") continue;
       if (this.reviewRows.get(reviewKey(l.task, l.worker))?.verdict === "rejected" || this.tasks.get(l.task)?.grade === "fail") continue;
       msat += l.payMsat;

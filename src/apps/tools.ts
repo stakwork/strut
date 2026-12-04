@@ -123,6 +123,9 @@ const NOT_A_PAGES: Record<string, string> = {
   "channel/send": "a page sends with useChannel, over its host's socket (plans/app-channels.md); channel/send is for the app's own steps and workflows, which strut stamps as themselves",
   "channel/read": "a page reads with useChannel, over its host's socket (plans/app-channels.md); channel/read is for the app's own steps and workflows",
   "channel/derive": "a page that could derive a room's name could derive any room's: a gatekeeper step the app grants calls channel/derive and hands the name to the players it lets in (plans/app-channels.md §6)",
+  "channel/device-token": "a page cannot mint external device channel tokens: a workflow or gatekeeper step mints them",
+  "channel/revoke": "a page cannot revoke channels directly: a workflow or gatekeeper step revokes superseded epochs",
+  "livekit/token": "a page cannot mint LiveKit tokens directly: a workflow or gatekeeper step mints short-lived subscribe-only tokens",
 };
 
 /** Families this strut does not serve to an app yet, by work item. */
