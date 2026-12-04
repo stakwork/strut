@@ -71,6 +71,7 @@ describe("a journey's copy and the data root", () => {
   let root: string;
   let strut: Strut;
   let live: string;
+  let kit: Awaited<ReturnType<typeof kitForTests>>;
 
   const step = (type: string, where: string) => `import { z, defineStep } from "strut";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -87,11 +88,12 @@ export default defineStep({ type: "${type}", input: z.object({}), output: z.any(
     root = await mkdtemp(join(tmpdir(), "strut-guard-copy-"));
     live = join(root, "live");
     await mkdir(live, { recursive: true });
+    kit = await kitForTests();
     strut = await createStrut({
       workspace: new WorkspaceManager(join(root, "ws")),
       dataDir: join(root, "data"),
       store: new MemoryRunStore(),
-      kit: await kitForTests(),
+      kit,
       serveUi: false,
       enableChat: false,
       scheduler: false,
@@ -135,6 +137,8 @@ export default defineStep({ type: "${type}", input: z.object({}), output: z.any(
     apps: strut.apps,
     registry: () => strut.getRegistry(),
     request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+    // The copy builds its apps with the test kit, as the server does.
+    kit,
   });
   const open = async (app: string) =>
     openCopy(source(), {
