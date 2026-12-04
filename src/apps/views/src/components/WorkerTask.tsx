@@ -1292,12 +1292,12 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
   const fb = item.feedback;
   let badge: ReactNode;
   if (item.status === "open") badge = <Badge tone="accent">{w.inYourHand}</Badge>;
-  else if (fb?.kind === "practice") badge = <Badge tone={fb.passed ? "done" : "error"}>{fb.passed ? `✓ ${w.practicePassedBadge}` : `✗ ${w.practiceFailedBadge}`}</Badge>;
-  else if (item.review?.verdict === "rejected") badge = <Badge tone="error">{w.sentBack}</Badge>;
-  else if (fb?.kind === "check") badge = <Badge tone="error">✗ {w.missedCheckBadge}</Badge>;
+  else if (fb?.kind === "practice") badge = <Badge tone={fb.passed ? "done" : "warn"}>{fb.passed ? `✓ ${w.practicePassedBadge}` : `✗ ${w.practiceFailedBadge}`}</Badge>;
+  else if (item.review?.verdict === "rejected") badge = <Badge tone="warn">{w.sentBack}</Badge>;
+  else if (fb?.kind === "check") badge = <Badge tone="warn">✗ {w.missedCheckBadge}</Badge>;
   else if (item.pending) badge = <Badge>{w.held}</Badge>;
   else if (!e) badge = <Badge tone="done">{w.sent}</Badge>;
-  else if (e.takenBack) badge = <Badge tone="error">{w.notPaid}</Badge>;
+  else if (e.takenBack) badge = <Badge tone="warn">{w.notPaid}</Badge>;
   else if (e.releases > Date.now()) badge = <Badge>{w.heldClears(fmt.day(e.releases))}</Badge>;
   else badge = <Badge tone="done">{w.cleared}</Badge>;
 
@@ -1329,7 +1329,7 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
           {fbNote && fbNote !== fbExplain && <div className="text-muted-foreground whitespace-pre-line">{fbNote}</div>}
         </div>
       )}
-      {fix && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive" data-testid="history-fix">{w.toFix(fix.text)}</div>}
+      {fix && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-warning" data-testid="history-fix">{w.toFix(fix.text)}</div>}
       {item.reply && <ReplyLine item={item} reply={item.reply} quiet={fix?.fromReply} />}
     </li>
   );
@@ -1533,7 +1533,7 @@ function SentReply({ lease }: { lease: string }) {
   );
 }
 
-function Badge({ children, tone, ...rest }: { children: ReactNode; tone?: "accent" | "done" | "error"; "data-testid"?: string }) {
+function Badge({ children, tone, ...rest }: { children: ReactNode; tone?: "accent" | "done" | "warn" | "error"; "data-testid"?: string }) {
   return (
     <span
       {...rest}
@@ -1542,6 +1542,7 @@ function Badge({ children, tone, ...rest }: { children: ReactNode; tone?: "accen
         !tone && "text-muted-foreground",
         tone === "accent" && cn("text-foreground", ACCENT_EDGE, ACCENT_TINT),
         tone === "done" && "border-success/35 bg-success/10 text-success",
+        tone === "warn" && "border-warning/35 bg-warning/10 text-warning",
         tone === "error" && "border-destructive/35 bg-destructive/10 text-destructive",
       )}
     >
@@ -1562,7 +1563,7 @@ function BackBar({ onBack }: { onBack: () => void }) {
 
 /** A whole screen between tasks: a mark, a heading, a line, and what to do
  *  in the bar at the bottom. */
-function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon: ReactNode; heading: string; text?: ReactNode; bar?: ReactNode; tone?: "accent" | "done" | "error"; children?: ReactNode }) {
+function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon: ReactNode; heading: string; text?: ReactNode; bar?: ReactNode; tone?: "accent" | "done" | "warn" | "error"; children?: ReactNode }) {
   return (
     <div className="flex flex-1 flex-col" role={tone === "error" ? "alert" : "status"}>
       <div className="relative flex flex-1 flex-col items-center justify-center gap-3 px-1 py-10 text-center">
@@ -1571,6 +1572,7 @@ function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon:
             "relative grid size-22 place-items-center rounded-[26px] border [&_svg]:size-10",
             tone === "accent" && cn("text-foreground", ACCENT_EDGE, ACCENT_TINT),
             tone === "done" && "border-transparent bg-success text-background",
+            tone === "warn" && "border-warning/35 bg-warning/10 text-warning",
             tone === "error" && "border-destructive/35 bg-destructive/10 text-destructive",
           )}
         >
@@ -1871,7 +1873,7 @@ function PracticeResultScreen({
   const expectedSummary = expectedRows.length === 0 ? formatExpectedSummary(fb?.expected, w) : undefined;
   const rubricFallback = !expectedRows.length && !expectedSummary && sent.hasAttachments ? localText(sent.typeIntro, locale) : undefined;
 
-  const tone: "done" | "error" | "accent" = pending ? "accent" : passed ? "done" : "error";
+  const tone: "done" | "warn" | "accent" = pending ? "accent" : passed ? "done" : "warn";
   const icon = pending ? (
     <Clock className="size-10" />
   ) : passed ? (
