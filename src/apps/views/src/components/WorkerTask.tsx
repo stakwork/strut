@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Info, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
   appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
   type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { ACCENT_BUTTON, ACCENT_EDGE, ACCENT_FILL, ACCENT_LINE, ACCENT_TINT, TaskForm } from "./TaskForm";
 import { errorText } from "../lib/format";
@@ -115,6 +116,35 @@ export function PayPill({ msat, unit, earned = false, big = false, currency, cla
     >
       <Zap className="shrink-0 fill-current" /> {label}
     </span>
+  );
+}
+
+/** A subtle info icon that explains what a task pays per unit when tapped or clicked. */
+export function PayInfo({ msat, unit, currency, className }: { msat: number; unit?: LocalText; currency?: string; className?: string }) {
+  const w = useWorkerWords();
+  const fmt = useFormats();
+  const rate = useWorker().data?.rate;
+  const text = w.payPerUnit(satsWithFiat(msat, rate, fmt, currency), localText(unit, fmt.locale)?.trim() || w.defaultPayUnit);
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={w.payInfoLabel}
+          title={text}
+          data-testid="pay-info"
+          className={cn(
+            "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            className,
+          )}
+        >
+          <Info className="size-4" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-auto max-w-64 px-3 py-2 text-[13px]" data-testid="pay-info-content">
+        {text}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -343,8 +373,10 @@ export function WorkerTask({ task, submit, skip, label, banner, hidePay = false,
     <div className={cn("flex flex-1 flex-col gap-5", className)} data-testid="worker-task">
       <div className="flex flex-col gap-2.5">
         {banner}
-        <h2 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.02em] text-balance">{ask ?? w.aTask}</h2>
-        {!hidePay && task.payMsat > 0 && <PayPill msat={task.payMsat} unit={task.payUnit} big className="mt-1" />}
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.02em] text-balance">{ask ?? w.aTask}</h2>
+          {!hidePay && task.payMsat > 0 && <PayInfo msat={task.payMsat} unit={task.payUnit} className="mt-0.5" />}
+        </div>
         {fields.length > 0 && (
           <dl className="mt-1 w-full max-w-full min-w-0 grid grid-cols-1 gap-y-2.5 sm:grid-cols-[minmax(auto,max-content)_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-2 rounded-2xl border bg-card px-4 py-3 text-sm">
             {fields.map(([k, v]) => (
@@ -1001,8 +1033,6 @@ function WalletCard({ info }: { info: WorkerInfo }) {
   const [note, setNote] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const free = info.balance.withdrawableMsat;
-  // Held in its hold, or (a type that pays on OK) not yet booked: both still being checked.
-  const review = info.balance.heldMsat + (info.pendingMsat ?? 0);
   const fiat = fiatOfMsat(free, rate);
   const state = withdrawState(free, info.payout);
   const sending = status === "sending";
@@ -1024,13 +1054,12 @@ function WalletCard({ info }: { info: WorkerInfo }) {
     }
   };
   // Under a cent the fiat reads "≈ US$0.00": no figure at all says more.
-  const under = [fiat !== undefined && fiat >= 0.005 ? `≈ ${fiatText(fiat, undefined, fmt.locale)}` : "", review > 0 ? w.inReview(fmt.sats(review)) : ""].filter(Boolean).join(" · ");
+  const under = fiat !== undefined && fiat >= 0.005 ? `≈ ${fiatText(fiat, undefined, fmt.locale)}` : "";
   return (
     <div className="overflow-hidden rounded-2xl border bg-card" data-testid="wallet">
       <div className="flex flex-col gap-2.5 px-4 pt-4 pb-3.5">
-        <div className="flex items-end gap-3">
+        <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] text-muted-foreground">{w.balance}</div>
             <div className="text-[28px] leading-tight font-bold tracking-tight tabular-nums">{fmt.sats(free)}</div>
             {under && <div className="text-[13px] text-muted-foreground tabular-nums">{under}</div>}
           </div>
@@ -1098,7 +1127,6 @@ const LEVEL_STEPS = 5;
  */
 function LevelStrip({ xp, pendingMsat }: { xp: NonNullable<WorkerInfo["xp"]>; pendingMsat?: number }) {
   const w = useWorkerWords();
-  const fmt = useFormats();
   const to = xp.toSats;
   const pendingSats = Math.floor((pendingMsat ?? 0) / 1000);
   const shareOf = (sats: number) => (to === undefined ? 1 : Math.min(1, Math.max(0, (sats - xp.fromSats) / (to - xp.fromSats))));
@@ -1110,11 +1138,11 @@ function LevelStrip({ xp, pendingMsat }: { xp: NonNullable<WorkerInfo["xp"]>; pe
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap justify-between gap-x-3 text-[13px]">
           <span className="font-semibold">{w.level(xp.level)}</span>
-          <span className="text-muted-foreground tabular-nums">{to === undefined ? w.topLevel : `${w.xp(fmt.number(to - xp.sats))} ${w.toLevel(xp.level + 1)}`}</span>
+          {to === undefined && <span className="text-muted-foreground">{w.topLevel}</span>}
         </div>
         <div
           role="progressbar"
-          aria-label={to === undefined ? w.topLevel : w.toLevel(xp.level + 1)}
+          aria-label={to === undefined ? w.topLevel : w.level(xp.level)}
           aria-valuemin={xp.fromSats}
           aria-valuemax={to ?? xp.sats}
           aria-valuenow={xp.sats}
@@ -1242,40 +1270,51 @@ function TypeRow({
           : w.noneNow;
   const ready = !blocked && !locked && waiting > 0;
   return (
-    <button
-      type="button"
-      onClick={onStart}
-      disabled={blocked || locked}
-      className="flex w-full items-center gap-3 rounded-2xl border bg-card p-4 text-left shadow-sm active:bg-muted/60 disabled:opacity-55"
-    >
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</span>
-          {step && (
-            <Badge
-              tone={step.tone === "done" ? "done" : step.tone === "accent" ? "accent" : undefined}
-              data-testid="type-step-badge"
-            >
-              {step.tone === "locked" && <Lock className="mr-1 size-3 shrink-0" />}
-              {step.label}
-            </Badge>
+    <div className={cn("flex w-full items-center rounded-2xl border bg-card shadow-sm", (blocked || locked) && "opacity-55")}>
+      <button
+        type="button"
+        onClick={onStart}
+        disabled={blocked || locked}
+        className="flex min-w-0 flex-1 items-center gap-3 p-4 text-left active:bg-muted/60"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</span>
+            {step && (
+              <Badge
+                tone={step.tone === "done" ? "done" : step.tone === "accent" ? "accent" : undefined}
+                data-testid="type-step-badge"
+              >
+                {step.tone === "locked" && <Lock className="mr-1 size-3 shrink-0" />}
+                {step.label}
+              </Badge>
+            )}
+          </div>
+          {now && (
+            <div className="mt-1">
+              <span className={cn("text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>
+            </div>
           )}
         </div>
-        {(now || type.payMsat > 0) && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            {type.payMsat > 0 && <PayPill msat={type.payMsat} unit={type.payUnit} />}
-            {now && <span className={cn("text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>}
-          </div>
+      </button>
+      {type.payMsat > 0 && <PayInfo msat={type.payMsat} unit={type.payUnit} />}
+      <button
+        type="button"
+        onClick={onStart}
+        disabled={blocked || locked}
+        aria-hidden
+        tabIndex={-1}
+        className="flex items-center self-stretch pr-4 pl-2 text-muted-foreground"
+      >
+        {locked ? (
+          <Lock className="size-4 shrink-0" />
+        ) : app ? (
+          <ArrowUpRight className="size-4 shrink-0" />
+        ) : (
+          <ChevronRight className="size-4 shrink-0" />
         )}
-      </div>
-      {locked ? (
-        <Lock className="size-4 shrink-0 text-muted-foreground" />
-      ) : app ? (
-        <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
-      ) : (
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-      )}
-    </button>
+      </button>
+    </div>
   );
 }
 
