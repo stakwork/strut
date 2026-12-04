@@ -192,8 +192,8 @@ const STYLE = `
 body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 24rem; min-height: 100vh; margin: 0 auto; padding: 3.5rem 1rem 0; display: flex; flex-direction: column; gap: 1rem; }
 .lang { position: absolute; top: 0.75rem; right: 0.75rem; display: flex; gap: 0.25rem; font-size: 0.8rem; }
-.lang button { font: inherit; color: var(--muted); background: none; border: 0; padding: 0.2rem 0.4rem; border-radius: 0.4rem; cursor: pointer; }
-.lang button[aria-pressed="true"] { color: var(--fg); font-weight: 700; }
+.lang button, .lang a { font: inherit; color: var(--muted); background: none; border: 0; padding: 0.2rem 0.4rem; border-radius: 0.4rem; cursor: pointer; text-decoration: none; }
+.lang button[aria-pressed="true"], .lang a[aria-current="true"] { color: var(--fg); font-weight: 700; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08); text-align: center; padding: 28px 22px 22px; overflow: hidden; }
 .avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; line-height: 64px; }
 .eyebrow { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
@@ -235,6 +235,8 @@ const en = {
   scan: "Scan with your phone",
   qr: "A QR code of this invite's link",
   bad: "This link has no invite in it. Ask whoever sent it for a new one.",
+  expired: "Invite link expired",
+  expiredHint: "This invite link is no longer valid. Ask whoever sent it for a new one.",
   language: "Language",
   copyInvite: "Copy invite",
   pasteHint: "Then open Peel and paste it at Join with an invite.",
@@ -259,6 +261,8 @@ const es: JoinWords = {
   scan: "Escanea el código con tu teléfono",
   qr: "Un código QR del enlace de esta invitación",
   bad: "Este enlace no tiene ninguna invitación. Pídele uno nuevo a quien te lo envió.",
+  expired: "Enlace de invitación vencido",
+  expiredHint: "Este enlace de invitación ya no es válido. Pídele uno nuevo a quien te lo envió.",
   language: "Idioma",
   copyInvite: "Copiar invitación",
   pasteHint: "Luego abre Peel y pégala en Unirme con una invitación.",
@@ -340,6 +344,56 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 
 /** The page in English, for a server with no name. */
 export const JOIN_PAGE = joinPage();
+
+/** The page for an expired, cancelled or unknown invite link (`GET /public/i/:code`):
+ *  matches `joinPage`'s invitation card, with no script (language switches by link). */
+export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
+  const w = JOIN_WORDS[lang];
+  const n = name?.trim();
+  const initial = n ? escape([...n][0]!.toUpperCase()) : "✉";
+  const link = (l: JoinLang, label: string) =>
+    `<a href="?lang=${l}"${l === lang ? ' aria-current="true"' : ""}>${label}</a>`;
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>${w.expired}</title>
+<style>${STYLE}</style>
+</head>
+<body>
+<div class="lang" role="group" aria-label="${w.language}">${link("en", "English")} · ${link("es", "Español")}</div>
+<main>
+<div id="card" class="card">
+<div class="avatar" aria-hidden="true">${initial}</div>
+<div class="eyebrow">${w.invite}</div>
+<h1>${w.expired}</h1>
+<p class="muted">${w.expiredHint}</p>
+<div class="perf"></div>
+<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>
+</div>
+</main>
+</body>
+</html>
+`;
+}
+
+/** Headers for `joinExpiredPage`: never cached, no script, language varies on Accept-Language and cookie. */
+export const JOIN_EXPIRED_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  vary: "accept-language, cookie",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "content-security-policy": [
+    "default-src 'none'",
+    "style-src 'unsafe-inline'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; "),
+});
 
 /** The page's headers: its own inline script alone (by hash) and the QR
  *  library beside it; the one request it makes, GitHub's release lookup.
