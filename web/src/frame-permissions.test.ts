@@ -10,9 +10,13 @@ describe("an app's frame", () => {
   const SANDBOX = "allow-scripts allow-downloads allow-forms allow-pointer-lock allow-orientation-lock";
   const ALLOW = "microphone; clipboard-write; fullscreen; gamepad; screen-wake-lock";
 
-  it("knows exactly the names a manifest may list, and grants something for the declared three alone", () => {
+  it("knows exactly the names a manifest may list, and grants the frame something for motion, the camera and geolocation alone", () => {
     assert.deepEqual(Object.keys(FRAME_GRANTS), [...APP_PERMISSIONS]);
-    assert.deepEqual(Object.keys(FRAME_GRANTS).filter((p) => FRAME_GRANTS[p]!.length), [...DECLARED_PERMISSIONS]);
+    assert.deepEqual(Object.keys(FRAME_GRANTS).filter((p) => FRAME_GRANTS[p]!.length), ["motion", "camera", "geolocation"]);
+    // Live video is drawn by the host over the frame: declared, and nothing in the frame.
+    assert.ok((DECLARED_PERMISSIONS as readonly string[]).includes("live-video"));
+    assert.deepEqual(frameAttributes(["live-video"]), frameAttributes());
+    assert.deepEqual(mcpPermissions(["live-video"]), mcpPermissions());
   });
 
   it("every app gets the same frame, a game's features included — the string Hive and Peel copy", () => {
