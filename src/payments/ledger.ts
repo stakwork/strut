@@ -521,13 +521,14 @@ export interface PayDailyRow {
   takenBackMsat: number;
 }
 
-// ── Extra pay ───────────────────────────────────────────────────────────
+// ── Adjustments ────────────────────────────────────────────────────────
 
-/** Extra pay: sats given to a worker beside their answers' pay, of a `kind`
- *  ("bonus" for now). Append-only and paid at once (no hold, no take-back):
+/** An adjustment: sats given to a worker beside their answers' pay, for a
+ *  `kind` of reason ("bonus" by default). Positive, append-only and paid at
+ *  once (no hold, no take-back):
  *  it raises the payee's `accepted` and the day's `msat` (not `answers`), so
  *  the balance, XP, withdrawals and the daily totals count it. */
-export interface ExtraPay {
+export interface Adjustment {
   /** Unique: the same key again writes nothing. */
   key: string;
   worker: string;
@@ -544,7 +545,7 @@ export interface ExtraPay {
   ref?: string;
 }
 
-export interface ExtraPayTotal {
+export interface AdjustmentTotal {
   type: string;
   kind: string;
   msat: number;
@@ -869,12 +870,12 @@ export interface LedgerStore {
    *  no longer owed (`payees.out`). */
   owedToWorkers(o?: { now?: number }): Promise<WorkersOwed>;
 
-  /** Writes extra pay with the payee's `accepted` and the day's `msat`, in
+  /** Writes an adjustment with the payee's `accepted` and the day's `msat`, in
    *  one transaction; the same `key` again writes nothing and answers the
    *  first (`existing`). */
-  extraPay(input: ExtraPay): Promise<{ row: ExtraPay; existing: boolean }>;
-  /** Extra pay given at or after `since`, by type and kind. */
-  extraPayTotals(q?: { types?: readonly string[]; since?: number }): Promise<ExtraPayTotal[]>;
+  adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }>;
+  /** Adjustments given at or after `since`, by type and kind. */
+  adjustmentTotals(q?: { types?: readonly string[]; since?: number }): Promise<AdjustmentTotal[]>;
 
   // Payouts (plans/human-steps.md §8.2).
   /** The payout's reserve, one transaction committed with
@@ -1022,8 +1023,8 @@ export function earningOf(input: PayInput): Earning {
   };
 }
 
-/** An `extraPay(…)` input checked, as the row it writes. */
-export function extraPayOf(input: ExtraPay): ExtraPay {
+/** An `adjust(…)` input checked, as the row it writes. */
+export function adjustmentOf(input: Adjustment): Adjustment {
   for (const k of ["key", "worker", "kind", "type"] as const) {
     if (typeof input[k] !== "string" || !input[k]) throw new RangeError(`${k} is required`);
   }

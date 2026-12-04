@@ -135,7 +135,7 @@ export function App({ session = null }: { session?: PageSession | null } = {}) {
   const [page] = useState(() => pickPage(location.search, session, servedBox()));
   if (page.kind === "store") return <Store />;
   if (page.kind === "unserved") return <Unserved />;
-  if (page.kind === "app") return <SoloApp app={page.app} input={page.input} visitor={page.visitor} {...(page.from ? { from: page.from } : {})} {...(page.theme ? { theme: page.theme } : {})} />;
+  if (page.kind === "app") return <SoloApp app={page.app} input={page.input} visitor={page.visitor} {...(page.from ? { from: page.from } : {})} {...(page.theme ? { theme: page.theme } : {})} {...(page.noAccount ? { noAccount: true } : {})} />;
   if (page.kind === "refused") return <Refused message={page.message} />;
   if (page.kind === "artifact") {
     return isServedFilePath(page.artifact)

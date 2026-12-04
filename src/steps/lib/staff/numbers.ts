@@ -8,7 +8,7 @@ export default defineStep({
   type: "staff/numbers",
   effect: "read",
   description:
-    "Each task type's (one with `type`) spend against its limits, and per worker in the last `days` (7 by default) answered, minutes, per hour and sats earned (GET /tasks/numbers); spentSats includes extra pay, bonusSats how much of it was bonuses. Answers { types }. Only the box's Workers app (an installed package's admin app), shown to an admin.",
+    "Each task type's (one with `type`) spend against its limits, and per worker in the last `days` (7 by default) answered, minutes, per hour and sats earned (GET /tasks/numbers); spentSats includes adjustments, adjustmentSats how much of it they were. Answers { types }. Only the box's Workers app (an installed package's admin app), shown to an admin.",
   input: z.object({ type: z.string().optional(), days: z.number().int().min(1).max(90).optional() }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

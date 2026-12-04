@@ -9,5 +9,5 @@ import { WorkerPage } from "strut/views";
 // and TaskForm. Its words are WorkerPage's own, in the worker's language
 // (plans/i18n.md): no title or intro here, which would be English alone.
 export default function App() {
-  return <WorkerPage everyApp />;
+  return <WorkerPage everyApp header={false} />;
 }

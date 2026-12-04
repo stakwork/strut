@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
-import { connectAppHost, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
+import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
 import { appToolInput, namesApp, peerAppLink } from "../app-links";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
@@ -117,6 +117,9 @@ export function AppHost(props: {
    *  the framing host's): handed to the app so it can give a link to paste
    *  (../app-host `page`). None: it gives none. */
   page?: string;
+  /** The host client asked to suppress the visitor's account overlay widget
+   *  (`?account=none`). */
+  noAccount?: boolean;
 }) {
   const app = props.app;
   const from = app.from;
@@ -231,10 +234,17 @@ export function AppHost(props: {
         const wallet = nativeWalletOf(window)
           ? nativeWalletApp({ app, title, request: info?.wallet, seller: sellerOf(from) })
           : undefined;
-        // No widget over an app of this server whose version declares none
-        // (`account: { style: none }`): it draws its own. Another server's
-        // app declares nothing this host honours, so it always gets one.
-        const placement = visitor && (from || drawsAccount(info?.account)) ? createPlacementController(initialState(info?.account)) : undefined;
+        // No widget when the host suppresses it (`?account=none` or native
+        // `host_capability` `account: false`), or over an app of this server
+        // whose version declares none (`account: { style: none }`). Another
+        // server's app declares nothing this host honours, though the host
+        // itself may still suppress it.
+        const host = visitor ? await hostWallet(window) : undefined;
+        if (cancelled) return;
+        const hostSuppressed = !!props.noAccount || host?.cap.account === false;
+        const placement = visitor && drawsAccount(info?.account, { hostSuppressed, remote: !!from })
+          ? createPlacementController(initialState(info?.account))
+          : undefined;
         if (placement) disposePlacement = () => placement.dispose();
         const resolvedBrand = await brand;
         if (cancelled) return;

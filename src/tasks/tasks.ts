@@ -85,7 +85,7 @@ import type { TaskDb } from "./db.js";
 import type { RunFile } from "../runs.js";
 import type { RunAttachment } from "../core.js";
 import { generateRunId } from "../store.js";
-import { ZERO_BALANCE, type Earning, type ExtraPay, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
+import { ZERO_BALANCE, type Earning, type Adjustment, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
 import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
 import {
@@ -150,7 +150,7 @@ import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant,
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
 export type { CopiesRule, GradeResult, GradeRule, GroupStatus, NonStaffGroupStatus, OnGroupSubmitRule, Lease, PayOn, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
-export type { ExtraPay, PayeeBalance } from "../payments/ledger.js";
+export type { Adjustment, PayeeBalance } from "../payments/ledger.js";
 export type { AttachmentRule } from "./answer-files.js";
 export type { Standing } from "./task-tests.js";
 export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, NON_STAFF_GROUP_STATUSES, PAY_ON, TASK_STATUSES, VERDICTS } from "./task-store.js";
@@ -839,9 +839,9 @@ export function percentiles(xs: readonly number[]): Percentiles | undefined {
   return { p50: at(0.5), p90: at(0.9) };
 }
 
-/** Extra pay on an approval: a whole percentage (1 to 1000) of the pay of
- *  the answers it marks ok, or sats once per worker. */
-export type ExtraRule = { percent: number } | { sats: number };
+/** An adjustment on an approval: a whole percentage (1 to 1000) of the pay
+ *  of the answers it marks ok, or sats once per worker. */
+export type AdjustmentRule = { percent: number } | { sats: number };
 
 /** A type's numbers (`numbers`): what it has paid in all (`spentSats`,
  *  answered, and `workingSats` on the leases being worked) against its
@@ -854,10 +854,10 @@ export interface TypeNumbers {
   paySats?: number;
   payUnit?: LocalText;
   limits?: LimitRule;
-  /** Answers' pay and extra pay, in all. */
+  /** Answers' pay and adjustments, in all. */
   spentSats: number;
-  /** Of which extra pay of kind "bonus". */
-  bonusSats: number;
+  /** Of which adjustments. */
+  adjustmentSats: number;
   workingSats: number;
   days: number;
   answered: number;
@@ -1047,13 +1047,13 @@ export interface TasksService {
    *  stays. At most `TASK_LIST_MAX` tasks a call: `more` when there may be
    *  others. A person's act (`POST /tasks/groups/review`); never on a
    *  capability. */
-  /** With `ok`, `extra` pays each worker whose answers it marks a bonus
-   *  (`extraWhy` its note for staff), counted under one task type; `key`
-   *  makes a retry pay it once. */
-  reviewGroup(o: { group: string; type?: string; verdict: Verdict; why?: string; by?: string; extra?: ExtraRule; extraWhy?: string; key?: string }): Promise<{ reviewed: number; more: boolean; extra?: Array<{ worker: string; msat: number }> }>;
-  /** Extra pay with no approval: `sats` to `worker`, counted under `type`,
-   *  paid at once. A person's act (`POST /tasks/extra-pay`). */
-  payExtra(o: { worker: string; type: string; sats: number; kind?: string; why?: string; key?: string; by?: string }): Promise<{ extra: ExtraPay }>;
+  /** With `ok`, `adjustment` pays each worker whose answers it marks an
+   *  adjustment of kind "bonus" (`adjustmentWhy` its note for staff),
+   *  counted under one task type; `key` makes a retry pay it once. */
+  reviewGroup(o: { group: string; type?: string; verdict: Verdict; why?: string; by?: string; adjustment?: AdjustmentRule; adjustmentWhy?: string; key?: string }): Promise<{ reviewed: number; more: boolean; adjustments?: Array<{ worker: string; msat: number }> }>;
+  /** An adjustment with no approval: `sats` to `worker`, counted under
+   *  `type`, paid at once. A person's act (`POST /tasks/adjustments`). */
+  adjust(o: { worker: string; type: string; sats: number; kind?: string; why?: string; key?: string; by?: string }): Promise<{ adjustment: Adjustment }>;
   /** A group's status, `open` or `done`, kept with who set it, when and
    *  why beside every change before; answers the group as it now stands.
    *  A person's act (`POST /tasks/groups/status`); never on a capability. */
@@ -1483,18 +1483,18 @@ export function createTasks(deps: TasksDeps): TasksService {
     const budgeted = kinds.filter((k) => k.limits?.budgetSats !== undefined && k.paySats);
     if (budgeted.length) {
       const names = budgeted.map((k) => k.name);
-      const [all, extra] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), extraTotals(names)]);
+      const [all, adjusted] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), adjustmentTotals(names)]);
       for (const k of budgeted) {
-        const spent = [...all, ...extra].filter((x) => x.type === k.name).reduce((n, x) => n + ("msat" in x ? x.msat : x.payMsat + x.openPayMsat), 0);
+        const spent = [...all, ...adjusted].filter((x) => x.type === k.name).reduce((n, x) => n + ("msat" in x ? x.msat : x.payMsat + x.openPayMsat), 0);
         if (spent + Math.round(k.paySats! * 1000) > Math.round(k.limits!.budgetSats! * 1000)) out.set(k.name, `${plainText(k.title) ?? k.name} has used its budget: there is no more of this work`);
       }
     }
     return out;
   };
-  /** The ledger's extra pay by type and kind; none without a ledger. */
-  const extraTotals = async (types: string[]) => {
+  /** The ledger's adjustments by type and kind; none without a ledger. */
+  const adjustmentTotals = async (types: string[]) => {
     const ledger = await deps.ledgerIfAny?.();
-    return ledger ? ledger.extraPayTotals({ types }) : [];
+    return ledger ? ledger.adjustmentTotals({ types }) : [];
   };
   /** §7.2 step 2, §7.5: the types `w` may be served now — `qualifying` (tests
    *  alone, oldest grant first) and `open` (real tasks) — with the standing
@@ -2737,11 +2737,12 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (q.type !== undefined && !kinds.length) throw new TaskError("unknown_type", `no task type ${q.type} here`);
       if (!s || !kinds.length) return [];
       const names = kinds.map((k) => k.name);
-      const [all, recent, extra] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), s.tasks.totals({ types: names, since: at - days * DAY_MS, now: at }), extraTotals(names)]);
+      const [all, recent, adjusted] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), s.tasks.totals({ types: names, since: at - days * DAY_MS, now: at }), adjustmentTotals(names)]);
       const sats = (msat: number) => Math.round(msat) / 1000;
       return kinds.map((k): TypeNumbers => {
         const mine = recent.filter((r) => r.type === k.name && r.answered > 0);
         const ofAll = all.filter((r) => r.type === k.name);
+        const adjustmentMsat = adjusted.filter((x) => x.type === k.name).reduce((n, x) => n + x.msat, 0);
         return {
           type: k.name,
           ...(k.title ? { title: k.title } : {}),
@@ -2750,8 +2751,8 @@ export function createTasks(deps: TasksDeps): TasksService {
           ...(k.paySats ? { paySats: k.paySats } : {}),
           ...(k.payUnit ? { payUnit: k.payUnit } : {}),
           ...(k.limits ? { limits: k.limits } : {}),
-          spentSats: sats(ofAll.reduce((n, r) => n + r.payMsat, 0) + extra.filter((x) => x.type === k.name).reduce((n, x) => n + x.msat, 0)),
-          bonusSats: sats(extra.filter((x) => x.type === k.name && x.kind === "bonus").reduce((n, x) => n + x.msat, 0)),
+          spentSats: sats(ofAll.reduce((n, r) => n + r.payMsat, 0) + adjustmentMsat),
+          adjustmentSats: sats(adjustmentMsat),
           workingSats: sats(ofAll.reduce((n, r) => n + r.openPayMsat, 0)),
           days,
           answered: mine.reduce((n, r) => n + r.answered, 0),
@@ -2936,8 +2937,8 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (o.type !== undefined && typeof o.type !== "string") throw new TaskError("bad_request", "type is a task type's name");
     if (!VERDICTS.includes(o.verdict)) throw new TaskError("bad_request", `verdict is ${VERDICTS.join(" or ")}`);
     if (o.verdict === "rejected" && !(typeof o.why === "string" && o.why.trim())) throw new TaskError("bad_request", "a rejection says why");
-    const rule = o.extra === undefined ? undefined : extraRuleOf(o.extra);
-    if (rule && o.verdict !== "ok") throw new TaskError("bad_request", "extra pay comes with ok, never with a rejection");
+    const rule = o.adjustment === undefined ? undefined : adjustmentRuleOf(o.adjustment);
+    if (rule && o.verdict !== "ok") throw new TaskError("bad_request", "an adjustment comes with ok, never with a rejection");
     const s = await storesIfAny();
     if (!s) return { reviewed: 0, more: false };
     const tasks = await s.tasks.list({ group, ...(o.type ? { type: o.type } : {}), review: "none", limit: TASK_LIST_MAX });
@@ -2950,17 +2951,17 @@ export function createTasks(deps: TasksDeps): TasksService {
       const answers = answersOf(leases.filter((l) => l.task === t.id));
       for (const l of answers) if (!given.has(`${t.id}\0${l.worker}`)) marks.push({ task: t.id, lease: l, several: answers.length > 1 });
     }
-    // Extra pay per worker, from the answers this call marks alone.
-    const extra = new Map<string, number>();
+    // An adjustment per worker, from the answers this call marks alone.
+    const adjustments = new Map<string, number>();
     const types = [...new Set(marks.map((m) => m.lease.type))];
     if (rule && marks.length) {
-      if (types.length > 1) throw new TaskError("bad_request", `extra pay counts under one task type, and these answers are of ${types.join(", ")}: say which (type)`);
-      if (!deps.ledger) throw new TaskError("bad_request", "extra pay is paid from this server's ledger, and it has none");
-      for (const m of marks) extra.set(m.lease.worker, (extra.get(m.lease.worker) ?? 0) + (m.lease.payMsat ?? 0));
-      for (const [w, pay] of extra) {
+      if (types.length > 1) throw new TaskError("bad_request", `an adjustment counts under one task type, and these answers are of ${types.join(", ")}: say which (type)`);
+      if (!deps.ledger) throw new TaskError("bad_request", "an adjustment is paid from this server's ledger, and it has none");
+      for (const m of marks) adjustments.set(m.lease.worker, (adjustments.get(m.lease.worker) ?? 0) + (m.lease.payMsat ?? 0));
+      for (const [w, pay] of adjustments) {
         const msat = "percent" in rule ? Math.round((pay * rule.percent) / 100) : Math.round(rule.sats * 1000);
-        if (msat > PAY_SATS_MAX * 1000) throw new TaskError("bad_request", `${w}'s extra pay would be ${msat / 1000} sats: at most ${PAY_SATS_MAX}`);
-        extra.set(w, msat);
+        if (msat > PAY_SATS_MAX * 1000) throw new TaskError("bad_request", `${w}'s adjustment would be ${msat / 1000} sats: at most ${PAY_SATS_MAX}`);
+        adjustments.set(w, msat);
       }
     }
     for (const m of marks) {
@@ -2969,33 +2970,33 @@ export function createTasks(deps: TasksDeps): TasksService {
     const out = { reviewed: marks.length, more: tasks.length >= TASK_LIST_MAX };
     if (!rule) return out;
     const key = o.key === undefined ? randomId() : need("key", o.key);
-    const why = o.extraWhy === undefined ? undefined : text("extraWhy", o.extraWhy).trim();
+    const why = o.adjustmentWhy === undefined ? undefined : text("adjustmentWhy", o.adjustmentWhy).trim();
     const paid: Array<{ worker: string; msat: number }> = [];
-    for (const [worker, msat] of extra) {
+    for (const [worker, msat] of adjustments) {
       if (msat <= 0) continue;
-      await payOut({ key: `${key}:${worker}`, worker, kind: "bonus", type: types[0]!, msat, ref: group, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
+      await writeAdjustment({ key: `${key}:${worker}`, worker, kind: "bonus", type: types[0]!, msat, ref: group, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
       paid.push({ worker, msat });
     }
-    return { ...out, extra: paid };
+    return { ...out, adjustments: paid };
   };
 
-  /** Writes extra pay in the ledger, paid now. */
-  const payOut = async (x: Omit<ExtraPay, "at">) => (await (await deps.ledger!()).extraPay({ ...x, at: now() })).row;
+  /** Writes an adjustment in the ledger, paid now. */
+  const writeAdjustment = async (x: Omit<Adjustment, "at">) => (await (await deps.ledger!()).adjust({ ...x, at: now() })).row;
 
-  const payExtra: TasksService["payExtra"] = async (o) => {
-    if (!o || typeof o !== "object") throw new TaskError("bad_request", "extra pay is { worker, type, sats, kind?, why?, key? }");
+  const adjust: TasksService["adjust"] = async (o) => {
+    if (!o || typeof o !== "object") throw new TaskError("bad_request", "an adjustment is { worker, type, sats, kind?, why?, key? }");
     actorOk(o.worker);
     const type = need("type", o.type);
-    const { sats } = extraRuleOf({ sats: o.sats }) as { sats: number };
+    const { sats } = adjustmentRuleOf({ sats: o.sats }) as { sats: number };
     const kind = o.kind === undefined ? "bonus" : need("kind", o.kind);
     if (!/^[a-z][a-z0-9-]{0,31}$/.test(kind)) throw new TaskError("bad_request", "kind is a short lowercase word");
     const why = o.why === undefined ? undefined : text("why", o.why).trim();
     const s = await storesIfAny();
     if (!s || !(await s.tasks.type(type))) throw new TaskError("unknown_type", `no task type ${type} here`);
     if (!(await s.workers.get(o.worker))) throw new TaskError("unknown_worker", `no worker ${o.worker} here`);
-    if (!deps.ledger) throw new TaskError("bad_request", "extra pay is paid from this server's ledger, and it has none");
+    if (!deps.ledger) throw new TaskError("bad_request", "an adjustment is paid from this server's ledger, and it has none");
     const key = o.key === undefined ? randomId() : need("key", o.key);
-    return { extra: await payOut({ key, worker: o.worker, kind, type, msat: Math.round(sats * 1000), ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) }) };
+    return { adjustment: await writeAdjustment({ key, worker: o.worker, kind, type, msat: Math.round(sats * 1000), ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) }) };
   };
 
   const setGroupStatus: TasksService["setGroupStatus"] = async (o) => {
@@ -3526,7 +3527,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     takeBack,
     review,
     reviewGroup,
-    payExtra,
+    adjust,
     setGroupStatus,
     tests,
     onGraded(listener) {
@@ -3571,15 +3572,15 @@ function grantsOf(w: WorkerRecord): Map<string, Grant> {
   return new Map(w.grants.filter((g) => g.revokedAt === undefined).map((g) => [g.type, g]));
 }
 
-/** Extra pay's rule checked: a whole percentage from 1 to 1000, or sats
+/** An adjustment's rule checked: a whole percentage from 1 to 1000, or sats
  *  above 0 to the msat, at most `PAY_SATS_MAX`. */
-function extraRuleOf(v: unknown): ExtraRule {
+function adjustmentRuleOf(v: unknown): AdjustmentRule {
   const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
   const keys = Object.keys(o).join();
   if (keys === "percent" && Number.isSafeInteger(o.percent) && (o.percent as number) >= 1 && (o.percent as number) <= 1000) return { percent: o.percent as number };
   const n = o.sats as number;
   if (keys === "sats" && typeof n === "number" && n > 0 && n <= PAY_SATS_MAX && Math.abs(n * 1000 - Math.round(n * 1000)) < 1e-6) return { sats: n };
-  throw new TaskError("bad_request", `extra pay is { percent } (a whole number from 1 to 1000) or { sats } (above 0, at most ${PAY_SATS_MAX}, to the msat)`);
+  throw new TaskError("bad_request", `an adjustment is { percent } (a whole number from 1 to 1000) or { sats } (above 0, at most ${PAY_SATS_MAX}, to the msat)`);
 }
 
 function randomId(): string {
