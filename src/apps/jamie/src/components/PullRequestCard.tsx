@@ -2,15 +2,16 @@
 // state, branches and checks as GitHub has them now (`github/pr-status`, read
 // with the viewer's own token, again every 30 s while it is open), its
 // description folded, and two buttons — Merge (`github/merge-pr`, a person's
-// click, at the head they saw) and Fix, when checks failed: the job's next
-// turn, told which, naming this conversation so its end wakes it. When
+// click, at the head they saw) and Fix, when checks failed or it conflicts
+// with its base: the job's next turn, told which, naming this conversation so
+// its end wakes it. When
 // GitHub cannot be read, the card says so over what the job reported.
 import { createContext, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canMerge, checksLine, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
+import { canFix, canMerge, checksLine, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { useModelPick } from "../hooks";
 import type { ConversationPr, JobView } from "../lib/types";
@@ -112,7 +113,6 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
     onSuccess: () => setFixSent(true),
   });
   const pill = prPill(s?.state);
-  const failed = s?.checks.filter((c) => c.status === "failed") ?? [];
   const line = s ? checksLine(s.counts) : "";
 
   return (
@@ -166,7 +166,8 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
         </div>
       )}
 
-      {s && (canMerge(s) || (failed.length > 0 && job && s.state === "open")) && (
+      {s?.state === "open" && s.mergeable === false && <p className="border-t px-3 py-2 text-xs text-amber-700 dark:text-amber-300">It has conflicts with {s.base}.</p>}
+      {s && (canMerge(s) || (job && canFix(s))) && (
         <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
           {canMerge(s) && (
             <button
@@ -179,13 +180,13 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
               {merge.isPending ? "Merging…" : "Merge"}
             </button>
           )}
-          {failed.length > 0 && job && s.state === "open" && (
+          {job && canFix(s) && (
             <button
               type="button"
               disabled={fix.isPending || fixSent}
               onClick={() => fix.mutate()}
               className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
-              title="Ask the job to fix the failed checks"
+              title="Ask the job to fix it"
             >
               <Wrench className="size-3.5" />
               {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : "Fix"}
@@ -194,7 +195,6 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
           {s.mergeable === null && s.state === "open" && <span className="text-xs text-muted-foreground">GitHub is still checking it merges cleanly.</span>}
         </div>
       )}
-      {s?.state === "open" && s.mergeable === false && <p className="border-t px-3 py-2 text-xs text-amber-700 dark:text-amber-300">It has conflicts with {s.base}.</p>}
       {merge.isError && <div className="border-t px-3 py-2"><Notice tone="error">{said(merge.error)}</Notice></div>}
       {fix.isError && (
         <div className="border-t px-3 py-2">

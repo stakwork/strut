@@ -101,7 +101,7 @@ export interface BuildInfo {
   account?: AppManifest["account"];
   /** The browser features the version's frame is granted beyond every
    *  app's (`app.yaml`'s `permissions:`, manifest.ts `DECLARED_PERMISSIONS`:
-   *  motion, camera, geolocation): a host reads them, with the version's
+   *  motion, camera, geolocation, live-video): a host reads them, with the version's
    *  file token, here and through a peer's read-through, and adds them to
    *  the frame's `allow` before the document loads
    *  (web/src/frame-permissions.ts). Absent: every app's alone. */
