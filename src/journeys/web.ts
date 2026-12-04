@@ -15,10 +15,11 @@
  *   code, so free mode only leaves `judge` unjudged.
  */
 import { randomBytes } from "node:crypto";
+import type { StepContext } from "../core.js";
 import type { ShotSink } from "../browser/shot.js";
 import { Recording } from "../browser/walkthrough.js";
 import { VIEWPORTS, envNames, personaName, withValues, type Journey, type JourneyValues, type WebPersona } from "./journey.js";
-import { readJourneys, type JourneyFolder } from "./files.js";
+import { checkFolder, readJourneys, type JourneyFolder } from "./files.js";
 import { CHECK_SAID, errorText, type JourneyMode, type JourneyModel } from "./play.js";
 import { notPlayed, playInto, type JourneyResult, type JourneysRun } from "./result.js";
 import { MAIN_LINK, type WebBrowser, type WebDriver, type WebLink } from "./web-driver.js";
@@ -41,22 +42,40 @@ export interface WebJourneysInput {
   commits?: Record<string, string>;
 }
 
-/** `ctx.services.journeys.web(…)`: the journeys folder as files. */
+/** `ctx.services.journeys.web(…)`: the journeys folder as files, played
+ *  for the step that calls it — a package's step as much as one of
+ *  strut's, so nothing in it is built by strut's own code. */
 export interface WebJourneysCall extends Omit<WebJourneysInput, "folder"> {
   /** The journeys folder: `sign-in.yaml`, `personas.yaml`, `fixtures/x.pdf`. */
   files: Record<string, Uint8Array>;
-  runId: string;
-  sink: ShotSink;
-  /** `judge`'s model (full mode). */
-  model?: JourneyModel;
-  /** Who the run is for. The web target spends nothing for them but `judge`'s call. */
-  principal?: string;
+  /** The calling step's context. Strut takes from it the run's id, where
+   *  the walkthroughs go (the job's directory, else the run's artifacts)
+   *  and, in full mode, `judge`'s model call, billed as the step's run. */
+  step: StepContext<unknown>;
+  /** `judge`'s model by name (full mode); a sensible default when omitted. */
+  model?: string;
 }
 
 export interface WebJourneysDeps {
   browser: WebBrowser;
   sink: ShotSink;
   model?: JourneyModel;
+}
+
+/** Whether a folder of web journeys reads, nothing played
+ *  (`journeys/check`, `ctx.services.journeys.check`): the names that read,
+ *  an error for each file that does not, and a warning when it has none. */
+export interface WebFolderCheck {
+  ok: boolean;
+  journeys: string[];
+  errors: string[];
+  warnings: string[];
+}
+
+export async function checkWebFolder(folder: JourneyFolder): Promise<WebFolderCheck> {
+  const { errors, warnings, journeys } = await checkFolder(folder, "web");
+  if (!journeys.length && !errors.length) warnings.push("no journeys: each is a <name>.yaml file at the folder's top");
+  return { ok: errors.length === 0, journeys, errors, warnings };
 }
 
 /** Play a folder's web journeys, one after another. */

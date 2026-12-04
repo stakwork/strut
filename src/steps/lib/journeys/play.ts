@@ -1,9 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { shotSinkOf } from "../browser/_shared.js";
 import { resolveAppPath } from "../app/_shared.js";
-import { journeyModel } from "../../../journeys/model.js";
 import { filesOf } from "../../../journeys/files.js";
 import { MAIN_LINK } from "../../../journeys/web-driver.js";
 import type { JourneysCapability } from "../../../journeys/runner.js";
@@ -36,16 +34,14 @@ export default defineStep({
     const journeys = (ctx.services as { journeys?: JourneysCapability }).journeys;
     if (!journeys) throw new Error("journeys/play needs the journeys capability (ctx.services.journeys), which createStrut builds");
     const dir = await resolveAppPath(ctx, cfg.dir, cfg.job);
-    const runId = ctx.runId || `journeys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return journeys.web({
       what: new URL(cfg.url).host,
       files: await filesOf(dir),
       ...(cfg.journeys?.length ? { journeys: cfg.journeys } : {}),
       links: { [MAIN_LINK]: cfg.url },
       mode: cfg.mode,
-      runId,
-      sink: shotSinkOf({ ...ctx, runId }),
-      ...(cfg.mode === "full" ? { model: journeyModel(ctx, cfg.model) } : {}),
+      step: ctx,
+      ...(cfg.model ? { model: cfg.model } : {}),
     });
   },
 });

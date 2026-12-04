@@ -17,6 +17,10 @@ import { commandAnswer, runWebJourneys, type Shell } from "./web.js";
 import { MAIN_LINK, type WebBrowser, type WebDriver } from "./web-driver.js";
 import { writeJourneysReport } from "./report.js";
 import type { ShotSink } from "../browser/shot.js";
+import type { BrowserService } from "../browser/service.js";
+import type { StepContext } from "../core.js";
+import { jobRoot } from "../jobs.js";
+import { createJourneys, webRunOf } from "./runner.js";
 
 /** The plan's first workspace journey, as a workspace's setup would write it. */
 const SIGN_IN = `claim: The test user signs in with the Dev toggle and lands on Jamie
@@ -311,5 +315,57 @@ describe("web journeys: the runner", () => {
   it("refuses a run with no main link", async () => {
     const f = fakeWeb({ pages: {} });
     await assert.rejects(runWebJourneys({ browser: f.browser, sink }, { what: "w", folder: files({}), links: { admin: "https://x/" }, mode: "free" }, "r"), /links\.pod/);
+  });
+});
+
+describe("web journeys: the capability a package calls", () => {
+  let root: string;
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-web-capability-"));
+  });
+  after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+  /** A step's context as a package's step has it: no strut internals in it. */
+  const stepOf = (o: { runId?: string; job?: string }) => ({ ...o, services: { dataDir: root, artifacts: {} } }) as unknown as StepContext<unknown>;
+  /** A browser with nothing behind it: each call refused, and recorded. */
+  const used: string[] = [];
+  const none = new Proxy({}, { get: (_, k) => async () => (used.push(String(k)), Promise.reject(new Error("no browser here"))) }) as BrowserService;
+  const capability = () => createJourneys({ source: {} as Parameters<typeof createJourneys>[0]["source"], browser: () => none, dataDir: root });
+  const asFiles = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, enc(v)]));
+
+  it("takes the run's id, where its walkthroughs go and judge's model from the calling step and a model's name", () => {
+    const full = webRunOf(stepOf({ runId: "run-7", job: "job-7" }), "full", "haiku");
+    assert.equal(full.runId, "run-7");
+    assert.deepEqual([full.sink.runId, full.sink.job], ["run-7", { name: "job-7", root: jobRoot(root, "job-7") }]);
+    assert.equal(typeof full.model?.judge, "function", "full mode judges");
+    const free = webRunOf(stepOf({ runId: "run-8" }), "free", "haiku");
+    assert.deepEqual([free.model, free.sink.job], [undefined, undefined], "free mode judges nothing; no job, the run's artifacts");
+    assert.match(webRunOf(stepOf({}), "free").runId, /^journeys-/, "a run id of its own when the step has none");
+  });
+
+  it("web() plays files for a step, as a package calls it: no run id, sink or model object handed over", async () => {
+    const run = await capability().web({
+      what: "shop",
+      files: asFiles({ "needs-shell.yaml": "claim: x\nsteps:\n  - open: /\n  - check: { run: count, expect: { exit: 0 } }\n" }),
+      links: { [MAIN_LINK]: "https://shop.test/" },
+      mode: "full",
+      model: "haiku",
+      step: stepOf({ runId: "run-9", job: "job-9" }),
+    });
+    assert.deepEqual([run.app, run.target], ["shop", "web"]);
+    assert.deepEqual(run.results.map((r) => [r.journey, r.pass, r.failed?.step, r.failed?.verb]), [["needs-shell", false, 0, "shell"]]);
+    assert.deepEqual([...new Set(used)].sort(), ["dispose", "page"], "the warm-up's try alone: the journey was never played");
+  });
+
+  it("check() says whether a folder held in memory reads, as journeys/check says of a directory", async () => {
+    const journeys = capability();
+    assert.deepEqual(await journeys.check(asFiles({ "sign-in.yaml": SIGN_IN })), { ok: true, journeys: ["sign-in"], errors: [], warnings: [] });
+    const broken = await journeys.check(asFiles({ "sign-in.yaml": SIGN_IN, "broken.yaml": "claim: x\nsteps:\n  - teleport: /\n", "personas.yaml": PERSONAS, "invite.yaml": INVITE }));
+    assert.equal(broken.ok, false);
+    assert.deepEqual(broken.journeys, ["invite", "sign-in"]);
+    assert.ok(broken.errors.some((e) => e.startsWith('journeys/broken.yaml: step 1: unknown verb "teleport"')), broken.errors.join("\n"));
+    assert.ok(broken.errors.includes('journeys/invite.yaml: fixture "fixtures/face.png" is not a file in journeys/'), broken.errors.join("\n"));
+    assert.deepEqual(await journeys.check({}), { ok: true, journeys: [], errors: [], warnings: ["no journeys: each is a <name>.yaml file at the folder's top"] });
   });
 });

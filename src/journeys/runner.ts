@@ -11,6 +11,7 @@
  */
 import { join } from "node:path";
 import type { BrowserService } from "../browser/service.js";
+import type { StepContext } from "../core.js";
 import { Recording } from "../browser/walkthrough.js";
 import type { ShotSink } from "../browser/shot.js";
 import { pathInside } from "../links.js";
@@ -25,8 +26,10 @@ import { Recorder, type ModelAccess } from "./recorded.js";
 import type { JourneyMode, JourneyModel } from "./play.js";
 import { notPlayed, playInto, type JourneyResult, type JourneysRun } from "./result.js";
 export { FAILURE_CHOICES, type JourneyResult, type JourneysRun } from "./result.js";
-import { runWebJourneys, type WebJourneysCall } from "./web.js";
+import { checkWebFolder, runWebJourneys, type WebFolderCheck, type WebJourneysCall } from "./web.js";
 import { webBrowser } from "./web-driver.js";
+import { journeyModel } from "./model.js";
+import { shotSinkOf, type Ctx } from "../steps/lib/browser/_shared.js";
 
 export interface RunJourneysDeps {
   source: JourneySource;
@@ -139,8 +142,21 @@ export interface JourneysCapability {
   /** The apps with journeys, and their names (`listJourneys`). */
   list(o?: { apps?: string[]; journeys?: string[] }): Promise<Array<{ app: string; journeys: string[] }>>;
   /** Play a folder of WEB journeys against links (./web.ts): journeys of
-   *  something that is not an app here. */
+   *  something that is not an app here, for the step that calls it. */
   web(call: WebJourneysCall): Promise<JourneysRun>;
+  /** Whether a folder of web journeys, handed over as files, reads — as
+   *  `journeys/check` checks a directory. Nothing is played. */
+  check(files: Record<string, Uint8Array>): Promise<WebFolderCheck>;
+}
+
+/** What a web run takes from the step that asks for it (`web`'s `step`),
+ *  so a package's step calls it as one of strut's own does: the run's id,
+ *  where its walkthroughs go (`shotSinkOf`: the job's directory, else the
+ *  run's artifacts) and, in full mode, `judge`'s model, by name. */
+export function webRunOf(step: StepContext<unknown>, mode: JourneyMode, model?: string): { runId: string; sink: ShotSink; model?: JourneyModel } {
+  const ctx = step as Ctx;
+  const runId = ctx.runId || `journeys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return { runId, sink: shotSinkOf({ ...ctx, runId }), ...(mode === "full" ? { model: journeyModel(ctx, model) } : {}) };
 }
 
 /** The capability over a server: its workspace, apps and steps, the
@@ -155,8 +171,11 @@ export function createJourneys(o: {
   const browserOf = (what: string) => o.browser() ?? fail(`${what}: this server's browser is not strut's own (BrowserService), which journeys drive`);
   return {
     list: (q) => listJourneys(o.source.apps, q),
-    web: ({ files, runId, sink, model, principal: _, ...input }) =>
-      runWebJourneys({ browser: webBrowser(browserOf("journeys")), sink, ...(model ? { model } : {}) }, { ...input, folder: memoryFolder(files) }, runId),
+    web: ({ files, step, model, ...input }) => {
+      const { runId, ...deps } = webRunOf(step, input.mode, model);
+      return runWebJourneys({ browser: webBrowser(browserOf("journeys")), ...deps }, { ...input, folder: memoryFolder(files) }, runId);
+    },
+    check: (files) => checkWebFolder(memoryFolder(files)),
     async run(input, call) {
       const browser = browserOf("app/journey");
       return runJourneys(

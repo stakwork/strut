@@ -35,6 +35,7 @@ import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { BrowserService } from "../browser/service.js";
 import type { ShotSink } from "../browser/shot.js";
+import type { StepContext } from "../core.js";
 import { jobRoot } from "../jobs.js";
 import type { JourneysCapability } from "./runner.js";
 import type { JourneyResult, JourneysRun } from "./result.js";
@@ -221,8 +222,11 @@ test("a folder of web journeys through ctx.services.journeys.web: two personas p
     if (cmd === "uploads") return { output: JSON.stringify({ count: uploads.length, last: uploads.at(-1)?.name, by: uploads.at(-1)?.who }), exit: 0 };
     return { output: `${cmd}: not found`, exit: 127 };
   };
-  const jobDir = join(root, "job");
+  // The calling step's context, as a package's step hands it over: its
+  // shots land in its job's directory.
+  const jobDir = jobRoot(strut.dataDir, "web-live");
   await mkdir(jobDir, { recursive: true });
+  const step = { runId: "web-live", job: "web-live", services: strut.services } as unknown as StepContext<unknown>;
   const sink: ShotSink = { artifacts: undefined as unknown as ShotSink["artifacts"], runId: "web-live", job: { name: "web-live", root: jobDir } };
   const journeys = (strut.services as { journeys: JourneysCapability }).journeys;
   const run: JourneysRun = await journeys.web({
@@ -233,8 +237,7 @@ test("a folder of web journeys through ctx.services.journeys.web: two personas p
     shell,
     mode: "free",
     commits: { "acme/app": "0123456789abcdef" },
-    runId: "web-live",
-    sink,
+    step,
   });
   const by = Object.fromEntries(run.results.map((r) => [r.journey, r]));
 
