@@ -112,15 +112,21 @@ export async function listWorkflowEntries(
   workspace: Pick<WorkspaceStore, "listWorkflows">,
   query = "",
   limit = DEFAULT_WORKFLOW_LIST_LIMIT,
+  origin?: Origin,
 ) {
   const matched = searchWorkflows(await workspace.listWorkflows(), query);
-  const workflows = matched.slice(0, limit).map((w) => ({
-    name: w.name,
-    activeVersion: w.activeVersion,
-    ...(w.description ? { description: w.description } : {}),
-    ...(w.category ? { category: w.category } : {}),
-    ...(w.publisher ? { publisher: w.publisher } : {}),
-  }));
+  const workflows = matched.slice(0, limit).map((w) => {
+    // Where it comes from, worded as an app's (src/packages/origin.ts).
+    const from = origin?.(w.name, w.activeSource === "seed");
+    return {
+      name: w.name,
+      activeVersion: w.activeVersion,
+      ...(w.description ? { description: w.description } : {}),
+      ...(w.category ? { category: w.category } : {}),
+      ...(w.publisher ? { publisher: w.publisher } : {}),
+      ...(from ? { origin: from } : {}),
+    };
+  });
   const total = matched.length;
   if (total <= workflows.length) return { workflows, total };
   const hint = query
@@ -129,9 +135,14 @@ export async function listWorkflowEntries(
   return { workflows, total, hint };
 }
 
+/** Where an item comes from, by its name (src/packages/origin.ts `originResolver`). */
+export type Origin = (name: string, seeded?: boolean) => string | undefined;
+
 export interface RecentWorkflow {
   name: string;
   description?: string;
+  /** Where it comes from when it is not made here: a package's, or a repo's. */
+  origin?: string;
   /** The person owns it: they published its first version. */
   mine: boolean;
   /** Its newest run, epoch ms. */
@@ -144,12 +155,20 @@ export async function recentWorkflows(
   store: Pick<RunStore, "lastRunAt">,
   actor: string | undefined,
   limit: number,
+  origin?: Origin,
 ): Promise<RecentWorkflow[]> {
   const listed = (await workspace.listWorkflows()).filter((w) => w.activeSource !== "seed" && !w.disabled);
   const rows = await Promise.all(
     listed.map(async (w): Promise<RecentWorkflow> => {
       const last = await store.lastRunAt(w.name).catch(() => null);
-      return { name: w.name, ...(w.description ? { description: w.description } : {}), mine: !!actor && w.owner === actor, ...(last != null ? { lastRunAt: last } : {}) };
+      const from = origin?.(w.name);
+      return {
+        name: w.name,
+        ...(w.description ? { description: w.description } : {}),
+        ...(from ? { origin: from } : {}),
+        mine: !!actor && w.owner === actor,
+        ...(last != null ? { lastRunAt: last } : {}),
+      };
     }),
   );
   rows.sort((a, b) => Number(b.mine) - Number(a.mine) || (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0) || a.name.localeCompare(b.name));
@@ -668,6 +687,10 @@ export interface AuthoringCapability {
 
 export interface AuthoringDeps extends StepPublishDeps {
   store: RunStore;
+  /** Where items come from — a package installed or opened here as a repo,
+   *  strut's own — read once per listing (src/packages/origin.ts). Absent:
+   *  no listing says. */
+  origins?: () => Promise<Origin>;
   /** Local directory for step cassettes (`runStep` record/replay). Optional:
    *  without it, cassette modes report an error instead of recording. */
   dataDir?: string;
@@ -723,7 +746,12 @@ export interface AuthoringDeps extends StepPublishDeps {
 export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapability {
   const { workspace, store } = deps;
 
-  const explorerDeps = async () => ({ workspace, registry: await deps.getRegistry() });
+  /** Where each item comes from, read once per listing (src/packages/origin.ts). */
+  const originOf = async (): Promise<Origin | undefined> => deps.origins?.().catch(() => undefined);
+  const explorerDeps = async () => {
+    const origin = await originOf();
+    return { workspace, registry: await deps.getRegistry(), ...(origin ? { origin: (type: string) => origin(type) } : {}) };
+  };
 
   const claims = deps.claims ?? null;
   const actor: ClaimActor = { publisher: AI_PUBLISHER, scoped: true };
@@ -923,11 +951,11 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
     },
 
     async listWorkflows(query, limit) {
-      return listWorkflowEntries(workspace, query, limit);
+      return listWorkflowEntries(workspace, query, limit, await originOf());
     },
 
     async recentWorkflows(actor, limit) {
-      return recentWorkflows(workspace, store, actor, limit);
+      return recentWorkflows(workspace, store, actor, limit, await originOf());
     },
 
     async getWorkflow(name, version) {

@@ -92,12 +92,13 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       "What is built here is under the `Workflow Builder` Concept, a page under this one",
       "the claim is on the workflow, and meta/verify-run on its test run, not on the job",
       "When this thread has been compacted, what a page said went with it: open the page again before you write more.",
-      // Where a change to an app goes: its line says (app/recent, app/list).
-      "An app's line in Recent Work, and in app/list, says where it comes from when it was not made here: that is where a change to it goes.",
-      "One from a repository opened here is changed here, in place, even when the person names the repository, and reaches it with package/commit when they ask.",
+      // Where a change to an item goes: its line says (app/recent, app/list, meta/list-workflows).
+      "An app's, workflow's or step's line in Recent Work, and in app/list and meta/list-workflows, says where it comes from when it was not made here: that is where a change to it goes.",
+      // A package's is changed here, whoever's repository it is (the Packages page).
+      "is changed as the `Packages` page says: here, on this server, never in a checkout, even when the person names its repository.",
       // The line names strut's repository: a server that holds it changes
-      // the code there, and any other changes a copy.
-      "Strut's own comes back at the next boot. When the repository its line names is one of the person's, a change to it is a change to its code there; otherwise change a copy of it, under a name of your own.",
+      // the code there, and any other changes a copy — strut's own alone.
+      "Strut's own (`strut's own, from …`) comes back at the next boot: when that repository is one of the person's, a change to it is a code change there; otherwise change a copy of it, under a name of your own.",
       // Another server's is still its builder's, as before, word for word.
       "One published on a PEER is built there, by that server's builder.",
       'meta/run-workflow { name: "builder", input: { prompt, session: "<your job id>/build", peer } }',

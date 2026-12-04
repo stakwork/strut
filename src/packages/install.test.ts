@@ -660,7 +660,7 @@ for (const tb of testBackends()) {
       await assert.rejects(strut.packages.install(tree, { door: "repo" }), /package_conflict: .*the Concept Linear is in the graph already, made here/);
       assert.equal((await conceptNode("Linear"))!.unique_source_id ?? undefined, undefined, "untouched");
       assert.equal((await conceptNode("Issues")), undefined, "nothing installed");
-      const r = await strut.packages.install(tree, { door: "repo", adoptPages: true });
+      const r = await strut.packages.install(tree, { door: "repo", adoptLocal: true });
       assert.equal(r.packages[0]!.status, "installed");
       const linear = (await conceptNode("Linear"))!;
       assert.equal(linear.ref_id, made.ref_id, "the same page");

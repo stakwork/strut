@@ -5,6 +5,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { idProblem } from "../../../session-store.js";
+import { repoAddress } from "../../../packages/origin.js";
 import { holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
 import {
   cachePath,
@@ -72,7 +73,8 @@ export default defineStep({
     `ref: a branch, tag or commit sha (default: the remote's default branch). ` +
     `workdir: the JOB whose directory keeps the working copy (usually "{{ $job }}") — the next run naming it finds the same path with every edit, untracked and ignored file in place (reused: true), which is how the files follow an agent's \`session\`. ` +
     `Auth: the run's token for the repository's host — the secret that serves it (GITHUB_TOKEN for github.com; a package's provides.git for another host), the person's own first — needed for private repos; it only ever reaches git's child env, for that host alone, never the log or the checkout. ` +
-    `Output: { path, sha, ref, branch, repo, host, url, reused? } — branch is the remote's default branch.\n\n${EXAMPLE}`,
+    `Output: { path, sha, ref, branch, repo, host, url, reused?, package? } — branch is the remote's default branch. ` +
+    `\`package\`: the repository is a package's on this server (opened here as a repo, or installed from it) — a change to that package is made here and committed with package/commit, not in this checkout (the \`Packages\` page).\n\n${EXAMPLE}`,
   input: z.object({
     repo: z.string().min(1).describe("repository URL, e.g. https://github.com/owner/repo — no credentials in the URL"),
     ref: z.string().min(1).optional().describe("branch, tag or commit sha to check out; omit for the remote's default branch"),
@@ -93,6 +95,7 @@ export default defineStep({
     host: z.string(),
     url: z.string(),
     reused: z.boolean().optional(),
+    package: z.object({ name: z.string(), hint: z.string() }).optional(),
   }),
   async run(cfg, ctx: GitCtx) {
     const shell = shellOf(ctx);
@@ -136,8 +139,11 @@ export default defineStep({
     }
 
     const cancel = cancelSignal(ctx);
+    // A hint, never a refusal: a change only the repository holds (CI, a
+    // README) is still made in a checkout.
+    const pkg = await packageOfRepo(ctx, r.url);
     try {
-      return await withLock(cacheDir, async () => {
+      const out = await withLock(cacheDir, async () => {
         const o = { ...access, timeoutMs: cfg.timeoutMs, signal: cancel.signal };
         await fetchCache(shell, cacheDir, r.url, o);
         await ctx.control?.checkpoint();
@@ -174,6 +180,7 @@ export default defineStep({
         await touchJob(wtRoot, kept, { dir: wtDir, cache: cacheDir, ref });
         return { path: wtDir, sha, ref, ...where, reused: false };
       });
+      return pkg ? { ...out, package: pkg } : out;
     } finally {
       cancel.stop();
     }
@@ -186,3 +193,21 @@ export default defineStep({
     await reholdJob(ctx, jobRoot(dataDirOf(ctx), cfg.workdir), cfg.workdir);
   },
 });
+
+/** The package on this server whose repository `url` is — opened here as a
+ *  repo, or installed from it — with what to do instead of editing it in a
+ *  checkout. None when it is no package's, or the server says nothing. */
+async function packageOfRepo(ctx: GitCtx, url: string): Promise<{ name: string; hint: string } | undefined> {
+  const list = (ctx.services as Partial<StrutCapabilities> | undefined)?.packages?.list;
+  if (!list) return undefined;
+  const same = (other: string | undefined) => !!other && repoAddress(other.replace(/#.*$/, "").replace(/@[^/@]*$/, "")).toLowerCase() === repoAddress(url).toLowerCase();
+  const found = (await list().catch(() => [])).find((p) => same(p.repo) || (!!p.source?.startsWith("git+") && same(p.source)));
+  if (!found) return undefined;
+  return {
+    name: found.package,
+    hint: found.repo
+      ? `This repository is opened on this server as the package ${found.package}: change its workflows, steps, apps and pages HERE, on the server, and commit them with package/commit — not in this checkout (the Packages page).`
+      : `The package ${found.package} is installed on this server from this repository: change it HERE, on the server, not in this checkout; to send the change to git, move it to a repo first (package/move-to-repo; the Packages page).`,
+  };
+}
+

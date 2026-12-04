@@ -2700,6 +2700,23 @@ export const retireRepoOriginals = (pkg: string, items: RepoItem[]) =>
 
 export const closeRepo = (pkg: string) => fetchJSON<{ ok: true }>(repoPath(pkg), { method: "DELETE" });
 
+/** A GitHub fork of a repository that the person's token can push to. */
+export interface RepoFork {
+  name: string;
+  url: string;
+  path?: string;
+}
+
+/** `GET /packages/repos/forks`: the forks of a repository (or of the `git+`
+ *  ref a package is installed from) the person can push to. */
+export const listRepoForks = (url: string) => fetchJSON<{ forks: RepoFork[] }>(`/packages/repos/forks?url=${encodeURIComponent(url)}`).then((r) => r.forks);
+
+/** `POST /packages/repos/adopt`: MOVE TO A REPO — an installed package opened
+ *  in place in a repository (its own, a fork of it, or an empty one), its
+ *  edits here kept as the repo's pending edits. */
+export const moveToRepo = (req: { package: string; url: string; ref?: string; path?: string }) =>
+  fetchJSON<RepoInfo & { seeded: boolean }>("/packages/repos/adopt", { method: "POST", body: JSON.stringify(req) });
+
 /** Point `channel` at one of a package's releases (a rollback is moving it
  *  back), or with `digest: null` take the package out — every strut that
  *  follows the channel then uninstalls it. `public: true` marks the channel

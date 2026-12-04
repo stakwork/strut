@@ -272,6 +272,9 @@ params:
     # person's Commit starts from it.
     - package/commit
     - package/commit-message
+    # A package installed here moved to a repo, its edits here kept as the
+    # repo's pending edits: on an admin's yes — the call is a proposal.
+    - package/move-to-repo
     # Another strut server's public door (plans/paid-runs.md §10): what it
     # sells, and a run or a tool call there spending the credit this strut
     # already holds — no ask (decision 16). Buying credit is an admin's yes:
@@ -304,6 +307,7 @@ params:
   approve:
     - package/install
     - package/commit
+    - package/move-to-repo
     - remote/buy-credit
     - task/set-type
     - app/make-public
