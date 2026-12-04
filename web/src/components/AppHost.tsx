@@ -12,6 +12,7 @@ import { AccountWidget } from "./AccountWidget";
 import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
+import { createCameraSession, isPhotoResult, type CameraSession } from "../camera-session";
 import type { CameraActionResult, CameraCapture, CameraPhoto } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
 import { WithdrawSheet } from "./WithdrawSheet";
@@ -146,9 +147,20 @@ export function AppHost(props: {
   const withdrawalRef = useRef(withdrawal);
   withdrawalRef.current = withdrawal;
   /** The photo the page asked for (@strut/kit/camera), and where it goes. */
-  const [camera, setCamera] = useState<(CameraCapture & { app: string; done: (p: CameraPhoto | CameraActionResult | null) => void }) | null>(null);
+  type ActiveCamera = CameraCapture & {
+    id: number;
+    app: string;
+    done: (p: CameraPhoto | CameraActionResult | null) => void;
+    supersede: () => void;
+  };
+  const [camera, setCamera] = useState<ActiveCamera | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
+  /** The last capture kept warm while the stream's grace timer runs so the
+   *  viewfinder and its MediaStream stay alive across consecutive shots. */
+  const [parkedCamera, setParkedCamera] = useState<ActiveCamera | null>(null);
+  const cameraSeq = useRef(0);
+  const cameraSessionRef = useRef<CameraSession | null>(null);
   const connRef = useRef<AppHostConnection | null>(null);
   /** A visitor's account widget (../account-widget): its placement, and what
    *  it reads and does through the connection. */
@@ -179,6 +191,15 @@ export function AppHost(props: {
     let conn: AppHostConnection | null = null;
     let readyTimer: ReturnType<typeof setTimeout> | undefined;
     let disposePlacement = () => {};
+    const cameraSession = createCameraSession({
+      noCameraMessage: words.noCamera,
+      onClose: () => {
+        cameraRef.current?.supersede();
+        setCamera(null);
+        setParkedCamera(null);
+      },
+    });
+    cameraSessionRef.current = cameraSession;
     const markReady = () => {
       clearTimeout(readyTimer);
       if (!cancelled) handlers.current.onReady?.();
@@ -263,15 +284,35 @@ export function AppHost(props: {
             // The page's photo: strut's camera sheet, the frame having none.
             onCapture: (params) =>
               new Promise<CameraPhoto | CameraActionResult | null>((resolve) => {
-                cameraRef.current?.done(null);
-                setCamera({
-                  ...params,
-                  app: info?.title ?? app.title ?? app.name,
-                  done: (p) => {
+                cameraRef.current?.supersede();
+                cameraSession.cancelRelease();
+                let settled = false;
+                const finish = (p: CameraPhoto | CameraActionResult | null) => {
+                  if (settled) return;
+                  settled = true;
+                  if (isPhotoResult(p)) {
+                    setParkedCamera(entry);
                     setCamera(null);
-                    resolve(p);
+                  } else {
+                    setCamera(null);
+                    setParkedCamera(null);
+                  }
+                  cameraSession.finish(p);
+                  resolve(p);
+                };
+                const entry: ActiveCamera = {
+                  ...params,
+                  id: ++cameraSeq.current,
+                  app: info?.title ?? app.title ?? app.name,
+                  done: finish,
+                  supersede: () => {
+                    if (settled) return;
+                    settled = true;
+                    resolve(null);
                   },
-                });
+                };
+                setParkedCamera(null);
+                setCamera(entry);
               }),
             ...(visitor
               ? {
@@ -405,6 +446,10 @@ export function AppHost(props: {
       signInRef.current?.done(null);
       withdrawalRef.current?.done(null);
       cameraRef.current?.done(null);
+      cameraSession.dispose();
+      cameraSessionRef.current = null;
+      setCamera(null);
+      setParkedCamera(null);
       clearTimeout(readyTimer);
       frame.removeEventListener("load", onLoad);
       connRef.current = null;
@@ -454,17 +499,23 @@ export function AppHost(props: {
           {...(from ? { seller: hostOf(from) } : {})}
         />
       )}
-      {camera && (
-        <CameraSheet
-          app={camera.app}
-          facing={camera.facing}
-          maxSide={camera.maxSide}
-          review={camera.review}
-          {...(camera.actions ? { actions: camera.actions } : {})}
-          onDone={camera.done}
-          {...(camera.title ? { title: camera.title } : {})}
-        />
-      )}
+      {(camera ?? parkedCamera) && cameraSessionRef.current && (() => {
+        const shown = (camera ?? parkedCamera)!;
+        return (
+          <CameraSheet
+            session={cameraSessionRef.current}
+            captureId={shown.id}
+            active={!!camera}
+            app={shown.app}
+            facing={shown.facing}
+            maxSide={shown.maxSide}
+            review={shown.review}
+            {...(shown.actions ? { actions: shown.actions } : {})}
+            onDone={shown.done}
+            {...(shown.title ? { title: shown.title } : {})}
+          />
+        );
+      })()}
       {signIn && (
         <SignInSheet
           methods={signIn.methods}

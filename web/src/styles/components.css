@@ -6456,6 +6456,7 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
   --cam-on-accent: var(--color-text-inverse, #000);
   position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: var(--cam-chrome); color: var(--cam-fg);
 }
+.camera-sheet.is-parked { visibility: hidden; pointer-events: none; }
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
 .camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-6); background: linear-gradient(color-mix(in srgb, var(--cam-chrome) 70%, transparent), transparent); font-size: 13px; }
 .camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: color-mix(in srgb, var(--cam-fg) 85%, transparent); }

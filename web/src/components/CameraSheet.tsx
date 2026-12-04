@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CameraAction, CameraActionResult, CameraPhoto } from "@strut/kit/camera";
+import { streamSize, type CameraSession } from "../camera-session";
 import { words } from "../words";
+
+export { streamSize };
 
 // ── The host's camera (@strut/kit/camera) ──────────────────────────────────
 //
@@ -21,23 +24,16 @@ import { words } from "../words";
 // and the live picture kept moving meanwhile, as if nothing was taken), and
 // Use photo waits for it only if it is not done yet. The camera stays on
 // while the person looks, so Retake is the live picture again at once.
+//
+// Across consecutive captures (e.g. scanning pages), the host's `CameraSession`
+// keeps the live MediaStream warm through a short grace period and keeps this
+// sheet parked with `<video>` attached so follow-up shots reuse the stream
+// without re-prompting for permission or resetting autofocus.
 
 /** The size a frame of `w` × `h` is drawn at so its longest side is at most `max`. */
 export function photoSize(w: number, h: number, max: number): { width: number; height: number } {
   const scale = Math.min(1, max / Math.max(w, h));
   return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
-}
-
-/**
- * What the viewfinder asks the camera for: no more than a shot can use. The
- * shot is drawn at most `maxSide` on its longest side, so a stream bigger than
- * that is decoded, composited and scaled for nothing — and on Android, where
- * the web view is far slower at it than iOS, it is what makes the live picture
- * stutter. Capped at 1920, the most a viewfinder needs; 30 fps likewise.
- */
-export function streamSize(maxSide: number): { width: { ideal: number }; height: { ideal: number } } {
-  const side = Math.max(640, Math.min(1920, Math.round(maxSide)));
-  return { width: { ideal: side }, height: { ideal: side } };
 }
 
 const base64Of = (blob: Blob) =>
@@ -51,6 +47,12 @@ const base64Of = (blob: Blob) =>
 type Size = { width: number; height: number };
 
 export function CameraSheet(props: {
+  /** Shared stream session owned by the host (reused across consecutive shots). */
+  session: CameraSession;
+  /** Monotonic id of the current capture request; resets per-shot UI in place. */
+  captureId: number;
+  /** False while parked during the post-photo grace period: keeps `<video>` warm and hidden. */
+  active: boolean;
   /** Who asks: the app's title. */
   app: string;
   facing: "environment" | "user";
@@ -71,30 +73,58 @@ export function CameraSheet(props: {
   const [ready, setReady] = useState(false);
   // Each shot's flash, so the person sees it was taken.
   const [flash, setFlash] = useState(0);
-
-  // The camera, while the sheet is open.
-  useEffect(() => {
-    setReady(false);
-    let stream: MediaStream | undefined;
-    let gone = false;
-    navigator.mediaDevices
-      ?.getUserMedia({ video: { facingMode: props.facing, ...streamSize(props.maxSide), frameRate: { ideal: 30, max: 30 } }, audio: false })
-      .then((s) => {
-        if (gone) return s.getTracks().forEach((t) => t.stop());
-        stream = s;
-        if (video.current) video.current.srcObject = s;
-      })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-    if (!navigator.mediaDevices) setError(words.noCamera);
-    return () => {
-      gone = true;
-      stream?.getTracks().forEach((t) => t.stop());
-    };
-  }, [props.facing]);
-
   // Set at the press, before any state renders, so a second tap is refused
   // even in the frame before the buttons disable.
   const handing = useRef(false);
+
+  // Reset per-capture UI state when a follow-up capture reuses this sheet.
+  useEffect(() => {
+    if (!props.active) return;
+    handing.current = false;
+    setBusy(false);
+    setShot(null);
+    setError(null);
+    if (video.current?.paused && video.current.srcObject) {
+      void video.current.play().catch(() => undefined);
+    }
+  }, [props.captureId, props.active]);
+
+  // Acquire or reuse the live camera stream through the host's session.
+  useEffect(() => {
+    if (!props.active) return;
+    let gone = false;
+    const existing = props.session.liveStream(props.facing);
+    if (existing && video.current && video.current.srcObject === existing) {
+      props.session.cancelRelease();
+      setReady(video.current.readyState >= 2);
+      if (video.current.paused) void video.current.play().catch(() => undefined);
+      return;
+    }
+    setReady(false);
+    props.session
+      .acquire(props.facing, props.maxSide)
+      .then((s) => {
+        if (gone || !s) return;
+        if (video.current) {
+          video.current.srcObject = s;
+          if (video.current.readyState >= 2) setReady(true);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!gone) setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      gone = true;
+    };
+  }, [props.session, props.facing, props.active, props.captureId]);
+
+  useEffect(
+    () => () => {
+      if (video.current) video.current.srcObject = null;
+    },
+    [],
+  );
+
   const hand = async (jpeg: Promise<Blob | null>, size: Size) => {
     if (handing.current) return;
     handing.current = true;
@@ -133,7 +163,13 @@ export function CameraSheet(props: {
   };
 
   return (
-    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${words.asksForPhoto}`} data-testid="camera-sheet">
+    <div
+      class={`camera-sheet${props.active ? "" : " is-parked"}`}
+      role={props.active ? "dialog" : undefined}
+      aria-label={props.active ? `${props.app} ${words.asksForPhoto}` : undefined}
+      aria-hidden={props.active ? undefined : true}
+      data-testid={props.active ? "camera-sheet" : undefined}
+    >
       <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
       {flash > 0 && <div key={flash} class="camera-flash" />}
       <div class="camera-top">
