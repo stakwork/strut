@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { notOpened } from "./_shared.js";
 
 /**
  * MOVE TO A REPO (src/packages/repos.ts `adopt`): an AGENT asks to open a
@@ -36,6 +37,7 @@ export default defineStep({
     "Move a package installed on this strut server to a git repository, so its edits here reach git: it is opened in place (Packages → Repos), with no uninstall, " +
     "and what was edited here becomes the repo's pending edits, which the first Commit (package/commit) pushes as a pull request. " +
     "The repository is the package's own or the person's fork of it — it must hold the package as installed here — or an empty one. " +
+    "A FOLLOWED package (a subscription keeps it up to date) is never moved: a change to it is a code change in the repository it follows. " +
     "The call becomes a proposal the person approves on a card naming the package, the repository and the edits it keeps; strut moves it when they accept and tells you the result on a later turn. " +
     "Put why in `rationale`, in the person's terms. Never moves on its own: a direct call is refused. " +
     "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin moves it from Packages (Move to a repo…).",
@@ -49,6 +51,8 @@ export default defineStep({
     if (repo) return { title, summary: `${cfg.package} is opened here as a repo already (${repo.url}): its edits reach git with package/commit.` };
     const here = await packages?.installed?.(cfg.package).catch(() => undefined);
     if (!here) return { title, summary: `${cfg.package} is not installed here, so there is nothing to move.` };
+    // A followed package is never moved (the server refuses it): say where its change goes.
+    if (here.door === "distro") return { title, summary: notOpened(cfg.package, here) };
     const where = `${cfg.url}${cfg.ref ? ` (${cfg.ref})` : ""}${cfg.path ? `#${cfg.path}` : ""}`;
     const kept = here.edited.map((i) => i.name);
     const lines = [

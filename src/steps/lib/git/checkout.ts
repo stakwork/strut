@@ -5,7 +5,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import { shellCapability, type StrutCapabilities } from "../../../capabilities.js";
 import { idProblem } from "../../../session-store.js";
-import { repoAddress } from "../../../packages/origin.js";
+import { refRepository, repoAddress } from "../../../packages/origin.js";
 import { SANDBOX_CACHE_DIR, holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
 import {
   cacheFor,
@@ -203,7 +203,9 @@ export default defineStep({
 async function packageOfRepo(ctx: GitCtx, url: string): Promise<{ name: string; hint: string } | undefined> {
   const list = (ctx.services as Partial<StrutCapabilities> | undefined)?.packages?.list;
   if (!list) return undefined;
-  const same = (other: string | undefined) => !!other && repoAddress(other.replace(/#.*$/, "").replace(/@[^/@]*$/, "")).toLowerCase() === repoAddress(url).toLowerCase();
+  // A followed package's repository gets no hint: a change to it IS a code
+  // change there (the Packages page).
+  const same = (other: string | undefined) => !!other && refRepository(other).toLowerCase() === repoAddress(url).toLowerCase();
   const found = (await list().catch(() => [])).find((p) => same(p.repo) || (!!p.source?.startsWith("git+") && same(p.source)));
   if (!found) return undefined;
   return {

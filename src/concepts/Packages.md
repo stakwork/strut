@@ -1,30 +1,40 @@
 ---
 name: Packages
-description: Changing a package installed or opened here — add a feature, fix, restyle — and getting it into git. Edit here; git gets it by a Commit.
+description: Changing a package installed, opened or followed here — add a feature, fix, restyle — and getting it into git. Edit here and Commit; a followed one is a code change in its repository.
 parent: Job
 ---
 A package is workflows, steps, apps and pages under one prefix
-(`publisher/name/…`). Here it is in one of three states; `Recent
+(`publisher/name/…`). Here it is in one of four states; `Recent
 Packages`, `GET /packages` (the Packages tab) and an item's origin line
 (app/list, meta/list-workflows, the step listings) say which:
 
 - **Opened here as a repo** (`repo <address>, opened here`; Packages →
   Repos lists it, a GitHub fork shows "fork of …"). The repo is the
   package's home; this server holds its working copy.
-- **Installed** (`package <name>`), from an index, a `git+` ref or a
-  subscription. There is no working copy here.
+- **Installed** (`package <name>`) by a person, from an index or a
+  `git+` ref. There is no working copy here.
+- **Followed** (`package <name>, followed from <address>`; Recent
+  Packages says `followed`): a subscription installed it and keeps it up
+  to date from that repository's branch.
 - **Made here** — bare names, or names under a prefix no package is
   installed under — not a package in git yet.
 
-THE RULE: a change to a package is made HERE, on the installed items,
-whatever the person calls it ("my fork", "the repo", "add it to the
-package") and even when they name the repository. Never `git_checkout`
-the package's repository to edit it, never push or open a pull request
-for it yourself: this server would not have the change, and its next
-Commit would be cut from a tree without it. A git/checkout of such a
-repository says so in its output (`package`).
+THE RULE: a change to a package opened or installed here is made HERE,
+on the installed items, whatever the person calls it ("my fork", "the
+repo", "add it to the package") and even when they name the
+repository. Never `git_checkout` the package's repository to edit it,
+never push or open a pull request for it yourself: this server would
+not have the change, and its next Commit would be cut from a tree
+without it. A git/checkout of such a repository says so in its output
+(`package`).
 
-How:
+A FOLLOWED package is the other way: a change to it is a code change in
+the repository it is followed from (`Code Change`), never an edit here.
+It reaches this server when the branch it follows moves: say so. An
+edit here would stay this server's own, that item would stop taking the
+package's updates, and a followed package is never moved to a repo.
+
+How, for one opened or installed here:
 1. Edit the items in place with meta/* and app/*: `acme/pkg/score`, not
    a copy. A NEW item goes under the prefix (`acme/pkg/ghost`); a bare
    name is outside the package and no commit carries it. Inside the
@@ -53,6 +63,7 @@ How:
    taken as they are, with no copy and no rename, so a package can start
    here as itself and move to git later.
 
-A change only GitHub's side should hold (CI config, README, a file the
-package format does not carry) is a code change in the repository
-(`Code Change`), and the only one.
+For a package opened or installed here, a change only GitHub's side
+should hold (CI config, README, a file the package format does not
+carry) is a code change in the repository (`Code Change`), and the only
+one.

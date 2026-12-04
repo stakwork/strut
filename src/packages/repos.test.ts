@@ -21,6 +21,7 @@ import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import type { InstalledPackage } from "./installed.js";
 import type { CommitResult, PullResult, RepoView } from "./repos.js";
+import moveToRepo from "../steps/lib/package/move-to-repo.js";
 
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
 const TOKEN = "ghp_SENTINELtoken0123456789abcdefSENTINEL";
@@ -877,5 +878,30 @@ describe("moving a package to a repo", () => {
     const door = (strut.services as { packages: { moveToRepo(p: string, o: { proposal: string; url: string }): Promise<unknown> } }).packages.moveToRepo;
     await assert.rejects(door("acme/moon", { proposal: "nope", url: remote.url }), /package_move_needs_person/);
     assert.equal((await pkgOf("acme/moon"))?.door, "install");
+  });
+
+  it("leaves a FOLLOWED package alone: its lines name the repository and branch it follows, a change to it is a code change there, and it is never moved", async () => {
+    const remote = await moonRemote();
+    assert.equal((await req("/packages/subscriptions/moon", json({ ref: `git+${remote.url}@main` }, "PUT"))).status, 200);
+    const synced = await req("/packages/subscriptions/moon/sync", { method: "POST" });
+    assert.equal(synced.status, 200, await synced.clone().text());
+    assert.equal((await pkgOf("acme/moon"))?.door, "distro");
+
+    // Its workflow's line and the package's own name where a change goes.
+    const listed = (await (await req("/steps/meta%2Flist-workflows/run", json({ config: { query: "acme/moon" } }))).json()) as { output: { workflows: Array<{ name: string; origin?: string }> } };
+    assert.match(listed.output.workflows.find((w) => w.name === "acme/moon/score")?.origin ?? "", /^package acme\/moon, followed from \S*remote-\d+ \(main\)$/);
+    const recent = (await (await req("/steps/package%2Frecent/run", json({ config: {} }))).json()) as { output: { items: Array<{ name: string; what?: string }> } };
+    assert.match(recent.output.items.find((i) => i.name === "acme/moon")?.what ?? "", /^followed from \S*remote-\d+ \(main\); v0\.1\.0$/);
+
+    // Never moved to a repo, and no commit message waits for one: each says it is a code change.
+    const moved = await req("/packages/repos/adopt", json({ package: "acme/moon", url: remote.url }));
+    assert.equal(moved.status, 409);
+    assert.match(((await moved.json()) as { error: string }).error, /^package_distro_owned: .*a code change in the repository it follows/);
+    const said = (await (await req("/steps/package%2Fcommit-message/run", json({ config: { package: "acme/moon", message: "Mine" } }))).json()) as { status?: string; error?: unknown };
+    assert.notEqual(said.status, "success");
+    assert.match(JSON.stringify(said.error), /package_distro_owned: acme\/moon is followed here from \S*remote-\d+ \(main\).*a code change in \S*remote-\d+ \(`Code Change`\)/);
+    const card = await moveToRepo.describe!({ package: "acme/moon", url: remote.url }, { services: strut.services } as never);
+    assert.match(card.summary ?? "", /is followed here .*it is not moved to a repo/);
+    assert.equal((await pkgOf("acme/moon"))?.door, "distro");
   });
 });
