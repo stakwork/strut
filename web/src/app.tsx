@@ -18,7 +18,7 @@ import { searchSteps, searchWorkflows } from "../../src/search.js";
 import { ChatFlyout } from "./components/ChatFlyout";
 import { CategoryEditor } from "./components/CategoryEditor";
 import { RunCapEditor } from "./components/RunCapEditor";
-import { applyPeer, readPeer, togglePeer, type PeerValue } from "./peer-flag";
+import { applyPeer, optionToPeer, PEER_OPTIONS, peerToOption, peerTooltip, readPeer, type PeerValue } from "./peer-flag";
 import { OwnerEditor } from "./components/OwnerEditor";
 import { CreateDialog } from "./components/CreateDialog";
 import { SecretsDialog } from "./components/SecretsDialog";
@@ -1915,15 +1915,17 @@ function Shell() {
             />
           )}
           {wf && !selectedRun && !viewingOld && (
-            <button
-              type="button"
-              class={`app-tab-toggle${localPeer ? " is-on" : ""}`}
-              aria-pressed={!!localPeer}
-              title={localPeer === "person"
-                ? "Open to peers only via a person's credential (peer: person) — click to close"
-                : "Other strut servers (peers) can run this workflow through strut/run-workflow"}
-              onClick={() => setLocalPeer(togglePeer(localPeer, wfPeer))}
-            >{localPeer === "person" ? "Open to peers (person)" : "Open to peers"}</button>
+            <select
+              class={`app-tab-toggle peer-select${localPeer ? " is-on" : ""}`}
+              aria-label="Open to peers"
+              title={peerTooltip(localPeer)}
+              value={peerToOption(localPeer)}
+              onChange={(e) => setLocalPeer(optionToPeer((e.target as HTMLSelectElement).value))}
+            >
+              {PEER_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
           )}
           {wf && mothership && (
             <OwnerEditor

@@ -171,7 +171,7 @@ dependsForSave: what the step editor saves as `depends` — a checked list, `[]`
 
 ### `web/src/peer-flag.ts`
 
-the topbar's "Open to peers" toggle over a workflow's top-level `peer:` (a local edit Publish writes, like params): readPeer / applyPeer (off = the key removed) / togglePeer — turning a published `peer: person` off and on again restores `person`, never widens it to `true` (pure; tested)
+the topbar's "Open to peers" selector over a workflow's top-level `peer:` (a local edit Publish writes, like params): readPeer / applyPeer (off = the key removed) / peerToOption / optionToPeer / peerTooltip / PEER_OPTIONS — lets a person choose off, `peer: true`, or `peer: person` directly (pure; tested)
 
 ### `web/src/step-attempt.ts`
 
