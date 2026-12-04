@@ -18,14 +18,14 @@
 // that admins can read conversations here.
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, Hash, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
+import { Eye, Hash, Info, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useHost } from "@strut/kit";
+import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { ADMINS_READ, DEFAULT_EFFORT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { ADMINS_READ, DEFAULT_EFFORT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
-import type { ConversationTurn, WakeMark } from "../lib/types";
+import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
 import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { Deliverables } from "./Deliverables";
@@ -80,6 +80,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
+  // Each turn's details (time, model, spend, tool calls): the viewer's, in every thread.
+  const [details, setDetails] = useAppState<boolean>("turnDetails", false);
 
   useEffect(() => {
     setRefusal(null);
@@ -263,6 +265,11 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         {session && !draft && conv.view && !reading && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
+        {turns.length > 0 && (
+          <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
+            <Info />
+          </IconButton>
+        )}
         <span className="shrink-0 text-xs text-muted-foreground">Jamie</span>
       </header>
       <div
@@ -293,6 +300,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
                   conversation={session!}
                   carded={carded}
                   newest={t.runId === newest?.runId}
+                  details={details}
                   stopping={stopping && t.runId === running?.runId}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
@@ -380,6 +388,7 @@ function Turn({
   conversation,
   carded,
   newest,
+  details,
   stopping,
   onSecretStored,
   onEditPrompt,
@@ -388,6 +397,8 @@ function Turn({
   conversation: string;
   carded: ReadonlySet<string>;
   newest: boolean;
+  /** Show the turn's details line. */
+  details?: boolean;
   stopping?: boolean;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
@@ -477,7 +488,28 @@ function Turn({
           <ProposalCard key={p.id} brief={p} />
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
+      {details && turn.details && <DetailsLine details={turn.details} />}
     </div>
+  );
+}
+
+/** A turn's details, one muted line: time · model · effort · duration ·
+ *  tokens · cost · tool calls (by tool on hover). */
+function DetailsLine({ details }: { details: TurnDetails }) {
+  const { timeZone } = useHost();
+  const tools = toolCalls(details.tools);
+  return (
+    <p className="px-1 text-[11px] tabular-nums text-muted-foreground" data-testid="turn-details" title={details.startedAt}>
+      {detailParts(details, timeZone).join(" · ")}
+      {tools && (
+        <>
+          {" · "}
+          <span title={tools.byTool} className="cursor-help underline decoration-dotted underline-offset-2">
+            {tools.label}
+          </span>
+        </>
+      )}
+    </p>
   );
 }
 

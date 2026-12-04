@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -45,6 +45,21 @@ import { attachmentShow } from "./jamie/src/lib/attachments.js";
 const runs = { byJob: new Map([["j1", { workflow: "job", runId: "r-job" }]]), byRun: new Map([["r-turn", { workflow: "orchestrator", runId: "r-turn" }]]) };
 
 describe("strut/jamie — the pure parts", () => {
+  it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
+    const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
+    assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);
+    assert.deepEqual(detailParts({ ...d, durationMs: 187_000, tokens: 900, cost: 0.004 }, "Not/AZone"), ["14:02", "claude-opus-5-5", "medium", "3m 07s", "900 tokens", "<$0.01"]);
+    // A turn that called no model: its time and duration alone.
+    assert.deepEqual(detailParts({ startedAt: d.startedAt, finishedAt: d.finishedAt, durationMs: 120 }, "UTC"), ["14:02", "0.1s"]);
+  });
+
+  it("toolCalls: the count, and by tool, most first, for the hover", () => {
+    assert.deepEqual(toolCalls({ job_start: 1, graph_search: 3, bash: 0 }), { label: "4 tool calls", byTool: "graph_search ×3\njob_start ×1" });
+    assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
+    assert.equal(toolCalls(undefined), undefined);
+    assert.equal(toolCalls({}), undefined);
+  });
+
   it("with an ask, the reply drops its closing question and request sentences, so the question shows once, in its box", () => {
     const plan = "Here's my plan:\n\n- **Pay:** $4 per visit. Please change this if you want.";
     const ask = "Does the plan work for you? Please send the names of your 6 shops.";

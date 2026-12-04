@@ -32,12 +32,15 @@ export function IconButton({
   onClick,
   children,
   disabled,
+  pressed,
   className,
 }: {
   label: string;
   onClick?: () => void;
   children: ReactNode;
   disabled?: boolean;
+  /** A toggle: on or off. */
+  pressed?: boolean;
   className?: string;
 }) {
   return (
@@ -45,10 +48,12 @@ export function IconButton({
       type="button"
       title={label}
       aria-label={label}
+      aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
       className={cn(
         "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40 [&_svg]:size-4",
+        pressed && "bg-muted text-foreground",
         className,
       )}
     >
