@@ -2,14 +2,15 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
   appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
-  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerBonus, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
+  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { ACCENT_BUTTON, ACCENT_EDGE, ACCENT_FILL, ACCENT_LINE, ACCENT_TINT, TaskForm } from "./TaskForm";
 import { errorText } from "../lib/format";
-import { groupEarnings, splitGroups } from "../lib/work-groups";
+import { groupEarnings, groupSummary, splitGroups } from "../lib/work-groups";
+import { fixLine } from "../lib/work-history";
 import { refusalText, useWorkerWords, type WorkerWords } from "../lib/words";
 import { workerHeading } from "../lib/heading";
 import { shownFields } from "../lib/shown-fields";
@@ -884,10 +885,14 @@ export function WorkHome({
   const titleOf = (name: string) => info.types.find((t) => t.name === name)?.title;
   // A task of a group is drawn by its group's row; the rest stay a flat list.
   const items = history.data?.items.filter((i) => !i.group && (only === undefined || i.type === only)) ?? [];
-  const bonuses = history.data?.bonuses?.filter((b) => only === undefined || b.type === only) ?? [];
   const groups = (history.data?.groups ?? []).filter((g) => only === undefined || g.type === only);
   /** A kind another app draws: it opens there. */
   const elsewhere = (t: WorkerType) => !!here && t.app !== here;
+  /** The app a kind's groups open in, when another app draws it. */
+  const appOf = (name: string) => {
+    const t = info.types.find((k) => k.name === name);
+    return t && elsewhere(t) ? t.app : undefined;
+  };
   const mine = types.filter((t) => !elsewhere(t) && !t.locked);
   const any = mine.some((t) => t.standing || (t.waiting ?? 0) > 0 || t.phase === "practicing" || t.phase === "qualifying");
   const { ready, later } = homeLists(types, { ...(here ? { here } : {}), ...(holding ? { holding: holding.type } : {}) });
@@ -954,18 +959,11 @@ export function WorkHome({
       {!history.error && (
         <section className="flex flex-col gap-2.5">
           <h2 className="text-xs font-semibold tracking-wide text-brand uppercase">{w.yourWork}</h2>
-          {items.length === 0 && groups.length === 0 && bonuses.length === 0 ? (
+          {items.length === 0 && groups.length === 0 ? (
             <p className="text-sm text-muted-foreground">{w.nothingYet}</p>
           ) : (
             <>
-              <WorkGroups groups={groups} all={all} titleOf={titleOf} />
-              {bonuses.length > 0 && (
-                <ul className="flex flex-col divide-y rounded-2xl border bg-card" data-testid="work-bonuses">
-                  {bonuses.map((b) => (
-                    <BonusRow key={b.id} bonus={b} title={titleOf(b.type)} />
-                  ))}
-                </ul>
-              )}
+              <WorkGroups groups={groups} all={all} titleOf={titleOf} appOf={appOf} />
               {items.length > 0 && (
                 <ul className="flex flex-col divide-y rounded-2xl border bg-card" data-testid="work-history">
                   {items.map((i) => (
@@ -1303,9 +1301,10 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
   // Never expose an expected/right answer on a hidden check — only on practice items.
   const fbExpected = fb?.kind === "practice" ? formatExpectedSummary(fb.expected, w) : undefined;
   const hasFeedbackDetails = Boolean(fbExpected || fbExplain || fbNote);
+  const fix = fixLine(item.review, item.reply ? taskAsk(item.reply.show, locale) : undefined);
 
   return (
-    <li className={cn("flex min-w-0 items-center gap-3 px-4 py-3", (item.reply || item.review?.why || hasFeedbackDetails) && "flex-wrap")}>
+    <li className={cn("flex min-w-0 items-center gap-3 px-4 py-3", (item.reply || fix || hasFeedbackDetails) && "flex-wrap")}>
       <div className="min-w-0 flex-1">
         <div className="truncate text-[15px] font-medium">{localText(item.ask, locale) ?? typeLabel(item.type, title, locale)}</div>
         <div className="truncate text-xs text-muted-foreground">
@@ -1325,54 +1324,23 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
           {fbNote && fbNote !== fbExplain && <div className="text-muted-foreground whitespace-pre-line">{fbNote}</div>}
         </div>
       )}
-      {item.review?.verdict === "rejected" && item.review.why && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive">{w.toFix(item.review.why)}</div>}
-      {item.reply && <ReplyLine item={item} reply={item.reply} />}
-    </li>
-  );
-}
-
-/** A bonus they were given: "Bonus +N sats", the kind of work it was for,
- *  and its hold as an answer's earning shows it. Never why. */
-function BonusRow({ bonus, title }: { bonus: WorkerBonus; title?: LocalText | undefined }) {
-  const w = useWorkerWords();
-  const locale = useLocale();
-  const fmt = useFormats();
-  const sats = useSatsWithFiat();
-  const badge = bonus.takenBack ? (
-    <Badge tone="error">{w.notPaid}</Badge>
-  ) : bonus.releases > Date.now() ? (
-    <Badge>{w.heldClears(fmt.day(bonus.releases))}</Badge>
-  ) : (
-    <Badge tone="done">{w.cleared}</Badge>
-  );
-  return (
-    <li className="flex min-w-0 items-center gap-3 px-4 py-3" data-testid="bonus-row">
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[15px] font-medium">
-          {w.bonus} +{sats(bonus.msat)}
-        </div>
-        <div className="truncate text-xs text-muted-foreground">
-          {fmt.ago(bonus.at)} · {bonus.group ?? typeLabel(bonus.type, title, locale)}
-        </div>
-      </div>
-      <div className="flex flex-col items-end gap-1">
-        <span className={cn("text-sm font-semibold tabular-nums", bonus.takenBack && "text-muted-foreground line-through")}>+{sats(bonus.msat)}</span>
-        {badge}
-      </div>
+      {fix && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive" data-testid="history-fix">{w.toFix(fix.text)}</div>}
+      {item.reply && <ReplyLine item={item} reply={item.reply} quiet={fix?.fromReply} />}
     </li>
   );
 }
 
 /** Their grouped work (`task/reply`'s `group`: a book its pages): one row a
  *  group, the ones still going first, the finished ones under their own
- *  heading when both exist. */
-function WorkGroups({ groups, all, titleOf }: { groups: WorkerTaskGroup[]; all: boolean; titleOf: (type: string) => LocalText | undefined }) {
+ *  heading when both exist. `appOf`: the app that draws a type, when it is
+ *  another one — its groups open there. */
+function WorkGroups({ groups, all, titleOf, appOf }: { groups: WorkerTaskGroup[]; all: boolean; titleOf: (type: string) => LocalText | undefined; appOf: (type: string) => string | undefined }) {
   const w = useWorkerWords();
   const { active, done } = splitGroups(groups);
   const list = (gs: WorkerTaskGroup[]) => (
     <ul className="flex flex-col divide-y rounded-2xl border bg-card" data-testid="work-groups">
       {gs.map((g) => (
-        <GroupRow key={`${g.type}\u0000${g.group}`} group={g} all={all} titleOf={titleOf} />
+        <GroupRow key={`${g.type}\u0000${g.group}`} group={g} all={all} titleOf={titleOf} app={appOf(g.type)} />
       ))}
     </ul>
   );
@@ -1388,34 +1356,44 @@ function WorkGroups({ groups, all, titleOf }: { groups: WorkerTaskGroup[]; all: 
   );
 }
 
-/** One group: its name, pages, earnings and how its pages were judged;
- *  opened, its pages (each a history row). Its answers are read with the row,
- *  so the earnings are the group's all, not the newest fifty's. */
-function GroupRow({ group, all, titleOf }: { group: WorkerTaskGroup; all: boolean; titleOf: (type: string) => LocalText | undefined }) {
+/** One group: its name, earnings and how its answers were judged; opened,
+ *  its answers (each a history row). Its answers are read with the row, so
+ *  the earnings are the group's all, not the newest fifty's. A group of a
+ *  type another app draws has Open: that app, opened on the type and the
+ *  group (`appLink(app, { type, group })`), where the work goes on. */
+function GroupRow({ group, all, titleOf, app }: { group: WorkerTaskGroup; all: boolean; titleOf: (type: string) => LocalText | undefined; app?: string | undefined }) {
   const w = useWorkerWords();
   const fmt = useFormats();
+  const host = useHost();
   const [open, setOpen] = useState(false);
   const read = useTaskHistory({ group: group.group, all });
   const pages = read.data?.items ?? [];
   const { earnedMsat, pendingMsat } = groupEarnings(pages);
-  const parts = [
-    group.ok > 0 ? w.nApproved(group.ok) : "",
-    group.unreviewed > 0 ? w.nUnderReview(group.unreviewed) : "",
-    group.rejected > 0 ? w.nSentBack(group.rejected) : "",
-  ].filter(Boolean);
   return (
     <li className="min-w-0">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-medium">{group.group}</div>
-          <div className="truncate text-xs text-muted-foreground">{[w.nPages(group.answers), ...parts].join(" · ")}</div>
-        </div>
-        <div className="flex flex-col items-end gap-0.5 tabular-nums">
-          {earnedMsat > 0 && <span className="text-sm font-semibold">+{fmt.sats(earnedMsat)}</span>}
-          {pendingMsat > 0 && <span className="text-sm font-semibold text-muted-foreground">+{fmt.sats(pendingMsat)}</span>}
-        </div>
-        <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} />
-      </button>
+      <div className="flex w-full min-w-0 items-center">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={cn("flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 text-left", app ? "pr-2" : "pr-4")}>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15px] font-medium">{group.group}</div>
+            <div className="truncate text-xs text-muted-foreground">{groupSummary(group, w)}</div>
+          </div>
+          <div className="flex flex-col items-end gap-0.5 tabular-nums">
+            {earnedMsat > 0 && <span className="text-sm font-semibold">+{fmt.sats(earnedMsat)}</span>}
+            {pendingMsat > 0 && <span className="text-sm font-semibold text-muted-foreground">+{fmt.sats(pendingMsat)}</span>}
+          </div>
+          <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} />
+        </button>
+        {app && (
+          <button
+            type="button"
+            onClick={() => void host.openLink(appLink(app, { type: group.type, group: group.group }))}
+            className="mr-3 inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-[13px] font-semibold active:bg-muted/60"
+            data-testid="group-open"
+          >
+            {w.openIn} <ArrowUpRight className="size-3.5" />
+          </button>
+        )}
+      </div>
       {open && (
         <ul className="flex flex-col divide-y border-t bg-muted/20" data-testid="group-pages">
           {read.isLoading && (
@@ -1433,22 +1411,24 @@ function GroupRow({ group, all, titleOf }: { group: WorkerTaskGroup; all: boolea
 }
 
 /** A history row's reply: one line saying what it is, opened to draw it
- *  (its pictures are read only then, so a long list loads none). */
-function ReplyLine({ item, reply }: { item: Pick<WorkerHistoryItem, "lease">; reply: TaskReply }) {
+ *  (its pictures are read only then, so a long list loads none). `quiet`:
+ *  the row already shows what it says (as what to fix), so the line names
+ *  only its pictures or files. */
+function ReplyLine({ item, reply, quiet = false }: { item: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; quiet?: boolean | undefined }) {
   const w = useWorkerWords();
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   const files = reply.files ?? [];
   const pictures = files.filter(isPicture).length;
-  const said = taskAsk(reply.show, locale) ?? shownFields(reply.show)[0]?.[1];
-  const summary = said ?? (pictures ? w.pictures(pictures) : w.files(files.length));
+  const said = quiet ? undefined : (taskAsk(reply.show, locale) ?? shownFields(reply.show)[0]?.[1]);
+  const summary = said ?? (pictures ? w.pictures(pictures) : files.length ? w.files(files.length) : undefined);
   return (
     <div className="w-full max-w-full min-w-0 basis-full">
       <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex w-full max-w-full min-w-0 items-center gap-1.5 text-left text-[13px] font-medium text-foreground">
         <MessageSquare className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate">
           <span className="font-semibold">{w.reply}</span>
-          {open ? null : ` · ${summary}`}
+          {open || !summary ? null : ` · ${summary}`}
         </span>
         <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} />
       </button>
