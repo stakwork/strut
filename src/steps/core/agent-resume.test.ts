@@ -14,37 +14,38 @@ import { createRegistry } from "../registry.js";
 import { bankedTurn, restartNote, type TurnCall } from "./agent.js";
 
 // A turn a restart cut off (docs/agent-step.md "A turn a restart cut off"):
-// the step banks each finished model step in the run log, and a durable
-// resume goes on from the last one instead of starting the turn over.
+// the step banks each finished model step in its own records beside the run
+// log, and a durable resume goes on from the last one instead of starting
+// the turn over.
 
 describe("bankedTurn", () => {
-  const start = (id: string, thread = 0) => ({ id, thread, lead: [], prompt: "go", messages: [], told: [] });
-  const done = (id: string, k: number) => ({ id, messages: [{ role: "assistant", content: `step ${k}` }], steps: k, usage: {}, cost: 0, context: 0, calls: k, compactions: 0 });
+  const start = (id: string, thread = 0) => ({ start: { id, thread, lead: [], prompt: "go", messages: [], told: [] } });
+  const done = (k: number) => ({ step: k, messages: [{ role: "assistant", content: `step ${k}` }], steps: k, usage: {}, cost: 0, context: 0, calls: k, compactions: 0 });
+  const marker = (id: string) => ({ "wf/work#turn/0": { id }, "wf/work#001-job_start": { job: "j", runId: "r" } });
 
-  it("reads one turn's records: the steps up to the last, and the calls of the step after it", () => {
-    const journal: Record<string, unknown> = {
-      // Turn A at the same path, voided, then turn B over it: A's later
-      // records are left in the journal and never mix in.
-      "wf/work#turn/0": start("B"),
-      "wf/work#turn/1": done("B", 1),
-      "wf/work#turn/2": done("B", 2),
-      "wf/work#turn/3": done("A", 3),
-      "wf/work#turn/3/toolu_a": { id: "A", tool: "bash", input: { command: "old" } },
-      "wf/work#turn/3/toolu_b": { id: "B", tool: "bash", input: { command: "git push" } },
-      "wf/work#turn/2/toolu_c": { id: "B", tool: "bash", input: { command: "ls" } },
-      "wf/work#001-job_start": { job: "j", runId: "r" },
-    };
-    const turn = bankedTurn(journal, "wf/work", 0)!;
-    assert.deepEqual(turn.messages, [{ role: "assistant", content: "step 1" }, { role: "assistant", content: "step 2" }]);
-    assert.equal(turn.last?.steps, 2);
-    assert.deepEqual(turn.cut, [{ id: "B", tool: "bash", input: { command: "git push" } }]);
+  it("reads the steps up to the last, and the calls of the step after it", () => {
+    const records = [
+      start("B"),
+      { call: 1, tool: "bash", input: { command: "ls" } },
+      done(1),
+      // Step 2 was cut once (the resume's note named this call, and was
+      // never banked), then cut again: both its calls are named.
+      { call: 2, tool: "bash", input: { command: "git push" } },
+      { call: 2, tool: "bash", input: { command: "git status" } },
+    ];
+    const turn = bankedTurn(marker("B"), records, "wf/work", 0)!;
+    assert.deepEqual(turn.messages, [{ role: "assistant", content: "step 1" }]);
+    assert.equal(turn.last?.steps, 1);
+    assert.deepEqual(turn.cut.map((c) => c.input), [{ command: "git push" }, { command: "git status" }]);
+    assert.deepEqual(bankedTurn(marker("B"), [...records, done(2)], "wf/work", 0)!.cut, []);
   });
 
-  it("none to continue: no records, a voided turn, or a thread another turn moved on", () => {
-    assert.equal(bankedTurn(undefined, "wf/work", 0), undefined);
-    assert.equal(bankedTurn({ "wf/work#turn/0": null, "wf/work#turn/1": done("A", 1) }, "wf/work", 0), undefined);
-    assert.equal(bankedTurn({ "wf/work#turn/0": start("A", 4) }, "wf/work", 6), undefined);
-    assert.ok(bankedTurn({ "wf/work#turn/0": start("A", 4) }, "wf/work", 4));
+  it("none to continue: no records, no marker or another turn's, or a thread another turn moved on", () => {
+    assert.equal(bankedTurn(marker("A"), [], "wf/work", 0), undefined);
+    assert.equal(bankedTurn(undefined, [start("A"), done(1)], "wf/work", 0), undefined, "re-run from here dropped the marker");
+    assert.equal(bankedTurn(marker("B"), [start("A"), done(1)], "wf/work", 0), undefined);
+    assert.equal(bankedTurn(marker("A"), [start("A", 4)], "wf/work", 6), undefined);
+    assert.ok(bankedTurn(marker("A"), [start("A", 4)], "wf/work", 4));
   });
 
   it("the note names each call in flight, its input cut at 300 chars", () => {
@@ -53,8 +54,8 @@ describe("bankedTurn", () => {
       "[restart-notification] The server restarted during this turn and cut it off; the messages above are every step it finished.\n" +
         "Go on with the task from where the messages above leave off.",
     );
-    const long: TurnCall = { id: "t", tool: "bash", input: { command: "x".repeat(400) } };
-    const note = restartNote([{ id: "t", tool: "dev_look", input: { n: 4 } }, long]);
+    const long: TurnCall = { call: 1, tool: "bash", input: { command: "x".repeat(400) } };
+    const note = restartNote([{ call: 1, tool: "dev_look", input: { n: 4 } }, long]);
     assert.match(note, /In flight when it stopped, result not recorded: dev_look \{"n":4\}; bash \{"command":"x{288}…\. Check whether each took effect before repeating it\./);
   });
 });
@@ -109,13 +110,14 @@ describe("an agent turn a restart cut off", () => {
 
   /** A stand-in provider answering request i with `replies[i]`: tool calls,
    *  text, or a status code (an error response); every request body is kept. */
-  async function serve(replies: Array<Array<[string, string, unknown]> | string | number>) {
+  async function serve(replies: Array<Array<[string, string, unknown]> | string | number>, hold?: (request: number) => Promise<void>) {
     const bodies: any[] = [];
     const server = http.createServer((req, res) => {
       let raw = "";
       req.on("data", (c) => (raw += c));
-      req.on("end", () => {
+      req.on("end", async () => {
         bodies.push(JSON.parse(raw));
+        await hold?.(bodies.length);
         const reply = replies[bodies.length - 1];
         if (reply === undefined || typeof reply === "number") {
           res.writeHead(typeof reply === "number" ? reply : 500, { "content-type": "application/json" });
@@ -179,6 +181,15 @@ describe("an agent turn a restart cut off", () => {
       await new Promise((r) => setTimeout(r, 50));
       const before = await store.getRunEvents("wf", "r1");
       assert.deepEqual(ran, [1, 2, 3, 4, 5]);
+      // The turn is in the step's records, beside the log: the start, a call
+      // and a step for each of 1-3, and the two calls step 4 started. The
+      // log holds one marker with the turn's id, never a message.
+      const records = (await store.stepRecords("wf", "r1", "wf/work")) as any[];
+      assert.deepEqual(records.map((r) => (r.start ? "start" : r.step ? `step ${r.step}` : `call ${r.call}`)), [
+        "start", "call 1", "step 1", "call 2", "step 2", "call 3", "step 3", "call 4", "call 4",
+      ]);
+      const markers = before.filter((e) => e.path.includes("#turn/"));
+      assert.deepEqual(markers.map((e) => [e.path, e.output]), [["wf/work#turn/0", { id: records[0].start.id }]]);
       assert.equal(s.bodies.length, 4);
 
       // Boot's durable resume, in a new process: a new lock on the thread.
@@ -204,8 +215,8 @@ describe("an agent turn a restart cut off", () => {
       const [lastTurn, nextTurn] = [last.messages.at(-1).content, next.messages.at(-1).content];
       assert.deepEqual(nextTurn.slice(0, lastTurn.length), lastTurn);
       const note = restartNote([
-        { id: "", tool: "dev_look", input: { n: 4 } },
-        { id: "", tool: "dev_look", input: { n: 5 } },
+        { call: 0, tool: "dev_look", input: { n: 4 } },
+        { call: 0, tool: "dev_look", input: { n: 5 } },
       ]);
       assert.deepEqual(texts(nextTurn.slice(lastTurn.length)), [note]);
       assert.match(note, /dev_look \{"n":4\}; dev_look \{"n":5\}/);
@@ -226,6 +237,8 @@ describe("an agent turn a restart cut off", () => {
         ["user", "assistant", "tool", "assistant", "tool", "assistant", "tool", "user", "assistant", "tool", "assistant", "tool"],
       );
       assert.equal(thread.messages[7]!.content, note);
+      // The turn is over: its records are gone, its step.end holds the turn.
+      assert.deepEqual(await store.stepRecords("wf", "r1", "wf/work"), []);
     } finally {
       s.close();
     }
@@ -259,21 +272,26 @@ describe("an agent turn a restart cut off", () => {
       const [first, resumed] = s.bodies.map((b) => withoutCache(b).messages);
       // The task as first sent, then the note after it in the same user turn.
       assert.equal(resumed.length, 1);
-      assert.deepEqual(texts(resumed[0].content), [...texts(first[0].content), restartNote([{ id: "", tool: "dev_look", input: { n: 1 } }])]);
+      assert.deepEqual(texts(resumed[0].content), [...texts(first[0].content), restartNote([{ call: 0, tool: "dev_look", input: { n: 1 } }])]);
     } finally {
       s.close();
     }
   });
 
   it("a turn a tool had ended goes straight to its answer turn: the tool is not asked again", async () => {
-    // Step 1 asks a person (the tool ends the turn), then the answer turn.
-    // The answer turn is never banked, so the log without the step's own end
-    // is the log of a process that died while it was generating.
-    const s = await serve([
-      [["toolu_1", "dev_ask", {}]],
-      "first",
-      "Waiting on the person.",
-    ]);
+    // Step 1 asks a person (the tool ends the turn), then the answer turn,
+    // which the process dies in: the log and the records as they stand while
+    // it generates are what a resume finds.
+    let generating!: () => void;
+    const inAnswer = new Promise<void>((r) => (generating = r));
+    let answer!: () => void;
+    const answered = new Promise<void>((r) => (answer = r));
+    const s = await serve([[["toolu_1", "dev_ask", {}]], "first", "Waiting on the person."], async (n) => {
+      if (n === 2) {
+        generating();
+        await answered;
+      }
+    });
     let asked = 0;
     const ask = defineStep({
       type: "dev/ask",
@@ -290,8 +308,15 @@ describe("an agent turn a restart cut off", () => {
         steps: [step("work", "agent", { cwd: dir, system: "sys", prompt: "ask them", model: "claude-sonnet-4-5", finalAnswer: "Report.", toolFilter: ["none"], agentTools: ["dev/ask"], reasoning: "provider-default" })],
       });
     try {
-      assert.equal((await runWorkflow(flowOf(), {}, registry, { runId: "r1", store })).status, "success");
-      const before = (await store.getRunEvents("wf", "r1")).filter((e) => e.path !== "wf/work" || e.type !== "step.end");
+      const first = runWorkflow(flowOf(), {}, registry, { runId: "r1", store });
+      await inAnswer;
+      const before = await store.getRunEvents("wf", "r1");
+      const records = await store.stepRecords("wf", "r1", "wf/work");
+      // The dead process's turn: put back what it left, as if it had not
+      // gone on (here it does, to end the test's first run).
+      answer();
+      assert.equal((await first).status, "success");
+      for (const r of records) await store.appendStepRecord("wf", "r1", "wf/work", r);
       const result = await runWorkflow(flowOf(), {}, registry, { runId: "r1", store, journal: buildJournal(before), resume: true });
       assert.equal((result.output as { result: string }).result, "Waiting on the person.");
       assert.equal(asked, 1);
@@ -305,7 +330,7 @@ describe("an agent turn a restart cut off", () => {
     }
   });
 
-  it("a turn that failed is not continued: its records are voided, and a resume starts it over", async () => {
+  it("a turn that failed is not continued: its records are dropped, and a resume starts it over", async () => {
     const s = await serve([[["toolu_1", "dev_look", { n: 1 }]], 400]);
     const look = defineStep({
       type: "dev/look",
@@ -320,9 +345,12 @@ describe("an agent turn a restart cut off", () => {
       assert.equal(result.status, "error");
       const events = await store.getRunEvents("wf", "r1");
       const journal = buildJournal(events);
-      assert.equal(journal["wf/work#turn/0"], null);
-      assert.ok(journal["wf/work#turn/1"], "the step it finished was banked");
-      assert.equal(bankedTurn(journal, "wf/work", 0), undefined);
+      assert.ok(journal["wf/work#turn/0"], "the turn began");
+      // A turn that ended, answered or not, drops its records: a resume of
+      // the failed run starts it over.
+      const records = await store.stepRecords("wf", "r1", "wf/work");
+      assert.deepEqual(records, []);
+      assert.equal(bankedTurn(journal, records, "wf/work", 0), undefined);
     } finally {
       s.close();
     }

@@ -6,6 +6,7 @@ import type {
   RunAttachment,
   Step,
   StepContext,
+  StepRecords,
   StepRegistry,
   RunEndInfo,
   RunEvent,
@@ -480,6 +481,8 @@ interface Exec {
   settings?: Record<string, unknown>;
   controller?: RunController;
   journal?: Record<string, unknown>;
+  /** A step's own records at `path` (`StepContext.records`), when the store keeps them. */
+  records?: (path: string) => StepRecords;
   actor?: string;
   principal?: string;
   /** How the run starts a program (`StepContext.startProgram`). */
@@ -895,6 +898,15 @@ async function executeRun<TServices = unknown>(
     settings: opts?.settings,
     controller: opts?.controller,
     journal: opts?.journal,
+    ...(store.appendStepRecord && store.stepRecords && store.dropStepRecords
+      ? {
+          records: (path: string): StepRecords => ({
+            append: (record) => store.appendStepRecord!(wfName, runId, path, record),
+            read: () => store.stepRecords!(wfName, runId, path),
+            drop: () => store.dropStepRecords!(wfName, runId, path),
+          }),
+        }
+      : {}),
     actor: opts?.actor,
     principal: opts?.principal,
     ...(opts?.startProgram ? { startProgram: opts.startProgram } : {}),
@@ -1502,6 +1514,7 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     // this unit so the subtree can quiesce (§2.2 threading).
     ...(exec.controller ? { control: exec.controller.forUnit() } : {}),
     ...(stepJournal ? { journal: stepJournal } : {}),
+    ...(exec.records ? { records: exec.records(path) } : {}),
     // Same run, same principal — a subflow's steps inherit these unchanged.
     ...(exec.actor ? { actor: exec.actor } : {}),
     ...(exec.principal ? { principal: exec.principal } : {}),

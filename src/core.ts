@@ -233,6 +233,14 @@ export const TRIAL_HELD = "held: this run is a trial, so nothing it starts leave
  * record of typed interfaces (graph store, file system, LLM client, …)
  * whose concrete implementations are swapped per environment.
  */
+/** A step's own records beside the run log (`StepContext.records`). */
+export interface StepRecords {
+  append(record: unknown): Promise<void>;
+  /** Every record appended since the last `drop`, oldest first. */
+  read(): Promise<unknown[]>;
+  drop(): Promise<void>;
+}
+
 export interface StepContext<TServices = unknown> {
   runId: string;
   path: string;
@@ -284,6 +292,12 @@ export interface StepContext<TServices = unknown> {
    *  skip completed iterations (RUN_CONTROL_SPEC §5/§6). Absent on a fresh
    *  run or when there is nothing journaled under this step. */
   journal?: Record<string, unknown>;
+  /** This step's own records, kept beside the run log while it runs and
+   *  served by nothing (`RunStore.appendStepRecord`): what it needs to go on
+   *  when the process dies under it, read back when a durable resume runs it
+   *  again. The step drops them when it ends. Absent outside the runner and
+   *  on a store that keeps none. */
+  records?: StepRecords;
   /** True when this step is executing as an AGENT'S TOOL CALL (granted via
    *  `agentTools`) rather than as a step of the workflow's DAG. A step that
    *  acts on the caller's authority reads it: what a harness workflow does

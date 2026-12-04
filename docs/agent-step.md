@@ -378,32 +378,40 @@ index. A change in this area updates this file, not AGENTS.md.
     backup) kills the process, and boot's auto-resume runs the step it died
     in again. Before 2026-12-04 that ran the whole turn again, and with it
     every tool call the turn had made: model cost, and side effects such as
-    a comment posted twice or a second push. So the turn banks itself in the
-    run log as it goes, as synthetic `step.end` records at `<path>#turn/…`:
-    the per-step journal job/start's launch record uses. A durable resume
-    hands them back as `ctx.journal`, and "re-run from here" or a changed
-    upstream step drops them with the step. There are three kinds:
-    - `#turn/0`, before the first model call:
+    a comment posted twice or a second push. So the turn banks itself as it
+    goes in the step's own records (`ctx.records`: a file beside the run
+    log, `<run>/steps/<encoded path>.jsonl`, `RunStore.appendStepRecord`,
+    served by nothing), one line each:
+    - `{ start }`, before the first model call:
       `{ id, thread, lead, prompt, messages, told }`. That is the thread's
       length, a compaction at open, the task's text as sent (the cwd
       preamble and the proposal lines change while the turn works; its
       files are the run's, read again), the checklist's first note, and the
       proposals it told.
-    - `#turn/<k>`, as model step k ends, in `onStepEnd`, which the SDK
+    - `{ step: k, … }`, as model step k ends, in `onStepEnd`, which the SDK
       awaits before its next call. It holds the messages the record gained
       since: the step's assistant message and tool results, and any note the
       loop put before them. It also holds the totals: steps, usage, cost,
-      context, the tool-call counter and compactions.
-    - `#turn/<k>/<toolCallId>` (`{ tool, input }`), as each call of step k
-      starts, before it runs.
+      context, the tool-call counter, compactions, and the tool that ended
+      the turn, if one did.
+    - `{ call: k, tool, input }`, as each call of step k starts, before it
+      runs.
 
-    A resume that finds `#turn/0`, for a thread still the length it was,
-    rebuilds the turn from them. It skips the compaction at open and the
-    second checklist note, and the totals carry on. The call counter goes
-    on from the last banked step, so a call made again gets the number the
-    cut one had and job_start finds the job it started (`launchOnce`). The
-    step then adds one `[restart-notification]` user turn, and the loop goes
-    on.
+    The step drops its records when the turn ends, answered, failed or
+    cancelled. Its `step.end.messages` is the record from then on, so no
+    message is kept twice. The run log gets one marker, `<path>#turn/0`
+    `{ id }`, the per-step journal job/start's launch record uses: a durable
+    resume hands it back as `ctx.journal`, and "re-run from here" or a
+    changed upstream step drops it, so records it doesn't name are not
+    continued.
+    A resume whose records match the marker, for a thread still the length
+    it was, rebuilds the turn from them. It skips the compaction at open and
+    the second checklist note, and the totals carry on. The call counter
+    goes on from the last banked step, so a call made again gets the number
+    the cut one had and job_start finds the job it started (`launchOnce`).
+    The step then adds one `[restart-notification]` user turn, and the loop
+    goes on. A turn a tool had ended (`withStop`) goes straight to its
+    answer turn, so it does not ask again.
     **History stays append-only**: the request is the one the cut turn
     would have sent next, byte for byte (thinking blocks replayed as
     banked), with the note after it. The cut step's output was never sent
@@ -414,15 +422,13 @@ index. A change in this area updates this file, not AGENTS.md.
     never ended) are named in the note with their input, and the model
     checks whether each took effect, as the builder chat's restart notice
     asks.
-    A turn that fails or is cancelled voids its records (`#turn/0` →
-    `null`), so only a turn the process died in goes on. One whose thread
-    another turn moved on starts over, as before. The session commits the
-    turn once, note included. A sub-agent banks nothing: its parent's note
-    names its call.
-    The cost: each message is in the log twice (banked, then
-    `step.end.messages`), and `GET …/events` serves the records whole. The
-    builder's run view leaves them out. Tests:
-    `steps/core/agent-resume.test.ts`.
+    A turn whose thread another turn moved on starts over, as before. The
+    session commits the turn once, note included. A sub-agent banks
+    nothing: its parent's note names its call. A store without step records
+    (a host's own `RunStore`) gives none, and the turn starts over. The
+    builder's run view leaves the marker out. Tests:
+    `steps/core/agent-resume.test.ts`, and the store's in
+    `storage-conformance.test.ts`.
 
 - **An ACP agent gets strut's tools over MCP** (`acp/prompt`,
   plans/agent-containers.md §8). The step takes `agentTools` and `approve`

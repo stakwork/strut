@@ -333,6 +333,16 @@ export interface RunStore {
    *  through a durable resume. Null for a run launched without one. */
   setRunJobCallback(workflow: string, runId: string, url: string): Promise<void>;
   getRunJobCallback(workflow: string, runId: string): Promise<string | null>;
+  /** A step's own records, kept beside the log while the step runs and
+   *  served by nothing: what it needs to go on when the process dies under
+   *  it (the agent step banks its turn here, docs/agent-step.md "A turn a
+   *  restart cut off"). One list per step path, in the order appended; the
+   *  step drops it when it ends, so nothing here outlives the step's own
+   *  `step.end`. Optional, the three of them: a store without them hands a
+   *  step none (`ctx.records`), and the step starts over after a restart. */
+  appendStepRecord?(workflow: string, runId: string, path: string, record: unknown): Promise<void>;
+  stepRecords?(workflow: string, runId: string, path: string): Promise<unknown[]>;
+  dropStepRecords?(workflow: string, runId: string, path: string): Promise<void>;
   /** Heal a log left torn by a crash mid-append (a truncated final line with
    *  no newline) so the next append starts on a fresh line instead of being
    *  glued onto the fragment. Called before a durable resume; returns true
@@ -791,6 +801,44 @@ export class FileRunStore implements RunStore {
     }
   }
 
+  /** `<run>/steps/<encoded path>.jsonl`: one line a record. */
+  private stepRecordsFile(workflow: string, runId: string, path: string): string {
+    return join(this.runDir(workflow, runId), "steps", `${encodeURIComponent(path)}.jsonl`);
+  }
+
+  async appendStepRecord(workflow: string, runId: string, path: string, record: unknown): Promise<void> {
+    const file = this.stepRecordsFile(workflow, runId, path);
+    await serially(file, async () => {
+      await mkdir(join(this.runDir(workflow, runId), "steps"), { recursive: true });
+      await appendFile(file, JSON.stringify(record) + "\n", "utf-8");
+    });
+  }
+
+  async stepRecords(workflow: string, runId: string, path: string): Promise<unknown[]> {
+    let text: string;
+    try {
+      text = await readFile(this.stepRecordsFile(workflow, runId, path), "utf-8");
+    } catch {
+      return [];
+    }
+    // A line the process died writing is the last, and is not a record.
+    const out: unknown[] = [];
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        out.push(JSON.parse(line));
+      } catch {
+        break;
+      }
+    }
+    return out;
+  }
+
+  async dropStepRecords(workflow: string, runId: string, path: string): Promise<void> {
+    const file = this.stepRecordsFile(workflow, runId, path);
+    await serially(file, () => rm(file, { force: true }));
+  }
+
   async append(workflow: string, runId: string, event: RunEvent): Promise<void> {
     const dir = this.runDir(workflow, runId);
     const line = JSON.stringify(event) + "\n";
@@ -1072,9 +1120,27 @@ export class MemoryRunStore implements RunStore {
   callbacks: Map<string, string> = new Map();
   mcp: Map<string, McpServer[]> = new Map();
   jobCallbacks: Map<string, string> = new Map();
+  /** A step's own records, by `<workflow>/<runId>` then path. */
+  steps: Map<string, Map<string, unknown[]>> = new Map();
 
   private key(workflow: string, runId: string): string {
     return `${workflow}/${runId}`;
+  }
+
+  async appendStepRecord(workflow: string, runId: string, path: string, record: unknown): Promise<void> {
+    const k = this.key(workflow, runId);
+    const run = this.steps.get(k) ?? new Map<string, unknown[]>();
+    this.steps.set(k, run);
+    // Through JSON, like the file store: what is read back is what a file would hold.
+    run.set(path, [...(run.get(path) ?? []), JSON.parse(JSON.stringify(record ?? null))]);
+  }
+
+  async stepRecords(workflow: string, runId: string, path: string): Promise<unknown[]> {
+    return [...(this.steps.get(this.key(workflow, runId))?.get(path) ?? [])];
+  }
+
+  async dropStepRecords(workflow: string, runId: string, path: string): Promise<void> {
+    this.steps.get(this.key(workflow, runId))?.delete(path);
   }
 
   async listRuns(workflow: string): Promise<string[]> {
@@ -1120,6 +1186,7 @@ export class MemoryRunStore implements RunStore {
     this.callbacks.delete(k);
     this.mcp.delete(k);
     this.jobCallbacks.delete(k);
+    this.steps.delete(k);
     this.summaries.set(k, withPart(summary, "log", { ...summary.parts?.log, evictedAt }));
     return true;
   }
@@ -1131,6 +1198,10 @@ export class MemoryRunStore implements RunStore {
       this.callbacks.delete(this.key(workflow, id));
       this.mcp.delete(this.key(workflow, id));
       this.jobCallbacks.delete(this.key(workflow, id));
+    }
+    // Every record of the workflow's runs, as the file store's directory goes.
+    for (const k of [...this.steps.keys()]) {
+      if (k.startsWith(`${workflow}/`) && !k.slice(workflow.length + 1).includes("/")) this.steps.delete(k);
     }
   }
 
