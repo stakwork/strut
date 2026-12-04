@@ -310,4 +310,71 @@ describe("channels (plans/app-channels.md)", () => {
     assert.deepEqual(a.sock.last("message").message.from, { client: a.conn.client });
     assert.deepEqual(a.sock.last("joined").members, [{ client: a.conn.client, since: t }]);
   });
+
+  describe("devices (plans/app-channels.md §6)", () => {
+    const device = (id: string, channel = "lobby", ttlMs = 60_000, app = chess) => {
+      const sock = new Sock();
+      const conn = channels.connectDevice(app, { device: id, channel, until: t + ttlMs, transport: sock });
+      return { conn, sock };
+    };
+
+    it("a device is in its one channel from the start, stamped by its id both ways", () => {
+      const a = joined("alice");
+      const d = device("sensor-1");
+      assert.equal(d.sock.last("joined").channel, "lobby");
+      assert.equal(a.sock.last("presence").joined?.device, "sensor-1");
+      d.conn.receive({ op: "send", messages: [{ key: "reading", data: 21 }] });
+      assert.deepEqual(a.sock.last("message").message.from, { device: "sensor-1" });
+      a.conn.receive({ op: "send", channel: "lobby", messages: [{ data: "hi" }] });
+      assert.deepEqual(d.sock.last("message").message.from, { actor: "alice", client: a.conn.client });
+    });
+
+    it("a device names no other channel, and a page's limits hold for it", () => {
+      const d = device("sensor-1");
+      d.conn.receive({ op: "join", channel: "other" });
+      assert.match(d.sock.last("error").error, /opens the channel lobby alone/);
+      d.conn.receive({ op: "send", messages: [{ data: "x".repeat(9_000) }] });
+      assert.match(d.sock.last("error").error, /CHANNEL_MESSAGE_MAX_BYTES/);
+      for (let i = 0; i <= CHANNEL_SEND_BURST; i++) d.conn.receive({ op: "send", messages: [{ data: i }] });
+      assert.match(d.sock.last("error").error, /CHANNEL_SEND_RATE/);
+    });
+
+    it("a device's socket is closed when its token ends, and its states go with it at once", () => {
+      const a = joined("alice");
+      const d = device("sensor-1", "lobby", 5_000);
+      d.conn.receive({ op: "send", messages: [{ key: "reading", data: 21 }] });
+      t += 5_000;
+      channels.tick();
+      assert.ok(d.sock.terminated);
+      assert.match(d.sock.last("error").error, /expired/);
+      assert.equal(a.sock.last("presence").left?.device, "sensor-1");
+      const late = joined("bob");
+      assert.deepEqual(late.sock.last("joined").messages, []);
+    });
+
+    it("revoke puts everyone in a channel out now: pages leave it, devices are closed", () => {
+      const a = joined("alice");
+      a.conn.receive({ op: "join", channel: "other" });
+      const d = device("sensor-1");
+      assert.equal(channels.revoke(chess, "lobby", "the room moved"), 2);
+      assert.ok(d.sock.terminated);
+      assert.ok(!a.sock.terminated, "a page keeps its socket and its other channels");
+      assert.ok(a.sock.frames.some((f) => f.op === "error" && f.channel === "lobby" && f.error === "the room moved"));
+      a.conn.receive({ op: "send", channel: "lobby", messages: [{ data: 1 }] });
+      assert.match(a.sock.last("error").error, /join the channel/);
+      a.conn.receive({ op: "send", channel: "other", messages: [{ data: 1 }] });
+      assert.equal(a.sock.last("message").channel, "other");
+      assert.equal(channels.revoke(chess, "nowhere"), 0);
+    });
+
+    it("revokeDevice closes that device's sockets on this app alone", () => {
+      const d1 = device("sensor-1", "lobby");
+      const d2 = device("sensor-1", "other");
+      const other = device("sensor-2");
+      const elsewhere = device("sensor-1", "lobby", 60_000, { name: "go", version: "v1" });
+      assert.equal(channels.revokeDevice(chess, "sensor-1"), 2);
+      assert.ok(d1.sock.terminated && d2.sock.terminated);
+      assert.ok(!other.sock.terminated && !elsewhere.sock.terminated);
+    });
+  });
 });

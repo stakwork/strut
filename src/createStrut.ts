@@ -41,7 +41,7 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage, type RunControl } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { inviteOf, principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
@@ -213,7 +213,7 @@ import { readLexicon } from "./steps/lib/dictation/_shared.js";
 import { createAudioUpgradeHandler } from "./audio/ws.js";
 import { driveLookStream, LOOK_STREAM_PATH, type LookTarget } from "./browser/look-stream.js";
 import { roomsFor } from "./rooms.js";
-import { createChannels, type ChannelApp, type Channels, type ChannelTransport } from "./channels.js";
+import { createChannels, type ChannelApp, type ChannelConnection, type Channels, type ChannelTransport } from "./channels.js";
 import { pipeChannelToPeer } from "./channels-peer.js";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { STATUS_CODES, type IncomingMessage } from "node:http";
@@ -3128,8 +3128,8 @@ export async function createStrut<TServices = unknown>(
   }
 
   const app = new Hono();
-  // `?key=` (below) and a channel socket's `?ticket=` never reach the log.
-  app.use(logger((line, ...rest) => console.log(line.replace(/([?&](?:key|ticket)=)[^&\s]*/g, "$1…"), ...rest)));
+  // `?key=` (below), a channel socket's `?ticket=` and a device's `?token=` never reach the log.
+  app.use(logger((line, ...rest) => console.log(line.replace(/([?&](?:key|ticket|token)=)[^&\s]*/g, "$1…"), ...rest)));
   // gzip/br for a client that accepts it. A chat transcript is megabytes of
   // JSON, and nothing in front of strut compresses: over a 400 KB/s link
   // 2.8 MB took 7 s raw (swarm38, 2026-09-30). SSE is skipped by content
@@ -3218,7 +3218,9 @@ export async function createStrut<TServices = unknown>(
   // A sixth: a CHANNEL TICKET (`channelTicketOf`, auth.ts) opens the one
   // read it was minted for, `GET /channels` — a browser host's upgrade of
   // an app's channel socket (plans/app-channels.md §2), which carries no
-  // other credential: Hive's page has none.
+  // other credential: Hive's page has none. A DEVICE TOKEN
+  // (`deviceTokenOf`, auth.ts) likewise opens `GET /channels/device` alone:
+  // a device's socket in the one channel it names (§6).
   //
   // And a MEMBER's session (plans/member-rights.md; auth.ts "Sessions"):
   // a person a host signed in as `member` uses apps and nothing else. It
@@ -3301,7 +3303,7 @@ export async function createStrut<TServices = unknown>(
     // from the surface alone, so open to anyone — reads and a browser's
     // preflight for them.
     const open = read
-      ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
+      ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
       : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
@@ -8500,6 +8502,56 @@ export async function createStrut<TServices = unknown>(
     ws.on("error", () => conn.close(false));
   };
 
+  // ── The device socket (plans/app-channels.md §6) ────────────────────────
+  //
+  // `GET /channels/device?token=…`: a device that is not a page (a robot, a
+  // sensor, a kiosk) in the one channel its token names (channel/device-token).
+  // The token is the whole credential: the gate lets it through, and this
+  // route checks the app still has the version that minted it.
+
+  const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const DEVICE_SLOT = Symbol("strut.device");
+  type DeviceSlot = { app?: ChannelApp; device?: string; channel?: string; until?: number };
+
+  app.get(DEVICE_SOCKET_PATH, async (c) => {
+    const slot = (c.env as Record<symbol, DeviceSlot | undefined> | undefined)?.[DEVICE_SLOT];
+    if (!slot) return c.json({ error: `upgrade required: GET ${DEVICE_SOCKET_PATH} is a WebSocket` }, 426);
+    const token = deviceTokenOf(c);
+    if (!token) return c.json({ error: "unauthorized: a device token strut cannot vouch for, or one that has expired — mint another (channel/device-token)" }, 401);
+    const found = await channelAppOf(token.app, token.version);
+    if (!found) return c.json({ error: `App "${token.app}" has no version ${token.version}` }, 404);
+    Object.assign(slot, { app: found, device: token.device, channel: token.channel, until: token.exp });
+    return c.body(null, 204);
+  });
+
+  /** A device socket the upgrade admitted, handed to the channels. */
+  const attachDeviceSocket = (ws: WsSocket, slot: Required<DeviceSlot>) => {
+    let conn: ChannelConnection;
+    try {
+      conn = channels.connectDevice(slot.app, {
+        device: slot.device,
+        channel: slot.channel,
+        until: slot.until,
+        transport: { send: (text) => ws.send(text), ping: () => ws.ping(), terminate: () => ws.terminate() },
+      });
+    } catch (err) {
+      ws.close(1008, (err as Error).message.slice(0, 120));
+      return;
+    }
+    ws.on("message", (data) => {
+      let frame: unknown;
+      try {
+        frame = JSON.parse(String(data));
+      } catch {
+        frame = undefined;
+      }
+      conn.receive(frame);
+    });
+    ws.on("pong", () => conn.pong());
+    ws.on("close", () => conn.close(true));
+    ws.on("error", () => conn.close(true));
+  };
+
   // ── A look that streams (src/browser/look-stream.ts) ────────────────────
   //
   // `GET /apps/look/stream?app=<name>&input=<deep link>` upgrades, through
@@ -8568,7 +8620,15 @@ export async function createStrut<TServices = unknown>(
     const url = new URL(req.url ?? "/", "http://localhost");
     const base = opts.basePath ?? "";
     const which =
-      url.pathname === `${base}/rooms` ? "rooms" : url.pathname === `${base}/channels` ? "channels" : url.pathname === `${base}${LOOK_STREAM_PATH}` ? "look" : undefined;
+      url.pathname === `${base}/rooms`
+        ? "rooms"
+        : url.pathname === `${base}/channels`
+          ? "channels"
+          : url.pathname === `${base}${DEVICE_SOCKET_PATH}`
+            ? "device"
+            : url.pathname === `${base}${LOOK_STREAM_PATH}`
+              ? "look"
+              : undefined;
     if (!which) return false;
     // A page of another origin — a neighbour box on the same site, whose
     // handshake the browser gives the person's cookie — opens a room or a
@@ -8591,6 +8651,14 @@ export async function createStrut<TServices = unknown>(
         const { look, browser } = slot;
         if (!look || !browser) return failed();
         lookWss.handleUpgrade(req, socket, head, (ws) => driveLookStream(ws, browser, look));
+        return;
+      }
+      if (which === "device") {
+        const slot: DeviceSlot = {};
+        if (!(await admitUpgrade(req, socket, DEVICE_SOCKET_PATH, url.search, { [DEVICE_SLOT]: slot }))) return;
+        const { app: found, device, channel, until } = slot;
+        if (!found || !device || !channel || until === undefined) return failed();
+        deviceWss.handleUpgrade(req, socket, head, (ws) => attachDeviceSocket(ws, { app: found, device, channel, until }));
         return;
       }
       const slot: ChannelSlot = {};
@@ -12484,6 +12552,7 @@ export async function createStrut<TServices = unknown>(
     for (const ws of roomsWss.clients) ws.terminate();
     // A channel's sockets too; the channels are memory, and go with the process.
     for (const ws of channelsWss.clients) ws.terminate();
+    for (const ws of deviceWss.clients) ws.terminate();
     // A look's socket too: its page closes with it.
     for (const ws of lookWss.clients) ws.terminate();
     channels.close();

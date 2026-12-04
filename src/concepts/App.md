@@ -960,7 +960,14 @@ host that carries no channels (some MCP Apps hosts) gives
   "<game>:<epoch>" }` — a name only the app's code can work out, stored
   nowhere. Move the epoch to shut someone out. Pages drop messages whose
   `from.actor` is not on the roster.
-- A page never calls `channel/send`, `channel/read` or `channel/derive`
+- **Devices that are not pages** (a robot, a sensor, a kiosk) join one
+  channel on a socket of their own: a gatekeeper step or workflow mints
+  `channel/device-token { channel, device }` and hands the token to the
+  device, which opens `GET /channels/device?token=…`. Its messages are
+  stamped `from: { device }`; the socket closes when the token ends.
+  `channel/revoke { channel }` or `{ device }` puts sockets out at once.
+- A page never calls `channel/send`, `channel/read`, `channel/derive`,
+  `channel/device-token` or `channel/revoke`
   itself — they are refused from a page; they are for the app's own steps
   and workflows.
 
