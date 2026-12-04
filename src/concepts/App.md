@@ -202,8 +202,8 @@ React 19, Tailwind 4, shadcn/ui at `@/components/ui/<name>` and `cn` at
 three's addons by path (`three/addons/controls/OrbitControls.js`), Rapier
 physics (`@react-three/rapier`, `@dimforge/rapier3d-compat`,
 `@dimforge/rapier2d-compat`), `@react-three/postprocessing`,
-`three-mesh-bvh`, `leaflet` + `react-leaflet` (tiles from a domain in
-`csp.resourceDomains`). An import outside this set is a build error naming
+`three-mesh-bvh`, `leaflet` + `react-leaflet` (a map: see "Maps"). An
+import outside this set is a build error naming
 the set — ask for a workflow instead. A `.css` import of a kit stylesheet
 (`@xyflow/react/dist/style.css`, `leaflet/dist/leaflet.css`) is appended
 raw. Each app keeps only what it uses: three icons are three icons, not the
@@ -404,6 +404,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useCamera()` → `{ available, capture({ facing?, maxSide?, title?, review? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel); needs `camera` in `permissions:` — see "The camera" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
+| `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
 | `useVisitor()` → `{ available, actor, signIn(), signOut() }` | on a public page, who is playing: a visitor may SIGN IN, and then the page's calls are theirs — their own `useAppState`, channels, rows (see "Signed-in visitors"). `signIn({ silent: true })` as the page loads signs in only when nobody has to say yes (in Peel, a page Peel already lets sign them in), drawing nothing; keep a Sign in button for the rest |
 | `useWords({ en, es })`, `useLocale()`, `useFormats()` | the page's LANGUAGE: `useWords` hands back the screen's words in it — an object per language, the same keys in each, English when the page's language has none (strut speaks `en` and `es`; any other, `pt-BR` too, is English) — `useLocale()` the locale itself (`es-MX`: the link's `lang=`, else the browser's), `useFormats()` numbers, sats and times written its way (`number`, `sats(msat)`, `ago`, `until`, `day`). A page for people who may not read English (workers) writes every word through `useWords` |
 | `useNames(actors)` → `{ data: { [actor]: name } }` | `people/names` (grant it): the names of the people behind actor ids, to SHOW — `data[actor] ?? <what you showed before>`, the actor stays the person; a visitor's page gets the visitor's own name alone |
@@ -657,6 +658,62 @@ app, so ask when the page needs it and say why on the page. Read again for a
 fresh position; a person who said no is not asked twice by a page that keeps
 calling, so offer one button to try again and work without a position when
 there is none.
+
+### Maps
+
+A map is `leaflet` + `react-leaflet` with picture tiles from a map service.
+Name the service's host in the manifest, and have strut's own page load the
+tiles:
+
+```yaml
+csp:
+  resourceDomains: ["https://tile.openstreetmap.org"]
+```
+
+```tsx
+import { TileLayer as LeafletTileLayer } from "leaflet";
+import { MapContainer, CircleMarker, useMap } from "react-leaflet";
+import "leaflet/dist/leaflet.css";
+import { hostTileLayer, useImages } from "@strut/kit";
+
+const TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+function Tiles() {
+  const map = useMap();
+  const images = useImages();
+  useEffect(() => {
+    const layer = new (hostTileLayer(LeafletTileLayer, images))(TILES, { maxZoom: 19 });
+    layer.addTo(map);
+    return () => void layer.remove();
+  }, [map]);
+  return null;
+}
+```
+
+Why not react-leaflet's own `<TileLayer>`: an app's frame sends no Referer
+with its requests, and OpenStreetMap's tile server refuses a request without
+one. Every tile then comes back as a picture that says "Access blocked", and
+the page cannot tell, because the refusal is itself a picture. Strut's own
+page has a real address, so a tile it loads is served. `hostTileLayer` does
+that for each tile and falls back to the page's own request where the host
+loads none.
+
+- Give the map's box a height, and show the service's credit on the map
+  (`© OpenStreetMap contributors`); turn Leaflet's own off with
+  `attributionControl={false}` and draw the line yourself, as plain text.
+- Draw pins as `CircleMarker`: Leaflet's default marker is two image files a
+  bundle does not carry.
+- `images.covers(aTileUrl)` is false on a host that loads no pictures for the
+  page (an older strut, a URL outside `csp.resourceDomains`). Draw the pins
+  without tiles there rather than a map that may come back blocked.
+- OpenStreetMap's own server is for light use and may refuse a busy page. A
+  public map with real traffic takes a paid tile service whose key goes in
+  the tile URL; the same code, another URL and host.
+- Picture tiles only. A vector map (MapLibre, Mapbox GL) fetches its data,
+  and a page fetches nothing. Looking up an address is a workflow's work.
+
+One picture from another site, outside a map, is `useHostImage(url)`: give
+its `src` to the `<img>`.
 
 ## Worker apps
 

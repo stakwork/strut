@@ -39,6 +39,7 @@ export default defineConfig({
       "@strut/kit/camera": fileURLToPath(new URL("../kit/src/camera/index.ts", import.meta.url)),
       "@strut/kit/haptics": fileURLToPath(new URL("../kit/src/haptics/index.ts", import.meta.url)),
       "@strut/kit/location": fileURLToPath(new URL("../kit/src/location/index.ts", import.meta.url)),
+      "@strut/kit/image": fileURLToPath(new URL("../kit/src/image/index.ts", import.meta.url)),
       react: "preact/compat",
       "react-dom": "preact/compat",
       "react/jsx-runtime": "preact/jsx-runtime",

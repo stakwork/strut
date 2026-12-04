@@ -375,6 +375,16 @@ describe("the app build", () => {
     assert.equal((await readBuildInfo(none))!.account, undefined);
   });
 
+  it("build.json carries the hosts the version declares for its pictures, for the host that loads one for the page", async () => {
+    const dir = await writeApp(fresh(), { ...minimal(), "app.yaml": 'title: Map\ncsp:\n  resourceDomains: ["https://tile.openstreetmap.org", "https://*.tiles.example.com"]\n' });
+    const built = await build(dir);
+    assert.equal(built.ok, true, errorsOf(built).join("\n"));
+    assert.deepEqual((await readBuildInfo(dir))!.resourceDomains, ["https://tile.openstreetmap.org", "https://*.tiles.example.com"], "as its document's CSP names them");
+    const none = await writeApp(fresh(), minimal());
+    assert.equal((await build(none)).ok, true);
+    assert.equal((await readBuildInfo(none))!.resourceDomains, undefined, "an app that declares none says nothing");
+  });
+
   it("build.json carries the permissions the version's frame is granted beyond every app's, for the host that frames it", async () => {
     const dir = await writeApp(fresh(), { ...minimal(), "app.yaml": "title: Tilt maze\npermissions: [motion, fullscreen, motion, geolocation]\n" });
     const r = await build(dir);

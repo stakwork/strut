@@ -23,6 +23,7 @@ import { createBridgeAccount, createBridgeVisitor, type AccountClient, type Visi
 import { createBridgeCamera, type CameraBridgeApp, type CameraClient } from "./camera/client.js";
 import { createBridgeHaptics, type HapticsBridgeApp, type HapticsClient } from "./haptics/client.js";
 import { createBridgeLocation, type LocationBridgeApp, type LocationClient } from "./location/client.js";
+import { createBridgeImages, type ImageBridgeApp, type ImageClient } from "./image/client.js";
 import { installWebLN } from "./wallet/webln.js";
 
 // The app's `public/` by path: the build's table module calls this before the
@@ -127,6 +128,8 @@ export interface Mounted {
   haptics: HapticsClient;
   /** The host's location (`experimental["strut/location"]`). */
   location: LocationClient;
+  /** The host's pictures (`experimental["strut/image"]`). */
+  images: ImageClient;
   reactRoot: Root;
   /** Whether the host answered `ui/initialize`; a page opened with no host
    *  mounts anyway, and its calls fail. */
@@ -150,6 +153,7 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
   const camera = createBridgeCamera(app as unknown as CameraBridgeApp);
   const haptics = createBridgeHaptics(app as unknown as HapticsBridgeApp);
   const location = createBridgeLocation(app as unknown as LocationBridgeApp);
+  const images = createBridgeImages(app as unknown as ImageBridgeApp);
   const report = createErrorReporter(client);
   const reporter: ErrorReporter = (error, componentStack) => {
     report(error, componentStack);
@@ -177,13 +181,13 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
   reactRoot.render(
     createElement(
       StrutProvider,
-      { client, host, wallet, channels, visitor, account, camera, haptics, location, queryClient: options.queryClient },
+      { client, host, wallet, channels, visitor, account, camera, haptics, location, images, queryClient: options.queryClient },
       createElement(ErrorBoundary, { onError: reporter }, createElement(AppComponent)),
     ),
   );
 
   return {
-    app, client, host, wallet, channels, visitor, account, camera, haptics, location, reactRoot, connected,
+    app, client, host, wallet, channels, visitor, account, camera, haptics, location, images, reactRoot, connected,
     async unmount() {
       stopSizeReports();
       uninstall();

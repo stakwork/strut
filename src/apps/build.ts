@@ -102,6 +102,12 @@ export interface BuildInfo {
    *  the frame's `allow` before the document loads
    *  (web/src/frame-permissions.ts). Absent: every app's alone. */
   permissions?: NonNullable<AppManifest["permissions"]>;
+  /** The hosts the document may load a picture, a font or a media file from
+   *  (`app.yaml`'s `csp.resourceDomains`, already in its CSP): a host reads
+   *  them as it reads `permissions`, and loads a picture from one for the
+   *  page when asked (web/src/host-images.ts), since the frame's own request
+   *  carries no Referer. Absent: none. */
+  resourceDomains?: string[];
 }
 
 export type BuildResult =
@@ -793,6 +799,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     ...(manifest.wallet ? { wallet: manifest.wallet } : {}),
     ...(manifest.account ? { account: manifest.account } : {}),
     ...(manifest.permissions?.length ? { permissions: manifest.permissions } : {}),
+    ...(manifest.csp?.resourceDomains?.length ? { resourceDomains: manifest.csp.resourceDomains } : {}),
   };
   // Written at the real path, never through a link out (the link rule).
   let documentAt: string;

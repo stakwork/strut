@@ -4787,6 +4787,7 @@ export async function createStrut<TServices = unknown>(
       ...(view.manifest.description ? { description: view.manifest.description } : {}),
       ...(view.manifest.icon ? { icon: view.manifest.icon } : {}),
       ...(view.manifest.permissions?.length ? { permissions: view.manifest.permissions } : {}),
+      ...(view.manifest.csp?.resourceDomains?.length ? { resourceDomains: view.manifest.csp.resourceDomains } : {}),
       // The wallet it asks for, as its build recorded it: a visitor's page
       // in a native host's web view is offered the person's wallet on it
       // (plans/app-payments.md §11 R8).
