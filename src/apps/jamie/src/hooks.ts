@@ -159,8 +159,9 @@ const DRAFT_SAVE_MS = 300;
  * The composer's text in `slot` (a conversation's id, or `NEW_CHAT`), kept
  * for the viewer (lib/chat.ts `draftKey`) so it is there again when they
  * come back: after another chat, or a reload. What is typed shows at once
- * and is kept once typing pauses, or at once when the slot changes; empty
- * drops it. The setter writes the slot it was made in.
+ * and is kept once typing pauses, or at once when the slot changes or the
+ * page goes; emptied (deleted, or sent) it is dropped at once. The setter
+ * writes the slot it was made in.
  */
 export function useDraft(slot: string): [string, (text: string) => void] {
   const [saved, save] = useAppState<Draft | undefined>(draftKey(slot), undefined);
@@ -174,12 +175,19 @@ export function useDraft(slot: string): [string, (text: string) => void] {
   }, []);
   // Leaving a slot keeps what was typed in it.
   useEffect(() => flush, [slot, flush]);
+  // So does the page going: capturing, this runs ahead of the kit's own
+  // `pagehide`, which sends what is still unsent.
+  useEffect(() => {
+    window.addEventListener("pagehide", flush, true);
+    return () => window.removeEventListener("pagehide", flush, true);
+  }, [flush]);
   const set = useCallback(
     (text: string) => {
       setTyped({ slot, text });
       pending.current = () => save(draftOf(text, Date.now()));
       clearTimeout(timer.current);
-      timer.current = setTimeout(flush, DRAFT_SAVE_MS);
+      if (text) timer.current = setTimeout(flush, DRAFT_SAVE_MS);
+      else flush();
     },
     [slot, save, flush],
   );
