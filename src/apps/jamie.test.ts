@@ -30,7 +30,7 @@ import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARE
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
 
@@ -548,9 +548,27 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(canMerge({ state: "draft", mergeable: true }), false);
     assert.equal(prLive("open"), true);
     assert.equal(prLive("merged"), false);
+    const lintFailed = [{ name: "lint", status: "failed" as const }, { name: "test", status: "passed" as const }, { name: "e2e", status: "failed" as const }];
     assert.equal(
-      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", checks: [{ name: "lint", status: "failed" }, { name: "test", status: "passed" }, { name: "e2e", status: "failed" }] }),
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: true, checks: lintFailed }),
       "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request.",
+    );
+    // A conflicted PR runs no checks (GitHub can't make the merge commit), so
+    // conflicts alone offer Fix, with words of their own.
+    assert.equal(canFix({ state: "open", mergeable: false, checks: [] }), true, "conflicts alone: Fix");
+    assert.equal(canFix({ state: "open", mergeable: true, checks: lintFailed }), true, "failed checks: Fix");
+    assert.equal(canFix({ state: "open", mergeable: null, checks: [] }), false, "nothing wrong yet: no Fix");
+    assert.equal(canFix({ state: "open", mergeable: true, checks: [{ name: "test", status: "running" }] }), false);
+    assert.equal(canFix({ state: "draft", mergeable: false, checks: lintFailed }), false, "only an open PR");
+    assert.equal(canFix({ state: "merged", mergeable: false, checks: lintFailed }), false);
+    assert.equal(
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: [] }),
+      "a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
+    );
+    assert.equal(
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: lintFailed }),
+      "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request. a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
+      "both: the checks' sentence first, as strut's own fix turn words it",
     );
   });
 
