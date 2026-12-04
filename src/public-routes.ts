@@ -100,6 +100,8 @@ export interface PublicRouteDeps {
   documentHeaders?: (path: string) => Record<string, string>;
   /** A worker invite's short link (`GET /public/i/:code`): the full join link it stands for, while its invite is open; undefined otherwise. */
   inviteLink?: (short: string, base: string) => Promise<string | undefined>;
+  /** Where the invite whose join link carries `d=<d>` stands (`GET /public/join/status`): open, used, cancelled, expired or unknown. */
+  inviteStatus?: (d: string, base: string) => Promise<string>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
   serverName?: () => Promise<string | undefined>;
   /** The brand's look (src/brand.ts `brandStylesFor`), for a visitor's page:
@@ -428,6 +430,13 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/join", async (c) => {
     const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
     return c.body(joinPage(await deps.serverName?.().catch(() => undefined), lang), 200, { ...JOIN_HEADERS });
+  });
+  // Where an invite stands, for the join page's script (the invite itself rides after `#`, so
+  // the page sends only its `d=`): { status: open | used | cancelled | expired | unknown }.
+  app.get("/public/join/status", async (c) => {
+    const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
+    const status = (await deps.inviteStatus?.(c.req.query("d") ?? "", base).catch(() => "unknown")) ?? "unknown";
+    return c.json({ status }, 200, { "cache-control": "no-store" });
   });
   // A worker invite's SHORT link: the join link is too long to send, so strut
   // sends `/public/i/<code>`. It answers the preview chat apps draw (Open Graph
