@@ -626,7 +626,7 @@ else if (r && "photo" in r) readItYourself(r.photo); // the person pressed the s
 
 The viewfinder then shows a scanner's frame and a line saying what to point
 at, reads the live picture as it comes, outlines the code where it is the
-moment one reads, and answers `{ code: { format, value } }` with no shutter
+moment one reads (with one short vibration where the phone can play it), and answers `{ code: { format, value } }` with no shutter
 press. The shutter stays, so a code that will not read can still be
 photographed. `formats` is any of `qr_code`, `ean_13`, `ean_8`, `upc_a`,
 `upc_e`, `code_128`, `code_39`, `itf`, `data_matrix`, `pdf417`; `scan: true`

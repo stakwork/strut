@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { scannedCode, type CameraAction, type CameraActionResult, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
+import { pageHaptics } from "../app-host";
 import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { words } from "../words";
 
@@ -27,7 +28,9 @@ import { words } from "../words";
 // picture says a code is expected, the frames are read as they come
 // (../code-reader: the browser's BarcodeDetector, else zxing-cpp), and the
 // first code of a format the page asked for is outlined where it is, held a
-// moment so the person sees it caught, and answered as { code } — no shutter.
+// moment so the person sees it caught (and feels it: one short vibration
+// where the page can play one — Peel, a phone's browser; nothing on iOS
+// Safari, and never a sound), and answered as { code } — no shutter.
 // The shutter stays, for a photo when nothing reads.
 
 /** The size a frame of `w` × `h` is drawn at so its longest side is at most `max`. */
@@ -129,6 +132,7 @@ export function CameraSheet(props: {
           stopped = true;
           handing.current = true;
           const box = v.getBoundingClientRect();
+          pageHaptics()?.play("heavy");
           setCaught({ value: code.code.value, outline: f.corners.map((p) => coverPoint(p, { width: v.videoWidth, height: v.videoHeight }, box)) });
           timer = setTimeout(() => props.onDone(code), SCAN_HOLD_MS);
           return;

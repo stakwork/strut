@@ -277,7 +277,7 @@ export const sellerOf = (from?: string) => sellerBase(from, API_BASE, location.h
  *  frame on the page, so two apps on screen share its limits. Null: nothing
  *  here plays one, and no page is offered it. */
 let hapticsPlayer: HapticsPlayer | null | undefined;
-function pageHaptics(): HapticsPlayer | null {
+export function pageHaptics(): HapticsPlayer | null {
   if (hapticsPlayer === undefined) {
     const device = hapticsDeviceOf(window);
     hapticsPlayer = device ? createHapticsPlayer(device, { visible: () => document.visibilityState === "visible" }) : null;
