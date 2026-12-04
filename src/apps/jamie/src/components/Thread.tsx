@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { ADMINS_READ, DEFAULT_EFFORT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { ADMINS_READ, DEFAULT_EFFORT, NEW_CHAT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
 import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -342,6 +342,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
           ) : (
             <Composer
               placeholder="Message Jamie"
+              draft={draft || !session ? NEW_CHAT : session}
+              focusKey={session}
               disabled={!session}
               sending={send.isPending}
               onSend={onSend}

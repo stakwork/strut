@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -131,6 +131,25 @@ describe("strut/jamie — the pure parts", () => {
     assert.ok(!isOwn("alicex/1", "alice"));
     assert.ok(!isOwn("c-hive-123", "alice"), "a Hive conversation's bare id");
     assert.ok(!isOwn("alice/1", undefined));
+  });
+
+  it("the composer's drafts: one per chat and one for New chat, empty dropped, a month untouched read empty and swept", () => {
+    const now = Date.UTC(2026, 11, 4);
+    assert.equal(draftKey(NEW_CHAT), "draft:new");
+    assert.equal(draftKey("alice/0123456789ab"), "draft:alice/0123456789ab", "a conversation's id never collides with New chat's");
+    assert.deepEqual(draftOf("hi", now), { text: "hi", at: now });
+    assert.equal(draftOf("", now), undefined, "text deleted is no draft: its key is removed");
+    assert.equal(draftText({ text: "hi", at: now - 1000 }, now), "hi");
+    assert.equal(draftText({ text: "hi", at: now - DRAFT_TTL_MS }, now), "", "untouched 30 days");
+    for (const bad of [undefined, null, "hi", { text: "hi" }, { at: now }]) assert.equal(draftText(bad, now), "");
+    const state = {
+      model: "x",
+      chatsHidden: true,
+      "draft:new": { text: "fresh", at: now - 60_000 },
+      "draft:alice/1": { text: "old", at: now - DRAFT_TTL_MS - 1 },
+      "draft:alice/2": "not a draft",
+    };
+    assert.deepEqual(staleDrafts(state, now), ["draft:alice/1", "draft:alice/2"], "only drafts, and only those reading empty");
   });
 
   it("what a refused send means: busy, another person's conversation, else the error", () => {

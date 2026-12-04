@@ -4,12 +4,12 @@
 // the Concepts a "/" offers (`graph/find`), and a turn sent
 // (`run/launch` of `orchestrator`) or stopped (`run/cancel`); a tribe's
 // conversation forked (`conversation/fork`); the viewer's linked accounts
-// (`account/*`). An admin's Everyone (plans/jamie-app.md §2.3) is the same
-// list, read and fork with `everyone`.
+// (`account/*`); the composer's drafts (`app/state`). An admin's Everyone
+// (plans/jamie-app.md §2.3) is the same list, read and fork with `everyone`.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { fileData, useAppState, useStrutClient } from "@strut/kit";
-import { modelParams, sentModel } from "./lib/chat";
+import { APP_STATE_STEP, fileData, useAppState, useStrutClient } from "@strut/kit";
+import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
 import type { AccountLink, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
@@ -149,6 +149,65 @@ export function useModelPick(): { pick: string; set: (v: string) => void; sent: 
   const [pick, set] = useAppState<string>("model", "");
   const models = useModels();
   return { pick, set, sent: sentModel(pick, models.data) };
+}
+
+/** How long typing pauses before a draft is kept: each write of the viewer's
+ *  state draws the whole page again, so not one per key. */
+const DRAFT_SAVE_MS = 300;
+
+/**
+ * The composer's text in `slot` (a conversation's id, or `NEW_CHAT`), kept
+ * for the viewer (lib/chat.ts `draftKey`) so it is there again when they
+ * come back: after another chat, or a reload. What is typed shows at once
+ * and is kept once typing pauses, or at once when the slot changes or the
+ * page goes; emptied (deleted, or sent) it is dropped at once. The setter
+ * writes the slot it was made in.
+ */
+export function useDraft(slot: string): [string, (text: string) => void] {
+  const [saved, save] = useAppState<Draft | undefined>(draftKey(slot), undefined);
+  const [typed, setTyped] = useState<{ slot: string; text: string } | null>(null);
+  const pending = useRef<(() => void) | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const flush = useCallback(() => {
+    clearTimeout(timer.current);
+    pending.current?.();
+    pending.current = null;
+  }, []);
+  // Leaving a slot keeps what was typed in it.
+  useEffect(() => flush, [slot, flush]);
+  // So does the page going: capturing, this runs ahead of the kit's own
+  // `pagehide`, which sends what is still unsent.
+  useEffect(() => {
+    window.addEventListener("pagehide", flush, true);
+    return () => window.removeEventListener("pagehide", flush, true);
+  }, [flush]);
+  const set = useCallback(
+    (text: string) => {
+      setTyped({ slot, text });
+      pending.current = () => save(draftOf(text, Date.now()));
+      clearTimeout(timer.current);
+      if (text) timer.current = setTimeout(flush, DRAFT_SAVE_MS);
+      else flush();
+    },
+    [slot, save, flush],
+  );
+  return [typed?.slot === slot ? typed.text : draftText(saved, Date.now()), set];
+}
+
+/** Drops the viewer's drafts untouched for `DRAFT_TTL_MS` (they read empty
+ *  already), once a page load. */
+export function useDraftSweep() {
+  const client = useStrutClient();
+  useEffect(() => {
+    if (!client.app) return;
+    void client
+      .run<{ state: Record<string, unknown> }>(APP_STATE_STEP, {})
+      .then(({ state }) => {
+        const stale = staleDrafts(state, Date.now());
+        if (stale.length) return client.run(APP_STATE_STEP, { set: Object.fromEntries(stale.map((k) => [k, null])) });
+      })
+      .catch(() => undefined);
+  }, [client]);
 }
 
 export interface ConceptHit {

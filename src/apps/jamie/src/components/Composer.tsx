@@ -1,13 +1,15 @@
 // The composer (Hive's `SidebarChatInput`): a growing textarea, files by the
 // paperclip, a drop or a paste, the model and effort pickers, "/" for a Concept, and
-// Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line.
+// Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line. Its
+// text is each chat's own draft, kept until it is sent (`useDraft`); files
+// are not kept. A chat opened puts the focus in it, except on a touch screen.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { EFFORTS, detectSlash, insertSlash, modelChoices, type SlashTrigger } from "../lib/chat";
-import { useConcepts, useModelPick, useModels } from "../hooks";
+import { useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import { IconButton } from "./bits";
 
 /** The server's caps on a run's files (src/ai/attachments.ts): checked here
@@ -16,8 +18,25 @@ const MAX_FILES = 10;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
 
+/** A touch screen's keyboard would cover the thread: there the input takes
+ *  the focus only when the person taps it. */
+const touchScreen = () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+
+/** The focus in the input, its caret after the text. */
+function focusEnd(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+
 export interface ComposerProps {
   placeholder: string;
+  /** Where its text is kept until sent (`useDraft`): the conversation's id,
+   *  or `NEW_CHAT`. Another one starts with its own text and no files. */
+  draft: string;
+  /** Each time this changes (a chat opened, a new one) the input takes the
+   *  focus, its caret after the text. */
+  focusKey?: string | null;
   /** Send the text and files; resolves when the turn is launched. */
   onSend: (text: string, files: File[], model: string) => Promise<boolean>;
   /** A turn is running: Send becomes Stop. */
@@ -31,8 +50,8 @@ export interface ComposerProps {
   effort?: { value: string; onChange?: (v: string) => void };
 }
 
-export function Composer({ placeholder, onSend, running, restore, disabled, sending, effort }: ComposerProps) {
-  const [text, setText] = useState("");
+export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort }: ComposerProps) {
+  const [text, setText] = useDraft(draft);
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   // A pick no longer listed is Default: the turn sends no model.
@@ -132,21 +151,25 @@ export function Composer({ placeholder, onSend, running, restore, disabled, send
 
   useEffect(() => setSlashAt(0), [hits.length]);
 
+  useEffect(() => {
+    setFiles([]);
+    setFileError(null);
+    setSlash(null);
+  }, [draft]);
+
+  useEffect(() => {
+    if (!focusKey || touchScreen()) return;
+    const frame = requestAnimationFrame(() => focusEnd(area.current));
+    return () => cancelAnimationFrame(frame);
+  }, [focusKey]);
+
   const appliedRestore = useRef<string | null>(null);
   useEffect(() => {
     if (!restore || !restore.text || appliedRestore.current === restore.id) return;
     appliedRestore.current = restore.id;
-    setText((prev) => {
-      if (!restore.force && prev.trim()) return prev;
-      return restore.text;
-    });
+    if (restore.force || !text.trim()) setText(restore.text);
     setSlash(null);
-    requestAnimationFrame(() => {
-      const el = area.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(el.value.length, el.value.length);
-    });
+    requestAnimationFrame(() => focusEnd(area.current));
   }, [restore?.id]);
 
   const lit = dragging && !disabled;

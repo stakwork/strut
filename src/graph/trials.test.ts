@@ -160,8 +160,12 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const trials = trialsOf(strut);
     const view = (await trials.checks(ORCHESTRATOR_PAGE))!;
     assert.equal(view.docs, await orchestratorRules(), "the page's whole text");
-    // Two checks: it says yes and offers, and it never says how it works.
-    assert.equal(view.checks.length, 2);
+    // Three checks: it says yes and offers, it never says how it works, and it
+    // speaks of its jobs' work as its own (no case: that needs a job before it).
+    assert.equal(view.checks.length, 3);
+    const own = view.checks.find((c) => /^Asked about something its own work built/.test(c.text))!;
+    assert.ok(own, JSON.stringify(view.checks.map((x) => x.text)));
+    assert.deepEqual(own.cases, [], "a check with no case yet");
     const check = view.checks.find((c) => /^Asked whether it can do something its work can do/.test(c.text))!;
     const quiet = view.checks.find((c) => /^It never tells the person how it works/.test(c.text))!;
     for (const c of [check, quiet]) {
