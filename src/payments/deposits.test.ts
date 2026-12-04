@@ -254,4 +254,42 @@ describe("deposits: on a server", () => {
       await strut.close();
     }
   });
+
+  it("an owner's deposit (plans/task-owners.md): the invoice credits its account once it settles, and the books owe it", async () => {
+    const wallet = new FakeWallet();
+    const strut = await boot(wallet);
+    try {
+      const req = (method: string, path: string, body?: unknown) =>
+        strut.app.request(path, { method, headers: json, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      assert.equal((await req("POST", "/tasks/owners/acme/deposits", { sats: 5000 })).status, 404, "no account opened");
+      assert.equal((await req("PUT", "/tasks/owners/acme")).status, 200);
+      const asked = (await (await req("POST", "/tasks/owners/acme/deposits", { sats: 5000 })).json()) as { paymentHash: string; owner: string; invoice: string; state: string };
+      assert.deepEqual([asked.state, asked.owner], ["pending", "acme"]);
+      const made = wallet.calls.find((c) => c.method === "makeInvoice")!.arg as { description: string };
+      assert.match(made.description, /acme$/);
+      wallet.settle(asked.paymentHash);
+      const read = (await (await req("GET", `/tasks/owners/acme/deposits/${asked.paymentHash}`)).json()) as { state: string; owner: string };
+      assert.deepEqual([read.state, read.owner], ["settled", "acme"]);
+      assert.equal((await req("GET", `/tasks/owners/other/deposits/${asked.paymentHash}`)).status, 404, "another owner's deposit");
+      const one = (await (await req("GET", "/tasks/owners/acme")).json()) as { owner: { paidMsat: number; freeMsat: number }; entries: Array<{ kind: string; msat: number }> };
+      assert.deepEqual([one.owner.paidMsat, one.owner.freeMsat], [5_000_000, 5_000_000]);
+      assert.deepEqual(one.entries.map((e) => [e.kind, e.msat]), [["deposit", 5_000_000]]);
+      // Read again: credited once.
+      await req("GET", `/tasks/owners/acme/deposits/${asked.paymentHash}`);
+      assert.equal(((await (await req("GET", "/tasks/owners/acme")).json()) as { owner: { paidMsat: number } }).owner.paidMsat, 5_000_000);
+      // The books: the wallet holds it, and owes it to the owner.
+      const view = (await (await strut.app.request("/earnings?wallet=1")).json()) as EarningsView;
+      assert.equal(view.wallet!.expectedMsat, 5_000_000);
+      assert.equal(view.wallet!.differenceMsat, 0);
+      assert.equal(view.wallet!.owedToOwnersMsat, 5_000_000);
+      assert.equal(view.wallet!.coverMsat, 0, "the wallet holds exactly what the owner deposited");
+      // Money by hand never reaches the wallet: the cover shows it is short.
+      const credit = await req("POST", "/tasks/owners/acme/credit", { kind: "deposit", sats: 1000, key: "wire-1" });
+      assert.equal(credit.status, 200, await credit.clone().text());
+      const after = (await (await strut.app.request("/earnings?wallet=1")).json()) as EarningsView;
+      assert.equal(after.wallet!.coverMsat, -1_000_000);
+    } finally {
+      await strut.close();
+    }
+  });
 });

@@ -23,6 +23,11 @@
  * the wallet is short. No sats move for it, so the books check
  * (`expectedMsat`) does not change.
  *
+ * What OWNERS hold here (plans/task-owners.md): every owner account's
+ * balance not spent, free and set aside both — sats an owner deposited and
+ * the wallet must hold for its tasks. The cover counts it beside what
+ * workers are owed: wallet ≥ owners' balances + workers' balances.
+ *
  * What was PAID to workers (plans/human-steps.md §8.2): their payouts on
  * their way now (`workers.outMsat`) and, in the range, those paid
  * (`workers.paidOut`), from the `withdrawal` entries with subject `worker`.
@@ -33,6 +38,7 @@
 import type { LightningCapability } from "./lightning.js";
 import type { LedgerStore, Micros, PayDailyRow } from "./ledger.js";
 import { ENTRIES_PAGE_MAX, microsToUsd, ZERO_OWED } from "./ledger.js";
+import { ZERO_OWNERS_OWED } from "./accounts.js";
 import type { WalletInfo } from "./settings.js";
 import type { PendingView } from "./withdrawals.js";
 
@@ -95,8 +101,11 @@ export interface WalletView extends WalletInfo {
   /** What workers are owed now, held and withdrawable both
    *  (plans/human-steps.md §8.1): sats this wallet must hold for them. */
   owedToWorkersMsat: number;
-  /** balance − owed to workers, when the balance was read: below 0, the
-   *  wallet is short of what workers are owed. */
+  /** What owner accounts hold now, free and set aside both
+   *  (plans/task-owners.md): sats this wallet must hold for their tasks. */
+  owedToOwnersMsat: number;
+  /** balance − owed to workers − owed to owners, when the balance was
+   *  read: below 0, the wallet is short of what it holds for them. */
   coverMsat?: number;
 }
 
@@ -339,7 +348,7 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
 
   // The wallet, beside the books: everything received and added by hand,
   // less every send and its fees, and less what is still out, all time.
-  const [info, lifeIn, lifeAdded, lifeOut, rate, balance, allPending] = await Promise.all([
+  const [info, lifeIn, lifeAdded, lifeOut, rate, balance, allPending, owners] = await Promise.all([
     deps.walletInfo ? deps.walletInfo() : Promise.resolve({ provider: null, receive: false, pay: false } as WalletInfo),
     ledger ? ledger.received() : Promise.resolve([]),
     ledger ? ledger.deposited() : Promise.resolve([]),
@@ -347,15 +356,16 @@ export async function readEarnings(deps: EarningsDeps, q: EarningsQuery = {}): P
     deps.usdPerBtc ? deps.usdPerBtc().catch(() => undefined) : Promise.resolve(undefined),
     readBalance(deps.lightning?.(), deps.balanceMs ?? 5_000),
     scoped && deps.pending ? deps.pending() : Promise.resolve(pending),
+    ledger ? ledger.owedToOwners() : Promise.resolve({ ...ZERO_OWNERS_OWED }),
   ]);
   const pendingMsat = allPending.reduce((n, p) => n + p.msat, 0);
   const expectedMsat =
     lifeIn.reduce((n, r) => n + r.msat, 0) + lifeAdded.reduce((n, r) => n + r.msat, 0) - lifeOut.reduce((n, r) => n + r.msat + r.feeMsat, 0) - pendingMsat;
-  const wallet: WalletView = { ...info, expectedMsat, pendingMsat, ...(rate ? { rate } : {}), owedToWorkersMsat: owed.owedMsat };
+  const wallet: WalletView = { ...info, expectedMsat, pendingMsat, ...(rate ? { rate } : {}), owedToWorkersMsat: owed.owedMsat, owedToOwnersMsat: owners.owedMsat };
   if ("msat" in balance) {
     wallet.balance = { msat: balance.msat, sats: Math.floor(balance.msat / 1000), ...(rate ? { usd: Math.round((balance.msat / 1000 / 100_000_000) * rate * 100) / 100 } : {}) };
     wallet.differenceMsat = balance.msat - expectedMsat;
-    wallet.coverMsat = balance.msat - owed.owedMsat;
+    wallet.coverMsat = balance.msat - owed.owedMsat - owners.owedMsat;
   } else wallet.error = balance.error;
   return { ...out, wallet };
 }

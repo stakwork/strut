@@ -85,7 +85,8 @@ import type { TaskDb } from "./db.js";
 import type { RunFile } from "../runs.js";
 import type { RunAttachment } from "../core.js";
 import { generateRunId } from "../store.js";
-import { ZERO_BALANCE, type Earning, type Adjustment, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
+import { LedgerError, ZERO_BALANCE, type Earning, type Adjustment, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
+import { ownerProblem, type Account, type AccountEntry } from "../payments/accounts.js";
 import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
 import {
@@ -196,6 +197,10 @@ export const GRADE_TIMEOUT_MS = 60_000;
 export const CHECK_TIMEOUT_MS = 30_000;
 export const GRADE_CONCURRENCY = 4;
 export const UNGRADED_BATCH = 100;
+/** How many owner holds the sweep reads a minute (plans/task-owners.md). */
+export const RELEASE_BATCH = 200;
+/** The most sats one deposit or adjustment by hand moves (1 bitcoin). */
+export const CREDIT_SATS_MAX = 100_000_000;
 export const GRADE_ERRORS_LOGGED = 3;
 /** §7.6: how many copies tasks left with all their answers and no decision
  *  one sweep queues. */
@@ -321,7 +326,9 @@ export type TaskErrorCode =
   | "no_answer"
   | "final"
   | "not_answered"
-  | "limit_reached";
+  | "limit_reached"
+  | "unknown_owner"
+  | "insufficient_funds";
 
 /** A refusal the caller can act on; `code` first in the message, as a
  *  step's error is read. */
@@ -444,6 +451,30 @@ export interface TaskTypeInput {
    *  its files before accepting it — a fail refuses it and the worker keeps
    *  the task. Absent or null: none. */
   check?: { step: string; config?: Record<string, unknown> } | null;
+  /** Its OWNER (`TaskType.owner`, plans/task-owners.md): an owner whose
+   *  account is open here, which pays for its tasks. Left out, it keeps
+   *  what the type had, as `starter` does; null: the house's. */
+  owner?: string | null;
+}
+
+/** An owner as staff read it: its account, and the task types it owns. */
+export interface OwnerView extends Account {
+  types: string[];
+}
+
+/** The OWNERS (plans/task-owners.md): accounts an admin opens, credits by
+ *  hand and reads. Strut knows an owner by its id alone; who it is, its
+ *  contacts and billing are a package's (strut-workers' Customers). */
+export interface OwnersService {
+  /** Opens `owner`'s account, empty; one open already answers as it stands. */
+  open(owner: string, by?: string): Promise<OwnerView>;
+  list(): Promise<OwnerView[]>;
+  /** One owner with its entries, newest first, a page at a time. */
+  get(owner: string, o?: { before?: number; limit?: number }): Promise<{ owner: OwnerView; entries: AccountEntry[] }>;
+  /** Money that came some other way than Lightning (a `deposit`), or a
+   *  person's correction (an `adjustment`, + or −; a − never takes more
+   *  than is free). `key` makes a retry write it once. */
+  credit(o: { owner: string; kind: "deposit" | "adjustment"; sats: number; key?: string; why?: string }, by?: string): Promise<{ owner: OwnerView; entry: AccountEntry; existing: boolean }>;
 }
 
 /** §5.7: what a standing type's pick-up is made of — its workflow's first
@@ -1058,6 +1089,9 @@ export interface TasksService {
    *  why beside every change before; answers the group as it now stands.
    *  A person's act (`POST /tasks/groups/status`); never on a capability. */
   setGroupStatus(o: { type: string; group: string; status: GroupStatus; why?: string; by?: string }): Promise<TaskGroup>;
+  /** The owners and their accounts (plans/task-owners.md): an admin's
+   *  (`/tasks/owners…`); never on a capability. */
+  owners: OwnersService;
   /** §7.1: the staff's tests, for the test routes alone. */
   tests: TestAuthoring;
   /** §7.9: every test instance graded. Returns the unsubscribe. */
@@ -1073,7 +1107,7 @@ export interface TasksService {
    *  not booked, queues every answered test not graded (§7.4: after a
    *  restart) and every copies task with all its answers and no decision
    *  (§7.6, `deciding`). Opens the store. */
-  sweep(): Promise<{ leases: number; expired: TaskSettled[]; booked: number; grading: number; deciding: number; launched: number }>;
+  sweep(): Promise<{ leases: number; expired: TaskSettled[]; booked: number; released: number; grading: number; deciding: number; launched: number }>;
   /** The sweep at once and every minute, while a store is open or on file. */
   start(): void;
   stop(): void;
@@ -1278,6 +1312,7 @@ export function createTasks(deps: TasksDeps): TasksService {
   const listeners = new Set<(settled: TaskSettled[]) => void>();
   const tell = (settled: TaskSettled[]) => {
     if (!settled.length) return;
+    releaseLater(settled.map((t) => t.id));
     for (const fn of listeners) {
       try {
         fn(settled);
@@ -1731,6 +1766,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     // its hold runs from then.
     const at = kind?.payOn === "ok" ? now() : (l.closed ?? now());
     const ledger = await deps.ledger();
+    const owner = accountOfTask(t, kind);
     await ledger.pay({
       lease: l.id,
       task: l.task,
@@ -1744,9 +1780,81 @@ export function createTasks(deps: TasksDeps): TasksService {
       workflow: t?.workflow ?? "",
       runId: t?.runId ?? "",
       path: t?.path ?? "",
+      ...(owner ? { owner } : {}),
     });
     await s.tasks.booked(l.id, now());
+    // The task's last answer charged: what it set aside beyond that goes back.
+    if (t?.payer && t.status !== "open") await releaseUnneeded(s, [t.id]);
     return true;
+  };
+  /** The owner account an answer to `t` is charged to: the one its pay was
+   *  set aside from; for a task no run made (a test served in a real task's
+   *  place, a standing type's pick-up), its type's owner, from what is
+   *  free. Undefined: the house pays. */
+  const accountOfTask = (t: TaskRecord | undefined, kind: TaskType | undefined): string | undefined =>
+    t?.payer ?? (t && (t.test !== undefined || t.standing) ? kind?.owner : undefined);
+
+  // ── who pays (plans/task-owners.md) ───────────────────────────────────
+  /** Who pays for a task the run `control` asks of type `kind`: a run its
+   *  launcher paid for, out of what it set aside (plans/visitor-tasks.md
+   *  §3); else the type's owner, out of its account; else the house, out
+   *  of the wallet, as before owners. */
+  const payerFor = (control: RunControl | undefined, kind: TaskType): "run" | "house" | { owner: string } =>
+    deps.funds?.paid(control) ? "run" : kind.owner ? { owner: kind.owner } : "house";
+  /** The most answers a task may be paid for: the copies it asks, or the
+   *  type's `copies.max` when a disagreement asks one more. */
+  const mostAnswers = (kind: TaskType, copies: number): number => (copies > 1 && kind.copies?.onDisagree === "more" ? Math.max(copies, kind.copies.max) : copies);
+  /** Sets a new task's pay aside from `owner`'s account: false for an unpaid
+   *  type (nothing to set aside); refused when the account or the type's
+   *  budget is short. The type's budget is checked here, in the same ledger
+   *  transaction, so tasks made at once never pass it together. */
+  const setAside = async (owner: string, kind: TaskType, task: string, copies: number, at: number): Promise<boolean> => {
+    if (!kind.paySats) return false;
+    if (!deps.ledger) throw new TaskError("refused", `task type ${kind.name} is ${owner}'s, and this server keeps no ledger to pay it from`);
+    const msat = Math.round(kind.paySats * 1000) * mostAnswers(kind, copies);
+    const budgetMsat = kind.limits?.budgetSats === undefined ? undefined : Math.round(kind.limits.budgetSats * 1000);
+    const r = await (await deps.ledger()).accountHold({ owner, task, type: kind.name, msat, ...(budgetMsat === undefined ? {} : { budgetMsat }), at });
+    if (r.ok) return true;
+    if (r.reason === "over_budget") {
+      throw new TaskError("limit_reached", `${plainText(kind.title) ?? kind.name} has used its budget: ${(r.budgetLeftMsat ?? 0) / 1000} sats of it are left, and this task sets aside ${msat / 1000}`);
+    }
+    throw new TaskError("insufficient_funds", `${owner}'s account has ${r.freeMsat / 1000} sats free, and this task sets aside ${msat / 1000} (its pay for each answer it may ask): deposit more first`);
+  };
+  const releaseHold = async (task: string) => {
+    try {
+      await (await deps.ledger!()).accountRelease({ task, at: now(), why: "the task was not made" });
+    } catch (err) {
+      console.error(`[tasks] giving back what task ${task} set aside failed; the sweep tries again:`, err);
+    }
+  };
+  /** What an ended task may still be charged: its answers not booked yet
+   *  that may still earn (of a type that pays on OK, the ones not
+   *  rejected). */
+  const stillOwed = async (s: TaskStores, t: TaskRecord, kind: TaskType | undefined): Promise<number> => {
+    const unbooked = (await s.tasks.leasesOf([t.id])).filter((l) => l.status === "submitted" && l.payMsat && l.bookedAt === undefined);
+    if (!unbooked.length) return 0;
+    const rejected = kind?.payOn === "ok" ? new Set((await s.tasks.reviewsOf([t.id])).filter((r) => r.verdict === "rejected").map((r) => r.worker)) : new Set<string>();
+    return unbooked.filter((l) => !rejected.has(l.worker)).reduce((n, l) => n + (l.payMsat ?? 0), 0);
+  };
+  /** Gives back what tasks that ended set aside and no longer need: an
+   *  expired or cancelled task's, copies it did not ask, a rejected answer
+   *  of a type that pays on OK. An open task keeps all of it. */
+  const releaseUnneeded = async (s: TaskStores, ids: readonly string[]): Promise<number> => {
+    const ledger = ids.length ? await deps.ledgerIfAny?.() : null;
+    if (!ledger) return 0;
+    let released = 0;
+    for (const t of await s.tasks.byIds([...new Set(ids)])) {
+      if (!t.payer || t.status === "open") continue;
+      released += await ledger.accountRelease({ task: t.id, keepMsat: await stillOwed(s, t, await s.tasks.type(t.type)), at: now() });
+    }
+    return released;
+  };
+  /** `releaseUnneeded` for tasks that just left `open`, not waited for: a
+   *  failure is logged, and the sweep gives it back later. */
+  const releaseLater = (ids: string[]) => {
+    const opened = storesIfAny();
+    if (!opened || !deps.ledgerIfAny) return;
+    void opened.then((s) => releaseUnneeded(s, ids)).catch((err) => console.error(`[tasks] giving back what ended tasks set aside failed; the sweep tries again:`, err));
   };
   /** What a settled task's answers earned — the submitted leases' stamps,
    *  every copy's (§7.6) — and the dollars at the rate now; and a copies
@@ -2000,13 +2108,14 @@ export function createTasks(deps: TasksDeps): TasksService {
         );
       }
       if (o.resolveFiles) files = filesOf(await o.resolveFiles(files));
+      const payer = payerFor(o.control, kind);
       // A run a stranger paid for (plans/visitor-tasks.md §3). What it is
       // charged is the pay its `human` steps return, so it asks only what
       // pays then, once: one worker (copies answered before a task expired
       // would be paid with nothing returned), never a type that pays on a
       // later OK. The pay is counted against what the run set aside, last,
       // so a task refused for anything else counts nothing.
-      if (deps.funds?.paid(o.control)) {
+      if (payer === "run" && deps.funds) {
         if (copies > 1) throw new TaskError("refused", `a run its launcher paid for asks one worker a task: copies is ${copies} (make one task for each answer wanted)`);
         if (kind.payOn) throw new TaskError("refused", `task type ${type} pays once an answer is marked OK, after the step has returned: a run its launcher paid for asks a type that pays when the answer is accepted`);
         if (kind.paySats) {
@@ -2024,19 +2133,34 @@ export function createTasks(deps: TasksDeps): TasksService {
         }
       }
       const at = now();
-      const made = await s.tasks.ensure({
-        id: randomId(),
-        type,
-        workflow,
-        runId,
-        path,
-        show,
-        files,
-        ...(input.job === undefined ? {} : { job: input.job }),
-        created: at,
-        due: at + Math.round((input.withinHours ?? kind.withinHours) * 3_600_000),
-        copies,
-      });
+      const id = randomId();
+      // An owner's type (plans/task-owners.md): its pay for every answer the
+      // task may ask is set aside from the owner's account now, or the task
+      // is not made — the step's onError hears `insufficient_funds`.
+      const owner = typeof payer === "object" ? payer.owner : undefined;
+      const held = owner ? await setAside(owner, kind, id, copies, at) : false;
+      let made: { task: TaskRecord; created: boolean };
+      try {
+        made = await s.tasks.ensure({
+          id,
+          type,
+          workflow,
+          runId,
+          path,
+          show,
+          files,
+          ...(input.job === undefined ? {} : { job: input.job }),
+          created: at,
+          due: at + Math.round((input.withinHours ?? kind.withinHours) * 3_600_000),
+          copies,
+          ...(owner ? { payer: owner } : {}),
+        });
+      } catch (err) {
+        if (held) await releaseHold(id);
+        throw err;
+      }
+      // Another call made the step's task first: this one's hold goes back.
+      if (held && !made.created) await releaseHold(id);
       // One waiter woken for each worker the task wants.
       if (made.created) for (let i = 0; i < made.task.copies; i++) wakeFor(made.task.type);
       return made;
@@ -2578,6 +2702,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const pick = input.pick ?? existed?.pick ?? false;
       if (pick && tests) throw new TaskError("bad_request", "a task type whose workers pick their task (pick) has no tests: a test is served in place of a task, and a list would show which tasks are not tests");
       const changedBy = by ?? existed?.changedBy;
+      const owner = await ownerOk(input.owner, existed?.owner);
       // Ruling 12: whether a paid open type qualifies newcomers is the
       // admin's; nothing here refuses one for want of tests.
       const saved = await s.tasks.putType({
@@ -2605,6 +2730,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(round ? { round } : {}),
         ...(onGroupSubmit ? { onGroupSubmit } : {}),
         ...(check ? { check } : {}),
+        ...(owner ? { owner } : {}),
         changedAt: now(),
         // A save that names nobody (a script's, on the API key alone) keeps
         // the last person who saved it: they still pay for its graders.
@@ -2925,6 +3051,9 @@ export function createTasks(deps: TasksDeps): TasksService {
       }
       until = holdEnd(l, kind, earning);
     }
+    // A rejected answer of a type that pays on OK will never be charged:
+    // what its task set aside for it goes back (plans/task-owners.md).
+    if (onOk && o.verdict === "rejected" && t.payer) await releaseUnneeded(s, [t.id]);
     // §7.5: a rejection counts against standing as a failed test does, so
     // the check runs as after a grade; `ok` takes it out of the window.
     if (o.verdict === "rejected" && kind?.tests) await standingCheck(s, l.worker, kind);
@@ -2963,6 +3092,14 @@ export function createTasks(deps: TasksDeps): TasksService {
         if (msat > PAY_SATS_MAX * 1000) throw new TaskError("bad_request", `${w}'s adjustment would be ${msat / 1000} sats: at most ${PAY_SATS_MAX}`);
         adjustments.set(w, msat);
       }
+      // An owner pays the adjustments from what is free (plans/task-owners.md):
+      // short, nothing is marked, so the verdicts and the money stay together.
+      const owner = (await s.tasks.type(types[0]!))?.owner;
+      if (owner) {
+        const total = [...adjustments.values()].reduce((n, m) => n + Math.max(0, m), 0);
+        const free = (await (await deps.ledger()).account(owner))?.freeMsat ?? 0;
+        if (free < total) throw new TaskError("insufficient_funds", `${owner}'s account has ${free / 1000} sats free; these adjustments come to ${total / 1000}`);
+      }
     }
     for (const m of marks) {
       await review({ task: m.task, ...(m.several ? { worker: m.lease.worker } : {}), verdict: o.verdict, ...(o.why !== undefined ? { why: o.why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
@@ -2974,14 +3111,23 @@ export function createTasks(deps: TasksDeps): TasksService {
     const paid: Array<{ worker: string; msat: number }> = [];
     for (const [worker, msat] of adjustments) {
       if (msat <= 0) continue;
-      await writeAdjustment({ key: `${key}:${worker}`, worker, kind: "bonus", type: types[0]!, msat, ref: group, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
+      await writeAdjustment(s, { key: `${key}:${worker}`, worker, kind: "bonus", type: types[0]!, msat, ref: group, ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) });
       paid.push({ worker, msat });
     }
     return { ...out, adjustments: paid };
   };
 
-  /** Writes an adjustment in the ledger, paid now. */
-  const writeAdjustment = async (x: Omit<Adjustment, "at">) => (await (await deps.ledger!()).adjust({ ...x, at: now() })).row;
+  /** Writes an adjustment in the ledger, paid now — by the type's owner,
+   *  from what is free, when it has one (plans/task-owners.md). */
+  const writeAdjustment = async (s: TaskStores, x: Omit<Adjustment, "at" | "owner">) => {
+    const owner = (await s.tasks.type(x.type))?.owner;
+    try {
+      return (await (await deps.ledger!()).adjust({ ...x, ...(owner ? { owner } : {}), at: now() })).row;
+    } catch (err) {
+      if (err instanceof LedgerError && err.code === "insufficient_funds") throw new TaskError("insufficient_funds", err.message.replace(/^insufficient_funds: /, ""));
+      throw err;
+    }
+  };
 
   const adjust: TasksService["adjust"] = async (o) => {
     if (!o || typeof o !== "object") throw new TaskError("bad_request", "an adjustment is { worker, type, sats, kind?, why?, key? }");
@@ -2996,7 +3142,63 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (!(await s.workers.get(o.worker))) throw new TaskError("unknown_worker", `no worker ${o.worker} here`);
     if (!deps.ledger) throw new TaskError("bad_request", "an adjustment is paid from this server's ledger, and it has none");
     const key = o.key === undefined ? randomId() : need("key", o.key);
-    return { adjustment: await writeAdjustment({ key, worker: o.worker, kind, type, msat: Math.round(sats * 1000), ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) }) };
+    return { adjustment: await writeAdjustment(s, { key, worker: o.worker, kind, type, msat: Math.round(sats * 1000), ...(why ? { why } : {}), ...(o.by !== undefined ? { by: o.by } : {}) }) };
+  };
+
+  // ── owners (plans/task-owners.md) ─────────────────────────────────────
+  /** A type's owner as a save gives it: left out, what it had; null or "",
+   *  the house; else an owner whose account is open here. */
+  const ownerOk = async (v: unknown, had: string | undefined): Promise<string | undefined> => {
+    if (v === undefined) return had;
+    if (v === null || v === "") return undefined;
+    const problem = ownerProblem(v);
+    if (problem) throw new TaskError("bad_request", `owner: ${problem}`);
+    await accountOrThrow(v as string);
+    return v as string;
+  };
+  const accountOrThrow = async (owner: string): Promise<{ ledger: LedgerStore; account: Account }> => {
+    const ledger = await deps.ledgerIfAny?.();
+    const account = ledger ? await ledger.account(owner) : undefined;
+    if (!ledger || !account) throw new TaskError("unknown_owner", `no owner ${owner} here: an admin opens its account first`);
+    return { ledger, account };
+  };
+  const ownerViews = async (accounts: Account[]): Promise<OwnerView[]> => {
+    const s = accounts.length ? await storesIfAny() : undefined;
+    const types = s ? await s.tasks.types() : [];
+    return accounts.map((a) => ({ ...a, types: types.filter((t) => t.owner === a.owner).map((t) => t.name) }));
+  };
+  const owners: OwnersService = {
+    async open(owner, by) {
+      const problem = ownerProblem(owner);
+      if (problem) throw new TaskError("bad_request", problem);
+      if (!deps.ledger) throw new TaskError("bad_request", "owners' accounts are kept in this server's ledger, and it has none");
+      const a = await (await deps.ledger()).openAccount({ owner, ...(by ? { actor: by } : {}), at: now() });
+      return (await ownerViews([a]))[0]!;
+    },
+    async list() {
+      const ledger = await deps.ledgerIfAny?.();
+      return ledger ? ownerViews(await ledger.accounts()) : [];
+    },
+    async get(owner, o = {}) {
+      const { ledger, account } = await accountOrThrow(owner);
+      return { owner: (await ownerViews([account]))[0]!, entries: await ledger.accountEntries(owner, o) };
+    },
+    async credit(o, by) {
+      if (!o || typeof o !== "object") throw new TaskError("bad_request", "a credit is { owner, kind, sats, key?, why? }");
+      if (o.kind !== "deposit" && o.kind !== "adjustment") throw new TaskError("bad_request", "kind is deposit (money that came some other way than Lightning) or adjustment (a correction, + or −)");
+      const sats = o.sats;
+      if (typeof sats !== "number" || !Number.isFinite(sats) || sats === 0 || Math.abs(sats) > CREDIT_SATS_MAX || Math.round(sats * 1000) !== sats * 1000) {
+        throw new TaskError("bad_request", `sats is a number of sats to the msat, not 0, at most ${CREDIT_SATS_MAX} either way`);
+      }
+      if (o.kind === "deposit" && sats < 0) throw new TaskError("bad_request", "a deposit's sats are above 0: take money out with an adjustment");
+      const why = o.why === undefined ? undefined : text("why", o.why).trim() || undefined;
+      if (o.kind === "adjustment" && !why) throw new TaskError("bad_request", "an adjustment says why");
+      const { ledger } = await accountOrThrow(need("owner", o.owner));
+      const msat = Math.round(sats * 1000);
+      const r = await ledger.accountCredit({ owner: o.owner, kind: o.kind, msat, key: o.key === undefined ? randomId() : need("key", o.key), ...(by ? { actor: by } : {}), ...(why ? { why } : {}), at: now() });
+      if (!r.ok) throw new TaskError("insufficient_funds", `${o.owner}'s account has ${r.account.freeMsat / 1000} sats free; the adjustment takes ${-msat / 1000}`);
+      return { owner: (await ownerViews([r.account]))[0]!, entry: r.entry, existing: r.existing };
+    },
   };
 
   const setGroupStatus: TasksService["setGroupStatus"] = async (o) => {
@@ -3448,6 +3650,16 @@ export function createTasks(deps: TasksDeps): TasksService {
         }
       }
     }
+    // plans/task-owners.md: what ended tasks set aside and no longer need,
+    // given back when the moment they ended did not (a crash, a failure) —
+    // a page of the holds each sweep, round the list.
+    let released = 0;
+    const ledger = await deps.ledgerIfAny?.();
+    if (ledger) {
+      const holds = await ledger.accountHolds({ after: holdCursor, limit: RELEASE_BATCH });
+      holdCursor = holds.length < RELEASE_BATCH ? undefined : holds.at(-1)!.task;
+      released = await releaseUnneeded(s, holds.map((h) => h.task));
+    }
     // §7.4: an answered test not yet graded — its process died, or its
     // grading failed outright — is queued again.
     const ungraded = await s.tasks.ungraded(UNGRADED_BATCH);
@@ -3462,8 +3674,10 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (deps.launch) for (const t of await s.tasks.unlaunched(UNLAUNCHED_BATCH)) if (await launchStanding(s, t)) launched++;
     // Unlaunched `onGroupSubmit` transitions (failed launch or crash before stamp).
     if (deps.launchGroupSubmit) for (const g of await s.tasks.unlaunchedGroupSubmits(UNLAUNCHED_BATCH)) if (await launchGroupSubmit(s, g)) launched++;
-    return { ...swept, booked, grading: ungraded.length, deciding: undecided.length, launched };
+    return { ...swept, booked, released, grading: ungraded.length, deciding: undecided.length, launched };
   };
+  /** Where the sweep's next page of holds starts. */
+  let holdCursor: string | undefined;
 
   let timer: ReturnType<typeof setInterval> | undefined;
   const sweepIfAny = async () => {
@@ -3529,6 +3743,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     reviewGroup,
     adjust,
     setGroupStatus,
+    owners,
     tests,
     onGraded(listener) {
       gradedListeners.add(listener);

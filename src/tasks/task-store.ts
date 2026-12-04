@@ -267,6 +267,10 @@ export interface TaskType {
   /** Epoch ms, and who, of the last save. */
   changedAt: number;
   changedBy?: string;
+  /** Who owns it (plans/task-owners.md): an owner whose account
+   *  (src/payments/accounts.ts) its tasks' pay is set aside from and charged
+   *  to. Absent: the house's, paid from the wallet. */
+  owner?: string;
 }
 
 export interface TaskRecord {
@@ -319,6 +323,10 @@ export interface TaskRecord {
    *  `task/reply`'s `group` (a book's pages, a batch's ballots): staff read
    *  and review a group together, a worker reads theirs. */
   group?: string;
+  /** The owner account (src/payments/accounts.ts) its pay was set aside
+   *  from when it was made, and its answers are charged to. Absent: the
+   *  house pays, or a paid public run's credit does. */
+  payer?: string;
 }
 
 /** The most characters a task's `group` holds. */
@@ -444,6 +452,8 @@ export interface NewTask {
   due: number;
   /** How many answers it wants; 1 when left out. */
   copies?: number;
+  /** The owner account its pay was set aside from (`TaskRecord.payer`). */
+  payer?: string;
 }
 
 export interface TaskListQuery {
@@ -932,6 +942,7 @@ export class MemoryTaskStore implements TaskStore {
       created: t.created,
       due: t.due,
       copies: t.copies ?? 1,
+      ...(t.payer === undefined ? {} : { payer: t.payer }),
     };
     this.tasks.set(rec.id, rec);
     this.byKeys.set(key, rec.id);
