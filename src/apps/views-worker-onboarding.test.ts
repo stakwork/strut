@@ -35,7 +35,7 @@ function makeInfo(overrides: Partial<WorkerInfo> = {}): WorkerInfo {
     actor: "p256:worker-1",
     status: "active",
     completedTasks: 0,
-    xp: { sats: 0, level: 0, fromSats: 0, toSats: 1000 },
+    xp: { sats: 0, level: 1, fromSats: 0, toSats: 1000 },
     balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 },
     types: [makeType()],
     ...overrides,
@@ -43,15 +43,15 @@ function makeInfo(overrides: Partial<WorkerInfo> = {}): WorkerInfo {
 }
 
 describe("worker onboarding pure logic", () => {
-  it("isFirstTimeUser triggers only for active level-0 workers with 0 completedTasks", () => {
+  it("isFirstTimeUser triggers only for active starting-level workers with 0 completedTasks", () => {
     assert.equal(isFirstTimeUser(makeInfo()), true);
     assert.equal(isFirstTimeUser(makeInfo({ xp: undefined, completedTasks: 0 })), true);
     assert.equal(isFirstTimeUser(makeInfo({ completedTasks: 1 })), false);
-    assert.equal(isFirstTimeUser(makeInfo({ xp: { sats: 1000, level: 1, fromSats: 1000, toSats: 2500 } })), false);
+    assert.equal(isFirstTimeUser(makeInfo({ xp: { sats: 1000, level: 2, fromSats: 1000, toSats: 2500 } })), false);
     assert.equal(isFirstTimeUser(makeInfo({ status: "suspended" })), false);
     assert.equal(isFirstTimeUser(makeInfo({ status: "banned" })), false);
     // Older server omitting completedTasks must not falsely trigger onboarding.
-    assert.equal(isFirstTimeUser({ status: "active", xp: { sats: 0, level: 0, fromSats: 0, toSats: 1000 } }), false);
+    assert.equal(isFirstTimeUser({ status: "active", xp: { sats: 0, level: 1, fromSats: 0, toSats: 1000 } }), false);
   });
 
   it("pickStarterType puts the kind the page was opened on first, when it is a starter", () => {

@@ -138,7 +138,7 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
           ],
           balance: { heldMsat: 120_000, withdrawableMsat: 1_850_000, totalMsat: 1_970_000, nextReleaseAt: 1790000000000 + 3_600_000 },
           pendingMsat: 30_000,
-          xp: { sats: 1_970, level: 1, fromSats: 1_000, toSats: 2_500 },
+          xp: { sats: 1_970, level: 2, fromSats: 1_000, toSats: 2_500 },
           rate: { perBtc: { USD: 60_000, EUR: 55_000 }, at: new Date(1790000000000).toISOString(), source: "fixture" },
         };
       case "task/history":
