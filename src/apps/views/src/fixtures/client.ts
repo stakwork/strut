@@ -157,8 +157,23 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
           items: [
             { lease: "h1", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789999000000, closed: 1789999100000, status: "submitted", earned: { msat: 50_000, releases: 1790003600000 } },
             { lease: "h2", type: "spam-check", ask: "Is this post spam?", taken: 1789998000000, closed: 1789998030000, status: "submitted", pending: { msat: 5_000 } },
+            // Every other way an answer can stand: in hand, sent back by its run
+            // (a code for why, its reply a message, a raw field and a photo),
+            // sent back by a person, paid, taken back, not yet judged, practice
+            // and a missed check.
+            { lease: "h0", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789999950000, status: "open" },
+            { lease: "h3", type: "page-photo", ask: "Photo of the next page.", taken: 1789998500000, closed: 1789998510000, status: "submitted", review: { verdict: "rejected", why: "retake needed: not_a_page", at: 1789998520000 }, reply: { show: { ask: "Page / Página 2 - not a book page, retake it / no es una página de libro, repítela", flag: "not_a_page" }, files: [{ path: "thumb.jpg", name: "thumb.jpg", mediaType: "image/svg+xml" }], at: 1789998520000 } },
+            { lease: "h4", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789997000000, closed: 1789997050000, status: "submitted", review: { verdict: "rejected", why: "The label is blurry, take it closer.", at: 1789997900000 } },
+            { lease: "h5", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789990000000, closed: 1789990060000, status: "submitted", earned: { msat: 50_000, releases: 1789995000000 } },
+            { lease: "h6", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789980000000, closed: 1789980060000, status: "submitted", earned: { msat: 50_000, releases: 1789985000000, takenBack: true } },
+            { lease: "h7", type: "spam-check", ask: "Is this post spam?", taken: 1789970000000, closed: 1789970030000, status: "submitted" },
+            { lease: "h8", type: "spam-check", ask: "Is this post spam?", taken: 1789960000000, closed: 1789960030000, status: "submitted", feedback: { kind: "practice", passed: false, expected: { spam: true }, explain: "It sells pills with a link: that is spam." } },
+            { lease: "h9", type: "spam-check", ask: "Is this post spam?", taken: 1789950000000, closed: 1789950030000, status: "submitted", feedback: { kind: "check", passed: false, note: "Look for links to shops." } },
           ],
         };
+      case "task/file":
+        // A reply's photo: a page-shaped picture.
+        return { path: String(c["path"]), mediaType: "image/svg+xml", bytes: 0, base64: btoa('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="#c9b79c"/><rect x="80" y="70" width="140" height="260" fill="#f4f1ea"/><rect x="100" y="110" width="100" height="40" fill="#222"/></svg>') };
       case "proposal/get": {
         const p = PROPOSALS[String(c["id"])];
         if (!p) throw new Error(`No proposal "${String(c["id"])}"`);

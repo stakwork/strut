@@ -10,10 +10,10 @@ import { cn } from "@/lib/utils";
 import { ACCENT_BUTTON, ACCENT_EDGE, ACCENT_FILL, ACCENT_LINE, ACCENT_TINT, TaskForm } from "./TaskForm";
 import { errorText } from "../lib/format";
 import { groupEarnings, groupSummary, splitGroups } from "../lib/work-groups";
-import { fixLine } from "../lib/work-history";
+import { sentBackReason } from "../lib/work-history";
 import { refusalText, useWorkerWords, type WorkerWords } from "../lib/words";
 import { workerHeading } from "../lib/heading";
-import { shownFields } from "../lib/shown-fields";
+import { plainFields, shownFields } from "../lib/shown-fields";
 import { formatExpectedSummary, homeLists, onboardingSegments, pickStarterType, practiceBannerText, qualifyingBannerText, typeStepBadge } from "../lib/worker-onboarding";
 
 export { INTERNAL_KEYS, isInternalKey, shownFields } from "../lib/shown-fields";
@@ -1279,10 +1279,13 @@ function TypeRow({
   );
 }
 
-/** One of their tasks: the kind, when, how it ended and what it earned; an
- *  answer staff sent back says so, and why — what to fix. Practice items show
- *  their result (✓/✗, right answer, explain); missed checks show ✗ + explain/note
- *  only, never the right answer. */
+/** One of their tasks, to be read at a glance: what it asked, its kind and
+ *  when it was sent (or started, while in hand), to the minute; how it
+ *  stands and what it earned. An answer sent back says why once, in words
+ *  (`sentBackReason`: never a workflow's code). What its workflow told them
+ *  (`WorkReply`) follows in plain text. Practice items show their result
+ *  (✓/✗, right answer, explain); missed checks show ✗ + explain/note only,
+ *  never the right answer. */
 function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalText | undefined }) {
   const w = useWorkerWords();
   const locale = useLocale();
@@ -1306,16 +1309,16 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
   // Never expose an expected/right answer on a hidden check — only on practice items.
   const fbExpected = fb?.kind === "practice" ? formatExpectedSummary(fb.expected, w) : undefined;
   const hasFeedbackDetails = Boolean(fbExpected || fbExplain || fbNote);
-  const fix = fixLine(item.review, item.reply ? taskAsk(item.reply.show, locale) : undefined);
+  const said = item.reply ? taskAsk(item.reply.show, locale) : undefined;
+  const reason = sentBackReason(item.review, said);
+  const kind = typeLabel(item.type, title, locale);
+  const when = item.status === "open" ? w.takenAt(fmt.when(item.taken)) : w.sentAt(fmt.when(item.closed ?? item.taken));
 
   return (
-    <li className={cn("flex min-w-0 items-center gap-3 px-4 py-3", (item.reply || fix || hasFeedbackDetails) && "flex-wrap")}>
+    <li className={cn("flex min-w-0 items-center gap-3 px-4 py-3", (item.reply || reason || hasFeedbackDetails) && "flex-wrap")} data-testid="history-row">
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[15px] font-medium">{localText(item.ask, locale) ?? typeLabel(item.type, title, locale)}</div>
-        <div className="truncate text-xs text-muted-foreground">
-          {fmt.ago(item.closed ?? item.taken)}
-          {item.ask ? ` · ${typeLabel(item.type, title, locale)}` : ""}
-        </div>
+        <div className="truncate text-[15px] font-medium">{localText(item.ask, locale) ?? kind}</div>
+        <div className="truncate text-xs text-muted-foreground">{item.ask ? `${kind} · ${when}` : when}</div>
       </div>
       <div className="flex flex-col items-end gap-1">
         {e && <span className={cn("text-sm font-semibold tabular-nums", e.takenBack && "text-muted-foreground line-through")}>+{sats(e.msat)}</span>}
@@ -1329,8 +1332,8 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
           {fbNote && fbNote !== fbExplain && <div className="text-muted-foreground whitespace-pre-line">{fbNote}</div>}
         </div>
       )}
-      {fix && <div className="w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive" data-testid="history-fix">{w.toFix(fix.text)}</div>}
-      {item.reply && <ReplyLine item={item} reply={item.reply} quiet={fix?.fromReply} />}
+      {reason && <p className="m-0 w-full min-w-0 text-sm [overflow-wrap:anywhere] text-destructive" data-testid="history-fix">{reason.text}</p>}
+      {item.reply && <WorkReply item={item} reply={item.reply} said={reason?.fromReply ? undefined : said} />}
     </li>
   );
 }
@@ -1415,29 +1418,32 @@ function GroupRow({ group, all, titleOf, app }: { group: WorkerTaskGroup; all: b
   );
 }
 
-/** A history row's reply: one line saying what it is, opened to draw it
- *  (its pictures are read only then, so a long list loads none). `quiet`:
- *  the row already shows what it says (as what to fix), so the line names
- *  only its pictures or files. */
-function ReplyLine({ item, reply, quiet = false }: { item: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; quiet?: boolean | undefined }) {
+/** What the task's workflow told them on a history row, as plain text:
+ *  its message (`said`, left out when the row already says it), its fields
+ *  in words (`plainFields`), and its photos or files behind "See the photo"
+ *  — read only when opened, so a long list loads none. */
+function WorkReply({ item, reply, said }: { item: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; said: string | undefined }) {
   const w = useWorkerWords();
-  const locale = useLocale();
   const [open, setOpen] = useState(false);
+  const fields = plainFields(reply.show);
   const files = reply.files ?? [];
   const pictures = files.filter(isPicture).length;
-  const said = quiet ? undefined : (taskAsk(reply.show, locale) ?? shownFields(reply.show)[0]?.[1]);
-  const summary = said ?? (pictures ? w.pictures(pictures) : files.length ? w.files(files.length) : undefined);
+  if (!said && fields.length === 0 && files.length === 0) return null;
   return (
-    <div className="w-full max-w-full min-w-0 basis-full">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex w-full max-w-full min-w-0 items-center gap-1.5 text-left text-[13px] font-medium text-foreground">
-        <MessageSquare className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-semibold">{w.reply}</span>
-          {open || !summary ? null : ` · ${summary}`}
-        </span>
-        <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} />
-      </button>
-      {open && <TaskReplyView item={item} reply={reply} className="mt-2.5" />}
+    <div className="flex w-full max-w-full min-w-0 basis-full flex-col gap-1.5 text-sm text-muted-foreground" data-testid="history-reply">
+      {said && <p className="m-0 [overflow-wrap:anywhere]">{said}</p>}
+      {fields.map(([k, v]) => (
+        <p key={k} className="m-0 [overflow-wrap:anywhere]">
+          {labelOf(k)}: <span className="text-foreground">{v}</span>
+        </p>
+      ))}
+      {files.length > 0 && (
+        <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-1 self-start text-[13px] font-medium text-foreground">
+          {open ? w.hide : pictures === files.length ? w.seePictures(pictures) : w.seeFiles(files.length)}
+          <ChevronDown className={cn("size-4 shrink-0 transition-transform", open && "rotate-180")} />
+        </button>
+      )}
+      {open && files.map((f) => <ReplyFile key={f.path} item={item} file={f} />)}
     </div>
   );
 }
@@ -1449,12 +1455,13 @@ function ReplyLine({ item, reply, quiet = false }: { item: Pick<WorkerHistoryIte
  * answered lease (`useTaskFile(item, path)`); a page whose answers' replies
  * it shows grants `task/history` and `task/file`. A page that reads them
  * another way (the Workers app, through `staff/file`) passes `file`, which draws
- * each one, and no `item`.
+ * each one, and no `item`. `plain`: for the worker, only its fields in words
+ * (`plainFields`), never a workflow's codes.
  */
-export function TaskReplyView({ item, reply, file, className }: { item?: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; file?: (f: TaskReplyFile) => ReactNode; className?: string }) {
+export function TaskReplyView({ item, reply, file, plain = false, className }: { item?: Pick<WorkerHistoryItem, "lease">; reply: TaskReply; file?: (f: TaskReplyFile) => ReactNode; plain?: boolean; className?: string }) {
   const locale = useLocale();
   const heading = taskAsk(reply.show, locale);
-  const fields = shownFields(reply.show);
+  const fields = plain ? plainFields(reply.show) : shownFields(reply.show);
   return (
     <div className={cn("flex w-full max-w-full min-w-0 flex-col gap-2.5", className)} data-testid="task-reply">
       {heading && <p className="m-0 text-[15px] leading-snug font-medium [overflow-wrap:anywhere]">{heading}</p>}
@@ -1476,8 +1483,9 @@ export function TaskReplyView({ item, reply, file, className }: { item?: Pick<Wo
 /** A reply's file is a picture by its type, or by its name's ending. */
 const isPicture = (f: TaskReplyFile) => f.mediaType.startsWith("image/") || IMAGE_PATH.test(f.name) || IMAGE_PATH.test(f.path);
 
-/** One file of a reply: a picture drawn as a thumbnail with its name under
- *  it, anything else (or a picture that cannot be read here) named. */
+/** One file of a reply: a picture drawn as a thumbnail (its name is the
+ *  workflow's, not the worker's: only its alt), anything else (or a picture
+ *  that cannot be read here) named. */
 function ReplyFile({ item, file }: { item?: Pick<WorkerHistoryItem, "lease">; file: TaskReplyFile }) {
   const picture = isPicture(file);
   // A reply of a task another app draws (the dashboard lists every app's) reads too.
@@ -1486,7 +1494,6 @@ function ReplyFile({ item, file }: { item?: Pick<WorkerHistoryItem, "lease">; fi
     return (
       <figure className="m-0 w-full max-w-full min-w-0 overflow-hidden rounded-2xl border bg-muted/50">
         {read.url ? <img src={read.url} alt={file.name} className="max-h-60 w-full object-contain sm:max-h-80" /> : <div className="aspect-square max-h-60 w-full animate-pulse bg-muted" />}
-        <figcaption className="border-t px-3 py-1.5 text-xs [overflow-wrap:anywhere] text-muted-foreground">{file.name}</figcaption>
       </figure>
     );
   }
@@ -1528,7 +1535,7 @@ function SentReply({ lease }: { lease: string }) {
       <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-brand uppercase">
         <MessageSquare className="size-3.5" /> {w.reply}
       </div>
-      <TaskReplyView item={item} reply={reply} />
+      <TaskReplyView item={item} reply={reply} plain />
     </div>
   );
 }
