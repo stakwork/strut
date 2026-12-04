@@ -21,7 +21,10 @@
 // the visitor in (./visitor-signin): in a native host's web view (Peel), as
 // the person's Sphinx account (`sign_in`, ./native-pay `signInAsk`). Any page
 // may ask for a tap or a buzz (`strut/haptics/play`, @strut/kit/haptics):
-// this page plays it on the device, which the frame cannot.
+// this page plays it on the device, which the frame cannot. An app that
+// declares `geolocation` may ask where the person is (`strut/location/read`,
+// @strut/kit/location): this page asks the browser, since WebKit gives a
+// sandboxed frame no location at all.
 import { LOCALE } from "./words";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext, McpUiTheme } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -40,6 +43,7 @@ import { PAGE_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
+import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
 import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
@@ -381,6 +385,9 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   const cameraOn = !!opts.handlers.onCapture && !from && (opts.permissions ?? []).includes("camera");
   // A tap or a buzz, for every page, where this page can play one.
   const haptics = pageHaptics();
+  // Where the person is, read by THIS page (WebKit gives a sandboxed frame
+  // none): for an app that declares `geolocation`, on this server.
+  const geolocation = !from && (opts.permissions ?? []).includes("geolocation") ? geolocationOf(window) : undefined;
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -389,7 +396,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics
+      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation
         ? {
             experimental: {
               ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
@@ -398,6 +405,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
               ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true } } : {}),
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
+              ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
             },
           }
         : {}),
@@ -464,6 +472,11 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       if (!parsed.ok) throw new Error(parsed.error);
       return { played: haptics.play(parsed.kind) };
     }) as never);
+  }
+  if (geolocation) {
+    // The browser asks the person, naming this site; a page not on screen reads none.
+    bridge.setRequestHandler(LOCATION_READ_METHOD as never, { params: LOCATION_PASS_THROUGH } as never, (async () =>
+      readPosition(geolocation, { visible: () => document.visibilityState === "visible" })) as never);
   }
   bridge.onmessage = async (params) => {
     const text = (params.content ?? [])

@@ -138,7 +138,10 @@ export const accountSchema = z
  *   does not ask the person, and motion can be read to guess what they
  *   type, so only an app that asks gets it
  * - `camera`, `geolocation` — MCP Apps' own resource permissions, by their
- *   names; the browser still asks the person, naming the host, not the app
+ *   names; the browser still asks the person, naming the host, not the app.
+ *   The HOST takes the photo and reads the position for the page
+ *   (`useCamera`, `useLocation`): Chrome refuses a sandboxed frame the
+ *   camera, WebKit refuses it the location
  */
 export const DECLARED_PERMISSIONS = ["motion", "camera", "geolocation"] as const;
 /** Every app's already, so listing them changes nothing: a game's
