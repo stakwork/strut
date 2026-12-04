@@ -4793,6 +4793,10 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   border-color: var(--accent);
   background: rgba(110, 168, 255, 0.12);
 }
+.peer-select option {
+  background: var(--surface-2);
+  color: var(--text);
+}
 /* The sidebar's marker on a pinned app. */
 .app-tab-badge {
   color: var(--text-muted);
