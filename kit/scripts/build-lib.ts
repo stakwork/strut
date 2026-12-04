@@ -4,13 +4,16 @@
 // the Node-side helpers, and the `.d.ts` files from tsc. `npm run build:lib`.
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { kitDir } from "../src/node.js";
 
 export async function buildLib({ outdir = join(kitDir, "dist") } = {}) {
-  rmSync(outdir, { recursive: true, force: true });
+  // Emptied, never removed: in a pod started from an image a git-ignored
+  // folder is a mount point, which can't be removed (build-vendor.ts).
+  mkdirSync(outdir, { recursive: true });
+  for (const name of readdirSync(outdir)) rmSync(join(outdir, name), { recursive: true, force: true });
   await build({
     absWorkingDir: kitDir,
     entryPoints: ["src/index.ts", "src/bootstrap.ts", "src/folds/index.ts", "src/wallet/index.ts", "src/channels/index.ts", "src/visitor/index.ts", "src/camera/index.ts", "src/haptics/index.ts", "src/location/index.ts", "src/image/index.ts", "src/live-video/index.ts", "src/node.ts"],
