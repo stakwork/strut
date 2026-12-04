@@ -23,7 +23,7 @@ export default defineStep({
     "A WORKER's page lists its viewer's own tasks here, newest first (the kit's useTaskHistory): { items: [{ lease, type, ask?, taken, closed?, status, earned? }] } — ask: what the task asked, as they saw it; " +
     "status open (in hand) | submitted (answered) | skipped | expired (ran out or closed); earned { msat, releases, takenBack? } on a paid answer: what it earned, when its hold ends (then it can be withdrawn), and takenBack when it was taken back; " +
     "reply { show?, files?, at } on an answer the workflow replied to (its task/reply step): what it told them, and files [{ name, mediaType, size, path }] they open with task/file { lease, path } — poll it after an answer to wait for one. " +
-    "group: the group the workflow put the task in (task/reply's group: a book, a batch); review { verdict: ok | rejected, why?, at } on an answer staff reviewed — a rejection's why is what to fix. " +
+    "group: the group the workflow put the task in (task/reply's group: a book, a batch); review { verdict: ok | rejected, why?, at, byRun? } on an answer staff reviewed — a rejection's why is what to fix; byRun: true when the task's own workflow gave the verdict with its reply (task/reply's verdict), whose reply is then the message to the worker. " +
     "Only the task types this app draws — with all: true, those of every app the viewer can open here — at most the 50 newest; with group, every answer of theirs in that group instead (at most 1000). " +
     "groups: true adds groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }], their own groups (only their own answers counted), the one with the newest task first; status open | done as staff set it, when and why. Only an app page's own call, as its viewer.",
   input: z.object({ all: z.boolean().optional(), group: z.string().min(1).max(GROUP_MAX).optional(), groups: z.boolean().optional() }),
@@ -46,7 +46,7 @@ export default defineStep({
           })
           .optional(),
         group: z.string().optional(),
-        review: z.object({ verdict: z.enum(VERDICTS), why: z.string().optional(), at: z.number() }).optional(),
+        review: z.object({ verdict: z.enum(VERDICTS), why: z.string().optional(), at: z.number(), byRun: z.literal(true).optional() }).optional(),
         feedback: z
           .object({
             kind: z.enum(["practice", "check"]),

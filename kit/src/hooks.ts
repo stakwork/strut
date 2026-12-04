@@ -1081,8 +1081,10 @@ export interface WorkerHistoryItem {
   /** The group the workflow put the task in (its `task/reply`'s `group`:
    *  a book, a batch). */
   group?: string;
-  /** Staff's verdict on the answer: `rejected` with why is what to fix. */
-  review?: { verdict: "ok" | "rejected"; why?: string; at: number };
+  /** Staff's verdict on the answer: `rejected` with why is what to fix.
+   *  `byRun`: the task's own workflow gave it, with its reply (`task/reply`'s
+   *  `verdict`): the reply is what it told them, its `why` the run's record. */
+  review?: { verdict: "ok" | "rejected"; why?: string; at: number; byRun?: true };
   /** Practice result (with expected answer & explain) or missed hidden check
    *  feedback (explain/note only, never expected). */
   feedback?: WorkerHistoryFeedback;

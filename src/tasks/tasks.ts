@@ -623,8 +623,9 @@ export interface WorkerHistoryItem {
   /** The group the run put the task in (`task/reply`'s `group`). */
   group?: string;
   /** Staff's verdict on their answer (§9.6) and why: what to fix. Never who
-   *  gave it. */
-  review?: { verdict: Verdict; why?: string; at: number };
+   *  gave it; `byRun` when the task's own run gave it (`task/reply`'s
+   *  `verdict`), whose reply is then what it told the worker. */
+  review?: { verdict: Verdict; why?: string; at: number; byRun?: true };
 }
 
 /** An answer's earning as staff read it (§8.1): booked in the ledger. */
@@ -2426,7 +2427,9 @@ export function createTasks(deps: TasksDeps): TasksService {
           // The run's reply reaches those who answered, never a skip or a lease run out.
           const reply = l.status === "submitted" ? t?.reply : undefined;
           const r = l.status === "submitted" ? verdicts.get(l.task) : undefined;
-          const review = r ? { verdict: r.verdict, ...(r.why ? { why: r.why } : {}), at: r.at } : undefined;
+          // Whether the task's own run gave it (`task/reply`'s verdict) is
+          // not who gave it: the page reads that run's reply as its message.
+          const review = r ? { verdict: r.verdict, ...(r.why ? { why: r.why } : {}), at: r.at, ...(r.by?.startsWith(RUN_REVIEWER_PREFIX) ? { byRun: true as const } : {}) } : undefined;
           let feedback: HistoryFeedback | undefined;
           if (l.status === "submitted" && t?.test !== undefined && (t.grade === "pass" || t.grade === "fail")) {
             const test = testById.get(t.test);
