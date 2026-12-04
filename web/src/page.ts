@@ -3,7 +3,7 @@
 // of it loads: the store front, one thing alone (`?solo=1`), a MEMBER's
 // list of apps, or the operator's shell. Pure, so the root test run covers
 // it (no web/node_modules there).
-import { soloTheme } from "./app-links";
+import { soloAccount, soloTheme } from "./app-links";
 import { remoteBase } from "./remote-app";
 
 /** The session the page runs under, as `GET /auth/session` says: a host's
@@ -24,7 +24,8 @@ export interface ServedBox {
 export type Page =
   | { kind: "store" }
   | { kind: "unserved" }
-  | { kind: "app"; app: string; input: string | null; visitor: boolean; from?: string; theme?: "light" | "dark" }
+  /** `noAccount`: the host client asked for no account widget (`?account=none`). */
+  | { kind: "app"; app: string; input: string | null; visitor: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }
   /** A `from` this host does not open (./remote-app `remoteBase`): why. */
   | { kind: "refused"; message: string }
   | { kind: "artifact"; artifact: string }
@@ -53,10 +54,11 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
   // A VISITOR's session (plans/app-repos.md §5) opens the public apps and
   // nothing of this page's: as none here.
   const session = signedIn?.role === "visitor" ? null : signedIn;
+  const noAccount = soloAccount(p.get("account")) === "none";
   if (served && !(p.get("shell") === "1" && (served.key || session))) {
     if (!served.app) return { kind: "unserved" };
     const theme = soloTheme(p.get("theme"));
-    return { kind: "app", app: served.app, input: p.get("input"), visitor: true, ...(theme ? { theme } : {}) };
+    return { kind: "app", app: served.app, input: p.get("input"), visitor: true, ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
   }
   if (p.get("store") === "1") return { kind: "store" };
   // Another strut server's public app, this UI its host: alone, whoever
@@ -68,14 +70,14 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
     const r = remoteBase(from);
     if ("error" in r) return { kind: "refused", message: `Not opened: ${r.error}.` };
     const theme = soloTheme(p.get("theme"));
-    return { kind: "app", app: remoteApp, input: p.get("input"), visitor: true, from: r.base, ...(theme ? { theme } : {}) };
+    return { kind: "app", app: remoteApp, input: p.get("input"), visitor: true, from: r.base, ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
   }
   const member = session?.role === "member";
   if (p.get("solo") === "1" || member) {
     const app = p.get("app");
     if (app) {
       const theme = soloTheme(p.get("theme"));
-      return { kind: "app", app, input: p.get("input"), visitor: p.get("public") === "1", ...(theme ? { theme } : {}) };
+      return { kind: "app", app, input: p.get("input"), visitor: p.get("public") === "1", ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
     }
     const artifact = p.get("artifact");
     if (artifact) return { kind: "artifact", artifact };

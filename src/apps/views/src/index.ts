@@ -27,7 +27,7 @@ export { Transcript, type TranscriptProps } from "./components/Transcript";
 export { LaunchForm, type LaunchFormProps, type InputField } from "./components/LaunchForm";
 export { TaskForm, type TaskFormProps } from "./components/TaskForm";
 export { workerHeading } from "./lib/heading";
-export { WorkerPage, WorkHome, WorkerTask, TaskPhotos, TaskReplyView, PayPill, taskAsk, shownFields, isInternalKey, satsText, typeLabel, type WorkerPageProps, type WorkerTaskProps, type TaskPhotosProps } from "./components/WorkerTask";
+export { WorkerPage, WorkHome, WorkerTask, TaskPhotos, TaskReplyView, PayPill, PayInfo, taskAsk, shownFields, isInternalKey, satsText, typeLabel, type WorkerPageProps, type WorkerTaskProps, type TaskPhotosProps } from "./components/WorkerTask";
 export { ArtifactView, type ArtifactViewProps, type RunFile } from "./components/ArtifactView";
 export { ZoomImage, type ZoomImageProps } from "./components/ZoomImage";
 export { WalkthroughPlayer, type WalkthroughPlayerProps, type WalkthroughMode } from "./components/WalkthroughPlayer";

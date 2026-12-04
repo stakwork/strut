@@ -90,11 +90,17 @@ export interface TurnJob {
   workflow?: string;
 }
 
-export interface WakeMark {
-  job: string;
+/** What a wake turn woke on: a job's run, or a decided proposal (`proposal`,
+ *  its id; `job` the job that proposed it, if one did). Jobs come first. */
+export interface WakeOn {
+  job?: string;
   runId: string;
   peer?: string;
-  also?: Array<{ job: string; runId: string; peer?: string }>;
+  proposal?: string;
+}
+
+export interface WakeMark extends WakeOn {
+  also?: WakeOn[];
 }
 
 export interface CardField {

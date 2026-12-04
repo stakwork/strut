@@ -205,7 +205,9 @@ the seeded `orchestrator` — on an `input.session`, or of a job turn naming a
 `conversation`, answers `wake: true`: when a job of that conversation ends,
 strut runs one more turn of it on its own (`CALLBACKS.md` §9). Every job turn's `run.end` then says what strut did
 (`wake: "launched" | "capped" | "none"`), and the wake turn's carries
-`wake: { job, runId }`. `POST /conversations/wake` is the same wake for a
+`wake: { job, runId }` — `{ proposal, runId, job? }` when what it woke on is
+a card the person decided in that conversation (a proposal its turn or its
+job made, §12). `POST /conversations/wake` is the same wake for a
 job that ran on ANOTHER strut, whose `run.end` you heard on that strut's
 room: `session` the local conversation, `source` the peer's id, `end` the
 `run.end` as it came (a job's: `workflow` `job` or `builder`; anything

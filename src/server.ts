@@ -255,6 +255,13 @@ async function getDefault(): Promise<Strut> {
   return strutInstance;
 }
 
+/** The default strut's `markCleanStop`, for a stop handler (this file's,
+ *  scripts/desktop.js's): its runs resume as a planned restart. A no-op
+ *  before the strut is made. */
+export function markCleanStop(): void {
+  strutInstance?.markCleanStop();
+}
+
 /**
  * Hono app for the default strut. Returns the same
  * instance on repeated calls. Most code should call `createStrut()`
@@ -319,12 +326,15 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  // A stop (a container's SIGTERM) closes the Ladybug graph first: a process
-  // that exits with it open leaves a WAL, which names this host's extension
-  // paths (src/move/archive.ts `checkpointGraph`) and costs an FTS rebuild.
-  // desktop.js does the same for the desktop package.
+  // A stop (a container's SIGTERM) is recorded as a clean one, so the next
+  // boot does not count the runs it cut off as a crash loop (§5.3), then
+  // closes the Ladybug graph: a process that exits with it open leaves a
+  // WAL, which names this host's extension paths (src/move/archive.ts
+  // `checkpointGraph`) and costs an FTS rebuild. desktop.js does the same
+  // for the desktop package.
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.once(sig, () => {
+      markCleanStop();
       setTimeout(() => process.exit(0), 1500).unref();
       // Lazy: the addon is loaded only on the ladybug backend.
       void import("./graph/ladybug/db.js")

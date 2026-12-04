@@ -74,6 +74,9 @@ const en = {
   retake: "Retake",
   usePhoto: "Use photo",
   takePhoto: "Take photo",
+  asksForCode: "asks you to scan a code",
+  scanHint: (what: "barcode" | "qr" | "any"): string => (what === "barcode" ? "Point at the barcode" : what === "qr" ? "Point at the QR code" : "Point at a barcode or QR code"),
+  scanFound: "Found",
 
   // The account widget.
   account: "Account",
@@ -164,6 +167,9 @@ const es: HostWords = {
   retake: "Repetir",
   usePhoto: "Usar foto",
   takePhoto: "Tomar foto",
+  asksForCode: "pide escanear un código",
+  scanHint: (what) => (what === "barcode" ? "Apunta al código de barras" : what === "qr" ? "Apunta al código QR" : "Apunta a un código de barras o QR"),
+  scanFound: "Encontrado",
 
   account: "Cuenta",
   openAccount: "Abrir cuenta",

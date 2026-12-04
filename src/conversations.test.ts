@@ -643,6 +643,48 @@ describe("conversations through a whole strut", () => {
     assert.equal(settled.body.turns[0].status, "success");
   });
 
+  it("cancelling an in-flight orchestrator turn wakes wait, marks it cancelled, and leaves the session clean", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const { strut, get, req, idle, as } = await boot({
+      hold: () => (calls++ === 0 ? held : Promise.resolve()),
+    });
+    try {
+      const launched = await req(`/workflows/${ORCHESTRATOR_WORKFLOW}/run`, {
+        method: "POST",
+        body: { input: { prompt: "oops typo", session: "c-cancel" } },
+        headers: as("alice"),
+      });
+      assert.equal(launched.status, 202);
+      const runId = launched.body.runId as string;
+      for (let i = 0; i < 100 && calls === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(calls, 1);
+
+      const initial = await get("alice", "c-cancel");
+      assert.equal(initial.status, 200);
+      const rev = initial.body.rev as number;
+
+      // Start waiting, then cancel without force.
+      const waiting = get("alice", "c-cancel", `&wait=10000&since=${rev}`);
+      await new Promise((r) => setTimeout(r, 30));
+      const cancelled = await req(`/workflows/${ORCHESTRATOR_WORKFLOW}/runs/${runId}/cancel`, { method: "POST", headers: as("alice") });
+      assert.equal(cancelled.status, 202);
+
+      const woke = await waiting;
+      assert.ok(woke.body.rev > rev, "cancel woke wait with a higher rev");
+      assert.ok(["cancelling", "cancelled"].includes(woke.body.turns[0].status), `expected cancelling/cancelled, got ${woke.body.turns[0].status}`);
+
+      await idle();
+      const settled = await get("alice", "c-cancel");
+      assert.equal(settled.body.turns[0].status, "cancelled");
+      assert.equal(settled.body.turns[0].prompt, "oops typo");
+      assert.equal(await strut.sessionStore.load("c-cancel"), null, "cancelled turn committed nothing to the session");
+    } finally {
+      release();
+    }
+  });
+
   it("a person's token sees its own conversations and shared ones; a plain peer none", async () => {
     const { say, list, get, update } = await boot();
     await say("alice", "c-1", "alice's");

@@ -552,7 +552,7 @@ for (const tb of testBackends()) {
       assert.equal(old.action, "create");
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only what strut ships under it: Browser, Plan and Workflow Builder, since Job App went too");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only what strut ships under it: Browser, Journey Tests, Plan and Workflow Builder, since Job App went too");
     });
 
     it("the `Job App` page an earlier strut seeded under Job goes at the next boot", async () => {
@@ -561,7 +561,7 @@ for (const tb of testBackends()) {
       assert.equal(old.action, "create");
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Browser, Plan and Workflow Builder, the kinds strut ships under Job");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Browser, Journey Tests, Plan and Workflow Builder, the kinds strut ships under Job");
     });
 
     it("strut's pages seed, a host's page hangs under one, and the builder's section reads them", async () => {
@@ -571,7 +571,7 @@ for (const tb of testBackends()) {
         ["create", "create", "create"],
       );
       assert.equal(strut["Job App"], undefined, "no job side of an app ships");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "strut ships three kinds under Job: Browser, Plan and Workflow Builder; a deployment grows that tree");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "strut ships four kinds under Job: Browser, Journey Tests, Plan and Workflow Builder; a deployment grows that tree");
       await page("Janitor", "How a janitor is built here.", { description: "Cleans something up.", parent: "Workflow Builder" });
       const host = byName(await seedConcepts(b, [set()]));
       const wb = strut["Workflow Builder"]!.ref_id!;
@@ -830,7 +830,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Journey Tests", "Orchestrator", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -845,7 +845,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Personal", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Journey Tests", "Orchestrator", "Personal", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;

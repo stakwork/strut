@@ -18,11 +18,11 @@ export interface StepBadge {
   tone: "accent" | "done" | "muted" | "locked";
 }
 
-/** First-time worker: active (not suspended/banned), level 0, and 0 completed tasks.
+/** First-time worker: active (not suspended/banned), starting level (1), and 0 completed tasks.
  *  An older server that omits `completedTasks` never triggers onboarding. */
 export function isFirstTimeUser(info: Pick<WorkerInfo, "status" | "xp" | "completedTasks">): boolean {
   if (info.status === "suspended" || info.status === "banned") return false;
-  return (info.xp?.level ?? 0) === 0 && info.completedTasks === 0;
+  return (info.xp?.level ?? 1) <= 1 && info.completedTasks === 0;
 }
 
 /** Auto-pick the starter type for a first-time user: first open unlocked type

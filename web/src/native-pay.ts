@@ -69,7 +69,7 @@ export function createHostWalletProbe(probe: (native: NativeWallet) => Promise<H
     if (known && known.handler === handler) return known.found;
     const native = nativeWalletOf(win);
     const found = native
-      ? probe(native).then((cap) => (cap?.ops.includes("buy_credit") || cap?.ops.includes("sign_in") ? { native, cap } : undefined), () => undefined)
+      ? probe(native).then((cap) => (cap?.ops.includes("buy_credit") || cap?.ops.includes("sign_in") || cap?.account === false ? { native, cap } : undefined), () => undefined)
       : Promise.resolve(undefined);
     known = { handler, found };
     return found;

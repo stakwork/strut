@@ -84,7 +84,8 @@ index. A change in this area updates this file, not AGENTS.md.
   for `STRUT_WORKDIR_TTL_DAYS` by the next kept checkout or `job/dir`.
   **Run control:** a journaled session step replays its output on resume
   and never reaches the store; "re-run from here" on one is a NEW turn — a
-  thread is never rewound. **In the graph** the projector stamps each
+  thread is never rewound. A turn the process died in goes on from its
+  last finished step and commits once ("A turn a restart cut off", below). **In the graph** the projector stamps each
   `StrutAgentSession` — one execution, so one TURN — with `session_id`
   (from `step.start`'s resolved config: a failed turn is grouped too) and
   `session_turn` (from the output: committed turns only), so "which nodes
@@ -356,6 +357,18 @@ index. A change in this area updates this file, not AGENTS.md.
     step kills them from `ctx.onRunEnd`), so a backgrounded server or browser never
     outlives its run — on swarm38 (2026-10-01) the headless Chromes job runs
     left behind put the repo2graph container at 12 GB.
+  - **A cancel cuts off the model call in flight.** The step watches
+    `ctx.control.state` (every 100 ms, as the `bash` tool does) and aborts
+    one `AbortController` the moment the run turns cancelling. Its signal
+    goes with every model call of the turn: the loop's `stream`, the
+    compaction's `summarize`, the nudge and the forced final answer. After
+    each, the step calls `ctx.control.checkpoint()`, so it ends with the
+    `CancelledError` (`status: "cancelled"`), never a stream error or a
+    retry. A pause aborts nothing: the call in flight finishes. A turn that
+    has its answer when the cancel lands is dropped too: `finish`
+    checkpoints before it commits, so a cancelled turn never reaches the
+    session store and its output is not kept. Before 2026-12-04
+    (strut#1037) a cancel waited for the call in flight to end.
   - **A stream that ends in an error fails the step** (`streamFailure` +
     `streamError`). The step reads `result.stream`, never `consumeStream`:
     the SDK reports a request the provider REFUSED (a 400 on a later step)
@@ -372,6 +385,62 @@ index. A change in this area updates this file, not AGENTS.md.
     connection fault; a refusal or a cancel there fails the step too, since
     the next fallback would send the refused conversation again. With a
     `session`, nothing is committed.
+  - **A turn a restart cut off goes on from its last finished step**
+    (`bankedTurn`, `restartNote`). A restart (an update, the nightly
+    backup) kills the process, and boot's auto-resume runs the step it died
+    in again. Before 2026-12-04 that ran the whole turn again, and with it
+    every tool call the turn had made: model cost, and side effects such as
+    a comment posted twice or a second push. So the turn banks itself as it
+    goes in the step's own records (`ctx.records`: a file beside the run
+    log, `<run>/steps/<encoded path>.jsonl`, `RunStore.appendStepRecord`,
+    served by nothing), one line each:
+    - `{ start }`, before the first model call:
+      `{ id, thread, lead, prompt, messages, told }`. That is the thread's
+      length, a compaction at open, the task's text as sent (the cwd
+      preamble and the proposal lines change while the turn works; its
+      files are the run's, read again), the checklist's first note, and the
+      proposals it told.
+    - `{ step: k, … }`, as model step k ends, in `onStepEnd`, which the SDK
+      awaits before its next call. It holds the messages the record gained
+      since: the step's assistant message and tool results, and any note the
+      loop put before them. It also holds the totals: steps, usage, cost,
+      context, the tool-call counter, compactions, and the tool that ended
+      the turn, if one did.
+    - `{ call: k, tool, input }`, as each call of step k starts, before it
+      runs.
+
+    The step drops its records when the turn ends, answered, failed or
+    cancelled. Its `step.end.messages` is the record from then on, so no
+    message is kept twice. The run log gets one marker, `<path>#turn/0`
+    `{ id }`, the per-step journal job/start's launch record uses: a durable
+    resume hands it back as `ctx.journal`, and "re-run from here" or a
+    changed upstream step drops it, so records it doesn't name are not
+    continued.
+    A resume whose records match the marker, for a thread still the length
+    it was, rebuilds the turn from them. It skips the compaction at open and
+    the second checklist note, and the totals carry on. The call counter
+    goes on from the last banked step, so a call made again gets the number
+    the cut one had and job_start finds the job it started (`launchOnce`).
+    The step then adds one `[restart-notification]` user turn, and the loop
+    goes on. A turn a tool had ended (`withStop`) goes straight to its
+    answer turn, so it does not ask again.
+    **History stays append-only**: the request is the one the cut turn
+    would have sent next, byte for byte (thinking blocks replayed as
+    banked), with the note after it. The cut step's output was never sent
+    back to the model.
+    **A call cut halfway is never run again.** The step it was in is not
+    banked: a call can't be sent without its assistant message and its
+    result. So that step's calls (in flight, or finished in a step that
+    never ended) are named in the note with their input, and the model
+    checks whether each took effect, as the builder chat's restart notice
+    asks.
+    A turn whose thread another turn moved on starts over, as before. The
+    session commits the turn once, note included. A sub-agent banks
+    nothing: its parent's note names its call. A store without step records
+    (a host's own `RunStore`) gives none, and the turn starts over. The
+    builder's run view leaves the marker out. Tests:
+    `steps/core/agent-resume.test.ts`, and the store's in
+    `storage-conformance.test.ts`.
 
 - **An ACP agent gets strut's tools over MCP** (`acp/prompt`,
   plans/agent-containers.md §8). The step takes `agentTools` and `approve`
