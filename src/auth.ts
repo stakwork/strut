@@ -580,10 +580,10 @@ export function sessionTtlMs(): number {
 }
 
 /** A signed token's kinds: a session cookie, a person token, a catalog
- *  read token, a channel ticket, a sign-in ticket, a visitor's challenge,
+ *  read token, a channel ticket, a device token, a sign-in ticket, a visitor's challenge,
  *  a worker invite, a link challenge. The kind is in the HMAC input, so one
  *  is never accepted as another. */
-type ClaimsKind = "session" | "person" | "catalog" | "channel" | "ticket" | "challenge" | "invite" | "link";
+type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "link";
 
 function sign(kind: ClaimsKind, payload: string, secret: string): string {
   return createHmac("sha256", secret).update(`${kind}:${payload}`).digest("base64url");
@@ -1226,27 +1226,38 @@ export function channelTicket(claims: { actor?: string; app: string; version: st
     ...(claims.peer !== undefined ? { peer: claims.peer } : {}),
     exp,
   };
-  const signed = signClaims("channel", body);
-  return { ticket: `${CHANNEL_PREFIX}${signed ?? `${Buffer.from(JSON.stringify(body)).toString("base64url")}.`}`, exp };
+  return { ticket: prefixedToken("channel", CHANNEL_PREFIX, body), exp };
+}
+
+/** `<prefix><claims>.<hmac>`, or `<prefix><claims>.` with no secret to sign
+ *  under (dev mode, the gate open): what a channel ticket and a device token
+ *  are made of. */
+function prefixedToken(kind: ClaimsKind, prefix: string, body: Record<string, unknown>): string {
+  return `${prefix}${signClaims(kind, body) ?? `${Buffer.from(JSON.stringify(body)).toString("base64url")}.`}`;
+}
+
+/** The claims of a `prefixedToken`, if strut can vouch for them and they
+ *  have not expired: signed when there is a secret, taken at their word
+ *  (unsigned) only when there is none. */
+function readPrefixedToken(kind: ClaimsKind, prefix: string, token: string, now: number): Record<string, unknown> | undefined {
+  if (!token.startsWith(prefix)) return undefined;
+  const rest = token.slice(prefix.length);
+  if (tokenSecret()) return readClaims(kind, rest, now);
+  if (!rest.endsWith(".") || rest.indexOf(".") !== rest.length - 1) return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(rest.slice(0, -1), "base64url").toString("utf8")) as unknown;
+    if (parsed && typeof parsed === "object" && typeof (parsed as { exp?: unknown }).exp === "number" && (parsed as { exp: number }).exp > now) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // not a token
+  }
+  return undefined;
 }
 
 /** The ticket's claims, if strut can vouch for it and it has not expired. */
 export function verifyChannelTicket(ticket: string, now = Date.now()): ChannelTicket | undefined {
-  if (!ticket.startsWith(CHANNEL_PREFIX)) return undefined;
-  const rest = ticket.slice(CHANNEL_PREFIX.length);
-  let claims: Record<string, unknown> | undefined;
-  if (tokenSecret()) {
-    claims = readClaims("channel", rest, now);
-  } else if (rest.endsWith(".") && rest.indexOf(".") === rest.length - 1) {
-    try {
-      const parsed = JSON.parse(Buffer.from(rest.slice(0, -1), "base64url").toString("utf8")) as unknown;
-      if (parsed && typeof parsed === "object" && typeof (parsed as { exp?: unknown }).exp === "number" && (parsed as { exp: number }).exp > now) {
-        claims = parsed as Record<string, unknown>;
-      }
-    } catch {
-      claims = undefined;
-    }
-  }
+  const claims = readPrefixedToken("channel", CHANNEL_PREFIX, ticket, now);
   if (!claims || typeof claims["app"] !== "string" || !claims["app"] || typeof claims["version"] !== "string" || !claims["version"]) return undefined;
   const actor = claims["actor"];
   if (actor !== undefined && (typeof actor !== "string" || !actor)) return undefined;
@@ -1281,6 +1292,63 @@ export function channelTicketOf(c: Context): ChannelTicket | undefined {
   if (c.req.method !== "GET" || c.req.path !== CHANNEL_SOCKET_PATH) return undefined;
   const t = c.req.query("ticket")?.trim();
   return t ? verifyChannelTicket(t) : undefined;
+}
+
+// ── Device tokens ────────────────────────────────────────────────────────
+//
+// What a DEVICE that is not a browser page — a robot, a sensor, a kiosk —
+// joins an app's channel with (plans/app-channels.md §6): `GET
+// /channels/device?token=…`. The app's own code mints it
+// (`channel/device-token`) for ONE channel and one device id:
+// `strut-device.<claims>.<hmac>`, signed and unsigned like a channel ticket.
+// Unlike a ticket it bounds the socket too: the socket is closed when the
+// token's end passes, and the device connects again with a fresh one.
+
+const DEVICE_PREFIX = "strut-device.";
+/** A device token's default life. */
+export const DEVICE_TOKEN_MS = 10 * 60_000;
+/** The longest a device token lives, and so how long a revoke of its
+ *  device is remembered (`Channels.deviceRevoked`). */
+export const DEVICE_TOKEN_MAX_MS = 24 * 3_600_000;
+/** The one route a device token opens. */
+export const DEVICE_SOCKET_PATH = "/channels/device";
+
+export interface DeviceToken {
+  /** The app whose channel it opens, at the version that minted it. */
+  app: string;
+  version: string;
+  /** The one channel the socket is in. */
+  channel: string;
+  /** What its messages are stamped with: `from: { device }`. */
+  device: string;
+  /** When it was minted (ms): a revoke of its device after this refuses it. */
+  iat: number;
+  exp: number;
+}
+
+/** A device token for `claims`, living `ttlMs` (at most `DEVICE_TOKEN_MAX_MS`). */
+export function deviceToken(claims: { app: string; version: string; channel: string; device: string }, ttlMs = DEVICE_TOKEN_MS): { token: string; exp: number } {
+  const iat = Date.now();
+  const exp = iat + Math.min(ttlMs, DEVICE_TOKEN_MAX_MS);
+  const body = { app: claims.app, version: claims.version, channel: claims.channel, device: claims.device, iat, exp };
+  return { token: prefixedToken("device", DEVICE_PREFIX, body), exp };
+}
+
+/** The token's claims, if strut can vouch for it and it has not expired. */
+export function verifyDeviceToken(token: string, now = Date.now()): DeviceToken | undefined {
+  const claims = readPrefixedToken("device", DEVICE_PREFIX, token, now);
+  if (!claims) return undefined;
+  const { app, version, channel, device, iat, exp } = claims;
+  for (const v of [app, version, channel, device]) if (typeof v !== "string" || !v) return undefined;
+  if (typeof iat !== "number") return undefined;
+  return { app: app as string, version: version as string, channel: channel as string, device: device as string, iat, exp: exp as number };
+}
+
+/** The token an upgrade of the device socket carries as `?token=`, verified. */
+export function deviceTokenOf(c: Context): DeviceToken | undefined {
+  if (c.req.method !== "GET" || c.req.path !== DEVICE_SOCKET_PATH) return undefined;
+  const t = c.req.query("token")?.trim();
+  return t ? verifyDeviceToken(t) : undefined;
 }
 
 /**

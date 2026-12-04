@@ -2801,6 +2801,8 @@ uses its host's socket):
 | `channel/send` | `{ channel, data, key? }` | `{ cursor }` — stamped `{ actor?, code }`, `code` the workflow's name or the step the page called |
 | `channel/read` | `{ channel, since?, wait? (≤ 55 000 ms), limit? }` | `{ cursor, reset?, more?, messages, members }` |
 | `channel/derive` | `{ scope }` | `{ channel }` — `HMAC(per-app key, scope)`, 32 hex characters, nothing stored |
+| `channel/device-token` | `{ channel, device, ttlSec? (5–86 400, default 600) }` | `{ token, path: "/channels/device", channel, device, expiresAt }` — for the device socket below |
+| `channel/revoke` | `{ channel }` or `{ device }`, `reason?` | `{ revoked }` — the sockets put out now: a channel's (pages leave it, devices are closed; its messages go; they may come back), or one device's, whose tokens minted before now are then refused |
 
 **A ticket** — what a browser host opens the socket with, since a browser
 cannot set a header on an upgrade:
@@ -2839,6 +2841,21 @@ not hold, a strut's credential) reaches the page as an `error` frame and a
 
 A `?ticket=` never reaches the request log (`ticket=…`).
 
+**The device socket** — `GET /channels/device?token=<token>` (WebSocket;
+plain HTTP is a 426), for a device that is not a page (a robot, a sensor,
+a kiosk; plans/app-channels.md §6). The token from `channel/device-token`
+is the whole credential: 401 for one strut cannot vouch for or that has
+expired, 403 when its device was revoked after it was minted
+(`channel/revoke { device }`; remembered until the token would have
+ended, or strut restarts), 404 when the app no longer has the version
+that minted it. The
+socket is in the token's channel from the start and refuses any other;
+frames are a host's, `channel` optional. Its messages are stamped
+`from: { device }`, its presence `{ device, client, since }`, under the
+same limits. A close leaves at once, and strut closes it with an `error`
+frame when the token ends or the device is revoked. A `?token=` never
+reaches the request log.
+
 **Frames** are JSON, one per WebSocket message.
 
 | Direction | Frame |
@@ -2851,7 +2868,7 @@ A `?ticket=` never reaches the request log (`ticket=…`).
 | strut → host | `{ op: "presence", channel, joined? \| left? }` — a member `{ actor?, client, since }` |
 | strut → host | `{ op: "error", channel?, error }` — a refusal naming its limit; the socket stays open |
 
-A message as strut sends it: `{ from: { actor?, client? | code? }, key?, data, at }`
+A message as strut sends it: `{ from: { actor?, client? | code? | device? }, key?, data, at }`
 — `from` is strut's stamp, never what the page wrote. A message with a
 `key` is a STATE and replaces that sender's last one with the same key
 (no sender can replace another's); without, an EVENT. A channel name
