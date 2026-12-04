@@ -16,12 +16,15 @@ import {
   briefOf,
   decideProposal,
   decides,
+  proposalEnd,
+  threadOf,
   listProposals,
   pageSees,
   proposalResultLines,
   proposalsCapability,
   proposalsRoot,
   readProposal,
+  requireApproval,
   type Proposal,
 } from "./proposals.js";
 import { personToken } from "./auth.js";
@@ -221,6 +224,31 @@ describe("proposals", () => {
       assert.equal((ok.body as Proposal).status, "applied");
       assert.deepEqual(calls[0]!.cfg, { name: "x", n: 5 });
       assert.deepEqual((ok.body as Proposal).decision?.input, { n: 5 });
+    });
+
+    it("a final decision tells `decided` once: the rejection, the applied apply, the failed apply — never the accepted state in between", async () => {
+      const seen: string[] = [];
+      const d = { ...deps(), decided: (q: Proposal) => void seen.push(q.status) };
+      failNext = true;
+      await decideProposal(root(), p.id, { action: "accept" }, d);
+      await decideProposal(root(), p.id, { action: "accept" }, d);
+      const q = await cap().propose({ step: "dev/write", input: { name: "y" }, title: "Write y.", by: { workflow: "wf", runId: "r1", path: "wf/turn/002", session: "s1" } });
+      await decideProposal(root(), q.id, { action: "reject", reason: "no" }, d);
+      assert.deepEqual(seen, ["failed", "applied", "rejected"]);
+    });
+
+    it("proposalEnd: the decision's [proposal-result] line, the proposing run and job, no actor; a job's card names its job, for the conversation it wakes", async () => {
+      const out = await decideProposal(root(), p.id, { action: "reject", reason: "not that one", by: "bob" }, deps());
+      const decided = out.body as Proposal;
+      const e = proposalEnd(decided);
+      assert.deepEqual([e.runId, e.job, e.status, e.actor], ["r1", "j1", "rejected", undefined]);
+      assert.deepEqual(e.proposal, { id: p.id, status: "rejected", line: proposalResultLines([decided])[0] });
+      assert.equal(threadOf(decided), "s1");
+      // Made in a job a conversation started: the conversation hears it, told which job waits on it.
+      const q = await cap().propose({ step: "dev/write", input: { name: "y" }, title: "Write y.", by: { workflow: "job", runId: "r2", path: "job/agent", job: "j2", session: "j2", conversation: "ann/c1" } });
+      const applied = (await decideProposal(root(), q.id, { action: "accept" }, deps())).body as Proposal;
+      assert.equal(threadOf(applied), "ann/c1");
+      assert.equal(proposalEnd(applied).proposal?.line, `${proposalResultLines([applied])[0]} · job j2`);
     });
 
     it("reject runs nothing and keeps the reason; a rejected proposal is final", async () => {
@@ -776,5 +804,29 @@ describe("proposals", () => {
       assert.equal(((await gated(c).execute({ name: "w" }, { strutToolPath: "wf/turn/009-dev_write" })) as { status: string }).status, "pending");
       assert.deepEqual(asked, []);
     });
+  });
+});
+
+describe("requireApproval: a step that reaches past this strut", () => {
+  const gates = (on: boolean) => ({ proposals: { hostGates: (t: string) => on && t === "far/call" } });
+  const ctx = (extra: Record<string, unknown>) => ({ runId: "r", path: "wf/far", scope: {}, input: {}, emit: async () => {}, ...extra }) as unknown as StepContext;
+
+  it("runs at once with no host gate, or as an accepted proposal", async () => {
+    assert.equal(await requireApproval("far/call", {}, ctx({ services: gates(false) })), undefined);
+    assert.equal(await requireApproval("far/call", {}, ctx({ services: gates(true), proposal: { id: "p1", by: { workflow: "wf", runId: "r" } } })), undefined);
+  });
+
+  it("asks no one in a trial, and is refused where its run could not wait", async () => {
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: gates(true), trial: { id: "t" } })), /^Error: held: this run is a trial.*far\/call needs the person's approval here, and a trial asks no one/);
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: gates(true) })), /far\/call needs the person's approval .* cannot wait for it: it runs outside a workflow run\. Ask for it as a tool call the person approves\./);
+    const park = () => {
+      throw new Error("parked");
+    };
+    await assert.rejects(requireApproval("far/call", {}, ctx({ services: gates(true), park, registry: {} })), /cannot wait for it: "far\/call" is not in this run's registry/);
+    const far = defineStep({ type: "far/call", input: z.object({}), output: z.any(), run: async () => "ran" });
+    await assert.rejects(
+      requireApproval("far/call", {}, ctx({ services: gates(true), park, registry: { "far/call": far }, parkRefusal: () => "a free public run cannot wait" })),
+      /cannot wait for it: a free public run cannot wait/,
+    );
   });
 });

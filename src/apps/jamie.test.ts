@@ -26,11 +26,11 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
 
@@ -45,6 +45,21 @@ import { attachmentShow } from "./jamie/src/lib/attachments.js";
 const runs = { byJob: new Map([["j1", { workflow: "job", runId: "r-job" }]]), byRun: new Map([["r-turn", { workflow: "orchestrator", runId: "r-turn" }]]) };
 
 describe("strut/jamie — the pure parts", () => {
+  it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
+    const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
+    assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);
+    assert.deepEqual(detailParts({ ...d, durationMs: 187_000, tokens: 900, cost: 0.004 }, "Not/AZone"), ["14:02", "claude-opus-5-5", "medium", "3m 07s", "900 tokens", "<$0.01"]);
+    // A turn that called no model: its time and duration alone.
+    assert.deepEqual(detailParts({ startedAt: d.startedAt, finishedAt: d.finishedAt, durationMs: 120 }, "UTC"), ["14:02", "0.1s"]);
+  });
+
+  it("toolCalls: the count, and by tool, most first, for the hover", () => {
+    assert.deepEqual(toolCalls({ job_start: 1, graph_search: 3, bash: 0 }), { label: "4 tool calls", byTool: "graph_search ×3\njob_start ×1" });
+    assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
+    assert.equal(toolCalls(undefined), undefined);
+    assert.equal(toolCalls({}), undefined);
+  });
+
   it("with an ask, the reply drops its closing question and request sentences, so the question shows once, in its box", () => {
     const plan = "Here's my plan:\n\n- **Pay:** $4 per visit. Please change this if you want.";
     const ask = "Does the plan work for you? Please send the names of your 6 shops.";
@@ -116,6 +131,25 @@ describe("strut/jamie — the pure parts", () => {
     assert.ok(!isOwn("alicex/1", "alice"));
     assert.ok(!isOwn("c-hive-123", "alice"), "a Hive conversation's bare id");
     assert.ok(!isOwn("alice/1", undefined));
+  });
+
+  it("the composer's drafts: one per chat and one for New chat, empty dropped, a month untouched read empty and swept", () => {
+    const now = Date.UTC(2026, 11, 4);
+    assert.equal(draftKey(NEW_CHAT), "draft:new");
+    assert.equal(draftKey("alice/0123456789ab"), "draft:alice/0123456789ab", "a conversation's id never collides with New chat's");
+    assert.deepEqual(draftOf("hi", now), { text: "hi", at: now });
+    assert.equal(draftOf("", now), undefined, "text deleted is no draft: its key is removed");
+    assert.equal(draftText({ text: "hi", at: now - 1000 }, now), "hi");
+    assert.equal(draftText({ text: "hi", at: now - DRAFT_TTL_MS }, now), "", "untouched 30 days");
+    for (const bad of [undefined, null, "hi", { text: "hi" }, { at: now }]) assert.equal(draftText(bad, now), "");
+    const state = {
+      model: "x",
+      chatsHidden: true,
+      "draft:new": { text: "fresh", at: now - 60_000 },
+      "draft:alice/1": { text: "old", at: now - DRAFT_TTL_MS - 1 },
+      "draft:alice/2": "not a draft",
+    };
+    assert.deepEqual(staleDrafts(state, now), ["draft:alice/1", "draft:alice/2"], "only drafts, and only those reading empty");
   });
 
   it("what a refused send means: busy, another person's conversation, else the error", () => {
@@ -466,9 +500,27 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(canMerge({ state: "draft", mergeable: true }), false);
     assert.equal(prLive("open"), true);
     assert.equal(prLive("merged"), false);
+    const lintFailed = [{ name: "lint", status: "failed" as const }, { name: "test", status: "passed" as const }, { name: "e2e", status: "failed" as const }];
     assert.equal(
-      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", checks: [{ name: "lint", status: "failed" }, { name: "test", status: "passed" }, { name: "e2e", status: "failed" }] }),
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: true, checks: lintFailed }),
       "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request.",
+    );
+    // A conflicted PR runs no checks (GitHub can't make the merge commit), so
+    // conflicts alone offer Fix, with words of their own.
+    assert.equal(canFix({ state: "open", mergeable: false, checks: [] }), true, "conflicts alone: Fix");
+    assert.equal(canFix({ state: "open", mergeable: true, checks: lintFailed }), true, "failed checks: Fix");
+    assert.equal(canFix({ state: "open", mergeable: null, checks: [] }), false, "nothing wrong yet: no Fix");
+    assert.equal(canFix({ state: "open", mergeable: true, checks: [{ name: "test", status: "running" }] }), false);
+    assert.equal(canFix({ state: "draft", mergeable: false, checks: lintFailed }), false, "only an open PR");
+    assert.equal(canFix({ state: "merged", mergeable: false, checks: lintFailed }), false);
+    assert.equal(
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: [] }),
+      "a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
+    );
+    assert.equal(
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: lintFailed }),
+      "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request. a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
+      "both: the checks' sentence first, as strut's own fix turn words it",
     );
   });
 

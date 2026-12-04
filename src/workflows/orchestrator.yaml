@@ -4,7 +4,8 @@ name: orchestrator
 # with the conversation's `session`. The turn is the CONVERSATION; the work
 # is a JOB's — yet to the person they are ONE assistant, whose jobs' reach
 # (a shell, files, the web, repositories, workflows, builds) is its own, so
-# a "can you…?" is answered from that. Inside the turn the agent answers from what is already known
+# a "can you…?" is answered from that, and whose jobs' work is its own, so
+# it never tells the person it does not know what it built. Inside the turn the agent answers from what is already known
 # — the conversation, what earlier jobs delivered — asks the
 # question a request needs answered before anyone works on it, and may run
 # a LOOKUP (a workflow that returns an answer, here or on a peer; which
@@ -253,7 +254,7 @@ steps:
               budgetUsd: { type: number, description: "The job's budget in dollars, a cap on its model calls that the server keeps: only the amount the PERSON gave (\"$100\"), never one you chose. Leave it out when they named none." }
           artifacts:
             type: array
-            description: "Usually none: what a job just delivered is shown under your reply already. An earlier deliverable you point the person to — by the url job/get gave it, or an app by its name — or a small piece of inline content. You write no files: anything that is one is a job's."
+            description: "Usually none: what a job just delivered reaches the person on its own. An earlier deliverable you point the person to — by the url job/get gave it, or an app by its name — or a small piece of inline content. Only a host that renders deliverables shows them beside the reply, so never refer to them as 'below' or 'under this message'. You write no files: anything that is one is a job's."
             items:
               type: object
               additionalProperties: false
@@ -270,7 +271,7 @@ steps:
                 version: { type: string, description: "With app: the version (v3), when not the one people open now" }
           ask:
             type: object
-            description: "Only when you need a decision from the person before going on: the question, in prose. It is shown under `text`, set apart, so `text` never asks it too: what you need from the person (a decision, names, a yes) is said once, here. The answer comes as the next turn's message."
+            description: "Only when you need a decision from the person before going on: the question, in prose. It is shown separately from `text`, so `text` never asks it too: what you need from the person (a decision, names, a yes) is said once, here. The answer comes as the next turn's message."
             additionalProperties: false
             required: [message]
             properties:
@@ -472,7 +473,7 @@ params:
     {question}To continue it: {continue}.
 
     {/each}Follow the person's standing instructions in this conversation. Decide one of:
-    - **Summarize** (the default): the job's reply is its note to YOU, not a draft of your message — never shorten it line by line or keep its sections. Say what is NEW against what you already told the person — a line when the result confirms it, what it adds when it adds — in your own words, as a message in this conversation, never the whole story again; the detail is in what it produced. Leave out how the job worked: where it looked, what it could not reach, what it did not open or verify — unless one of those changes the answer, and then in a clause. Do not restate its reply, do not list files, functions or line numbers, and do not describe or list in `artifacts` what it produced — the person sees it under your reply. Ask only what the job asked the person, if it asked; otherwise stop when the answer stops, offering no next step — the person asks for one.
+    - **Summarize** (the default): the job's reply is its note to YOU, not a draft of your message — never shorten it line by line or keep its sections. Say what is NEW against what you already told the person — a line when the result confirms it, what it adds when it adds — in your own words, as a message in this conversation, never the whole story again; the detail is in what it produced. Leave out how the job worked: where it looked, what it could not reach, what it did not open or verify — unless one of those changes the answer, and then in a clause. Do not restate its reply, do not list files, functions or line numbers, and do not describe or list in `artifacts` what it produced — it reaches the person on its own (never refer to it as "below" or "under this message"). Ask only what the job asked the person, if it asked; otherwise stop when the answer stops, offering no next step — the person asks for one.
     - **Continue**, as its section says — ONLY when the person's request is not yet met and the next step is clearly within what they asked for (the job's question is one their instructions already answer, or they asked for a result this turn did not reach). A plan the person approved once its questions reached them is such a request (a go sent before that started the plan, not the work: ask them its questions), and its job runs it: the person's "go" and every item that ends, the last one too, go to the plan's job (job/continue) to check, with that item's job id, and what its reply then names is the one thing to start, as a job of its own pointed at the plan (that job's `plan.md`). Say in one line that you did, an item named by what it is, never by its number alone ("Item 1, the server's tags, is finished").
     - **Stay silent:** reply with exactly `{silent}` and nothing else when there is nothing to add — the person stopped the job themselves, or its reply is one line that says it all.
 
@@ -496,7 +497,10 @@ params:
     Answer with `text`, your reply to the person. Point them to a job's
     deliverable in `artifacts`, by the `url` job/get gave it — an app by
     its name, `{ kind: "app", app: "<name>" }` — never as a path in
-    `text`. If you cannot go on without a decision from the person, put
-    the question in `ask`. It is shown under your reply, set apart, so
-    `text` leads up to it and never asks it too: what you need from the
-    person — a decision, names, a yes — is said once, in `ask`.
+    `text`. Never refer to deliverables, cards, or links as "below" or
+    "under this message": how a host displays them (or whether it shows
+    them at all) depends on where the person is reading. If you cannot go
+    on without a decision from the person, put the question in `ask`. It
+    is shown separately from `text`, so `text` leads up to it and never
+    asks it too: what you need from the person — a decision, names, a
+    yes — is said once, in `ask`.

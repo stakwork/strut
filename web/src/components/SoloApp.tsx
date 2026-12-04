@@ -66,7 +66,7 @@ import { words } from "../words";
 // one look from the loading screen on (`.app-solo`). Another server's app
 // (`from`) is not this server's to brand.
 
-export function SoloApp(props: { app: string; input?: string | null; visitor?: boolean; from?: string; theme?: "light" | "dark" }) {
+export function SoloApp(props: { app: string; input?: string | null; visitor?: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }) {
   const from = props.from;
   const visitor = !!props.visitor || !!from;
   const listed = useListedApp(visitor ? null : props.app);
@@ -187,6 +187,7 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
             {...(toolInput ? { toolInput } : {})}
             {...(visitor ? { visitor: true } : {})}
             {...(props.theme ? { theme: props.theme } : {})}
+            {...(props.noAccount ? { noAccount: true } : {})}
             {...(page ? { page } : {})}
             onReady={reportReady}
           />

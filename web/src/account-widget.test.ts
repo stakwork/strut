@@ -36,12 +36,15 @@ describe("the account widget's default placement", () => {
     assert.deepEqual(initialState({ corner: "middle", style: "banner" }), { corner: "top-right", collapsed: false });
   });
 
-  it("is drawn unless the version declares none: `style: none` is the app's own account screen", () => {
+  it("is drawn unless the host suppresses it, or (for a local app) the version declares none", () => {
     assert.equal(drawsAccount(), true);
     assert.equal(drawsAccount(null), true);
     assert.equal(drawsAccount({ corner: "top-left", style: "handle" }), true);
     assert.equal(drawsAccount({ style: "banner" }), true, "a value this host does not know draws it");
     assert.equal(drawsAccount({ style: "none" }), false);
+    assert.equal(drawsAccount({ style: "none" }, { remote: true }), true, "a remote app cannot hide the widget on its own");
+    assert.equal(drawsAccount(undefined, { hostSuppressed: true }), false, "the host client can suppress it");
+    assert.equal(drawsAccount({ style: "pill" }, { hostSuppressed: true, remote: true }), false, "the host client suppresses it even on a remote app");
   });
 });
 

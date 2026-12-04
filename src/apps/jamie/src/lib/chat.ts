@@ -1,10 +1,10 @@
 // The chat's pure parts — tested by src/apps/jamie.test.ts: the turn's
 // context (the time where the person is, where the reply is read), the
-// list's day groups, new conversation ids, what a refused send means, the
+// list's day groups, new conversation ids, the composer's drafts, what a refused send means, the
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { ConversationListItem, ModelCatalog } from "./types";
+import type { ConversationListItem, ModelCatalog, TurnDetails } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
@@ -105,6 +105,32 @@ export function newConversationId(viewer: string, random: () => number = Math.ra
   let hex = "";
   for (let i = 0; i < 12; i++) hex += Math.floor(random() * 16).toString(16);
   return `${viewer}/${hex}`;
+}
+
+/** The composer's unsent text, kept per viewer (`useAppState`; a framed page
+ *  has no browser storage) under `draft:<slot>`: a conversation's id, or
+ *  `NEW_CHAT` for the new chat, which every New chat shares. */
+export const NEW_CHAT = "new";
+/** A draft untouched this long reads empty, and is dropped. */
+export const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export interface Draft {
+  text: string;
+  /** When it was last typed in (ms). */
+  at: number;
+}
+const DRAFT = "draft:";
+export const draftKey = (slot: string) => DRAFT + slot;
+export const draftOf = (text: string, at: number): Draft | undefined => (text ? { text, at } : undefined);
+
+/** A kept draft's text: "" for none, or one past `DRAFT_TTL_MS`. */
+export function draftText(saved: unknown, now: number): string {
+  const d = saved as Partial<Draft> | null | undefined;
+  return typeof d?.text === "string" && typeof d.at === "number" && now - d.at < DRAFT_TTL_MS ? d.text : "";
+}
+
+/** The viewer's state keys that are drafts reading empty: what to drop. */
+export function staleDrafts(state: Record<string, unknown>, now: number): string[] {
+  return Object.keys(state).filter((k) => k.startsWith(DRAFT) && !draftText(state[k], now));
 }
 
 /** Is `id` the viewer's own (`<viewer>`, `<viewer>/…`)? */
@@ -258,4 +284,42 @@ export function effortLocked(draft: boolean, turns: number | undefined): boolean
  *  tribe for the Sphinx daemon's, else the host's name. */
 export function hostPlace(host: string): string {
   return host === "sphinx" ? "a Sphinx tribe" : host;
+}
+
+/** A turn's details as the short parts of one muted line: when it started
+ *  (in the viewer's zone; UTC for a bad one), its model (without the provider) and effort, how
+ *  long it took, its tokens and its cost. Its tool calls are `toolCalls`'. */
+export function detailParts(d: TurnDetails, timeZone?: string): string[] {
+  const parts: string[] = [];
+  const at = new Date(d.startedAt);
+  if (!Number.isNaN(at.getTime())) {
+    const format = (tz?: string) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(tz ? { timeZone: tz } : {}) }).format(at);
+    try {
+      parts.push(format(timeZone?.trim() || undefined));
+    } catch {
+      parts.push(format("UTC"));
+    }
+  }
+  if (d.model) parts.push(d.model.split("/").pop()!);
+  if (d.reasoning) parts.push(d.reasoning);
+  parts.push(duration(d.durationMs));
+  if (d.tokens) parts.push(`${d.tokens >= 1000 ? `${(d.tokens / 1000).toFixed(1)}k` : d.tokens} tokens`);
+  if (d.cost !== undefined) parts.push(d.cost > 0 && d.cost < 0.01 ? "<$0.01" : `$${d.cost.toFixed(2)}`);
+  return parts;
+}
+
+/** "4.2s", "3m 07s". */
+function duration(ms: number): string {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
+/** A turn's tool calls: "3 tool calls", and by tool (most first) for its
+ *  hover. None: undefined. */
+export function toolCalls(tools: Record<string, number> | undefined): { label: string; byTool: string } | undefined {
+  const rows = Object.entries(tools ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const total = rows.reduce((sum, [, n]) => sum + n, 0);
+  if (!total) return undefined;
+  return { label: `${total} tool call${total === 1 ? "" : "s"}`, byTool: rows.map(([tool, n]) => `${tool} ×${n}`).join("\n") };
 }

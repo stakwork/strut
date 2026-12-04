@@ -26,6 +26,14 @@ describe("words: the page's language", () => {
 });
 
 describe("words: formats", () => {
+  it("when: minutes ago within the hour, the time of day today, else the day with its time", () => {
+    const f = formats("en-US");
+    const now = new Date(2026, 10, 25, 15, 0).getTime();
+    assert.equal(f.when(now - 5 * 60_000, now), "5 min. ago");
+    assert.match(f.when(new Date(2026, 10, 25, 9, 7).getTime(), now), /^9:07\sAM$/);
+    assert.match(f.when(new Date(2026, 10, 20, 14, 32).getTime(), now), /^Nov 20, 2:32\sPM$/);
+    assert.match(f.when(new Date(2025, 10, 20, 14, 32).getTime(), now), /^Nov 20, 2025, 2:32\sPM$/);
+  });
   it("sats grouped as the locale groups them, the rest of a sat dropped", () => {
     assert.equal(formats("en-US").sats(1_234_999), "1,234 sats");
     assert.equal(formats("es-MX").sats(1_234_000), "1,234 sats");

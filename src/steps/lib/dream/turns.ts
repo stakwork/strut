@@ -135,7 +135,8 @@ export default defineStep({
     const opened = (workflow: string, run: string) => knowledge.opened(workflow, run).catch(() => null);
     const turns: DreamTurn[] = [];
     for (const { c, t } of kept) {
-      const wake = t.wake && typeof t.wake === "object" ? [{ job: t.wake.job, runId: t.wake.runId }, ...(t.wake.also ?? [])] : [];
+      // The job runs it woke on; a decision it woke on is the card's, in the thread.
+      const wake = t.wake && typeof t.wake === "object" ? [t.wake, ...(t.wake.also ?? [])].flatMap((w) => (w.job && !w.proposal ? [{ job: w.job, runId: w.runId }] : [])) : [];
       const jobs: NonNullable<DreamTurn["jobs"]> = [];
       for (const j of wake) {
         // The job run's workflow is on what it delivered; without it the run cannot be named.

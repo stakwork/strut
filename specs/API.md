@@ -205,7 +205,9 @@ the seeded `orchestrator` — on an `input.session`, or of a job turn naming a
 `conversation`, answers `wake: true`: when a job of that conversation ends,
 strut runs one more turn of it on its own (`CALLBACKS.md` §9). Every job turn's `run.end` then says what strut did
 (`wake: "launched" | "capped" | "none"`), and the wake turn's carries
-`wake: { job, runId }`. `POST /conversations/wake` is the same wake for a
+`wake: { job, runId }` — `{ proposal, runId, job? }` when what it woke on is
+a card the person decided in that conversation (a proposal its turn or its
+job made, §12). `POST /conversations/wake` is the same wake for a
 job that ran on ANOTHER strut, whose `run.end` you heard on that strut's
 room: `session` the local conversation, `source` the peer's id, `end` the
 `run.end` as it came (a job's: `workflow` `job` or `builder`; anything
@@ -2231,7 +2233,7 @@ components as an app other apps import (`import { RunTimeline } from
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `strut/tasks` (§14.16) only on a box that has a Workers app, though it is seeded and served on every box; `warnings` (§14.6) only when the active version has some from the last day |
-| GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads), `stale` (the document is older than the sources, or an imported kit moved), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
+| GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` / `live-video` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads — `live-video` adds nothing there and has the host draw live video over the page, docs/apps.md "LIVE VIDEO"), `stale` (the document is older than the sources, or an imported kit moved), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
 | GET    | `/apps/:name/usage` | what the app's pages cost the server (§14.6): `{ app, since, lastCallAt?, hour, day, minutes, types, warnings }`; 404 for an unknown app |
 | GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet |
 | GET    | `/apps/:name/versions` | `{ name, active, versions` (each `{ createdAt, hash, source?, actor?, publisher?, upstream?, summary? }` — `summary` is the version's ONE-LINE change summary, written by a small model a moment AFTER the publish returns, so absent while pending, when no model was available, and on versions older than the feature), `publisher?, owner?, pinned?, live, releases, behind }` — `live` is the live release's id or `"latest"`; `releases` each with its `lock` (§14.5); `behind: [{ kind: "workflow" \| "step", name, locked, current }]`, what the live release's lock names that has moved on since (`current: null` when gone) |
@@ -2799,6 +2801,8 @@ uses its host's socket):
 | `channel/send` | `{ channel, data, key? }` | `{ cursor }` — stamped `{ actor?, code }`, `code` the workflow's name or the step the page called |
 | `channel/read` | `{ channel, since?, wait? (≤ 55 000 ms), limit? }` | `{ cursor, reset?, more?, messages, members }` |
 | `channel/derive` | `{ scope }` | `{ channel }` — `HMAC(per-app key, scope)`, 32 hex characters, nothing stored |
+| `channel/device-token` | `{ channel, device, ttlSec? (5–86 400, default 600) }` | `{ token, path: "/channels/device", channel, device, expiresAt }` — for the device socket below |
+| `channel/revoke` | `{ channel }` or `{ device }`, `reason?` | `{ revoked }` — the sockets put out now: a channel's (pages leave it, devices are closed; its messages go; they may come back), or one device's, whose tokens minted before now are then refused |
 
 **A ticket** — what a browser host opens the socket with, since a browser
 cannot set a header on an upgrade:
@@ -2837,6 +2841,21 @@ not hold, a strut's credential) reaches the page as an `error` frame and a
 
 A `?ticket=` never reaches the request log (`ticket=…`).
 
+**The device socket** — `GET /channels/device?token=<token>` (WebSocket;
+plain HTTP is a 426), for a device that is not a page (a robot, a sensor,
+a kiosk; plans/app-channels.md §6). The token from `channel/device-token`
+is the whole credential: 401 for one strut cannot vouch for or that has
+expired, 403 when its device was revoked after it was minted
+(`channel/revoke { device }`; remembered until the token would have
+ended, or strut restarts), 404 when the app no longer has the version
+that minted it. The
+socket is in the token's channel from the start and refuses any other;
+frames are a host's, `channel` optional. Its messages are stamped
+`from: { device }`, its presence `{ device, client, since }`, under the
+same limits. A close leaves at once, and strut closes it with an `error`
+frame when the token ends or the device is revoked. A `?token=` never
+reaches the request log.
+
 **Frames** are JSON, one per WebSocket message.
 
 | Direction | Frame |
@@ -2849,7 +2868,7 @@ A `?ticket=` never reaches the request log (`ticket=…`).
 | strut → host | `{ op: "presence", channel, joined? \| left? }` — a member `{ actor?, client, since }` |
 | strut → host | `{ op: "error", channel?, error }` — a refusal naming its limit; the socket stays open |
 
-A message as strut sends it: `{ from: { actor?, client? | code? }, key?, data, at }`
+A message as strut sends it: `{ from: { actor?, client? | code? | device? }, key?, data, at }`
 — `from` is strut's stamp, never what the page wrote. A message with a
 `key` is a STATE and replaces that sender's last one with the same key
 (no sender can replace another's); without, an EVENT. A channel name

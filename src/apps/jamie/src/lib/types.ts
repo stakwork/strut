@@ -90,11 +90,17 @@ export interface TurnJob {
   workflow?: string;
 }
 
-export interface WakeMark {
-  job: string;
+/** What a wake turn woke on: a job's run, or a decided proposal (`proposal`,
+ *  its id; `job` the job that proposed it, if one did). Jobs come first. */
+export interface WakeOn {
+  job?: string;
   runId: string;
   peer?: string;
-  also?: Array<{ job: string; runId: string; peer?: string }>;
+  proposal?: string;
+}
+
+export interface WakeMark extends WakeOn {
+  also?: WakeOn[];
 }
 
 export interface CardField {
@@ -194,6 +200,23 @@ export interface ConversationTurn {
   error?: string;
   proposals: ProposalBrief[];
   jobs: TurnJob[];
+  /** What the turn's run took, once it settled. */
+  details?: TurnDetails;
+}
+
+/** strut's `TurnDetails`: shown under a turn when details are on. */
+export interface TurnDetails {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  model?: string;
+  reasoning?: string;
+  modelCalls?: number;
+  tokens?: number;
+  /** Dollars. */
+  cost?: number;
+  /** Calls per tool. */
+  tools?: Record<string, number>;
 }
 
 /** `conversation/get`. */

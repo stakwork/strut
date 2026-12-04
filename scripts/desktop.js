@@ -144,13 +144,18 @@ if (args[0] === "move") {
   process.exit(await main(args.slice(1)));
 }
 
-// Every way out closes the graph file first: a process that exits with it
-// open leaves a WAL Ladybug cannot recover its full-text index from.
+// Every way out is a clean stop (the next boot resumes the runs it cut off
+// as a planned restart, not a crash: src/server.ts `markCleanStop`), and
+// closes the graph file first: a process that exits with it open leaves a
+// WAL Ladybug cannot recover its full-text index from.
 let leaving = false;
+/** Set once the server module is loaded; before that there is no strut. */
+let markCleanStop = () => {};
 const leave = async (why) => {
   if (leaving) return;
   leaving = true;
   console.error(`strut: ${why}, exiting`);
+  markCleanStop();
   // A close that hangs must not keep a host waiting (it SIGKILLs after seconds).
   setTimeout(() => process.exit(0), 1500).unref();
   try {
@@ -188,8 +193,9 @@ await mkdir(env["STRUT_WORKSPACE"], { recursive: true });
 // startServer empties process.env (src/env.ts: the key must not be readable
 // by a step), so read what the URL needs first.
 const { STRUT_HOST: uiHost, STRUT_API_KEY: uiKey } = env;
-const { startServer } = await import("./build/server.js");
-const port = await startServer();
+const server = await import("./build/server.js");
+markCleanStop = server.markCleanStop;
+const port = await server.startServer();
 const url = `http://${uiHost}:${port}/?key=${uiKey}`;
 console.error(`strut ui: ${url}`);
 if (args.includes("--open")) {

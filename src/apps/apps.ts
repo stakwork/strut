@@ -313,7 +313,7 @@ export interface AppsCapability {
   versionDir(name: string, version?: string): Promise<{ path: string; version: string; hash: string } | null>;
   /** Build the directory in place (`dist/`), with the installed apps and the
    *  workspace's workflows in reach; `name` is the app's, when known. */
-  build(dir: string, opts?: { name?: string }): Promise<BuildResult>;
+  build(dir: string, opts?: { name?: string; expectJourneys?: boolean }): Promise<BuildResult>;
   /** A directory read back as an app. */
   getDir(dir: string): Promise<AppDirView>;
   /** An app's latest client-side errors (§8), newest first, by name. Empty
@@ -371,7 +371,7 @@ export interface AppsCapability {
   /** Strut's template names. */
   templates(): Promise<string[]>;
   /** The build's dependencies, for a caller that builds elsewhere. */
-  buildDeps(name?: string): BuildDeps;
+  buildDeps(name?: string, extra?: Pick<BuildDeps, "expectJourneys">): BuildDeps;
 }
 
 export interface AppsDeps {
@@ -554,7 +554,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
     return { name, version: rec.version, dir: path, hash: rec.hash };
   };
 
-  const buildDeps = (name?: string): BuildDeps => ({
+  const buildDeps = (name?: string, extra: Pick<BuildDeps, "expectJourneys"> = {}): BuildDeps => ({
+    ...extra,
     ...(deps.kit ? { kit: deps.kit } : {}),
     ...(name ? { name } : {}),
     resolveApp,
@@ -771,7 +772,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       // apply is the build's error, before the publish meets it.
       const tried = deps.appDb ? await deps.appDb.check(dir) : null;
       if (tried && !tried.ok) return { ok: false, errors: tried.errors, warnings: check.warnings };
-      const built = await buildApp(dir, buildDeps(opts?.name));
+      const built = await buildApp(dir, buildDeps(opts?.name, opts?.expectJourneys ? { expectJourneys: true } : {}));
       return check.warnings.length ? { ...built, warnings: [...check.warnings, ...built.warnings] } : built;
     },
 
@@ -811,7 +812,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       }
       const check = await manifestCheck(read.manifest, name);
       if (check.errors.length) return { ok: false, errors: check.errors, warnings: check.warnings };
-      const built = await buildApp(dir, buildDeps(name));
+      // An app an agent publishes ships with journeys: none is a warning, never a refusal.
+      const built = await buildApp(dir, buildDeps(name, opts.surface === "ai" ? { expectJourneys: true } : {}));
       if (!built.ok) return { ...built, warnings: [...check.warnings, ...built.warnings] };
       // The tables before the version (§4.4): a migration that fails rolls
       // back and publishes nothing; the ones before it stay applied.

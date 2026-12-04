@@ -55,4 +55,11 @@ describe("worker words", () => {
       "Tu retiro de 2,000 sats va en camino a tu saldo de Peel. Podrás retirar de nuevo cuando llegue.",
     );
   });
+
+  it("levels mention reputation and pay info explains earnings per unit (EN + ES)", () => {
+    assert.equal(WORKER_WORDS.en.level(2), "Reputation Level 2");
+    assert.equal(WORKER_WORDS.es.level(2), "Nivel de reputación 2");
+    assert.equal(WORKER_WORDS.en.payPerUnit("50 sats (≈ $0.03)", "page"), "Pays 50 sats (≈ $0.03) per page.");
+    assert.equal(WORKER_WORDS.es.payPerUnit("50 sats (≈ US$0.03)", "página"), "Paga 50 sats (≈ US$0.03) por página.");
+  });
 });

@@ -38,6 +38,9 @@ export const FRAME_GRANTS: Readonly<Record<string, readonly string[]>> = {
   motion: ["accelerometer", "gyroscope"],
   camera: ["camera"],
   geolocation: ["geolocation"],
+  // The host's own (app-host.ts offers `strut/live-video`): the video is
+  // drawn over the frame, never in it, so the frame gets nothing.
+  "live-video": [],
   // Every app's already: accepted, and add nothing.
   fullscreen: [],
   "pointer-lock": [],

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { handToSandbox } from "../../../agent-launcher/runs.js";
 import { requireApps, resolveAppPath } from "./_shared.js";
 
 export default defineStep({
@@ -16,6 +17,8 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const dir = await resolveAppPath(ctx, cfg.path);
-    return requireApps(ctx.services).init(dir, cfg.template);
+    const out = await requireApps(ctx.services).init(dir, cfg.template);
+    await handToSandbox(dir); // container mode: the run's sandbox edits it
+    return out;
   },
 });

@@ -14,6 +14,7 @@
     "@lezer/javascript": "^1.5.5",
     "@modelcontextprotocol/client": "^2.3.1",
     "@modelcontextprotocol/ext-apps": "^2.0.3",
+    "barcode-detector": "3.2.5",
     "codemirror": "^6.0.2",
     "d3-drag": "^3.0.0",
     "d3-force": "^3.0.0",
@@ -21,12 +22,14 @@
     "d3-zoom": "^3.0.0",
     "diff": "^5.2.0",
     "js-yaml": "^4.1.1",
+    "livekit-client": "^2.26.2",
     "mermaid": "^12.3.0",
     "preact": "^10.28.0",
     "qrcode-generator": "2.0.4",
     "react-diff-view": "^3.2.1",
     "system-canvas": "^0.2.36",
-    "system-canvas-react": "^0.2.36"
+    "system-canvas-react": "^0.2.36",
+    "zxing-wasm": "3.1.8"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.9.0",

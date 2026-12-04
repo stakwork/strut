@@ -10,6 +10,7 @@ import {
 } from "../../capabilities.js";
 import { maskSecretValues, killGroups, type Leftover } from "../../shell.js";
 import { pathInside } from "../../links.js";
+import { handToSandbox } from "../../agent-launcher/runs.js";
 
 const EXAMPLE = `- id: download
   type: exec
@@ -81,7 +82,7 @@ export default defineStep({
     `Run a program as a subprocess with no LLM in the loop — the deterministic way to call a CLI or a script (yt-dlp, ffmpeg, Python via uv, node) from a workflow. No shell: cmd runs directly with args passed verbatim, so templated values are never re-parsed; for a pipeline use cmd: bash with args: ["-c", "..."], or an inline script. ` +
     `Python with dependencies: cmd: uv, args: [run] and a script with a PEP 723 header (# /// script / # dependencies = [...] / # ///) — uv installs the packages on the fly (cached after the first run, no image change). ` +
     `Files: the working dir defaults to the run's artifact dir, so files flow between exec/agent steps by relative path and are served at GET /artifacts/:runId/<path>; put big results in files, not stdout. ` +
-    `A non-zero exit or timeout throws (so retry/onError apply) unless allowFailure. The child env is scrubbed — no server keys reach it; pass credentials via secretsEnv.\n\n` +
+    `A non-zero exit or timeout throws (so retry/onError apply) unless allowFailure. The child env is scrubbed — no server keys reach it; pass credentials via secretsEnv. STRUT_DATA_ROOT is the folder to keep data of its own under (a database, a ledger): the server's data folder on a live run, a throwaway copy's in a journey test — never a fixed path.\n\n` +
     EXAMPLE,
   input: z.object({
     cmd: z.string().describe("program to run, resolved from PATH; runs directly, no shell"),
@@ -155,7 +156,9 @@ export default defineStep({
       }
       pathInside(base, cwd); // nor through a link (src/links.ts)
     }
-    await mkdir(cwd, { recursive: true });
+    // What this writes before the program starts (container mode: in a
+    // folder the run's sandbox mounts) is handed to the sandbox's user.
+    const written = [await mkdir(cwd, { recursive: true })];
 
     const args = cfg.args.map(String);
     if (cfg.script !== undefined) {
@@ -165,10 +168,12 @@ export default defineStep({
       }
       // Written at its real path, never through a link out of the working dir (src/links.ts).
       const real = pathInside(cwd, file);
-      await mkdir(dirname(real), { recursive: true });
+      written.push(await mkdir(dirname(real), { recursive: true }));
       await writeFile(real, cfg.script);
+      written.push(real);
       args.push(join(cwd, file));
     }
+    await handToSandbox(...written.filter((p): p is string => !!p));
 
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(cfg.env)) env[k] = String(v);
@@ -188,6 +193,10 @@ export default defineStep({
         if (v.length >= 6) secretValues.push(v);
       }
     }
+
+    // The data root (StepContext.dataRoot): set last, so a config cannot
+    // point a script anywhere else in a journey's throwaway copy.
+    if (ctx.dataRoot) env["STRUT_DATA_ROOT"] = ctx.dataRoot;
 
     const stdin =
       cfg.stdin === undefined ? undefined : typeof cfg.stdin === "string" ? cfg.stdin : JSON.stringify(cfg.stdin);

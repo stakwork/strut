@@ -46,7 +46,7 @@ import { bootEnv } from "../env.js";
 // The agent step's own plumbing, reused whole (plans/apps.md §8): the
 // registry-steps-as-tools builder that hands the builder the app/* steps by
 // name, and the text editor's pure handler.
-import { buildRegistryTools, expandAgentTools, textEdit, type TextEditInput } from "../steps/core/agent.js";
+import { buildRegistryTools, expandAgentTools, textEditIn, type TextEditInput } from "../steps/core/agent.js";
 
 /** The builder's fixed registry grants: the app/* steps as named tools
  *  (plans/apps.md §8) — app_list, app_get, app_init, app_checkout,
@@ -1333,7 +1333,9 @@ export function buildTools(deps: AiDeps): ToolSet {
               insert_text: z.string().optional().describe("insert: the text to insert."),
               view_range: z.array(z.number().int()).length(2).optional().describe("view: [start, end] lines (1-based; end -1 = the last)."),
             }),
-            execute: async (input) => textEdit(input as TextEditInput, deps.shell!.cwd),
+            // Container mode: `bash` runs in a sandbox whose folder is under
+            // artifacts/, as its user, so what this makes there is that user's.
+            execute: async (input) => textEditIn(input as TextEditInput, deps.shell!.cwd, undefined, deps.shell!.sandbox ? [`${deps.shell!.cwd}/artifacts`] : undefined),
           }),
         }
       : {}),
@@ -1344,7 +1346,10 @@ export function buildTools(deps: AiDeps): ToolSet {
       ? {
           bash: tool({
             description:
-              "Execute a bash command in the server's data directory — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo into scratch/ to inspect a data format, check a CLI exists, read a run's file outputs under artifacts/<runId>/. Commands run under a scrubbed environment (no server API keys — use placeholder values when probing an authed API, or author the step and run_step it with the real secret). This tool is NOT how production workflows reach the outside world: steps you author must still use ctx.services.http + ctx.services.secrets so runs stay recordable and secrets scrubbed. Output is captured with a cap; default timeout 30s (raise timeoutMs up to 10 min for clones/installs).",
+              (deps.shell.sandbox
+                ? "Execute a bash command in a sandbox: a container that sees one folder of its own, kept between calls (under artifacts/ in the data directory, where the file tool reaches it), and nothing else of the server — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo to inspect a data format, check a CLI exists."
+                : "Execute a bash command in the server's data directory — for BUILD-TIME exploration while authoring: curl an API to see its real response shape before writing a step, clone a repo into scratch/ to inspect a data format, check a CLI exists, read a run's file outputs under artifacts/<runId>/.") +
+              " Commands run under a scrubbed environment (no server API keys — use placeholder values when probing an authed API, or author the step and run_step it with the real secret). This tool is NOT how production workflows reach the outside world: steps you author must still use ctx.services.http + ctx.services.secrets so runs stay recordable and secrets scrubbed. Output is captured with a cap; default timeout 30s (raise timeoutMs up to 10 min for clones/installs).",
             inputSchema: z.object({
               command: z.string().describe("The bash command to execute"),
               timeoutMs: z
@@ -1356,10 +1361,12 @@ export function buildTools(deps: AiDeps): ToolSet {
                 .describe("Kill the command after this long (default 30s, max 10 min)."),
             }),
             execute: async ({ command, timeoutMs }) => {
-              const { cwd } = deps.shell!;
+              const { cwd, sandbox } = deps.shell!;
               try {
                 // Lazy so embedders that never call bash don't load the module.
                 const { runShell } = await import("../shell.js");
+                // Container mode: in a sandbox for this call, in its own folder.
+                if (sandbox) return { output: await sandbox((box) => runShell(command, box.folders[0]!, timeoutMs, 20_000, undefined, box.start)) };
                 const { mkdir } = await import("node:fs/promises");
                 const { join } = await import("node:path");
                 // scratch/ always exists — the advertised home for clones and

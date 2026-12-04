@@ -143,10 +143,21 @@ export function checksLine(c: PrStatus["counts"]): string {
 /** Merge is offered on an open PR GitHub has not found a conflict in. */
 export const canMerge = (s: Pick<PrStatus, "state" | "mergeable">) => s.state === "open" && s.mergeable !== false;
 
-/** Fix: the job's next turn, told which checks failed. */
-export function fixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "checks">): string {
+/** Fix is offered on an open PR whose checks failed or that conflicts with
+ *  its base. A conflicted PR has no checks to fail: GitHub runs no
+ *  `pull_request` workflow it cannot make the merge commit for. */
+export const canFix = (s: Pick<PrStatus, "state" | "mergeable" | "checks">) =>
+  s.state === "open" && (s.mergeable === false || s.checks.some((c) => c.status === "failed"));
+
+/** Fix: the job's next turn, told which checks failed and whether it
+ *  conflicts. The checks' sentence stays first and word for word strut's
+ *  own (`checksFixPrompt`), which reads a turn holding it as a Fix click. */
+export function fixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "base" | "mergeable" | "checks">): string {
   const failed = s.checks.filter((c) => c.status === "failed").map((c) => c.name);
-  return `The checks on ${s.repo}#${s.number} failed: ${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
+  const said: string[] = [];
+  if (failed.length) said.push(`The checks on ${s.repo}#${s.number} failed: ${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`);
+  if (s.mergeable === false) said.push(`${s.repo}#${s.number} has conflicts with ${s.base}. Merge ${s.base} into ${s.head}, resolve them, and push to ${s.head} — the same pull request.`);
+  return said.join(" ");
 }
 
 /** Read again while it can still change. */

@@ -2,13 +2,15 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { accessedNodesOf, type ProposalDescription, takeUsage, workflowOf, type AnyStepDef, type McpServer, type StepContext, type StepRegistry } from "./core.js";
+import type { WakeEnd } from "./wake.js";
+import { accessedNodesOf, type ProposalDescription, takeUsage, TRIAL_HELD, withAccessedNodes, workflowOf, type AccessedNode, type AnyStepDef, type McpServer, type StepContext, type StepRegistry } from "./core.js";
 import { withLock } from "./jobs.js";
 import { globToRegExp } from "./closure.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
 import type { JobUpdateInput } from "./jobs.js";
 import { bindGraph } from "./graph-writes.js";
 import { bindBranch, type BranchesCapability } from "./branches.js";
+import { inOwnSandbox } from "./shell.js";
 import type { Scope } from "./auth.js";
 import { hostOfSession } from "./session-store.js";
 import { buildCard, type ProposalCard } from "./proposal-card.js";
@@ -24,9 +26,12 @@ import { fenceRefused } from "./packages/fence.js";
  * /proposals/:id/decide`: on accept strut runs the step then and there with
  * the recorded input (the person's edits merged, re-parsed by the step's
  * own schema) under a minimal context — `releaseWith`'s shape (jobs.ts) —
- * and records the result; on reject it records the reason. Never a model
- * turn. The proposing session is told on its next turn, in code
- * (`[proposal-result]` lines before the prompt).
+ * and records the result; on reject it records the reason. The apply is
+ * never a model turn. The proposing session is told on its next turn, in
+ * code (`[proposal-result]` lines before the prompt); and the conversation
+ * it was made in is woken with that line where its host asked for wakes
+ * (`DecideDeps.decided` → src/wake.ts), so it goes on without the person
+ * saying it was decided.
  *
  * Nothing here knows what is proposed: the step is the contract, its schema
  * the validation, its `run` the apply. There are no proposal types.
@@ -130,7 +135,7 @@ export interface ProposalFilter {
 export const PROPOSAL_RESULT_PREFIX = "[proposal-result]";
 /** `GET /proposals` with no `limit`: the newest this many. */
 export const PROPOSAL_LIST_DEFAULT = 200;
-const DECIDED: ReadonlySet<ProposalStatus> = new Set(["rejected", "applied", "failed"]);
+export const DECIDED: ReadonlySet<ProposalStatus> = new Set(["rejected", "applied", "failed"]);
 
 export function proposalsRoot(dataDir: string): string {
   return join(dataDir, "proposals");
@@ -187,8 +192,9 @@ function seesInList(viewer: NonNullable<ProposalFilter["viewer"]>, p: Pick<Propo
   return visibleTo(viewer.scope, viewer.actor, p, { host: viewer.host }) || (viewer.admin === true && !threadOf(p));
 }
 
-/** The thread a proposal shows in (`visibleTo`): its conversation, else its session. */
-function threadOf(p: Pick<Proposal, "by">): string | undefined {
+/** The thread a proposal shows in (`visibleTo`), and the conversation its
+ *  decision wakes: its conversation, else its session. */
+export function threadOf(p: Pick<Proposal, "by">): string | undefined {
   return p.by.conversation ?? p.by.session;
 }
 
@@ -494,22 +500,60 @@ export function proposalsCapability(
   };
 }
 
+/** What a gated step of a workflow waits on while the person decides
+ *  (`requireApproval`): `proposal:<id>`. createStrut's source wakes the run
+ *  once the proposal is decided. */
+export const PROPOSAL_PARK_PREFIX = "proposal";
+
 /**
  * A step that reaches past this strut (`strut/run-workflow`: another org's
  * strut) runs only on a person's yes when the HOST gates it — whatever the
  * route. A host's `approve:` holds back the agent's TOOL call; the same
- * step can also be reached as a workflow step (the builder's `remote`, a
- * builder job started with `peer` by `job/start` or `meta/run-workflow`),
- * through `meta/run-step`, or as an ungated tool of another agent. So the
- * step itself refuses unless it runs as an accepted proposal
- * (`ctx.proposal`). No host gate: nothing changes.
+ * step can also be reached as a workflow step (a scheduled workflow, the
+ * builder's `remote`, a builder job started with `peer` by `job/start` or
+ * `meta/run-workflow`), through `meta/run-step`, or as an ungated tool of
+ * another agent. No host gate, or a run of the step as an accepted proposal
+ * (`ctx.proposal`): undefined, and the step runs.
+ *
+ * Otherwise a step of a workflow run ASKS: the call is recorded as a
+ * proposal (`proposeCall`, the record an agent's gated tool call writes)
+ * and the run parks on it until the person decides. Their yes applies the
+ * step there and then, as for any proposal; the run wakes and the step
+ * returns what that gave (`{ output }`). A no, or a failed apply, fails the
+ * step. Where nothing could wake the run — an agent's tool call,
+ * `meta/run-step`, a free public run, a host's own proposals — it is
+ * refused, as before. A trial asks no one.
  */
-export function requireApproval(type: string, ctx: StepContext): void {
-  if (ctx.proposal || !proposalsOf(ctx.services)?.hostGates?.(type)) return;
-  throw new Error(
-    `${type} needs the person's approval on this strut server (its host gates it), and this call is not an approved proposal. ` +
-      `Ask for it as a tool call the person approves; a workflow step, meta/run-step or a launch with \`peer\` cannot reach it.`,
-  );
+export async function requireApproval(type: string, input: unknown, ctx: StepContext): Promise<{ output: unknown } | undefined> {
+  const cap = proposalsOf(ctx.services);
+  if (ctx.proposal || !cap?.hostGates?.(type)) return undefined;
+  if (ctx.trial) throw new Error(`${TRIAL_HELD} — ${type} needs the person's approval here, and a trial asks no one`);
+  const def = ctx.registry?.[type];
+  const cannotWait = !ctx.park
+    ? "it runs outside a workflow run"
+    : ctx.agentTool
+      ? "an agent's tool call cannot wait for the answer"
+      : !def
+        ? `"${type}" is not in this run's registry, so a yes could not apply it`
+        : ctx.parkRefusal?.(PROPOSAL_PARK_PREFIX);
+  if (cannotWait || !ctx.park || !def) {
+    throw new Error(
+      `${type} needs the person's approval on this strut server (its host gates it), and this call cannot wait for it: ${cannotWait}. ` +
+        `Ask for it as a tool call the person approves.`,
+    );
+  }
+  const asked = await proposeCall(type, def, input, undefined, ctx);
+  const p = DECIDED.has(asked.status) ? await cap.get(asked.proposal) : null;
+  if (!p) return ctx.park(`${PROPOSAL_PARK_PREFIX}:${asked.proposal}`);
+  if (p.status === "rejected") {
+    throw new Error(`rejected: the person did not allow ${type} (proposal ${p.id})${p.decision?.reason ? `: ${p.decision.reason}` : ""}`);
+  }
+  if (p.status === "failed") throw new Error(`${p.result?.error ?? "the apply failed"} (proposal ${p.id}, applied on the person's yes)`);
+  // Applied: what the step gave there, with the graph nodes it touched,
+  // which the record keeps beside its output.
+  const output = p.result?.output;
+  const nodes = p.result?.nodes as AccessedNode[] | undefined;
+  return { output: nodes?.length ? withAccessedNodes(output, nodes) : output };
 }
 
 export function proposalsOf(services: unknown): ProposalsCapability | undefined {
@@ -707,6 +751,10 @@ export interface DecideDeps {
   stepFor?: (type: string) => Promise<AnyStepDef | undefined>;
   /** Told of each change the decision makes: its `StrutProposal` and the proposal feed (createStrut). */
   changed?: (p: Proposal) => void;
+  /** Told once a decision is final — rejected, applied or failed, never
+   *  the `accepted` in between — so the conversation it was made in hears
+   *  it (createStrut: src/wake.ts). */
+  decided?: (p: Proposal) => void;
 }
 
 export type DecideOutcome = { status: 200 | 400 | 403 | 404 | 409; body: Proposal | { error: string; proposal?: Proposal } };
@@ -741,6 +789,7 @@ export async function decideProposal(root: string, id: string, decision: Decisio
       p.decision = { action: "reject", at: new Date().toISOString(), ...(decision.by ? { by: decision.by } : {}), ...(decision.reason ? { reason: decision.reason } : {}) };
     }))!;
     tell(p);
+    deps.decided?.(p);
     return { status: 200, body: p };
   }
 
@@ -795,7 +844,26 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     }))!;
   }
   tell(p);
+  deps.decided?.(p);
   return { status: 200, body: p };
+}
+
+/** A decided proposal as the wake keeps it (src/wake.ts `WakeEnd.proposal`),
+ *  for the conversation it was made in (`threadOf`): the proposing run and
+ *  job, and the decision's `[proposal-result]` line — the one the proposing
+ *  session's next turn opens with — naming the job when a job made it, so
+ *  the conversation knows which job waits on it. No actor: the wake runs as
+ *  the conversation's person, not the decider. */
+export function proposalEnd(p: Proposal): WakeEnd {
+  const byJob = p.by.job && p.by.session !== threadOf(p) ? ` · job ${p.by.job}` : "";
+  return {
+    runId: p.by.runId,
+    workflow: p.by.workflow,
+    ...(p.by.job ? { job: p.by.job } : {}),
+    status: p.status,
+    artifacts: [],
+    proposal: { id: p.id, status: p.status, line: proposalResultLines([p])[0]! + byJob },
+  };
 }
 
 /** The step run once, outside any run: the bag (secrets and peers bound to
@@ -838,7 +906,8 @@ async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: s
     proposal: { id: p.id, by: { workflow: p.by.workflow, runId: p.by.runId } },
   };
   try {
-    return await def.run(input, withinReach(p.step, input, ctx));
+    // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
+    return await inOwnSandbox(ctx, ctx.runId, (c) => def.run(input, withinReach(p.step, input, c)));
   } finally {
     await reporter?.flush();
   }

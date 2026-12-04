@@ -107,6 +107,24 @@ export function WorkflowFlyout(props: {
       setToggling(false);
     }
   };
+  const [exporting, setExporting] = useState(false);
+  const exportBundle = async () => {
+    setExporting(true);
+    setToggleError(null);
+    try {
+      const bundle = await api.exportWorkflowBundle(props.workflow);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${props.workflow.replace(/[^\w.-]+/g, "_")}.workflows.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setToggleError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  };
   const del = async () => {
     setDeleting(true);
     setDeleteError(null);
@@ -207,6 +225,8 @@ export function WorkflowFlyout(props: {
           </span>
           {props.onSetRetain && <RetentionSetting workflow={props.workflow} disabled={props.dirty} onSet={props.onSetRetain} />}
           {(deleteError ?? toggleError) && <span class="flyout-footer-error">{deleteError ?? toggleError}</span>}
+          <button type="button" class="btn" disabled={exporting} onClick={() => void exportBundle()}
+            title="Download this workflow and every workflow it calls, as one file">Export</button>
           {props.onSetDisabled && (
             <ConfirmButton class="btn" tone="primary" ask={!props.disabled} disabled={toggling}
               label={props.disabled ? "Enable" : "Disable"}

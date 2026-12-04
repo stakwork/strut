@@ -78,6 +78,10 @@ export interface Formats {
   until(ms: number, now?: number): string;
   /** A day, short: `Nov 20` / `20 nov`. */
   day(ms: number): string;
+  /** When something happened, to the minute: `5 min. ago` within the hour,
+   *  the time of day today (`2:32 PM` / `14:32`), else the day with it
+   *  (`Nov 20, 2:32 PM`), and the year when it is not this one. */
+  when(ms: number, now?: number): string;
 }
 
 const MINUTE = 60_000;
@@ -90,6 +94,7 @@ export function formats(locale?: string | null): Formats {
   const num = new Intl.NumberFormat(tag, { maximumFractionDigits: 0 });
   const rel = new Intl.RelativeTimeFormat(tag, { numeric: "auto", style: "short" });
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
+  const time = (ms: number) => new Date(ms).toLocaleTimeString(tag, { hour: "numeric", minute: "2-digit" });
   return {
     locale: tag,
     number: (n) => num.format(n),
@@ -111,6 +116,15 @@ export function formats(locale?: string | null): Formats {
       return day(ms);
     },
     day,
+    when: (ms, now = Date.now()) => {
+      const d = Math.max(0, now - ms);
+      if (d < HOUR) return rel.format(-Math.floor(d / MINUTE), "minute");
+      const then = new Date(ms);
+      const today = new Date(now);
+      if (then.toDateString() === today.toDateString()) return time(ms);
+      const year = then.getFullYear() === today.getFullYear() ? {} : { year: "numeric" as const };
+      return then.toLocaleString(tag, { month: "short", day: "numeric", ...year, hour: "numeric", minute: "2-digit" });
+    },
   };
 }
 
