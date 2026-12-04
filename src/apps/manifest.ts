@@ -19,7 +19,7 @@
  * specs/WALLET.md §5): a REQUEST the person grants or narrows in their host,
  * which nothing here grants. `permissions` is what the host's frame grants
  * the page beyond what every app gets (§9) — motion sensors, the camera,
- * geolocation — only to a version that names them. `hosts` is which host
+ * geolocation, live video — only to a version that names them. `hosts` is which host
  * key may call which of the app's tools (`hostsSchema`). Every app already gets
  * what a game needs (fullscreen, pointer lock, the gamepad, the wake lock).
  * `screenshots` are images in the app's own directory that the package
@@ -144,8 +144,13 @@ export const accountSchema = z
  *   The HOST takes the photo and reads the position for the page
  *   (`useCamera`, `useLocation`): Chrome refuses a sandboxed frame the
  *   camera, WebKit refuses it the location
+ * - `live-video` — the HOST joins a live video room and draws its video over
+ *   a spot the page reserves (`<LiveVideo />`, @strut/kit/live-video): the
+ *   frame's CSP lets it open no WebRTC. Adds nothing to the frame's `allow`;
+ *   it says the version may have strut's page connect to a room's server
+ *   the app names
  */
-export const DECLARED_PERMISSIONS = ["motion", "camera", "geolocation"] as const;
+export const DECLARED_PERMISSIONS = ["motion", "camera", "geolocation", "live-video"] as const;
 /** Every app's already, so listing them changes nothing: a game's
  *  (`fullscreen`, `pointer-lock`, `gamepad`, `wake-lock`, granted to every
  *  app since 2026-11-10) and MCP Apps' `microphone` and `clipboard-write`.

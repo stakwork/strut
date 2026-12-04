@@ -394,7 +394,7 @@ describe("the app build", () => {
     assert.ok((await build(game)).ok, "a manifest written to the earlier names still builds");
     assert.equal((await readBuildInfo(game))!.permissions, undefined, "and asks for nothing: every app has those");
     const bad = await build(await writeApp(fresh(), { ...minimal(), "app.yaml": "title: Buzz\npermissions: [motion, rumble]\n" }));
-    assert.match(errorsOf(bad).join("\n"), /app\.yaml: permissions\[1\]: "rumble" is not a permission an app can declare — one of motion, camera, geolocation \(/);
+    assert.match(errorsOf(bad).join("\n"), /app\.yaml: permissions\[1\]: "rumble" is not a permission an app can declare — one of motion, camera, geolocation, live-video \(/);
   });
 
   it("a screenshot is a file in the app within the size a store serves, or the build says which", async () => {
@@ -511,16 +511,16 @@ wallet:
   });
 
   it("keeps the declared frame permissions once each, drops every app's, and names the allowed set for any other", () => {
-    const ok = parseManifest("title: Racer\npermissions: [fullscreen, pointer-lock, gamepad, geolocation, motion, wake-lock, camera, microphone, clipboard-write, motion]\n");
+    const ok = parseManifest("title: Racer\npermissions: [fullscreen, pointer-lock, gamepad, geolocation, motion, wake-lock, camera, microphone, live-video, clipboard-write, motion]\n");
     assert.ok(ok.ok);
-    assert.deepEqual(ok.manifest.permissions, ["geolocation", "motion", "camera"], "what it asks for beyond every app's, as declared, the repeat dropped");
+    assert.deepEqual(ok.manifest.permissions, ["geolocation", "motion", "camera", "live-video"], "what it asks for beyond every app's, as declared, the repeat dropped");
     assert.deepEqual([...APP_PERMISSIONS], [...DECLARED_PERMISSIONS, ...EVERY_APP_PERMISSIONS]);
-    assert.deepEqual([...DECLARED_PERMISSIONS], ["motion", "camera", "geolocation"]);
+    assert.deepEqual([...DECLARED_PERMISSIONS], ["motion", "camera", "geolocation", "live-video"]);
     assert.equal((parseManifest("title: X\n") as { manifest: { permissions?: unknown } }).manifest.permissions, undefined);
     const errors = (yaml: string) => (parseManifest(`title: X\n${yaml}`) as { errors?: string[] }).errors?.join("\n") ?? "";
     assert.equal(
       errors("permissions: [fullscreen, clipboardWrite]\n"),
-      'app.yaml: permissions[1]: "clipboardWrite" is not a permission an app can declare — one of motion, camera, geolocation ' +
+      'app.yaml: permissions[1]: "clipboardWrite" is not a permission an app can declare — one of motion, camera, geolocation, live-video ' +
         "(fullscreen, pointer-lock, gamepad, wake-lock, microphone, clipboard-write are every app's already)",
     );
     assert.match(errors("permissions: [vibrate]\n"), /"vibrate" is not a permission: browsers block navigator\.vibrate in a cross-origin frame.*useHaptics\(\)/);
