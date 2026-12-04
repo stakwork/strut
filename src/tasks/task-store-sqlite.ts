@@ -160,6 +160,7 @@ create table if not exists task_types (
   changed_at integer not null,
   changed_by text,
   pay_msat integer,
+  pay_unit text,
   hold_hours real,
   tests text,
   copies text,
@@ -261,6 +262,7 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "starter", "integer"],
   ["task_types", "retake", "integer"],
   ["task_types", "pick", "integer"],
+  ["task_types", "pay_unit", "text"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -353,11 +355,11 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
-           pay_msat = excluded.pay_msat, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
+           pay_msat = excluded.pay_msat, pay_unit = excluded.pay_unit, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
            pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick`,
       ),
@@ -662,6 +664,7 @@ export class SqliteTaskStore implements TaskStore {
         t.changedAt,
         t.changedBy ?? null,
         payMsatOf(t) ?? null,
+        localTextToSql(t.payUnit),
         t.holdHours,
         t.tests ? JSON.stringify(t.tests) : null,
         t.copies ? JSON.stringify(t.copies) : null,
@@ -1347,6 +1350,8 @@ function typeOf(r: Row): TaskType {
   };
   const pay = opt<number>(r.pay_msat);
   if (pay !== undefined && pay > 0) t.paySats = pay / 1000;
+  const payUnit = localTextOf(r.pay_unit);
+  if (payUnit !== undefined) t.payUnit = payUnit;
   const tests = opt<string>(r.tests);
   if (tests !== undefined) t.tests = { ...DEFAULT_TEST_RULES, ...(JSON.parse(tests) as Partial<TestRules>) };
   const copies = opt<string>(r.copies);

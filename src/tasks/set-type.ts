@@ -39,6 +39,7 @@ import {
   INTRO_MAX,
   LEASE_SECONDS_MAX,
   PAY_SATS_MAX,
+  PAY_UNIT_MAX,
   TYPE_NAME_MAX,
   TYPE_NAME_RE,
   TYPE_TITLE_MAX,
@@ -151,6 +152,11 @@ export const typeChangeInput = z.object({
     .optional()
     .refine((v) => v === undefined || Math.abs(v * 1000 - Math.round(v * 1000)) <= 1e-6, "paySats is sats to the msat (at most three decimals)")
     .describe("What one accepted answer earns its worker, in sats (0: unpaid, a new type's default). A rise is shown to the admin as a danger."),
+  payUnit: z
+    .union([z.string().max(PAY_UNIT_MAX), z.record(z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/), z.string().max(PAY_UNIT_MAX))])
+    .nullable()
+    .optional()
+    .describe("What one payout is for, shown beside pay on worker cards (e.g. \"page\" → \"50 sats / page\", \"photo\", \"item\"). A string, or `{ en, es }` map. Left out, keeps existing; null clears it (default: \"answer\")."),
   holdHours: z.number().min(HOLD_HOURS_MIN).max(HOLD_HOURS_MAX).optional().describe(`How long an earning waits before it can be withdrawn, in hours (${HOLD_HOURS_MIN} to ${HOLD_HOURS_MAX}; 0, no hold, for a new type).`),
   payOn: z
     .enum(PAY_ON)
@@ -298,7 +304,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -321,6 +327,7 @@ export function mergeType(
   // A starter type is invite-only: turned on with `open` left out, it is saved closed.
   const open = change.open ?? (change.starter === true ? false : existing?.open);
   const paySats = change.paySats ?? existing?.paySats;
+  const payUnit = change.payUnit === undefined ? existing?.payUnit : change.payUnit;
   const holdHours = change.holdHours ?? existing?.holdHours;
   // Limits merge key by key over the type's own; null turns them off.
   const limits = change.limits === undefined ? existing?.limits : change.limits === null ? null : { ...(existing?.limits ?? {}), ...change.limits };
@@ -338,6 +345,7 @@ export function mergeType(
   if (retake !== undefined) out.retake = retake;
   if (pick !== undefined) out.pick = pick;
   if (paySats !== undefined) out.paySats = paySats;
+  if (payUnit) out.payUnit = payUnit;
   if (holdHours !== undefined) out.holdHours = holdHours;
   // When it pays is whole: given, it replaces; null is as answered.
   const payOn = change.payOn === undefined ? (existing ? existing.payOn : isNewOpenPaid ? "ok" : undefined) : change.payOn;
@@ -444,6 +452,7 @@ interface Planned {
   retake?: true;
   pick?: true;
   paySats: number;
+  payUnit?: LocalText;
   holdHours: number;
   payOn?: "ok";
   limits?: LimitRule;
@@ -472,6 +481,7 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.retake ? { retake: true as const } : {}),
   ...(t.pick ? { pick: true as const } : {}),
   paySats: t.paySats ?? 0,
+  ...(t.payUnit ? { payUnit: t.payUnit } : {}),
   holdHours: t.holdHours,
   ...(t.payOn === "ok" ? { payOn: "ok" as const } : {}),
   ...(t.limits ? { limits: t.limits } : {}),
@@ -526,6 +536,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(merged.retake ? { retake: true as const } : {}),
       ...(merged.pick ? { pick: true as const } : {}),
       paySats: pay,
+      ...(merged.payUnit ? { payUnit: typeof merged.payUnit === "string" ? merged.payUnit.trim() : merged.payUnit } : {}),
       holdHours: merged.holdHours ?? DEFAULT_HOLD_HOURS,
       ...(merged.payOn === "ok" ? { payOn: "ok" as const } : {}),
       ...(merged.limits && (merged.limits.budgetSats !== undefined || merged.limits.perWorkerDay !== undefined) ? { limits: merged.limits } : {}),
@@ -764,6 +775,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (!!before.retake !== !!after.retake) changes.push(after.retake ? "a worker may take a task again after passing on it" : "a task a worker passed on is no longer theirs again");
     if (!!before.pick !== !!after.pick) changes.push(after.pick ? "workers see its open tasks and pick one" : "workers are handed the next task, with no list to pick from");
     if (before.paySats !== after.paySats) line("pay", money(before.paySats), money(after.paySats));
+    if (!sameJson(before.payUnit ?? "", after.payUnit ?? "")) line("pay unit", before.payUnit ? `per ${titleText(before.payUnit)}` : "per answer", after.payUnit ? `per ${titleText(after.payUnit)}` : "per answer");
     if (before.holdHours !== after.holdHours) line("hold", holdText(before.holdHours), holdText(after.holdHours));
     if ((before.payOn ?? "answer") !== (after.payOn ?? "answer")) line("paid", payOnWords(before.payOn), payOnWords(after.payOn));
     if (!sameJson(before.limits ?? null, after.limits ?? null)) line("limits", limitsText(before.limits, money), limitsText(after.limits, money));
@@ -828,10 +840,11 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
       ? `Anyone signed in to the worker page${qualify ? `, after passing a test of ${plural(qualify, "task")}` : ""}${warn ? `, ${warn.who}` : ""}.`
       : "Only people you invite: give it to each of them in Workers.";
   fields.push({ label: "Who can do it", value: who, ...(warn ? { danger: true } : {}) });
+  const perUnit = after.payUnit ? `per ${titleText(after.payUnit)}` : "for each one";
   let pay = after.paySats
     ? after.payOn === "ok"
-      ? `${money(after.paySats)} for each one marked OK — by you, or by the workflow itself — from this server's wallet; one marked rejected is never paid. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} after the OK` : "once it is OK'd"}.`
-      : `${money(after.paySats)} for each one, from this server's wallet. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} later` : "at once"}.`
+      ? `${money(after.paySats)} ${perUnit} marked OK — by you, or by the workflow itself — from this server's wallet; one marked rejected is never paid. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} after the OK` : "once it is OK'd"}.`
+      : `${money(after.paySats)} ${perUnit}, from this server's wallet. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} later` : "at once"}.`
     : "Unpaid.";
   if (before && payBefore !== after.paySats) pay += ` It is ${money(payBefore)} now.`;
   const week = existing?.answeredWeek;
@@ -889,7 +902,8 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   if (!existing) {
     const whoShort = after.starter ? "Everyone you invite, whatever the invite is for," : after.open ? "Anyone signed in to the worker page" : "Only people you invite";
     const whenShort = after.standing ? " whenever they like, as many as they like," : " when a workflow sends one out,";
-    lines.push(`${whoShort} can do the "${human}" task${whenShort} ${after.paySats ? `for ${money(after.paySats)} each, paid from this server's wallet` : "unpaid"}.`);
+    const unitShort = after.payUnit ? `per ${titleText(after.payUnit)}` : "each";
+    lines.push(`${whoShort} can do the "${human}" task${whenShort} ${after.paySats ? `for ${money(after.paySats)} ${unitShort}, paid from this server's wallet` : "unpaid"}.`);
     if (!after.enabled) lines.push("It starts switched off: nobody gets one until it is turned on.");
   } else if (turnsOff) {
     lines.push(`Turns off the "${human}" task: nobody gets a new one, and the open ones expire when due.`);

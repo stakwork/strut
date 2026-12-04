@@ -91,13 +91,18 @@ export function useSatsWithFiat(currency?: string): (msat: number) => string {
   return (msat) => satsWithFiat(msat, rate, fmt, currency);
 }
 
-/** What a task pays, in the accent's fill: `⚡ Earn 50 sats (≈ $0.03)`, or
- *  `+50 sats` once earned. A pill on a row; `big`, the card a task and what
- *  it earned lead with. The fiat is the server's rate (`task/me`'s `rate`)
- *  in `currency` (USD by default), left off when no rate can be read. */
-export function PayPill({ msat, earned = false, big = false, currency, className }: { msat: number; earned?: boolean; big?: boolean; currency?: string; className?: string }) {
+/** What a task pays, in the accent's fill: `⚡ 50 sats / page (≈ $0.03)`
+ *  (or `/ answer` when no unit is set), or `+50 sats` once earned. A pill on
+ *  a row; `big`, the card a task and what it earned lead with. The fiat is
+ *  the server's rate (`task/me`'s `rate`) in `currency` (USD by default),
+ *  left off when no rate can be read. */
+export function PayPill({ msat, unit, earned = false, big = false, currency, className }: { msat: number; unit?: LocalText; earned?: boolean; big?: boolean; currency?: string; className?: string }) {
   const w = useWorkerWords();
-  const sats = useSatsWithFiat(currency)(msat);
+  const fmt = useFormats();
+  const rate = useWorker().data?.rate;
+  const label = earned
+    ? `+${satsWithFiat(msat, rate, fmt, currency)}`
+    : satsWithFiat(msat, rate, fmt, currency, localText(unit, fmt.locale)?.trim() || w.defaultPayUnit);
   return (
     <span
       className={cn(
@@ -108,7 +113,7 @@ export function PayPill({ msat, earned = false, big = false, currency, className
       )}
       data-testid="pay"
     >
-      <Zap className="shrink-0 fill-current" /> {earned ? `+${sats}` : w.earn(sats)}
+      <Zap className="shrink-0 fill-current" /> {label}
     </span>
   );
 }
@@ -339,7 +344,7 @@ export function WorkerTask({ task, submit, skip, label, banner, hidePay = false,
       <div className="flex flex-col gap-2.5">
         {banner}
         <h2 className="text-[26px] leading-[1.15] font-semibold tracking-[-0.02em] text-balance">{ask ?? w.aTask}</h2>
-        {!hidePay && task.payMsat > 0 && <PayPill msat={task.payMsat} big className="mt-1" />}
+        {!hidePay && task.payMsat > 0 && <PayPill msat={task.payMsat} unit={task.payUnit} big className="mt-1" />}
         {fields.length > 0 && (
           <dl className="mt-1 w-full max-w-full min-w-0 grid grid-cols-1 gap-y-2.5 sm:grid-cols-[minmax(auto,max-content)_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-2 rounded-2xl border bg-card px-4 py-3 text-sm">
             {fields.map(([k, v]) => (
@@ -1258,7 +1263,7 @@ function TypeRow({
         </div>
         {(now || type.payMsat > 0) && (
           <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            {type.payMsat > 0 && <PayPill msat={type.payMsat} />}
+            {type.payMsat > 0 && <PayPill msat={type.payMsat} unit={type.payUnit} />}
             {now && <span className={cn("text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>}
           </div>
         )}

@@ -16,6 +16,9 @@ import {
   creditFor,
   dayOf,
   earningOf,
+  extraPayOf,
+  type ExtraPay,
+  type ExtraPayTotal,
   int,
   LedgerError,
   msRange,
@@ -228,6 +231,25 @@ create table if not exists pay_daily (
   primary key (day, type)
 ) strict, without rowid;
 
+-- Extra pay: sats beside an answer's pay (kind "bonus" for now), paid at
+-- once, in the payee's accepted and the day's msat. Never changed or deleted.
+create table if not exists extra_pay (
+  key text primary key,
+  worker text not null,
+  kind text not null,
+  type text not null,
+  msat integer not null check (msat > 0),
+  at integer not null,
+  why text,
+  by_actor text,
+  ref text
+) strict;
+create index if not exists extra_pay_by_type on extra_pay(type, at);
+create trigger if not exists extra_pay_kept_update before update on extra_pay
+  begin select raise(abort, 'extra pay is never changed'); end;
+create trigger if not exists extra_pay_kept_delete before delete on extra_pay
+  begin select raise(abort, 'extra pay is kept'); end;
+
 -- Payouts (plans/human-steps.md §8.2): one row per payout key, out until it
 -- is paid or failed, once, and never deleted. One payout per worker on its
 -- way; the day's caps sum the payouts that did not fail.
@@ -410,6 +432,22 @@ export class SqliteLedgerStore implements LedgerStore {
       payDay: p(
         `insert into pay_daily (day, type, answers, msat) values (?, ?, 1, ?)
          on conflict (day, type) do update set answers = answers + 1, msat = msat + excluded.msat`,
+      ),
+      extraPayOf: p("select * from extra_pay where key = ?"),
+      insertExtraPay: p("insert into extra_pay (key, worker, kind, type, msat, at, why, by_actor, ref) values (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+      payeeExtra: p(
+        `insert into payees (worker, accepted, answers, first_at, last_at) values (?1, ?2, 0, ?3, ?3)
+         on conflict (worker) do update set accepted = accepted + excluded.accepted,
+           first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)`,
+      ),
+      payDayExtra: p(
+        `insert into pay_daily (day, type, answers, msat) values (?, ?, 0, ?)
+         on conflict (day, type) do update set msat = msat + excluded.msat`,
+      ),
+      extraPayTotals: p(
+        `select type, kind, sum(msat) msat from extra_pay
+          where at >= ?2 and (?1 is null or type in (select value from json_each(?1)))
+          group by type, kind order by type, kind`,
       ),
       // The one guarded write of a take-back: held, and not taken back yet.
       takeBack: p(
@@ -856,6 +894,23 @@ export class SqliteLedgerStore implements LedgerStore {
     return { owedMsat, heldMsat, withdrawableMsat: owedMsat - heldMsat, payees: Number(r.payees ?? 0) };
   }
 
+  async extraPay(input: ExtraPay): Promise<{ row: ExtraPay; existing: boolean }> {
+    const x = extraPayOf(input);
+    return this.tx(() => {
+      const known = this.s.extraPayOf.get(x.key) as Row | undefined;
+      if (known) return { row: extraPayRow(known), existing: true };
+      this.s.insertExtraPay.run(x.key, x.worker, x.kind, x.type, x.msat, x.at, x.why ?? null, x.by ?? null, x.ref ?? null);
+      this.s.payeeExtra.run(x.worker, x.msat, x.at);
+      this.s.payDayExtra.run(dayOf(x.at), x.type, x.msat);
+      return { row: x, existing: false };
+    }, true);
+  }
+
+  async extraPayTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<ExtraPayTotal[]> {
+    const rows = this.live().s.extraPayTotals.all(q.types ? JSON.stringify(q.types) : null, q.since ?? 0) as Row[];
+    return rows.map((r) => ({ type: r.type as string, kind: r.kind as string, msat: Number(r.msat) }));
+  }
+
   // ── payouts (plans/human-steps.md §8.2) ─────────────────────────────────
 
   async reservePayout(input: ReservePayoutInput): Promise<ReservePayoutResult> {
@@ -1128,6 +1183,20 @@ function holdOf(r: Row): OpenHold {
   };
   if (r.key !== null) h.key = r.key as string;
   return h;
+}
+
+function extraPayRow(r: Row): ExtraPay {
+  return extraPayOf({
+    key: r.key as string,
+    worker: r.worker as string,
+    kind: r.kind as string,
+    type: r.type as string,
+    msat: Number(r.msat),
+    at: Number(r.at),
+    why: (r.why as string | null) ?? undefined,
+    by: (r.by_actor as string | null) ?? undefined,
+    ref: (r.ref as string | null) ?? undefined,
+  });
 }
 
 function earningRow(r: Row): Earning {

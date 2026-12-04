@@ -521,6 +521,35 @@ export interface PayDailyRow {
   takenBackMsat: number;
 }
 
+// ── Extra pay ───────────────────────────────────────────────────────────
+
+/** Extra pay: sats given to a worker beside their answers' pay, of a `kind`
+ *  ("bonus" for now). Append-only and paid at once (no hold, no take-back):
+ *  it raises the payee's `accepted` and the day's `msat` (not `answers`), so
+ *  the balance, XP, withdrawals and the daily totals count it. */
+export interface ExtraPay {
+  /** Unique: the same key again writes nothing. */
+  key: string;
+  worker: string;
+  kind: string;
+  /** The task type it counts under (its spend, its budget). */
+  type: string;
+  /** Whole msat > 0. */
+  msat: number;
+  at: number;
+  /** A note for staff. */
+  why?: string;
+  by?: string;
+  /** What it was given on (a group's name). */
+  ref?: string;
+}
+
+export interface ExtraPayTotal {
+  type: string;
+  kind: string;
+  msat: number;
+}
+
 // ── Payouts (plans/human-steps.md §8.2, item 5b) ────────────────────────
 
 /** A payout's state: on its way, paid, or failed (its reserve given back). */
@@ -840,6 +869,13 @@ export interface LedgerStore {
    *  no longer owed (`payees.out`). */
   owedToWorkers(o?: { now?: number }): Promise<WorkersOwed>;
 
+  /** Writes extra pay with the payee's `accepted` and the day's `msat`, in
+   *  one transaction; the same `key` again writes nothing and answers the
+   *  first (`existing`). */
+  extraPay(input: ExtraPay): Promise<{ row: ExtraPay; existing: boolean }>;
+  /** Extra pay given at or after `since`, by type and kind. */
+  extraPayTotals(q?: { types?: readonly string[]; since?: number }): Promise<ExtraPayTotal[]>;
+
   // Payouts (plans/human-steps.md §8.2).
   /** The payout's reserve, one transaction committed with
    *  `synchronous=full`: the switch, the minimum, one payout on its way per
@@ -984,6 +1020,17 @@ export function earningOf(input: PayInput): Earning {
     runId: input.runId ?? "",
     path: input.path ?? "",
   };
+}
+
+/** An `extraPay(…)` input checked, as the row it writes. */
+export function extraPayOf(input: ExtraPay): ExtraPay {
+  for (const k of ["key", "worker", "kind", "type"] as const) {
+    if (typeof input[k] !== "string" || !input[k]) throw new RangeError(`${k} is required`);
+  }
+  positiveInt("msat", input.msat);
+  int("at", input.at);
+  const { key, worker, kind, type, msat, at, why, by, ref } = input;
+  return { key, worker, kind, type, msat, at, ...(why ? { why } : {}), ...(by ? { by } : {}), ...(ref ? { ref } : {}) };
 }
 
 /** A payee's balance from its totals and what of it is held. `out` is what

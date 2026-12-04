@@ -47,6 +47,7 @@ export default defineStep({
         title: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
         app: z.string(),
         payMsat: z.number(),
+        payUnit: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
         qualifying: z.boolean(),
         phase: z.enum(["practicing", "qualifying", "waiting", "qualified"]).optional(),
         practice: z.object({ done: z.number(), need: z.number(), available: z.number() }).optional(),

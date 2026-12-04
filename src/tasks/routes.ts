@@ -44,9 +44,13 @@
  *   its tasks, answers, verdicts (`ok`, `rejected`, `unreviewed`),
  *   `workers` and the status staff set (`status`, `statusAt`, `statusBy`,
  *   `why`); `status=open|done` those with it
- * - `POST /tasks/groups/review { group, type?, verdict, why? }` →
- *   `{ reviewed, more }`: the same verdict on every answer in the group
- *   with none yet (§9.6), one review each; a verdict given stays
+ * - `POST /tasks/groups/review { group, type?, verdict, why?, extra?,
+ *   extraWhy?, key? }` → `{ reviewed, more, extra? }`: the same verdict on
+ *   every answer in the group with none yet (§9.6), one review each; a
+ *   verdict given stays. With `ok`, `extra` ({ percent } of the pay of the
+ *   answers it marks, or { sats } once per worker) pays each a bonus
+ * - `POST /tasks/extra-pay { worker, type, sats, kind?, why?, key? }` →
+ *   `{ extra }`: extra pay with no approval, paid at once
  * - `POST /tasks/groups/status { type, group, status, why? }` → the group:
  *   its status `open` or `done`, every change kept with who and when;
  *   `404 unknown_group` for a group with no task
@@ -143,6 +147,8 @@ export interface TaskRoutesDeps {
   review?: TasksService["review"];
   /** §9.6 over a group of tasks: the service's, as `review`. */
   reviewGroup?: TasksService["reviewGroup"];
+  /** Extra pay with no approval: the service's, as `review`. */
+  payExtra?: TasksService["payExtra"];
   /** A group's status (open or done): the service's, as `review`. */
   setGroupStatus?: TasksService["setGroupStatus"];
   /** The staff's tests (§7.1): the service's, never on a capability.
@@ -364,6 +370,7 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["retake"] !== undefined ? { retake: b["retake"] as boolean } : {}),
         ...(b["pick"] !== undefined ? { pick: b["pick"] as boolean } : {}),
         ...(b["paySats"] !== undefined ? { paySats: b["paySats"] as number } : {}),
+        ...(b["payUnit"] !== undefined ? { payUnit: b["payUnit"] as TaskTypeInput["payUnit"] } : {}),
         ...(b["holdHours"] !== undefined ? { holdHours: b["holdHours"] as number } : {}),
         ...(b["payOn"] !== undefined ? { payOn: b["payOn"] as PayOn | null } : {}),
         ...(b["limits"] !== undefined ? { limits: b["limits"] as { budgetSats?: number; perWorkerDay?: number } | null } : {}),
@@ -572,27 +579,24 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     });
   });
 
-  app.post("/tasks/groups/review", async (c) => {
-    const refused = await refuse(c);
-    if (refused) return refused;
-    if (!deps.reviewGroup) return c.json({ error: "this server's task store is its host's: review is not available here", code: "not_available" }, 501);
-    try {
-      const b = await body(c);
-      for (const k of Object.keys(b)) if (!["group", "type", "verdict", "why"].includes(k)) throw new TaskError("bad_request", `a group's review is group, type, verdict and why, not ${k}`);
-      if (b["why"] !== undefined && typeof b["why"] !== "string") throw new TaskError("bad_request", "why is a sentence");
-      const out = await deps.reviewGroup({
-        group: b["group"] as string,
-        ...(b["type"] !== undefined ? { type: b["type"] as string } : {}),
-        verdict: b["verdict"] as Verdict,
-        ...(b["why"] !== undefined ? { why: b["why"] as string } : {}),
-        ...(await by(c)),
-      });
-      return c.json(out);
-    } catch (err) {
-      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
-      throw err;
-    }
-  });
+  /** A staff write of a body of `keys` alone, handed to the service, which
+   *  checks each; 501 when this server's task store is its host's. */
+  const staffWrite = (path: string, keys: string[], fn: ((o: any) => Promise<object>) | undefined) =>
+    app.post(path, async (c) => {
+      const refused = await refuse(c);
+      if (refused) return refused;
+      if (!fn) return c.json({ error: `this server's task store is its host's: ${path} is not available here`, code: "not_available" }, 501);
+      try {
+        const b = await body(c);
+        for (const k of Object.keys(b)) if (!keys.includes(k)) throw new TaskError("bad_request", `${path} takes ${keys.join(", ")}, not ${k}`);
+        return c.json(await fn({ ...b, ...(await by(c)) }));
+      } catch (err) {
+        if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
+        throw err;
+      }
+    });
+  staffWrite("/tasks/groups/review", ["group", "type", "verdict", "why", "extra", "extraWhy", "key"], deps.reviewGroup);
+  staffWrite("/tasks/extra-pay", ["worker", "type", "sats", "kind", "why", "key"], deps.payExtra);
 
   app.post("/tasks/groups/status", async (c) => {
     const refused = await refuse(c);

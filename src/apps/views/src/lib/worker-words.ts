@@ -92,6 +92,7 @@ const en = {
 
   // A task.
   earn: (sats: string) => `Earn ${sats}`,
+  defaultPayUnit: "answer",
   aTask: "A task for you",
   send: "Send",
   addToSend: (short: number, min: number) => `Add ${short === 1 ? (min === 1 ? "a photo" : "1 more photo") : `${short} more photos`} to send.`,
@@ -278,6 +279,7 @@ const es: WorkerWords = {
   files: (n) => (n === 1 ? "1 archivo" : `${n} archivos`),
 
   earn: (sats) => `Gana ${sats}`,
+  defaultPayUnit: "respuesta",
   aTask: "Una tarea para ti",
   send: "Enviar",
   addToSend: (short, min) => `Agrega ${short === 1 ? (min === 1 ? "una foto" : "1 foto más") : `${short} fotos más`} para enviar.`,
