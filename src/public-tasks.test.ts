@@ -197,7 +197,7 @@ describe("a paid public run that asks a person", () => {
 
   it("on a type an owner pays for (plans/task-owners.md), a paid public run still pays its tasks from its own credit", async () => {
     // 100 sats in the owner's account would not cover one task's 1000.
-    const { strut, paidLaunch, view, openTasks, until, answer } = await boot({ runnable: [ITEM], owner: { owner: "acme", sats: 100 }, type: { owner: "acme" } });
+    const { strut, paidLaunch, view, openTasks, until, answer } = await boot({ runnable: [ITEM], owner: { owner: "acme", sats: 100 }, type: { owner: "acme", publicRuns: true } });
     const r = await paidLaunch("errand", { count: 1, budget_usd: 2 });
     const [made] = await openTasks(r.runId, 1);
     assert.equal(made!.payer, undefined, "the run pays, not the owner");
@@ -208,6 +208,14 @@ describe("a paid public run that asks a person", () => {
     assert.equal(done.charged, 1.2, "the run is charged its answer's pay, plus the markup");
     const acme = (await strut.tasks.owners.get("acme")).owner;
     assert.deepEqual([acme.heldMsat, acme.spentMsat, acme.freeMsat], [0, 0, 100_000], "the owner's account is untouched");
+  });
+
+  it("an owner's type a paid public run may not ask unless its owner opened it to them (publicRuns)", async () => {
+    const { paidLaunch, until, tasks } = await boot({ runnable: [ITEM], owner: { owner: "acme", sats: 5000 }, type: { owner: "acme" } });
+    const r = await paidLaunch("errand", { count: 1, budget_usd: 2 });
+    const failed = await until("errand", r.runId, "error");
+    assert.match(failed.error!.message, /refused: task type errand is acme's, and it is not open to paid public runs/);
+    assert.deepEqual(await tasks.list({ runId: r.runId }), []);
   });
 
   it("a task whose pay would pass the budget is refused before it is made, and a run that ends with tasks open closes them", async () => {

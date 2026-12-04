@@ -68,6 +68,7 @@ import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceM
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
+import { OWNER_TASKS } from "./steps/lib/owner/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
@@ -2072,6 +2073,17 @@ export async function createStrut<TServices = unknown>(
       runLineage(control).some((c) => noRemoteSpend.has(c)) && !paidPublicRun(control)
         ? "a stranger's free public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3, plans/visitor-tasks.md §3)"
         : undefined,
+    // An owner's type (plans/task-owners.md): a run whose person is an admin
+    // makes tasks of any owner's types. Nothing saying otherwise — a launch
+    // with the key, an automation — is the admin's.
+    adminRun: async (control) => {
+      const own = runLineage(control)[0];
+      return !!own && (await personIsAdmin(own.runId)) !== false;
+    },
+    // The apps an owner's type may be drawn by: Tasks, and the apps the
+    // house's own types are drawn by.
+    workerApps: async () => [...new Set([TASKS_APP, ...(await tasks.capability.types()).filter((t) => !t.owner).map((t) => t.app)])],
+    deposits: { ask: (o) => deposits.ask(o), read: (hash) => deposits.read(hash) },
     funds: {
       paid: (control) => !!paidPublicRun(control),
       fund: async (control, usd) => {
@@ -2224,9 +2236,20 @@ export async function createStrut<TServices = unknown>(
   /** `apps`: the apps whose task types a list across apps may name (`task/me
    *  { all }`) — the public view's for a visitor; left out on a member's
    *  door, which opens every app. */
+  /** An owner's door (plans/task-owners.md) rides the same bag: its steps
+   *  decide from the call's viewer too, and every call checks they act for
+   *  the owner. Strut's own store's alone. */
   const workerServicesOf = (address: string | undefined, apps?: WorkerApps) =>
     workerTasks
-      ? { workerServices: { tasks: workerTasks, [WORKER_RATE]: () => payments.rate.read(), ...(address ? { [WORKER_ADDRESS]: address } : {}), ...(apps ? { [WORKER_APPS]: apps } : {}) } }
+      ? {
+          workerServices: {
+            tasks: workerTasks,
+            ...(hostTasks ? {} : { [OWNER_TASKS]: tasks.owner }),
+            [WORKER_RATE]: () => payments.rate.read(),
+            ...(address ? { [WORKER_ADDRESS]: address } : {}),
+            ...(apps ? { [WORKER_APPS]: apps } : {}),
+          },
+        }
       : {};
   /** The Sphinx address a visitor's session carries (plans/human-steps.md
    *  §8.2): kept by `POST /visitors/session` in the session's signed claims

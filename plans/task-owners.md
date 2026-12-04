@@ -1,7 +1,7 @@
 # Task owners: who pays for a task type, and who may use it
 
-Status: building. Part 1 (the money) and part 2 (access) are two stacked
-pull requests.
+Status: built in two stacked pull requests: part 1 (the money) and part 2
+(access).
 
 ## The decision
 
@@ -126,22 +126,58 @@ admin by how much to top it up.
 
 ## Part 2: access
 
-1. **Membership**: which actors act for an owner, with a role (`admin` or
-   `member`), in the task store. Admins, and an owner's own admins, manage it.
-2. **Only an owner's own runs make tasks of its types**: `ensure` refuses
-   unless the run's principal is a member of the owner or the run is an
-   admin's. A paid public run is allowed only on types the owner opted in to
-   public runs (`publicRuns`).
-3. **A door scoped to the owner**, for an app opened by an owner's member:
-   - type saves: only its owner's types, the owner forced and the name
-     prefixed `<owner>/`; no `starter`; `app` only from the shared worker
-     apps; a paid open type still needs tests;
-   - reads: types, tasks, answers, files, reports and the balance, filtered to
-     the owner; workers as pseudonymous ids and levels, never Sphinx
-     addresses or names;
-   - grants: grant and revoke workers on its own types;
-   - admin-only: suspend and ban; worker grants stay global, payouts from the
-     house wallet.
+### Membership
+
+`owner_members(owner, actor, role)` in the task store (`task-store.ts`,
+`task-store-sqlite.ts`): which actors act for an owner, `admin` (also changes
+who acts for it) or `member`. Admins manage it through
+`/tasks/owners/:owner/members` (`staff/owner-members`,
+`staff/set-owner-member`, `staff/remove-owner-member`); an owner's own admins
+through its door (`owner/set-member`, `owner/remove-member`).
+
+### Only an owner's own runs make its tasks
+
+In `ensure`, before anything is set aside, a task of an owner's type is made
+only when the run's principal (`StepContext.principal`, passed by the `human`
+step) is one of the owner's members, or the run is an admin's
+(`TasksDeps.adminRun`: createStrut's `personIsAdmin`, where a launch with the
+key or an automation is the admin's and a member's page, a peer's, a host's
+or a public run is not). A paid public run asks an owner's type only when the
+owner opted the type in: `TaskType.publicRuns` (`task_types.public_runs`).
+The house's types are as before.
+
+### The owner's door
+
+`OwnerTasksCapability` (`TasksService.owner`), behind the `owner/*` steps
+(`src/steps/lib/owner/`). It rides the worker steps' own bag on an app door
+(`OWNER_TASKS`, createStrut's `workerServicesOf`), never the shared one, and
+each step runs only as an app page's own call, for the page's viewer. Every
+call checks the viewer is a member of the owner it names.
+
+- **Type saves** (`owner/save-type`): the name is forced under `<owner>/`,
+  the owner forced to it. `owner`, `starter`, `standing`, `round`,
+  `onGroupSubmit` and `check` are refused (a type's workflows and a check's
+  model calls are the server's to pay); `app` must be one of the shared
+  worker apps (`TasksDeps.workerApps`: Tasks and the apps the house's types
+  are drawn by); graders and comparators are `equal`. A new paid type is
+  invite-only, since a paid open type needs tests an admin makes; once a type
+  exists, its pay and `open` are changed by an admin, on `task/set-type`'s
+  card.
+- **Reads** (`owner/types`, `owner/tasks`, `owner/task`, `owner/file`,
+  `owner/report`, `owner/account`, `owner/mine`): the owner's types, tasks,
+  answers, files, numbers and money alone. Test instances are never shown.
+  Workers are pseudonyms: `w-` and an HMAC of the owner and the actor under a
+  salt the task store makes once (`task_meta`), so they are stable, differ
+  from owner to owner, and say nothing of the actor. Who reviewed an answer
+  or took an earning back (staff actors) is left out.
+- **Workers and grants** (`owner/workers`, `owner/grant`, `owner/revoke`):
+  the server's active workers as pseudonyms with their level; grants and
+  revokes on the owner's own types alone, recorded as by the member.
+- **Money** (`owner/account`, `owner/deposit`, `owner/deposit-read`): the
+  account, its entries, and a Lightning invoice that credits it.
+- **Not on the door**: suspending and banning workers, payouts, the house's
+  types, other owners. Worker grants stay global, and so do payouts from the
+  house wallet.
 
 ## What strut-workers does next
 
@@ -156,8 +192,14 @@ admin by how much to top it up.
   `staff/owner-deposit`.
 - Keep in the package what strut does not need: the customer's name,
   contacts, billing and requests.
-- After part 2: add the customer's people as owner members, and build the
-  customer-facing app on the owner door.
+- Add each customer's people as owner members (`staff/set-owner-member`; the
+  customer's own admins then manage the rest with `owner/set-member`).
+- Build the customer-facing app (a second app in the package) on the owner
+  door: grant it `owner/*`; it reads `owner/mine` to pick the customer, and
+  makes types with `owner/save-type` (named `<owner>/…`, drawn by Tasks).
+- Its workflows that ask people run as the customer's members (a member's
+  page launching them), or as an admin's; a type a paid public run should
+  reach is saved with `publicRuns`.
 
 ## Known limits
 
@@ -168,3 +210,12 @@ admin by how much to top it up.
 - `pick` lists show a task's `show` to every eligible worker, whoever owns
   the type.
 - The house's cut (a fee on each charge or each deposit) is not decided.
+- Model checks, graders and comparators stay billed to the grading principal
+  (an actor, in dollars), not the owner's account (sats); the owner's door
+  allows `equal` alone and no `check`, so an owner cannot make the server
+  pay for model calls.
+- The owner's door lists the server's whole active worker pool as
+  pseudonyms, so a member can grant from it; inviting a new worker to an
+  owner's type is still an admin's (`staff/invite`).
+- A member does not give verdicts through the door; the run that asked does
+  (`task/reply`'s `verdict`), or an admin.

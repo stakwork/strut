@@ -41,6 +41,7 @@
  * (`create table if not exists`): a file from before has none, so every
  * group in it is open.
  */
+import { randomBytes } from "node:crypto";
 import type { StatementSync } from "node:sqlite";
 import { opt, type Row, type TaskDb } from "./db.js";
 import type { AnswerSchema } from "./answer-schema.js";
@@ -95,6 +96,8 @@ import {
   type TestKind,
   type TestRecord,
   type TestRules,
+  type OwnerMember,
+  type OwnerRole,
 } from "./task-store.js";
 import type { LocalText } from "./tasks.js";
 
@@ -178,7 +181,8 @@ create table if not exists task_types (
   starter integer,
   retake integer,
   pick integer,
-  owner text
+  owner text,
+  public_runs integer
 ) strict;
 ${TASKS_TABLE("tasks")}
 
@@ -230,6 +234,22 @@ create table if not exists reviews (
 ) strict, without rowid;
 
 ${TASK_GROUP_STATUS_TABLE("task_group_status")}
+
+-- Owners' members (plans/task-owners.md): who acts for an owner, and how.
+create table if not exists owner_members (
+  owner text not null,
+  actor text not null,
+  role text not null check (role in ('admin', 'member')),
+  at integer not null,
+  by text,
+  primary key (owner, actor)
+) strict, without rowid;
+
+-- Values made once per store and kept (the owners' door's pseudonym salt).
+create table if not exists task_meta (
+  key text primary key,
+  value text not null
+) strict;
 `;
 
 /** Columns added to a table that has the rest: pay's (§8.1, #664, version 1
@@ -266,6 +286,7 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "pick", "integer"],
   ["task_types", "pay_unit", "text"],
   ["task_types", "owner", "text"],
+  ["task_types", "public_runs", "integer"],
   ["tasks", "payer", "text"],
 ];
 
@@ -295,6 +316,7 @@ create index if not exists reviews_rejected on reviews(worker) where verdict = '
 create index if not exists tasks_unlaunched on tasks(settled_at) where standing = 1 and status = 'settled' and launched_at is null;
 create index if not exists tasks_group on tasks(group_key, type) where group_key is not null;
 create index if not exists task_types_owner on task_types(owner) where owner is not null;
+create index if not exists owner_members_actor on owner_members(actor);
 create index if not exists task_group_status_key on task_group_status(type, group_key);
 create index if not exists task_group_status_unlaunched on task_group_status(at) where status = 'submitted' and launched_at is null;
 `;
@@ -360,13 +382,13 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, owner)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, owner, public_runs)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, pay_unit = excluded.pay_unit, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
-           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, owner = excluded.owner`,
+           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, owner = excluded.owner, public_runs = excluded.public_runs`,
       ),
       deleteType: p("delete from task_types where name = ?"),
       openOfType: p("select 1 from tasks where type = ? and status = 'open' limit 1"),
@@ -621,6 +643,12 @@ export class SqliteTaskStore implements TaskStore {
       ),
       reviewOf: p("select * from reviews where task = ? and worker = ?"),
       reviewsOf: p("select * from reviews where task in (select value from json_each(?))"),
+      members: p("select * from owner_members where owner = ? order by actor"),
+      membershipsOf: p("select * from owner_members where actor = ? order by owner"),
+      putMember: p("insert into owner_members (owner, actor, role, at, by) values (?, ?, ?, ?, ?) on conflict (owner, actor) do update set role = excluded.role, at = excluded.at, by = excluded.by"),
+      removeMember: p("delete from owner_members where owner = ? and actor = ?"),
+      salt: p("select value from task_meta where key = 'salt'"),
+      putSalt: p("insert or ignore into task_meta (key, value) values ('salt', ?)"),
       standingOther: p(
         `with p as (select json_extract(value, '$.worker') as worker, json_extract(value, '$.type') as type,
                            json_extract(value, '$.since') as since from json_each(?1))
@@ -687,6 +715,7 @@ export class SqliteTaskStore implements TaskStore {
         t.retake ? 1 : null,
         t.pick ? 1 : null,
         t.owner ?? null,
+        t.publicRuns ? 1 : null,
       );
       return typeOf(this.s.type.get(t.name) as Row);
     });
@@ -1305,6 +1334,28 @@ export class SqliteTaskStore implements TaskStore {
     return (this.s.reviewsOf.all(JSON.stringify(taskIds)) as Row[]).map(reviewOf);
   }
 
+  async members(owner: string): Promise<OwnerMember[]> {
+    return (this.s.members.all(owner) as Row[]).map(memberOf);
+  }
+
+  async membershipsOf(actor: string): Promise<OwnerMember[]> {
+    return (this.s.membershipsOf.all(actor) as Row[]).map(memberOf);
+  }
+
+  async putMember(m: OwnerMember): Promise<OwnerMember> {
+    this.s.putMember.run(m.owner, m.actor, m.role, m.at, m.by ?? null);
+    return { ...m };
+  }
+
+  async removeMember(owner: string, actor: string): Promise<boolean> {
+    return Number(this.s.removeMember.run(owner, actor).changes) === 1;
+  }
+
+  async salt(): Promise<string> {
+    this.s.putSalt.run(randomBytes(32).toString("hex"));
+    return (this.s.salt.get() as Row).value as string;
+  }
+
   /** Inside a transaction: an open instance (§7.1) or standing task (§5.7)
    *  whose lease is no longer live closes as `expired`, its open lease with
    *  it. Never heard by `onSettle`: no run waits on either. */
@@ -1341,6 +1392,12 @@ function localTextOf(raw: unknown): LocalText | undefined {
     }
   }
   return s;
+}
+
+function memberOf(r: Row): OwnerMember {
+  const m: OwnerMember = { owner: r.owner as string, actor: r.actor as string, role: r.role as OwnerRole, at: r.at as number };
+  if (r.by !== null && r.by !== undefined) m.by = r.by as string;
+  return m;
 }
 
 function typeOf(r: Row): TaskType {
@@ -1387,6 +1444,7 @@ function typeOf(r: Row): TaskType {
   if (by !== undefined) t.changedBy = by;
   const owner = opt<string>(r.owner);
   if (owner !== undefined) t.owner = owner;
+  if (opt<number>(r.public_runs)) t.publicRuns = true;
   return t;
 }
 

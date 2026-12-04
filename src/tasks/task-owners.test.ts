@@ -46,6 +46,8 @@ async function rigFor(impl: (typeof IMPLS)[number], dir: string): Promise<Rig> {
     random: () => 0.5,
     ledger: async () => rig.ledger,
     ledgerIfAny: async () => rig.ledger,
+    // The runs here are an admin's: who may make an owner's tasks is task-owner-access.test.ts's.
+    adminRun: async () => true,
   });
   return rig;
 }

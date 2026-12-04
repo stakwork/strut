@@ -141,6 +141,8 @@ export default defineStep({
       },
       {
         ...(ctx.control ? { control: ctx.control } : {}),
+        // On an owner's type, who the run is billed to must act for the owner.
+        ...(ctx.principal ? { principal: ctx.principal } : {}),
         resolveFiles: async (entries) => {
           if (!entries.length) return entries;
           const root = await taskFilesRoot({ runId: ctx.runId, ...(job ? { job } : {}), dataDir: ctx.services.dataDir, artifacts: ctx.services.artifacts });

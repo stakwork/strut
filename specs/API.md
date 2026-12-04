@@ -3282,6 +3282,9 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/owner-credit { owner, kind, sats, key?, why? }` | `POST /tasks/owners/:owner/credit` | `{ owner, entry, existing }` |
 | `staff/owner-deposit { owner, sats }` | `POST /tasks/owners/:owner/deposits` | the deposit invoice, `{ state: "pending", invoice, paymentHash, msat, owner, expires }` |
 | `staff/owner-deposit-read { owner, paymentHash }` | `GET /tasks/owners/:owner/deposits/:paymentHash` | `{ state, owner, deposit? }` |
+| `staff/owner-members { owner }` | `GET /tasks/owners/:owner/members` | `{ members }` |
+| `staff/set-owner-member { owner, actor, role }` | `PUT /tasks/owners/:owner/members/:actor` | `{ member }` |
+| `staff/remove-owner-member { owner, actor }` | `DELETE /tasks/owners/:owner/members/:actor` | `{ removed }` |
 | `staff/group-status { type, group, status, why? }` | `POST /tasks/groups/status` | the group as `staff/groups` lists it: its status `open`, `submitted` or `done`, every change kept with who and when |
 | `staff/tests { type?, retired? }` | `GET /tasks/tests` | `{ tests }` |
 | `staff/test { id }` | `GET /tasks/tests/:id` | `{ test, instances }` |
@@ -6644,6 +6647,44 @@ OPEN by default: any signed-in worker who is not suspended or banned takes
 its tasks with no grant from staff, and staff may make one invite-only
 ("Open task types" below).
 
+### An owner's steps — through an app's `step_run`
+
+An OWNER's door (`plans/task-owners.md`): an app opened by one of an
+owner's members. Like the worker's steps below, each decides from the page's
+viewer (the member), runs only as an app page's own call, is never kept as a
+run (`worker: true`), and must be in the app's `grants.steps`; the door is on
+that call's bag alone. Each takes the `owner` it acts for, and every call is
+refused (`refused: you do not act for <owner>`) unless the viewer is one of
+its members (`/tasks/owners/:owner/members`). Reads are the owner's alone;
+workers are pseudonyms (`w-` and 16 hex), one of their own on each owner's
+door, never an actor, a name or an address. Suspending and banning workers,
+payouts and the house's types stay an admin's.
+
+| Step | Config | Answers |
+| --- | --- | --- |
+| `owner/mine` | `{}` | `{ owners: [{ owner: OwnerView, role }] }`: the owners the viewer acts for |
+| `owner/account` | `{ owner, before?, limit? }` | `{ owner: OwnerView, entries }` |
+| `owner/deposit` | `{ owner, sats }` | a deposit invoice that credits the account once it settles |
+| `owner/deposit-read` | `{ owner, paymentHash }` | `{ state, owner, deposit? }` |
+| `owner/types` | `{ owner }` | `{ types }` |
+| `owner/save-type` | `{ owner, name, app, answer, …OwnerTypeInput }` | `{ type }`: saved whole as `<owner>/<name>` (a bare name is prefixed), owned by `owner`. `owner`, `starter`, `standing`, `round`, `onGroupSubmit` and `check` are refused; `app` is one of the shared worker apps (Tasks, and the apps the house's types are drawn by); graders and comparators are `equal`. A new paid type is invite-only; once a type exists, its pay and `open` are an admin's (`task/set-type`) |
+| `owner/tasks` | `{ owner, type?, status?, group?, review?, before?, limit? }` | `{ tasks }`: the owner's real tasks newest first, as `GET /tasks` answers them, workers as pseudonyms and no staff actor |
+| `owner/task` | `{ owner, id }` | `{ task }` |
+| `owner/file` | `{ owner, task, path }` | one of the task's files, as `staff/file` answers it |
+| `owner/report` | `{ owner, type?, days? }` | `{ types: TypeNumbers[] }` of the owner's types, workers as pseudonyms |
+| `owner/workers` | `{ owner }` | `{ workers: [{ worker, level, grants }] }`: the server's active workers, `grants` the owner's types each holds |
+| `owner/grant` | `{ owner, worker, type }` | `{ worker }`: grants a worker (a pseudonym) one of the owner's types |
+| `owner/revoke` | `{ owner, worker, type, why? }` | `{ worker }` |
+| `owner/members` | `{ owner }` | `{ members }` |
+| `owner/set-member` | `{ owner, actor, role }` | `{ member }`: the owner's admins alone |
+| `owner/remove-member` | `{ owner, actor }` | `{ removed }`: the owner's admins alone, never themself |
+
+On an owner's type a `human` step's task is made only for a run whose
+principal is one of the owner's members, or an admin's (a page's turn of an
+admin, a launch with the key, an automation); a paid public run, only when
+the type has `publicRuns`. Otherwise it fails `refused:` before anything is
+set aside.
+
 ### The worker's steps — through an app's `step_run`
 
 The worker is ALWAYS the page's viewer (the connection's actor): no step
@@ -6815,6 +6856,9 @@ server whose task store is its host's (which answers none of them).
 | `PUT /tasks/owners/:owner` | → `{ owner: OwnerView }`: opens the owner's account, empty (an owner is 1–64 lowercase letters, digits, `.`, `_`, `-`); one already open answers as it stands. A type's `owner` must name an open account |
 | `GET /tasks/owners/:owner?before=&limit=` | `{ owner: OwnerView, entries: AccountEntry[] }`: its entries newest first, 50 a page (`before` an entry's `seq`): `deposit`, `adjustment`, `hold` (a task's pay set aside), `release`, `charge` (an answer's pay, or an adjustment's; `shortMsat` what the account could not cover, the house's), `refund` (a charge given back by a take-back). `404 unknown_owner` |
 | `POST /tasks/owners/:owner/credit` | `{ kind, sats, key?, why? }` → `{ owner, entry, existing }`: money by hand — `deposit` (sats above 0) for money that came some other way than Lightning, or `adjustment` (sats + or −, with `why`) for a correction; a − never takes more than is free (`409 insufficient_funds`). The same `key` writes once. Nothing moves in the wallet |
+| `GET /tasks/owners/:owner/members` | `{ members: OwnerMember[] }`: who acts for the owner (`{ owner, actor, role, at, by? }`, `role` `admin` — also changes who acts for it on the owner's door — or `member`). A member's runs make tasks of the owner's types (with an admin's); the owner's door (`owner/*`) answers its members for that owner alone |
+| `PUT /tasks/owners/:owner/members/:actor` | `{ role }` → `{ member }`: adds the actor, or changes its role |
+| `DELETE /tasks/owners/:owner/members/:actor` | → `{ removed }` |
 | `POST /tasks/owners/:owner/deposits` | `{ sats }` → a deposit invoice (`POST /earnings/deposit`'s answer, with `owner`): once it settles, the wallet's `deposits` row and the owner's `deposit` entry are written in one transaction. Read with `GET /tasks/owners/:owner/deposits/:paymentHash` (`404 unknown_owner` for another owner's) |
 | `POST /tasks/groups/review` | `{ group, type?, verdict, why?, adjustment?, adjustmentWhy?, key? }` → `{ reviewed, more, adjustments? }`: the verdict ("Review" below) on every answer in the group (of `type`, when given) that has none yet, one review each, oldest first; a verdict given stays. A rejection says `why`. At most 1,000 tasks a call: `more` when there may be others. With `ok`, `adjustment` (`{ percent }` 1–1000 of the pay of the answers this call marks, or `{ sats }` once per worker) pays each worker an adjustment (kind `bonus`) at once, `adjustmentWhy` its note for staff; a group of several types needs `type`. |
 | `POST /tasks/groups/status` | `{ type, group, status, why? }` → `TaskGroup`: the group's status, `open`, `submitted` or `done`, with `why` if given; every change is kept with who set it and when, and the newest is the status. A mark: no task, reply or review is refused for a done group (a worker's or a run's change of its status is, `group_done`). A move into `submitted` launches the type's `onGroupSubmit`, as a worker's or a run's does. `400 bad_request` for another status, `404 unknown_group` for a group with no task of `type` |
@@ -6841,6 +6885,7 @@ server whose task store is its host's (which answers none of them).
   // "standing": { "workflow": "…" }  — absent, as here: a human step makes its tasks (see "Standing task types")
   // "round": { "workflow": "…" }     — a ROUND type: that workflow's runs make its tasks, one for each item (Send a round)
   // "onGroupSubmit": { "workflow": "…" } — launched detached, input { type, group, status: "submitted", by, at }, whenever a group of this type moves into submitted
+  "publicRuns": true, // an owner's type a PAID public run may ask too, out of the run's own credit; absent: only its owner's members' runs and admins' make its tasks
   "owner": "acme", // who pays for its tasks (plans/task-owners.md): each task's pay × the most answers it may ask is set aside from this owner's account when it is made (refused `insufficient_funds` when the account is short; with `limits.budgetSats`, the budget is checked in the same step), charged as answers are booked, released when not needed; absent: the house's wallet
   "changedAt": 1762948800000, "changedBy": "admin-1"
 }
