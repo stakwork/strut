@@ -134,7 +134,7 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
             { name: "label-photo", title: "Label photos", app: "strut/tasks", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
             { name: "spam-check", title: "Spam check", app: "strut/tasks", payMsat: 5_000, qualifying: false, standing: true },
             // Drawn by another app: its groups open there.
-            { name: "page-photo", title: "Scan book", app: "book-scanner", payMsat: 50_000, qualifying: false, standing: true },
+            { name: "page-photo", title: "Scan book", app: "book-scanner", payMsat: 50_000, payUnit: "page", qualifying: false, standing: true },
           ],
           balance: { heldMsat: 120_000, withdrawableMsat: 1_850_000, totalMsat: 1_970_000, nextReleaseAt: 1790000000000 + 3_600_000 },
           pendingMsat: 30_000,

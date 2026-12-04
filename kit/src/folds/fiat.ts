@@ -23,9 +23,10 @@ export function fiatText(amount: number, currency?: string, locale?: string): st
   }
 }
 
-/** msat as sats with its fiat beside it: `50 sats (≈ $0.03)`; the sats alone
- *  when the rate has no figure for `currency`. */
-export function satsWithFiat(msat: number, rate: FiatRate | undefined, f: Formats, currency?: string): string {
+/** msat as sats with its fiat beside it: `50 sats (≈ $0.03)`, or with a unit
+ *  `50 sats / page (≈ $0.03)`; the sats alone when the rate has no figure for `currency`. */
+export function satsWithFiat(msat: number, rate: FiatRate | undefined, f: Formats, currency?: string, unit?: string): string {
+  const base = unit ? `${f.sats(msat)} / ${unit}` : f.sats(msat);
   const value = fiatOfMsat(msat, rate, currency);
-  return value === undefined ? f.sats(msat) : `${f.sats(msat)} (≈ ${fiatText(value, currency, f.locale)})`;
+  return value === undefined ? base : `${base} (≈ ${fiatText(value, currency, f.locale)})`;
 }

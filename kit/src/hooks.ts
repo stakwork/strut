@@ -906,6 +906,8 @@ export interface WorkerTask {
    *  when this task was taken, locked — a later change of pay never reaches
    *  it. 0: unpaid. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
   /** `ok`: the answer earns `payMsat` only once it is marked OK (by staff,
    *  or by the workflow that asked); one sent back earns nothing. Absent:
    *  it earns as it is sent. */
@@ -928,6 +930,8 @@ export interface OpenTask {
   show: unknown;
   /** What an answer earns were it taken now, msat; 0: unpaid. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
 }
 
 /** A worker's current test phase for a task type (`task/me`). */
@@ -1028,6 +1032,8 @@ export interface WorkerType {
   app: string;
   /** What an answer earns now, msat; 0 when unpaid. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
   /** Every task they get of it is a test until they qualify, so tasks
    *  arrive at once. A flag, never a score. */
   qualifying: boolean;

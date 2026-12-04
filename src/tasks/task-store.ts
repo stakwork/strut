@@ -232,6 +232,9 @@ export interface TaskType {
   /** What one accepted answer earns, in sats to the msat (§8.1); absent:
    *  unpaid. Stamped on a lease when it is taken. */
   paySats?: number;
+  /** What one payout is for, shown beside pay on worker cards (e.g. "page",
+   *  "photo", "item"); absent: default ("answer"). String or `{ en, es }` map. */
+  payUnit?: LocalText;
   /** How long an earning waits before it can be withdrawn, in hours. */
   holdHours: number;
   /** When an answer earns (`PAY_ON`): `"ok"`, only once a verdict says

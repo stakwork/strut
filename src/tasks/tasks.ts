@@ -230,6 +230,7 @@ export function plainText(v: LocalText | undefined): string | undefined {
 
 /** The most characters a type's `title` takes (each language's, in a map). */
 export const TYPE_TITLE_MAX = 80;
+export const PAY_UNIT_MAX = 40;
 const ACTOR_MAX = 512;
 const TEXT_MAX = 2000;
 
@@ -402,6 +403,10 @@ export interface TaskTypeInput {
   /** What one accepted answer earns, in sats to the msat (§8.1), at most
    *  `PAY_SATS_MAX`; absent or 0: unpaid. */
   paySats?: number;
+  /** What one payout is for (e.g. "page", "photo", "item"), at most
+   *  `PAY_UNIT_MAX` characters; a string or `{ en, es }` map. Empty or null:
+   *  default ("answer"). */
+  payUnit?: LocalText | null;
   /** How long an earning waits before it can be withdrawn: hours from 0 to
    *  720, 0 (none) by default. */
   holdHours?: number;
@@ -490,6 +495,8 @@ export interface WorkerTask {
   /** What an answer earns, msat: the type's pay when the lease was taken,
    *  locked (§8.1). 0: unpaid. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
   /** `ok`: the answer earns `payMsat` only once a verdict says ok (the
    *  type's `payOn`), as it is told when sent. Absent: as it is answered. */
   payOn?: "ok";
@@ -510,6 +517,8 @@ export interface OpenTask {
   show: unknown;
   /** The type's pay now, msat; 0: unpaid. Locked when the task is taken. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
 }
 
 /** Feedback returned on `task/submit` for a practice test. */
@@ -579,6 +588,8 @@ export interface WorkerTypeView {
   title?: LocalText;
   app: string;
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
   qualifying: boolean;
   /** Current test phase for this type: `practicing`, `qualifying`, `waiting`, or `qualified`. */
   phase: TestPhase;
@@ -841,6 +852,7 @@ export interface TypeNumbers {
   enabled: boolean;
   open: boolean;
   paySats?: number;
+  payUnit?: LocalText;
   limits?: LimitRule;
   /** Answers' pay and extra pay, in all. */
   spentSats: number;
@@ -1647,6 +1659,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       expires: l.expires,
       answer: kind?.answer ?? ({ type: "object", properties: {} } as AnswerSchema),
       payMsat: l.payMsat ?? 0,
+      ...(kind?.payUnit ? { payUnit: kind.payUnit } : {}),
       ...(l.payMsat && kind?.payOn === "ok" ? { payOn: "ok" as const } : {}),
       ...(kind?.attachments ? { attachments: kind.attachments } : {}),
       ...(test?.kind === "practice" ? { practice: true as const } : {}),
@@ -2312,6 +2325,7 @@ export function createTasks(deps: TasksDeps): TasksService {
           ...(k.title ? { title: k.title } : {}),
           app: k.app,
           payMsat: payMsatOf(k) ?? 0,
+          ...(k.payUnit ? { payUnit: k.payUnit } : {}),
           qualifying: o2.phase !== "qualified",
           phase: o2.phase,
           ...(practice ? { practice } : {}),
@@ -2383,8 +2397,12 @@ export function createTasks(deps: TasksDeps): TasksService {
       );
       const open = await s.tasks.openFor({ worker: w.actor, types: kinds.map((k) => k.name), now: now(), limit: OPEN_TASKS_MAX + 1 });
       const pay = new Map(kinds.map((k) => [k.name, payMsatOf(k) ?? 0]));
+      const units = new Map(kinds.filter((k) => k.payUnit).map((k) => [k.name, k.payUnit!]));
       return {
-        tasks: open.slice(0, OPEN_TASKS_MAX).map((t) => ({ task: t.id, type: t.type, show: t.show, payMsat: pay.get(t.type) ?? 0 })),
+        tasks: open.slice(0, OPEN_TASKS_MAX).map((t) => {
+          const payUnit = units.get(t.type);
+          return { task: t.id, type: t.type, show: t.show, payMsat: pay.get(t.type) ?? 0, ...(payUnit ? { payUnit } : {}) };
+        }),
         ...(open.length > OPEN_TASKS_MAX ? { more: true as const } : {}),
       };
     },
@@ -2538,6 +2556,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (input.retake !== undefined && typeof input.retake !== "boolean") throw new TaskError("bad_request", "retake is true or false");
       if (input.pick !== undefined && typeof input.pick !== "boolean") throw new TaskError("bad_request", "pick is true or false");
       const paySats = payOk(input.paySats);
+      const payUnit = payUnitOk(input.payUnit);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
       const limits = limitsOk(input.limits);
@@ -2575,6 +2594,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(retake ? { retake } : {}),
         ...(pick ? { pick } : {}),
         ...(paySats ? { paySats } : {}),
+        ...(payUnit ? { payUnit } : {}),
         holdHours,
         ...(payOn === "ok" ? { payOn } : {}),
         ...(limits ? { limits } : {}),
@@ -2728,6 +2748,7 @@ export function createTasks(deps: TasksDeps): TasksService {
           enabled: k.enabled,
           open: k.open,
           ...(k.paySats ? { paySats: k.paySats } : {}),
+          ...(k.payUnit ? { payUnit: k.payUnit } : {}),
           ...(k.limits ? { limits: k.limits } : {}),
           spentSats: sats(ofAll.reduce((n, r) => n + r.payMsat, 0) + extra.filter((x) => x.type === k.name).reduce((n, x) => n + x.msat, 0)),
           bonusSats: sats(extra.filter((x) => x.type === k.name && x.kind === "bonus").reduce((n, x) => n + x.msat, 0)),
@@ -3649,26 +3670,39 @@ function testKindOk(v: unknown): TestKind {
   return v as TestKind;
 }
 
-/** A type's title, trimmed: a string, or a map of language → string (each
- *  at most `TYPE_TITLE_MAX`); undefined for none. */
-function titleOk(v: unknown): LocalText | undefined {
+/** A short localized label (`title`, `payUnit`), trimmed with collapsed
+ *  whitespace: a string, or a map of language → string (each at most `max`);
+ *  undefined for none. */
+function localLabelOk(field: string, v: unknown, max: number, hint: string): LocalText | undefined {
   if (v === undefined || v === null) return undefined;
   const one = (x: unknown): string | undefined => {
-    if (typeof x !== "string") throw new TaskError("bad_request", "title is what workers call the type, in words: a string, or { en, es } texts");
+    if (typeof x !== "string") throw new TaskError("bad_request", `${field} is ${hint}: a string, or { en, es } texts`);
     const t = x.trim().replace(/\s+/g, " ");
-    if (t.length > TYPE_TITLE_MAX) throw new TaskError("bad_request", `title is at most ${TYPE_TITLE_MAX} characters`);
+    if (t.length > max) throw new TaskError("bad_request", `${field} is at most ${max} characters`);
     return t || undefined;
   };
   if (typeof v === "object" && !Array.isArray(v)) {
     const out: Record<string, string> = {};
     for (const [k, x] of Object.entries(v)) {
-      if (!/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/.test(k)) throw new TaskError("bad_request", `title's languages are codes like "en" and "es", not ${JSON.stringify(k)}`);
+      if (!/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/.test(k)) throw new TaskError("bad_request", `${field}'s languages are codes like "en" and "es", not ${JSON.stringify(k)}`);
       const t = one(x);
       if (t) out[k] = t;
     }
     return Object.keys(out).length ? out : undefined;
   }
   return one(v);
+}
+
+/** A type's title, trimmed: a string, or a map of language → string (each
+ *  at most `TYPE_TITLE_MAX`); undefined for none. */
+function titleOk(v: unknown): LocalText | undefined {
+  return localLabelOk("title", v, TYPE_TITLE_MAX, "what workers call the type, in words");
+}
+
+/** A type's pay unit, trimmed: a string, or a map of language → string (each
+ *  at most `PAY_UNIT_MAX`); undefined for none. */
+function payUnitOk(v: unknown): LocalText | undefined {
+  return localLabelOk("payUnit", v, PAY_UNIT_MAX, 'what one payout is for (e.g. "page", "photo", "item")');
 }
 
 /** When a type's paid answer earns (`PAY_ON`): `answer` when left out. */
