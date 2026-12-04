@@ -204,9 +204,17 @@ describe("a run's programs start through its own StartProgram", () => {
       input: z.any(),
       steps: [step("work", "acp/prompt", { agent: `${NOWHERE} --acp`, cwd: dir, prompt: "hi", mode: "auto", env: { KEY: "v" } })],
     });
-    const res = await runWorkflow(wf, {}, registry, { services: { dataDir: dir, sandboxFor: standIn(start, [dir]).sandboxFor } });
+    // In a sandbox the agent's model calls go through a gateway grant
+    // (plans/agent-containers.md §6): its variables beside the step's own.
+    const revoked: string[] = [];
+    const llm = {
+      grant: async () => ({ id: "g1", env: { ANTHROPIC_API_KEY: "vk" }, expiresAt: "2099-01-01T00:00:00Z" }),
+      revoke: async (id: string) => void revoked.push(id),
+    };
+    const res = await runWorkflow(wf, {}, registry, { services: { dataDir: dir, llm, sandboxFor: standIn(start, [dir]).sandboxFor } });
     assert.equal(res.status, "success", JSON.stringify(res.error));
     assert.equal((res.output as { text: string }).text, `hello from ${NOWHERE} with KEY=v`);
-    assert.deepEqual(started, [{ cmd: NOWHERE, args: ["--acp"], cwd: dir, env: { KEY: "v" }, stdin: true }]);
+    assert.deepEqual(started, [{ cmd: NOWHERE, args: ["--acp"], cwd: dir, env: { KEY: "v", ANTHROPIC_API_KEY: "vk" }, stdin: true }]);
+    assert.deepEqual(revoked, ["g1"]);
   });
 });
