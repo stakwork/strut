@@ -4,7 +4,7 @@
 > (stakwork/strut#947), 2, the launcher module, the link rule and container
 > mode in process (stakwork/strut#952, stakwork/strut#955,
 > stakwork/strut#958), 3, the ACP agent in the sandbox (stakwork/strut#1064),
-> 6, strut's tools
+> 4, custom steps in the sandbox, 6, strut's tools
 > over MCP (stakwork/strut#949), and 8, any agent turn on an ACP agent
 > (stakwork/strut#951); the rest is not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
@@ -571,6 +571,28 @@ defineStep } from "strut"`, `ctx.services`), and no ask (Decided 18).
   So a run's first custom step waits about 0.75 s today, the sandbox's
   start included. That is what an app's button waits when its call
   reaches a custom step (§10).
+- **Built (2026-12-04),** with these differences (docs/engine.md "Custom
+  steps in the sandbox"):
+  - **strut hands the runner its code** (`node -e`) instead of a
+    `build/step-runner.js` in the image, so the runner always speaks the
+    protocol of the strut talking to it, whatever image the sandbox runs (a
+    laptop's strut against the `stable` image). It takes tsx, zod and
+    `src/yaml.ts` from strut's image.
+  - **The small `strut`** has `dumpYaml` and `loadYaml` too: a lab step
+    imports `dumpYaml` (stakgraph `mcp/src/lab/pod-setup/steps/finish.ts`).
+  - **The definition is read when the registry is built**, in a throwaway
+    sandbox, for every file it hasn't met, not in the run's sandbox at a
+    create or an edit. One path for a boot, a publish, `POST /steps` and a
+    pinned version.
+  - **It is kept by hash in `<dataDir>/steps/_definitions/`**, not with the
+    step's version in the workspace: it is derived and read again when
+    missing, so no schema entry.
+  - **The graph's reads** are `graph.reader`'s. A run's files are its own
+    run's alone. `after.when` doesn't cross: a stand-in's `after` waits
+    for every pending proposal of its step.
+  - Measured: Node, tsx, the small `strut` and a step imported in strut's
+    image, 0.19 s; a `meta/run-step` of a custom step on a busy Mac, its
+    sandbox and runner included, 0.56 to 0.67 s.
 
 ## 6. Which login a turn uses
 
@@ -908,6 +930,8 @@ built and stays unused by strut.
 10. A package's steps (§5): in strut's process on an admin's yes, as
     proposed, or in the sandbox like every other custom step? The second
     is one rule, and needs the list of §5 to cover what packages call.
+    *Built as proposed (2026-12-04)*: in strut's process, behind their
+    fence.
 11. A git token (§4): keep it in strut, with git asking strut for the
     credential, the "credential by NAME" piece docs/security.md names as
     later?
@@ -966,6 +990,10 @@ isn't protected before it.
    src/graph/strut-schemas.ts and a conformance case, as any new
    workspace field), the list of calls that cross. The runner is tested
    offline as a local child. Docs: `docs/engine.md`, `docs/builder.md`.
+   **Built** (2026-12-04), with the differences in §5: the runner's code
+   from strut, the definition kept by hash in the data folder (no schema
+   entry). Also: the cassette leaves `sandboxFor` alone, which a cassette
+   run in container mode broke.
 5. **The launcher container.** Its entry point, the Unix socket protocol,
    the compose service and network (no metadata address, no traffic
    between sandboxes), `STRUT_API_KEY` required. Docs: `docs/running.md`,

@@ -237,6 +237,7 @@ import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposal
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
+import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
@@ -1847,9 +1848,13 @@ export async function createStrut<TServices = unknown>(
   // launcher in this process (`sandboxFor`, the runner's rule). No sandbox
   // is made before the sweep of what a dead process left is done.
   let sandboxFor: SandboxFor | undefined;
+  // A custom step's code runs there too (src/step-runner.ts): the registry
+  // holds a stand-in for each, built from its definition, read in a sandbox.
+  let sandboxedCustomSteps: SandboxedSteps | undefined;
   if (programsIn === "docker") {
     const { createLauncher } = await import("./agent-launcher/launcher.js");
-    const settings = launcherSettings(dataDir);
+    // The custom steps folder a sandbox mounts is the one the registry loads.
+    const settings = { ...launcherSettings(dataDir), stepsDir: resolve(await workspace.materializeCustomSteps()) };
     await mkdir(settings.stepsDir, { recursive: true }); // Docker mounts only what exists
     const launcher = createLauncher(settings);
     const swept = launcher.sweep().then(
@@ -1857,6 +1862,7 @@ export async function createStrut<TServices = unknown>(
       (err: unknown) => console.error("[sandbox] the sweep of what a dead process left failed:", err),
     );
     sandboxFor = sandboxRule(launcher, settings, { ready: swept });
+    sandboxedCustomSteps = sandboxedSteps({ sandboxFor, cacheDir: join(dataDir, "steps", "_definitions") });
   }
   const services = {
     ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
@@ -2656,7 +2662,11 @@ export async function createStrut<TServices = unknown>(
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
   const workspaceRegistry = async () =>
-    buildRegistry(await workspace.materializeCustomSteps(), { loadVersion: loadStepVersion, fences: await workspaceFences(workspace) });
+    buildRegistry(await workspace.materializeCustomSteps(), {
+      loadVersion: loadStepVersion,
+      fences: await workspaceFences(workspace),
+      ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
+    });
   async function rebuildRegistry(): Promise<void> {
     if (registryWasInjected) return; // consumer owns the registry
     const bundle = await workspaceRegistry();

@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { buildAuthoringCapability } from "../authoring.js";
-import { fileArtifactsCapability, shellCapability } from "../capabilities.js";
+import { fileArtifactsCapability, httpCapability, shellCapability } from "../capabilities.js";
 import { defineStep, flow, step, type StepRegistry } from "../core.js";
 import { jobRoot } from "../jobs.js";
 import { runWorkflow } from "../runner.js";
@@ -36,6 +36,9 @@ import { createLauncher, type Launcher } from "./launcher.js";
 import { launcherSettings, sandboxRule } from "./runs.js";
 import { agentsVolumeName, homeVolume, sandboxName, type LauncherSettings } from "./shape.js";
 import { createTurnDoors, sandboxListenBase } from "../turn-doors.js";
+import { FileWorkspaceStore } from "../workspace.js";
+import { buildRegistry } from "../steps/registry.js";
+import { sandboxedSteps } from "../step-runner.js";
 import { networkInterfaces } from "node:os";
 
 const live = process.env["STRUT_TEST_DOCKER"] === "1";
@@ -369,6 +372,63 @@ rl.on("line", async (line) => {
       assert.ok(await gone(sandboxName(res.runId)));
     } finally {
       door.close();
+    }
+  });
+
+  it("a custom step: written, run, edited and run again with no ask, its code in each run's sandbox as the sandbox's user; its http call recorded by a cassette", async () => {
+    // strut's side of the wire: a page only this machine serves.
+    const page = http.createServer((_req, res) => res.end("the page"));
+    await new Promise<void>((r) => page.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(page.address() as { port: number }).port}/page`;
+    // The workspace's custom steps folder is the one every sandbox mounts.
+    const workspace = new FileWorkspaceStore(settings.dataDir);
+    assert.equal(await workspace.materializeCustomSteps(), settings.stepsDir);
+    const sandboxed = sandboxedSteps({ sandboxFor: services["sandboxFor"] as never, cacheDir: join(settings.dataDir, "steps", "_definitions") });
+    const getRegistry = async () => (await buildRegistry(await workspace.materializeCustomSteps(), { sandboxed })).registry;
+    const bag: Record<string, unknown> = { ...services, http: httpCapability() };
+    const authoring = buildAuthoringCapability({ workspace, store: new MemoryRunStore(), getRegistry, services: bag, dataDir: settings.dataDir });
+    bag["authoring"] = authoring;
+    const code = (says: string) => `import { z, defineStep, dumpYaml } from "strut";
+
+export default defineStep({
+  type: "live/probe",
+  description: "Where it runs.",
+  input: z.object({ url: z.string() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    const page = await ctx.services.http(cfg.url);
+    let refused = "";
+    try { await ctx.services.secrets.forPrincipal("pk:someone"); } catch (e: any) { refused = e.message; }
+    return { says: "${says}", uid: process.getuid?.(), cwd: process.cwd(), body: page.body, refused, yaml: dumpYaml({ b: 2 }) };
+  },
+});
+`;
+    try {
+      let t = performance.now();
+      const made = (await authoring.createStep("live/probe", code("one"))) as Record<string, unknown>;
+      const create = performance.now() - t;
+      assert.equal(made["ok"], true, JSON.stringify(made));
+      t = performance.now();
+      const first = await authoring.runStep("live/probe", { config: { url }, cassette: "record" });
+      const run = performance.now() - t;
+      assert.equal(first.status, "success", JSON.stringify(first.error));
+      const out = first.output as Record<string, unknown>;
+      assert.deepEqual([out["says"], out["uid"], out["cwd"], out["body"], out["yaml"]], ["one", 1000, join(settings.dataDir, "artifacts", first.runId), "the page", "b: 2\n"]);
+      assert.match(String(out["refused"]), /secrets\.forPrincipal is not one a custom step reaches/);
+      assert.equal(first.recorded, 1, "the http call went home, through the cassette");
+      assert.ok(await gone(sandboxName(first.runId)));
+
+      const edited = (await authoring.editStep("live/probe", { edits: [{ old: '"one"', new: '"two"' }] } as never)) as Record<string, unknown>;
+      assert.equal(edited["ok"], true, JSON.stringify(edited));
+      const second = await authoring.runStep("live/probe", { config: { url } });
+      assert.equal(second.status, "success", JSON.stringify(second.error));
+      assert.equal((second.output as Record<string, unknown>)["says"], "two", "the edit runs at once");
+
+      const broken = (await authoring.editStep("live/probe", { edits: [{ old: "export default", new: "throw new Error('not today'); export default" }] } as never)) as Record<string, unknown>;
+      assert.match(String(broken["error"]), /failed to load: .*not today/, "its import error, read in a sandbox");
+      console.log(`[runs live] a custom step: create (its definition read in a throwaway sandbox) ${Math.round(create)} ms; a run of it (sandbox, runner, the step, removal) ${Math.round(run)} ms`);
+    } finally {
+      page.close();
     }
   });
 });
