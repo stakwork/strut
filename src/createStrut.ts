@@ -2142,6 +2142,7 @@ export async function createStrut<TServices = unknown>(
           file: hostTasks.file.bind(hostTasks),
           me: hostTasks.me.bind(hostTasks),
           ...(typeof hostTasks.history === "function" ? { history: hostTasks.history.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.openFor === "function" ? { openFor: hostTasks.openFor.bind(hostTasks) } : {}),
           ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
         })
       : undefined;

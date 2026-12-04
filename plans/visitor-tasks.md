@@ -247,7 +247,8 @@ Defaults, each the simplest that works. Evan rules.
   with).
 - Private details (an address, a door code): the instructions are shown to
   every worker handed the task.
-- Workers picking from a list of tasks, and tasks by place.
+- Tasks by place. (Workers picking from a list of tasks was left out here
+  and built after the first use, below.)
 - A price and a cap in sats.
 - A creator app strut ships, as it ships Tasks, that draws every kind's
   form from its `input:` block. An app grants workflows by name today.
@@ -263,6 +264,18 @@ again"): on, a worker is handed a task again after passing on it or letting
 it run out, never one they answered. The errand template's type is saved
 with it. The other rule that showed up there, one task in hand at a time,
 is unchanged.
+
+The same day two different errands waited there, a poster to hang and a
+menu to photograph, and the worker app could show neither by name: a
+worker was handed the older one and reached the other only by answering or
+passing on the first. Evan: "why cant we just list the names of the errands
+there and the user can just choose?" A task type now has `pick`
+(docs/tasks.md, "Picking a task"): on, a worker's page lists the open
+tasks they could take, with what each asks (`task/list`), and takes the
+one they choose (`task/next { task }`), under the same checks as any take.
+Off by default, and never with tests: a type whose workers are handed the
+next task keeps its tasks unseen. The errand type's setting and the worker
+app's list of errands are box content, made once this is on the box.
 
 ## Built differently
 

@@ -223,6 +223,12 @@ export interface TaskType {
    *  a task a worker had is never theirs again, so what one worker gives up
    *  goes to another. */
   retake?: boolean;
+  /** Its workers PICK their task: a worker reads every open task of it they
+   *  could take (`openFor`, `task/list`) and takes the one they choose
+   *  (`take`'s `task`), under `take`'s guard. Absent: a worker is handed the
+   *  next task and sees no other. Never on a type with `tests`: a test is
+   *  served in place of a task, and a list would show which are not. */
+  pick?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1); absent:
    *  unpaid. Stamped on a lease when it is taken. */
   paySats?: number;
@@ -703,8 +709,13 @@ export interface TaskStore {
   /** Rule 2, one guarded write: the oldest open task, not past due, of one
    *  of `types` (and enabled), that `worker` never held and nobody holds
    *  now, while `worker` holds no live lease — leased to them as `id`.
-   *  Undefined when there is none. */
-  take(o: { worker: string; types: string[]; id: string; now: number }): Promise<Lease | undefined>;
+   *  Undefined when there is none. With `task`, that task alone, under the
+   *  same guard: the one a worker picked (`openFor`). */
+  take(o: { worker: string; types: string[]; id: string; now: number; task?: string }): Promise<Lease | undefined>;
+  /** The tasks `take` could hand `worker` were they holding nothing, in the
+   *  order it would, at most `limit`: what a worker picks from (`task/list`,
+   *  a type saved `pick`). `waitingFor` counts the same tasks. */
+  openFor(o: { worker: string; types: string[]; now: number; limit: number }): Promise<TaskRecord[]>;
   /** What `take` could hand `worker`, counted by type: the open tasks, not
    *  past due, of `types` (enabled) that they never held and that want
    *  another answer — whatever they hold now. A type with none is left out.
@@ -1085,23 +1096,33 @@ export class MemoryTaskStore implements TaskStore {
     return undefined;
   }
 
-  /** Rule 2's guard: the oldest task `worker` may take now, never an instance. */
-  private takeable(o: { worker: string; types: string[]; now: number }): TaskRecord | undefined {
+  /** Rule 2's guard: the oldest task `worker` may take now (or `task`,
+   *  when it is one they may), never an instance. */
+  private takeable(o: { worker: string; types: string[]; now: number; task?: string }): TaskRecord | undefined {
     const leases = [...this.leases.values()];
     if (leases.some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
-    // The ones they never had first, oldest first; then, of a `retake`
-    // type, the ones they let go, the one let go longest ago first.
+    const open = this.handOut_(o, leases);
+    return o.task === undefined ? open[0] : open.find((t) => t.id === o.task);
+  }
+
+  /** `open_` in the order tasks are handed out: the ones they never had
+   *  first, oldest first; then, of a `retake` type, the ones they let go,
+   *  the one let go longest ago first. */
+  private handOut_(o: { worker: string; types: string[]; now: number }, leases: Lease[]): TaskRecord[] {
     const letGo = (t: TaskRecord): number | undefined => {
       const l = leases.find((x) => x.task === t.id && x.worker === o.worker);
       return l ? (l.closed ?? l.expires) : undefined;
     };
-    const open = [...this.open_(o, leases)].sort((a, b) => {
+    return [...this.open_(o, leases)].sort((a, b) => {
       const x = letGo(a);
       const y = letGo(b);
       if (x === undefined || y === undefined) return x === y ? a.seq - b.seq : x === undefined ? -1 : 1;
       return x - y || a.seq - b.seq;
     });
-    return open[0];
+  }
+
+  async openFor(o: { worker: string; types: string[]; now: number; limit: number }): Promise<TaskRecord[]> {
+    return this.handOut_(o, [...this.leases.values()]).slice(0, o.limit).map(clone);
   }
 
   /** The tasks `take` could hand `worker` were they holding nothing, oldest first. */
@@ -1127,7 +1148,7 @@ export class MemoryTaskStore implements TaskStore {
     return out;
   }
 
-  async take(o: { worker: string; types: string[]; id: string; now: number }): Promise<Lease | undefined> {
+  async take(o: { worker: string; types: string[]; id: string; now: number; task?: string }): Promise<Lease | undefined> {
     const t = this.takeable(o);
     if (!t) return undefined;
     // A `retake` type's task taken again: the new lease takes the dead one's place.

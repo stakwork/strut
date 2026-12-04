@@ -849,7 +849,8 @@ export function useGraphChanges(types: readonly string[] | undefined, opts: UseG
 // worker is always the page's viewer — the steps read it from the session,
 // never from the page. Grant `task/next`, `task/submit`, `task/skip`,
 // `task/file` and `task/me` in app.yaml's `grants.steps` (`task/history` for
-// a list of what they did, `task/withdraw` to take their earnings out).
+// a list of what they did, `task/withdraw` to take their earnings out,
+// `task/list` for a list of tasks they pick from).
 
 /** The worker's steps. */
 export const TASK_STEPS = {
@@ -860,6 +861,7 @@ export const TASK_STEPS = {
   me: "task/me",
   history: "task/history",
   withdraw: "task/withdraw",
+  list: "task/list",
 } as const;
 
 /** The token a worker's invite link opened the app with (its tool input's
@@ -874,6 +876,8 @@ function useInvite(): string | undefined {
 const WORKER_QUERY_KEY = ["strut", "task", "me"] as const;
 /** `useTaskHistory()`'s: read again with it. */
 const HISTORY_QUERY_KEY = ["strut", "task", "history"] as const;
+/** `useOpenTasks()`'s: read again with it. */
+const OPEN_QUERY_KEY = ["strut", "task", "list"] as const;
 
 /** How long `useTask` holds one `task/next`: the server's most. */
 export const TASK_WAIT_S = 25;
@@ -913,6 +917,17 @@ export interface WorkerTask {
   /** True when this task is an unpaid, repeatable practice test. Never set
    *  for hidden check tests or real tasks. */
   practice?: true;
+}
+
+/** One task the viewer may pick (`task/list`, `useOpenTasks`). */
+export interface OpenTask {
+  /** The task's id: `useTask(type, { task })` takes it. */
+  task: string;
+  type: string;
+  /** What the task asks, as `useTask().task.show` would be. */
+  show: unknown;
+  /** What an answer earns were it taken now, msat; 0: unpaid. */
+  payMsat: number;
 }
 
 /** A worker's current test phase for a task type (`task/me`). */
@@ -1149,7 +1164,7 @@ export interface WorkerInfo {
  *  `lease_expired`, …), or undefined. */
 export function taskErrorCode(err: unknown): string | undefined {
   const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|type_disabled|bad_answer|bad_request|not_listed|no_file)\b:/.exec(message)?.[1];
+  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|unknown_task|type_disabled|bad_answer|bad_request|not_listed|no_file)\b:/.exec(message)?.[1];
 }
 
 /** Refusals after which the task in hand is no longer the worker's. */
@@ -1186,6 +1201,12 @@ export interface UseTaskOptions {
   enabled?: boolean;
   /** When true, request an unpaid, repeatable practice test if one is ready. */
   practice?: boolean;
+  /** The one task to take: an item's `task` from `useOpenTasks()`, which
+   *  the viewer picked. It is asked for once and never waited for: `empty`
+   *  when it cannot be theirs (someone has it, or it is answered or gone)
+   *  and once they answered or passed on it — no other task is taken. While
+   *  they hold another task, `error` is `lease_held`. */
+  task?: string;
 }
 
 /**
@@ -1195,7 +1216,8 @@ export interface UseTaskOptions {
  * answered at once (`empty` once it says none), the rest held (`wait`) —
  * and none while the page is hidden; a page that reloads gets its task back.
  * The task is dropped when its lease runs out or the server says it is no
- * longer the worker's, and the next is asked for.
+ * longer the worker's, and the next is asked for. With `task`, that one
+ * task alone (a type whose workers pick, `useOpenTasks`).
  */
 export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const client = useStrutClient();
@@ -1209,10 +1231,16 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const [round, setRound] = useState(0);
   const enabled = opts.enabled !== false;
   const practice = opts.practice === true;
+  const pick = opts.task;
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  /** The picked task this hook held and let go: never asked for again. */
+  const spent = useRef<string | undefined>(undefined);
   const taskRef = useRef<WorkerTask | null>(null);
   taskRef.current = task;
 
   const drop = useCallback(() => {
+    spent.current = pickRef.current;
     setTask(null);
     setStatus("waiting");
     setEmpty(false);
@@ -1221,6 +1249,10 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
 
   useEffect(() => {
     if (!enabled) return;
+    if (pick && spent.current === pick) {
+      setEmpty(true);
+      return;
+    }
     let stopped = false;
     let endPause: (() => void) | undefined;
     /** A wait that ends at once when the hook stops. */
@@ -1243,14 +1275,16 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         try {
           const got = await client.run<WorkerTask | { none: true }>(
             TASK_STEPS.next,
-            compact({ type, wait: held ? TASK_WAIT_S : undefined, invite, practice: practice || undefined }),
+            compact({ type, task: pick, wait: held ? TASK_WAIT_S : undefined, invite, practice: practice || undefined }),
           );
           if (stopped) return;
           setError(null);
           if ("none" in got) {
-            held = true;
             setEmpty(true);
             setStatus("waiting");
+            // A picked task is theirs now or not at all.
+            if (pick) return;
+            held = true;
             continue;
           }
           setTask(got);
@@ -1273,7 +1307,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
       stopped = true;
       endPause?.();
     };
-  }, [client, type, round, enabled, invite, practice]);
+  }, [client, type, round, enabled, invite, practice, pick]);
 
   // A lease that ran out is someone else's task: let it go and ask again
   // (a clock ahead of the server's just gets the same lease back).
@@ -1299,6 +1333,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         // has one more.
         void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
         void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY });
+        void qc.invalidateQueries({ queryKey: OPEN_QUERY_KEY });
         return result;
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
@@ -1337,6 +1372,28 @@ export function useWorker(opts: { enabled?: boolean; all?: boolean } = {}): UseQ
     queryKey: [...WORKER_QUERY_KEY, ...(opts.all ? ["all"] : []), invite ?? ""],
     queryFn: () => client.run<WorkerInfo>(TASK_STEPS.me, compact({ invite, all: opts.all || undefined })),
     enabled: opts.enabled ?? true,
+  });
+}
+
+/** The tasks the viewer may pick from (`task/list`): every open task they
+ *  could take now, whatever they hold, of the task types this app draws that
+ *  are saved `pick: true` — or of `type` alone — each with what it asks
+ *  (`show`) and what an answer earns, in the order `useTask` would hand them
+ *  out, at most 100 (`more` when there are others). `useTask(type, { task })`
+ *  takes the one they choose; a type not saved `pick` lists nothing. Grant
+ *  `task/list`. An answer or a skip in `useTask` reads it again;
+ *  `refetchInterval` (ms) reads it again while the page is shown. */
+export function useOpenTasks(
+  type?: string,
+  opts: { enabled?: boolean; refetchInterval?: number | false } = {},
+): UseQueryResult<{ tasks: OpenTask[]; more?: true }> {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: [...OPEN_QUERY_KEY, type ?? ""],
+    queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(TASK_STEPS.list, compact({ type })),
+    enabled: opts.enabled ?? true,
+    retry: false,
+    ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
 }
 

@@ -775,6 +775,40 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.match((await call(w.token, "task/next", {}, otherIdentity)).error ?? "", /not_active: you are suspended/);
   });
 
+  it("a pick type through the door: a signed-in visitor's page lists the open tasks and takes the one they chose; an app that does not grant task/list reads none", async () => {
+    const put = await staff("PUT", "/tasks/types/errand", { app: "other", answer: MATCH, pick: true, paySats: 5 });
+    assert.equal(put.status, 200, await put.clone().text());
+    assert.equal(((await put.json()) as { type: { pick?: boolean } }).type.pick, true);
+    const ids: string[] = [];
+    for (const ask of ["hang a poster", "photo the menu"]) {
+      ids.push((await strut.tasks.capability.ensure({ type: "errand", workflow: "errands", runId: `e${ids.length}`, path: "errands/ask", show: { ask } })).task.id);
+    }
+    const w = await signIn();
+    assert.match((await call(undefined, "task/list", {}, otherIdentity)).error ?? "", /sign in first/, "an anonymous visitor, nothing");
+    assert.match((await call(w.token, "task/list")).error ?? "", /not granted/, "an app whose grants do not name it");
+    assert.deepEqual(await call(w.token, "task/list", {}, otherIdentity), {
+      result: {
+        tasks: [
+          { task: ids[0], type: "errand", show: { ask: "hang a poster" }, payMsat: 5000 },
+          { task: ids[1], type: "errand", show: { ask: "photo the menu" }, payMsat: 5000 },
+        ],
+      },
+    });
+    // The one they chose, not the oldest; then one task in hand, as ever.
+    const got = (await call(w.token, "task/next", { task: ids[1] }, otherIdentity)).result as { lease: string; type: string; show: unknown; payMsat: number };
+    assert.deepEqual([got.type, got.show, got.payMsat], ["errand", { ask: "photo the menu" }, 5000]);
+    assert.match((await call(w.token, "task/next", { task: ids[0] }, otherIdentity)).error ?? "", /^lease_held: /);
+    assert.match((await call(w.token, "task/next", { task: "nope" }, otherIdentity)).error ?? "", /^unknown_task: /);
+    assert.deepEqual(await call(w.token, "task/submit", { lease: got.lease, answer: { same: true } }, otherIdentity), { result: { ok: true } });
+    const left = (await call(w.token, "task/list", { type: "errand" }, otherIdentity)).result as { tasks: Array<{ task: string }> };
+    assert.deepEqual(left.tasks.map((t) => t.task), [ids[0]], "the one they answered is off their list");
+    assert.deepEqual(await call(w.token, "task/next", { task: ids[1] }, otherIdentity), { result: { none: true } });
+    // The other, so nothing of it waits for a later test's worker.
+    const last = (await call(w.token, "task/next", { task: ids[0] }, otherIdentity)).result as { lease: string };
+    assert.deepEqual(await call(w.token, "task/submit", { lease: last.lease, answer: { same: true } }, otherIdentity), { result: { ok: true } });
+    assert.deepEqual(await call(w.token, "task/list", {}, otherIdentity), { result: { tasks: [] } });
+  });
+
   it("group submission end to end: task/group-submit, task/group-status, and onGroupSubmit detached hook", async () => {
     // Publish a hook workflow that echoes its input so we can inspect the detached run.
     const hookYaml = `name: on-submit-hook
