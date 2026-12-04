@@ -88,7 +88,7 @@ describe("task/set-type: its input, the merge and the card", () => {
     const gated = gatedSchema(typeChangeInput);
     assert.ok(gated instanceof z.ZodObject);
     const json = zodSchema(gated).jsonSchema as { properties: Record<string, unknown>; required: string[] };
-    assert.deepEqual(Object.keys(json.properties), ["name", "title", "app", "answer", "leaseSeconds", "withinHours", "enabled", "open", "paySats", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "rationale"]);
+    assert.deepEqual(Object.keys(json.properties), ["name", "title", "intro", "app", "answer", "leaseSeconds", "withinHours", "enabled", "open", "starter", "retake", "pick", "paySats", "payUnit", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "rationale"]);
     assert.deepEqual(json.required, ["name", "app"]);
     // The answer is said to be an object, so the model sends one; the rules too.
     for (const k of ["answer", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check"]) assert.match(JSON.stringify(json.properties[k]), /"object"/, k);
@@ -236,7 +236,7 @@ describe("task/set-type: its input, the merge and the card", () => {
     });
     assert.match(paidOpen.summary!, /Nobody new can start it until 3 more test tasks are made\.$/);
     assert.doesNotMatch(paidOpen.summary!, /Approving it fails/);
-    const noTests = typeCard({ name: "pet-match", app: "workers", answer: MATCH, paySats: 10 });
+    const noTests = typeCard({ name: "pet-match", app: "workers", answer: MATCH, paySats: 10, tests: null });
     assert.deepEqual(field(noTests, "Who can do it"), {
       label: "Who can do it",
       value: "Anyone signed in to the worker page, and they are paid from their first one: there is no qualifying test, so only your own review of their answers checks them.",
@@ -277,8 +277,8 @@ describe("task/set-type: its input, the merge and the card", () => {
     });
     assert.equal(field(typeCard({ name: "pages", app: "workers", check: { step: "grade/judge" } }), "Checked when handed in")!.value.split(".")[0], "Yes: a model checks it does what the task asks");
     assert.match(field(typeCard({ name: "pages", app: "workers", check: { step: "acme/check" } }), "Checked when handed in")!.value, /^Yes: checked by acme\/check\. .* nothing is paid for it\.$/);
-    // Paid with no check: shown, so the person sees every answer is paid.
-    assert.deepEqual(field(typeCard({ name: "pages", app: "workers", paySats: 4 }), "Checked when handed in"), { label: "Checked when handed in", value: "No: every answer that fits is accepted, and paid, the moment it is handed in." });
+    // Paid with no check (explicit payOn: "answer"): shown, so the person sees every answer is paid.
+    assert.deepEqual(field(typeCard({ name: "pages", app: "workers", paySats: 4, payOn: "answer" }), "Checked when handed in"), { label: "Checked when handed in", value: "No: every answer that fits is accepted, and paid, the moment it is handed in." });
     // A change says it.
     assert.equal(field(typeCard({ name: "pages", app: "workers", check: CHECK }, { existing: row({ paySats: 4 }) }), "What changes")!.value, "checked when handed in: not checked → a model checks it: “One whole book page, no text cut off.”");
     assert.equal(field(typeCard({ name: "pages", app: "workers", check: null }, { existing: was }), "What changes")!.value, "checked when handed in: a model checks it: “One whole book page, no text cut off.” → not checked");
@@ -309,6 +309,22 @@ describe("task/set-type: its input, the merge and the card", () => {
     assert.equal(field(typeCard({ name: "pages", app: "workers", payOn: "ok" }, { existing: row({ paySats: 4 }) }), "What changes")!.value, "paid: as handed in → once marked OK");
   });
 
+  it("starter (plans/onboarding.md): turned on, the type is invite-only and given with every invite; kept when left out, false clears it; the card says so", () => {
+    const fresh = mergeType("is-it-a-bird", undefined, { app: "strut/tasks", starter: true, paySats: 100 });
+    assert.equal(fresh.starter, true);
+    assert.equal(fresh.open, false, "a starter type is invite-only, open left out");
+    const was = row({ name: "is-it-a-bird", open: false, starter: true });
+    assert.equal(mergeType("is-it-a-bird", was, { app: "strut/tasks" }).starter, true, "kept when left out");
+    assert.equal(mergeType("is-it-a-bird", was, { app: "strut/tasks", starter: false }).starter, false, "false clears it");
+    assert.equal(mergeType("pet-match", row({ open: true }), { app: "workers", starter: true }).open, false, "turned on over an open type, it closes it");
+
+    assert.match(field(typeCard({ name: "is-it-a-bird", app: "strut/tasks", starter: true }), "Who can do it")!.value, /^Everyone you invite, to any work/);
+    const changes = field(typeCard({ name: "pet-match", app: "workers", starter: true }, { existing: row({ open: true }) }), "What changes")!.value;
+    assert.match(changes, /given with every invite/);
+    assert.match(changes, /who can do it: anyone signed in to the worker page → only people you invite/);
+    assert.match(field(typeCard({ name: "is-it-a-bird", app: "strut/tasks", starter: false }, { existing: was }), "What changes")!.value, /no longer given with every invite/);
+  });
+
   it("the card for a change: what changes in the person's words, the pay rise a danger with the last week's cost, the app's problem a danger; a cut in pay is none", () => {
     const was = row({ paySats: 10, openTasks: 3, workers: 4, answeredWeek: 40 });
     const card = typeCard({ name: "pet-match", app: "pets", answer: { ...MATCH, required: ["same", "note"] }, paySats: 25, leaseSeconds: 1200, tests: { rate: 0.1 } }, { existing: was, usdPerBtc: 100_000, appProblem: "app pets does not grant task/submit: its page cannot answer this type's tasks" });
@@ -331,7 +347,7 @@ describe("task/set-type: its input, the merge and the card", () => {
       'Changes the "pet match" task: worker app, questions, time to finish, pay, tests. Workers cannot do it yet: app pets does not grant task/submit: its page cannot answer this type\'s tasks. Its pay goes up from $0.01 (10 sats) to $0.03 (25 sats) each.',
     );
     // Rules merged over the type's own, key by key.
-    const tested = row({ tests: { rate: 0.05, newRate: 0.25, newTasks: 50, qualify: 10, window: 20, minGraded: 10, threshold: 0.8, grade: "equal", gradeCapUsd: 0.05 } });
+    const tested = row({ tests: { rate: 0.05, newRate: 0.25, newTasks: 50, practice: 0, qualify: 10, window: 20, minGraded: 10, threshold: 0.8, grade: "equal", gradeCapUsd: 0.05 } });
     assert.equal(field(typeCard({ name: "pet-match", app: "workers", tests: { qualify: 5, threshold: 0.9 } }, { existing: tested }), "What changes")!.value, "tests: qualify 10 → 5, threshold 0.8 → 0.9");
     // A merge the save would refuse: K over the type's own window — a danger, shown.
     const tooMany = typeCard({ name: "pet-match", app: "workers", tests: { window: 4 } }, { existing: tested });
@@ -572,13 +588,13 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.match(String(bad), /^Error: invalid input for "task\/set-type": [\s\S]*"answer: schema\.properties\.x: \\"format\\" is not a keyword strut checks/);
     assert.deepEqual(await proposals(), []);
 
-    // Ruling 12: a new paid type left open with no tests — the card's danger, and the admin's yes saves it.
+    // Ruling 12: a new open paid type defaults to payOn: "ok" + qualifying tests on when not explicitly set.
     const open = (await ask({ name: "pet-match", app: "workers", answer: MATCH, paySats: 10 })) as { proposal: string };
     const openRec = await record(open.proposal);
     assert.equal(openRec.card?.fields.find((f) => f.label === "Who can do it")?.danger, true);
     const opened = await decide(open.proposal, { cookie: await signIn("ada", "admin") });
     assert.equal(opened.body.status, "applied");
-    assert.deepEqual((await types()).map((t) => [t.name, t.open, t.paySats, t.tests]), [["pet-match", true, 10, undefined]]);
+    assert.deepEqual((await types()).map((t) => [t.name, t.open, t.paySats, t.payOn, t.tests?.qualify]), [["pet-match", true, 10, "ok", 10]]);
     assert.equal((await strut.app.request("/tasks/types/pet-match", { method: "DELETE", headers: auth })).status, 200);
 
     const out = (await ask({ name: "pet-match", app: "workers", answer: MATCH, open: false, paySats: 10, rationale: "Low-confidence matches go to a person." })) as { proposal: string; status: string; title: string };
@@ -619,6 +635,15 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     }
     assert.equal(await strut.tasks.capability.worker("bo"), undefined, "nobody else");
     await assert.rejects(taskTypes().save("pet-match", { app: "workers", answer: MATCH, open: false, paySats: 10 }, { proposal: out.proposal }), /set_type_needs_admin: .*is applied/);
+  });
+
+  it("a starter type asked for and accepted is saved invite-only with starter on, so every invite gives it", async () => {
+    const out = (await ask({ name: "is-it-a-bird", app: "workers", answer: MATCH, starter: true })) as { proposal: string };
+    const accepted = await decide(out.proposal, { cookie: await signIn("ada", "admin") });
+    assert.equal(accepted.body.status, "applied", JSON.stringify(accepted.body.result));
+    const saved = (await types()).find((t) => t.name === "is-it-a-bird")!;
+    assert.equal(saved.starter, true);
+    assert.equal(saved.open, false);
   });
 
   it("an answer sent as JSON text is proposed and saved as the object; a new type with no answer is saved with the empty one", async () => {

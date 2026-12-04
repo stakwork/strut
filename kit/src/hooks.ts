@@ -849,7 +849,8 @@ export function useGraphChanges(types: readonly string[] | undefined, opts: UseG
 // worker is always the page's viewer — the steps read it from the session,
 // never from the page. Grant `task/next`, `task/submit`, `task/skip`,
 // `task/file` and `task/me` in app.yaml's `grants.steps` (`task/history` for
-// a list of what they did, `task/withdraw` to take their earnings out).
+// a list of what they did, `task/withdraw` to take their earnings out,
+// `task/list` for a list of tasks they pick from).
 
 /** The worker's steps. */
 export const TASK_STEPS = {
@@ -860,6 +861,7 @@ export const TASK_STEPS = {
   me: "task/me",
   history: "task/history",
   withdraw: "task/withdraw",
+  list: "task/list",
 } as const;
 
 /** The token a worker's invite link opened the app with (its tool input's
@@ -874,6 +876,8 @@ function useInvite(): string | undefined {
 const WORKER_QUERY_KEY = ["strut", "task", "me"] as const;
 /** `useTaskHistory()`'s: read again with it. */
 const HISTORY_QUERY_KEY = ["strut", "task", "history"] as const;
+/** `useOpenTasks()`'s: read again with it. */
+const OPEN_QUERY_KEY = ["strut", "task", "list"] as const;
 
 /** How long `useTask` holds one `task/next`: the server's most. */
 export const TASK_WAIT_S = 25;
@@ -902,6 +906,8 @@ export interface WorkerTask {
    *  when this task was taken, locked — a later change of pay never reaches
    *  it. 0: unpaid. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
   /** `ok`: the answer earns `payMsat` only once it is marked OK (by staff,
    *  or by the workflow that asked); one sent back earns nothing. Absent:
    *  it earns as it is sent. */
@@ -910,6 +916,54 @@ export interface WorkerTask {
    *  of what media types (`image/*` a family) — `submit(answer, files)`.
    *  Absent: the task type takes none. */
   attachments?: TaskAttachmentRule;
+  /** True when this task is an unpaid, repeatable practice test. Never set
+   *  for hidden check tests or real tasks. */
+  practice?: true;
+}
+
+/** One task the viewer may pick (`task/list`, `useOpenTasks`). */
+export interface OpenTask {
+  /** The task's id: `useTask(type, { task })` takes it. */
+  task: string;
+  type: string;
+  /** What the task asks, as `useTask().task.show` would be. */
+  show: unknown;
+  /** What an answer earns were it taken now, msat; 0: unpaid. */
+  payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
+}
+
+/** A worker's current test phase for a task type (`task/me`). */
+export type TestPhase = "practicing" | "qualifying" | "waiting" | "qualified";
+
+/** Feedback returned on `task/submit` for a practice test. */
+export interface PracticeFeedback {
+  passed?: boolean;
+  pending?: boolean;
+  expected?: unknown;
+  explain?: LocalText;
+  note?: string;
+}
+
+/** Result of `task/submit` (`useTask().submit`). */
+export interface SubmitTaskResult {
+  ok: true;
+  practice?: PracticeFeedback;
+}
+
+/** Feedback attached to a `task/history` item: graded practice tests carry
+ *  `expected` + `explain` + `note`; missed checks (`grade === "fail"`) carry
+ *  `explain` + `note` ONLY (never `expected`); passed checks remain unmarked. */
+export type WorkerHistoryFeedback =
+  | { kind: "practice"; passed: boolean; expected?: unknown; explain?: LocalText; note?: string }
+  | { kind: "check"; passed: false; explain?: LocalText; note?: string };
+
+/** Prerequisite info for a locked task type (reserved for skill-tree unlocks). */
+export interface WorkerTypeLocked {
+  type: string;
+  title?: LocalText;
+  minStanding?: number;
 }
 
 /** What files a task type takes with an answer (`WorkerTask.attachments`). */
@@ -941,6 +995,12 @@ export interface WorkerPayout {
   on: boolean;
   /** Why not. `no_address`: sign in with Peel, which sends the account's address. */
   why?: "off" | "no_wallet" | "no_keysend" | "no_address" | "not_here";
+  /** `lightning`: the viewer signed in with their browser's own key, which
+   *  has no Sphinx address. `useWithdraw().withdraw(msat)` is called the same
+   *  way; the page's host then asks them for a Lightning address or invoice
+   *  in a sheet of its own (a page never names where money goes), and a sheet
+   *  they close answers `cancelled: …`. Absent: it goes to their Sphinx account. */
+  to?: "lightning";
   minMsat: number;
   /** This worker's cap left today. */
   dayLeftMsat: number;
@@ -972,9 +1032,26 @@ export interface WorkerType {
   app: string;
   /** What an answer earns now, msat; 0 when unpaid. */
   payMsat: number;
+  /** What one payout is for (`TaskType.payUnit`); absent: default ("answer"). */
+  payUnit?: LocalText;
   /** Every task they get of it is a test until they qualify, so tasks
    *  arrive at once. A flag, never a score. */
   qualifying: boolean;
+  /** Current test phase for this type: `practicing`, `qualifying`, `waiting`, or `qualified`. */
+  phase?: TestPhase;
+  /** Practice progress and availability (present when `need > 0` or `available > 0`). */
+  practice?: { done: number; need: number; available: number };
+  /** Qualifying progress (present while `phase` is `qualifying` or `waiting`). */
+  qualify?: { done: number; need: number };
+  /** Short "how to do this well" intro (`TaskType.intro`). */
+  intro?: LocalText;
+  /** `ok`: an answer earns only once marked OK (`TaskType.payOn`). */
+  payOn?: "ok";
+  /** Prerequisite metadata when this open type is locked behind another type. */
+  locked?: WorkerTypeLocked;
+  /** Given with every invite (`TaskType.starter`): the first-time run. Once
+   *  done, with no work of it waiting, Tasks leaves it off the home. */
+  starter?: true;
   /** There is work of it whenever they ask: their ask makes the task.
    *  Absent from a server before the dashboard. */
   standing?: boolean;
@@ -1010,8 +1087,13 @@ export interface WorkerHistoryItem {
   /** The group the workflow put the task in (its `task/reply`'s `group`:
    *  a book, a batch). */
   group?: string;
-  /** Staff's verdict on the answer: `rejected` with why is what to fix. */
-  review?: { verdict: "ok" | "rejected"; why?: string; at: number };
+  /** Staff's verdict on the answer: `rejected` with why is what to fix.
+   *  `byRun`: the task's own workflow gave it, with its reply (`task/reply`'s
+   *  `verdict`): the reply is what it told them, its `why` the run's record. */
+  review?: { verdict: "ok" | "rejected"; why?: string; at: number; byRun?: true };
+  /** Practice result (with expected answer & explain) or missed hidden check
+   *  feedback (explain/note only, never expected). */
+  feedback?: WorkerHistoryFeedback;
 }
 
 /** One of the viewer's groups (`useTaskHistory({ groups: true })`): their
@@ -1056,6 +1138,9 @@ export interface WorkerInfo {
   actor: string;
   /** `new`: not granted anything yet; only `active` takes tasks. */
   status: "new" | "active" | "suspended" | "banned";
+  /** Total submitted leases for this worker across all types (real, check,
+   *  and practice): used to detect first-time level-0 users. */
+  completedTasks?: number;
   /** The task types they hold that this app draws: the app's menu. */
   types: WorkerType[];
   /** The task in their hand now: `useTask` hands it back before any other,
@@ -1075,10 +1160,10 @@ export interface WorkerInfo {
    *  (`perBtc.USD`, `perBtc.EUR`, …; `fiatOfMsat`). Absent when none can be read. */
   rate?: { perBtc: Record<string, number>; at: string; source: string };
   /** Their XP: everything they ever earned here in whole sats (withdrawing
-   *  never lowers it), and the level it reaches — Level 1 at 1k sats, 2 at
-   *  2.5k, 3 at 5k, then from 10k round steps, ten times as much every ten
-   *  levels, and the last, 118, at 21M BTC. `fromSats` is
-   *  where this level starts, `toSats` where the next does (absent at the
+   *  never lowers it), and the level it reaches — starting at Level 1 (0 sats),
+   *  Level 2 at 1k sats, 3 at 2.5k, 4 at 5k, then from 10k round steps, ten
+   *  times as much every ten levels, and the last, 119, at 21M BTC. `fromSats`
+   *  is where this level starts, `toSats` where the next does (absent at the
    *  top). Absent on a server without it. */
   xp?: { sats: number; level: number; fromSats: number; toSats?: number };
 }
@@ -1087,7 +1172,7 @@ export interface WorkerInfo {
  *  `lease_expired`, …), or undefined. */
 export function taskErrorCode(err: unknown): string | undefined {
   const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|type_disabled|bad_answer|bad_request|not_listed|no_file)\b:/.exec(message)?.[1];
+  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|unknown_task|type_disabled|bad_answer|bad_request|not_listed|no_file)\b:/.exec(message)?.[1];
 }
 
 /** Refusals after which the task in hand is no longer the worker's. */
@@ -1107,25 +1192,40 @@ export interface UseTask {
    *  `attachments` rule takes (a photo from `useCamera().capture()`: at
    *  most 10, 5 MB an image, 15 MB together) — saved in the task's run for
    *  the workflow's next steps. Then the next one is asked for, and
-   *  `useWorker()` is read again, so its balance moves. */
-  submit: (answer: unknown, files?: readonly File[]) => Promise<void>;
+   *  `useWorker()` is read again, so its balance moves. Returns `{ ok: true,
+   *  practice? }` (with immediate feedback for practice tasks). */
+  submit: (answer: unknown, files?: readonly File[]) => Promise<SubmitTaskResult>;
   /** Pass on it: it goes to someone else, never back to this worker. */
   skip: (reason?: string) => Promise<void>;
   status: TaskHookStatus;
+  /** True once the server has said there is no task for the viewer now;
+   *  false while the first ask since the last task is out — so a page
+   *  shows it is loading, not that there is no work. */
+  empty: boolean;
   error: Error | null;
 }
 
 export interface UseTaskOptions {
   enabled?: boolean;
+  /** When true, request an unpaid, repeatable practice test if one is ready. */
+  practice?: boolean;
+  /** The one task to take: an item's `task` from `useOpenTasks()`, which
+   *  the viewer picked. It is asked for once and never waited for: `empty`
+   *  when it cannot be theirs (someone has it, or it is answered or gone)
+   *  and once they answered or passed on it — no other task is taken. While
+   *  they hold another task, `error` is `lease_held`. */
+  task?: string;
 }
 
 /**
  * The next task for the page's viewer (`task/next`): of `type`, or of any
  * type they hold that this app draws — its `type` says which view to show.
- * One held `task/next { wait }` at a time while there is no task in hand,
+ * One `task/next` at a time while there is no task in hand — the first
+ * answered at once (`empty` once it says none), the rest held (`wait`) —
  * and none while the page is hidden; a page that reloads gets its task back.
  * The task is dropped when its lease runs out or the server says it is no
- * longer the worker's, and the next is asked for.
+ * longer the worker's, and the next is asked for. With `task`, that one
+ * task alone (a type whose workers pick, `useOpenTasks`).
  */
 export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const client = useStrutClient();
@@ -1133,21 +1233,34 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const invite = useInvite();
   const [task, setTask] = useState<WorkerTask | null>(null);
   const [status, setStatus] = useState<TaskHookStatus>("waiting");
+  const [empty, setEmpty] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   /** Moves on each time the task in hand is let go of: asks again. */
   const [round, setRound] = useState(0);
   const enabled = opts.enabled !== false;
+  const practice = opts.practice === true;
+  const pick = opts.task;
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  /** The picked task this hook held and let go: never asked for again. */
+  const spent = useRef<string | undefined>(undefined);
   const taskRef = useRef<WorkerTask | null>(null);
   taskRef.current = task;
 
   const drop = useCallback(() => {
+    spent.current = pickRef.current;
     setTask(null);
     setStatus("waiting");
+    setEmpty(false);
     setRound((n) => n + 1);
   }, []);
 
   useEffect(() => {
     if (!enabled) return;
+    if (pick && spent.current === pick) {
+      setEmpty(true);
+      return;
+    }
     let stopped = false;
     let endPause: (() => void) | undefined;
     /** A wait that ends at once when the hook stops. */
@@ -1159,19 +1272,31 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
           resolve();
         };
       });
+    // The first ask answers at once (no `wait`), so "none" is known before
+    // a held wait begins; the asks after it are held.
+    let held = false;
+    setEmpty(false);
     void (async () => {
       while (!stopped) {
         await whenVisible(() => stopped);
         if (stopped) return;
         try {
-          const got = await client.run<WorkerTask | { none: true }>(TASK_STEPS.next, compact({ type, wait: TASK_WAIT_S, invite }));
+          const got = await client.run<WorkerTask | { none: true }>(
+            TASK_STEPS.next,
+            compact({ type, task: pick, wait: held ? TASK_WAIT_S : undefined, invite, practice: practice || undefined }),
+          );
           if (stopped) return;
           setError(null);
           if ("none" in got) {
+            setEmpty(true);
             setStatus("waiting");
+            // A picked task is theirs now or not at all.
+            if (pick) return;
+            held = true;
             continue;
           }
           setTask(got);
+          setEmpty(false);
           setStatus("working");
           return;
         } catch (e) {
@@ -1190,7 +1315,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
       stopped = true;
       endPause?.();
     };
-  }, [client, type, round, enabled, invite]);
+  }, [client, type, round, enabled, invite, practice, pick]);
 
   // A lease that ran out is someone else's task: let it go and ask again
   // (a clock ahead of the server's just gets the same lease back).
@@ -1203,12 +1328,12 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   }, [task, drop]);
 
   const send = useCallback(
-    async (step: string, config: Record<string, unknown>) => {
+    async <T,>(step: string, config: Record<string, unknown>): Promise<T> => {
       const held = taskRef.current;
       if (!held) throw new Error("no task in hand");
       setStatus("sending");
       try {
-        await client.run(step, { lease: held.lease, ...config });
+        const result = await client.run<T>(step, { lease: held.lease, ...config });
         setError(null);
         drop();
         // An answer earned and a skip let one go: the balance and the
@@ -1216,6 +1341,8 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         // has one more.
         void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
         void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY });
+        void qc.invalidateQueries({ queryKey: OPEN_QUERY_KEY });
+        return result;
       } catch (e) {
         const err = e instanceof Error ? e : new Error(String(e));
         setError(err);
@@ -1228,14 +1355,17 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
     [client, drop, qc],
   );
   const submit = useCallback(
-    async (answer: unknown, files?: readonly File[]) => {
+    async (answer: unknown, files?: readonly File[]): Promise<SubmitTaskResult> => {
       const attachments = files?.length ? await Promise.all(files.map(fileData)) : undefined;
-      await send(TASK_STEPS.submit, compact({ answer, attachments }));
+      const result = await send<SubmitTaskResult | undefined>(TASK_STEPS.submit, compact({ answer, attachments }));
+      return result && typeof result === "object" && "ok" in result ? result : { ok: true };
     },
     [send],
   );
-  const skip = useCallback((reason?: string) => send(TASK_STEPS.skip, compact({ reason })), [send]);
-  return { task, submit, skip, status, error };
+  const skip = useCallback(async (reason?: string) => {
+    await send(TASK_STEPS.skip, compact({ reason }));
+  }, [send]);
+  return { task, submit, skip, status, empty, error };
 }
 
 /** Who the page's viewer is as a worker here (`task/me`): their status and
@@ -1250,6 +1380,27 @@ export function useWorker(opts: { enabled?: boolean; all?: boolean } = {}): UseQ
     queryKey: [...WORKER_QUERY_KEY, ...(opts.all ? ["all"] : []), invite ?? ""],
     queryFn: () => client.run<WorkerInfo>(TASK_STEPS.me, compact({ invite, all: opts.all || undefined })),
     enabled: opts.enabled ?? true,
+  });
+}
+
+/** The tasks the viewer may pick from (`task/list`): every open task they
+ *  could take now, whatever they hold, of the task types this app draws that
+ *  are saved `pick: true` — or of `type` alone — each with what it asks
+ *  (`show`) and what an answer earns, in the order `useTask` would hand them
+ *  out, at most 100 (`more` when there are others). `useTask(type, { task })`
+ *  takes the one they choose; a type not saved `pick` lists nothing. Grant
+ *  `task/list`. An answer or a skip in `useTask` reads it again;
+ *  `refetchInterval` (ms) reads it again while the page is shown. */
+export function useOpenTasks(
+  type?: string,
+  opts: { enabled?: boolean; refetchInterval?: number | false } = {},
+): UseQueryResult<{ tasks: OpenTask[]; more?: true }> {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: [...OPEN_QUERY_KEY, type ?? ""],
+    queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(TASK_STEPS.list, compact({ type })),
+    enabled: opts.enabled ?? true,
+    ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
 }
 
@@ -1272,7 +1423,6 @@ export function useTaskHistory(
     queryKey: Object.keys(input).length ? [...HISTORY_QUERY_KEY, input] : HISTORY_QUERY_KEY,
     queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(TASK_STEPS.history, input),
     enabled: opts.enabled ?? true,
-    retry: false,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
 }
@@ -1298,7 +1448,9 @@ export interface UseWithdraw {
   /** Withdraw `msat` to the viewer's own Sphinx account (`task/withdraw`):
    *  `msat` is what they receive, and a fee of at most `maxFeeMsat` comes off
    *  their balance. Throws the refusal (`below_minimum`, `over_balance`,
-   *  `payout_out`, `no_address`, …). The server picks the address, never the page. */
+   *  `payout_out`, `no_address`, …). The server picks the address, never the page.
+   *  Where `payout.to` is `lightning` the host asks the viewer where it goes,
+   *  and the answer's `msat` is what they chose there. */
   withdraw(msat: number): Promise<WithdrawResult>;
   status: "idle" | "sending" | "error";
   error: Error | null;
@@ -1355,7 +1507,6 @@ export function useTaskFile(task: Pick<WorkerTask, "lease"> | null | undefined, 
     queryFn: () => client.run<RunFile>(TASK_STEPS.file, { lease, path, ...(opts.all ? { all: true } : {}) }),
     enabled: (opts.enabled ?? true) && !!lease && !!path,
     staleTime: Infinity,
-    retry: false,
   });
 }
 

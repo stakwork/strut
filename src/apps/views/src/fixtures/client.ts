@@ -16,6 +16,9 @@ import { LARGE_RUN_EVENTS, LARGE_RUN_ID, largeRunNeighbors, largeRunNode } from 
 import { provenanceFixture } from "./provenance";
 import { PROPOSALS, historyFixture, historyNode } from "./history";
 
+/** The worker's one group of work (`task/reply`'s `group`): a book. */
+const BOOK = "Thinking Fast and Slow · DK";
+
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** `latencyMs`: how long each call takes, so the gallery reads like a real strut (120 ms); a test passes 0. */
@@ -128,21 +131,49 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
           actor: "ada-7f3c",
           status: "active",
           types: [
-            { name: "label-photo", title: "Label photos", app: "strut/worker", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
-            { name: "spam-check", title: "Spam check", app: "strut/worker", payMsat: 5_000, qualifying: false, standing: true },
+            { name: "label-photo", title: "Label photos", app: "strut/tasks", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
+            { name: "spam-check", title: "Spam check", app: "strut/tasks", payMsat: 5_000, qualifying: false, standing: true },
+            // Drawn by another app: its groups open there.
+            { name: "page-photo", title: "Scan book", app: "book-scanner", payMsat: 50_000, payUnit: "page", qualifying: false, standing: true },
           ],
           balance: { heldMsat: 120_000, withdrawableMsat: 1_850_000, totalMsat: 1_970_000, nextReleaseAt: 1790000000000 + 3_600_000 },
           pendingMsat: 30_000,
-          xp: { sats: 1_970, level: 1, fromSats: 1_000, toSats: 2_500 },
+          xp: { sats: 1_970, level: 2, fromSats: 1_000, toSats: 2_500 },
           rate: { perBtc: { USD: 60_000, EUR: 55_000 }, at: new Date(1790000000000).toISOString(), source: "fixture" },
         };
       case "task/history":
+        // One group's answers: one the run sent back with its reply, one a
+        // person sent back, one OK'd.
+        if (c["group"] === BOOK)
+          return {
+            items: [
+              { lease: "g3", type: "page-photo", ask: "Photo of the next page.", taken: 1789999500000, closed: 1789999510000, status: "submitted", group: BOOK, review: { verdict: "rejected", why: "retake needed: not_a_page", at: 1789999520000, byRun: true }, reply: { show: { title: { en: "Check", es: "Revisar" }, ask: { en: "Cover – not a book page, retake it", es: "Portada – no es una página de libro, repítela" } }, at: 1789999520000 } },
+              { lease: "g2", type: "page-photo", ask: "Photo of the next page.", taken: 1789999400000, closed: 1789999410000, status: "submitted", group: BOOK, review: { verdict: "rejected", why: "The bottom of the page is cut off.", at: 1789999900000 }, reply: { show: { title: "OK", ask: { en: "Page 2 – pending review", es: "Página 2 – pendiente de revisión" } }, at: 1789999420000 } },
+              { lease: "g1", type: "page-photo", ask: "Photo of the next page.", taken: 1789999300000, closed: 1789999310000, status: "submitted", group: BOOK, earned: { msat: 50_000, releases: 1789999900000 }, review: { verdict: "ok", at: 1789999900000 }, reply: { show: { title: "OK", ask: { en: "Page 1 – pending review", es: "Página 1 – pendiente de revisión" } }, at: 1789999320000 } },
+            ],
+          };
         return {
+          ...(c["groups"] ? { groups: [{ group: BOOK, type: "page-photo", tasks: 3, answers: 3, ok: 1, rejected: 2, unreviewed: 0, first: 1789999300000, last: 1789999510000, status: "open" }] } : {}),
           items: [
             { lease: "h1", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789999000000, closed: 1789999100000, status: "submitted", earned: { msat: 50_000, releases: 1790003600000 } },
             { lease: "h2", type: "spam-check", ask: "Is this post spam?", taken: 1789998000000, closed: 1789998030000, status: "submitted", pending: { msat: 5_000 } },
+            // Every other way an answer can stand: in hand, sent back by its run
+            // (a code for why, its reply a message, a raw field and a photo),
+            // sent back by a person, paid, taken back, not yet judged, practice
+            // and a missed check.
+            { lease: "h0", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789999950000, status: "open" },
+            { lease: "h3", type: "page-photo", ask: "Photo of the next page.", taken: 1789998500000, closed: 1789998510000, status: "submitted", review: { verdict: "rejected", why: "retake needed: not_a_page", at: 1789998520000 }, reply: { show: { ask: "Page / Página 2 - not a book page, retake it / no es una página de libro, repítela", flag: "not_a_page" }, files: [{ path: "thumb.jpg", name: "thumb.jpg", mediaType: "image/svg+xml" }], at: 1789998520000 } },
+            { lease: "h4", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789997000000, closed: 1789997050000, status: "submitted", review: { verdict: "rejected", why: "The label is blurry, take it closer.", at: 1789997900000 } },
+            { lease: "h5", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789990000000, closed: 1789990060000, status: "submitted", earned: { msat: 50_000, releases: 1789995000000 } },
+            { lease: "h6", type: "label-photo", ask: "Photograph a nutrition label", taken: 1789980000000, closed: 1789980060000, status: "submitted", earned: { msat: 50_000, releases: 1789985000000, takenBack: true } },
+            { lease: "h7", type: "spam-check", ask: "Is this post spam?", taken: 1789970000000, closed: 1789970030000, status: "submitted" },
+            { lease: "h8", type: "spam-check", ask: "Is this post spam?", taken: 1789960000000, closed: 1789960030000, status: "submitted", feedback: { kind: "practice", passed: false, expected: { spam: true }, explain: "It sells pills with a link: that is spam." } },
+            { lease: "h9", type: "spam-check", ask: "Is this post spam?", taken: 1789950000000, closed: 1789950030000, status: "submitted", feedback: { kind: "check", passed: false, note: "Look for links to shops." } },
           ],
         };
+      case "task/file":
+        // A reply's photo: a page-shaped picture.
+        return { path: String(c["path"]), mediaType: "image/svg+xml", bytes: 0, base64: btoa('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="#c9b79c"/><rect x="80" y="70" width="140" height="260" fill="#f4f1ea"/><rect x="100" y="110" width="100" height="40" fill="#222"/></svg>') };
       case "proposal/get": {
         const p = PROPOSALS[String(c["id"])];
         if (!p) throw new Error(`No proposal "${String(c["id"])}"`);
@@ -166,6 +197,8 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
     }
   };
   return {
+    // The worker pieces draw as strut/tasks's page: a kind another app draws opens there.
+    app: { name: "strut/tasks", version: "fixture" },
     async run<T>(type: string, config: Record<string, unknown> = {}): Promise<T> {
       if (latencyMs > 0) await pause(latencyMs);
       return answer(type, config) as T;

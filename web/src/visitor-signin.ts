@@ -88,11 +88,14 @@ export interface VisitorInfo {
 }
 
 export async function visitorInfo(from?: string): Promise<VisitorInfo> {
+  const sent = visitorSession(from)?.token;
   const res = await fetch(`${sellerBase(from)}/visitors`, { ...fetchInit(from), headers: visitorAuth(false, from), cache: "no-store" });
   if (!res.ok) return { methods: [], visitorKey: "root" };
   const info = (await res.json()) as VisitorInfo;
-  // The session this page held ended (the server's secret rotated, it ran out).
-  if (!info.actor && visitorSession(from)) setVisitorSession(null, from);
+  // The session this asked with ended (the server's secret rotated, it ran
+  // out). One saved while it was out — a sign-in as the page loads — is not
+  // the one the answer is about: kept.
+  if (!info.actor && sent && visitorSession(from)?.token === sent) setVisitorSession(null, from);
   return info;
 }
 
@@ -158,10 +161,12 @@ function idb<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBReq
 
 /** This site's key: made non-extractable at the first sign-in and kept as
  *  the CryptoKeyPair itself — its private half can sign here and never
- *  leave. */
-async function browserKey(): Promise<CryptoKeyPair> {
+ *  leave. `make: false` only reads it: undefined when this browser holds none. */
+async function browserKey(make?: true): Promise<CryptoKeyPair>;
+async function browserKey(make: false): Promise<CryptoKeyPair | undefined>;
+async function browserKey(make = true): Promise<CryptoKeyPair | undefined> {
   const kept = await idb<CryptoKeyPair | undefined>("readonly", (s) => s.get(KEY_ID));
-  if (kept) return kept;
+  if (kept || !make) return kept;
   const made = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
   await idb("readwrite", (s) => s.put(made, KEY_ID));
   return made;
@@ -172,6 +177,82 @@ export async function signInWithKey(from?: string): Promise<VisitorSession> {
   const pub = await crypto.subtle.exportKey("raw", key.publicKey);
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(c));
   return (await postSession(JSON.stringify({ challenge: c, method: "key", key: hex(pub), sig: hex(sig) }), {}, from)) as VisitorSession;
+}
+
+// ── A withdrawal, signed by this browser's key (plans/browser-workers.md) ──
+//
+// A visitor who signed in with `key` has no Sphinx address for a payout to
+// go to. This page asks them where it goes (components/WithdrawSheet.tsx),
+// signs that with the key that signed them in, and posts it to the seller's
+// `POST /visitors/withdraw`. The app's frame never sees the destination: it
+// asked for an amount, and the host answered.
+
+/** Whether the visitor signed in to the seller with this browser's own key. */
+export function signedInWithKey(from?: string): boolean {
+  return /^p256:/.test(visitorSession(from)?.actor ?? "");
+}
+
+/** Where a withdrawal goes: an invoice, whose amount it is; or a Lightning
+ *  address and the amount. */
+export type PayoutDestination = { invoice: string } | { address: string; msat: number };
+
+/** What a withdrawal is signed over: the server's `payoutMessage`
+ *  (src/payments/payouts.ts), held equal by visitor-signin.test.ts. */
+export function payoutMessage(challenge: string, to: PayoutDestination): string {
+  return "invoice" in to ? `strut-payout:${challenge}:${to.invoice}` : `strut-payout:${challenge}:${to.address}:${to.msat}`;
+}
+
+/** What the seller answers a withdrawal: `task/withdraw`'s answer. */
+export interface WithdrawAnswer {
+  state: "settled" | "pending" | "failed";
+  key: string;
+  msat: number;
+  feeMsat: number;
+  maxFeeMsat: number;
+  error?: string;
+}
+
+/** A refusal's sentence, without its `code: `. */
+const sentenceOf = (error: unknown) => (typeof error === "string" && error ? error.replace(/^[a-z_]+: /, "") : undefined);
+
+/** Withdraw to `to`: a fresh challenge of the seller's, this browser's
+ *  signature over it and the destination, then the route. Throws the
+ *  seller's refusal as a sentence; a browser that no longer holds the key
+ *  cannot sign, and is told so. */
+export async function withdrawTo(to: PayoutDestination, from?: string): Promise<WithdrawAnswer> {
+  const key = await browserKey(false);
+  if (!key) throw new Error("this browser no longer holds the key you signed in with");
+  const c = await challenge(from);
+  const pub = await crypto.subtle.exportKey("raw", key.publicKey);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(payoutMessage(c, to)));
+  const res = await fetch(`${sellerBase(from)}/visitors/withdraw`, {
+    ...fetchInit(from),
+    method: "POST",
+    headers: { "content-type": "application/json", ...visitorAuth(false, from) },
+    body: JSON.stringify({ challenge: c, key: hex(pub), sig: hex(sig), ...to }),
+    cache: "no-store",
+  });
+  const got = (await res.json().catch(() => null)) as (WithdrawAnswer & { error?: string }) | null;
+  if (!res.ok || !got?.state) throw new Error(sentenceOf(got?.error) ?? `${res.status} ${res.statusText}`);
+  return got;
+}
+
+const payoutToKey = (from?: string) => `strut.payoutTo:${from ?? API_BASE}`;
+
+/** The Lightning address the visitor last withdrew to at this seller, kept
+ *  in this browser beside the session: typed once. */
+export function savedPayoutAddress(from?: string): string | undefined {
+  try {
+    return storage()?.getItem(payoutToKey(from)) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function savePayoutAddress(address: string, from?: string): void {
+  try {
+    storage()?.setItem(payoutToKey(from), address);
+  } catch {}
 }
 
 // ── `sphinx`: the person's Sphinx account, through the native wallet ─────

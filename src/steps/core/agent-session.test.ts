@@ -331,6 +331,44 @@ describe("agent sessions", () => {
     }
   });
 
+  it("cancelling mid-stream aborts the in-flight LLM call without force, finalizes as cancelled, and commits nothing to the session", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const s = await serve([{ hold: held, then: answer("toolu_1", "too late") }, answer("toolu_2", "corrected")]);
+    try {
+      const wf = flow("wf", {
+        input: z.any(),
+        steps: [
+          step("work", "agent", {
+            cwd, system: "sys", prompt: "mistaken prompt", model: "claude-sonnet-4-5", finalAnswer: "Report.",
+            toolFilter: ["none"], reasoning: "provider-default", session: "abc",
+          }),
+        ],
+      });
+      const controller = new RunController("r1", "wf");
+      const running = runWorkflow(wf, {}, await createRegistry([]), {
+        runId: "r1", store: new MemoryRunStore(), controller, services: { sessions },
+      });
+      // Wait until the LLM request is in-flight.
+      for (let i = 0; i < 100 && s.calls() === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(s.calls(), 1);
+      // Cooperative cancel (no force) must abort the in-flight stream immediately.
+      controller.cancel();
+      const res = await running;
+      assert.equal(res.status, "cancelled");
+      assert.equal(s.calls(), 1, "aborted stream is not retried");
+      assert.equal(sessions.holder("abc"), undefined);
+      assert.equal(await store.load("abc"), null, "cancelled turn committed nothing");
+      // The next turn starts cleanly as turn 0 without the cancelled prompt in history.
+      const next = await run({ session: "abc", prompt: "corrected prompt" }, { runId: "r2" });
+      assert.equal(next.session.turn, 0);
+      assert.equal(next.result, "corrected");
+    } finally {
+      release();
+      s.close();
+    }
+  });
+
   it("a turn a force-cancel abandoned lets go of the session when its run ends; the next turn starts", async () => {
     let reached!: () => void;
     const inTool = new Promise<void>((r) => (reached = r));

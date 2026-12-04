@@ -36,6 +36,7 @@ const ENV = [
   "LLM_PROVIDER",
   "STRUT_MODELS",
   "STRUT_DEFAULT_MODEL",
+  "STRUT_PROVIDERS",
 ];
 
 describe("llm: model resolution through the secrets boundary", () => {
@@ -103,10 +104,39 @@ describe("llm: model resolution through the secrets boundary", () => {
       () => resolveModel({ model: "moonshotai/kimi-k2.6", secrets }),
       /openrouter\/moonshotai\/kimi-k2\.6/,
     );
-    // Only the host's model list is read (is it a provider only its gateway has?), never a key.
-    assert.deepEqual(asked, ["STRUT_MODELS"]);
+    // Only the host's settings are read (the providers it added; is it a
+    // provider only its gateway has?), never a key — and "k", not a JSON
+    // array of providers, is ignored rather than failing the call.
+    assert.deepEqual(asked, ["STRUT_PROVIDERS", "STRUT_MODELS"]);
     await assert.rejects(() => canonicalModelName("x-ai/grok-4"), /"x-ai" is not a provider/);
     assert.equal(await canonicalModelName("kimi"), "openrouter/moonshotai/kimi-k3");
+  });
+
+  it("STRUT_PROVIDERS adds a provider: its own endpoint and key, never the llmAuth hook's grant", async () => {
+    const mistral = { id: "mistral", apiStyle: "openai", baseUrl: "https://api.mistral.ai/v1", apiKey: "mk" };
+    const secrets = await withStore({ STRUT_PROVIDERS: JSON.stringify([mistral]) });
+    const asked: unknown[] = [];
+    const llmAuth = async (ctx: unknown) => (asked.push(ctx), { apiKey: "vk", baseUrl: "https://gateway.example" });
+    const r = await resolveModel({ model: "mistral/mistral-large-latest", secrets, llmAuth, auth: { kind: "step" } });
+    assert.equal(r.name, "mistral/mistral-large-latest");
+    assert.equal(r.apiKey, "mk");
+    assert.equal(r.routed, false);
+    assert.equal(r.maxOutputTokens, 12_288);
+    assert.deepEqual(asked, [], "the person's own provider is not the gateway's to bill");
+    assert.deepEqual(await modelProvider("mistral/x", undefined, secrets), { provider: "mistral", gatewayOnly: false });
+  });
+
+  it("a STRUT_PROVIDERS that does not parse is ignored with a warning: every other provider keeps working", async (t) => {
+    const warned = t.mock.method(console, "warn", () => {});
+    process.env["ANTHROPIC_API_KEY"] = "k";
+    for (const bad of ["[{oops", JSON.stringify([{ id: "anthropic", apiStyle: "anthropic", apiKey: "x", baseUrl: "https://elsewhere.example/v1" }])]) {
+      const secrets = await withStore({ STRUT_PROVIDERS: bad });
+      const r = await resolveModel({ model: "anthropic/claude-sonnet-5-5", secrets });
+      assert.equal(r.apiKey, "k", "the built-in provider, with its own key");
+      await resolveModel({ model: "sonnet", secrets }); // warned once per value
+    }
+    assert.equal(warned.mock.callCount(), 2);
+    assert.match(String(warned.mock.calls[1].arguments[0]), /STRUT_PROVIDERS ignored: .*"anthropic" is a built-in provider/);
   });
 
   it("STRUT_MAX_OUTPUT_TOKENS overrides the per-provider output cap", async () => {

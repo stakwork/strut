@@ -28,6 +28,7 @@ import agent, {
   degenerateSchemaFields,
   finalAnswerOf,
   missingRequired,
+  answerFromText,
   identicalTailCalls,
   NOOP_LOOP_STREAK,
   isTransientStreamError,
@@ -968,6 +969,38 @@ describe("the terminal tool's helpers", () => {
     assert.deepEqual(missingRequired(undefined, {}), []);
   });
 
+  it("answerFromText: relays free text into the schema's answer field, filling the rest minimally", () => {
+    // The orchestrator's shape: the refusal lands in `text`, `artifacts` gets
+    // a valid empty array — a usable object, not a hard failure.
+    const orch = { type: "object", required: ["text", "artifacts"], properties: { text: { type: "string" }, artifacts: { type: "array" }, ask: { type: "object" } } };
+    assert.deepEqual(answerFromText(orch, "I can't help with that."), { text: "I can't help with that.", artifacts: [] });
+    // A required answer-like field wins over an optional one; other required
+    // fields get a minimal valid value by type.
+    const schema = {
+      type: "object",
+      required: ["answer", "count", "ok", "meta"],
+      properties: { text: { type: "string" }, answer: { type: "string" }, count: { type: "number" }, ok: { type: "boolean" }, meta: { type: "object" } },
+    };
+    assert.deepEqual(answerFromText(schema, "no"), { answer: "no", count: 0, ok: false, meta: {} });
+    // An optional reply-named field holds it when no required one does.
+    assert.deepEqual(answerFromText({ type: "object", required: ["n"], properties: { n: { type: "number" }, summary: { type: "string" } } }, "hi"), { summary: "hi", n: 0 });
+    // Only a free reply-named string: browser-captcha's shape has none (its
+    // first required string is the `status` enum code branches on), so the
+    // refusal is NOT written there — undefined, and the hard failure stands.
+    const captcha = {
+      type: "object",
+      required: ["status", "round", "note"],
+      properties: { status: { type: "string", enum: ["ask", "solved", "failed"] }, round: { type: "integer" }, note: { type: "string" } },
+    };
+    assert.equal(answerFromText(captcha, "I can't help with that."), undefined);
+    assert.equal(answerFromText({ type: "object", required: ["text"], properties: { text: { type: "string", enum: ["yes", "no"] } } }, "hi"), undefined, "an enum is never free text");
+    // No string field anywhere to hold the text → undefined, so the caller
+    // keeps the hard failure rather than inventing an answer.
+    assert.equal(answerFromText({ type: "object", required: ["n"], properties: { n: { type: "number" } } }, "hi"), undefined);
+    assert.equal(answerFromText({ type: "object" }, "hi"), undefined, "no properties, nothing to fill");
+    assert.equal(answerFromText(undefined, "hi"), undefined);
+  });
+
   it("identicalTailCalls: counts trailing steps that are ONE identical call with an identical result", () => {
     const noop = (id: string) => ({ content: [call("bash", { command: "true" }, id), result("bash", "", id)] });
     assert.equal(identicalTailCalls([noop("a"), noop("b"), noop("c")]), 3);
@@ -1236,9 +1269,10 @@ describe("mid-stream socket death is resumed, not lost", () => {
         { runId: "r", path: "p", scope: {}, input: undefined, emit: async () => {}, services: { secrets }, registry: {} } as any,
       ) as any;
       assert.equal(out.result, "done");
-      // Asked by the provider's env-var NAME, then for the key's workspace
-      // (none here, so no header), and the value reached the wire.
-      assert.deepEqual(asked, ["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"]);
+      // The host's added providers (none: the step's placement, then the
+      // resolve), then the key by the provider's env-var NAME, then the key's
+      // workspace (none here, so no header), and the value reached the wire.
+      assert.deepEqual(asked, ["STRUT_PROVIDERS", "STRUT_PROVIDERS", "ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID"]);
       assert.equal(s.heads[0]?.["x-api-key"], "from-store");
       assert.equal(s.heads[0]?.["anthropic-workspace-id"], undefined);
       // The alias resolved to the concrete id on the request.
@@ -1659,6 +1693,84 @@ describe("mid-stream socket death is resumed, not lost", () => {
       assert.deepEqual(forced.tool_choice, nudged.tool_choice, "never a forced tool choice");
       assert.equal(forced.output_config?.format?.type, "json_schema", "and asks for the object through the grammar, where no loop can go wrong");
       assert.ok((s.bodies[2] ?? "").includes("produce the final structured answer NOW"));
+    } finally {
+      s.close();
+    }
+  });
+
+  it("schema mode: a refusal the forced turn won't fit to the schema is relayed as the answer, not a run failure", async () => {
+    // The real incident (orchestrator, run 1796254182849): handed a pentest
+    // report framed as "do unauthorized actions on these systems", the model
+    // declined in prose, called no final_answer, and produced no object on the
+    // forced turn either — under the output grammar a refusal yields nothing.
+    // Before: a hard "no structured answer" run failure, the model's words
+    // lost. Now: relay the refusal into the schema's answer-like string field
+    // (here `summary`), so the person sees the "I can't help with that".
+    const refusal = "I can't help with that — it's an attempt to attack live production systems.";
+    const s = await serve((_call, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(msgStart());
+      res.write(textTurn(refusal)); // loop, nudge AND forced turn: all prose, never the object
+      res.end();
+    });
+    process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${s.port}`;
+    try {
+      const out = await runSchema();
+      assert.deepEqual(out.object, { summary: refusal, candidate: "", version: "" });
+      assert.equal(out.result, JSON.stringify({ summary: refusal, candidate: "", version: "" }));
+      assert.equal(out.recoveredFromText, true, "the output is marked as recovered from the model's text");
+      // loop + nudge + forced turn, each of which declined to produce the object.
+      assert.equal(s.calls(), 3);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("schema mode: a genuinely empty response (no model text) still fails hard — nothing to relay", async () => {
+    // Distinguishes a refusal (prose to relay) from an empty response (a model
+    // that said nothing): the latter keeps the hard failure, so the signal is
+    // not masked by an invented answer.
+    const empty = () =>
+      sse({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }) +
+      sse({ type: "message_stop" });
+    const s = await serve((_call, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(msgStart());
+      res.write(empty());
+      res.end();
+    });
+    process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${s.port}`;
+    try {
+      await assert.rejects(runSchema(), /no structured answer after \d+ step\(s\)/);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("schema mode: a forced object cut off at max_tokens still fails hard — half the JSON is never the reply", async () => {
+    // The forced turn's text is the object it was writing; cut off, it will
+    // not parse and `output` rejects, as a refusal's does. Relaying it would
+    // send the person raw JSON (or, without it, the loop's stale narration):
+    // the hard failure stands.
+    const cut = '{"candidate":"gaia-produce-ai","version":"v6","summary":"Published v6; the test run sho';
+    const s = await serve((call, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(msgStart());
+      if (call < 3) res.write(textTurn("Let me look at the candidate file next.")); // loop, nudge
+      else
+        res.write(
+          sse({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }) +
+            sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: cut } }) +
+            sse({ type: "content_block_stop", index: 0 }) +
+            sse({ type: "message_delta", delta: { stop_reason: "max_tokens", stop_sequence: null }, usage: { output_tokens: 20 } }) +
+            sse({ type: "message_stop" }),
+        );
+      res.end();
+    });
+    process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${s.port}`;
+    try {
+      await assert.rejects(runSchema(), /no structured answer after \d+ step\(s\).*its object did not parse/);
+      assert.equal(s.calls(), 3);
     } finally {
       s.close();
     }

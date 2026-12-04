@@ -44,9 +44,13 @@
  *   its tasks, answers, verdicts (`ok`, `rejected`, `unreviewed`),
  *   `workers` and the status staff set (`status`, `statusAt`, `statusBy`,
  *   `why`); `status=open|done` those with it
- * - `POST /tasks/groups/review { group, type?, verdict, why? }` →
- *   `{ reviewed, more }`: the same verdict on every answer in the group
- *   with none yet (§9.6), one review each; a verdict given stays
+ * - `POST /tasks/groups/review { group, type?, verdict, why?, adjustment?,
+ *   adjustmentWhy?, key? }` → `{ reviewed, more, adjustments? }`: the same verdict on
+ *   every answer in the group with none yet (§9.6), one review each; a
+ *   verdict given stays. With `ok`, `adjustment` ({ percent } of the pay of the
+ *   answers it marks, or { sats } once per worker) pays each an adjustment
+ * - `POST /tasks/adjustments { worker, type, sats, kind?, why?, key? }` →
+ *   `{ adjustment }`: an adjustment with no approval, paid at once
  * - `POST /tasks/groups/status { type, group, status, why? }` → the group:
  *   its status `open` or `done`, every change kept with who and when;
  *   `404 unknown_group` for a group with no task
@@ -143,6 +147,8 @@ export interface TaskRoutesDeps {
   review?: TasksService["review"];
   /** §9.6 over a group of tasks: the service's, as `review`. */
   reviewGroup?: TasksService["reviewGroup"];
+  /** An adjustment with no approval: the service's, as `review`. */
+  adjust?: TasksService["adjust"];
   /** A group's status (open or done): the service's, as `review`. */
   setGroupStatus?: TasksService["setGroupStatus"];
   /** The staff's tests (§7.1): the service's, never on a capability.
@@ -355,11 +361,16 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         app: b["app"] as string,
         answer: b["answer"],
         ...(b["title"] !== undefined ? { title: b["title"] as TaskTypeInput["title"] } : {}),
+        ...(b["intro"] !== undefined ? { intro: b["intro"] as TaskTypeInput["intro"] } : {}),
         ...(b["leaseSeconds"] !== undefined ? { leaseSeconds: b["leaseSeconds"] as number } : {}),
         ...(b["withinHours"] !== undefined ? { withinHours: b["withinHours"] as number } : {}),
         ...(b["enabled"] !== undefined ? { enabled: b["enabled"] as boolean } : {}),
         ...(b["open"] !== undefined ? { open: b["open"] as boolean } : {}),
+        ...(b["starter"] !== undefined ? { starter: b["starter"] as boolean } : {}),
+        ...(b["retake"] !== undefined ? { retake: b["retake"] as boolean } : {}),
+        ...(b["pick"] !== undefined ? { pick: b["pick"] as boolean } : {}),
         ...(b["paySats"] !== undefined ? { paySats: b["paySats"] as number } : {}),
+        ...(b["payUnit"] !== undefined ? { payUnit: b["payUnit"] as TaskTypeInput["payUnit"] } : {}),
         ...(b["holdHours"] !== undefined ? { holdHours: b["holdHours"] as number } : {}),
         ...(b["payOn"] !== undefined ? { payOn: b["payOn"] as PayOn | null } : {}),
         ...(b["limits"] !== undefined ? { limits: b["limits"] as { budgetSats?: number; perWorkerDay?: number } | null } : {}),
@@ -371,6 +382,10 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["onGroupSubmit"] !== undefined ? { onGroupSubmit: b["onGroupSubmit"] as { workflow: string } | null } : {}),
         ...(b["check"] !== undefined ? { check: b["check"] as { step: string; config?: Record<string, unknown> } | null } : {}),
       };
+      // Every field a type takes is read here: one added to TaskTypeInput and not here fails to compile.
+      type Missed = Exclude<keyof TaskTypeInput, keyof typeof input>;
+      const everyTypeField: [Missed] extends [never] ? true : Missed = true;
+      void everyTypeField;
       // The admin saving a new invite-only type holds it, to try it.
       const who = (await by(c)).by;
       return { type: await tasks.setType(c.req.param("name"), input, who, { holders: [who] }) };
@@ -564,27 +579,24 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     });
   });
 
-  app.post("/tasks/groups/review", async (c) => {
-    const refused = await refuse(c);
-    if (refused) return refused;
-    if (!deps.reviewGroup) return c.json({ error: "this server's task store is its host's: review is not available here", code: "not_available" }, 501);
-    try {
-      const b = await body(c);
-      for (const k of Object.keys(b)) if (!["group", "type", "verdict", "why"].includes(k)) throw new TaskError("bad_request", `a group's review is group, type, verdict and why, not ${k}`);
-      if (b["why"] !== undefined && typeof b["why"] !== "string") throw new TaskError("bad_request", "why is a sentence");
-      const out = await deps.reviewGroup({
-        group: b["group"] as string,
-        ...(b["type"] !== undefined ? { type: b["type"] as string } : {}),
-        verdict: b["verdict"] as Verdict,
-        ...(b["why"] !== undefined ? { why: b["why"] as string } : {}),
-        ...(await by(c)),
-      });
-      return c.json(out);
-    } catch (err) {
-      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
-      throw err;
-    }
-  });
+  /** A staff write of a body of `keys` alone, handed to the service, which
+   *  checks each; 501 when this server's task store is its host's. */
+  const staffWrite = (path: string, keys: string[], fn: ((o: any) => Promise<object>) | undefined) =>
+    app.post(path, async (c) => {
+      const refused = await refuse(c);
+      if (refused) return refused;
+      if (!fn) return c.json({ error: `this server's task store is its host's: ${path} is not available here`, code: "not_available" }, 501);
+      try {
+        const b = await body(c);
+        for (const k of Object.keys(b)) if (!keys.includes(k)) throw new TaskError("bad_request", `${path} takes ${keys.join(", ")}, not ${k}`);
+        return c.json(await fn({ ...b, ...(await by(c)) }));
+      } catch (err) {
+        if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
+        throw err;
+      }
+    });
+  staffWrite("/tasks/groups/review", ["group", "type", "verdict", "why", "adjustment", "adjustmentWhy", "key"], deps.reviewGroup);
+  staffWrite("/tasks/adjustments", ["worker", "type", "sats", "kind", "why", "key"], deps.adjust);
 
   app.post("/tasks/groups/status", async (c) => {
     const refused = await refuse(c);
@@ -612,22 +624,26 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     testAnswer(c, async (t) => {
       const retired = c.req.query("retired");
       if (retired && retired !== "true" && retired !== "false") throw new TaskError("bad_request", "retired is true or false");
+      const kind = c.req.query("kind");
+      if (kind && kind !== "check" && kind !== "practice") throw new TaskError("bad_request", 'kind is "check" or "practice"');
       const type = c.req.query("type") || undefined;
-      return { tests: await t.list({ ...(type ? { type } : {}), ...(retired ? { retired: retired === "true" } : {}) }) };
+      return { tests: await t.list({ ...(type ? { type } : {}), ...(retired ? { retired: retired === "true" } : {}), ...(kind ? { kind: kind as "check" | "practice" } : {}) }) };
     }),
   );
 
   app.post("/tasks/tests", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["type", "show", "files", "expected", "grade"], "a test");
+      only(b, ["type", "kind", "show", "files", "expected", "explain", "grade"], "a test");
       return {
         test: await t.create(
           {
             type: b["type"] as string,
             expected: b["expected"],
+            ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
             ...(b["show"] !== undefined ? { show: b["show"] } : {}),
             ...(b["files"] !== undefined ? { files: b["files"] as string[] } : {}),
+            ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
             ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}),
           },
           (await by(c)).by,
@@ -665,11 +681,13 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.put("/tasks/tests/:id", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["show", "expected", "grade"], "a test's change");
+      only(b, ["kind", "show", "expected", "explain", "grade"], "a test's change");
       return {
         test: await t.update(c.req.param("id"), {
+          ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
           ...(b["show"] !== undefined ? { show: b["show"] } : {}),
           ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}),
+          ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
           ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}),
         }),
       };
@@ -681,11 +699,16 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.post("/tasks/:id/test", (c) =>
     testAnswer(c, async (t) => {
       const b = await body(c);
-      only(b, ["expected", "grade"], "a test from a task");
+      only(b, ["kind", "expected", "explain", "grade"], "a test from a task");
       return {
         test: await t.fromTask(
           c.req.param("id"),
-          { ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}), ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}) },
+          {
+            ...(b["kind"] !== undefined ? { kind: b["kind"] as never } : {}),
+            ...(b["expected"] !== undefined ? { expected: b["expected"] } : {}),
+            ...(b["explain"] !== undefined ? { explain: b["explain"] as never } : {}),
+            ...(b["grade"] !== undefined ? { grade: b["grade"] as never } : {}),
+          },
           (await by(c)).by,
         ),
       };

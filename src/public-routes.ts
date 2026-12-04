@@ -43,7 +43,7 @@ import type { BuildInfo } from "./apps/build.js";
 import { artifactIdOf } from "./artifact-refs.js";
 import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
-import { declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
+import { appOfDomain, declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
 import { runsPage } from "./runs.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
@@ -57,7 +57,7 @@ import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES
 import { parseAttachments, type Attachment } from "./ai/attachments.js";
 import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
-import { JOIN_HEADERS, joinLang, joinPage, joinQrScript } from "./public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
 import { renamedApp } from "./apps/renamed.js";
 
 export interface PublicRouteDeps {
@@ -102,9 +102,9 @@ export interface PublicRouteDeps {
   inviteLink?: (short: string, base: string) => Promise<string | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
   serverName?: () => Promise<string | undefined>;
-  /** The brand's look (src/brand.ts `brandStyles`), for a visitor's page:
-   *  `GET /public/brand`. */
-  brandStyles?: () => Promise<unknown>;
+  /** The brand's look (src/brand.ts `brandStylesFor`), for a visitor's page:
+   *  `GET /public/brand[?app=]`. */
+  brandStyles?: (appName?: string) => Promise<unknown>;
   /** What anyone may run, and for how much (plans/paid-runs.md §2,
    *  `listRunnable`): `GET /public`'s `runnable`. */
   runnable?: () => Promise<ListedRunnable[]>;
@@ -282,6 +282,10 @@ export interface PublicAppInfo {
   /** The browser features the version's frame is granted (`app.yaml`'s
    *  `permissions:`), which a visitor's host sets before the document loads. */
   permissions?: string[];
+  /** The hosts the version's pictures may come from (`app.yaml`'s
+   *  `csp.resourceDomains`, already in its document's CSP): a visitor's host
+   *  loads a picture from one for the page when asked. */
+  resourceDomains?: string[];
   /** The wallet connection the version REQUESTS (its `dist/build.json`'s
    *  `wallet`, as a member's host reads it, specs/WALLET.md §1.1): what a
    *  native host's connect sheet asks the visitor for. Nothing else of the
@@ -431,10 +435,15 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // meta refresh, its `#…` kept. Only while the invite is open; never cached.
   app.get("/public/i/:code", async (c) => {
     const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
-    const link = await deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined);
-    if (!link) return c.text("This invite link is not valid any more.", 404, { "cache-control": "no-store" });
+    const [link, siteName] = await Promise.all([
+      deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined),
+      deps.serverName?.().catch(() => undefined),
+    ]);
+    if (!link) {
+      const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
+      return c.body(joinExpiredPage(siteName, lang), 404, { ...JOIN_EXPIRED_HEADERS });
+    }
     const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}`;
-    const siteName = await deps.serverName?.().catch(() => undefined);
     return c.body(invitePreviewPage({ link, url, base, siteName }), 200, { ...INVITE_PREVIEW_HEADERS });
   });
   app.get(PEEL_ICON_PATH, (c) => c.body(PEEL_ICON, 200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }));
@@ -442,9 +451,10 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // a visitor's page and draws its own frame around it in, so a worker sees
   // one look from the loading screen on. A color, a radius, a font — what
   // every visitor sees anyway; the name already rides in each document.
-  app.get("/public/brand", async (c) =>
-    c.json({ styles: (await deps.brandStyles?.().catch(() => null)) ?? null }, 200, { "cache-control": "public, max-age=60" }),
-  );
+  app.get("/public/brand", async (c) => {
+    const appName = c.req.query("app") || undefined;
+    return c.json({ styles: (await deps.brandStyles?.(appName).catch(() => null)) ?? null }, 200, { "cache-control": "public, max-age=60" });
+  });
   app.get("/public/join/qrcode.js", async (c) =>
     c.body(await joinQrScript(), 200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }),
   );
@@ -571,6 +581,18 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
 
   app.get("/public/apps", async (c) => c.json(await listedApps(c)));
 
+  // A custom domain's certificate (plans/public-surface.md §9): the proxy
+  // in front asks before it fetches one for a name it was never configured
+  // with (Caddy's on-demand TLS calls its `ask` URL with `?domain=<name>`
+  // and goes on only on a 2xx). Yes for a host a public app lists, and for
+  // nothing else: whoever points a name at this server gets no certificate.
+  app.get("/public/domain", async (c) => {
+    const host = (c.req.query("domain") ?? "").trim().toLowerCase();
+    const name = appOfDomain(await surface.get(), host);
+    if (!name) return c.json({ error: `no public app lists ${host || "that host"}` }, 404, { "cache-control": "no-store" });
+    return c.json({ app: name }, 200, { "cache-control": "no-store" });
+  });
+
   // The page itself: the document of the version the public view serves,
   // carrying the PUBLIC identity (it opens `POST /public/mcp` for this app
   // and nothing else) and `<meta name="strut-public-view">`, which the kit
@@ -680,8 +702,11 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const launcherBody = async (name: string, runId: string, open: OpenRun["open"], waitS: number): Promise<Record<string, unknown>> => {
     const runs = deps.launches!.runs;
     const deadline = Date.now() + 1000 * Math.min(PUBLIC_RUN_WAIT_MAX_S, Number.isFinite(waitS) && waitS > 0 ? waitS : 0);
+    // A run that waits for a person (plans/visitor-tasks.md §4) has a
+    // summary and is not over: it reads as `waiting`, never as ended.
+    const over = (s: { status?: unknown } | null | undefined): boolean => !!s && s.status !== "waiting";
     let summary = await store.getRunSummary(name, runId);
-    while (!summary && Date.now() < deadline) {
+    while (!over(summary) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 250));
       summary = await store.getRunSummary(name, runId);
     }
@@ -689,9 +714,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // while (it is tried again) — then the run reads as ended with its charge
     // pending, never as a run still going.
     const chargeBy = Math.min(deadline, Date.now() + LAUNCHER_CHARGE_WAIT_MS);
-    while (summary && runs.pending(name, runId) && Date.now() < chargeBy) await new Promise((r) => setTimeout(r, 100));
-    const ended = !!summary && !runs.pending(name, runId);
-    const chargePending = !!summary && !ended;
+    while (over(summary) && runs.pending(name, runId) && Date.now() < chargeBy) await new Promise((r) => setTimeout(r, 100));
+    const ended = over(summary) && !runs.pending(name, runId);
+    const chargePending = over(summary) && !ended;
     const charged = ended ? await runs.charged(name, runId).catch(() => undefined) : undefined;
     let base: Record<string, unknown>;
     if (summary) base = { ...summary };
@@ -850,11 +875,22 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const disabled = await launches.disabled(name);
     if (disabled) return refuse(409, disabled);
 
+    // The LAUNCHER's budget (plans/visitor-tasks.md §3): an item that names
+    // a field of its input as one runs under that many dollars, at most its
+    // own cap — so what is set aside, and the invoice, follow the launch.
+    let sized = item;
+    if (item.budget !== undefined) {
+      const b = (parsed.data as Record<string, unknown> | null | undefined)?.[item.budget];
+      if (typeof b !== "number" || !Number.isFinite(b) || b <= 0) return refuse(400, `input: ${item.budget}: this run's budget in dollars, a number above 0`);
+      if (item.capUsd !== undefined && b > item.capUsd) return refuse(400, `input: ${item.budget}: at most ${item.capUsd} (dollars) a run of "${name}"`);
+      sized = { ...item, capUsd: b };
+    }
+
     // A priced item's credit token (§4.3 steps 1 to 3), read before the
     // caps: what it may be used for is known without the wallet, and its id
     // scopes the `key` — the same token and key are the same run.
     const priced = isPriced(item);
-    const reserve = priced ? runnableReserve(item) : 0;
+    const reserve = priced ? runnableReserve(sized) : 0;
     const credit = deps.credit;
     let presented: VerifiedToken | undefined;
     let expired = false;
@@ -878,7 +914,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // that run, before any cap counts it twice: the caller is the credit
     // token on a paid launch, else the request's own scope (the visit, for
     // a visitor's page), else the address.
-    const admitted = await launches.runs.admit(item, {
+    const admitted = await launches.runs.admit(sized, {
       ...(await launches.workflowCap(name).then((cap) => (cap !== undefined ? { workflowCapUsd: cap } : {}))),
       ...(typeof key === "string" ? { key, scope: presented ? `token:${presented.tokenId}` : (r.scope ?? (r.actor ? `actor:${r.actor}` : who)) } : {}),
     });
@@ -1094,7 +1130,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         out.push({
           ...r,
           status: summary?.status ?? deps.liveStatus(name, runId),
-          ...(summary && !charged ? { charge_pending: true } : {}),
+          ...(summary && summary.status !== "waiting" && !charged ? { charge_pending: true } : {}),
           token: publicRunToken(name, runId),
           url: `/public/workflows/${enc(name)}/runs/${enc(runId)}`,
         });

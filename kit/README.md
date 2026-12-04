@@ -126,12 +126,20 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   `grants.steps`. A WORKER's page (`plans/human-steps.md` §5.3: a person
   answering a workflow's `human` step), the worker always the page's
   signed-in viewer: `useTask(type?)` → `{ task, submit(answer), skip(reason?),
-  status, error }` (`task/next { wait }` held on the server one at a time
-  and none while the page is hidden; `task` is `{ lease, type, show, files,
+  status, empty, error }` (`task/next` one at a time and none while the page
+  is hidden: the first answered at once, `empty` once it says there is
+  none — until then the page is loading — the rest held on the server
+  (`wait`); `task` is `{ lease, type, show, files,
   expires, answer, payMsat }`, `answer` the type's schema, `payMsat` what
   the answer earns, locked when it was taken; dropped when its lease runs
   out or the server says it is gone, and the next asked for; `submit` and
-  `skip` read `useWorker()` and `useTaskHistory()` again), `useWorker()`
+  `skip` read `useWorker()` and `useTaskHistory()` again),
+  `useOpenTasks(type?)` (`task/list`: `{ tasks: [{ task, type, show,
+  payMsat }], more? }`, the tasks the viewer may pick from, of the app's
+  task types saved `pick: true` — each with what it asks, `OpenTask`; a type
+  not saved `pick` lists nothing) and `useTask(type, { task })`, which takes
+  the one they picked and no other (`empty` when it cannot be theirs, and
+  once they answered or passed on it), `useWorker()`
   (`task/me`: `status`, the `types` held in this app, each with its
   `payMsat`, `standing` and `waiting` — how many wait that they could take —
   `holding`, the task in their hand, and `balance` — `{ heldMsat,

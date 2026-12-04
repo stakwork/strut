@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deepLinkParams, embedPage, openInHost, vouchedEmbedOrigin } from "./embed";
+import { deepLinkParams, embedPage, openInHost, reportSignedOut, vouchedEmbedOrigin } from "./embed";
 
 test("deepLinkParams keeps only the deep-link keys", () => {
   assert.deepEqual(
@@ -87,6 +87,35 @@ test("openInHost posts strut:open to the framing host's vouched origin only; fal
     withMeta("https://box.test");
     assert.equal(openInHost({ app: "strut/jamie" }), false);
     assert.equal(posts.length, 2);
+  } finally {
+    g.window = saved.window;
+    g.document = saved.document;
+  }
+});
+
+test("reportSignedOut posts strut:signed-out to the framing host's vouched origin only; false with no host to tell", () => {
+  const g = globalThis as { window?: unknown; document?: unknown };
+  const saved = { window: g.window, document: g.document };
+  const posts: [unknown, string][] = [];
+  const parent = { postMessage: (msg: unknown, origin: string) => posts.push([msg, origin]) };
+  const withMeta = (content: string) => {
+    g.document = { querySelector: (sel: string) => (sel === 'meta[name="strut-embed-origin"]' ? { getAttribute: () => content } : null) };
+  };
+  try {
+    g.window = { parent };
+    withMeta("https://box.test");
+    assert.equal(reportSignedOut(), true);
+    assert.deepEqual(posts, [[{ type: "strut:signed-out" }, "https://box.test"]]);
+    // Framed, but the server vouched for no host: nobody to sign the person in again.
+    withMeta("");
+    assert.equal(reportSignedOut(), false);
+    // Not framed (a browser tab, Peel's web view): the page's own notice stands.
+    const self: { parent?: unknown } = {};
+    self.parent = self;
+    g.window = self;
+    withMeta("https://box.test");
+    assert.equal(reportSignedOut(), false);
+    assert.equal(posts.length, 1);
   } finally {
     g.window = saved.window;
     g.document = saved.document;

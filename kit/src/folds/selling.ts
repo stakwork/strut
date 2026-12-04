@@ -1,8 +1,9 @@
 /** SELLING (plans/paid-runs.md §2, specs/API.md §17.1): the public view's
  *  record as the `strut/selling` app edits it — one price per workflow up
- *  front, everything else behind the row's settings. Each edit returns a
- *  new record, the rest of it (apps, Concept trees, steps) untouched, so the
- *  page saves the whole record as `PUT /public-view` takes it. Pure. */
+ *  front, everything else behind the row's settings, and the apps anyone
+ *  may open. Each edit returns a new record, the rest of it (Concept trees,
+ *  node types) untouched, so the page saves the whole record as `PUT
+ *  /public-view` takes it. Pure. */
 
 export interface SellingRunnable {
   kind: "workflow" | "step";
@@ -27,12 +28,20 @@ export interface SellingVisitors {
   limits?: { writesPerDay?: number; launchesPerDay?: number };
 }
 
+/** An app in the public view, as the record keeps it: its name, and the
+ *  steps a visitor's page may call. */
+export interface SellingApp {
+  name: string;
+  reads?: string[];
+  domains?: string[];
+}
+
 /** The record (`GET /public-view`'s `surface`): the parts this app edits,
  *  and whatever else it holds, kept as it came. */
 export interface SellingSurface {
   workflows: Array<{ name: string; runs?: boolean }>;
   runnable: SellingRunnable[];
-  apps?: unknown[];
+  apps?: SellingApp[];
   visitors?: SellingVisitors;
   [key: string]: unknown;
 }
@@ -193,6 +202,67 @@ export function canWords(can: SellingItemInfo["can"]): string[] {
   return out.length ? out : ["only reads"];
 }
 
+// ── Public apps (plans/public-surface.md §2) ────────────────────────────────
+
+/** One line of what making an app public brings into view: added with the
+ *  app when `checked`; `note` is what it shows anyone. */
+export interface SellingNeedLine {
+  name: string;
+  checked: boolean;
+  note: string;
+}
+
+/** `GET /public-view/needs?app=`. */
+export interface SellingAppNeeds {
+  app?: { name: string; version: string; title: string };
+  workflows: Array<SellingNeedLine & { runs: boolean }>;
+  steps: SellingNeedLine[];
+  reads: SellingNeedLine[];
+  concepts: SellingNeedLine[];
+}
+
+/** The record with the app and every line it brings (`checked`) added: what
+ *  an admin's yes to `app/make-public` adds, the server's `withNeeds`
+ *  (src/public-view.ts), held equal by src/apps/selling.test.ts. It only adds. */
+export function addApp(s: SellingSurface, needs: SellingAppNeeds): SellingSurface {
+  const next = copy(s);
+  if (needs.app) {
+    const reads = needs.reads.filter((r) => r.checked).map((r) => r.name);
+    const apps = (next.apps ??= []);
+    const at = apps.find((a) => a.name === needs.app!.name);
+    if (at) at.reads = [...new Set([...(at.reads ?? []), ...reads])];
+    else apps.push({ name: needs.app.name, ...(reads.length ? { reads } : {}) });
+  }
+  for (const w of needs.workflows) {
+    if (!w.checked) continue;
+    const at = next.workflows.find((x) => x.name === w.name);
+    if (at) at.runs = at.runs || w.runs || undefined;
+    else next.workflows.push({ name: w.name, ...(w.runs ? { runs: true } : {}) });
+  }
+  const named = (key: "steps" | "concepts", lines: SellingNeedLine[]) => {
+    const list = (next[key] ??= []) as string[];
+    for (const l of lines) if (l.checked && !list.includes(l.name)) list.push(l.name);
+  };
+  named("steps", needs.steps);
+  named("concepts", needs.concepts);
+  for (const w of next.workflows) if (!w.runs) delete w.runs;
+  return next;
+}
+
+/** The record without the app. What came into view with it stays. */
+export function removeApp(s: SellingSurface, name: string): SellingSurface {
+  const next = copy(s);
+  next.apps = (next.apps ?? []).filter((a) => a.name !== name);
+  return next;
+}
+
+/** What making the app public shows anyone, a line each, as the Public view
+ *  tab words it (src/public-view.ts `needLine`): a line that is not added
+ *  says so. */
+export function appBrings(needs: SellingAppNeeds): string[] {
+  return [...needs.workflows, ...needs.reads, ...needs.steps, ...needs.concepts].map((l) => (l.checked ? `${l.name} — ${l.note}` : `${l.name} — not added: ${l.note}`));
+}
+
 // ── Who may sign in (plans/app-repos.md §5) ─────────────────────────────────
 
 export const SIGN_IN_METHODS: ReadonlyArray<{ method: SignInMethod; label: string; note?: string }> = [
@@ -205,7 +275,7 @@ export const SIGN_IN_METHODS: ReadonlyArray<{ method: SignInMethod; label: strin
 
 /** Strut's defaults when the record names none (src/visitors.ts, src/public-surface.ts). */
 export const VISITOR_DEFAULT_LIMITS = { writesPerDay: 1000, launchesPerDay: 100 } as const;
-export const DEFAULT_SIGN_IN: readonly SignInMethod[] = ["sphinx"];
+export const DEFAULT_SIGN_IN: readonly SignInMethod[] = ["sphinx", "key"];
 
 export function visitorsOf(s: SellingSurface): SellingVisitors {
   return s.visitors ?? { signIn: [...DEFAULT_SIGN_IN] };

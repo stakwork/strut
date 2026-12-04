@@ -286,7 +286,8 @@ What it does, each time it runs:
 Refused, before any task is made: in a stranger's public run and in a run
 another strut launched with no person's credential (the trees createStrut
 marks `noRemoteSpend`, as `remote/*` spending is), and as an agent's tool
-(§2.2).
+(§2.2). Since 2026-12-03 a public run its launcher PAID for asks
+(`plans/visitor-tasks.md`); a free one is still refused.
 
 A second form, `to:` a named person with an inline `message` and `answer`
 schema, is an approval inside a workflow. It uses the same store and the
@@ -2331,6 +2332,10 @@ its way, so a page that asked twice shows the first.
 
 #### A worker on a plain browser
 
+> **Revised (2026-12-03).** `browser-workers.md`: a public view offers the
+> browser's own key by default, and such a worker withdraws to a Lightning
+> invoice or address their host page asks for. What follows is v1.
+
 Nothing in v1, and no worker is left out by it. A worker app signs in only
 with `sphinx` (§5.4). A plain browser cannot sign in with `sphinx` today
 (`app-repos.md` §5.3, 6: the sheet does not offer it). So every worker with
@@ -2934,7 +2939,8 @@ redesign changes what a ruling covers, the ruling says so.
    should look before more goes to that worker. With a keysend, stale means
    still pending a day after it was sent: there is no invoice expiry to
    count from.
-10. **In v1 a worker withdraws only through Peel.** This still holds after
+10. **In v1 a worker withdraws only through Peel.** (Revised 2026-12-03 by
+    `browser-workers.md`, for a sign-in with no Sphinx address.) This still holds after
     the redesign: Peel is the one wallet that shares an address at sign-in
     today. Another wallet can send its address the same way later.
 11. **A payout pays the worker's Sphinx address from their sign-in, by
@@ -3606,7 +3612,9 @@ directory, so past one process the answer is another strut.
   (§5.6.7 c).
 - Other things that park: a timer, a proposal awaited in a run, a wait on
   another strut's run.
-- `human` in a public run.
+- ~~`human` in a public run.~~ Built 2026-12-03 for a PRICED public run
+  (`plans/visitor-tasks.md`): its launcher pays the people it asks, out of
+  what the run set aside. A free one still asks nobody.
 
 **Open**
 
@@ -3678,7 +3686,9 @@ merged.
 
 - **The app's own SQLite as the store.** §4.1.
 - **A priced public run as how the client pays.** It answered a question
-  that does not exist on the client's Stadeum (ruling 2).
+  that does not exist on the client's Stadeum (ruling 2). Taken up
+  2026-12-03 for a creator with no Stadeum of their own
+  (`plans/visitor-tasks.md`).
 - **A served box per task type.** No Jamie, and changes only by a git
   push. Another strut is for when one process is not enough.
 - **Paying per task as it is accepted.** It works on one mixer, but a

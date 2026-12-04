@@ -504,7 +504,7 @@ for (const impl of IMPLS) {
       await assert.rejects(typeWith({ qualify: 30 }), refused("bad_request", /qualify/), "K is at most the window");
       await assert.rejects(typeWith({ treshold: 0.5 }), refused("bad_request", /not a test rule/));
       const kind = await typeWith({});
-      assert.deepEqual(kind.tests, { rate: 0.05, newRate: 0.25, newTasks: 50, qualify: 10, window: 20, minGraded: 10, threshold: 0.8, grade: "equal", gradeCapUsd: 0.05 }, "§7.8's defaults");
+      assert.deepEqual(kind.tests, { rate: 0.05, newRate: 0.25, newTasks: 50, practice: 0, qualify: 10, window: 20, minGraded: 10, threshold: 0.8, grade: "equal", gradeCapUsd: 0.05 }, "§7.8's defaults");
       await assert.rejects(tests().create({ type: TYPE, expected: YES, grade: { step: "x/open" } }), refused("bad_grader"));
       const t = (await ready(1))[0]!;
       await assert.rejects(tests().update(t.id, { grade: { step: "x/open" } }), refused("bad_grader"));

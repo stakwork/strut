@@ -9,6 +9,7 @@ import { DEFAULT_TEST_RULES, type CheckRule, type GradeRule, type StandingRow, t
 import type { Grant } from "./worker-store.js";
 
 /** The bounds a type's rules are held to. */
+export const PRACTICE_MAX = 20;
 export const QUALIFY_MAX = 100;
 export const WINDOW_MAX = 1000;
 export const NEW_TASKS_MAX = 100_000;
@@ -40,7 +41,7 @@ export function testRulesOf(raw: unknown, graderProblem: (step: string) => strin
     const v = r[k];
     if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > 1) throw new RuleProblem("bad_request", `tests.${k} is a share from ${min} to 1`);
   };
-  const whole = (k: "newTasks" | "qualify" | "window" | "minGraded", min: number, max: number) => {
+  const whole = (k: "newTasks" | "practice" | "qualify" | "window" | "minGraded", min: number, max: number) => {
     const v = r[k];
     if (!Number.isSafeInteger(v) || v < min || v > max) throw new RuleProblem("bad_request", `tests.${k} is a whole number from ${min} to ${max}`);
   };
@@ -50,6 +51,7 @@ export function testRulesOf(raw: unknown, graderProblem: (step: string) => strin
     throw new RuleProblem("bad_request", "tests.threshold is a share above 0, at most 1");
   }
   whole("newTasks", 0, NEW_TASKS_MAX);
+  whole("practice", 0, PRACTICE_MAX);
   whole("window", 1, WINDOW_MAX);
   whole("qualify", 0, Math.min(QUALIFY_MAX, r.window));
   whole("minGraded", 1, r.window);
@@ -133,9 +135,15 @@ export function sameJson(a: unknown, b: unknown): boolean {
  *  type; `qualified` — real tasks, with tests drawn among them. An answer
  *  graded `error` counts neither way (§7.4), so another test takes its
  *  place. */
-export type TestPhase = "qualifying" | "waiting" | "qualified";
+export type TestPhase = "practicing" | "qualifying" | "waiting" | "qualified";
 
-export function phaseOf(row: Pick<StandingRow, "gradedAll" | "pending">, grant: Pick<Grant, "qualify">): TestPhase {
+/** `practice` is the type's practice count where practice tests are ready
+ *  (0 where none are: a worker is never held in a phase nothing can serve).
+ *  Practice comes first only: a worker who has answered a test or a real task
+ *  of the type is past it, so raising the count never sends them back. */
+export function phaseOf(row: Pick<StandingRow, "gradedAll" | "pending"> & { practiced?: number; real?: number }, grant: Pick<Grant, "qualify">, practice = 0): TestPhase {
+  const started = row.gradedAll + row.pending + (row.real ?? 0) > 0;
+  if (practice > 0 && !started && (row.practiced ?? 0) < practice) return "practicing";
   const k = grant.qualify ?? 0;
   if (k <= 0 || row.gradedAll >= k) return "qualified";
   return row.gradedAll + row.pending < k ? "qualifying" : "waiting";
@@ -164,7 +172,7 @@ export interface Standing {
 
 export function standingOf(row: StandingRow, grant: Pick<Grant, "qualify">, rules: TestRules): Standing {
   return {
-    qualifying: phaseOf(row, grant) !== "qualified",
+    qualifying: phaseOf(row, grant, rules.practice) !== "qualified",
     qualify: grant.qualify ?? 0,
     window: rules.window,
     graded: row.graded,

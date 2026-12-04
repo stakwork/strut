@@ -172,6 +172,27 @@ for (const impl of runImpls) {
       assert.equal(await store.getRunJobCallback(WF, "1000"), null);
     });
 
+    it("a step's records: in order per path, beside the log, gone when dropped, with an eviction or deleteRuns", async () => {
+      const records = store as Required<Pick<RunStore, "appendStepRecord" | "stepRecords" | "dropStepRecords">>;
+      assert.deepEqual(await records.stepRecords(WF, "1000", "wf/a"), []);
+      await store.append(WF, "1000", ev("1000", "run.start"));
+      await records.appendStepRecord(WF, "1000", "wf/a", { start: { id: "t" } });
+      await records.appendStepRecord(WF, "1000", "wf/a", { step: 1 });
+      await records.appendStepRecord(WF, "1000", "wf/a#0/b", { step: 1, of: "b" });
+      assert.deepEqual(await records.stepRecords(WF, "1000", "wf/a"), [{ start: { id: "t" } }, { step: 1 }]);
+      assert.deepEqual(await records.stepRecords(WF, "1000", "wf/a#0/b"), [{ step: 1, of: "b" }]);
+      assert.deepEqual(await records.stepRecords(WF, "1001", "wf/a"), []);
+      assert.deepEqual((await store.getRunEvents(WF, "1000")).map((e) => e.type), ["run.start"], "never in the log");
+      await records.dropStepRecords(WF, "1000", "wf/a");
+      assert.deepEqual(await records.stepRecords(WF, "1000", "wf/a"), []);
+      assert.deepEqual(await records.stepRecords(WF, "1000", "wf/a#0/b"), [{ step: 1, of: "b" }]);
+      await store.evictRun(WF, "1000", "2026-12-04T00:00:00Z", summaryFor("1000"));
+      assert.deepEqual(await records.stepRecords(WF, "1000", "wf/a#0/b"), []);
+      await records.appendStepRecord(WF, "1002", "wf/a", { step: 1 });
+      await store.deleteRuns(WF);
+      assert.deepEqual(await records.stepRecords(WF, "1002", "wf/a"), []);
+    });
+
     it("a finalize-less log yields a partial summary (crash / in-flight)", async () => {
       await store.append(WF, "1", ev("1", "run.start", { input: { q: 1 } }));
       await store.append(WF, "1", ev("1", "step.end", { path: `${WF}/a`, output: "A" }));

@@ -1,10 +1,10 @@
 // A page's SILENT sign-in (./visitor-signin `signInSilently`): what Tasks
 // asks as it loads in Peel. Only the native wallet, only its answer as it
 // stands — no strut sheet, no browser key, no other method.
-import { afterEach, describe, it, mock } from "node:test";
+import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import type { SignInAnswerOf, SignInAsk } from "./native-pay";
-import { signInSilently } from "./visitor-signin";
+import { setVisitorSession, signInSilently, visitorInfo, visitorSession } from "./visitor-signin";
 
 /** The seller's two routes, answered as strut answers them. */
 function seller(o: { session?: { status: number; body: unknown } } = {}) {
@@ -52,5 +52,32 @@ describe("signInSilently: a page signs in as it loads only when nobody has to sa
     assert.equal(await signInSilently(["key", "lnurl"], peel), null);
     assert.deepEqual(asked, []);
     assert.deepEqual(peel.signed, []);
+  });
+});
+
+describe("visitorInfo: an answer naming no one ends only the session it was asked with", () => {
+  const store = new Map<string, string>();
+  const memory = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) };
+  const answer = (sessionSavedMeanwhile?: { actor: string; token: string; exp: number }) =>
+    mock.method(globalThis, "fetch", async () => {
+      if (sessionSavedMeanwhile) setVisitorSession(sessionSavedMeanwhile);
+      return new Response(JSON.stringify({ methods: ["sphinx"], visitorKey: "root" }), { status: 200 });
+    });
+  before(() => Object.defineProperty(globalThis, "localStorage", { value: memory, configurable: true }));
+  after(() => delete (globalThis as { localStorage?: unknown }).localStorage);
+
+  it("a session saved while the ask was out (a sign-in as the page loads) is kept", async () => {
+    store.clear();
+    answer({ actor: "secp:aa", token: "new", exp: 9e15 });
+    await visitorInfo();
+    assert.equal(visitorSession()?.token, "new");
+  });
+
+  it("the session it asked with, ended on the server: let go of", async () => {
+    store.clear();
+    setVisitorSession({ actor: "secp:aa", token: "old", exp: 9e15 });
+    answer();
+    await visitorInfo();
+    assert.equal(visitorSession(), null);
   });
 });

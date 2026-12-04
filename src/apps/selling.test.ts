@@ -1,6 +1,6 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,10 @@ import type { KitLocation } from "./kit.js";
 import { STEP_RUN_TOOL } from "./tools.js";
 import { SELLING_APP, SELLING_DIR, seedSellingApp } from "./selling-seed.js";
 import viewStep from "../steps/lib/selling/view.js";
+import { SELLING_ROUTES } from "../steps/lib/_admin-door.js";
+import { withNeeds, type PublicViewNeeds } from "../public-view.js";
+import type { PublicSurface } from "../public-surface.js";
+import { addApp, appBrings, removeApp, type SellingAppNeeds, type SellingSurface } from "../../kit/src/folds/selling.js";
 
 /**
  * `strut/selling` (specs/API.md §14.14): what anyone may run here and for
@@ -35,6 +39,40 @@ describe("strut/selling: its steps outside its page", () => {
     await assert.rejects(viewStep.run({}, { services: door } as never), /admin's: only strut's own Selling page/);
     await assert.rejects(viewStep.run({}, { services: door, app: { name: "acme/x", version: "v1", firstParty: false, admin: true } } as never), /admin's/);
     await assert.rejects(viewStep.run({}, { services: {}, app: { name: SELLING_APP, version: "v1", firstParty: true, admin: true } } as never), /door is not on this call/);
+  });
+
+  it("their door reaches the record, one item's reads and the two lists, and nothing under them", () => {
+    for (const path of ["/public-view", "/public-view/runnable?workflow=x", "/public-view/needs?app=acme%2Fdesk", "/workflows", "/apps"]) assert.ok(SELLING_ROUTES.test(path), path);
+    for (const path of ["/apps/desk", "/apps/desk/versions", "/workflows/x", "/public-view/other", "/secrets", "/appsx"]) assert.ok(!SELLING_ROUTES.test(path), path);
+  });
+});
+
+describe("strut/selling: making an app public", () => {
+  it("the kit's add is what an admin's yes to app/make-public adds: the server's withNeeds", () => {
+    const needs: PublicViewNeeds = {
+      app: { name: "bench", version: "v3", title: "Bench" },
+      workflows: [
+        { name: "score-wf", runs: true, checked: true, note: "" },
+        { name: "gone", runs: true, checked: false, note: "not a workflow on this strut server" },
+      ],
+      steps: [{ name: "bench/_shared-user", checked: true, note: "" }],
+      reads: [
+        { name: "bench/read", checked: true, note: "" },
+        { name: "sheets/get-values", checked: false, note: "" },
+      ],
+      concepts: [
+        { name: "Law", pages: 27, from: ["score-wf"], checked: true, note: "" },
+        { name: "Nowhere", pages: 0, from: ["score-wf"], checked: false, missing: true, note: "" },
+      ],
+      perRun: [],
+    };
+    const bare: PublicViewNeeds = { app: { name: "store", version: "v1", title: "Store" }, workflows: [], steps: [], reads: [], concepts: [], perRun: [] };
+    const empty: PublicSurface = { concepts: [], workflows: [], steps: [], types: [], apps: [], runnable: [] };
+    const records: PublicSurface[] = [
+      empty,
+      { ...empty, concepts: ["Law", "Codebase"], workflows: [{ name: "score-wf" }, { name: "other", runs: true }], steps: ["acme/x"], apps: [{ name: "bench", reads: ["acme/y"] }, { name: "store" }], visitors: { signIn: ["lnurl"] } },
+    ];
+    for (const rec of records) for (const n of [needs, bare]) assert.deepEqual(addApp(rec as unknown as SellingSurface, n), withNeeds(rec, n));
   });
 });
 
@@ -139,9 +177,54 @@ describe("strut/selling — seeded, an admin's, and its page's calls", () => {
     assert.match(JSON.stringify(refused.value), /markup needs a per-run cap/);
   });
 
+  it("an admin's page lists the apps, reads what one brings, makes it public and gets its link; made private, the link goes", async () => {
+    const dir = join(await tmp("strut-selling-desk-"), "desk");
+    await mkdir(join(dir, "src"), { recursive: true });
+    await writeFile(join(dir, "app.yaml"), "title: Desk\ndescription: A desk.\ngrants:\n  workflows: [summarize]\n");
+    await writeFile(join(dir, "src", "App.tsx"), "export default function App() { return <p>hi</p>; }\n");
+    const published = await strut.apps.publish(dir, "desk", { surface: "person" });
+    assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
+
+    const admin = await signIn("ada-1", "admin");
+    type Listed = { name: string; title: string; description?: string; admin?: true; link?: string };
+    const listed = async () => {
+      const r = await call(admin, "selling/apps");
+      assert.equal(r.isError, false, JSON.stringify(r.value));
+      return r.value.apps as Listed[];
+    };
+    const before = await listed();
+    assert.deepEqual(before.find((a) => a.name === "desk"), { name: "desk", title: "Desk", description: "A desk." }, "not public: no link");
+    assert.equal(before.find((a) => a.name === SELLING_APP)?.admin, true, "an admin's app says so: never one to pick");
+
+    const needs = await call(admin, "selling/app", { app: "desk" });
+    assert.equal(needs.isError, false, JSON.stringify(needs.value));
+    const brings = needs.value as SellingAppNeeds;
+    assert.deepEqual([brings.app?.name, brings.workflows.map((w) => [w.name, w.checked, w.runs])], ["desk", [["summarize", true, true]]]);
+    assert.match(appBrings(brings)[0]!, /^summarize — its definition and versions, and every run/);
+    const unknown = await call(admin, "selling/app", { app: "nope" });
+    assert.equal(unknown.isError, true);
+    assert.match(JSON.stringify(unknown.value), /no app \\?"nope\\?"/);
+
+    const view = await call(admin, "selling/view");
+    const put = await call(admin, "selling/save", { surface: addApp(view.value.surface, brings) });
+    assert.equal(put.isError, false, JSON.stringify(put.value));
+    assert.deepEqual([put.value.surface.apps, put.value.surface.workflows], [[{ name: "desk" }], [{ name: "summarize", runs: true }]]);
+    assert.deepEqual(put.value.surface.runnable, view.value.surface.runnable, "what anyone may run is as it was");
+    assert.deepEqual(put.value.held.map((h: { app: string; version: string }) => [h.app, h.version]), [["desk", "v1"]], "held at the version it shows");
+
+    const link = (await listed()).find((a) => a.name === "desk")?.link;
+    assert.match(link ?? "", /^https?:\/\/[^/]+\/\?app=desk&solo=1&public=1$/);
+    assert.equal((await strut.app.request("/public/apps/desk")).status, 200, "anyone opens it");
+
+    const off = await call(admin, "selling/save", { surface: removeApp(put.value.surface, "desk") });
+    assert.equal(off.isError, false, JSON.stringify(off.value));
+    assert.equal((await listed()).find((a) => a.name === "desk")?.link, undefined);
+    assert.equal((await strut.app.request("/public/apps/desk")).status, 404);
+  });
+
   it("a member's session is refused every selling step", async () => {
     const member = await signIn("bo-1", "member");
-    for (const [type, config] of [["selling/view", {}], ["selling/workflows", {}], ["selling/item", { workflow: "summarize" }], ["selling/save", { surface: {} }]] as const) {
+    for (const [type, config] of [["selling/view", {}], ["selling/workflows", {}], ["selling/item", { workflow: "summarize" }], ["selling/apps", {}], ["selling/app", { app: "desk" }], ["selling/save", { surface: {} }]] as const) {
       const r = await call(member, type, config);
       assert.equal(r.isError, true, type);
       assert.match(JSON.stringify(r.value), /admin/, type);

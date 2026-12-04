@@ -291,7 +291,11 @@ export function onUnauthorized(fn: (() => void) | null): void {
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers ?? {});
   for (const [k, v] of Object.entries(authHeaders())) if (!headers.has(k)) headers.set(k, v);
-  const res = await fetch(`${BASE}${path}`, { ...init, headers });
+  return noteRefusal(await fetch(`${BASE}${path}`, { ...init, headers }));
+}
+
+/** A 401 tells the page, once, that its credential was refused. */
+function noteRefusal(res: Response): Response {
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
@@ -300,6 +304,14 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
     else onRefused?.();
   }
   return res;
+}
+
+/** `fetch` for a request to this server made outside `apiFetch`, under
+ *  `apiHeaders` — the app host's MCP client (./app-host), whose calls are
+ *  an app's own: a 401 there tells the page as `apiFetch`'s does. An app
+ *  left open past its session's end makes no other request. */
+export async function watchedFetch(url: string | URL, init?: RequestInit): Promise<Response> {
+  return noteRefusal(await fetch(url, init));
 }
 
 export async function fetchJSON<T>(path: string, opts?: RequestInit): Promise<T> {
@@ -617,6 +629,24 @@ export const getWorkflowFlow = (name: string, version?: string) =>
   fetchJSON<FlowDef>(
     `${workflowPath(name)}/flow${version ? `?version=${encodeURIComponent(version)}` : ""}`,
   );
+
+/** A workflow and its subflows as one downloadable bundle (`GET …/export`). */
+export const exportWorkflowBundle = (name: string) =>
+  fetchJSON<{ root: string; workflows: { name: string }[]; missing?: string[] }>(`${workflowPath(name)}/export`);
+
+export interface ImportResult {
+  name: string;
+  status: "created" | "versioned" | "unchanged" | "skipped" | "error";
+  version?: string;
+  error?: string;
+}
+
+/** Import a bundle; `mode` says what happens to a name already here. */
+export const importWorkflowBundle = (bundle: unknown, mode: "skip" | "version") =>
+  fetchJSON<{ results: ImportResult[] }>(`/workflows/import`, {
+    method: "POST",
+    body: JSON.stringify({ bundle, mode }),
+  });
 
 export interface CreateWorkflowResponse {
   ok: true;
@@ -2384,6 +2414,9 @@ export interface AppBuildInfo {
   wallet?: ConnectionRequest;
   account?: { corner?: string; style?: string };
   permissions?: string[];
+  /** The hosts its pictures may come from (`csp.resourceDomains`): this
+   *  page loads one for it when asked (./host-images). */
+  resourceDomains?: string[];
 }
 export async function fetchAppBuildInfo(
   name: string, version: string, token: string, peer?: string,
@@ -2415,18 +2448,32 @@ export async function fetchAppDocument(name: string, version: string, token: str
  *  `scheme`, the one theme every page is shown in when the brand holds it. */
 export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }> & { scheme?: "light" | "dark" };
 
-const brandOnce: { member?: Promise<BrandStyles | null>; visitor?: Promise<BrandStyles | null> } = {};
+const brandOnce = new Map<string, Promise<BrandStyles | null>>();
 
-/** The brand every hosted app is shown in, read once per page: it changes
- *  rarely, and the next load picks a change up. A visitor's page reads the
- *  look alone, with no credential (`GET /public/brand`). Null when none is
- *  set or it cannot be read: an app is shown unbranded, never held up. */
-export function getBrandStyles(visitor = false): Promise<BrandStyles | null> {
-  const key = visitor ? "visitor" : "member";
-  brandOnce[key] ??= apiFetch(visitor ? "/public/brand" : "/brand")
-    .then(async (res) => (res.ok ? ((await res.json()) as { styles: BrandStyles | null }).styles : null))
-    .catch(() => null);
-  return brandOnce[key];
+function baseAppName(app?: string): string {
+  if (!app) return "";
+  const at = app.indexOf("@");
+  return (at === -1 ? app : app.slice(0, at)).trim();
+}
+
+/** The brand a hosted app is shown in, read once per app on this page: it
+ *  changes rarely, and the next load picks a change up. A visitor's page
+ *  reads the look alone, with no credential (`GET /public/brand?app=`).
+ *  Null when none is set, the app opted out, or it cannot be read: an app
+ *  is shown unbranded, never held up. */
+export function getBrandStyles(visitor = false, app?: string): Promise<BrandStyles | null> {
+  const base = baseAppName(app);
+  const key = `${visitor ? "visitor" : "member"}:${base}`;
+  let pending = brandOnce.get(key);
+  if (!pending) {
+    const path = visitor ? "/public/brand" : "/brand";
+    const query = base ? `?app=${encodeURIComponent(base)}` : "";
+    pending = apiFetch(`${path}${query}`)
+      .then(async (res) => (res.ok ? ((await res.json()) as { styles: BrandStyles | null }).styles : null))
+      .catch(() => null);
+    brandOnce.set(key, pending);
+  }
+  return pending;
 }
 
 // ── Packages (plans/marketplace.md §12.1, §13; specs/API.md §16) ────────────
@@ -3138,6 +3185,10 @@ export interface PublicRunnable {
   results?: "output" | "run";
   /** A workflow's launch may carry files (`attachments`). */
   attachments?: boolean;
+  /** A workflow's: the field of its input that is the launcher's budget in
+   *  dollars, at most `capUsd` (plans/visitor-tasks.md §3). Set through the
+   *  API; the Public view tab keeps it as it is. */
+  budget?: string;
 }
 export interface PublicViewRecord {
   concepts: string[];
@@ -3211,6 +3262,8 @@ export interface PublicAppInfo {
   icon?: string;
   /** The browser features its frame is granted (./frame-permissions). */
   permissions?: string[];
+  /** The hosts its pictures may come from (./host-images). */
+  resourceDomains?: string[];
   /** The wallet connection its version requests (its build's `wallet`):
    *  what a native host's sheet asks the visitor for (specs/WALLET.md §1.1).
    *  Another server's is checked before it is used (./native-pay

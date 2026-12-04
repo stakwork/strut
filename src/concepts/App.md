@@ -164,13 +164,14 @@ refuses the call (the promise rejects, or the event never fires):
 |---|---|
 | `motion` | `devicemotion` / `deviceorientation` — tilt controls (no compass heading). Motion can be read to guess what a person types, so ask only when the app is steered by tilting. On iPhone, call `DeviceMotionEvent.requestPermission()` from a tap first |
 | `camera` | a photo from strut's own camera: `useCamera().capture()` (see "The camera"). The frame's own `getUserMedia` is refused by Chrome — an app's frame has an opaque origin — so take photos through the hook |
-| `geolocation` | `navigator.geolocation` — the browser still asks the person |
+| `geolocation` | where the person is, read by strut's own page: `useLocation().read()` (see "Location"). The frame's own `navigator.geolocation` is refused on an iPhone and in Safari — an app's frame has an opaque origin — so ask through the hook |
 
 `fullscreen`, `pointer-lock`, `gamepad`, `wake-lock`, `microphone` and
 `clipboard-write` are accepted too, so a manifest that lists them still
 builds, and change nothing: every app has them. Any other name is a build
 error naming these. There is no `vibrate`: browsers block `navigator.vibrate`
-in a frame like an app's, and no permission turns it on — show it instead.
+in a frame like an app's, and no permission turns it on — play a tap or a buzz
+with `useHaptics()` instead (see "Haptics").
 
 `screenshots` are images of the app, for the package store: a package's
 app card on Browse shows the first as a square, and its package page shows
@@ -201,8 +202,8 @@ React 19, Tailwind 4, shadcn/ui at `@/components/ui/<name>` and `cn` at
 three's addons by path (`three/addons/controls/OrbitControls.js`), Rapier
 physics (`@react-three/rapier`, `@dimforge/rapier3d-compat`,
 `@dimforge/rapier2d-compat`), `@react-three/postprocessing`,
-`three-mesh-bvh`, `leaflet` + `react-leaflet` (tiles from a domain in
-`csp.resourceDomains`). An import outside this set is a build error naming
+`three-mesh-bvh`, `leaflet` + `react-leaflet` (a map: see "Maps"). An
+import outside this set is a build error naming
 the set — ask for a workflow instead. A `.css` import of a kit stylesheet
 (`@xyflow/react/dist/style.css`, `leaflet/dist/leaflet.css`) is appended
 raw. Each app keeps only what it uses: three icons are three icons, not the
@@ -400,7 +401,10 @@ tool (`step_run`) the host relays to the strut server:
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
-| `useCamera()` → `{ available, capture({ facing?, maxSide?, title?, review? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel); needs `camera` in `permissions:` — see "The camera" |
+| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
+| `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
+| `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
+| `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
 | `useVisitor()` → `{ available, actor, signIn(), signOut() }` | on a public page, who is playing: a visitor may SIGN IN, and then the page's calls are theirs — their own `useAppState`, channels, rows (see "Signed-in visitors"). `signIn({ silent: true })` as the page loads signs in only when nobody has to say yes (in Peel, a page Peel already lets sign them in), drawing nothing; keep a Sign in button for the rest |
 | `useWords({ en, es })`, `useLocale()`, `useFormats()` | the page's LANGUAGE: `useWords` hands back the screen's words in it — an object per language, the same keys in each, English when the page's language has none (strut speaks `en` and `es`; any other, `pt-BR` too, is English) — `useLocale()` the locale itself (`es-MX`: the link's `lang=`, else the browser's), `useFormats()` numbers, sats and times written its way (`number`, `sats(msat)`, `ago`, `until`, `day`). A page for people who may not read English (workers) writes every word through `useWords` |
 | `useNames(actors)` → `{ data: { [actor]: name } }` | `people/names` (grant it): the names of the people behind actor ids, to SHOW — `data[actor] ?? <what you showed before>`, the actor stays the person; a visitor's page gets the visitor's own name alone |
@@ -550,7 +554,7 @@ Say where it sits by default in `app.yaml`:
 ```yaml
 account:
   corner: bottom-left   # top-left | top-right (default) | bottom-left | bottom-right
-  style: handle         # pill (default) | handle: starts collapsed, a dot
+  style: handle         # pill (default) | handle: starts collapsed, a dot | none: no widget
 ```
 
 Anything else under `account:` is a build error. At run time the page may move
@@ -558,9 +562,18 @@ or collapse it with `useAccountWidget()` (offered only where the host says so:
 `available`); `setPlacement({ corner?, collapsed? })` rejects an unknown corner.
 The host applies at most one change per 500 ms and holds the latest of the
 ones inside it, so call it on a state change, not every frame. A collapsed
-widget is a small dot that stays on screen and opens on a click: an app can
+widget is a small dot that stays on screen and opens on a click: a page can
 collapse the widget, never hide or remove it. Keep the corner you pick clear of
 the app's own controls; strut does not move the app out of the way.
+
+`style: none` is the one way to have no widget: strut draws none over the app.
+Declare it only for an app that draws its own account screen: a Sign out
+(`useVisitor().signOut`) and, where workers earn, their balance and a Withdraw
+(`useWorker`, `useWithdraw`). Without the widget those are the only ones on the
+page. It is fixed for the version, so the page cannot switch it while it runs,
+and the card that puts the app online tells the admin. strut's own sheets still
+open over the app when it asks: sign-in, the camera, and where a withdrawal
+goes.
 
 ### The camera
 
@@ -595,12 +608,181 @@ or Use photo. Ask again as soon as one comes back, with the next title
 (`"Page 13"`), and check or send the last one in the background: a page
 that waits for its server before it asks again makes the person wait too.
 
+#### Scanning a barcode or QR code
+
+For the one step that reads a code (a book's ISBN on its back cover, a QR
+code on a label), turn on SCAN MODE for that capture alone with `scan`:
+
+```tsx
+const camera = useCamera();
+const r = await camera.captureOrAction({
+  title: "The barcode on the back cover",
+  scan: { formats: ["ean_13"] },            // or scan: true for QR codes and product barcodes
+  actions: [{ id: "type", label: "Type it" }],
+});
+if (r && "code" in r) setIsbn(r.code.value);  // { format: "ean_13", value: "9780262033848" }
+else if (r && "photo" in r) readItYourself(r.photo); // the person pressed the shutter instead
+```
+
+The viewfinder then shows a scanner's frame and a line saying what to point
+at, reads the live picture as it comes, outlines the code where it is the
+moment one reads (with one short vibration where the phone can play it), and answers `{ code: { format, value } }` with no shutter
+press. The shutter stays, so a code that will not read can still be
+photographed. `formats` is any of `qr_code`, `ean_13`, `ean_8`, `upc_a`,
+`upc_e`, `code_128`, `code_39`, `itf`, `data_matrix`, `pdf417`; `scan: true`
+reads `qr_code`, `ean_13`, `ean_8`, `upc_a` and `upc_e`. Name only what the
+step expects: fewer formats read faster and catch nothing by mistake. Every
+other capture leaves `scan` out and is the plain camera. It reads with the
+browser's own barcode reader where there is one, and with strut's own
+elsewhere (an iPhone), so it works in every browser strut's camera does.
+
+`scanAvailable` is false on an older strut whose camera does not read
+codes: there the same call takes a photo, so keep reading the photo when no
+`code` comes back.
+
+### Haptics
+
+An app's frame cannot tap or buzz the phone either: browsers block
+`navigator.vibrate` in a frame like an app's, and an iPhone's browser has no
+vibration at all. So strut plays it, for every app, with no permission to
+list:
+
+```tsx
+const haptics = useHaptics();
+<Button onClick={() => { haptics.play("selection"); pick(card); }}>…</Button>
+// a win, a wrong answer, a message for this person:
+haptics.play("success"); haptics.play("error"); haptics.play("buzz");
+```
+
+`kind` is `selection` (the tick of a picker), `light`, `medium` (the default)
+or `heavy` (a tap), `success`, `warning` or `error` (an outcome), or `buzz`
+(the long vibration a phone makes for a call). `play` answers true when it
+played and never throws but for a kind it does not know, so call it without
+`await` and never wait on it. `available` is true in Peel and in a phone's
+browser that vibrates (Chrome on Android, which may wait for the person's
+first tap on the page); elsewhere — a computer, Safari — `play` does nothing
+and answers false, so a tap is extra and never the only sign that something
+happened.
+
+Two plays closer than 50 ms are one, a buzz plays at most once a second, and
+nothing plays while the page is not on screen. Keep them for moments that
+matter (a hit, a match, a turn that is the person's): a tap on every frame of
+a game or every keystroke is noise.
+
+### Location
+
+An app's frame cannot count on asking where the person is: an iPhone's
+browsers and Safari refuse `navigator.geolocation` to a frame like an app's,
+whatever the person's settings say. So strut's own page asks, for an app that
+lists `geolocation` in `permissions:`:
+
+```tsx
+const location = useLocation();
+const r = await location.read();
+if (r.ok) save({ lat: r.lat, lng: r.lng, accuracy: r.accuracy });
+```
+
+`read` answers `{ ok: true, lat, lng, accuracy? }` (degrees, and how close the
+fix is in metres) or `{ ok: false, why }`: `denied` when the person or their
+browser said no, `unavailable` when the device found no position. It never
+throws. The browser asks the person the first time, naming the site, not the
+app, so ask when the page needs it and say why on the page. Read again for a
+fresh position; a person who said no is not asked twice by a page that keeps
+calling, so offer one button to try again and work without a position when
+there is none.
+
+### Maps
+
+A map is `leaflet` + `react-leaflet` with picture tiles from a map service.
+Name the service's host in the manifest, and have strut's own page load the
+tiles:
+
+```yaml
+csp:
+  resourceDomains: ["https://tile.openstreetmap.org"]
+```
+
+```tsx
+import { TileLayer as LeafletTileLayer } from "leaflet";
+import { MapContainer, CircleMarker, useMap } from "react-leaflet";
+import "leaflet/dist/leaflet.css";
+import { hostTileLayer, useImages } from "@strut/kit";
+
+const TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+function Tiles() {
+  const map = useMap();
+  const images = useImages();
+  useEffect(() => {
+    const layer = new (hostTileLayer(LeafletTileLayer, images))(TILES, { maxZoom: 19 });
+    layer.addTo(map);
+    return () => void layer.remove();
+  }, [map]);
+  return null;
+}
+```
+
+Why not react-leaflet's own `<TileLayer>`: an app's frame sends no Referer
+with its requests, and OpenStreetMap's tile server refuses a request without
+one. Every tile then comes back as a picture that says "Access blocked", and
+the page cannot tell, because the refusal is itself a picture. Strut's own
+page has a real address, so a tile it loads is served. `hostTileLayer` does
+that for each tile and falls back to the page's own request where the host
+loads none.
+
+- Give the map's box a height, and show the service's credit on the map
+  (`© OpenStreetMap contributors`); turn Leaflet's own off with
+  `attributionControl={false}` and draw the line yourself, as plain text.
+- Draw pins as `CircleMarker`: Leaflet's default marker is two image files a
+  bundle does not carry.
+- `images.covers(aTileUrl)` is false on a host that loads no pictures for the
+  page (an older strut, a URL outside `csp.resourceDomains`). Draw the pins
+  without tiles there rather than a map that may come back blocked.
+- OpenStreetMap's own server is for light use and may refuse a busy page. A
+  public map with real traffic takes a paid tile service whose key goes in
+  the tile URL; the same code, another URL and host.
+- Picture tiles only. A vector map (MapLibre, Mapbox GL) fetches its data,
+  and a page fetches nothing. Looking up an address is a workflow's work.
+
+One picture from another site, outside a map, is `useHostImage(url)`: give
+its `src` to the `<img>`.
+
 ## Worker apps
 
 A WORKER APP is the page people answer a workflow's `human` steps in;
 every server has one, `strut/tasks`. How to build another, and what the
 person decides first, is on the `Worker Tasks` page under `Workflow
 Builder`, where this server has one.
+
+## Tasks a visitor pays for
+
+A person with no account can post work for this server's workers and pay
+for it themselves. It is three things a person here makes once:
+
+- a TASK TYPE the workers answer (its form, its pay, its check), saved
+  `retake: true` when the work takes a while, so a worker who puts a task
+  down can pick it up again, and `pick: true` when each task is different,
+  so a worker's page lists the open ones (`useOpenTasks`) and takes the
+  one they choose (`useTask(type, { task })`);
+- a workflow anyone may RUN, PRICED and with a per-run cap, whose `human`
+  steps make the tasks: its `input:` is what the visitor fills in, and one
+  number field of it is the visitor's BUDGET in dollars, named on its
+  runnable entry (`budget: "<field>"`), so the invoice follows what each
+  visitor asks for;
+- a public app that grants that workflow: a form, `useLaunch`, and the
+  visitor's own runs with `useRuns` and `useRun`.
+
+The server holds each run to what its visitor paid: a task whose pay would
+pass the budget is refused, so write the page to send a budget that covers
+the answers it asks for. Such a run asks one worker a task (several
+answers are a `foreach` over a count, each a task) and a type that pays
+when the answer is accepted. Put the `human` step in a subflow whose last
+step packs what the visitor is shown (the answer and its files, never
+`by`), with an `onError` on the `human` step for a task nobody took; a
+`foreach` body's own `options` are not read. Declare the workers' files in
+the output's `artifacts` so the page may show them. The run reads
+`waiting` until its tasks are answered, which may be days: say so on the
+page. A free public run cannot ask a person.
 
 ## The assistant
 
@@ -904,6 +1086,65 @@ the page's errors where they happened. A console they paste is not the
 record: the MCP client's `GET /mcp` 405 there is expected and costs
 nothing. Fast calls with a long gap between them mean the time went outside
 strut (the host's relay, the document's load, the page's render).
+
+## Journeys
+
+Every app ships with JOURNEYS (plans/app-journeys.md): small YAML files in
+`journeys/`, one per thing a person can do with it, which `app/journey`
+plays in strut's own app host on a THROWAWAY copy of this strut — the
+apps the journey opens, their workflows, test people, a fake camera and
+wallet. Nothing live is touched. Write them with the app: at least its
+main path and one way it can go wrong. Play them before publishing:
+`app/journey { app, path, mode: free }` on the directory. `app/init`'s
+templates start with `journeys/home.yaml`; `app/build` fails on a journey
+that does not read, names a fixture that is not in `journeys/`, or opens
+an app this server lacks, and warns when there are none. A person runs
+them with the `journeys` workflow (the `Journey Tests` page under Job).
+
+```yaml
+# journeys/answer-a-task.yaml
+claim: A worker takes a photo task, sends the photo with its answer and is paid
+layer: app                    # app (this app alone) | e2e (apps and backends together)
+as: worker                    # worker | new-worker | uninvited | reviewer | admin (+ journeys/personas.yaml)
+viewport: phone               # phone 390×844 | small-phone 320×568 | desktop
+seed:
+  workflows: { label-photos: fixtures/label-photos.yaml }   # the copy's own, from fixtures
+  task_types:                 # by name (copied from this server), or written here
+    - { name: label-photo, app: strut/tasks, paySats: 50, payOn: ok, standing: { workflow: label-photos } }
+  files: { book-scanning/books.db: fixtures/books.db }      # into the copy's data root
+fakes:
+  camera: [fixtures/label.jpg]  # or: deny
+steps:
+  - open: .                   # this app, whatever it is named; or another by name
+  - tap: Label photo
+  - shoot: 1
+  - fill: { label: Product, value: oat milk }
+  - tap: Send
+  - expect: { text: ["Sent. Thank you!"] }
+  - check: { step: task/report, expect: { "types.label-photo.spentSats": 50 } }
+```
+
+The verbs: `open` (an app, with its `input`); `tap`, `fill`, `press`,
+`wait`, `scroll` (by visible words or `{ selector }`; `tap` takes `near`);
+`back` (`app` or `host`, the host's Back after a hop); `shoot: n` (the
+fake camera's next n photos); `as` (another persona; `worker@2` is a second
+device); `reload`; `network` (`offline`, `slow`, `normal`); `expect`
+(`app`, `text`, `no_text`, `selector`, `debug` — paths into
+`window.__debug` — `no_errors`; it waits); `check` (a step or workflow run
+on the copy, compared by dot path); `judge` (a model reads the screen
+against a sentence; full mode only). Fixtures sit in `journeys/fixtures/`. `strut/tasks`'s own
+journeys (src/apps/tasks/journeys/) are a worked example.
+
+A WORKER APP's end-to-end journey (`layer: e2e`) covers the whole loop: a
+worker takes a task and answers it, a reviewer (`as: reviewer`) reviews it,
+the worker sees the reply, is paid (`check` task/report), and leaves and
+comes back (`back: host`, then Continue).
+
+A backend step that keeps data of its own (a database, a ledger, photos)
+keeps it under the DATA ROOT — `ctx.dataRoot` in a step, `$STRUT_DATA_ROOT`
+in an exec script — never at a fixed path: the server's data folder on a
+live run, the copy's in a journey. A journey refuses to start, naming the
+step and the path, when anything it reaches writes to a fixed folder.
 
 ## What the build refuses
 

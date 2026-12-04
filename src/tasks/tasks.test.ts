@@ -10,6 +10,7 @@ import {
   createTasks,
   memoryTaskStores,
   openTaskStores,
+  OPEN_TASKS_MAX,
   RECENT_LEASES,
   tasksPath,
   TaskError,
@@ -186,10 +187,10 @@ for (const impl of impls) {
 
     it("a worker is new on their first call, active at the first grant, and stays active when the last is revoked", async () => {
       await tasks().setType("t", { app: "a", answer: BOX, open: false });
-      assert.deepEqual(await tasks().me("ann"), { actor: "ann", status: "new", types: [], balance: NOTHING });
+      assert.deepEqual(await tasks().me("ann"), { actor: "ann", status: "new", completedTasks: 0, types: [], balance: NOTHING });
       await assert.rejects(tasks().next("ann"), refused("not_active", /no task types yet/));
       await tasks().grant("ann", "t", "staff");
-      assert.deepEqual(await tasks().me("ann"), { actor: "ann", status: "active", types: [{ name: "t", app: "a", payMsat: 0, qualifying: false, standing: false, waiting: 0 }], balance: NOTHING });
+      assert.deepEqual(await tasks().me("ann"), { actor: "ann", status: "active", completedTasks: 0, types: [{ name: "t", app: "a", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 0 }], balance: NOTHING });
       await tasks().revoke("ann", "t", { by: "staff", why: "quality" });
       const w = (await tasks().workers()).find((x) => x.actor === "ann")!;
       assert.equal(w.status, "active");
@@ -236,7 +237,7 @@ for (const impl of impls) {
       await tasks().grant("ann", "ballots");
       await tasks().ensure({ type: "pets", workflow: "w", runId: "r", path: "w/p", show: "pet" });
       await tasks().ensure({ type: "ballots", workflow: "w", runId: "r", path: "w/b", show: "ballot" });
-      assert.deepEqual((await tasks().me("ann", { app: "ballot-app" })).types, [{ name: "ballots", app: "ballot-app", payMsat: 0, qualifying: false, standing: false, waiting: 1 }]);
+      assert.deepEqual((await tasks().me("ann", { app: "ballot-app" })).types, [{ name: "ballots", app: "ballot-app", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 1 }]);
       await assert.rejects(tasks().next("ann", { type: "pets", app: "ballot-app" }), refused("wrong_app"));
       await assert.rejects(tasks().next("bob", { type: "pets" }), refused("not_active"));
       await tasks().grant("bob", "ballots");
@@ -350,6 +351,141 @@ for (const impl of impls) {
       assert.deepEqual(view.leases.map((x) => [x.worker, x.status, x.reason]), [["ann", "skipped", "blurry"], ["bob", "open", undefined]]);
     });
 
+    it("a retake type: a task a worker passed on or let run out is theirs again, after the ones they never had, and never one they answered", async () => {
+      const [a, b] = await setup({ n: 2, workers: ["ann"] });
+      const RETAKE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, retake: true };
+      assert.equal((await tasks().setType("pet-match", RETAKE, "staff")).retake, true);
+      const waiting = async () => (await tasks().me("ann")).types.find((t) => t.name === "pet-match")?.waiting;
+
+      // Ann passes on the oldest: the next one comes, never the same one straight back.
+      const first = await take("ann");
+      assert.deepEqual(first.show, { i: 0 });
+      await tasks().skip("ann", { lease: first.lease });
+      assert.equal(await waiting(), 2, "the one she passed on waits for her again");
+      const second = await take("ann");
+      assert.deepEqual(second.show, { i: 1 });
+
+      // She lets that one run out. Both are hers again: the one let go longest ago first.
+      clock += 11 * MIN;
+      const again = await take("ann");
+      assert.deepEqual(again.show, { i: 0 });
+      assert.notEqual(again.lease, first.lease, "a new lease");
+      // One row a task and worker: the new lease took the dead one's place.
+      assert.deepEqual((await tasks().task(a.id))!.leases.map((x) => [x.worker, x.status]), [["ann", "open"]]);
+      await assert.rejects(tasks().submit("ann", { lease: first.lease, answer: [1, 2, 3, 4] }), (e: unknown) => e instanceof TaskError, "the old lease is gone");
+
+      // Answered, a task is never hers again.
+      assert.deepEqual(await tasks().submit("ann", { lease: again.lease, answer: [1, 2, 3, 4] }), { ok: true });
+      const last = await take("ann");
+      assert.deepEqual(last.show, { i: 1 });
+      assert.deepEqual((await tasks().task(b.id))!.leases.map((x) => [x.worker, x.status]), [["ann", "open"]]);
+      assert.deepEqual(await tasks().submit("ann", { lease: last.lease, answer: [1, 2, 3, 4] }), { ok: true });
+      assert.deepEqual(await tasks().next("ann"), { none: true });
+      assert.equal(await waiting(), 0);
+    });
+
+    it("retake: kept by a save that leaves it out, turned off by false, and without it a task passed on stays gone", async () => {
+      await setup({ workers: ["ann"] });
+      const TYPE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false };
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, retake: true }, "staff")).retake, true);
+      assert.equal((await tasks().setType("pet-match", TYPE, "staff")).retake, true, "a page that does not know the setting never clears it");
+      await assert.rejects(tasks().setType("pet-match", { ...TYPE, retake: "yes" as unknown as boolean }, "staff"), refused("bad_request", /retake is true or false/));
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, retake: false }, "staff")).retake, undefined);
+      const l = await take("ann");
+      await tasks().skip("ann", { lease: l.lease });
+      assert.deepEqual(await tasks().next("ann"), { none: true });
+      // Turned on afterwards, what she passed on before is hers to take again.
+      await tasks().setType("pet-match", { ...TYPE, retake: true }, "staff");
+      assert.deepEqual((await take("ann")).show, { i: 0 });
+    });
+
+    it("a pick type: a worker lists the open tasks they could take and takes the one they choose, under take's guard", async () => {
+      const [a, b, c] = await setup({ n: 3 });
+      const PICK = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, pick: true, paySats: 5 };
+      assert.equal((await tasks().setType("pet-match", PICK, "staff")).pick, true);
+      const list = async (actor: string, o?: { type?: string; app?: string }) => (await tasks().openFor(actor, o)).tasks.map((t) => (t.show as { i: number }).i);
+
+      assert.deepEqual(await tasks().openFor("ann"), {
+        tasks: [a, b, c].map((t, i) => ({ task: t.id, type: "pet-match", show: { i }, payMsat: 5000 })),
+      });
+      assert.deepEqual(await list("ann", { app: "another" }), [], "only the types the asking app draws");
+      assert.deepEqual(await list("carl"), [], "invite-only: nothing for a worker without it");
+
+      // Ann picks the newest, not the one `next` would hand her.
+      const got = await tasks().next("ann", { task: c.id });
+      assert.ok(!("none" in got));
+      assert.deepEqual([got.show, got.payMsat], [{ i: 2 }, 5000]);
+      assert.deepEqual((await tasks().task(c.id))!.leases.map((x) => [x.worker, x.status]), [["ann", "open"]]);
+      // The list is what she could take were she holding nothing; the one in a hand is nobody's to pick.
+      assert.deepEqual(await list("ann"), [0, 1]);
+      assert.deepEqual(await list("bob"), [0, 1]);
+
+      // One task in hand: her own comes back, another is refused.
+      assert.equal(((await tasks().next("ann", { task: c.id })) as WorkerTask).lease, got.lease);
+      await assert.rejects(tasks().next("ann", { task: a.id }), refused("lease_held"));
+      // Taken by another: none at once, however long the ask would wait.
+      const began = Date.now();
+      assert.deepEqual(await tasks().next("bob", { task: c.id, wait: 5 }), { none: true });
+      assert.ok(Date.now() - began < 2_000, "a picked task is never waited for");
+
+      // Every check of a take holds: a grant, the app, a real task of a pick type.
+      await assert.rejects(tasks().next("carl", { task: a.id }), refused("not_active", /no task types yet/));
+      await assert.rejects(tasks().next("bob", { task: a.id, app: "another" }), refused("wrong_app"));
+      await assert.rejects(tasks().next("bob", { task: "nope" }), refused("unknown_task"));
+      await assert.rejects(tasks().next("bob", { task: a.id, type: "other" }), refused("unknown_task"));
+
+      // Answered, it is no longer hers to list or pick; the rest are.
+      assert.deepEqual(await tasks().submit("ann", { lease: got.lease, answer: [1, 2, 3, 4] }), { ok: true });
+      assert.deepEqual(await tasks().next("ann", { task: c.id }), { none: true });
+      assert.deepEqual(await list("ann"), [0, 1]);
+      // Passed on, a task leaves her list for good (no `retake`) and stays on Bob's.
+      const second = (await tasks().next("ann", { task: b.id })) as WorkerTask;
+      await tasks().skip("ann", { lease: second.lease });
+      assert.deepEqual(await list("ann"), [0]);
+      assert.deepEqual(await list("bob"), [0, 1]);
+      assert.deepEqual(await tasks().next("ann", { task: b.id }), { none: true });
+
+      // A suspended worker reads nothing.
+      await tasks().setWorker("bob", { status: "suspended" }, "staff");
+      await assert.rejects(tasks().openFor("bob"), refused("not_active"));
+    });
+
+    it("pick with retake: a task a worker gave back is on their list again, after the ones they never had", async () => {
+      const [a] = await setup({ n: 2, workers: ["ann"] });
+      await tasks().setType("pet-match", { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, pick: true, retake: true }, "staff");
+      const l = (await tasks().next("ann", { task: a.id })) as WorkerTask;
+      await tasks().skip("ann", { lease: l.lease });
+      assert.deepEqual((await tasks().openFor("ann")).tasks.map((t) => t.show), [{ i: 1 }, { i: 0 }]);
+      assert.deepEqual(((await tasks().next("ann", { task: a.id })) as WorkerTask).show, { i: 0 }, "and hers to pick again");
+    });
+
+    it("pick: kept by a save that leaves it out, turned off by false, never with tests; without it nothing is listed or picked", async () => {
+      const [a] = await setup({ workers: ["ann"] });
+      const TYPE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false };
+      assert.deepEqual(await tasks().openFor("ann"), { tasks: [] }, "a type not saved pick lists nothing");
+      await assert.rejects(tasks().next("ann", { task: a.id }), refused("unknown_task", /saved pick/));
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, pick: true }, "staff")).pick, true);
+      assert.equal((await tasks().setType("pet-match", TYPE, "staff")).pick, true, "a page that does not know the setting never clears it");
+      await assert.rejects(tasks().setType("pet-match", { ...TYPE, pick: "yes" as unknown as boolean }, "staff"), refused("bad_request", /pick is true or false/));
+      await assert.rejects(tasks().setType("pet-match", { ...TYPE, tests: { qualify: 0 } }, "staff"), refused("bad_request", /has no tests/));
+      assert.equal((await tasks().openFor("ann")).tasks.length, 1);
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, pick: false }, "staff")).pick, undefined);
+      assert.deepEqual(await tasks().openFor("ann"), { tasks: [] });
+    });
+
+    it("an open pick type: a newcomer reads its tasks before entering, and their first pick enters them", async () => {
+      await tasks().setType("errand", { app: "workers", answer: BOX, pick: true }, "staff");
+      const made = [];
+      for (let i = 0; i < OPEN_TASKS_MAX + 1; i++) made.push((await tasks().ensure({ type: "errand", workflow: "post", runId: `r${i}`, path: "post/ask", show: { i }, files: [] })).task);
+      const read = await tasks().openFor("zed", { type: "errand" });
+      assert.equal(read.tasks.length, OPEN_TASKS_MAX);
+      assert.equal(read.more, true, "more than a page lists");
+      assert.deepEqual([(await tasks().me("zed")).status, (await tasks().worker("zed"))?.grants.length], ["new", 0], "reading enters nothing");
+      const got = await tasks().next("zed", { task: made[7]!.id });
+      assert.deepEqual((got as WorkerTask).show, { i: 7 });
+      assert.equal((await tasks().me("zed")).status, "active");
+    });
+
     it("history: skips never crowd an answer out of the newest", async () => {
       await setup({ n: RECENT_LEASES + 1, answer: MATCH });
       const one = await take("ann");
@@ -386,7 +522,7 @@ for (const impl of impls) {
       await tasks().setWorker("ann", { status: "suspended", note: "check quality" }, "staff");
       await assert.rejects(tasks().submit("ann", { lease: l.lease, answer: [1, 2, 3, 4] }), refused("not_active", /suspended/));
       await assert.rejects(tasks().next("ann"), refused("not_active"));
-      assert.deepEqual(await tasks().me("ann"), { actor: "ann", status: "suspended", types: [{ name: "pet-match", app: "workers", payMsat: 0, qualifying: false, standing: false, waiting: 0 }], balance: NOTHING }, "me still answers");
+      assert.deepEqual(await tasks().me("ann"), { actor: "ann", status: "suspended", completedTasks: 0, types: [{ name: "pet-match", app: "workers", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 0 }], balance: NOTHING }, "me still answers");
       const view = (await tasks().task(t.id))!;
       assert.equal(view.leases[0].status, "expired");
       assert.equal(view.leases[0].reason, "worker suspended");
@@ -721,6 +857,24 @@ for (const impl of earningsImpls) {
       assert.equal(ledgerOpen, undefined, "saving a type opens no ledger");
     });
 
+    it("payUnit is optional, trimmed, supports localized maps, and flows to me/next/openFor", async () => {
+      await assert.rejects(tasks().setType("t", { app: "a", answer: MATCH, payUnit: "x".repeat(41) }), /payUnit is at most 40/);
+      await assert.rejects(tasks().setType("t", { app: "a", answer: MATCH, payUnit: { "bad lang": "page" } }), /languages are codes/);
+      const saved = await tasks().setType("book", { app: "workers", answer: MATCH, open: true, pick: true, paySats: 50, payUnit: "  page  " }, "staff");
+      assert.equal(saved.payUnit, "page");
+      assert.equal((await tasks().types()).find((x) => x.name === "book")?.payUnit, "page");
+      await tasks().ensure({ type: "book", workflow: "w", runId: "r1", path: "p1", show: { ask: "Scan" } });
+      assert.equal((await tasks().me("ann", { app: "workers" })).types[0]!.payUnit, "page");
+      assert.equal((await tasks().openFor("ann", { app: "workers" })).tasks[0]!.payUnit, "page");
+      const taken = await tasks().next("ann", { app: "workers" });
+      assert.equal("lease" in taken ? taken.payUnit : undefined, "page");
+      const localized = await tasks().setType("book", { app: "workers", answer: MATCH, open: true, pick: true, paySats: 50, payUnit: { en: "page", es: "página" } }, "staff");
+      assert.deepEqual(localized.payUnit, { en: "page", es: "página" });
+      const cleared = await tasks().setType("book", { app: "workers", answer: MATCH, open: true, pick: true, paySats: 50, payUnit: null }, "staff");
+      assert.equal(cleared.payUnit, undefined);
+      assert.equal("payUnit" in (await tasks().me("ann", { app: "workers" })).types[0]!, false);
+    });
+
     it("next stamps the type's pay on the lease and hands it out; a change of pay after the take leaves the lease's", async () => {
       const [a, b] = await paid({ paySats: 21, paths: ["pets/a", "pets/b"] });
       const ann = await take("ann");
@@ -731,7 +885,7 @@ for (const impl of earningsImpls) {
       assert.equal((await take("ann")).payMsat, 21_000, "the lease in hand keeps its own");
       assert.equal((await tasks().task(a!.id))!.leases[0]!.payMsat, 21_000);
       assert.equal((await tasks().task(b!.id))!.leases[0]!.payMsat, 50_000);
-      assert.deepEqual((await tasks().me("ann")).types, [{ name: "pet-match", app: "workers", payMsat: 50_000, qualifying: false, standing: false, waiting: 0 }], "what the type pays now");
+      assert.deepEqual((await tasks().me("ann")).types, [{ name: "pet-match", app: "workers", payMsat: 50_000, qualifying: false, phase: "qualified", standing: false, waiting: 0 }], "what the type pays now");
       await tasks().submit("ann", { lease: ann.lease, answer: { same: true } });
       assert.equal((await svc.capability.me("ann")).balance.totalMsat, 21_000, "earns what its lease was stamped with");
     });

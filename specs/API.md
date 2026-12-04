@@ -205,7 +205,9 @@ the seeded `orchestrator` — on an `input.session`, or of a job turn naming a
 `conversation`, answers `wake: true`: when a job of that conversation ends,
 strut runs one more turn of it on its own (`CALLBACKS.md` §9). Every job turn's `run.end` then says what strut did
 (`wake: "launched" | "capped" | "none"`), and the wake turn's carries
-`wake: { job, runId }`. `POST /conversations/wake` is the same wake for a
+`wake: { job, runId }` — `{ proposal, runId, job? }` when what it woke on is
+a card the person decided in that conversation (a proposal its turn or its
+job made, §12). `POST /conversations/wake` is the same wake for a
 job that ran on ANOTHER strut, whose `run.end` you heard on that strut's
 room: `session` the local conversation, `source` the peer's id, `end` the
 `run.end` as it came (a job's: `workflow` `job` or `builder`; anything
@@ -808,7 +810,8 @@ waiting runs on file (`<dataDir>/parking/`), so a source's registration at
 the next boot wakes what settled while no process listened. A wake is not
 counted by the boot crash-loop guard. A park fails the step instead, as an
 ordinary error, where nothing could wake the run: a prefix no source
-registered, a single-step run (§7), a public run, an agent's tool call.
+registered, a single-step run (§7), a FREE public run (a priced one waits,
+§17.4), an agent's tool call.
 
 | Request on a `waiting` run | Effect |
 | --- | --- |
@@ -1725,7 +1728,9 @@ address bar with `history.replaceState` — every other param (`app`, `solo`,
 signed in as that person. The ticket wins: a key or a session the browser
 held before is dropped either way. Refused, the page says the sign-in link
 expired and to reload from the host — never the Settings → Connection key
-prompt — and so it does when that session later ends.
+prompt — and so it does when that session later ends, telling the host
+first (`strut:signed-out`, §14.3) so a host that listens signs the person
+in again and the notice is never read.
 
 **Admins and members** (`plans/member-rights.md`). The ticket's `role` is
 the host's own word for the person: an **admin** runs the box, a
@@ -1789,8 +1794,8 @@ as an index's store frames it from another server. A strut with no key
 `frame-ancestors`: the gate in front decides. The page is told the same
 origin (`<meta name="strut-embed-origin" content="<host>">`, empty for
 none; no meta with no key), which is where it posts `strut:location`,
-`strut:ready` and `strut:open` and the only origin it takes `embed_page`
-on (§14.3).
+`strut:ready`, `strut:open` and `strut:signed-out` and the only origin it
+takes `embed_page` on (§14.3).
 
 **The sockets.** A WebSocket handshake carries no custom header and needs
 no preflight, and a same-site page's carries the cookie. So an upgrade
@@ -1809,8 +1814,9 @@ key and are then that key's actor on this server. Strut keeps no key and no
 account — it checks a signature and keeps a session. The server's public
 view says how one signs in (`visitors`, §17: on a served box,
 `serve.yaml`'s `signIn`, `visitorKey`, `limits`). A record that names no
-method offers `sphinx` once an app is in the public view; `signIn: []` is
-none, and nobody signs in.
+method offers `sphinx` and `key` once an app is in the public view
+(`plans/browser-workers.md`: a browser with no Sphinx wallet signs in with
+a key it makes and keeps); `signIn: []` is none, and nobody signs in.
 
 The visitor may also be another strut server's person: its `remote`
 signs in with a key it keeps for them (method `key`, §21 "Signing in as
@@ -1824,6 +1830,7 @@ Offer `key` for that.
 | POST   | `/visitors/session` | `{ challenge, method, …, name? }` (`name`: the visitor's own name, kept as theirs once the sign-in holds (§13.3); one that is not a string is dropped and the sign-in still holds. Method `sphinx`: `{ challenge, method, key, sig, address?, name? }`, `name` the account's alias from `sign_in`; `address` is the account's own Sphinx address `<pubkey>_<lsp_pubkey>_<scid>`, kept in the session's signed claims for a worker's payout (plans/human-steps.md §8.2) only when its pubkey is the `key` that signed — else dropped, and the sign-in still holds; the answer never carries it) → `200 { actor, token, exp }` + `Set-Cookie: strut_visitor=…` (HttpOnly, SameSite=Lax), or for `lnurl` `202 { pending, … }`. `401 { error }`: a challenge expired, spent, for another host or not strut's; a signature that does not hold; a method not offered. `400`: no such method, or `ticket` (traded at `POST /auth/session`). Open to anyone |
 | DELETE | `/visitors/session` | clears the visitor's cookie → `204` |
 | GET    | `/visitors/lnurl` | LNURL-auth's callback (LUD-04): `?tag=login&k1&sig&key` from the WALLET → `{ status: "OK" }` or `{ status: "ERROR", reason }`. Open to anyone, CORS `*` |
+| POST   | `/visitors/withdraw` | A worker who signed in with `key` withdraws (§22 "Withdraw with no Sphinx address"): `{ challenge, key, sig, invoice }`, or `{ challenge, key, sig, address, msat }` for a Lightning address, with the visitor's session. `challenge` is a fresh one of `GET /visitors/challenge`; `key` and `sig` are hex, the browser's public key (SEC1) and its signature (r ‖ s, ECDSA P-256 over SHA-256) over `strut-payout:<challenge>:<invoice>` or `strut-payout:<challenge>:<address>:<msat>`, each part exactly as sent. → `task/withdraw`'s answer, `{ state, key, msat, feeMsat, maxFeeMsat, error? }`. `401` with no session, a challenge that is spent, expired or another host's, or a signature that is not the session's key's over that challenge and destination; `400 { error, code }` for `bad_request`, `bad_invoice` (not one, no amount, run out, already used here) and `bad_address` (not one, or its server gave no invoice for exactly the amount that carries its metadata's hash); `409 { error, code, maxMsat?, out? }` for the step's refusals (`no_address` for a session that is not a browser key's, `payouts_off`, `below_minimum`, `over_balance`, `payout_out`, …). A HOST page's call: an app's frame reaches only the app door, where `task/withdraw` takes an amount and nothing else. CORS `*` |
 
 **From another origin.** Every `/visitors` route answers CORS `*`, and a
 preflight (`OPTIONS`, open to anyone) allows `content-type`,
@@ -2437,7 +2444,14 @@ ANOTHER app with `&open=page` (below, "Opening another app as the page"):
 `app` is the key as the link names it (`strut/jamie`, `@<peer>/<name>`,
 a pinned `bench@v3`), `input` the link's `input` as it is — the app's
 own query string, absent for a plain open. The host shows that app as its
-own page in place of this one; the frame changes nothing itself. A link
+own page in place of this one; the frame changes nothing itself. And it
+is posted `{type: "strut:signed-out"}` when the session its ticket bought
+has ended (§13.1: a session lasts `STRUT_SESSION_HOURS`, a host's own
+sign-in usually far longer, so a page left open overnight meets this):
+the host opens the page again with a new ticket, at the `input` the last
+`strut:location` named, and the person carries on where they were. Posted
+once per page, and only for a session that was live when the page loaded;
+a host that does nothing leaves the page saying to reload. A link
 the page opens to itself changes `input` in place, the URL following
 (replaced, as the full UI does); a file or another app opens in the side
 panel inside the page (below); any other link opens in a new window. A host that frames the page may name its
@@ -3112,12 +3126,18 @@ needs (derived), what a buyer gets back (`results`), files
 (`attachments`), whether anyone sees how it is built and its past runs, what
 running it reaches and what it earned; a switch makes it public or not, and
 "Make a workflow public" picks one, saying first when strangers' runs would
-act or run code. Who may sign in (`visitors`) is one card. Edits gather in
-a draft of the record, saved whole. Its steps, `selling/view`
-(`GET /public-view`), `selling/save` (`PUT /public-view`), `selling/item`
-(`GET /public-view/runnable?workflow=`) and `selling/workflows`
-(`GET /workflows`, names and descriptions), go through an admin door of
-their own as `earnings/*` do; it reads the books with `earnings/read` and
+act or run code. The apps anyone may open (§17.1's `apps`) are a list of
+their own: each with the link a visitor opens and a way to make it private,
+and "Make an app public", which says what the app brings into view and
+adds it as the Public view tab does with nothing unticked (held at the
+version it shows, as any app added there). Who may sign in (`visitors`) is
+one card. Edits gather in a draft of the record, saved whole. Its steps,
+`selling/view` (`GET /public-view`), `selling/save` (`PUT /public-view`),
+`selling/item` (`GET /public-view/runnable?workflow=`), `selling/workflows`
+(`GET /workflows`, names and descriptions), `selling/apps` (`GET /apps`:
+`{ apps: [{ name, title, description?, admin?, link? }] }`, `link` on an
+app in the public view) and `selling/app` (`GET /public-view/needs?app=`),
+go through an admin door of their own as `earnings/*` do; it reads the books with `earnings/read` and
 the wallet with `earnings/wallet`.
 
 **Admin-only.** `admin: true` in an `app.yaml` makes an app an admin's:
@@ -3221,7 +3241,7 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/stats { type? }` | `GET /tasks/stats` | `TaskStats` |
 | `staff/numbers { type?, days? }` | `GET /tasks/numbers` | `{ types: TypeNumbers[] }` |
 | `staff/types` | `GET /tasks/types` | `{ types, tasks? }`, each type with `share: { public, link?, peelLink?, qrSvg? }` — whether its `app` is in the public view and, when it is, its share links (`publicAppLinks`, §17) and `peelLink` as a QR code (an SVG string); `tasks` the same for Tasks (`strut/tasks`), the page every invite opens; neither when the public view door has no share read (a host's own) |
-| `staff/save-type { name, title?, app, answer, leaseSeconds?, withinHours?, enabled?, paySats?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check? }` | `PUT /tasks/types/:name` | `{ type }` |
+| `staff/save-type { name, title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, starter?, retake?, pick?, paySats?, payUnit?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check? }` | `PUT /tasks/types/:name` | `{ type }` |
 | `staff/delete-type { name }` | `DELETE /tasks/types/:name` | `{ name, revoked }` |
 | `staff/round-items { type }` | `GET /tasks/types/:name/round` | `{ type, workflow, input?, items, last? }` |
 | `staff/send-round { type, input? }` | `POST /tasks/types/:name/round` | `{ runId, workflow }` |
@@ -3237,7 +3257,8 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/take-back { task, worker?, why }` | `POST /tasks/:id/take-back` | `{ task, earnings }` |
 | `staff/review { task, worker?, verdict, why? }` | `PUT /tasks/:id/review` | `{ task, worker, lease, review, earning? }` |
 | `staff/groups { type?, group?, status?, limit? }` | `GET /tasks/groups` | `{ groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }] }`, the one with the newest task first |
-| `staff/review-group { group, type?, verdict, why? }` | `POST /tasks/groups/review` | `{ reviewed, more }`: the verdict on every answer in the group with none yet, one `review` each; a verdict given stays |
+| `staff/review-group { group, type?, verdict, why?, adjustment?, adjustmentWhy?, key? }` | `POST /tasks/groups/review` | `{ reviewed, more, adjustments? }`: the verdict on every answer in the group with none yet, one `review` each; a verdict given stays. With `ok`, `adjustment` (`{ percent }` of the pay of the answers it marks, or `{ sats }` once per worker) pays each an adjustment (kind `bonus`) at once |
+| `staff/adjust { worker, type, sats, kind?, why?, key? }` | `POST /tasks/adjustments` | `{ adjustment }`: an adjustment with no approval, paid at once, counted in the type's spend and budget |
 | `staff/group-status { type, group, status, why? }` | `POST /tasks/groups/status` | the group as `staff/groups` lists it: its status `open`, `submitted` or `done`, every change kept with who and when |
 | `staff/tests { type?, retired? }` | `GET /tasks/tests` | `{ tests }` |
 | `staff/test { id }` | `GET /tasks/tests/:id` | `{ test, instances }` |
@@ -3385,19 +3406,20 @@ or a peer's, published before the brand or after. No app is rebuilt: a
 change shows the next time a page loads.
 
 ```
-GET /brand          any credential
-PUT /brand          full scope: { name?, color?, colorDark?, radius?, font?, palette?, scheme? }
-GET /public/brand   no credential: { styles } (the look alone, for a visitor's page)
+GET /brand[?app=]         any credential
+PUT /brand                full scope: { name?, color?, colorDark?, radius?, font?, palette?, scheme?, unbranded? }
+GET /public/brand[?app=]  no credential: { styles } (the look alone, for a visitor's page)
 ```
 
-A visitor's page has no credential, so strut's host reads `GET /public/brand`
-for it (`cache-control: public, max-age=60`) and sends it the same styles.
+A visitor's page has no credential, so strut's host reads `GET /public/brand?app=<name>`
+for it (`cache-control: public, max-age=60`) and sends it the same styles
+(without exposing `unbranded`).
 The host draws its own frame around an app alone (`?solo=1`: the loading
 screen, the Back bar) in the brand's font, on the palette's background (the
 kit's neutral surface without one), so the page reads as one from its first
 paint.
 
-Both answer `{ brand, styles }`. `PUT` replaces the whole brand: a field
+Both `/brand` routes answer `{ brand, styles }`. `PUT` replaces the whole brand: a field
 left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 400 with `error` on a bad field, and nothing changes. Kept in
 `<dataDir>/brand.json`, so it moves and is backed up with the data.
@@ -3411,6 +3433,7 @@ left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 | `font` | a font-family list (`"Avenir Next", system-ui, sans-serif`). An app's page loads no font from the network, so only fonts the viewer's machine has render | `--font-sans` |
 | `palette` | the page's colors, `{ light?, dark? }`, each `{ background?, muted?, card?, text?, textMuted?, border?, success?, warning?, danger? }` in `#rrggbb`. A theme or color left out keeps the kit's | `background` → `--color-background-primary`; `muted` (a choice to tap, a quiet fill) → `--color-background-secondary`; `card` → `--color-background-tertiary` (`muted` without one); `text` → `--color-text-primary`; `textMuted` → `--color-text-secondary`; `border` → `--color-border-primary`; `success` / `warning` / `danger` → `--color-text-success` / `-warning` / `-danger`, in that theme only |
 | `scheme` | `"light"` or `"dark"`: every page in this one theme, whatever its host asks for — a brand whose palette is drawn for one | `styles.scheme`; strut's host hands the page that theme and its variables (`hostContextFor`, web/src/app-host.ts) |
+| `unbranded` | app names that opt out of visual brand styles (colors, palette, radius, font, forced `scheme`); deduped and sorted | `GET /brand?app=` and `GET /public/brand?app=` answer `styles: null` for opted-out apps (stripping any `@...` version/preview suffix). Never exposed on `/public/brand`; `name` still rides in their documents |
 
 `styles` is what a host sends: `{ light: { variables }, dark: { variables }, scheme? }`,
 the standard names only. The MCP Apps client refuses a host context that
@@ -4954,7 +4977,7 @@ someone puts it there. The UI's door is the topbar's **Publish** dialog, its
 | --- | --- |
 | `GET /public-view` | `{ surface, missing }` — the record as kept, and what it names that this server does not hold |
 | `PUT /public-view` | replace the record (body below); `{ surface, missing, held? }`. Every index this server asked to list it (`/publisher/listings`) is pinged after a save, so its store reads the view again within a minute (`plans/public-view-listing.md` §6) |
-| `GET /public-view/needs?app=<name>[&version=<v>]` \| `?workflow=<name>` | what adding it brings along, for the dialog to pre-check (`src/public-view.ts`): an app at `version`, else at the version live now — the lines `app/make-public`'s card lists. A worker's step (`task/*`) is no line: a signed-in worker calls it whatever is ticked |
+| `GET /public-view/needs?app=<name>[&version=<v>]` \| `?workflow=<name>` | what adding it brings along, for the dialog to pre-check (`src/public-view.ts`): an app at `version`, else at the version live now — the lines `app/make-public`'s card lists. A worker's step (`task/*`) is no line: a signed-in worker calls it whatever is ticked. `app.noAccount: true` when the version declares no account widget (`account: { style: none }`), which the card says ("Account button: Hidden…") |
 | `GET /public-view/runnable?workflow=<name>` \| `?step=<type>` | what the "anyone can run it" box shows: what it can do, what its runs here cost, and what the save will ask (below) |
 
 ```json
@@ -5031,9 +5054,11 @@ anyone without its definition or its runs being shown. One pricing rule,
 | `dailyCapUsd` | the spend the owner carries per UTC day, above 0 |
 | `results` | a workflow's: what its launcher reads, `output` (the default) or the whole `run` |
 | `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 10 MB each, 5 MB an image, 15 MB together) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
+| `budget` | a workflow's: the field of its `input:` block that is the LAUNCHER's budget, a number in dollars. That launch's cap is the number sent, above 0 and at most `capUsd` (required with it), so the reserve set aside and the invoice follow the launch: `base + markup × budget` (`plans/visitor-tasks.md` §3). Nothing new is sent: the field rides in `input` |
 
 Base and markup both 0 is free. The RESERVE a run needs is derived, never
-set: `base + markup × capUsd`. Changing the list publishes no version.
+set: `base + markup × capUsd`, or with a `budget` `base + markup ×` the
+budget its launch names. Changing the list publishes no version.
 `missing` reports a runnable workflow or step that is not here, like any
 other. The save checks every item, and refuses with a `400` naming each one
 it refuses (`{ error, problems: [...] }`, `error` the problems joined by
@@ -5048,8 +5073,12 @@ it refuses (`{ error, problems: [...] }`, `error` the problems joined by
   whose config names a secret — a `secretsEnv`, `tokenSecret`,
   `storageStateSecret` or `secrets` field (`git/*`, `browser/open`,
   `http/verify`): a stranger would choose which secret it reads;
-- neither a step nor a workflow's closure is `human`: a public run cannot
-  wait for a person, so each run would fail `park_refused:`;
+- a step is not `human` (a tool's call answers at once), and a workflow
+  whose closure reaches `human` is priced, with a `capUsd`: its people are
+  paid out of what the run sets aside (below, "A run that asks a person"),
+  and a free public run cannot wait (`park_refused:`);
+- a `budget` names a field of the workflow's `input:` block that is a
+  `number`, on an item with a `capUsd`;
 - a workflow declares an `input:` block (§2);
 - a `markup` has a `capUsd`;
 - a priced item has a wallet (§18, or the host's own `services.lightning`);
@@ -5148,10 +5177,11 @@ a `404`, as if it were not there.
 | `GET /public/concepts[?q=]` | `{ concepts: [{ ref_id, name, description?, parent?, root }] }` — every page of every public tree, roots first; `q` words must each hit the name or description |
 | `GET /public/concepts/:name` | `{ ref_id, name, properties, parent?, root, children: [{ name, description? }] }` — `properties.docs` is the page |
 | `GET /public/graph/nodes/:ref_id` | as `/graph/nodes/:ref_id` (§9), for a VISIBLE node |
-| `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
+| `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, resourceDomains?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled; `style: "none"`: the host draws no widget over this app, which draws its own sign-out and wallet); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `resourceDomains` the hosts its pictures may come from (`app.yaml`'s `csp.resourceDomains`, as `dist/build.json` says), from which a visitor's host loads a picture for the page when asked; `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
 | `GET /public/apps/:name` | one of them |
 | `GET /public/apps/:name/document` | the page: that version's `dist/index.html` with a VISITOR's identity in `<meta name="strut-app-token">` and `<meta name="strut-public-view" content="1">` beside it |
-| `GET /public/brand` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when none is set. Never the brand's `name` (that rides in each document) |
+| `GET /public/domain?domain=<host>` | `{ app }` when a public app lists the host in its `domains` (§17.1; a name in any case), else `404 { error }`. What a proxy in front asks before it fetches a certificate for a name it was never configured with: Caddy's on-demand TLS calls its `ask` URL with `?domain=<name>` and goes on only on a 2xx (a Stadeum box's Caddy does). A listed host's `/` is that app alone (`plans/public-surface.md` §9) |
+| `GET /public/brand[?app=]` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when none is set or `app` is in `unbranded` (stripping any `@...` suffix). Never exposes `brand.name` (that rides in each document) or `unbranded` |
 | `GET /public/join` | a worker invite's page (`text/html`, §22 "Inviting a worker"): static, whatever the record holds, but for the server's name ("‹name› invites you", HTML-escaped; "You're invited" with none, §14.12) and the worker's language: English or Spanish ("‹name› te invita", "Tienes una invitación"), from `?lang=` on the link, else the `join_lang` cookie, else the first tag of `Accept-Language`, else English (`Vary: Accept-Language, Cookie`). The page is an invitation card (the employer's initial, "Invite", the heading, a ticket meta row) with a two-button switcher, "English · Español", top right: a click sets `join_lang` (`Path=/public/join`, a year) and reloads with `?lang=`, the `#` invite kept. Its script reads the invite after `#` — which no browser sends — and on Android links the one "Open in Peel" button to `intent://?<invite>#Intent;scheme=sphinx.chat;package=com.sphinx.peel;S.browser_fallback_url=<the newest APK on stakwork/peel-android's releases, percent-encoded>;end`, and a tap on it also copies `sphinx.chat://?<invite>` to the clipboard, where a Peel installed after it finds the invite; on an iPhone/iPad it shows "Get Peel" (TestFlight) and "Open in Peel" (`peel://join?<invite>`), both copying the same clipboard text; anywhere else it says to open the link on a phone and draws a QR code of its own URL. A CSP allows its own inline script by hash, `/public/join/qrcode.js` and GitHub's release lookup alone |
 | `GET /public/join/qrcode.js` | qrcode-generator's browser build, for that page |
 
@@ -5163,7 +5193,9 @@ before it says nothing, and cannot be hosted that way.
 `runnable` lists every item of the record's `runnable` that is here and
 not sealed, whether or not its definition is public (its YAML is never
 shown there): prices in dollars, `capUsd` null when the item sets none,
-`reserve` the credit a run needs to start (`base + markup × capUsd`),
+`reserve` the credit a run needs to start (`base + markup × capUsd`; the
+most, on an item with `budget`, the input field a launch names its own
+budget in),
 `results` `output` unless the item says `run`, `attachments: true` on a
 workflow whose launch takes files, `input` the workflow's
 `input:` block or the step's input JSON Schema (draft 2020-12, the input
@@ -5252,6 +5284,29 @@ are exposed to a browser's script).
 | `POST /public/workflows/:name/run` | `{ input?, key?, attachments? }` (`attachments` only where the item says `attachments: true`; the body is 256 KB, and up to 15 MB of files more with them) → `202 { runId, token, credit? }` (`existing: true` when `key` named a run of this caller's: one in flight, or — with a credit token — any run that token and key launched); priced with no token, or one short: `402` (§17.5) |
 | `GET /public/workflows/:name/runs/:runId` | with the run token (`?t=` or `Authorization: Bearer`): the launcher's view; `?wait=<s>` holds while the run is in flight, at most 55 s |
 | `POST /public/workflows/:name/runs/:runId/cancel` | with the run token: cancels that run and the runs it started; `202 { ok, runId, state }`, `409` when it already ended |
+
+**A run that asks a person** (`plans/visitor-tasks.md`). A PRICED workflow
+whose steps include `human` makes its tasks out of what its launch set
+aside, and waits for its workers: the launcher pays the people it asks.
+
+- The run reads `status: "waiting"` while a task is open: never `charged`,
+  never `charge_pending`. `?wait=` holds across it. A waiting run holds no
+  slot of the server's public runs in flight and no room under a daily cap;
+  its hold stays open; the same credit token and `key` return it.
+- Before a task is made, its type's pay (in dollars at the rate then) is
+  counted against the run's cap: the item's `capUsd`, or the launch's
+  `budget`. One that does not fit fails its step `refused:` and makes
+  nothing, so a run never owes its workers more than it set aside.
+- Such a run asks ONE worker a task (`copies` above 1 is `refused:`), and
+  never a type that pays on a later OK (`payOn: "ok"`). Several answers are
+  several tasks: a `foreach` over a count.
+- Its end charges `base + markup ×` what it cost, where the cost counts
+  every answer that was paid, whether or not the run had woken to it. A run
+  that fails or is cancelled closes the tasks it still had open first.
+- The launcher's cancel works while it waits: the open tasks are cancelled,
+  the answers already paid are charged.
+- A FREE public run, a run a public run started, and a peer's launch with
+  no person's credential still ask nobody.
 
 A launch is checked in this order, each step answering before the next
 costs anything:
@@ -6581,12 +6636,13 @@ call alone: no other step, workflow, agent tool or proposal finds them on
 
 | Step | Config | Answers |
 | --- | --- | --- |
-| `task/next` | `{ type?, wait?, invite? }` | `{ lease, type, show, files, expires, answer, payMsat, payOn?, attachments? }` or `{ none: true }`: `payOn: "ok"` when the answer earns `payMsat` only once a verdict says ok |
+| `task/next` | `{ type?, wait?, invite?, task? }` | `{ lease, type, show, files, expires, answer, payMsat, payOn?, attachments? }` or `{ none: true }`: `payOn: "ok"` when the answer earns `payMsat` only once a verdict says ok. `task`: the one task the worker picked ("Picking a task" below) |
+| `task/list` | `{ type? }` | `{ tasks: [{ task, type, show, payMsat }], more? }`: the open tasks the worker may pick from, of the app's types saved `pick` ("Picking a task" below) |
 | `task/submit` | `{ lease, answer, attachments? }` | `{ ok: true }` |
 | `task/skip` | `{ lease, reason?, all? }` | `{ ok: true }` |
 | `task/file` | `{ lease, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }` (`truncated: true` past 10 MB), as `run/files` answers |
 | `task/me` | `{ all?, invite? }` | `{ actor, status, types: [{ name, title?, app, payMsat, qualifying, standing, waiting }], holding?: { type, expires, lease }, balance: { heldMsat, withdrawableMsat, totalMsat, nextReleaseAt? }, pendingMsat?, payout: { on, why?, minMsat, dayLeftMsat, maxMsat, out? }, rate?: { perBtc, at, source }, xp?: { sats, level, fromSats, toSats? } }`: `xp`, their XP and level (plans/worker-progress.md, src/tasks/levels.ts) — everything they ever earned here in whole sats, accepted less taken back, which withdrawing never lowers; Level 1 at 1k sats, 2 at 2.5k, 3 at 5k, then from 10k at Level 4 round steps (12k, 15k, 20k, 25k, 30k, 40k, 50k, 60k, 80k) and ten times as much every ten levels (1 BTC at Level 44), the last level, 118, at 21M BTC; `toSats` absent at the top; absent with no ledger; `rate`, the exchange rate this server trusts (`GET /rate`'s, src/payments/rate.ts), units of each currency per bitcoin by ISO 4217 code (`perBtc.USD`, `perBtc.EUR`, …), for a page to show fiat beside sats — sats are what is paid; absent when no rate can be read (waited on at most 1.5 s; the kit's `fiatOfMsat(msat, rate, "EUR")`); `pendingMsat`, what their answers on types that pay on ok will earn once OK'd (not in `balance`; absent when nothing waits) |
-| `task/history` | `{ all?, group?, groups? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it) ("A run's reply", §22) |
+| `task/history` | `{ all?, group?, groups? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at, byRun? } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it); `review.byRun` when the task's own run gave the verdict (`task/reply`'s `verdict`), its reply then the message to the worker ("A run's reply", §22) |
 | `task/group-submit` | `{ type, group, status?, why? }` | their own `TaskGroup` (no `workers`, no `statusBy`): the group moved to `submitted` (the default) or back to `open`; `404 unknown_group` unless they answered in it, `409 group_done` for a done group ("A group" in "A run's reply", §22) |
 | `task/withdraw` | `{ msat }` | `{ state, key, msat, feeMsat, maxFeeMsat, error? }` ("Withdraw" below) |
 
@@ -6713,7 +6769,7 @@ server whose task store is its host's (which answers none of them).
 | Route | |
 | --- | --- |
 | `GET /tasks/types` | `{ types: TaskType[] }` |
-| `PUT /tasks/types/:name` | `{ title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, paySats?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check? }` → `{ type: TaskType }`: the whole type — what is left out is the default (no title, 600 s, 72 h, enabled, open, unpaid, no hold, paid as answered, no tests, no copies, no files, not standing, no round, no check). `payOn` is `"answer"` (the default, never stored), `"ok"` or `null`: `"ok"` pays an answer only once a verdict says ok ("Pay" below; `400 bad_request` otherwise). `check` is `{ step, config? }` or `null`: a sealed step run on each answer before it is accepted ("A check before an answer is accepted" below) — `400 bad_request` for `"equal"` or another shape, `400 bad_grader` naming why when the step is not here or not sealed. `title` is what workers call it, in their language and any words (plans/i18n.md), at most 80 characters, trimmed; empty or `null` is none, and workers read the name (`400 bad_request` past 80 or not a string). `standing` is `{ workflow }` or `null` ("Standing task types" below): `400 bad_request` naming why when the workflow cannot be one. `round` is `{ workflow }` or `null`: a ROUND type, whose tasks that workflow's runs make, one for each item — `400 bad_request` when the workflow is not here or has no `human` step of this type (at any depth: a `foreach`'s body counts; a task named by a template is read with the input defaults and params), and when the type is standing too. `attachments` is the files an answer carries, `{ max, min, types }` over the defaults `{ max: 1, min: 0, types: ["image/*", "application/pdf"] }` (`max` 1 to 10, `min` 0 to `max`, `types` media types, `image/*` a family; `400` otherwise), or `null` for none ("Files from a worker" below). Whether a PAID open type qualifies newcomers on tests is the admin's: nothing is refused for want of them ("Open task types"). A NEW invite-only type is granted to the admin saving it (the request's actor, no qualifying), so they can try it at once |
+| `PUT /tasks/types/:name` | `{ title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, starter?, retake?, pick?, paySats?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check? }` → `{ type: TaskType }`: the whole type — what is left out is the default (no title, 600 s, 72 h, enabled, open, unpaid, no hold, paid as answered, no tests, no copies, no files, not standing, no round, no check), but `starter`, `retake` and `pick`, which keep what the type had (a page that does not know them never clears them; `false` turns one off). `retake: true` lets a worker be handed a task of the type again ("Taking a task again" below). `pick: true` lets its workers read its open tasks and take the one they choose ("Picking a task" below); `400 bad_request` on a type with `tests`. `payOn` is `"answer"` (the default, never stored), `"ok"` or `null`: `"ok"` pays an answer only once a verdict says ok ("Pay" below; `400 bad_request` otherwise). `check` is `{ step, config? }` or `null`: a sealed step run on each answer before it is accepted ("A check before an answer is accepted" below) — `400 bad_request` for `"equal"` or another shape, `400 bad_grader` naming why when the step is not here or not sealed. `title` is what workers call it, in their language and any words (plans/i18n.md), at most 80 characters, trimmed; empty or `null` is none, and workers read the name (`400 bad_request` past 80 or not a string). `standing` is `{ workflow }` or `null` ("Standing task types" below): `400 bad_request` naming why when the workflow cannot be one. `round` is `{ workflow }` or `null`: a ROUND type, whose tasks that workflow's runs make, one for each item — `400 bad_request` when the workflow is not here or has no `human` step of this type (at any depth: a `foreach`'s body counts; a task named by a template is read with the input defaults and params), and when the type is standing too. `attachments` is the files an answer carries, `{ max, min, types }` over the defaults `{ max: 1, min: 0, types: ["image/*", "application/pdf"] }` (`max` 1 to 10, `min` 0 to `max`, `types` media types, `image/*` a family; `400` otherwise), or `null` for none ("Files from a worker" below). Whether a PAID open type qualifies newcomers on tests is the admin's: nothing is refused for want of them ("Open task types"). A NEW invite-only type is granted to the admin saving it (the request's actor, no qualifying), so they can try it at once |
 | `GET /tasks/workflows?type=` | The type editor's "When there is work" picker: `{ type, workflows: [{ name, standing }] }`, the workflows (not sealed) with a `human` step of that type at any depth — each can be its round workflow — and `standing` true for those whose FIRST step is that step (its standing workflow), by name. `400` without `type` |
 | `GET /tasks/types/:name/round` | A round type's round (src/tasks/round.ts): `{ type, workflow, input?, items: [{ label, value }], last?: { runId, at, tasks } }` — the items are the workflow's first `json` input whose default is a list (`input`, its name), each labelled by its text and number fields joined ("Bean There – 412 Main St"); none when it has no such list. `last`: the newest round — the run of the type's newest task, when it was made, and how many tasks that run made. `400` for a type with no `round` |
 | `POST /tasks/types/:name/round { input? }` | Send a round: the type's round workflow launched as the caller (as `POST /workflows/:name/run` launches), with `input` — the items to send under the input's name — or with none, its defaults sending every item → `{ runId, workflow }`. `400` for an input that is not an object or does not fit the workflow, while draining, or with the workflow off |
@@ -6731,7 +6787,8 @@ server whose task store is its host's (which answers none of them).
 | `POST /tasks/:id/take-back` | `{ worker?, why }` → `{ task, earnings: TakeBackOutcome[] }`: what the task's answers earned (or `worker`'s alone) taken back while it is HELD; `409 released` (with `earnings`) when every earning asked for is past its hold — then it is the worker's |
 | `PUT /tasks/:id/review` | `{ worker?, verdict, why? }` → `{ task, worker, lease, review: LeaseReview, earning? }`: a person's VERDICT on one answer ("Review" below), `ok` or `rejected` (which says `why`). `worker` only when the task has several answers (`400` otherwise: say whose); `404 no_answer` when it has none (or none by `worker`); `400` for a test instance's. `409 final` to change one once the answer's hold has ended |
 | `GET /tasks/groups?type=&group=&status=&limit=` | `{ groups: TaskGroup[] }`: the groups the runs named with `task/reply`'s `group`, one row a type and group, the one with the newest task first, 100 a page (`limit` at most 1,000): `{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }` — its real tasks, their answers and verdicts, who answered, when its first task was made and its newest answered, and the status staff set (`open` until set; when, by whom and why from the newest change). `group` one group's rows; `status=open\|done` only those, filtered before the page. `501 not_available` on a host's own store |
-| `POST /tasks/groups/review` | `{ group, type?, verdict, why? }` → `{ reviewed, more }`: the verdict ("Review" below) on every answer in the group (of `type`, when given) that has none yet, one review each, oldest first; a verdict given stays. A rejection says `why`. At most 1,000 tasks a call: `more` when there may be others |
+| `POST /tasks/adjustments` | `{ worker, type, sats, kind?, why?, key? }` → `{ adjustment }`: an adjustment (positive sats; `kind` its reason, `bonus` by default) to a worker, counted under `type`, paid at once with no hold and never changed: in the balance, the type's spend and budget, and `numbers`' `adjustmentSats`. The same `key` pays once |
+| `POST /tasks/groups/review` | `{ group, type?, verdict, why?, adjustment?, adjustmentWhy?, key? }` → `{ reviewed, more, adjustments? }`: the verdict ("Review" below) on every answer in the group (of `type`, when given) that has none yet, one review each, oldest first; a verdict given stays. A rejection says `why`. At most 1,000 tasks a call: `more` when there may be others. With `ok`, `adjustment` (`{ percent }` 1–1000 of the pay of the answers this call marks, or `{ sats }` once per worker) pays each worker an adjustment (kind `bonus`) at once, `adjustmentWhy` its note for staff; a group of several types needs `type`. |
 | `POST /tasks/groups/status` | `{ type, group, status, why? }` → `TaskGroup`: the group's status, `open`, `submitted` or `done`, with `why` if given; every change is kept with who set it and when, and the newest is the status. A mark: no task, reply or review is refused for a done group (a worker's or a run's change of its status is, `group_done`). A move into `submitted` launches the type's `onGroupSubmit`, as a worker's or a run's does. `400 bad_request` for another status, `404 unknown_group` for a group with no task of `type` |
 
 ```jsonc
@@ -6880,6 +6937,58 @@ server whose task store is its host's (which answers none of them).
   worker already in keeps their grant. An unpaid open type grants K 0 when
   short, as a staff grant does.
 
+### Taking a task again (`retake`)
+
+A worker who had a task is never handed it again: one they passed on
+(`task/skip`), or whose lease ran out, goes to another worker. That holds
+for every type unless it is saved `retake: true`, for work a person looks
+at, puts down and comes back to (an errand that takes hours):
+
+- A task of such a type that the worker passed on or let run out is theirs
+  to take again. One they ANSWERED never is, and a lease of theirs still
+  live is the task in their hand.
+- `task/next` hands out the tasks the worker never had first, oldest first,
+  then the ones they let go, the one let go longest ago first. So passing
+  on a task brings the next one, never the same one straight back.
+- `task/me`'s `waiting` counts them again.
+- There is still one lease a task and worker: the new lease takes the dead
+  one's place, under a new id. The staff's counts of skipped and lost
+  leases therefore no longer count one that was taken again.
+
+### Picking a task (`pick`)
+
+A worker is handed the next task and sees no other: that is what keeps a
+test from being told apart, and the easy tasks from being chosen. A type
+saved `pick: true` is for work where each task is different and the worker
+should choose (a board of errands):
+
+- **`task/list { type? }`** answers `{ tasks: [{ task, type, show, payMsat
+  }], more? }`: every open task the worker could take now, whatever they
+  hold, of the types the calling app draws that are saved `pick` (or of
+  `type` alone), in the order `task/next` hands them out, at most 100
+  (`more: true` when there are others). The same tasks `task/me`'s
+  `waiting` counts. `show` is what the task asks; `payMsat` what an answer
+  earns were it taken now. A type they hold, or an open one they may enter;
+  listing takes nothing and enters nothing. A type not saved `pick` lists
+  nothing. A suspended or banned worker is refused (`not_active`). A host's
+  own task store may list none.
+- **`task/next { task }`** takes that one task, by the id `task/list` gave,
+  under every check of a take: the grant (an open type is entered), the
+  app, the type's limits, one task in hand (`lease_held` while they hold
+  another; their own lease on it comes back as it is). `{ none: true }` at
+  once when it is no longer theirs to take — someone has it, or it is
+  answered, cancelled or past due, or they had it before (unless the type
+  is `retake`) — and `wait` is not used. Refused `unknown_task` for an id
+  that is no task, or a task of a type not saved `pick`.
+- A type is never `pick` with `tests`: a test is served in place of a task,
+  and a list would show which tasks are not tests. `400 bad_request` when
+  saved so.
+- With `retake`, a task the worker gave back (`task/skip`) is on their list
+  again, after the ones they never had.
+
+The kit: `useOpenTasks(type?)` reads the list, and `useTask(type, { task })`
+takes the one picked and no other.
+
 ### Standing task types (`plans/human-steps.md` §5.7)
 
 For work a worker starts: a photo of something they found. A type saved
@@ -7001,12 +7110,38 @@ alone (anything else is refused). One withdrawal is one payment.
   read; staff record it as paid or drop it (below). Only the worker's
   wallet knows which.
 
+#### Withdraw with no Sphinx address (`plans/browser-workers.md`)
+
+A worker who signed in with their browser's own key (`key`, an actor
+`p256:<hex>`) has no Sphinx address. `task/me`'s `payout.to` is then
+`"lightning"`, and `on` needs only the switch and a wallet that pays an
+invoice (an NWC wallet can). The page calls `task/withdraw { msat }` as
+before and still names no destination: its HOST answers the call with a
+sheet of its own, which takes a Lightning address or an invoice and posts it
+to `POST /visitors/withdraw` (§13.2), signed by the key that signed the
+worker in. A host that draws no such sheet passes the call on, and the step
+answers `no_address`.
+
+- **The amount** is the invoice's. For a Lightning address it is `msat`,
+  and strut asks the address for an invoice of exactly that (LUD-16, LUD-06),
+  through a fetch that reaches no private address, only once `task/me` says
+  the worker may withdraw it.
+- **One invoice is one payout:** the payout's `key` is the invoice's payment
+  hash, and one used here before, by anyone, is `bad_invoice`.
+- **The checks** are the keysend's, without the address and the keysend
+  route; the fee is the worker's, at most the same cap.
+- **Stale** is past the invoice's expiry plus an hour: read no more, it
+  waits for staff, with no cancel and no automatic give-back.
+- **The payout's `address`** (`GET /tasks/payouts`) is what the worker
+  gave: the invoice, or the Lightning address.
+
 `task/me`'s `payout`:
 
 | Field | |
 | --- | --- |
-| `on` | withdrawing is open here now: the switch, a pay credential that can keysend, an address in the session, strut's own task store. The wallet's balance is asked only at a withdrawal |
+| `on` | withdrawing is open here now: the switch, a pay credential that can keysend, an address in the session, strut's own task store. The wallet's balance is asked only at a withdrawal. For a browser key's sign-in (`to: "lightning"`): the switch and a pay credential |
 | `why` | when not `on`: `no_address` (sign in with Peel), `off`, `no_wallet`, `no_keysend`, `not_here` — in that order |
+| `to` | `"lightning"` when the sign-in is a browser's own key, which has no Sphinx address: the page's host asks where a withdrawal goes ("Withdraw with no Sphinx address"). Absent: the session's Sphinx address |
 | `minMsat` | the least one withdrawal may ask |
 | `dayLeftMsat` | this worker's day cap left |
 | `maxMsat` | the most one withdrawal may ask now: the least of the largest amount whose fee cap fits in what is withdrawable, the worker's day left and the server's; 0 under `minMsat`, while one is out, or when not `on` |

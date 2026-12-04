@@ -244,7 +244,7 @@ export function bech32Encode(hrp: string, bytes: Uint8Array): string {
  * `msat` must be a whole number of msat that BOLT11's amount can say (any
  * multiple of 100 msat, or a whole number of msat through `p`).
  */
-export function encodeBolt11(o: { msat?: number; paymentHash: string; description?: string; timestamp?: number; expirySecs?: number; network?: string }): string {
+export function encodeBolt11(o: { msat?: number; paymentHash: string; description?: string; descriptionHash?: string; timestamp?: number; expirySecs?: number; network?: string }): string {
   let amount = "";
   if (o.msat !== undefined) {
     const msat = BigInt(o.msat);
@@ -256,6 +256,7 @@ export function encodeBolt11(o: { msat?: number; paymentHash: string; descriptio
     ...intToWords(o.timestamp ?? Math.floor(Date.now() / 1000), 7),
     ...field("p", bytesToWords(fromHex(o.paymentHash))),
     ...(o.description !== undefined ? field("d", bytesToWords(new TextEncoder().encode(o.description))) : []),
+    ...(o.descriptionHash !== undefined ? field("h", bytesToWords(fromHex(o.descriptionHash))) : []),
     ...(o.expirySecs !== undefined ? field("x", intToWords(o.expirySecs)) : []),
     ...new Array(104).fill(0),
   ];

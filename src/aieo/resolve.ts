@@ -24,6 +24,7 @@
 // are added inside getModel and never surface).
 
 import type { LanguageModel } from "ai";
+import { RECORD_MAX_OUTPUT_TOKENS, findProviderRecord, recordModel, type ProviderRecord } from "./records.js";
 import {
   API_KEY_ENV,
   BASE_URL_ENV,
@@ -41,6 +42,7 @@ import {
   getProviderForModel,
   KEY_HEADER_ENV,
   keyHeaders,
+  llmFetch,
   normalizeApiKey,
   type MediaKind,
   type MediaModels,
@@ -245,6 +247,9 @@ export interface ResolveOptions {
    * NUMES_BASE_URL) when `baseUrl` is.
    */
   getSecret?: (envName: string) => Promise<string | undefined>;
+  /** Provider records (records.ts): a call naming one is built from it, with
+   *  its own endpoint, key and headers. */
+  providers?: ProviderRecord[];
   /** A gateway's root (Bifrost), for every provider, Maple and Numes
    *  included: see GetModelOptions.baseUrl. */
   baseUrl?: string;
@@ -273,6 +278,20 @@ export interface ResolvedModel extends Omit<ModelRef, "provider"> {
  * (`baseUrl`), which every provider then rides.
  */
 export async function resolveModel(opts: ResolveOptions = {}): Promise<ResolvedModel> {
+  const named = findProviderRecord(opts.providers, opts.model, opts.provider);
+  if (named) {
+    const { record, modelId } = named;
+    return {
+      provider: record.id,
+      modelId,
+      name: `${record.id}/${modelId}`,
+      apiKey: record.apiKey,
+      model: recordModel(record, modelId, llmFetch(opts.timeoutMs, opts.abortSignal)),
+      // A window the host did not give: a conservative one.
+      contextLimit: record.contextLimit ?? 128_000,
+      maxOutputTokens: record.maxOutputTokens ?? RECORD_MAX_OUTPUT_TOKENS,
+    };
+  }
   const baseUrl = normalizeApiKey(opts.baseUrl);
   const ref: ResolvedModelRef =
     baseUrl && opts.provider && !PROVIDERS.includes(opts.provider as Provider)

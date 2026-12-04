@@ -4,8 +4,7 @@ import { formats } from "@strut/kit/folds";
 import { ACCOUNT_CORNERS } from "@strut/kit/visitor";
 import { HOST_WORDS } from "./words";
 import {
-  appIdentityOf, createPlacementController, creditOf, initialState, parsePlacement, PLACEMENT_INTERVAL_MS, serverNameOf, workerOf,
-} from "./account-widget";
+  appIdentityOf, createPlacementController, creditOf, initialState, parsePlacement, PLACEMENT_INTERVAL_MS, serverNameOf, workerOf, drawsAccount } from "./account-widget";
 
 /** A controller on a clock and timers the test drives. */
 function rig(initial = initialState()) {
@@ -35,6 +34,17 @@ describe("the account widget's default placement", () => {
     assert.deepEqual(initialState({ corner: "bottom-left", style: "pill" }), { corner: "bottom-left", collapsed: false });
     assert.deepEqual(initialState({ corner: "top-left", style: "handle" }), { corner: "top-left", collapsed: true });
     assert.deepEqual(initialState({ corner: "middle", style: "banner" }), { corner: "top-right", collapsed: false });
+  });
+
+  it("is drawn unless the host suppresses it, or (for a local app) the version declares none", () => {
+    assert.equal(drawsAccount(), true);
+    assert.equal(drawsAccount(null), true);
+    assert.equal(drawsAccount({ corner: "top-left", style: "handle" }), true);
+    assert.equal(drawsAccount({ style: "banner" }), true, "a value this host does not know draws it");
+    assert.equal(drawsAccount({ style: "none" }), false);
+    assert.equal(drawsAccount({ style: "none" }, { remote: true }), true, "a remote app cannot hide the widget on its own");
+    assert.equal(drawsAccount(undefined, { hostSuppressed: true }), false, "the host client can suppress it");
+    assert.equal(drawsAccount({ style: "pill" }, { hostSuppressed: true, remote: true }), false, "the host client suppresses it even on a remote app");
   });
 });
 
@@ -137,7 +147,11 @@ describe("what the panel shows", () => {
     assert.deepEqual(creditOf(200, { remaining_usd: 1.5, remaining_sats: 3000 }), { usd: 1.5, sats: 3000 });
     assert.equal(creditOf(401, { remaining_usd: 1 }), null);
     assert.equal(creditOf(200, {}), null);
-    assert.deepEqual(workerOf({ balance: { heldMsat: 2000, withdrawableMsat: 9000 }, payout: { on: true, maxMsat: 9000 } }), { heldMsat: 2000, withdrawableMsat: 9000, maxMsat: 9000, canWithdraw: true });
+    assert.deepEqual(workerOf({ balance: { heldMsat: 2000, withdrawableMsat: 9000 }, payout: { on: true, maxMsat: 9000 } }), { heldMsat: 2000, withdrawableMsat: 9000, maxMsat: 9000, canWithdraw: true, lightning: false });
+    // A sign-in with this browser's own key (plans/browser-workers.md): the host's sheet asks where it goes.
+    const browser = workerOf({ balance: { heldMsat: 0, withdrawableMsat: 9000 }, payout: { on: true, to: "lightning", maxMsat: 9000 } })!;
+    assert.deepEqual([browser.canWithdraw, browser.lightning], [true, true]);
+    assert.equal(workerOf({ balance: { heldMsat: 0, withdrawableMsat: 0 }, payout: { on: true, to: "lightning", minMsat: 1_000_000, dayLeftMsat: 1e9, maxMsat: 0, out: { key: "k", msat: 2_000_000, maxFeeMsat: 5000, at: 1, stale: false } } })!.blocked, "2,000 sats on the way. You can withdraw again once it arrives.", "no Peel balance to name");
     assert.equal(workerOf({ balance: { heldMsat: 0, withdrawableMsat: 5000 }, payout: { on: false, maxMsat: 0 } })!.canWithdraw, false);
     assert.deepEqual(workerOf({ balance: { heldMsat: 0, withdrawableMsat: 0 }, rate: { perBtc: { USD: 60000 } } })!.rate, { perBtc: { USD: 60000 } }, "the rate comes along, to show fiat");
     assert.equal(workerOf({ error: "refused" }), null);

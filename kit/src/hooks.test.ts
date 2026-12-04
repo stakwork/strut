@@ -15,7 +15,7 @@ import {
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
+  useTask, useWorker, useTaskHistory, useOpenTasks, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
 } from "./hooks.js";
 import { PAGE_CONTEXT, appLink, shareLink } from "./links.js";
 
@@ -859,18 +859,36 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       setVisibility("visible");
       await until(() => h.result().task?.lease === "l1", "the task");
       assert.equal(h.result().status, "working");
-      assert.deepEqual(calls.slice(0, 2), [{ type: "task/next", config: { wait: TASK_WAIT_S } }, { type: "task/next", config: { wait: TASK_WAIT_S } }]);
+      assert.deepEqual(calls.slice(0, 2), [{ type: "task/next", config: {} }, { type: "task/next", config: { wait: TASK_WAIT_S } }], "the first answered at once, the next held");
       assert.equal(most, 1, "one held call at a time");
       await act(async () => { await h.result().submit({ same: true }); });
       assert.deepEqual(calls[2], { type: "task/submit", config: { lease: "l1", answer: { same: true } } });
       assert.equal(h.result().task, null);
       await until(() => calls.length === 4, "the next ask");
-      assert.equal(calls[3]!.type, "task/next");
+      assert.deepEqual(calls[3], { type: "task/next", config: {} }, "after a task, the first ask answers at once again");
       assert.equal(h.result().status, "waiting");
+      assert.equal(h.result().empty, false, "loading, not empty, until the server says none");
       await h.unmount();
     } finally {
       setVisibility("visible");
     }
+  });
+
+  it("useTask is empty only once the server says there is no task: loading until then", async () => {
+    let answer!: (a: unknown) => void;
+    let nexts = 0;
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.next]: () => (nexts++ === 0 ? new Promise((resolve) => { answer = resolve; }) : new Promise(() => {})),
+    });
+    const h = await renderHook(() => useTask(), { client });
+    await until(() => calls.length === 1, "the first ask");
+    assert.equal(h.result().status, "waiting");
+    assert.equal(h.result().empty, false, "asked, not yet answered");
+    await act(async () => { answer({ none: true }); });
+    await until(() => h.result().empty, "the server said none");
+    await until(() => calls.length === 2, "then held");
+    assert.deepEqual(calls.map((c) => c.config), [{}, { wait: TASK_WAIT_S }]);
+    await h.unmount();
   });
 
   it("submit with files sends them as the answer's attachments, the chat's shape (plans/human-steps.md §5.6)", async () => {
@@ -1034,6 +1052,105 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     await until(() => h.result().me.data?.types[0]?.waiting === 0, "the counts read again");
     assert.equal(h.result().history.data!.items[0]!.status, "skipped");
     assert.equal(calls.filter((c) => c.type === "task/history").length, 2);
+    await h.unmount();
+  });
+
+  it("useOpenTasks lists the tasks to pick from, and useTask(type, { task }) takes the one picked and no other: asked once, never waited for, read again after an answer", async () => {
+    const open = [
+      { task: "t1", type: "errand", show: { ask: "hang a poster" }, payMsat: 500_000 },
+      { task: "t2", type: "errand", show: { ask: "photo the menu" }, payMsat: 500_000 },
+    ];
+    let lists = 0;
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.list]: () => ({ tasks: lists++ === 0 ? open : open.slice(0, 1) }),
+      [TASK_STEPS.next]: (c) => (c.config?.task === "t2" ? { ...TASK, lease: "l2", type: "errand", show: open[1]!.show } : { none: true }),
+      [TASK_STEPS.submit]: () => ({ ok: true }),
+    });
+    let picked: string | undefined;
+    const h = await renderHook(() => ({ open: useOpenTasks("errand"), t: useTask("errand", { enabled: !!picked, task: picked }) }), { client });
+    await until(() => h.result().open.data !== undefined, "the list");
+    assert.deepEqual(h.result().open.data, { tasks: open });
+    assert.deepEqual(calls, [{ type: "task/list", config: { type: "errand" } }], "nothing is taken by listing");
+
+    // The viewer picks the second: that one, with no wait.
+    picked = "t2";
+    await h.rerender();
+    await until(() => h.result().t.task?.lease === "l2", "the picked task");
+    assert.deepEqual(calls[1], { type: "task/next", config: { type: "errand", task: "t2" } });
+    await act(async () => { await h.result().t.submit({ same: true }); });
+    await until(() => h.result().t.empty, "answered: nothing more of it");
+    await until(() => h.result().open.data?.tasks.length === 1, "the list is read again");
+    assert.deepEqual(calls.filter((c) => c.type === "task/next").length, 1, "the picked task is never asked for again, and no other is taken");
+
+    // One that cannot be theirs: empty at once, and not asked again.
+    picked = "t1";
+    await h.rerender();
+    await until(() => h.result().t.empty && calls.filter((c) => c.type === "task/next").length === 2, "none");
+    await act(async () => { await sleep(30); });
+    assert.deepEqual(calls.filter((c) => c.type === "task/next").map((c) => c.config), [{ type: "errand", task: "t2" }, { type: "errand", task: "t1" }]);
+    assert.equal(h.result().t.task, null);
+    await h.unmount();
+  });
+
+  it("useTask({ practice: true }) sends practice: true to task/next and returns practice feedback from submit", async () => {
+    let nexts = 0;
+    const practiceTask = { ...TASK, lease: "p1", payMsat: 0, practice: true as const };
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.next]: () => (nexts++ === 0 ? practiceTask : new Promise(() => {})),
+      [TASK_STEPS.submit]: () => ({
+        ok: true,
+        practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
+      }),
+      [TASK_STEPS.me]: () => ({
+        actor: "p256:ab",
+        status: "active",
+        completedTasks: 0,
+        types: [
+          {
+            name: "pet-match",
+            app: "workers",
+            payMsat: 50_000,
+            qualifying: false,
+            phase: "practicing",
+            practice: { done: 0, need: 2, available: 3 },
+            intro: { en: "Match the pet in both photos." },
+            payOn: "ok",
+            standing: false,
+            waiting: 0,
+          },
+        ],
+        balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 },
+      }),
+      [TASK_STEPS.history]: () => ({
+        items: [
+          {
+            lease: "c1",
+            type: "pet-match",
+            taken: 1,
+            closed: 2,
+            status: "submitted",
+            feedback: { kind: "check", passed: false, explain: { en: "Check the ear markings." } },
+          },
+        ],
+      }),
+    });
+    const h = await renderHook(() => ({ t: useTask("pet-match", { practice: true }), me: useWorker(), history: useTaskHistory() }), { client });
+    await until(() => h.result().t.task !== null && h.result().me.data !== undefined && h.result().history.data !== undefined, "loaded");
+    assert.equal(h.result().t.task!.practice, true);
+    assert.deepEqual(calls.find((c) => c.type === "task/next")!.config, { type: "pet-match", practice: true });
+    assert.equal(h.result().me.data!.completedTasks, 0);
+    assert.equal(h.result().me.data!.types[0]!.phase, "practicing");
+    assert.equal(h.result().me.data!.types[0]!.practice?.available, 3);
+    assert.equal(h.result().history.data!.items[0]!.feedback?.kind, "check");
+
+    let res: Awaited<ReturnType<typeof h.result>>["t"]["submit"] extends (...a: never[]) => Promise<infer R> ? R : never;
+    await act(async () => {
+      res = await h.result().t.submit({ same: true });
+    });
+    assert.deepEqual(res!, {
+      ok: true,
+      practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
+    });
     await h.unmount();
   });
 });

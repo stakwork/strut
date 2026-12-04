@@ -42,3 +42,17 @@ export function shownFields(show: unknown): Array<[string, string]> {
   return out;
 }
 
+
+/** Whether a text is a machine's words, not a person's: it holds an
+ *  identifier joined by `_` (`not_a_page`, `retake needed: not_a_page`,
+ *  `ERR_TIMEOUT`). A workflow's record of why, or a field it keeps for
+ *  itself, is not something to show a worker as it is. */
+export function isCode(text: string): boolean {
+  return /(^|[^\p{L}\p{N}_])[\p{L}\p{N}]+(_[\p{L}\p{N}]+)+(?=$|[^\p{L}\p{N}_])/u.test(text);
+}
+
+/** `shownFields` for a worker reading what came back on their answer: only
+ *  the fields in words (a value that `isCode` is left out). */
+export function plainFields(show: unknown): Array<[string, string]> {
+  return shownFields(show).filter(([, v]) => !isCode(v));
+}

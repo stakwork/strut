@@ -521,6 +521,36 @@ export interface PayDailyRow {
   takenBackMsat: number;
 }
 
+// ── Adjustments ────────────────────────────────────────────────────────
+
+/** An adjustment: sats given to a worker beside their answers' pay, for a
+ *  `kind` of reason ("bonus" by default). Positive, append-only and paid at
+ *  once (no hold, no take-back):
+ *  it raises the payee's `accepted` and the day's `msat` (not `answers`), so
+ *  the balance, XP, withdrawals and the daily totals count it. */
+export interface Adjustment {
+  /** Unique: the same key again writes nothing. */
+  key: string;
+  worker: string;
+  kind: string;
+  /** The task type it counts under (its spend, its budget). */
+  type: string;
+  /** Whole msat > 0. */
+  msat: number;
+  at: number;
+  /** A note for staff. */
+  why?: string;
+  by?: string;
+  /** What it was given on (a group's name). */
+  ref?: string;
+}
+
+export interface AdjustmentTotal {
+  type: string;
+  kind: string;
+  msat: number;
+}
+
 // ── Payouts (plans/human-steps.md §8.2, item 5b) ────────────────────────
 
 /** A payout's state: on its way, paid, or failed (its reserve given back). */
@@ -532,10 +562,13 @@ export interface Payout {
   /** The order it was reserved in: a page's cursor. */
   seq: number;
   /** 64 hex, made before it is sent: the daemon's idempotency key, the
-   *  pending entry's key and its `withdrawal` entry's `ref`. */
+   *  pending entry's key and its `withdrawal` entry's `ref`. A payout to an
+   *  invoice: the invoice's payment hash, so one invoice is one payout. */
   key: string;
   worker: string;
-  /** The Sphinx address it pays, `<pubkey>_<lsp_pubkey>_<scid>`. */
+  /** Where it pays: the Sphinx address, `<pubkey>_<lsp_pubkey>_<scid>`
+   *  (a keysend); or, for a worker with none (plans/browser-workers.md),
+   *  what they gave — the invoice, or the Lightning address it came from. */
   address: string;
   /** What the worker receives. */
   msat: number;
@@ -837,6 +870,13 @@ export interface LedgerStore {
    *  no longer owed (`payees.out`). */
   owedToWorkers(o?: { now?: number }): Promise<WorkersOwed>;
 
+  /** Writes an adjustment with the payee's `accepted` and the day's `msat`, in
+   *  one transaction; the same `key` again writes nothing and answers the
+   *  first (`existing`). */
+  adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }>;
+  /** Adjustments given at or after `since`, by type and kind. */
+  adjustmentTotals(q?: { types?: readonly string[]; since?: number }): Promise<AdjustmentTotal[]>;
+
   // Payouts (plans/human-steps.md §8.2).
   /** The payout's reserve, one transaction committed with
    *  `synchronous=full`: the switch, the minimum, one payout on its way per
@@ -981,6 +1021,17 @@ export function earningOf(input: PayInput): Earning {
     runId: input.runId ?? "",
     path: input.path ?? "",
   };
+}
+
+/** An `adjust(…)` input checked, as the row it writes. */
+export function adjustmentOf(input: Adjustment): Adjustment {
+  for (const k of ["key", "worker", "kind", "type"] as const) {
+    if (typeof input[k] !== "string" || !input[k]) throw new RangeError(`${k} is required`);
+  }
+  positiveInt("msat", input.msat);
+  int("at", input.at);
+  const { key, worker, kind, type, msat, at, why, by, ref } = input;
+  return { key, worker, kind, type, msat, at, ...(why ? { why } : {}), ...(by ? { by } : {}), ...(ref ? { ref } : {}) };
 }
 
 /** A payee's balance from its totals and what of it is held. `out` is what

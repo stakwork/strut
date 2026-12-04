@@ -6,6 +6,7 @@ import type {
   RunAttachment,
   Step,
   StepContext,
+  StepRecords,
   StepRegistry,
   RunEndInfo,
   RunEvent,
@@ -259,6 +260,10 @@ export interface RunOptions<TServices = unknown> {
    *  `run.resumed` as `woken: true`, which the crash-loop guard does not
    *  count. */
   woken?: boolean;
+  /** With `resume`: boot resumed it after a clean stop — recorded on
+   *  `run.resumed` as `planned: true`, which the crash-loop guard does not
+   *  count. */
+  planned?: boolean;
 }
 
 /** Sentinel returned by steps that were skipped because their `when` didn't match. */
@@ -481,6 +486,8 @@ interface Exec {
   settings?: Record<string, unknown>;
   controller?: RunController;
   journal?: Record<string, unknown>;
+  /** A step's own records at `path` (`StepContext.records`), when the store keeps them. */
+  records?: (path: string) => StepRecords;
   actor?: string;
   principal?: string;
   /** How the run starts a program (`StepContext.startProgram`). */
@@ -522,15 +529,17 @@ interface Exec {
 /** Why `ctx.park(on)` would fail the step in one run, or undefined when
  *  something here can wake the run: a park nobody could wake would leave
  *  the run waiting for good. */
-function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "origin"> | undefined): (on: string) => string | undefined {
+function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "origin" | "credit"> | undefined): (on: string) => string | undefined {
   return (on: string) => {
     const parking = (services as { parking?: ParkingCapability } | null | undefined)?.parking;
     return parkPrefix(on) === null
       ? `"${String(on).slice(0, 80)}" is not a park target (<prefix>:<id>, the prefix lowercase letters)`
       : opts?.noPark
         ? opts.noPark
-        : opts?.origin === "public"
-          ? "a public run cannot wait"
+        : // A public run waits only when its launcher paid for it: it holds
+          // credit, set aside before it started (plans/visitor-tasks.md §2).
+          opts?.origin === "public" && !opts.credit
+          ? "a free public run cannot wait"
           : !parking
             ? "nothing on this server wakes a parked run"
             : !parking.accepts(on)
@@ -836,6 +845,7 @@ async function executeRun<TServices = unknown>(
       ...(opts.workflowHash ? { workflowHash: opts.workflowHash } : {}),
       ...(opts.resumeChanged ? { changed: opts.resumeChanged } : {}),
       ...(opts.woken ? { woken: true as const } : {}),
+      ...(opts.planned ? { planned: true as const } : {}),
       ...(opts.callback ? { callback: opts.callback } : {}),
       ...(opts.mcp?.length ? { mcp: mcpOrigins(opts.mcp) } : {}),
     });
@@ -915,6 +925,15 @@ async function executeRun<TServices = unknown>(
     settings: opts?.settings,
     controller: opts?.controller,
     journal: opts?.journal,
+    ...(store.appendStepRecord && store.stepRecords && store.dropStepRecords
+      ? {
+          records: (path: string): StepRecords => ({
+            append: (record) => store.appendStepRecord!(wfName, runId, path, record),
+            read: () => store.stepRecords!(wfName, runId, path),
+            drop: () => store.dropStepRecords!(wfName, runId, path),
+          }),
+        }
+      : {}),
     actor: opts?.actor,
     principal: opts?.principal,
     ...(box ? { startProgram: box.start, sandbox: { folders: box.folders, sockets: box.sockets } } : {}),
@@ -1530,6 +1549,7 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     // this unit so the subtree can quiesce (§2.2 threading).
     ...(exec.controller ? { control: exec.controller.forUnit() } : {}),
     ...(stepJournal ? { journal: stepJournal } : {}),
+    ...(exec.records ? { records: exec.records(path) } : {}),
     // Same run, same principal — a subflow's steps inherit these unchanged.
     ...(exec.actor ? { actor: exec.actor } : {}),
     ...(exec.principal ? { principal: exec.principal } : {}),
@@ -1553,7 +1573,14 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     park: exec.park,
     parkRefusal: exec.parkRefusal,
     ...(exec.aiAuthored ? { aiAuthored: true } : {}),
+    ...(dataRootOf(exec.services) ? { dataRoot: dataRootOf(exec.services) } : {}),
   });
+}
+
+/** The run's data root (`StepContext.dataRoot`): the deployment's data folder. */
+function dataRootOf(services: unknown): string | undefined {
+  const dir = (services as { dataDir?: unknown } | undefined)?.dataDir;
+  return typeof dir === "string" && dir ? dir : undefined;
 }
 
 /** A leaf step's body as one unit of the run's work (RUN_CONTROL_SPEC §2.2). */

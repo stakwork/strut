@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { defineStep, type StepContext } from "../../../core.js";
+import { defineStep, type CardField, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { graphFor } from "../../../graph/scope.js";
 import { graphCtx, errText } from "./_shared.js";
 
 const EXAMPLE = `- id: evidence_type
@@ -62,6 +63,19 @@ export default defineStep({
       .describe("The type's key, like key_spec, or 'ref_id' for a type whose every write is a new node (two people may share a name). On an EXISTING type a different key re-keys its nodes, refused when two would share one."),
   }),
   output: z.any(),
+  /** The person's card where a job proposes a type: what it is called, what
+   *  it goes under and its fields, `?` read as optional. A type that exists
+   *  is only given the fields it lacks, so its card says so. */
+  async describe(cfg, ctx) {
+    const wired = (ctx as StepContext<StrutCapabilities> | undefined)?.services?.graph;
+    const exists = wired ? !!(await graphFor(wired, ctx as StepContext<StrutCapabilities>).schemas.schema(cfg.type)) : false;
+    const fields: CardField[] = [];
+    if (cfg.parent) fields.push({ label: "Under", value: cfg.parent });
+    if (cfg.type_description) fields.push({ label: "Description", value: cfg.type_description });
+    const attrs = Object.entries(cfg.attributes ?? {}).map(([k, t]) => (t.startsWith("?") ? `${k}: ${t.slice(1)} (optional)` : `${k}: ${t}`));
+    if (attrs.length) fields.push({ label: "Fields", value: attrs.join(", ") });
+    return { title: exists ? `Add fields to node type: ${cfg.type}` : `Add node type: ${cfg.type}`, fields };
+  },
   async run(cfg, ctx) {
     try {
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>);

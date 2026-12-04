@@ -16,6 +16,9 @@ import {
   creditFor,
   dayOf,
   earningOf,
+  adjustmentOf,
+  type Adjustment,
+  type AdjustmentTotal,
   int,
   LedgerError,
   msRange,
@@ -228,6 +231,25 @@ create table if not exists pay_daily (
   primary key (day, type)
 ) strict, without rowid;
 
+-- Adjustments: sats beside an answer's pay (kind "bonus" by default), paid
+-- at once, in the payee's accepted and the day's msat. Never changed or deleted.
+create table if not exists adjustments (
+  key text primary key,
+  worker text not null,
+  kind text not null,
+  type text not null,
+  msat integer not null check (msat > 0),
+  at integer not null,
+  why text,
+  by_actor text,
+  ref text
+) strict;
+create index if not exists adjustments_by_type on adjustments(type, at);
+create trigger if not exists adjustments_kept_update before update on adjustments
+  begin select raise(abort, 'an adjustment is never changed'); end;
+create trigger if not exists adjustments_kept_delete before delete on adjustments
+  begin select raise(abort, 'an adjustment is kept'); end;
+
 -- Payouts (plans/human-steps.md §8.2): one row per payout key, out until it
 -- is paid or failed, once, and never deleted. One payout per worker on its
 -- way; the day's caps sum the payouts that did not fail.
@@ -305,6 +327,12 @@ export class SqliteLedgerStore implements LedgerStore {
     if (version > SCHEMA_VERSION) {
       db.close();
       throw new Error(`${file}: ledger schema ${version} is newer than this strut's (${SCHEMA_VERSION})`);
+    }
+    // Adjustments were first kept as `extra_pay`: a file that has it keeps
+    // its rows under the new name (its own index and triggers go with it).
+    if (db.prepare("select 1 from sqlite_master where type = 'table' and name = 'extra_pay'").get()) {
+      db.exec(`drop index if exists extra_pay_by_type; drop trigger if exists extra_pay_kept_update; drop trigger if exists extra_pay_kept_delete;
+        alter table extra_pay rename to adjustments`);
     }
     db.exec(SCHEMA);
     // §8.2: what a payout on its way holds back, on a payees table a strut
@@ -410,6 +438,22 @@ export class SqliteLedgerStore implements LedgerStore {
       payDay: p(
         `insert into pay_daily (day, type, answers, msat) values (?, ?, 1, ?)
          on conflict (day, type) do update set answers = answers + 1, msat = msat + excluded.msat`,
+      ),
+      adjustmentOf: p("select * from adjustments where key = ?"),
+      insertAdjustment: p("insert into adjustments (key, worker, kind, type, msat, at, why, by_actor, ref) values (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+      payeeAdjustment: p(
+        `insert into payees (worker, accepted, answers, first_at, last_at) values (?1, ?2, 0, ?3, ?3)
+         on conflict (worker) do update set accepted = accepted + excluded.accepted,
+           first_at = min(first_at, excluded.first_at), last_at = max(last_at, excluded.last_at)`,
+      ),
+      payDayAdjustment: p(
+        `insert into pay_daily (day, type, answers, msat) values (?, ?, 0, ?)
+         on conflict (day, type) do update set msat = msat + excluded.msat`,
+      ),
+      adjustmentTotals: p(
+        `select type, kind, sum(msat) msat from adjustments
+          where at >= ?2 and (?1 is null or type in (select value from json_each(?1)))
+          group by type, kind order by type, kind`,
       ),
       // The one guarded write of a take-back: held, and not taken back yet.
       takeBack: p(
@@ -856,6 +900,23 @@ export class SqliteLedgerStore implements LedgerStore {
     return { owedMsat, heldMsat, withdrawableMsat: owedMsat - heldMsat, payees: Number(r.payees ?? 0) };
   }
 
+  async adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }> {
+    const x = adjustmentOf(input);
+    return this.tx(() => {
+      const known = this.s.adjustmentOf.get(x.key) as Row | undefined;
+      if (known) return { row: adjustmentRow(known), existing: true };
+      this.s.insertAdjustment.run(x.key, x.worker, x.kind, x.type, x.msat, x.at, x.why ?? null, x.by ?? null, x.ref ?? null);
+      this.s.payeeAdjustment.run(x.worker, x.msat, x.at);
+      this.s.payDayAdjustment.run(dayOf(x.at), x.type, x.msat);
+      return { row: x, existing: false };
+    }, true);
+  }
+
+  async adjustmentTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<AdjustmentTotal[]> {
+    const rows = this.live().s.adjustmentTotals.all(q.types ? JSON.stringify(q.types) : null, q.since ?? 0) as Row[];
+    return rows.map((r) => ({ type: r.type as string, kind: r.kind as string, msat: Number(r.msat) }));
+  }
+
   // ── payouts (plans/human-steps.md §8.2) ─────────────────────────────────
 
   async reservePayout(input: ReservePayoutInput): Promise<ReservePayoutResult> {
@@ -1128,6 +1189,20 @@ function holdOf(r: Row): OpenHold {
   };
   if (r.key !== null) h.key = r.key as string;
   return h;
+}
+
+function adjustmentRow(r: Row): Adjustment {
+  return adjustmentOf({
+    key: r.key as string,
+    worker: r.worker as string,
+    kind: r.kind as string,
+    type: r.type as string,
+    msat: Number(r.msat),
+    at: Number(r.at),
+    why: (r.why as string | null) ?? undefined,
+    by: (r.by_actor as string | null) ?? undefined,
+    ref: (r.ref as string | null) ?? undefined,
+  });
 }
 
 function earningRow(r: Row): Earning {

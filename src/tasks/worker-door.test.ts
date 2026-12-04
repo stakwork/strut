@@ -43,8 +43,12 @@ const RATE_AT = new Date(1_793_000_000_000).toISOString();
 /** What task/me answers as `rate`: the server's, every currency by code. */
 const RATE = { perBtc: { EUR: 90_000, USD: 100_000 }, at: RATE_AT, source: "test" };
 const NO_PAYOUT = { on: false, why: "no_address", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 };
-/** XP with nothing earned (plans/worker-progress.md): Level 0, Level 1 at 1k sats. */
-const NO_XP = { sats: 0, level: 0, fromSats: 0, toSats: 1_000 };
+/** The same, to a worker who signed in with their browser's own key
+ *  (plans/browser-workers.md): their host asks where a withdrawal goes, and
+ *  payouts are off here until an admin turns them on. */
+const BROWSER_PAYOUT = { on: false, why: "off", to: "lightning", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 };
+/** XP with nothing earned (plans/worker-progress.md): Level 1, Level 2 at 1k sats. */
+const NO_XP = { sats: 0, level: 1, fromSats: 0, toSats: 1_000 };
 const MATCH = {
   type: "object",
   properties: { same: { type: "boolean" }, note: { type: "string", maxLength: 200 } },
@@ -269,12 +273,12 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
   it("end to end: a run parks on human, a signed-in worker's page answers through /public/mcp, and the run finishes", async () => {
     const worker = await signIn();
     // First sight: a new worker, whom staff then grant the type.
-    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "new", types: [], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "new", completedTasks: 0, types: [], balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
     const workers = (await (await staff("GET", "/tasks/workers?status=new")).json()) as { workers: Array<{ actor: string }> };
     assert.ok(workers.workers.some((w) => w.actor === worker.actor), "staff see the new worker");
     const granted = await staff("PUT", `/tasks/workers/${encodeURIComponent(worker.actor)}/grants/${TYPE}`);
     assert.equal(granted.status, 200, await granted.clone().text());
-    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "active", types: [{ name: TYPE, app: "workers", payMsat: 0, qualifying: false, standing: false, waiting: 0 }], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "active", completedTasks: 0, types: [{ name: TYPE, app: "workers", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 0 }], balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
 
     const { runId, task } = await parked({ guess: "same dog" });
     const next = await call(worker.token, "task/next", { wait: 1 });
@@ -477,7 +481,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.deepEqual([saved.paySats, saved.holdHours], [21, 1]);
     const worker = await signIn();
     await staff("PUT", `/tasks/workers/${encodeURIComponent(worker.actor)}/grants/paid-match`);
-    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "active", types: [{ name: "paid-match", app: "workers", payMsat: 21_000, qualifying: false, standing: false, waiting: 0 }], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "active", completedTasks: 0, types: [{ name: "paid-match", app: "workers", payMsat: 21_000, qualifying: false, phase: "qualified", standing: false, waiting: 0 }], balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
 
     /** A paid run, answered: its task and the run as it ended. */
     const answered = async () => {
@@ -506,7 +510,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
       const me = (await call(worker.token, "task/me")).result as { balance: { totalMsat: number; heldMsat: number; withdrawableMsat: number; nextReleaseAt?: number } };
       assert.deepEqual([me.balance.totalMsat, me.balance.heldMsat, me.balance.withdrawableMsat], [21_000, 21_000, 0], "held");
       assert.ok(me.balance.nextReleaseAt! > Date.now() + HOUR - 60_000);
-      assert.deepEqual((me as { xp?: unknown }).xp, { sats: 21, level: 0, fromSats: 0, toSats: 1_000 }, "a held earning is XP already");
+      assert.deepEqual((me as { xp?: unknown }).xp, { sats: 21, level: 1, fromSats: 0, toSats: 1_000 }, "a held earning is XP already");
 
       // Staff see it: the worker's balance and the answer's pay.
       const workers = (await (await staff("GET", "/tasks/workers")).json()) as { workers: Array<{ actor: string; balance: { totalMsat: number } }> };
@@ -571,7 +575,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.equal(res.status, 200, await res.clone().text());
     assert.match((await call(worker.token, "task/next")).error ?? "", /not_active: you are suspended/);
     assert.match((await call(worker.token, "task/submit", { lease: got.lease, answer: { same: true } })).error ?? "", /not_active/);
-    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "suspended", types: [{ name: TYPE, app: "workers", payMsat: 0, qualifying: false, standing: false, waiting: 1 }], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(worker.token, "task/me"), { result: { actor: worker.actor, status: "suspended", completedTasks: 0, types: [{ name: TYPE, app: "workers", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 1 }], balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
   });
 
   it("a page cannot name another worker: the worker is the session's actor, whatever the config says", async () => {
@@ -593,7 +597,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     await staff("PUT", `/tasks/workers/${encodeURIComponent(w.actor)}/grants/${TYPE}`);
     assert.match((await call(w.token, "task/next", { type: TYPE }, otherIdentity)).error ?? "", /wrong_app/);
     assert.deepEqual(await call(w.token, "task/next", {}, otherIdentity), { result: { none: true } });
-    assert.deepEqual(await call(w.token, "task/me", {}, otherIdentity), { result: { actor: w.actor, status: "active", types: [], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(w.token, "task/me", {}, otherIdentity), { result: { actor: w.actor, status: "active", completedTasks: 0, types: [], balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
     const got = (await call(w.token, "task/next")).result as { lease: string };
     assert.match((await call(w.token, "task/submit", { lease: got.lease, answer: { same: true } }, otherIdentity)).error ?? "", /wrong_app/);
     assert.match((await call(w.token, "task/file", { lease: got.lease, path: "found.jpg" }, otherIdentity)).error ?? "", /wrong_app/);
@@ -656,7 +660,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     await strut.tasks.capability.ensure({ type: "ballot", workflow: "ballots", runId: "b1", path: "ballots/check", show: { n: 1 } });
     const got = (await call(w.token, "task/next")).result as { type: string; show: unknown; lease: string; expires: number };
     assert.deepEqual([got.type, got.show], ["ballot", { n: 1 }]);
-    assert.deepEqual(await call(w.token, "task/me"), { result: { actor: w.actor, status: "active", types: [{ name: "ballot", app: "workers", payMsat: 0, qualifying: false, standing: false, waiting: 0 }], holding: { type: "ballot", expires: got.expires, lease: got.lease }, balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(w.token, "task/me"), { result: { actor: w.actor, status: "active", completedTasks: 0, types: [{ name: "ballot", app: "workers", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 0 }], holding: { type: "ballot", expires: got.expires, lease: got.lease }, balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
     await call(w.token, "task/submit", { lease: got.lease, answer: { same: true } });
     // The dashboard's history: their own answer, as they read it.
     const history = (await call(w.token, "task/history")).result as { items: Array<{ lease: string; type: string; status: string }> };
@@ -674,7 +678,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     await call(w.token, "task/next", { type: "other-ballot" }).then((r) => assert.match(r.error ?? "", /wrong_app/, "listed, but still only its own app hands it out"));
   });
 
-  it("withdraw through the door (plans/human-steps.md §8.2): the page names an amount alone; until sign-in keeps an address it answers no_address, as a member's page always does", async () => {
+  it("withdraw through the door (plans/human-steps.md §8.2): the page names an amount alone; a sign-in with no Sphinx address is answered no_address by the step, as a member's page always is", async () => {
     const w = await signIn();
     const amount = { msat: 1_000_000 };
     // An app that grants task/me grants task/withdraw too ("workers" lists no task/withdraw): it reaches the step.
@@ -687,7 +691,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.match((await call(w.token, "task/withdraw", amount, otherIdentity)).error ?? "", /^no_address: /);
     assert.match((await call(undefined, "task/withdraw", amount, otherIdentity)).error ?? "", /sign in first/);
     const me = (await call(w.token, "task/me", {}, otherIdentity)).result as { payout: unknown };
-    assert.deepEqual(me.payout, NO_PAYOUT, "the page can say: withdraw in Peel");
+    assert.deepEqual(me.payout, BROWSER_PAYOUT, "a browser key's page is told its host asks where it goes");
     // A member's page on POST /mcp: no Sphinx address in a member's session.
     const minted = await req("/auth/ticket", { method: "POST", headers: auth, body: JSON.stringify({ actor: "bea-1" }) });
     const { ticket } = (await minted.json()) as { ticket: string };
@@ -706,7 +710,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     const cookie = traded.headers.get("set-cookie")!.split(";")[0]!;
     const member = { cookie, "x-strut-ui": "1" };
     const page = appIdentity("workers", version);
-    assert.deepEqual(await mcp("/mcp", "task/me", {}, member, page), { result: { actor: "ada-1", status: "new", types: [], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await mcp("/mcp", "task/me", {}, member, page), { result: { actor: "ada-1", status: "new", completedTasks: 0, types: [], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
     await staff("PUT", `/tasks/workers/ada-1/grants/${TYPE}`);
     // Clear the queue of open pets tasks first, so the held call waits.
     for (;;) {
@@ -752,7 +756,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
 
     // A stranger signs in: new, offered the open type, and nobody granted them anything.
     const w = await signIn();
-    assert.deepEqual(await call(w.token, "task/me", {}, otherIdentity), { result: { actor: w.actor, status: "new", types: [{ name: "open-match", app: "other", payMsat: 0, qualifying: false, standing: false, waiting: 1 }], balance: NOTHING, payout: NO_PAYOUT, rate: RATE, xp: NO_XP } });
+    assert.deepEqual(await call(w.token, "task/me", {}, otherIdentity), { result: { actor: w.actor, status: "new", completedTasks: 0, types: [{ name: "open-match", app: "other", payMsat: 0, qualifying: false, phase: "qualified", standing: false, waiting: 1 }], balance: NOTHING, payout: BROWSER_PAYOUT, rate: RATE, xp: NO_XP } });
     assert.match((await call(undefined, "task/next", {}, otherIdentity)).error ?? "", /sign in first/, "an anonymous visitor, nothing");
     const got = (await call(w.token, "task/next", { wait: 1 }, otherIdentity)).result as { lease: string; type: string; show: unknown };
     assert.deepEqual([got.type, got.show], ["open-match", { guess: "a stray" }]);
@@ -769,6 +773,40 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     // Suspended: refused at once, the open type notwithstanding.
     await staff("PUT", `/tasks/workers/${encodeURIComponent(w.actor)}`, { status: "suspended" });
     assert.match((await call(w.token, "task/next", {}, otherIdentity)).error ?? "", /not_active: you are suspended/);
+  });
+
+  it("a pick type through the door: a signed-in visitor's page lists the open tasks and takes the one they chose; an app that does not grant task/list reads none", async () => {
+    const put = await staff("PUT", "/tasks/types/errand", { app: "other", answer: MATCH, pick: true, paySats: 5 });
+    assert.equal(put.status, 200, await put.clone().text());
+    assert.equal(((await put.json()) as { type: { pick?: boolean } }).type.pick, true);
+    const ids: string[] = [];
+    for (const ask of ["hang a poster", "photo the menu"]) {
+      ids.push((await strut.tasks.capability.ensure({ type: "errand", workflow: "errands", runId: `e${ids.length}`, path: "errands/ask", show: { ask } })).task.id);
+    }
+    const w = await signIn();
+    assert.match((await call(undefined, "task/list", {}, otherIdentity)).error ?? "", /sign in first/, "an anonymous visitor, nothing");
+    assert.match((await call(w.token, "task/list")).error ?? "", /not granted/, "an app whose grants do not name it");
+    assert.deepEqual(await call(w.token, "task/list", {}, otherIdentity), {
+      result: {
+        tasks: [
+          { task: ids[0], type: "errand", show: { ask: "hang a poster" }, payMsat: 5000 },
+          { task: ids[1], type: "errand", show: { ask: "photo the menu" }, payMsat: 5000 },
+        ],
+      },
+    });
+    // The one they chose, not the oldest; then one task in hand, as ever.
+    const got = (await call(w.token, "task/next", { task: ids[1] }, otherIdentity)).result as { lease: string; type: string; show: unknown; payMsat: number };
+    assert.deepEqual([got.type, got.show, got.payMsat], ["errand", { ask: "photo the menu" }, 5000]);
+    assert.match((await call(w.token, "task/next", { task: ids[0] }, otherIdentity)).error ?? "", /^lease_held: /);
+    assert.match((await call(w.token, "task/next", { task: "nope" }, otherIdentity)).error ?? "", /^unknown_task: /);
+    assert.deepEqual(await call(w.token, "task/submit", { lease: got.lease, answer: { same: true } }, otherIdentity), { result: { ok: true } });
+    const left = (await call(w.token, "task/list", { type: "errand" }, otherIdentity)).result as { tasks: Array<{ task: string }> };
+    assert.deepEqual(left.tasks.map((t) => t.task), [ids[0]], "the one they answered is off their list");
+    assert.deepEqual(await call(w.token, "task/next", { task: ids[1] }, otherIdentity), { result: { none: true } });
+    // The other, so nothing of it waits for a later test's worker.
+    const last = (await call(w.token, "task/next", { task: ids[0] }, otherIdentity)).result as { lease: string };
+    assert.deepEqual(await call(w.token, "task/submit", { lease: last.lease, answer: { same: true } }, otherIdentity), { result: { ok: true } });
+    assert.deepEqual(await call(w.token, "task/list", {}, otherIdentity), { result: { tasks: [] } });
   });
 
   it("group submission end to end: task/group-submit, task/group-status, and onGroupSubmit detached hook", async () => {

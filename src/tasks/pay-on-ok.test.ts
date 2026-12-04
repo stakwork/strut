@@ -170,6 +170,18 @@ for (const impl of IMPLS) {
       assert.deepEqual([got.reply?.show, got.group, got.leases[0]!.review?.verdict, got.leases[0]!.earning?.msat], [{ title: "OK" }, "Dune", "ok", 4 * SAT], "told, grouped and paid in one reply");
     });
 
+    it("the worker's history marks a verdict the run gave (`byRun`), never staff's, and never who", async () => {
+      await typeWith();
+      const t = await ask();
+      await answer();
+      await tasks().reply({ task: t.id, show: { ask: { en: "Page 3 – blurry, retake it", es: "Página 3 – borrosa, repítela" } }, verdict: "rejected", why: "retake needed: blur" }, { control: run });
+      const [byRun] = (await tasks().history("ann")).items;
+      assert.deepEqual(byRun!.review && { ...byRun!.review, at: 0 }, { verdict: "rejected", why: "retake needed: blur", at: 0, byRun: true }, "the run's own verdict, marked so");
+      await rig.svc.review({ task: t.id, verdict: "rejected", why: "the wrong book", by: "ada" });
+      const [byStaff] = (await tasks().history("ann")).items;
+      assert.deepEqual([byStaff!.review?.why, "byRun" in byStaff!.review!, "by" in byStaff!.review!], ["the wrong book", false, false], "staff's replaces it: not the run's, and never who");
+    });
+
     it("a test's answer earns by its grade, as a real one by its verdict: a pass is paid, a fail never", async () => {
       // Every task a test while real ones wait (rate 1), graded `equal`.
       await typeWith({ tests: { qualify: 0, rate: 1, newRate: 1, window: 20, minGraded: 10, threshold: 0.1 } });

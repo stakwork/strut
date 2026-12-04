@@ -12,9 +12,11 @@ export default defineStep({
   input: z.object({
     id: z.string().optional(),
     type: z.string().optional(),
+    kind: z.enum(["check", "practice"]).optional(),
     show: z.any().optional(),
     files: z.array(z.string()).optional(),
     expected: z.any().optional(),
+    explain: z.union([z.string(), z.record(z.string(), z.string())]).nullable().optional(),
     grade: z.any().optional(),
   }),
   output: z.any(),

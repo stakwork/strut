@@ -213,6 +213,10 @@ so no sheet waits on it.
   (`hostWalletCapabilityOf`; the `host_capabilities` vectors, §7).
 - `wallet` is its name for a person ("Peel", at most 40 characters): what
   strut's sheet calls it ("Confirm in Peel", "Pay with Peel").
+- `account`: optional boolean. `false` tells strut not to render its
+  visitor account overlay widget (the pill/dot) over apps hosted in this
+  client (e.g. Peel, where users do not sign out of individual strut apps).
+  Omitted or `true`: strut draws the widget as usual.
 - Any other answer, or none within 5 s (`WALLET_PROBE_MS`), means no
   one-tap purchase, only the QR code. An older native host is read this way.
 

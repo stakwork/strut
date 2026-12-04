@@ -13,7 +13,7 @@ export {
   BridgeHost, StaticHost, createStaticHost, DEFAULT_HOST_STATE, HOST_WALLET_CONTEXT,
   type BridgeApp, type DisplayMode, type HostContext, type HostState, type StrutHost, type Theme,
 } from "./host.js";
-export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, type StrutProviderProps } from "./provider.js";
+export { StrutProvider, createKitQueryClient, useStrutClient, useStrutHost, useStrutWallet, useStrutChannels, useStrutVisitor, useStrutAccount, useStrutCamera, useStrutHaptics, useStrutLocation, useStrutImages, type StrutProviderProps } from "./provider.js";
 export { useWallet, useTransaction, TRANSACTION_POLL_MS, type UseWallet, type UseTransaction } from "./wallet-hooks.js";
 export * from "./wallet/index.js";
 export { useChannel, newChannel, type UseChannel, type UseChannelOptions } from "./channel-hooks.js";
@@ -22,6 +22,12 @@ export { useVisitor, useAccountWidget, type UseVisitor, type UseAccountWidget } 
 export * from "./visitor/index.js";
 export { useCamera, type UseCamera } from "./camera-hooks.js";
 export * from "./camera/index.js";
+export { useHaptics, type UseHaptics } from "./haptics-hooks.js";
+export * from "./haptics/index.js";
+export { useLocation, type UseLocation } from "./location-hooks.js";
+export * from "./location/index.js";
+export { useImages, useHostImage, type UseImages, type UseHostImage } from "./image-hooks.js";
+export * from "./image/index.js";
 export {
   RUN_STEPS, JOB_STEPS, LIVE_INTERVAL_MS, RUN_WAIT_MS, RUN_EVENTS_MAX, runKeys, isInFlight, anyInFlight, eventsSettled, fileData,
   useRuns, useRun, useRunEvents, useWorkProducts, useTranscript, useTranscripts, useRunFile, useRunFileUrl, runFileBlob, useLaunch, useUpload, useCancel, useWorkflow, useStep, useToolInput, useAppLink, useShareLink, useHost, useApp, useLocale, useWords, useFormats,
@@ -29,8 +35,8 @@ export {
   useSql, useSqlMutation, SQL_STEPS, type SqlRows, type SqlStatement, type UseSqlOptions, type UseSqlMutation,
   useAssistant, assistantJobs, ASSISTANT_WORKFLOW,
   useJobUpdates, useGraphChanges, GRAPH_CHANGES_STEP, FEED_WAIT_MS,
-  useTask, useWorker, useTaskHistory, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
-  type WorkerTask, type TaskAttachmentRule, type WorkerInfo, type WorkerType, type WorkerHistoryItem, type WorkerTaskGroup, type TaskReply, type TaskReplyFile, type WorkerBalance, type WorkerPayout, type WorkerPayoutOut, type WithdrawResult, type UseWithdraw, type UseTask, type UseTaskOptions, type TaskHookStatus,
+  useTask, useWorker, useTaskHistory, useOpenTasks, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
+  type WorkerTask, type OpenTask, type TaskAttachmentRule, type TestPhase, type PracticeFeedback, type SubmitTaskResult, type WorkerHistoryFeedback, type WorkerTypeLocked, type WorkerInfo, type WorkerType, type WorkerHistoryItem, type WorkerTaskGroup, type TaskReply, type TaskReplyFile, type WorkerBalance, type WorkerPayout, type WorkerPayoutOut, type WithdrawResult, type UseWithdraw, type UseTask, type UseTaskOptions, type TaskHookStatus,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS, reloadAppState,
   type JobUpdate, type GraphChange, type UseJobUpdates, type UseJobUpdatesOptions, type UseGraphChanges, type UseGraphChangesOptions,
   type AssistantMessage, type AssistantJob, type UseAssistant, type UseAssistantOptions,

@@ -25,7 +25,18 @@ export default defineStep({
       .optional()
       .describe("Files sent with the answer, where the task type takes them: `[{ name, mediaType?, data }]`, `data` base64 or a data URL (the kit's useTask().submit(answer, files) sends them)."),
   }),
-  output: z.object({ ok: z.literal(true) }),
+  output: z.object({
+    ok: z.literal(true),
+    practice: z
+      .object({
+        passed: z.boolean().optional(),
+        pending: z.boolean().optional(),
+        expected: z.unknown().optional(),
+        explain: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+        note: z.string().optional(),
+      })
+      .optional(),
+  }),
   async run(cfg, ctx?: StepContext) {
     const { tasks, actor, app } = workerCall("task/submit", ctx);
     return tasks.submit(actor, { lease: cfg.lease, answer: cfg.answer, ...(cfg.attachments?.length ? { attachments: cfg.attachments } : {}), app });

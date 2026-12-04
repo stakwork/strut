@@ -5,17 +5,19 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileArtifactsCapability, type ArtifactsCapability } from "../capabilities.js";
-import { createTasks, memoryTaskStores, openTaskStores, tasksPath, TaskError, type TaskErrorCode, type TasksService, type WorkerTask } from "./tasks.js";
-import { answerAttachments, attachmentRuleOf, saveAnswerAttachments, takesType } from "./answer-files.js";
+import { createTasks, memoryTaskStores, openTaskStores, tasksPath, TaskError, type GradeCall, type GradeVerdict, type TaskErrorCode, type TasksService, type WorkerTask } from "./tasks.js";
+import { answerAttachments, attachmentRuleOf, saveAnswerAttachments, saveTestAnswerAttachments, takesType } from "./answer-files.js";
+import { dirTestFiles, memoryTestFiles, testFilesRoot, type TestFiles } from "./test-files.js";
 import { RuleProblem } from "./task-tests.js";
 
 /**
  * Files from a worker (plans/human-steps.md §5.6, item 8): the type's rule,
  * an answer's files checked, where they are saved; then one suite over the
  * SQLite file and the memory twin through the service — the files recorded
- * with the answer, copies kept apart, a test instance's dropped, staff
- * reading them. The door end to end (a worker's photo through `/public/mcp`
- * reaching an agent's prompt) is in worker-door.test.ts.
+ * with the answer, copies kept apart, a test instance's persisted in
+ * test-file storage (isolated from run artifacts) and passed to step graders,
+ * staff reading them. The door end to end (a worker's photo through
+ * `/public/mcp` reaching an agent's prompt) is in worker-door.test.ts.
  */
 
 const T0 = Date.parse("2026-11-15T12:00:00Z");
@@ -83,6 +85,24 @@ describe("files from a worker: the pure parts (§5.6)", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("saveTestAnswerAttachments stores files in testFiles under the instance id with duplicate numbering and sanitized names", async () => {
+    const tf = memoryTestFiles();
+    const id = "a".repeat(32);
+    const saved = await saveTestAnswerAttachments(tf, id, [
+      { name: "page.jpg", mediaType: "image/jpeg", bytes: jpeg(1) },
+      { name: "page.jpg", mediaType: "image/jpeg", bytes: jpeg(2) },
+      { name: "../../evil.jpg", mediaType: "image/jpeg", bytes: jpeg(3) },
+    ]);
+    assert.deepEqual(saved, [
+      { name: "page.jpg", mediaType: "image/jpeg", size: 64, path: `tasks/${id}/page.jpg` },
+      { name: "page.jpg", mediaType: "image/jpeg", size: 64, path: `tasks/${id}/page-2.jpg` },
+      { name: "../../evil.jpg", mediaType: "image/jpeg", size: 64, path: `tasks/${id}/evil.jpg` },
+    ]);
+    assert.deepEqual(Buffer.from((await tf.read(id, `tasks/${id}/page.jpg`))!), jpeg(1));
+    assert.deepEqual(Buffer.from((await tf.read(id, `tasks/${id}/page-2.jpg`))!), jpeg(2));
+    assert.deepEqual(Buffer.from((await tf.read(id, `tasks/${id}/evil.jpg`))!), jpeg(3));
+  });
 });
 
 const IMPLS = ["SQLite", "memory"] as const;
@@ -92,21 +112,36 @@ for (const impl of IMPLS) {
     let dir: string;
     let svc: TasksService;
     let artifacts: ArtifactsCapability;
+    let testFiles: TestFiles;
     let saves: number;
+    let gradeCalls: GradeCall[];
+    let gradeVerdict: (call: GradeCall) => Promise<GradeVerdict>;
     const tasks = () => svc.capability;
     const build = () =>
       createTasks({
         open: impl === "SQLite" ? () => openTaskStores({ dataDir: dir }) : async () => memoryTaskStores(),
         ...(impl === "SQLite" ? { exists: () => existsSync(tasksPath(dir)) } : {}),
         now: () => T0,
+        testFiles,
+        graderProblem: (step) => (step === "grade/judge" ? undefined : `${step} is not sealed`),
+        grade: async (call) => {
+          gradeCalls.push(call);
+          return gradeVerdict(call);
+        },
         // As createStrut's: an answer's files in its task's run's artifacts.
         saveAttachments: (t, files) => {
           saves += 1;
           return saveAnswerAttachments(artifacts, t.runId, t.id, files);
         },
         file: async (t, path) => {
-          if (t.root !== "run") return null;
-          const bytes = await artifacts.read(t.runId, path).catch(() => null);
+          const bytes =
+            t.root === "test"
+              ? t.test
+                ? await testFiles.read(t.test, path)
+                : null
+              : t.root === "run"
+                ? await artifacts.read(t.runId, path).catch(() => null)
+                : null;
           return bytes ? { path, mediaType: "image/jpeg", bytes: bytes.byteLength, base64: Buffer.from(bytes).toString("base64") } : null;
         },
       });
@@ -114,7 +149,10 @@ for (const impl of IMPLS) {
     beforeEach(async () => {
       dir = await mkdtemp(join(tmpdir(), "strut-answer-files-"));
       artifacts = fileArtifactsCapability(join(dir, "artifacts"));
+      testFiles = impl === "SQLite" ? dirTestFiles(testFilesRoot(dir)) : memoryTestFiles();
       saves = 0;
+      gradeCalls = [];
+      gradeVerdict = async () => ({ supports: true, content: "sharp photo" });
       svc = build();
     });
     afterEach(async () => {
@@ -197,18 +235,77 @@ for (const impl of IMPLS) {
       assert.deepEqual(Buffer.from(await artifacts.read("r1", bob[0]!.path)), jpeg(2));
     });
 
-    it("a test instance takes files as a task does — a page cannot tell — and drops them: no run, nothing saved", async () => {
-      await typeWith({ max: 1, min: 1 }, { tests: { qualify: 1 } });
-      await svc.tests.create({ type: TYPE, show: { court: "x" }, expected: ONE }, "staff");
+    it("a test instance persists worker attachments in testFiles (isolated from run artifacts) and passes them to step graders", async () => {
+      await typeWith({ max: 2, min: 1, types: ["image/*"] }, { tests: { qualify: 1, grade: { step: "grade/judge", config: { rubric: "Sharp court paper." } } } });
+      const test = await svc.tests.create({ type: TYPE, show: { court: "x" }, expected: ONE }, "staff");
       await tasks().grant("ann", TYPE);
       const got = await take("ann");
       const instance = (await tasks().list({ test: true }))[0]!;
       assert.ok(instance.leases.some((l) => l.id === got.lease), "ann holds the test's instance");
-      assert.deepEqual(got.attachments, { max: 1, min: 1, types: ["image/*", "application/pdf"] });
+      assert.deepEqual(got.attachments, { max: 2, min: 1, types: ["image/*"] });
       await assert.rejects(tasks().submit("ann", { lease: got.lease, answer: ONE }), refused("bad_answer", /needs a file/), "checked alike");
-      assert.deepEqual(await tasks().submit("ann", { lease: got.lease, answer: ONE, attachments: [file("p.jpg", jpeg(1))] }), { ok: true });
-      assert.equal(saves, 0, "nothing saved");
-      assert.equal((await tasks().task(instance.id))!.leases[0]!.attachments, undefined);
+      const photo1 = jpeg(1);
+      const photo2 = jpeg(2);
+      assert.deepEqual(
+        await tasks().submit("ann", {
+          lease: got.lease,
+          answer: ONE,
+          attachments: [file("p.jpg", photo1), file("p.jpg", photo2)],
+        }),
+        { ok: true },
+      );
+      await svc.grading();
+
+      // Isolated from real run artifacts: saveAttachments was never called,
+      // and artifacts has nothing for the test instance's id.
+      assert.equal(saves, 0, "real run artifacts untouched");
+      assert.deepEqual(await artifacts.list(instance.id), [], "nothing written under artifacts/");
+
+      const want = [
+        { name: "p.jpg", mediaType: "image/jpeg", size: 64, path: `tasks/${instance.id}/p.jpg` },
+        { name: "p.jpg", mediaType: "image/jpeg", size: 64, path: `tasks/${instance.id}/p-2.jpg` },
+      ];
+      assert.deepEqual((await tasks().task(instance.id))!.leases[0]!.attachments, want, "lease records test-answer attachment metadata");
+      assert.deepEqual(Buffer.from((await testFiles.read(instance.id, want[0]!.path))!), photo1);
+      assert.deepEqual(Buffer.from((await testFiles.read(instance.id, want[1]!.path))!), photo2);
+      // Staff can read test-instance answer attachments via taskFile; unlisted paths are refused.
+      assert.equal((await tasks().taskFile(instance.id, want[0]!.path)).base64, photo1.toString("base64"));
+      await assert.rejects(tasks().taskFile(instance.id, `tasks/${instance.id}/other.jpg`), refused("not_listed"));
+
+      // Step grader received the uploaded photos as base64 CheckFile entries.
+      assert.equal(gradeCalls.length, 1);
+      assert.deepEqual(gradeCalls[0]!.input, {
+        answer: ONE,
+        expected: ONE,
+        show: { court: "x" },
+        type: TYPE,
+        files: [
+          { name: "p.jpg", mediaType: "image/jpeg", data: photo1.toString("base64") },
+          { name: "p.jpg", mediaType: "image/jpeg", data: photo2.toString("base64") },
+        ],
+      });
+      const detail = await svc.tests.get(test.id);
+      assert.equal(detail!.instances[0]!.grade, "pass");
+      assert.equal(detail!.instances[0]!.note, "sharp photo");
+
+      // Fail verdict works as expected for another worker.
+      gradeVerdict = async () => ({ supports: false, content: "blurry photo" });
+      await tasks().grant("bob", TYPE);
+      const gotBob = await take("bob");
+      assert.deepEqual(await tasks().submit("bob", { lease: gotBob.lease, answer: ONE, attachments: [file("blur.jpg", jpeg(9))] }), { ok: true });
+      await svc.grading();
+      const bobInst = (await svc.tests.get(test.id))!.instances.find((i) => i.worker === "bob")!;
+      assert.equal(bobInst.grade, "fail");
+      assert.equal(bobInst.note, "blurry photo");
+
+      if (impl === "SQLite") {
+        // Test-answer files live under <dataDir>/tasks/tests/<instanceId>/ and survive reopen.
+        assert.ok(existsSync(join(testFilesRoot(dir), instance.id, want[0]!.path)), "stored under <dataDir>/tasks/tests/<instanceId>/");
+        await svc.close();
+        svc = build();
+        assert.deepEqual((await tasks().task(instance.id))!.leases[0]!.attachments, want, "lease attachments kept on file");
+        assert.equal((await tasks().taskFile(instance.id, want[0]!.path)).base64, photo1.toString("base64"));
+      }
     });
   });
 }

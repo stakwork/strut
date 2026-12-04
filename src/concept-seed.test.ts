@@ -552,7 +552,7 @@ for (const tb of testBackends()) {
       assert.equal(old.action, "create");
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only what strut ships under it: Browser, Plan and Workflow Builder, since Job App went too");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only what strut ships under it: Browser, Journey Tests, Plan and Workflow Builder, since Job App went too");
     });
 
     it("the `Job App` page an earlier strut seeded under Job goes at the next boot", async () => {
@@ -561,7 +561,7 @@ for (const tb of testBackends()) {
       assert.equal(old.action, "create");
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Browser, Plan and Workflow Builder, the kinds strut ships under Job");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Browser, Journey Tests, Plan and Workflow Builder, the kinds strut ships under Job");
     });
 
     it("strut's pages seed, a host's page hangs under one, and the builder's section reads them", async () => {
@@ -571,7 +571,7 @@ for (const tb of testBackends()) {
         ["create", "create", "create"],
       );
       assert.equal(strut["Job App"], undefined, "no job side of an app ships");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "strut ships three kinds under Job: Browser, Plan and Workflow Builder; a deployment grows that tree");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "strut ships four kinds under Job: Browser, Journey Tests, Plan and Workflow Builder; a deployment grows that tree");
       await page("Janitor", "How a janitor is built here.", { description: "Cleans something up.", parent: "Workflow Builder" });
       const host = byName(await seedConcepts(b, [set()]));
       const wb = strut["Workflow Builder"]!.ref_id!;
@@ -785,11 +785,52 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     assert.equal(await page(), true, "accepted: the page is in the tree");
   });
 
+  it("a job proposes a node type for the person's domain, and add-page adds pages alone: an Airport there is refused", async () => {
+    type Tool = { execute: (input: unknown) => Promise<unknown> };
+    const out: Record<string, { status?: string; note?: string }> = {};
+    const fakeAgent = defineStep({
+      type: "agent",
+      input: z.object({ agentTools: z.array(z.string()), approve: z.array(z.string()) }).passthrough(),
+      output: z.any(),
+      async run(cfg, ctx) {
+        const tools = buildRegistryTools(cfg.agentTools, ctx.registry, ctx, (d: unknown) => d, { approve: new Set(cfg.approve), session: ctx.job }) as Record<string, Tool>;
+        const job = (await tools["graph_graph_get"]!.execute({ node_type: "Concept", name: "Job" })) as { ref_id: string };
+        const under = { source_ref_id: job.ref_id, edge_type: "PARENT_OF" };
+        out["airport"] = (await tools["knowledge_add_page"]!.execute({ ...under, target_type: "Airport", target_data: { name: "SFO" } })) as never;
+        out["link"] = (await tools["knowledge_add_page"]!.execute({ ...under, edge_type: "RELATES_TO", target_type: "Concept", target_data: { name: "Flights" } })) as never;
+        out["type"] = (await tools["graph_create_schema"]!.execute({ type: "Airport", attributes: { code: "string", city: "?string" }, key_spec: "code", type_description: "An airport, by its code." })) as never;
+        return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
+      },
+    });
+    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false });
+    const run = await strut.run("job", { prompt: "Keep track of airports." }, { job: "job-types", actor: "ann" });
+    assert.equal(run.status, "success", JSON.stringify(run.error));
+    // add-page: a page, a Concept under a Concept by PARENT_OF, and nothing else; refused before any card.
+    assert.equal(out["airport"]?.status, "refused");
+    assert.match(out["airport"]!.note!, /a Concept under a Concept by PARENT_OF, and the page's type is Airport\. Other nodes and links go in through a workflow's graph\/\* steps\./);
+    assert.equal(out["link"]?.status, "refused");
+    assert.match(out["link"]!.note!, /the link is RELATES_TO/);
+    assert.equal(await b.schemas.schema("Airport"), null, "a proposal: no type until the person accepts");
+
+    const listed = (await (await strut.app.request("/proposals?status=pending")).json()) as { proposals: Array<{ id: string; step: string; title: string; by: { job?: string; actor?: string } }> };
+    assert.deepEqual(listed.proposals.map((p) => [p.step, p.title, p.by.job, p.by.actor]), [["graph/create-schema", "Add node type: Airport", "job-types", "ann"]], "one card, the type's; the refused calls proposed nothing");
+    const decided = await strut.app.request(`/proposals/${listed.proposals[0]!.id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) });
+    assert.equal(decided.status, 200, await decided.clone().text());
+    b.schemas.invalidate();
+    assert.ok(await b.schemas.schema("Airport"), "accepted: the type is in the ontology");
+
+    // An instance of it is ordinary data now, as a workflow's graph/create-node writes it.
+    const res = await strut.app.request("/steps/graph/create-node/run", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ config: { node_type: "Airport", node_data: { name: "San Francisco", code: "SFO" } } }) });
+    const { output } = (await res.json()) as { output: { status?: string; ref_id?: string } };
+    assert.equal(output.status, "Success", JSON.stringify(output));
+    assert.equal((await b.reader.getNode(output.ref_id!))?.node_type, "Airport");
+  });
+
   it("seeds Workflow Builder, Job and Dream at boot, with the pages under them; concepts: false seeds nothing", async () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Journey Tests", "Orchestrator", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -804,7 +845,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Orchestrator", "Personal", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Journey Tests", "Orchestrator", "Personal", "Plan", "Recent Apps", "Recent Jobs", "Recent Work", "Recent Workflows", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;

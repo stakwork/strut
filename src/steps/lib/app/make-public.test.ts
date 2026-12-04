@@ -92,6 +92,12 @@ describe("app/make-public: the merge and the card", () => {
       "shown: the two plain ones, and the danger (runs read whole), never folded",
     );
     assert.deepEqual(f("Who can open it"), { label: "Who can open it", value: "Anyone with the link. To use it, they sign in with their Sphinx account, in the Peel app; anyone else sees it signed out." });
+    assert.equal(f("Account button"), undefined, "nothing to say of an app strut draws its widget over");
+    assert.doesNotMatch(card.summary!, /account button/);
+    // A version that declares no account widget (`account: { style: none }`): said, never folded.
+    const own = makePublicCard({ name: "workers" }, { needs: { ...NEEDS, app: { ...NEEDS.app!, noAccount: true } }, version: "v2", live: { version: "v2", held: false }, listed: false, visitors: { signIn: ["sphinx"], set: false } });
+    assert.deepEqual(own.fields!.find((x) => x.label === "Account button"), { label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
+    assert.match(own.summary!, /It hides the account button: people sign out and withdraw in the app's own page\./);
     assert.deepEqual(f("What else they can see"), { label: "What else they can see", value: "1 workflow, 1 thing the page reads and 1 step on this server, each listed under Details." });
     assert.deepEqual(f("App"), { label: "App", value: "Workers — workers v2", detail: true });
     assert.deepEqual(f("Held at"), { label: "Held at", value: "v2: a later publish is a draft until someone makes it live", detail: true });
@@ -317,7 +323,8 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.deepEqual((await view()).apps, []);
 
     // An admin's yes: the app at v2, its pre-checked lines, held there; the
-    // view had no sign-in set, so Sphinx with the root key.
+    // view had no sign-in set, so Sphinx, or the browser's own key, with the
+    // root key (plans/browser-workers.md).
     const admin = await decide(out.proposal, { cookie: await signIn("ada", "admin") });
     assert.equal(admin.status, 200, JSON.stringify(admin.body));
     assert.equal(admin.body.status, "applied", JSON.stringify(admin.body.result));
@@ -325,13 +332,13 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
       app: "workers",
       version: "v2",
       added: { workflows: ["pets"], steps: ["demo/score"], reads: ["demo/read"], concepts: [] },
-      signIn: ["sphinx"],
+      signIn: ["sphinx", "key"],
       link: "http://localhost/?app=workers&solo=1&public=1",
       peelLink: `peel://open?url=${encodeURIComponent("http://localhost/?app=workers&solo=1&public=1")}`,
     });
     const s = await view();
     assert.deepEqual(s, { ...emptySurface(), workflows: [{ name: "pets", runs: true }], steps: ["demo/score"], apps: [{ name: "workers", reads: ["demo/read"] }] });
-    assert.deepEqual(signInOf(s), ["sphinx"]);
+    assert.deepEqual(signInOf(s), ["sphinx", "key"]);
     assert.equal(await liveOf("workers"), "v2", "held at v2");
     const rel = (await strut.apps.releases("workers"))!;
     assert.equal(rel.releases.at(-1)!.by, "ada", "the admin holds it");

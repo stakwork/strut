@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
-import { BRAND_FILE, brandProblem, brandStyles, contrast, normalizeBrand, readBrand, textOn, textOnColor, writeBrand } from "./brand.js";
+import { BRAND_FILE, brandProblem, brandStyles, brandStylesFor, contrast, normalizeBrand, readBrand, textOn, textOnColor, writeBrand } from "./brand.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -116,6 +116,30 @@ describe("the brand record", () => {
     assert.equal(brandStyles({ color: "#0f766e" })!.scheme, undefined);
   });
 
+  it("validates, normalizes and applies per-app unbranded opt-outs", () => {
+    assert.equal(brandProblem({ unbranded: [] }), undefined);
+    assert.equal(brandProblem({ unbranded: ["strut/jamie", "book-scanner"] }), undefined);
+    assert.equal(brandProblem({ unbranded: null }), undefined);
+    assert.match(brandProblem({ unbranded: "strut/jamie" })!, /unbranded is an array/);
+    assert.match(brandProblem({ unbranded: [""] })!, /non-empty app names/);
+    assert.match(brandProblem({ unbranded: [42] })!, /non-empty app names/);
+    assert.match(brandProblem({ unbranded: ["book-scanner@v2"] })!, /"@" is reserved/);
+    assert.match(brandProblem({ unbranded: ["../evil"] })!, /Invalid app name/);
+
+    assert.deepEqual(normalizeBrand({ unbranded: [" strut/jamie ", "book-scanner", "strut/jamie"] }), {
+      unbranded: ["book-scanner", "strut/jamie"],
+    });
+    assert.deepEqual(normalizeBrand({ unbranded: [] }), {});
+    assert.equal(brandStyles({ unbranded: ["strut/jamie"] }), null, "unbranded alone sets no look");
+
+    const brand = { color: "#0f766e", scheme: "dark" as const, unbranded: ["book-scanner", "strut/jamie"] };
+    assert.equal(brandStylesFor(brand, "book-scanner"), null);
+    assert.equal(brandStylesFor(brand, "book-scanner@v3"), null);
+    assert.equal(brandStylesFor(brand, "strut/jamie@preview-0123456789ab"), null);
+    assert.equal(brandStylesFor(brand, "other-app")?.scheme, "dark");
+    assert.equal(brandStylesFor(brand, undefined)?.scheme, "dark");
+  });
+
   it("writes on the brand's color in the page's own background when it reads there", () => {
     // Open Work: dark green on lime.
     const s = brandStyles({ color: "#d0ff4f", scheme: "dark", palette: { dark: { background: "#0d3b29" } } })!;
@@ -178,6 +202,13 @@ describe("the brand file", () => {
     await writeBrand(dir, { name: "Acme" });
     assert.deepEqual(await readBrand(dir), { name: "Acme" });
   });
+
+  it("keeps a brand that only lists unbranded apps, and removes it when empty", async () => {
+    await writeBrand(dir, { unbranded: ["strut/jamie"] });
+    assert.deepEqual(await readBrand(dir), { unbranded: ["strut/jamie"] });
+    await writeBrand(dir, { unbranded: [] });
+    await assert.rejects(stat(join(dir, BRAND_FILE)), /ENOENT/);
+  });
 });
 
 describe("the /brand routes", () => {
@@ -233,15 +264,41 @@ describe("the /brand routes", () => {
     await strut.close();
   });
 
-  it("the look on GET /public/brand, which answers a visitor's page without a key; never the name", async () => {
+  it("the look on GET /public/brand, which answers a visitor's page without a key; never the name or unbranded list", async () => {
     const strut = await boot();
-    const pub = async () => (await strut.app.request("/public/brand")).json();
+    const pub = async (q = "") => (await strut.app.request(`/public/brand${q}`)).json();
     assert.deepEqual(await pub(), { styles: null });
-    await strut.app.request("/brand", { method: "PUT", headers: auth, body: JSON.stringify({ name: "Acme", color: "#0f766e", font: "Georgia, serif" }) });
-    const { styles } = (await pub()) as { styles: { dark: { variables: Record<string, string> } } };
+    const put = await strut.app.request("/brand", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ name: "Acme", color: "#0f766e", font: "Georgia, serif", scheme: "dark", unbranded: ["secret-app", "book-scanner", "secret-app"] }),
+    });
+    assert.equal(put.status, 200);
+    const saved = (await put.json()) as { brand: { unbranded?: string[] }; styles: unknown };
+    assert.deepEqual(saved.brand.unbranded, ["book-scanner", "secret-app"]);
+
+    // Authenticated /brand supports ?app= too.
+    const authOptOut = (await (await strut.app.request("/brand?app=book-scanner@v2", { headers: auth })).json()) as { brand: { unbranded?: string[] }; styles: unknown };
+    assert.deepEqual(authOptOut.brand.unbranded, ["book-scanner", "secret-app"]);
+    assert.equal(authOptOut.styles, null);
+    const authBranded = (await (await strut.app.request("/brand?app=other-app", { headers: auth })).json()) as { styles: { scheme?: string } | null };
+    assert.equal(authBranded.styles?.scheme, "dark");
+
+    // Public /public/brand?app= returns null for opted-out apps and never leaks unbranded or name.
+    const body = (await pub()) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(body), ["styles"]);
+    const styles = body.styles as { dark: { variables: Record<string, string> }; scheme?: string };
     assert.equal(styles.dark.variables["--color-background-inverse"], "#0f766e");
     assert.equal(styles.dark.variables["--font-sans"], "Georgia, serif");
-    assert.ok(!JSON.stringify(styles).includes("Acme"));
+    assert.equal(styles.scheme, "dark");
+    assert.ok(!JSON.stringify(body).includes("Acme"));
+    assert.ok(!JSON.stringify(body).includes("secret-app"));
+
+    assert.deepEqual(await pub("?app=book-scanner"), { styles: null });
+    assert.deepEqual(await pub("?app=book-scanner@v5"), { styles: null });
+    assert.deepEqual(await pub("?app=secret-app@preview-0123456789ab"), { styles: null });
+    const other = (await pub("?app=other-app")) as { styles: { scheme?: string } | null };
+    assert.equal(other.styles?.scheme, "dark");
     await strut.close();
   });
 

@@ -28,6 +28,22 @@ describe("pickPage", () => {
       assert.deepEqual(pickPage("?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&solo=1", s), { kind: "artifact", artifact: "/jobs/j1/files/plan.md" });
     }
     assert.deepEqual(pickPage("?app=acme%2Fsite&solo=1&public=1", null), { kind: "app", app: "acme/site", input: null, visitor: true });
+    assert.deepEqual(pickPage("?app=acme%2Fsite&solo=1&public=1&account=none", null), { kind: "app", app: "acme/site", input: null, visitor: true, noAccount: true });
+    assert.deepEqual(pickPage("?app=acme%2Fsite&from=https%3A%2F%2Facme.example&account=none", null), {
+      kind: "app",
+      app: "acme/site",
+      input: null,
+      visitor: true,
+      from: "https://acme.example",
+      noAccount: true,
+    });
+    assert.deepEqual(pickPage("?account=none", null, { app: "acme/site", key: false }), {
+      kind: "app",
+      app: "acme/site",
+      input: null,
+      visitor: true,
+      noAccount: true,
+    });
   });
 
   it("the shell for the key, the key login, an admin, and a page with no session", () => {

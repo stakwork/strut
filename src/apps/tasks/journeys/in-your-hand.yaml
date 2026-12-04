@@ -1,0 +1,21 @@
+claim: A worker who leaves a task they took sees it "In your hand" and picks it up again with Continue
+as: worker
+seed:
+  workflows: { label-photos: fixtures/label-photos.yaml }
+  task_types:
+    - name: label-photo
+      title: Label photo
+      app: strut/tasks
+      answer: { type: object, properties: { product: { type: string, title: Product, maxLength: 120 } } }
+      attachments: { max: 1, min: 1, types: ["image/*"] }
+      paySats: 50
+      payOn: ok
+      standing: { workflow: label-photos }
+steps:
+  - open: strut/tasks
+  - tap: Label photo
+  - expect: { text: ["Photograph a nutrition label"] }
+  - tap: Back to your work
+  - expect: { text: [In your hand, Continue] }
+  - tap: Continue
+  - expect: { text: ["Photograph a nutrition label", Take a photo] }

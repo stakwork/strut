@@ -283,6 +283,70 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   { input? }` launches the workflow as the admin, with the items ticked or
   its defaults. `staff/round-items` and `staff/send-round` are those two
   for the Workers app.
+- **Tasks a stranger pays for** (`plans/visitor-tasks.md`; `funds` on the
+  task service's deps, `paidPublicRun` and `endPublicRun` in createStrut,
+  `src/public-runs.ts`, `src/public-tasks.test.ts`). A person with no
+  account posts a task by launching a PRICED workflow anyone may run whose
+  steps include `human`: their payment is their own credit, the launch sets
+  its budget aside from it, and the tasks are made out of that. Staff make
+  each kind once (a task type and such a workflow); a visitor only fills it
+  in. `ensure` still refuses a stranger's FREE public run, a run a public
+  run started and a peer's launch with no person's credential (`refusal`);
+  for a paid one it asks `funds.paid`, then holds the run to what is
+  charged for: one worker a task (`copies` above 1 is `refused:` — answers
+  to a task that then expired would be paid with nothing returned), never
+  a type with `payOn: "ok"` (its pay is booked after the step returned),
+  and the type's pay, in dollars at the rate now, counted against the run's
+  cap by `funds.fund` last, after every other check (an unreadable rate
+  refuses). The count is made once a task: a wake's replay finds the task
+  by its key before any of this. So each creator's budget pays only that
+  creator's tasks, and a run never owes its workers more than it set aside.
+  The run waits as any run does and is charged at its end for every answer
+  that was paid; a run that fails or is cancelled has its open tasks
+  cancelled first. What a template looks like, and what is left out (a
+  reward the creator sets, the creator's own review, tasks by place,
+  answers shown as they arrive), is in the plan and docs/public.md
+  (`src/public-runs.ts`).
+- **Taking a task again** (`retake` on the type; `OPEN_TO` and `HAND_OUT`
+  in `task-store-sqlite.ts`, `open_` and `takeable` in the memory store;
+  asked for 2026-12-03, when a worker who put an errand down could not get
+  it back). A worker who had a task is never handed it again: what one
+  gives up goes to another. A type saved `retake: true` lifts that for a
+  task they passed on or let run out, never for one they answered: work a
+  person looks at, puts down and comes back to. `take` hands out the tasks
+  a worker never had first (oldest first), then the ones they let go, the
+  one let go longest ago first, so a skip brings the next task and not the
+  same one back; `waitingFor` (the dashboard's count) counts them again.
+  `leases` keeps its `unique (task, worker)`: `take` is `insert or replace`,
+  so the new lease takes the dead one's place under a new id, and the
+  staff's skipped and lost counts no longer count a lease taken again. A
+  save that leaves `retake` out keeps what the type had, as `starter` does
+  (`setType`), so a page that does not know it never clears it;
+  `task/set-type` and `staff/save-type` take it.
+- **Picking a task** (`pick` on the type; `openFor` and `take`'s `task` in
+  both stores, `openFor` and `attempt`'s `picked` in tasks.ts, the step
+  `task/list`; asked for 2026-12-03, when two different errands waited on
+  openwork and a worker could only be handed the older one). A worker is
+  handed the next task and sees no other: a test cannot be told apart, and
+  nobody chooses the easy ones. A type saved `pick: true` is for work
+  where each task differs and the worker should choose. `task/list` answers
+  the open tasks the worker could take now, whatever they hold, each with
+  its `show` and the type's pay: `OPEN_TO` again, the rows `waitingFor`
+  counts, in `HAND_OUT`'s order, at most `OPEN_TASKS_MAX` (100; `more`
+  past it). Only `pick` types the calling app draws, held or open to enter;
+  it takes nothing and enters nothing; a suspended or banned worker is
+  refused. `task/next { task }` takes that one: `attempt` reads the task,
+  refuses one of a type not saved `pick` (`unknown_task`), then goes on as
+  an ask for that task's type, so the grant, the app, the limits and one
+  task in hand all hold; `take` gets the id (`and t.id = ?5`), and when it
+  takes nothing the answer is `{ none: true }` at once: never another
+  task, never a standing type's, never a wait. Never with `tests`
+  (`setType` refuses the pair): a test is served in place of a task, and a
+  list would show which tasks are not tests. Kept by a save that leaves it
+  out, as `retake` is. The kit: `useOpenTasks(type?)`, and `useTask(type,
+  { task })`, which asks for the picked task once and, after an answer or
+  a skip, asks for nothing (`spent`), so giving a `retake` task back does
+  not take it again.
 - **Standing task types** (`plans/human-steps.md` §5.7, item 9, ruling 13;
   `standing` on the type, `pickUp` and `launchStanding` in tasks.ts,
   `takeStanding` in the store, `standing.ts`). For work a worker starts: a
@@ -423,6 +487,40 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   src/visitors.ts) when its pubkey is the key that signed; any other
   sign-in has none, and `task/withdraw` answers `no_address`. To try it
   locally without a mixer: docs/running.md, "Payments locally".
+- **Withdraw with no Sphinx address** (`plans/browser-workers.md`, ruled
+  2026-12-03; `toInvoice` in src/payments/payouts.ts, `payout` in
+  withdrawals.ts, src/payments/lightning-address.ts, `POST
+  /visitors/withdraw` in createStrut, `src/tasks/browser-withdraw.test.ts`).
+  A worker who signed in with their BROWSER's own key (`key`, an actor
+  `p256:<hex>`) withdraws to any Lightning wallet. The page still calls
+  `task/withdraw { msat }` and names no destination: its HOST page answers
+  that call with a sheet of its own (docs/web.md, WithdrawSheet), which
+  takes a Lightning address or an invoice and posts it to `POST
+  /visitors/withdraw`, signed by the key that signed the worker in over a
+  fresh visitor challenge (`payoutMessage`: `strut-payout:<challenge>:<invoice>`,
+  or `…:<address>:<msat>`). The session says who; the signature says the
+  key's holder asked for this destination, so a stolen token moves no
+  money. Only a `p256:` actor passes (`browserKeyOf`); a Sphinx sign-in
+  keeps its keysend.
+  What differs from the keysend, in `pay`: the amount is the INVOICE's (one
+  with no amount, or run out, is `bad_invoice`); the wallet need only pay
+  an invoice, so an NWC wallet can; the payout's `key` is the invoice's
+  PAYMENT HASH, so one invoice is one payout (a second use, by anyone,
+  after a failure too, or one an admin's Withdraw paid, is `bad_invoice`);
+  the row's `address` is what the worker gave, the invoice or the Lightning
+  address; and the send is `withdrawals.payout`, kept on file and read as an
+  invoice's send is, with the keysend's two hooks. There is no cancel: past
+  its invoice's expiry plus the margin (`STALE_AFTER_EXPIRY_MS`) it is
+  stale, read no more, and waits for staff (`payouts.list`'s `stale` reads
+  the pending list for it). A person's drop gives the reserve back, so one
+  dropped that settles later was paid twice, as an admin's is. A read of a
+  failed invoice sends it again while the invoice lasts, as the daemon does.
+  A LIGHTNING ADDRESS (`name@wallet.com`, LUD-16 over LUD-06) is asked for
+  an invoice through `guardedHttp` (no private address), and only after
+  `task/me` says this worker may withdraw that amount now; the invoice must
+  be for exactly the amount and carry the hash of the metadata the address
+  gave (`bad_address` otherwise). `task/me`'s `payout.to` is `"lightning"`
+  for such a worker, and `on` needs only the switch and a wallet.
 - **Inviting a worker** (`plans/human-steps.md` §5.8; src/payments/invites.ts,
   src/public-join.ts, `staff/invite`, the `/tasks/invites` routes; reworked
   2026-11-19 for a first-time worker's sake). Staff send a worker ONE https
@@ -652,7 +750,7 @@ SUPPORT's tools (plans/people-and-hosts.md §5; "Support" above): `receive` (the
 
 ### `src/steps/lib/task/`
 
-the WORKER's door to the task store (plans/human-steps.md §5.1), thin over `ctx.services.tasks` — on their OWN call's bag, the worker's calls alone (`TasksService.worker`, which the app door's `dispatch` adds for a `worker: true` step on `POST /mcp` and `POST /public/mcp`, `workerServices`; the shared bag carries `ensure`, `reply` and `groupStatus` alone, plans/human-steps.md §9.2): task/next { type?, wait? } (the oldest open task of a type the worker holds — an OPEN type of the app they never held is entered first, plans/human-steps.md ruling 9 — that the CALLING app draws — `wrong_app` for another app's — or `{ none: true }`; `wait` ≤ 25 s holds for one), task/submit { lease, answer, attachments? } (the files a type's `attachments` rule takes, plans/human-steps.md §5.6, saved in the task's run), task/skip { lease, reason?, all? } (`all`: a lease of a type any app the caller can open draws, the worker's own — the dashboard's Let go of `holding.lease`), task/file { lease, path } (one of the task's `files`, as `run/files` answers; through a lease they answered, one of the reply's files), task/withdraw { msat } (a page that grants `task/me` grants it too, for the account widget's Withdraw — `grantRefusal`, the page's list only, never a host's; plans/human-steps.md §8.2: what passed its hold, keysent to the Sphinx address the viewer's SESSION carries — the door puts it on the call's bag as `WORKER_ADDRESS`, `workerCall` reads it there and nowhere else; the input is `msat` alone, `.strict()`, so a page that names an address is refused; `not_here` on a host's own store; a refusal `code: sentence`), task/me (status, the types held in this app and then its open types they may enter, each with what an answer earns, whether the worker is `qualifying` for it — a flag, no score, plans/human-steps.md §7.5 — whether it is `standing` and how many of its tasks are `waiting` that they could take (the store's `waitingFor`: take's guard without "holds nothing"), `holding` — the task in their hand, with its `lease` for the dashboard's Let go — and the worker's `balance` — held, withdrawable, total, plans/human-steps.md §8.1; a first call writes the viewer `new`), `{ all: true }` on task/me and task/history reads the types of every app the caller can open instead of the calling app's (`appsOf` in `_shared.ts`, over `WORKER_APPS` — the door's list on the call's bag: the public view's apps on the public door, none on a member's, meaning every app; the service's `apps` filter), task/history (history.ts: their own newest 50 tasks of this app's types — `ask` from the task's `show`, how each ended, what a paid answer earned and when it clears, `takenBack`, and on an answer the workflow replied to its `reply` — never the run, a test or a reason; the dashboard's list, `TasksService.history` on `recentLeases` + the ledger's `payFor`; optional on a host's store, `{ items: [] }` without it). A type with tests may serve a test instance through task/next, task/submit, task/skip and task/file exactly as a task (§7.2). Each is `worker: true` (`StepDef.worker`: it decides from its own caller): the worker is `ctx.actor` in `ctx.app`, never an input; refused without either, and refused as anything but an app page's own call (a one-step run, never a workflow's step or an agent's tool, `_shared.ts` `workerCall`). On the app door a worker's step is never kept as a run (`keptFromApp`, no claims read); a signed-in visitor's page reaches one its app grants (`signedInRefusal`'s `worker` rule), an anonymous one is refused; not a visitor's daily write; the app monitor counts their `volume` per viewer. Three steps here are NOT a worker's. reply.ts, `task/reply { task, show?, files? }` (`effect: "write"`): a run's reply to the workers who answered a task it asked ("A run's reply" above) — a step of that run alone, never a page's call or an agent's tool. group-status.ts, `task/group-status { type, group, status, why? }` (`effect: "write"`): a run moves a group between `open` and `submitted` ("Groups of tasks" above), by `workflow:<name>` — a step alone, never an agent's tool. group-submit.ts, `task/group-submit { type, group, status?, why? }` (`worker: true`): the worker's own, for a group they answered in, as their `TaskGroup` (no `workers`, no `statusBy`). And two the builder uses (plans/human-steps.md §9.8; specs/API.md §22, "Asking for a task type"): set-type.ts, `task/set-type` — `effect: "write"`, `approver: "admin"`, its input `typeChangeInput` and its card `typeCard` (src/tasks/set-type.ts); it runs only as a proposal an admin accepted (`ctx.proposal`; a direct call, a workflow's step, meta/run-step and a subflow are refused) and saves through `ctx.services.taskTypes.save`, which checks the record on disk — and types.ts, `task/types` (`effect: "read"`, `{ types }` from `taskTypes.list()`: each type with `open`, and `openTasks`, `workers`, `answeredWeek`, `readyTests`). Only the `builder` seed grants them; a worker app granting `task/*` hands its page `task/types` (a member's page reads it, a visitor's is refused as any private read) and a `task/set-type` that refuses
+the WORKER's door to the task store (plans/human-steps.md §5.1), thin over `ctx.services.tasks` — on their OWN call's bag, the worker's calls alone (`TasksService.worker`, which the app door's `dispatch` adds for a `worker: true` step on `POST /mcp` and `POST /public/mcp`, `workerServices`; the shared bag carries `ensure`, `reply` and `groupStatus` alone, plans/human-steps.md §9.2): task/list { type? } (list.ts: the open tasks the worker may pick from, of this app's types saved `pick`, "Picking a task" above; `{ tasks: [] }` on a host's store without `openFor`), task/next { type?, wait?, task? } (`task`: the one task picked from task/list; else the oldest open task of a type the worker holds — an OPEN type of the app they never held is entered first, plans/human-steps.md ruling 9 — that the CALLING app draws — `wrong_app` for another app's — or `{ none: true }`; `wait` ≤ 25 s holds for one), task/submit { lease, answer, attachments? } (the files a type's `attachments` rule takes, plans/human-steps.md §5.6, saved in the task's run), task/skip { lease, reason?, all? } (`all`: a lease of a type any app the caller can open draws, the worker's own — the dashboard's Let go of `holding.lease`), task/file { lease, path } (one of the task's `files`, as `run/files` answers; through a lease they answered, one of the reply's files), task/withdraw { msat } (a page that grants `task/me` grants it too, for the account widget's Withdraw — `grantRefusal`, the page's list only, never a host's; plans/human-steps.md §8.2: what passed its hold, keysent to the Sphinx address the viewer's SESSION carries — the door puts it on the call's bag as `WORKER_ADDRESS`, `workerCall` reads it there and nowhere else; the input is `msat` alone, `.strict()`, so a page that names an address is refused; `not_here` on a host's own store; a refusal `code: sentence`), task/me (status, the types held in this app and then its open types they may enter, each with what an answer earns, whether the worker is `qualifying` for it — a flag, no score, plans/human-steps.md §7.5 — whether it is `standing` and how many of its tasks are `waiting` that they could take (the store's `waitingFor`: take's guard without "holds nothing"), `holding` — the task in their hand, with its `lease` for the dashboard's Let go — and the worker's `balance` — held, withdrawable, total, plans/human-steps.md §8.1; a first call writes the viewer `new`), `{ all: true }` on task/me and task/history reads the types of every app the caller can open instead of the calling app's (`appsOf` in `_shared.ts`, over `WORKER_APPS` — the door's list on the call's bag: the public view's apps on the public door, none on a member's, meaning every app; the service's `apps` filter), task/history (history.ts: their own newest 50 tasks of this app's types — `ask` from the task's `show`, how each ended, what a paid answer earned and when it clears, `takenBack`, and on an answer the workflow replied to its `reply` — never the run, a test or a reason; the dashboard's list, `TasksService.history` on `recentLeases` + the ledger's `payFor`; optional on a host's store, `{ items: [] }` without it). A type with tests may serve a test instance through task/next, task/submit, task/skip and task/file exactly as a task (§7.2). Each is `worker: true` (`StepDef.worker`: it decides from its own caller): the worker is `ctx.actor` in `ctx.app`, never an input; refused without either, and refused as anything but an app page's own call (a one-step run, never a workflow's step or an agent's tool, `_shared.ts` `workerCall`). On the app door a worker's step is never kept as a run (`keptFromApp`, no claims read); a signed-in visitor's page reaches one its app grants (`signedInRefusal`'s `worker` rule), an anonymous one is refused; not a visitor's daily write; the app monitor counts their `volume` per viewer. Three steps here are NOT a worker's. reply.ts, `task/reply { task, show?, files? }` (`effect: "write"`): a run's reply to the workers who answered a task it asked ("A run's reply" above) — a step of that run alone, never a page's call or an agent's tool. group-status.ts, `task/group-status { type, group, status, why? }` (`effect: "write"`): a run moves a group between `open` and `submitted` ("Groups of tasks" above), by `workflow:<name>` — a step alone, never an agent's tool. group-submit.ts, `task/group-submit { type, group, status?, why? }` (`worker: true`): the worker's own, for a group they answered in, as their `TaskGroup` (no `workers`, no `statusBy`). And two the builder uses (plans/human-steps.md §9.8; specs/API.md §22, "Asking for a task type"): set-type.ts, `task/set-type` — `effect: "write"`, `approver: "admin"`, its input `typeChangeInput` and its card `typeCard` (src/tasks/set-type.ts); it runs only as a proposal an admin accepted (`ctx.proposal`; a direct call, a workflow's step, meta/run-step and a subflow are refused) and saves through `ctx.services.taskTypes.save`, which checks the record on disk — and types.ts, `task/types` (`effect: "read"`, `{ types }` from `taskTypes.list()`: each type with `open`, and `openTasks`, `workers`, `answeredWeek`, `readyTests`). Only the `builder` seed grants them; a worker app granting `task/*` hands its page `task/types` (a member's page reads it, a visitor's is refused as any private read) and a `task/set-type` that refuses
 
 ### `src/steps/lib/staff/`
 

@@ -1,0 +1,16 @@
+claim: Someone who was not invited to any work is told there is nothing for them yet, and offered no task
+as: uninvited
+seed:
+  workflows: { label-photos: fixtures/label-photos.yaml }
+  task_types:
+    - name: label-photo
+      title: Label photo
+      app: strut/tasks
+      answer: { type: object, properties: { product: { type: string, title: Product, maxLength: 120 } } }
+      attachments: { max: 1, min: 1, types: ["image/*"] }
+      paySats: 50
+      payOn: ok
+      standing: { workflow: label-photos }
+steps:
+  - open: strut/tasks
+  - expect: { text: ["There's no work for you here yet"], no_text: [Label photo] }

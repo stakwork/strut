@@ -13,7 +13,9 @@
  *
  * A LEASE is one worker's hold on one task until `expires`: the only way a
  * worker reaches a task (rule 3). One per task and worker, ever: a worker
- * whose lease expired or who skipped is never handed that task again. A
+ * whose lease expired or who skipped is never handed that task again —
+ * unless its type says `retake`, where a new lease takes the dead one's
+ * place (still one a task and worker; an answered task is never retaken). A
  * lease is LIVE while `open` and before its expiry; one past it is dead
  * even before the sweep marks it `expired`, so nothing here waits on the
  * sweep to be right.
@@ -56,6 +58,8 @@ export type LeaseStatus = (typeof LEASE_STATUSES)[number];
 export type GradeRule = "equal" | { step: string; config?: Record<string, unknown> };
 export const GRADE_RESULTS = ["pass", "fail", "error"] as const;
 export type GradeResult = (typeof GRADE_RESULTS)[number];
+export const TEST_KINDS = ["check", "practice"] as const;
+export type TestKind = (typeof TEST_KINDS)[number];
 
 /** A task type's test rules (§7.2, §7.5, §7.8): on when the type has them.
  *  Saved whole, every field set (`DEFAULT_TEST_RULES` fills what staff
@@ -67,6 +71,9 @@ export interface TestRules {
   rate: number;
   newRate: number;
   newTasks: number;
+  /** Required submitted practice answers before qualifying (0: none). Any
+   *  submitted practice answer counts, regardless of pass/fail. */
+  practice: number;
   /** K: the tests a worker answers before any real task (0: none). A grant
    *  records it when made. */
   qualify: number;
@@ -120,6 +127,7 @@ export const DEFAULT_TEST_RULES: Readonly<TestRules> = Object.freeze({
   rate: 0.05,
   newRate: 0.25,
   newTasks: 50,
+  practice: 0,
   qualify: 10,
   window: 20,
   minGraded: 10,
@@ -187,6 +195,9 @@ export interface TaskType {
    *  "Revisión de recibo" for `shops/receipt-check`, whose name is ASCII.
    *  Absent: the name's last segment, words spaced. */
   title?: LocalText;
+  /** Short "how to do this well" paragraph + example, shown before a worker's
+   *  first practice/task of this type. */
+  intro?: LocalText;
   /** The app that draws it. */
   app: string;
   /** The answer's shape (§4.5), checked when the type was saved. */
@@ -201,9 +212,29 @@ export interface TaskType {
    *  `OPEN_GRANT_BY`. False: invite-only, a worker takes it only with a
    *  staff grant. A type saved before the field existed is open. */
   open: boolean;
+  /** Given with every invite (plans/onboarding.md): a worker who opens any
+   *  invite's link is granted every enabled starter type besides the work
+   *  the invite is for, so the first-time starter run is theirs and nobody
+   *  else's. Always invite-only. */
+  starter?: boolean;
+  /** A worker may be handed one of its tasks AGAIN after they passed on it
+   *  or let their time on it run out (`take`'s guard): work a person looks
+   *  at, puts down and comes back to. Never a task they answered. Absent:
+   *  a task a worker had is never theirs again, so what one worker gives up
+   *  goes to another. */
+  retake?: boolean;
+  /** Its workers PICK their task: a worker reads every open task of it they
+   *  could take (`openFor`, `task/list`) and takes the one they choose
+   *  (`take`'s `task`), under `take`'s guard. Absent: a worker is handed the
+   *  next task and sees no other. Never on a type with `tests`: a test is
+   *  served in place of a task, and a list would show which are not. */
+  pick?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1); absent:
    *  unpaid. Stamped on a lease when it is taken. */
   paySats?: number;
+  /** What one payout is for, shown beside pay on worker cards (e.g. "page",
+   *  "photo", "item"); absent: default ("answer"). String or `{ en, es }` map. */
+  payUnit?: LocalText;
   /** How long an earning waits before it can be withdrawn, in hours. */
   holdHours: number;
   /** When an answer earns (`PAY_ON`): `"ok"`, only once a verdict says
@@ -491,12 +522,19 @@ export interface WorkerWeek {
 export interface TestRecord {
   id: string;
   type: string;
+  /** `check`: hidden quality/qualifying test (paid, one-shot per worker,
+   *  counts toward standing). `practice`: unpaid, repeatable learning test
+   *  excluded from standing, limits, and `readyTests`. */
+  kind: TestKind;
   /** What an instance shows, and the files it lists (under the test's own
    *  folder). */
   show: unknown;
   files: string[];
   /** The expected answer, checked against the type's schema when saved. */
   expected: unknown;
+  /** Short explanation shown after practice (with `expected`) or on a missed
+   *  check in worker history (without `expected`). */
+  explain?: LocalText;
   /** Its own grade; absent: the type's. */
   grade?: GradeRule;
   /** The real task it was made from, and that task's worker: never served
@@ -514,13 +552,15 @@ export interface TestRecord {
   served: number;
 }
 
-export type NewTest = Omit<TestRecord, "served" | "retired" | "retiredBy">;
+export type NewTest = Omit<TestRecord, "served" | "retired" | "retiredBy" | "kind"> & { kind?: TestKind };
 
 /** A test's change before it is first served (§7.1); `grade: null` is the
- *  type's again. */
+ *  type's again, `explain: null` clears the explanation. */
 export interface TestChange {
+  kind?: TestKind;
   show?: unknown;
   expected?: unknown;
+  explain?: LocalText | null;
   grade?: GradeRule | null;
 }
 
@@ -609,6 +649,9 @@ export interface StandingRow {
   pending: number;
   /** Real tasks of the type the worker answered since the grant. */
   real: number;
+  /** Practice test answers submitted for the type since the grant (any
+   *  submitted answer counts, regardless of pass/fail). */
+  practiced: number;
 }
 
 /** The most of a grader's `content` kept on an instance (§7.4). */
@@ -644,6 +687,10 @@ export interface TaskStore {
   /** §9.4: one worker's newest leases, by when taken, at most `limit`;
    *  with `worked`, only those in hand or answered (never a skip or a run-out). */
   recentLeases(worker: string, limit: number, o?: { worked?: boolean }): Promise<Lease[]>;
+  /** Total submitted leases for `worker` across all types (real, check, and
+   *  practice): used by `task/me` (`completedTasks`) to detect first-time
+   *  workers. */
+  submittedCount(worker: string): Promise<number>;
   /** §9.5's Workers list, one grouped read: each worker's answers since
    *  `since`, and the type of the live lease each holds now. */
   workersNow(since: number, now: number): Promise<{ answered: Record<string, number>; holding: Record<string, string> }>;
@@ -665,8 +712,13 @@ export interface TaskStore {
   /** Rule 2, one guarded write: the oldest open task, not past due, of one
    *  of `types` (and enabled), that `worker` never held and nobody holds
    *  now, while `worker` holds no live lease — leased to them as `id`.
-   *  Undefined when there is none. */
-  take(o: { worker: string; types: string[]; id: string; now: number }): Promise<Lease | undefined>;
+   *  Undefined when there is none. With `task`, that task alone, under the
+   *  same guard: the one a worker picked (`openFor`). */
+  take(o: { worker: string; types: string[]; id: string; now: number; task?: string }): Promise<Lease | undefined>;
+  /** The tasks `take` could hand `worker` were they holding nothing, in the
+   *  order it would, at most `limit`: what a worker picks from (`task/list`,
+   *  a type saved `pick`). `waitingFor` counts the same tasks. */
+  openFor(o: { worker: string; types: string[]; now: number; limit: number }): Promise<TaskRecord[]>;
   /** What `take` could hand `worker`, counted by type: the open tasks, not
    *  past due, of `types` (enabled) that they never held and that want
    *  another answer — whatever they hold now. A type with none is left out.
@@ -730,7 +782,7 @@ export interface TaskStore {
    *  task they answered (ties: `pick(n)` chooses) — its instance written as
    *  task `task`, leased to them as `lease`, the test's `served` counted.
    *  Undefined when there is none. */
-  takeTest(o: { worker: string; type: string; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined>;
+  takeTest(o: { worker: string; type: string; kind?: TestKind; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined>;
 
   // ── standing types (§5.7) ─────────────────────────────────────────────
   /** One guarded write: while `worker` holds no live lease and the type is
@@ -765,8 +817,8 @@ export interface TaskStore {
 
   putTest(t: NewTest): Promise<TestRecord>;
   test(id: string): Promise<TestRecord | undefined>;
-  /** Oldest first; of one type, retired or not, when asked. */
-  tests(q?: { type?: string; retired?: boolean }): Promise<TestRecord[]>;
+  /** Oldest first; of one type, retired or not, or one kind, when asked. */
+  tests(q?: { type?: string; retired?: boolean; kind?: TestKind }): Promise<TestRecord[]>;
   /** Only before it was first served and while not retired. */
   editTest(id: string, change: TestChange): Promise<"edited" | "missing" | "in_use">;
   /** Marks it ready; true when it was not. */
@@ -774,11 +826,13 @@ export interface TaskStore {
   retireTest(id: string, by: string | undefined, at: number): Promise<TestRecord | undefined>;
   /** Every live test of `type` retired: how many. */
   retireTestsOf(type: string, by: string | undefined, at: number): Promise<number>;
-  /** Ready tests of `type` not retired. */
-  readyTests(type: string): Promise<number>;
+  /** Ready, unretired tests of `type` and `kind` (default `"check"`). */
+  readyTests(type: string, kind?: TestKind): Promise<number>;
   testCounts(ids: string[]): Promise<Record<string, TestCounts>>;
   /** Newest first. */
   testInstances(id: string): Promise<TestInstance[]>;
+  /** Grader notes for these test-instance task ids. */
+  gradeNotes(taskIds: string[]): Promise<Record<string, string>>;
   /** An answered instance's grade, once: false when it had one, or is not
    *  an answered instance. */
   grade(o: { task: string; grade: GradeResult; note: string; at: number }): Promise<boolean>;
@@ -934,6 +988,12 @@ export class MemoryTaskStore implements TaskStore {
       .map(clone);
   }
 
+  async submittedCount(worker: string): Promise<number> {
+    let n = 0;
+    for (const l of this.leases.values()) if (l.worker === worker && l.status === "submitted") n++;
+    return n;
+  }
+
   async workersNow(since: number, now: number): Promise<{ answered: Record<string, number>; holding: Record<string, string> }> {
     const answered: Record<string, number> = {};
     const holding: Record<string, string> = {};
@@ -949,6 +1009,9 @@ export class MemoryTaskStore implements TaskStore {
     const rows = new Map<string, LeaseTotals>();
     for (const l of this.leases.values()) {
       if (!types.has(l.type) || l.taken < q.since || (q.worker !== undefined && l.worker !== q.worker)) continue;
+      // Practice tests are unpaid and excluded from limits (perWorkerDay, budgetSats) and spend totals.
+      const task = this.tasks.get(l.task);
+      if (task?.test !== undefined && this.testRows.get(task.test)?.kind === "practice") continue;
       const key = `${l.type}\u0000${l.worker}`;
       let r = rows.get(key);
       if (!r) rows.set(key, (r = { type: l.type, worker: l.worker, answered: 0, open: 0, workMs: 0, payMsat: 0, openPayMsat: 0 }));
@@ -1036,11 +1099,33 @@ export class MemoryTaskStore implements TaskStore {
     return undefined;
   }
 
-  /** Rule 2's guard: the oldest task `worker` may take now, never an instance. */
-  private takeable(o: { worker: string; types: string[]; now: number }): TaskRecord | undefined {
+  /** Rule 2's guard: the oldest task `worker` may take now (or `task`,
+   *  when it is one they may), never an instance. */
+  private takeable(o: { worker: string; types: string[]; now: number; task?: string }): TaskRecord | undefined {
     const leases = [...this.leases.values()];
     if (leases.some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
-    return this.open_(o, leases).next().value ?? undefined;
+    const open = this.handOut_(o, leases);
+    return o.task === undefined ? open[0] : open.find((t) => t.id === o.task);
+  }
+
+  /** `open_` in the order tasks are handed out: the ones they never had
+   *  first, oldest first; then, of a `retake` type, the ones they let go,
+   *  the one let go longest ago first. */
+  private handOut_(o: { worker: string; types: string[]; now: number }, leases: Lease[]): TaskRecord[] {
+    const letGo = (t: TaskRecord): number | undefined => {
+      const l = leases.find((x) => x.task === t.id && x.worker === o.worker);
+      return l ? (l.closed ?? l.expires) : undefined;
+    };
+    return [...this.open_(o, leases)].sort((a, b) => {
+      const x = letGo(a);
+      const y = letGo(b);
+      if (x === undefined || y === undefined) return x === y ? a.seq - b.seq : x === undefined ? -1 : 1;
+      return x - y || a.seq - b.seq;
+    });
+  }
+
+  async openFor(o: { worker: string; types: string[]; now: number; limit: number }): Promise<TaskRecord[]> {
+    return this.handOut_(o, [...this.leases.values()]).slice(0, o.limit).map(clone);
   }
 
   /** The tasks `take` could hand `worker` were they holding nothing, oldest first. */
@@ -1050,7 +1135,10 @@ export class MemoryTaskStore implements TaskStore {
       if (t.test !== undefined || t.standing || t.status !== "open" || t.due <= o.now || !types.has(t.type)) continue;
       if (!this.kinds.get(t.type)?.enabled) continue;
       const mine = leases.filter((l) => l.task === t.id);
-      if (mine.some((l) => l.worker === o.worker)) continue;
+      // Never one they had — but for a `retake` type, where only their
+      // answer, or a lease of theirs still live, stands in the way.
+      const retake = this.kinds.get(t.type)?.retake === true;
+      if (mine.some((l) => l.worker === o.worker && (!retake || l.status === "submitted" || live(l, o.now)))) continue;
       // Fewer live and submitted leases than the answers it wants (§7.6).
       if (mine.filter((l) => l.status === "submitted" || live(l, o.now)).length >= t.copies) continue;
       yield t;
@@ -1063,15 +1151,18 @@ export class MemoryTaskStore implements TaskStore {
     return out;
   }
 
-  async take(o: { worker: string; types: string[]; id: string; now: number }): Promise<Lease | undefined> {
+  async take(o: { worker: string; types: string[]; id: string; now: number; task?: string }): Promise<Lease | undefined> {
     const t = this.takeable(o);
-    return t ? clone(this.lease_(o.id, t, o.worker, o.now)) : undefined;
+    if (!t) return undefined;
+    // A `retake` type's task taken again: the new lease takes the dead one's place.
+    for (const [id, l] of this.leases) if (l.task === t.id && l.worker === o.worker) this.leases.delete(id);
+    return clone(this.lease_(o.id, t, o.worker, o.now));
   }
 
-  /** A lease on `t` for `worker`, the type's pay stamped (§8.1). */
-  private lease_(id: string, t: TaskRecord, worker: string, now: number): Lease {
+  /** A lease on `t` for `worker`, the type's pay stamped (§8.1) unless `unpaid`. */
+  private lease_(id: string, t: TaskRecord, worker: string, now: number, unpaid = false): Lease {
     const kind = this.kinds.get(t.type)!;
-    const pay = payMsatOf(kind);
+    const pay = unpaid ? undefined : payMsatOf(kind);
     const lease: Lease = {
       id,
       task: t.id,
@@ -1216,21 +1307,42 @@ export class MemoryTaskStore implements TaskStore {
     return this.takeable(o)?.type;
   }
 
-  async takeTest(o: { worker: string; type: string; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined> {
+  async takeTest(o: { worker: string; type: string; kind?: TestKind; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined> {
     if ([...this.leases.values()].some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
     const kind = this.kinds.get(o.type);
     if (!kind?.enabled) return undefined;
-    const served = new Set([...this.tasks.values()].filter((t) => t.servedTo === o.worker && t.test !== undefined).map((t) => t.test));
-    // Never one made from a task this worker answered: with copies, any of
-    // its answers (§7.6).
-    const answered = new Set([...this.leases.values()].filter((l) => l.worker === o.worker && l.status === "submitted").map((l) => l.task));
-    const open = [...this.testRows.values()].filter(
-      (x) => x.type === o.type && x.ready && x.retired === undefined && x.fromWorker !== o.worker && !(x.fromTask !== undefined && answered.has(x.fromTask)) && !served.has(x.id),
-    );
-    if (!open.length) return undefined;
-    const least = Math.min(...open.map((x) => x.served));
-    const ties = open.filter((x) => x.served === least);
-    const test = ties[pickIn(o.pick, ties.length)]!;
+    const testKind: TestKind = o.kind ?? "check";
+    let test: TestRecord;
+    if (testKind === "practice") {
+      // Practice tests are repeatable: least-recently-served first for this
+      // worker (never-served first), ties broken by overall served count then pick.
+      const open = [...this.testRows.values()].filter((x) => x.type === o.type && x.kind === "practice" && x.ready && x.retired === undefined);
+      if (!open.length) return undefined;
+      const lastSeq = new Map<string, number>();
+      for (const t of this.tasks.values()) {
+        if (t.servedTo === o.worker && t.test !== undefined) {
+          const prev = lastSeq.get(t.test) ?? 0;
+          if (t.seq > prev) lastSeq.set(t.test, t.seq);
+        }
+      }
+      const minLast = Math.min(...open.map((x) => lastSeq.get(x.id) ?? 0));
+      const leastRecent = open.filter((x) => (lastSeq.get(x.id) ?? 0) === minLast);
+      const leastServed = Math.min(...leastRecent.map((x) => x.served));
+      const ties = leastRecent.filter((x) => x.served === leastServed);
+      test = ties[pickIn(o.pick, ties.length)]!;
+    } else {
+      const served = new Set([...this.tasks.values()].filter((t) => t.servedTo === o.worker && t.test !== undefined).map((t) => t.test));
+      // Never one made from a task this worker answered: with copies, any of
+      // its answers (§7.6).
+      const answered = new Set([...this.leases.values()].filter((l) => l.worker === o.worker && l.status === "submitted").map((l) => l.task));
+      const open = [...this.testRows.values()].filter(
+        (x) => x.type === o.type && x.kind === "check" && x.ready && x.retired === undefined && x.fromWorker !== o.worker && !(x.fromTask !== undefined && answered.has(x.fromTask)) && !served.has(x.id),
+      );
+      if (!open.length) return undefined;
+      const least = Math.min(...open.map((x) => x.served));
+      const ties = open.filter((x) => x.served === least);
+      test = ties[pickIn(o.pick, ties.length)]!;
+    }
     const expires = o.now + kind.leaseSeconds * 1000;
     const rec: TaskRecord = {
       id: o.task,
@@ -1253,7 +1365,7 @@ export class MemoryTaskStore implements TaskStore {
     this.tasks.set(rec.id, rec);
     this.byKeys.set(keyOf("", rec.runId, ""), rec.id);
     test.served += 1;
-    return clone(this.lease_(o.lease, rec, o.worker, o.now));
+    return clone(this.lease_(o.lease, rec, o.worker, o.now, testKind === "practice"));
   }
 
   // ── standing types (§5.7) ─────────────────────────────────────────────
@@ -1364,7 +1476,7 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   async putTest(t: NewTest): Promise<TestRecord> {
-    const rec: TestRecord = { ...clone(t), served: 0 };
+    const rec: TestRecord = { ...clone(t), kind: t.kind ?? "check", served: 0 };
     this.testRows.set(rec.id, rec);
     return clone(rec);
   }
@@ -1373,16 +1485,21 @@ export class MemoryTaskStore implements TaskStore {
     return clone(this.testRows.get(id));
   }
 
-  async tests(q: { type?: string; retired?: boolean } = {}): Promise<TestRecord[]> {
-    return [...this.testRows.values()].filter((x) => (!q.type || x.type === q.type) && (q.retired === undefined || (x.retired !== undefined) === q.retired)).map(clone);
+  async tests(q: { type?: string; retired?: boolean; kind?: TestKind } = {}): Promise<TestRecord[]> {
+    return [...this.testRows.values()]
+      .filter((x) => (!q.type || x.type === q.type) && (q.retired === undefined || (x.retired !== undefined) === q.retired) && (!q.kind || x.kind === q.kind))
+      .map(clone);
   }
 
   async editTest(id: string, change: TestChange): Promise<"edited" | "missing" | "in_use"> {
     const x = this.testRows.get(id);
     if (!x) return "missing";
     if (x.served > 0 || x.retired !== undefined) return "in_use";
+    if (change.kind !== undefined) x.kind = change.kind;
     if (change.show !== undefined) x.show = clone(change.show);
     if (change.expected !== undefined) x.expected = clone(change.expected);
+    if (change.explain === null) delete x.explain;
+    else if (change.explain !== undefined) x.explain = clone(change.explain);
     if (change.grade === null) delete x.grade;
     else if (change.grade !== undefined) x.grade = clone(change.grade);
     return "edited";
@@ -1412,8 +1529,8 @@ export class MemoryTaskStore implements TaskStore {
     return n;
   }
 
-  async readyTests(type: string): Promise<number> {
-    return [...this.testRows.values()].filter((x) => x.type === type && x.ready && x.retired === undefined).length;
+  async readyTests(type: string, kind: TestKind = "check"): Promise<number> {
+    return [...this.testRows.values()].filter((x) => x.type === type && x.kind === kind && x.ready && x.retired === undefined).length;
   }
 
   async testCounts(ids: string[]): Promise<Record<string, TestCounts>> {
@@ -1449,6 +1566,15 @@ export class MemoryTaskStore implements TaskStore {
     return out;
   }
 
+  async gradeNotes(taskIds: string[]): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const id of taskIds) {
+      const n = this.notes.get(id);
+      if (n !== undefined) out[id] = n;
+    }
+    return out;
+  }
+
   async grade(o: { task: string; grade: GradeResult; note: string; at: number }): Promise<boolean> {
     const t = this.tasks.get(o.task);
     if (!t || t.test === undefined || t.status !== "settled" || t.grade !== undefined) return false;
@@ -1467,9 +1593,15 @@ export class MemoryTaskStore implements TaskStore {
 
   async standings(q: StandingQuery[]): Promise<StandingRow[]> {
     return q.map((p) => {
-      const mine = [...this.tasks.values()]
-        .filter((t) => t.test !== undefined && t.servedTo === p.worker && t.type === p.type && t.status === "settled" && t.settledAt! >= p.since)
+      const settledTests = [...this.tasks.values()].filter(
+        (t) => t.test !== undefined && t.servedTo === p.worker && t.type === p.type && t.status === "settled" && t.settledAt! >= p.since,
+      );
+      // Practice tests never count toward standing or qualifying; they are
+      // counted separately in `practiced` (any submitted answer, pass or fail).
+      const mine = settledTests
+        .filter((t) => this.testRows.get(t.test!)?.kind !== "practice")
         .sort((a, b) => b.settledAt! - a.settledAt! || b.seq - a.seq);
+      const practiced = settledTests.filter((t) => this.testRows.get(t.test!)?.kind === "practice").length;
       const graded = mine.filter((t) => t.grade === "pass" || t.grade === "fail");
       // §9.6: an answer to a real task rejected in review counts as a fail,
       // by when it was answered.
@@ -1495,6 +1627,7 @@ export class MemoryTaskStore implements TaskStore {
         errors: mine.filter((t) => t.grade === "error").length,
         pending: mine.filter((t) => t.grade === undefined).length,
         real,
+        practiced,
       };
     });
   }

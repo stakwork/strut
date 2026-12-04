@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
-import { connectAppHost, sellerOf, type AppHostConnection } from "../app-host";
+import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
 import { appToolInput, namesApp, peerAppLink } from "../app-links";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
@@ -9,13 +9,14 @@ import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
-import { appIdentityOf, createPlacementController, initialState, serverNameOf, type PlacementController } from "../account-widget";
+import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
-import type { CameraActionResult, CameraCapture, CameraPhoto } from "@strut/kit/camera";
+import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
+import { WithdrawSheet } from "./WithdrawSheet";
 import { words } from "../words";
-import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession } from "../visitor-signin";
+import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
 
 // ── An app's page, hosted (plans/apps.md §7.3) ─────────────────────────────
 //
@@ -116,6 +117,9 @@ export function AppHost(props: {
    *  the framing host's): handed to the app so it can give a link to paste
    *  (../app-host `page`). None: it gives none. */
   page?: string;
+  /** The host client asked to suppress the visitor's account overlay widget
+   *  (`?account=none`). */
+  noAccount?: boolean;
 }) {
   const app = props.app;
   const from = app.from;
@@ -136,11 +140,16 @@ export function AppHost(props: {
   const paymentRef = useRef(payment);
   paymentRef.current = payment;
   /** The visitor's sign-in the page asked for, and where its answer goes. */
-  const [signIn, setSignIn] = useState<{ methods: SignInMethod[]; sphinx?: SignInAsk; note?: string; done: (s: VisitorSession | null) => void } | null>(null);
+  const [signIn, setSignIn] = useState<{ methods: SignInMethod[]; sphinx?: SignInAsk; note?: string; peel?: boolean; done: (s: VisitorSession | null) => void } | null>(null);
   const signInRef = useRef(signIn);
   signInRef.current = signIn;
+  /** A withdrawal the host asks the visitor about (./WithdrawSheet), and
+   *  where its answer goes. */
+  const [withdrawal, setWithdrawal] = useState<(WithdrawAsk & { done: (a: WithdrawAnswer | null) => void }) | null>(null);
+  const withdrawalRef = useRef(withdrawal);
+  withdrawalRef.current = withdrawal;
   /** The photo the page asked for (@strut/kit/camera), and where it goes. */
-  const [camera, setCamera] = useState<(CameraCapture & { app: string; done: (p: CameraPhoto | CameraActionResult | null) => void }) | null>(null);
+  const [camera, setCamera] = useState<(CameraCapture & { app: string; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const connRef = useRef<AppHostConnection | null>(null);
@@ -185,10 +194,10 @@ export function AppHost(props: {
     setState({ status: "loading" });
     void (async () => {
       try {
-        // This strut's brand, read beside the document (once per page); a
-        // visitor's page reads its look in public. Another server's app is
-        // shown in none: this host's brand is not its.
-        const brand = from ? Promise.resolve(null) : api.getBrandStyles(visitor);
+        // This strut's brand for this app, read beside the document (once per
+        // app on this page); a visitor's page reads its look in public.
+        // Another server's app is shown in none: this host's brand is not its.
+        const brand = from ? Promise.resolve(null) : api.getBrandStyles(visitor, app.name);
         // The version's build.json beside it — what its frame is granted;
         // a visitor's from the public view's listing of the app. Unread, the
         // frame gets what every app gets.
@@ -209,6 +218,9 @@ export function AppHost(props: {
         // wallet request is the person's to grant, on the native host's
         // sheet, never this host's.
         const permissions = !from && Array.isArray(info?.permissions) ? info.permissions : undefined;
+        // The hosts its pictures may come from: this page loads one when asked.
+        const declared = from ? undefined : (info as { resourceDomains?: unknown } | null)?.resourceDomains;
+        const resourceDomains = Array.isArray(declared) ? declared.filter((h): h is string => typeof h === "string") : undefined;
         // In a native host's web view (Peel), the version's wallet request,
         // for its wallet: read only there, and only an app that asks for one
         // is offered a wallet (specs/WALLET.md §1.1). A visitor's page too,
@@ -222,21 +234,35 @@ export function AppHost(props: {
         const wallet = nativeWalletOf(window)
           ? nativeWalletApp({ app, title, request: info?.wallet, seller: sellerOf(from) })
           : undefined;
-        const placement = visitor ? createPlacementController(initialState(info?.account)) : undefined;
+        // No widget when the host suppresses it (`?account=none` or native
+        // `host_capability` `account: false`), or over an app of this server
+        // whose version declares none (`account: { style: none }`). Another
+        // server's app declares nothing this host honours, though the host
+        // itself may still suppress it.
+        const host = visitor ? await hostWallet(window) : undefined;
+        if (cancelled) return;
+        const hostSuppressed = !!props.noAccount || host?.cap.account === false;
+        const placement = visitor && drawsAccount(info?.account, { hostSuppressed, remote: !!from })
+          ? createPlacementController(initialState(info?.account))
+          : undefined;
         if (placement) disposePlacement = () => placement.dispose();
+        const resolvedBrand = await brand;
+        if (cancelled) return;
+        setScheme(resolvedBrand?.scheme);
         conn = await connectAppHost({
           frame,
-          ...(placement ? { account: placement, identity: appIdentityOf(html) } : {}),
-          theme,
-          brand: await brand.then((b) => {
-            if (!cancelled) setScheme(b?.scheme);
-            return b;
-          }),
+          // The identity whether or not a widget is drawn: the host's own
+          // `task/me` behind its withdraw sheet calls as the app's viewer.
+          ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          ...(placement ? { account: placement } : {}),
+          theme: props.theme ?? "dark",
+          brand: resolvedBrand,
           ...(visitor ? { visitor: true, visitorApp: { name: app.name, version: app.version, title } } : {}),
           ...(from ? { from } : {}),
           ...(app.peer ? { base: api.peerBase(app.peer) } : {}),
           ...(wallet ? { wallet } : {}),
           ...(permissions ? { permissions } : {}),
+          ...(resourceDomains?.length ? { resourceDomains } : {}),
           ...(props.page ? { page: props.page } : {}),
           // Channels as the signed-in viewer: a peer's app's are relayed to
           // the peer; a visitor's once they signed in.
@@ -246,7 +272,7 @@ export function AppHost(props: {
             onSession: () => setSessionTick((t) => t + 1),
             // The page's photo: strut's camera sheet, the frame having none.
             onCapture: (params) =>
-              new Promise<CameraPhoto | CameraActionResult | null>((resolve) => {
+              new Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>((resolve) => {
                 cameraRef.current?.done(null);
                 setCamera({
                   ...params,
@@ -270,7 +296,23 @@ export function AppHost(props: {
                     // with no tap behind it, it asks nobody, so a refusal is
                     // the page's own button, not a sheet.
                     if (o?.silent) return signInSilently(methods, sphinx, from);
-                    if (!methods.length) throw new Error("no sign-in this browser can do here");
+                    // Nothing this browser can do (a server that signs in
+                    // with the Sphinx app alone, opened outside Peel): the
+                    // sheet says so, in place of a button that does nothing.
+                    if (!methods.length) {
+                      const peel = offered.includes("sphinx");
+                      return new Promise<VisitorSession | null>((resolve) => {
+                        setSignIn({
+                          methods: [],
+                          note: peel ? words.signInInPeel : words.noSignInHere,
+                          ...(peel ? { peel } : {}),
+                          done: (s) => {
+                            setSignIn(null);
+                            resolve(s);
+                          },
+                        });
+                      });
+                    }
                     let note: string | undefined;
                     if (sphinx && methods.includes("sphinx")) {
                       try {
@@ -296,6 +338,19 @@ export function AppHost(props: {
                       });
                     });
                   },
+                  // A visitor with no Sphinx address withdraws: strut's
+                  // sheet asks where it goes (plans/browser-workers.md).
+                  onWithdraw: (ask: WithdrawAsk) =>
+                    new Promise<WithdrawAnswer | null>((resolve) => {
+                      withdrawalRef.current?.done(null);
+                      setWithdrawal({
+                        ...ask,
+                        done: (a) => {
+                          setWithdrawal(null);
+                          resolve(a);
+                        },
+                      });
+                    }),
                   onPayment: (p: PaymentRequired, workflow: string, settled: Promise<ClaimEnd>, wallet?: WalletAsk) =>
                     new Promise<PayOutcome>((resolve) => {
                       setPayment({
@@ -358,6 +413,7 @@ export function AppHost(props: {
       // A sheet still open answers its call: the page is going away.
       paymentRef.current?.done(null);
       signInRef.current?.done(null);
+      withdrawalRef.current?.done(null);
       cameraRef.current?.done(null);
       clearTimeout(readyTimer);
       frame.removeEventListener("load", onLoad);
@@ -415,6 +471,7 @@ export function AppHost(props: {
           maxSide={camera.maxSide}
           review={camera.review}
           {...(camera.actions ? { actions: camera.actions } : {})}
+          {...(camera.scan ? { scan: camera.scan } : {})}
           onDone={camera.done}
           {...(camera.title ? { title: camera.title } : {})}
         />
@@ -425,7 +482,18 @@ export function AppHost(props: {
           onDone={signIn.done}
           {...(signIn.sphinx ? { sphinx: signIn.sphinx } : {})}
           {...(signIn.note ? { note: signIn.note } : {})}
+          {...(signIn.peel ? { peel: true } : {})}
           {...(from ? { from, seller: hostOf(from) } : {})}
+        />
+      )}
+      {withdrawal && (
+        <WithdrawSheet
+          minMsat={withdrawal.minMsat}
+          maxMsat={withdrawal.maxMsat}
+          onDone={withdrawal.done}
+          {...(withdrawal.msat ? { msat: withdrawal.msat } : {})}
+          {...(withdrawal.rate ? { rate: withdrawal.rate } : {})}
+          {...(from ? { from } : {})}
         />
       )}
       {state.status !== "ready" && (

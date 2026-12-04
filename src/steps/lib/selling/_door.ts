@@ -1,6 +1,7 @@
 /**
  * The ADMIN DOOR the `selling/*` steps go through (src/steps/lib/_admin-door.ts):
- * `GET`/`PUT /public-view`, `GET /public-view/runnable` and `GET /workflows`,
+ * `GET`/`PUT /public-view`, `GET /public-view/runnable`, `GET
+ * /public-view/needs`, `GET /workflows` and `GET /apps`,
  * as an in-process request in the viewer's own name, so a save the app makes
  * is the route's save, checked the same way. Only strut's own Selling app
  * (`strut/selling`) shown to an admin is handed it.

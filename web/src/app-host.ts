@@ -19,7 +19,15 @@
 // that server, its purse and its visitor's session kept apart under that
 // server's base, and its links read against that server. Either may sign
 // the visitor in (./visitor-signin): in a native host's web view (Peel), as
-// the person's Sphinx account (`sign_in`, ./native-pay `signInAsk`).
+// the person's Sphinx account (`sign_in`, ./native-pay `signInAsk`). Any page
+// may ask for a tap or a buzz (`strut/haptics/play`, @strut/kit/haptics):
+// this page plays it on the device, which the frame cannot. An app that
+// declares `geolocation` may ask where the person is (`strut/location/read`,
+// @strut/kit/location): this page asks the browser, since WebKit gives a
+// sandboxed frame no location at all. An app that declares outside hosts for
+// its pictures (`csp.resourceDomains`) may ask this page to load one
+// (`strut/image/load`, @strut/kit/image, ./host-images): the frame's own
+// request carries no Referer, which a map's tile server asks for.
 import { LOCALE } from "./words";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext, McpUiTheme } from "@modelcontextprotocol/ext-apps/app-bridge";
@@ -36,10 +44,14 @@ import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
 import { PAGE_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
-import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
+import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult } from "@strut/kit/camera";
+import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
+import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
+import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
+import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
-import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, type BrandStyles } from "./api";
-import { signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession } from "./visitor-signin";
+import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
+import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
 import { strutLink } from "./app-links";
 import { mcpPermissions, strangerMcpPermissions } from "./frame-permissions";
 import {
@@ -71,6 +83,13 @@ export interface AppHostHandlers {
    *  being what is left when it does not pay. Absent, the page's launch
    *  answers that the run was not paid for. */
   onPayment?: (p: PaymentRequired, workflow: string, settled: Promise<ClaimEnd>, wallet?: WalletAsk) => Promise<PayOutcome>;
+  /** A VISITOR who signed in with this browser's own key withdraws
+   *  (plans/browser-workers.md): their sign-in has no Sphinx address, so the
+   *  HOST asks where it goes — the sheet — and sends it. Answer the
+   *  withdrawal, or null when they closed the sheet. With it, the host
+   *  answers the page's `task/withdraw` itself: the page names an amount,
+   *  never a destination. Absent, that call goes to the server as it is. */
+  onWithdraw?: (ask: WithdrawAsk) => Promise<WithdrawAnswer | null>;
   /** A VISITOR's page asks to sign the visitor in (plans/app-repos.md §5):
    *  sign them in to its server — this one, or `from` — by one of `methods`
    *  (the sheet), answering the session, or null when they closed it.
@@ -87,7 +106,7 @@ export interface AppHostHandlers {
   /** The page asked for a photo (`strut/camera/capture`, @strut/kit/camera):
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
-  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | null>;
+  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
 }
 
 export interface AppHostOptions {
@@ -134,6 +153,11 @@ export interface AppHostOptions {
    *  Apps' own four are reported in `ui/initialize` as
    *  `hostCapabilities.sandbox.permissions`. */
   permissions?: string[];
+  /** The hosts the version declares for its pictures (its build.json's
+   *  `resourceDomains`, app.yaml's `csp.resourceDomains`): this page loads a
+   *  picture from them when the page asks (`experimental["strut/image"]`,
+   *  ./host-images). */
+  resourceDomains?: string[];
   /** A visitor's account widget (./account-widget): offered to the page as
    *  `experimental["strut/account"]`, its `strut/account/placement` moving or
    *  collapsing it under the controller's limits. */
@@ -148,6 +172,21 @@ export interface AppHostOptions {
   page?: string;
 }
 
+/** What the host's withdraw sheet is asked: the amount the page named (when
+ *  it did), and the least and the most one withdrawal may ask now, with the
+ *  rate to show fiat by (`task/me`). */
+export interface WithdrawAsk {
+  msat?: number;
+  minMsat: number;
+  maxMsat: number;
+  rate?: { perBtc: Record<string, number> };
+}
+
+/** How the host answers a page whose visitor closed the withdraw sheet: a
+ *  refusal in `task/withdraw`'s own form (`code: sentence`), so a page that
+ *  knows the code says nothing. */
+export const WITHDRAW_CANCELLED = "cancelled: nothing was withdrawn";
+
 /** What the account widget asks of the connection, for a visitor's page. */
 export interface AccountApi {
   /** The visitor's credit at this seller, from the purse's L402 credential; null with none. */
@@ -158,6 +197,10 @@ export interface AccountApi {
   /** The same sign-in flow the page's `useVisitor().signIn` draws (the sheet,
    *  Peel's wallet first); absent where the server offers no sign-in. */
   signIn?: () => Promise<VisitorSession | null>;
+  /** The host's own withdraw sheet, for a visitor who signed in with this
+   *  browser's key (`task/me`'s `payout.to` is `lightning`): the withdrawal,
+   *  or null when they closed it. Absent where the host draws none. */
+  withdraw?: (msat?: number) => Promise<WithdrawAnswer | null>;
 }
 
 export interface AppHostConnection {
@@ -175,14 +218,25 @@ export interface AppHostConnection {
 }
 
 /** What this page holds for the visitor's pages it shows (§10): one visit
- *  per tab — the runs launched under it are the ones its pages read back —
- *  the credit credential, credentials paid for and not sent yet, and every
- *  invoice shown and not settled. In this page's `sessionStorage`, so a
- *  reload in the tab keeps the visit's runs and its credit; never a frame's. */
+ *  per browser — the runs launched under it are the ones its pages read
+ *  back — the credit credential, credentials paid for and not sent yet, and
+ *  every invoice shown and not settled. In this page's `localStorage`, never
+ *  a frame's: a run may wait days for a person (plans/visitor-tasks.md §5),
+ *  so the visitor who comes back tomorrow, in another tab, still reads the
+ *  runs they launched and spends what those did not use. A purse an older
+ *  page left in `sessionStorage` moves over once. */
 const PURSE_KEY = `strut.visitor:${API_BASE}`;
 const purseStorage = (() => {
   try {
-    return typeof sessionStorage !== "undefined" ? sessionStorage : undefined;
+    if (typeof localStorage === "undefined") return undefined;
+    if (localStorage.getItem(PURSE_KEY) === null && typeof sessionStorage !== "undefined") {
+      const old = sessionStorage.getItem(PURSE_KEY);
+      if (old !== null) {
+        localStorage.setItem(PURSE_KEY, old);
+        sessionStorage.removeItem(PURSE_KEY);
+      }
+    }
+    return localStorage;
   } catch {
     return undefined;
   }
@@ -218,6 +272,19 @@ export const hostWallet = createHostWalletProbe();
  *  where the native host checks against the origin it loaded). */
 export const sellerOf = (from?: string) => sellerBase(from, API_BASE, location.href);
 
+/** Where this page plays haptics, found on the first frame that connects
+ *  (Peel's handler, else a phone browser's vibration): one player for every
+ *  frame on the page, so two apps on screen share its limits. Null: nothing
+ *  here plays one, and no page is offered it. */
+let hapticsPlayer: HapticsPlayer | null | undefined;
+export function pageHaptics(): HapticsPlayer | null {
+  if (hapticsPlayer === undefined) {
+    const device = hapticsDeviceOf(window);
+    hapticsPlayer = device ? createHapticsPlayer(device, { visible: () => document.visibilityState === "visible" }) : null;
+  }
+  return hapticsPlayer;
+}
+
 /** A link a page may open in a new tab: the web's own, and mail. Never a
  *  `javascript:` URL, which a new window runs on THIS page's origin. */
 const OPENABLE = /^(https?|mailto):$/;
@@ -249,6 +316,9 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
   const purse = visitor ? visitorWalletFor(remote ? from : undefined).purse : undefined;
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: visitor ? { credentials: "omit" } : { headers: apiHeaders() },
+    // This server's own door: a 401 is the UI's session, ended (./api
+    // `watchedFetch`). A peer's 401 is the peer's word, passed on as it is.
+    ...(!visitor && !base ? { fetch: watchedFetch } : {}),
     ...(purse
       ? {
           // The visit and its credit; and a signed-in visitor's session —
@@ -323,6 +393,16 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // The camera is the host's (an opaque-origin frame gets none): for an app
   // that declares it, on this server.
   const cameraOn = !!opts.handlers.onCapture && !from && (opts.permissions ?? []).includes("camera");
+  // A tap or a buzz, for every page, where this page can play one.
+  const haptics = pageHaptics();
+  // Where the person is, read by THIS page (WebKit gives a sandboxed frame
+  // none): for an app that declares `geolocation`, on this server.
+  const geolocation = !from && (opts.permissions ?? []).includes("geolocation") ? geolocationOf(window) : undefined;
+  // Pictures from the hosts the app declares, loaded by THIS page (the
+  // frame's own request carries no Referer): on this server, never a
+  // stranger's page, whose hosts would then see this site's name.
+  const imageHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
+  const loadImage = imageHosts.length ? createImageLoader(imageHosts) : undefined;
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -331,14 +411,17 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn
+      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage
         ? {
             experimental: {
               ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
               ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
               ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
               ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true } } : {}),
+              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true } } : {}),
+              ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
+              ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
+              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: imageHosts } } : {}),
             },
           }
         : {}),
@@ -399,6 +482,25 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       return (await onCapture(parsed.params)) ?? { cancelled: true };
     }) as never);
   }
+  if (haptics) {
+    bridge.setRequestHandler(HAPTICS_PLAY_METHOD as never, { params: HAPTICS_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parsePlayParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return { played: haptics.play(parsed.kind) };
+    }) as never);
+  }
+  if (geolocation) {
+    // The browser asks the person, naming this site; a page not on screen reads none.
+    bridge.setRequestHandler(LOCATION_READ_METHOD as never, { params: LOCATION_PASS_THROUGH } as never, (async () =>
+      readPosition(geolocation, { visible: () => document.visibilityState === "visible" })) as never);
+  }
+  if (loadImage) {
+    bridge.setRequestHandler(IMAGE_LOAD_METHOD as never, { params: IMAGE_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseLoadParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return loadImage(parsed.url);
+    }) as never);
+  }
   bridge.onmessage = async (params) => {
     const text = (params.content ?? [])
       .map((c) => (c.type === "text" ? c.text : ""))
@@ -437,6 +539,40 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   const win = opts.frame.contentWindow;
   if (!win) throw new Error("the frame has no window yet");
   await bridge.connect(new PostMessageTransport(win, win));
+  const identity = opts.identity;
+  /** The host's own `step_run` as the app's viewer. */
+  const stepRun = async (type: string, config: Record<string, unknown>): Promise<unknown> => {
+    const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
+    const text = (r.content as Array<{ type: string; text?: string }> | undefined)?.find((c) => c.type === "text")?.text;
+    if (r.isError) throw new Error(text || `${type} failed`);
+    if (r.structuredContent !== undefined) return r.structuredContent;
+    try {
+      return text === undefined ? undefined : JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  // A visitor who signed in with this browser's key withdraws through the
+  // host's sheet (plans/browser-workers.md): it reads what they may ask now,
+  // then asks them where it goes. The page's `task/withdraw` and the account
+  // widget's button are the one flow.
+  const onWithdraw = opts.visitor && identity ? opts.handlers.onWithdraw : undefined;
+  const hostWithdraw = onWithdraw
+    ? async (msat?: number): Promise<WithdrawAnswer | null> => {
+        const me = (await stepRun("task/me", {})) as { payout?: { minMsat?: number; maxMsat?: number }; rate?: { perBtc?: Record<string, number> } } | undefined;
+        const maxMsat = typeof me?.payout?.maxMsat === "number" ? me.payout.maxMsat : 0;
+        // Nothing to ask for: a refusal in the step's own form.
+        if (!(maxMsat > 0)) throw new Error("over_balance: nothing can be withdrawn right now");
+        return onWithdraw({
+          ...(msat && msat > 0 ? { msat } : {}),
+          minMsat: typeof me?.payout?.minMsat === "number" ? me.payout.minMsat : 0,
+          maxMsat,
+          ...(me?.rate?.perBtc ? { rate: { perBtc: me.rate.perBtc } } : {}),
+        });
+      }
+    : undefined;
+  /** Is this call the page's own withdrawal, which the host answers? */
+  const hostsWithdrawal = (p: CallParams) => !!hostWithdraw && p.name === "step_run" && (p.arguments as { type?: unknown } | undefined)?.type === "task/withdraw" && signedInWithKey(from);
   // A visitor's page: every call passes through as it is, but a priced
   // launch is paid for here and sent again (./visitor-pay `callPaying`).
   // Set once connected — `connect` sets the plain forwarder — and still
@@ -458,6 +594,16 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
             void bridge.notification({ method: "notifications/progress", params: { progressToken: token, progress: ++beats, message: "waiting for the payment" } }).catch(() => {});
           }, PROGRESS_EVERY_MS);
       try {
+        if (hostsWithdrawal(params as CallParams)) {
+          const said = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) });
+          try {
+            const asked = ((params as CallParams).arguments as { config?: { msat?: unknown } } | undefined)?.config?.msat;
+            const a = await hostWithdraw!(typeof asked === "number" ? asked : undefined);
+            return (a ? { ...said(JSON.stringify(a)), structuredContent: a } : said(WITHDRAW_CANCELLED, true)) as Awaited<ReturnType<NonNullable<typeof bridge.oncalltool>>>;
+          } catch (err) {
+            return said(err instanceof Error ? err.message : String(err), true) as Awaited<ReturnType<NonNullable<typeof bridge.oncalltool>>>;
+          }
+        }
         return (await callPaying(params as CallParams, {
           call: async (p) => (await client.request({ method: "tools/call", params: p }, { signal: extra.mcpReq.signal })) as CallResult,
           purse: w.purse,
@@ -488,7 +634,6 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       }
     };
   }
-  const identity = opts.identity;
   const accountApi: AccountApi | undefined = opts.visitor
     ? {
         async credit() {
@@ -497,22 +642,9 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
           const a = await liveCredit(from ?? API_BASE, credential).catch(() => null);
           return a ? creditOf(a.status, a.body) : null;
         },
-        ...(identity
-          ? {
-              run: async (type: string, config: Record<string, unknown>) => {
-                const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
-                const text = (r.content as Array<{ type: string; text?: string }> | undefined)?.find((c) => c.type === "text")?.text;
-                if (r.isError) throw new Error(text || `${type} failed`);
-                if (r.structuredContent !== undefined) return r.structuredContent;
-                try {
-                  return text === undefined ? undefined : JSON.parse(text);
-                } catch {
-                  return text;
-                }
-              },
-            }
-          : {}),
+        ...(identity ? { run: stepRun } : {}),
         ...(signInFlow ? { signIn: signInFlow } : {}),
+        ...(hostWithdraw ? { withdraw: hostWithdraw } : {}),
       }
     : undefined;
   return {

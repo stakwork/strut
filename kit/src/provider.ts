@@ -1,3 +1,4 @@
+import { networkRetryDelay, retryNetworkOnly } from "./network-error.js";
 import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { StrutClient } from "./client.js";
@@ -6,6 +7,9 @@ import { NO_WALLET, type WalletClient } from "./wallet/client.js";
 import { NO_CHANNELS, type ChannelsClient } from "./channels/client.js";
 import { NO_ACCOUNT, NO_VISITOR, type AccountClient, type VisitorClient } from "./visitor/client.js";
 import { NO_CAMERA, type CameraClient } from "./camera/client.js";
+import { NO_HAPTICS, type HapticsClient } from "./haptics/client.js";
+import { NO_LOCATION, type LocationClient } from "./location/client.js";
+import { NO_IMAGES, type ImageClient } from "./image/client.js";
 
 const ClientContext = createContext<StrutClient | null>(null);
 const HostContext = createContext<StrutHost | null>(null);
@@ -14,15 +18,18 @@ const ChannelsContext = createContext<ChannelsClient>(NO_CHANNELS);
 const VisitorContext = createContext<VisitorClient>(NO_VISITOR);
 const AccountContext = createContext<AccountClient>(NO_ACCOUNT);
 const CameraContext = createContext<CameraClient>(NO_CAMERA);
+const HapticsContext = createContext<HapticsClient>(NO_HAPTICS);
+const LocationContext = createContext<LocationClient>(NO_LOCATION);
+const ImagesContext = createContext<ImageClient>(NO_IMAGES);
 
 /** The query defaults every hook runs under: a step result is deterministic
- *  (no retry), an iframe gets focus events it should not refetch on, and a
+ *  (no retry, but a network failure is retried quietly: see network-error.ts), an iframe gets focus events it should not refetch on, and a
  *  read stays fresh for a few seconds so two components asking for the same
  *  runs make one call. */
 export function createKitQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
-      queries: { retry: false, refetchOnWindowFocus: false, staleTime: 5_000 },
+      queries: { retry: retryNetworkOnly, retryDelay: networkRetryDelay, refetchOnReconnect: true, refetchOnWindowFocus: false, staleTime: 5_000 },
       mutations: { retry: false },
     },
   });
@@ -43,6 +50,12 @@ export interface StrutProviderProps {
   account?: AccountClient;
   /** The host's camera; a page with none gets `NO_CAMERA`. */
   camera?: CameraClient;
+  /** The host's haptics; a page with none gets `NO_HAPTICS`. */
+  haptics?: HapticsClient;
+  /** The host's location; a page with none gets `NO_LOCATION`. */
+  location?: LocationClient;
+  /** The host's pictures; a page with none gets `NO_IMAGES`. */
+  images?: ImageClient;
   queryClient?: QueryClient;
   children?: ReactNode;
 }
@@ -50,7 +63,7 @@ export interface StrutProviderProps {
 /** What an app is mounted under (§2.4): the client, the host and a
  *  react-query client. A host's own page wraps kit components in it with its
  *  own client. */
-export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, queryClient, children }: StrutProviderProps) {
+export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, images, queryClient, children }: StrutProviderProps) {
   const qc = useMemo(() => queryClient ?? createKitQueryClient(), [queryClient]);
   const h = useMemo(() => host ?? createStaticHost(), [host]);
   return createElement(
@@ -65,7 +78,7 @@ export function StrutProvider({ client, host, wallet, channels, visitor, account
         createElement(
           ChannelsContext.Provider,
           { value: channels ?? NO_CHANNELS },
-          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(QueryClientProvider, { client: qc }, children)))),
+          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(ImagesContext.Provider, { value: images ?? NO_IMAGES }, createElement(QueryClientProvider, { client: qc }, children))))))),
         ),
       ),
     ),
@@ -112,4 +125,19 @@ export function useStrutAccount(): AccountClient {
 /** The camera client of the nearest `StrutProvider` — what `useCamera` is over. */
 export function useStrutCamera(): CameraClient {
   return useContext(CameraContext);
+}
+
+/** The haptics client of the nearest `StrutProvider` — what `useHaptics` is over. */
+export function useStrutHaptics(): HapticsClient {
+  return useContext(HapticsContext);
+}
+
+/** The location client of the nearest `StrutProvider` — what `useLocation` is over. */
+export function useStrutLocation(): LocationClient {
+  return useContext(LocationContext);
+}
+
+/** The pictures client of the nearest `StrutProvider` — what `useImages` is over. */
+export function useStrutImages(): ImageClient {
+  return useContext(ImagesContext);
 }

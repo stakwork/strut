@@ -215,6 +215,11 @@ params:
     - graph/graph-get
     - graph/graph-neighbors
     - graph/get-ontology
+    # A NODE TYPE for the domain the person works in (an Airport, a Case),
+    # or more fields on one: what graph/get-ontology lacks. Proposed, like a
+    # page: a type is the whole server's and is never taken back. Its nodes
+    # go in through a workflow's graph/* steps, as any data does.
+    - graph/create-schema
     # A page of this server's knowledge (a Concept), changed or added: the
     # two steps the dream tends the tree with, so a job that records a new
     # kind, or is asked to change a page, does it as a tool call of its own
@@ -292,8 +297,9 @@ params:
   # (someone's code into this strut), package/commit (this server's edits pushed
   # to a repo with a person's credential), remote/buy-credit (this server's
   # sats to another strut), task/set-type (a task type: what workers are
-  # shown and paid) and app/make-public (an app in the public view: what
-  # anyone sees). A host appends its gated writes
+  # shown and paid), app/make-public (an app in the public view: what
+  # anyone sees), a Concept page and graph/create-schema (a node type in
+  # the server's ontology). A host appends its gated writes
   # (`createStrut({ job: { approve } })`).
   approve:
     - package/install
@@ -303,6 +309,7 @@ params:
     - app/make-public
     - knowledge/edit-page
     - knowledge/add-page
+    - graph/create-schema
   # The MECHANICS of a turn: the directory, the checkouts, the reply's
   # fields. How to work — the kinds of work, running a workflow, looking at
   # a site, earlier jobs, when the work is done — is the `Job` page, which

@@ -3,7 +3,7 @@ import type { SellingSurface } from "@strut/kit/folds";
 
 export interface PublicView {
   surface: SellingSurface;
-  missing?: { workflows?: string[] };
+  missing?: { workflows?: string[]; apps?: string[] };
 }
 
 export interface EarningsRow {
@@ -28,6 +28,17 @@ export interface WalletInfo {
 export interface WorkflowChoice {
   name: string;
   description?: string;
+}
+
+/** An app on this server (`selling/apps`). */
+export interface AppChoice {
+  name: string;
+  title: string;
+  description?: string;
+  /** An admin's app: never one to make public. */
+  admin?: true;
+  /** The page anyone opens, once the app is public. */
+  link?: string;
 }
 
 /** The first day of this month, UTC: the rows' "this month". */

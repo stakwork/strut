@@ -46,6 +46,24 @@ const en = {
   declinedIn: (name: string) => `You declined in ${name}.`,
   didNotSignIn: (name: string, why: string) => `${name} did not sign you in (${why}).`,
   pressToConfirm: (name: string) => ` Press Sign in with ${name} to confirm there.`,
+  // No method this browser can do.
+  noSignInHere: "This browser can't sign in here.",
+  signInInPeel: "Sign-in here is with the Peel app.",
+  openInPeel: "Open in Peel",
+
+  // The withdraw sheet (a sign-in with this browser's own key).
+  withdrawTitle: "Withdraw",
+  withdrawUpTo: (sats: string) => `Up to ${sats}`,
+  withdrawTo: "Lightning address or invoice",
+  withdrawToExample: "name@wallet.com",
+  withdrawFee: (sats: string) => `Fee up to ${sats}`,
+  withdrawing: "Withdrawing…",
+  withdrawOver: (sats: string) => `The most you can withdraw now is ${sats}.`,
+  withdrawUnder: (sats: string) => `The least you can withdraw is ${sats}.`,
+  invoiceNoAmount: "This invoice has no amount. Make one with an amount.",
+  invoiceExpired: "This invoice has expired. Make a new one.",
+  notAnAddress: "Not a Lightning address or an invoice.",
+  browserAccount: "Your account is kept in this browser.",
 
   // The camera.
   asksForPhoto: "asks for a photo",
@@ -56,6 +74,9 @@ const en = {
   retake: "Retake",
   usePhoto: "Use photo",
   takePhoto: "Take photo",
+  asksForCode: "asks you to scan a code",
+  scanHint: (what: "barcode" | "qr" | "any"): string => (what === "barcode" ? "Point at the barcode" : what === "qr" ? "Point at the QR code" : "Point at a barcode or QR code"),
+  scanFound: "Found",
 
   // The account widget.
   account: "Account",
@@ -73,9 +94,14 @@ const en = {
   withdrawFailed: "The withdrawal failed.",
   withdrawPending: (wallet?: string) => `On its way to your ${wallet || "Peel"} balance.`,
   withdrawn: (wallet?: string) => `Sent to your ${wallet || "Peel"} balance.`,
+  // The same, to a Lightning wallet of their own.
+  withdrawLightningHint: "To any Lightning wallet.",
+  withdrawPendingLightning: "On its way.",
+  withdrawnLightning: "Sent.",
   // Why there is no Withdraw (account-widget.ts workerOf).
   onTheWay: (sats: string, wallet?: string) =>
     `${sats} on the way to your ${wallet || "Peel"} balance. You can withdraw again once it arrives.`,
+  onTheWayLightning: (sats: string) => `${sats} on the way. You can withdraw again once it arrives.`,
   noAddress: "Sign in with Peel to withdraw: your sign-in gave no Sphinx address to pay.",
   payoutsOff: "Withdrawals are off on this server for now.",
   cannotPay: "This server can't pay out right now.",
@@ -116,6 +142,22 @@ const es: HostWords = {
   declinedIn: (name) => `Lo rechazaste en ${name}.`,
   didNotSignIn: (name, why) => `${name} no inició tu sesión (${why}).`,
   pressToConfirm: (name) => ` Toca Iniciar sesión con ${name} para confirmarlo allí.`,
+  noSignInHere: "Este navegador no puede iniciar sesión aquí.",
+  signInInPeel: "Aquí se inicia sesión con la app Peel.",
+  openInPeel: "Abrir en Peel",
+
+  withdrawTitle: "Retirar",
+  withdrawUpTo: (sats) => `Hasta ${sats}`,
+  withdrawTo: "Dirección Lightning o factura",
+  withdrawToExample: "nombre@billetera.com",
+  withdrawFee: (sats) => `Comisión de hasta ${sats}`,
+  withdrawing: "Retirando…",
+  withdrawOver: (sats) => `Lo máximo que puedes retirar ahora es ${sats}.`,
+  withdrawUnder: (sats) => `Lo mínimo que puedes retirar es ${sats}.`,
+  invoiceNoAmount: "Esta factura no tiene monto. Crea una con monto.",
+  invoiceExpired: "Esta factura venció. Crea una nueva.",
+  notAnAddress: "No es una dirección Lightning ni una factura.",
+  browserAccount: "Tu cuenta se guarda en este navegador.",
 
   asksForPhoto: "pide una foto",
   thePhoto: "La foto",
@@ -125,6 +167,9 @@ const es: HostWords = {
   retake: "Repetir",
   usePhoto: "Usar foto",
   takePhoto: "Tomar foto",
+  asksForCode: "pide escanear un código",
+  scanHint: (what) => (what === "barcode" ? "Apunta al código de barras" : what === "qr" ? "Apunta al código QR" : "Apunta a un código de barras o QR"),
+  scanFound: "Encontrado",
 
   account: "Cuenta",
   openAccount: "Abrir cuenta",
@@ -141,8 +186,12 @@ const es: HostWords = {
   withdrawFailed: "El retiro falló.",
   withdrawPending: (wallet) => `Va en camino a tu saldo de ${wallet || "Peel"}.`,
   withdrawn: (wallet) => `Enviado a tu saldo de ${wallet || "Peel"}.`,
+  withdrawLightningHint: "A cualquier billetera Lightning.",
+  withdrawPendingLightning: "Va en camino.",
+  withdrawnLightning: "Enviado.",
   onTheWay: (sats, wallet) =>
     `Tu retiro de ${sats} va en camino a tu saldo de ${wallet || "Peel"}. Podrás retirar de nuevo cuando llegue.`,
+  onTheWayLightning: (sats) => `Tu retiro de ${sats} va en camino. Podrás retirar de nuevo cuando llegue.`,
   noAddress: "Inicia sesión con Peel para retirar: tu sesión no dio una dirección de Sphinx a la que pagar.",
   payoutsOff: "Los retiros están desactivados en este servidor por ahora.",
   cannotPay: "Este servidor no puede pagar en este momento.",

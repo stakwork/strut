@@ -1,3 +1,4 @@
+import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { compress } from "hono/compress";
@@ -6,7 +7,7 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -37,7 +38,7 @@ import { zodToFields } from "./ai/schemaHelpers.js";
 import { resolveModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
-import { RunController, runLineage } from "./run-control.js";
+import { RunController, runLineage, type RunControl } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { inviteOf, principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
@@ -47,7 +48,8 @@ import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapab
 import { PAYMENTS_FILE } from "./payments/settings.js";
 import { createPayments, type Payments } from "./payments/wallet.js";
 import type { LightningCapability } from "./payments/lightning.js";
-import type { RateSource } from "./payments/rate.js";
+import { usdForMsat, type RateSource } from "./payments/rate.js";
+import { TASK_LIST_MAX } from "./tasks/task-store.js";
 import { walletRoutes } from "./payments/wallet-routes.js";
 import { earningsRoutes } from "./payments/earnings-routes.js";
 import { taskRoutes } from "./tasks/routes.js";
@@ -62,14 +64,15 @@ import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
 import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
 import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
-import { createPayouts, walletBalanceMsat } from "./payments/payouts.js";
+import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type PayoutTo } from "./payments/payouts.js";
+import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
 import type { Payer } from "./payments/payer.js";
-import { ledgerPath, openLedger, priceOf, type LedgerStore } from "./payments/ledger.js";
+import { ledgerPath, openLedger, priceOf, usdToMicros, type LedgerStore } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { taskAppProblem } from "./tasks/answer-schema.js";
 import { createTaskTypes } from "./tasks/set-type.js";
@@ -230,7 +233,7 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
@@ -245,6 +248,8 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
+import { createJourneys } from "./journeys/runner.js";
+import { seedJourneyWorkflows } from "./journeys/seed.js";
 import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
@@ -254,7 +259,7 @@ import { seedMediaWorkflows } from "./media-seed.js";
 import { HOME_POSTS, homeSyncRole, homeSyncRoutes, seedHomeSyncWorkflow, type HomeSyncRole } from "./home-sync.js";
 import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } from "./voice.js";
 import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
-import { brandProblem, brandStyles, normalizeBrand, readBrand, writeBrand } from "./brand.js";
+import { brandProblem, brandStyles, brandStylesFor, normalizeBrand, readBrand, writeBrand } from "./brand.js";
 import { PUBLIC_PATH, PUBLIC_POST, PUBLIC_REQUESTS_PER_MINUTE, publicRoutes } from "./public-routes.js";
 import { DEFAULT_TRUSTED_PROXIES, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
 /** How long `GET /llms.txt` keeps a page it built, per base URL. */
@@ -450,8 +455,11 @@ export interface StrutOptions<TServices = unknown> {
    *  is set from `LIGHTNING_*` at boot or `PUT /earnings/wallet`, kept in
    *  `payments.json`; a host's own `services.lightning` wins over both.
    *  `payer`: the host's own payer (src/payments/payer.ts), in place of one
-   *  built from the wallet's pay credential — what Withdraw pays through. */
-  payments?: { rate?: RateSource; payer?: Payer };
+   *  built from the wallet's pay credential — what Withdraw pays through.
+   *  `http`: what a worker's Lightning address is asked for its invoice
+   *  through (plans/browser-workers.md), in place of the guarded fetch that
+   *  reaches no private address — a test's own. */
+  payments?: { rate?: RateSource; payer?: Payer; http?: HttpCapability };
   /** A strut that BUYS (plans/paid-runs.md §10, src/remote.ts): `http`, the
    *  capability the `remote/*` steps reach a seller through, in place of
    *  the guarded one (src/guarded-http.ts) — a test's in-process seller.
@@ -660,6 +668,9 @@ export interface StrutOptions<TServices = unknown> {
    *  (src/browser/seed.ts: browser-capture, browser-explore, browser-watch),
    *  seeded at boot by content hash like `job`. `false` seeds none. */
   browserWorkflows?: false;
+  /** The `journeys` workflow strut ships beside `app/journey`
+   *  (src/journeys/seed.ts), seeded at boot by content hash. `false` seeds it not. */
+  journeyWorkflows?: false;
   /** The `private-ask` workflow strut ships beside the privacy/* steps
    *  (src/privacy/seed.ts), seeded at boot by content hash. `false` seeds none. */
   privacyWorkflows?: false;
@@ -780,6 +791,28 @@ export const DEFAULT_RESUME_MAX_LOG_BYTES = 64 * 1024 * 1024;
  *  mtime only when it is older than `since` by more than this. */
 const LOG_MTIME_SLACK_MS = 2_000;
 
+/** `<dataDir>/stopped.json`: written by `markCleanStop` as a process stops
+ *  on purpose (a SIGTERM), taken — removed — by the next one as it is
+ *  constructed, before any run can start. So it is there only when the
+ *  LAST process stopped cleanly: one that crashes later leaves none behind,
+ *  and the boot after it counts its resumes again (§5.3). */
+const CLEAN_STOP_FILE = "stopped.json";
+
+/** Take the clean-stop marker: true when the process before stopped
+ *  cleanly. A marker that cannot be removed counts as a crash: left in
+ *  place it would mark every later boot clean. */
+function takeCleanStop(dataDir: string): boolean {
+  const file = join(dataDir, CLEAN_STOP_FILE);
+  if (!existsSync(file)) return false;
+  try {
+    rmSync(file, { force: true });
+    return true;
+  } catch (err) {
+    console.warn(`[auto-resume] could not remove ${file}; counting the last stop as a crash:`, err);
+    return false;
+  }
+}
+
 export interface AutoResumeOptions {
   /** Ignore cut-off runs whose last event is older than this. Default 7 days. */
   maxAgeMs?: number;
@@ -797,6 +830,12 @@ export interface AutoResumeOptions {
    *  was last written before it (`RunStore.logWrittenAt`) is passed over
    *  unread, summary and all. */
   since?: number;
+  /** The process before STOPPED CLEANLY (`markCleanStop`, on a SIGTERM), so
+   *  what it cut off was a planned restart, not a crash: each resume is
+   *  marked `planned` on its `run.resumed`, which the `maxResumes` guard
+   *  does not count. The boot scan passes it when `<dataDir>/stopped.json`
+   *  was there. */
+  planned?: boolean;
 }
 
 /** One line of the boot-time chat auto-resume report (`autoResumeStaleChats`). */
@@ -1031,6 +1070,13 @@ export interface Strut<TServices = unknown> {
 
   /** Stop the server started by `listen()` (no-op otherwise). */
   close: () => Promise<void>;
+
+  /** Call as the process stops ON PURPOSE (its SIGTERM: an update, a
+   *  backup), before it exits: the next boot resumes the runs this cut off
+   *  as a planned restart (`run.resumed { planned }`), which the crash-loop
+   *  guard does not count (RUN_CONTROL_SPEC §5.3). A host that never calls
+   *  it has every restart counted as a crash. */
+  markCleanStop: () => void;
 
   /** Parked runs (src/park.ts, plans/human-steps.md §2): a SOURCE — what a
    *  step parks on with `ctx.park("<prefix>:<id>")` — registers under its
@@ -1992,17 +2038,44 @@ export async function createStrut<TServices = unknown>(
     const payer = owner ? undefined : await standingPayer(workflow);
     launchDetached(await workspace.getWorkflow(workflow), { runId, input }, payer ? { principal: payer } : undefined);
   };
+  /** A public run really ended: charged, then let go (src/public-runs.ts).
+   *  First, a task of it still open is closed (plans/visitor-tasks.md §4):
+   *  the charge is the pay its `human` steps returned, so an answer that
+   *  came after it would be paid by nobody. Only a run that failed or was
+   *  cancelled has one. */
+  const endPublicRun = async (workflow: string, runId: string): Promise<void> => {
+    await tasks.cancelRun(workflow, runId).catch((err) => console.error(`[public-runs] closing the open tasks of ${workflow}/${runId} failed:`, err));
+    await publicRuns.ended(workflow, runId);
+  };
+  /** The public run `control` is a step of, when its launcher paid for it:
+   *  the run itself, never one it started (those have no entry of their own
+   *  in src/public-runs.ts, so they ask nobody). */
+  const paidPublicRun = (control: RunControl | undefined): RunController | undefined => {
+    const own = runLineage(control)[0];
+    return own && publicRuns.paid(own.workflow, own.runId) ? own : undefined;
+  };
   const tasks = createTasks({
     open: () => (store instanceof MemoryRunStore ? Promise.resolve(memoryTaskStores()) : openTaskStores({ dataDir })),
     exists: () => !(store instanceof MemoryRunStore) && existsSync(tasksPath(dataDir)),
     // A run that may not ask a person (plans/human-steps.md §3): the trees
     // that never spend credit bought here either — a stranger's public run,
     // a run a peer launched with no person's credential, the runs either
-    // started. A task is work someone is paid for.
+    // started. A task is work someone is paid for. The one exception is a
+    // public run its launcher PAID for (plans/visitor-tasks.md §3): it asks
+    // out of what it set aside, which `funds` holds its tasks' pay to.
     refusal: (control) =>
-      runLineage(control).some((c) => noRemoteSpend.has(c))
-        ? "a stranger's public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3)"
+      runLineage(control).some((c) => noRemoteSpend.has(c)) && !paidPublicRun(control)
+        ? "a stranger's free public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3, plans/visitor-tasks.md §3)"
         : undefined,
+    funds: {
+      paid: (control) => !!paidPublicRun(control),
+      fund: async (control, usd) => {
+        const run = paidPublicRun(control);
+        if (!run) return "this run set nothing aside to pay a person with";
+        const funded = await publicRuns.fund(run.workflow, run.runId, usdToMicros(usd));
+        return funded.ok ? undefined : funded.why;
+      },
+    },
     // `task/file` (plans/human-steps.md §5.5): one of a task's files, read
     // where its run's files are, as `run/files` reads a run's — a test
     // instance's from its test's copy, through the same `fileResult`, so a
@@ -2136,6 +2209,7 @@ export async function createStrut<TServices = unknown>(
           file: hostTasks.file.bind(hostTasks),
           me: hostTasks.me.bind(hostTasks),
           ...(typeof hostTasks.history === "function" ? { history: hostTasks.history.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.openFor === "function" ? { openFor: hostTasks.openFor.bind(hostTasks) } : {}),
           ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
         })
       : undefined;
@@ -2160,9 +2234,26 @@ export async function createStrut<TServices = unknown>(
   // ledger, so a restart charges it; memory where the run store is.
   const publicRunsMax = opts.publicRuns?.maxInFlight ?? publicRunsMaxFromEnv(bootEnv()["STRUT_PUBLIC_RUNS_MAX"]);
   if (!Number.isInteger(publicRunsMax) || publicRunsMax < 1) throw new Error(`publicRuns.maxInFlight must be a whole number of runs, 1 or more — got ${publicRunsMax}`);
+  /** The pay of a run's answered tasks that no `human` step returned as its
+   *  cost (plans/visitor-tasks.md §4), in dollars at the rate now: the run
+   *  ended before its wake replayed them (a cancel right after an answer),
+   *  or the rate could not be read when one returned. */
+  const unreturnedPayUsd = async (workflow: string, runId: string): Promise<number> => {
+    const answered = await tasks.capability.list({ workflow, runId, status: "settled", limit: TASK_LIST_MAX });
+    if (!answered.length) return 0;
+    const counted = new Set<string>();
+    for (const e of await store.getRunEvents(workflow, runId)) if (e.type === "step.end" && (e.cost ?? 0) > 0) counted.add(e.path);
+    let msat = 0;
+    for (const t of answered) {
+      if (counted.has(t.path)) continue;
+      for (const l of t.leases) if (l.status === "submitted") msat += l.payMsat ?? 0;
+    }
+    return msat ? usdForMsat(msat, await payments.rate.read()) : 0;
+  };
   const publicRuns = createPublicRuns({
     ledger,
     store,
+    unreturned: unreturnedPayUsd,
     ...(store instanceof MemoryRunStore ? {} : { file: publicRunsPath(dataDir) }),
     maxInFlight: publicRunsMax,
     // A priced run whose entry was lost is charged at its item's price now.
@@ -2449,6 +2540,9 @@ export async function createStrut<TServices = unknown>(
   /** When this process started — what the NEXT boot's scan reads back as
    *  the previous start (`boot.json`, §5.3). */
   const bootedAt = Date.now();
+  /** The process before this one stopped cleanly (`stopped.json`, taken
+   *  now): the boot scan marks what it resumes `planned`. */
+  const afterCleanStop = takeCleanStop(dataDir);
   const autoResumeChats = enableChat && autoResumeOn(!(chatStore instanceof MemoryChatStore));
   const chatMaxSteps =
     opts.chatMaxSteps ?? Number(bootEnv()["STRUT_CHAT_MAX_STEPS"] ?? 100);
@@ -2508,6 +2602,21 @@ export async function createStrut<TServices = unknown>(
       ...(graph ? { graph } : {}),
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
+  // app's journeys on a throwaway copy of this server, in its browser.
+  (services as Record<string, unknown>)["journeys"] ??= createJourneys({
+    source: {
+      workspace,
+      apps,
+      registry: () => registry,
+      request: (path, init = {}) => sendInProcess(new Request(`http://localhost${path}`, init)),
+      ...(opts.kit ? { kit: opts.kit } : {}),
+      webDist,
+    },
+    browser: () => playwrightOf((services as Record<string, unknown>)["browser"]),
+    dataDir,
+    modelAccess: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
+  });
   /** A package's Workers app, published by its install
    *  (src/apps/workers-app.ts): with no database of its own yet, it takes
    *  strut/workers' database and viewers' state before its migrations run,
@@ -2775,6 +2884,12 @@ export async function createStrut<TServices = unknown>(
     for (const w of await seedBrowserWorkflows(workspace)) {
       if (w.changed) console.log(`[browser] seeded workflow: ${w.name} @ ${w.version}`);
     }
+  }
+
+  // `journeys` (src/journeys/seed.ts): "run the tests", seeded the same way.
+  if (opts.journeyWorkflows !== false) {
+    const w = await seedJourneyWorkflows(workspace);
+    if (w?.changed) console.log(`[journeys] seeded workflow: ${w.name} @ ${w.version}`);
   }
 
   // `private-ask` (src/privacy/seed.ts), seeded like the browser workflows.
@@ -3197,6 +3312,10 @@ export async function createStrut<TServices = unknown>(
    *  gets a credential (src/visitors.ts). */
   const VISITOR_OPEN_READ = /^\/visitors(?:\/challenge|\/lnurl)?$/;
   const VISITOR_SESSION_PATH = "/visitors/session";
+  /** A worker with no Sphinx address withdraws (plans/browser-workers.md):
+   *  open as the sign-in is, since the visitor's session and their key's
+   *  signature are what it checks. */
+  const VISITOR_WITHDRAW_PATH = "/visitors/withdraw";
   /** Peel's link (plans/people-and-hosts.md §2.1): open to anyone, since a
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
@@ -3209,7 +3328,7 @@ export async function createStrut<TServices = unknown>(
     // preflight for them.
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
-      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
     // door while the turn lasts, and nothing else.
@@ -3526,6 +3645,42 @@ export async function createStrut<TServices = unknown>(
       },
       201,
     );
+  });
+
+  // Export a workflow and, recursively, every workflow its subflow steps
+  // name, as one bundle (src/workflow-bundle.ts).
+  app.get("/workflows/:name/export", async (c) => {
+    try {
+      return c.json(await exportBundle(workspace, c.req.param("name")));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+    }
+  });
+
+  // Import a bundle: `mode` "skip" (default) leaves a name already here
+  // alone; "version" publishes it as the next version. One result per workflow.
+  app.post("/workflows/import", async (c) => {
+    const body = await c.req.json<{ bundle?: unknown; mode?: string }>();
+    let bundle;
+    try {
+      bundle = parseBundle(body.bundle);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+    const actor = await resolveActor(c);
+    const opts = httpPublishOptions("ui", actor);
+    const results = await importBundle(
+      {
+        getWorkflowMetadata: (n) => workspace.getWorkflowMetadata(n),
+        getWorkflowSource: (n, v) => workspace.getWorkflowSource(n, v),
+        publishWorkflow: (n, v, y, d, cat) => workspace.publishWorkflow(n, v, y, d, cat, undefined, opts),
+      },
+      bundle,
+      body.mode === "version" ? "version" : "skip",
+    );
+    for (const r of results) if (r.status === "created") await adoptWorkflow(r.name, actor);
+    await rebuildRegistry();
+    return c.json({ results });
   });
 
   app.get("/workflows/:name", async (c) => {
@@ -3880,7 +4035,7 @@ export async function createStrut<TServices = unknown>(
   };
 
   /** Relaunch a prepared durable resume under its ORIGINAL runId (§5). */
-  const launchDurableResume = (p: PreparedResume, how: { woken?: boolean } = {}) => {
+  const launchDurableResume = (p: PreparedResume, how: { woken?: boolean; planned?: boolean } = {}) => {
     launchDetached(
       p.flow,
       {
@@ -3898,6 +4053,7 @@ export async function createStrut<TServices = unknown>(
         journal: p.journal,
         resume: true,
         ...(how.woken ? { woken: true } : {}),
+        ...(how.planned ? { planned: true } : {}),
         ...(p.version ? { version: p.version } : {}),
         ...(p.changed ? { resumeChanged: p.changed } : {}),
         ...(p.runStart.automation ? { origin: "schedule" as const, automation: p.runStart.automation } : {}),
@@ -3977,7 +4133,7 @@ export async function createStrut<TServices = unknown>(
       ...(typeof session === "string" ? { session } : {}),
     }));
     if (url) postRunCallback(url, name, res, Date.now() - durationMs, start?.job, start?.startedBy, wake);
-    if (start?.origin === "public") await publicRuns.ended(name, runId);
+    if (start?.origin === "public") await endPublicRun(name, runId);
     return url;
   };
 
@@ -4055,9 +4211,11 @@ export async function createStrut<TServices = unknown>(
         report(name, runId, "skipped", `last event ${Math.round(ageMs / 3_600_000)}h ago exceeds the ${Math.round(maxAgeMs / 3_600_000)}h age cap`);
         return "seen";
       }
-      // Durable resumes only: an unpause of a live run (`live`) is no
-      // restart, nor is the wake of a parked one (`woken`, src/park.ts).
-      const resumes = events.filter((e) => e.type === "run.resumed" && !e.live && !e.woken).length;
+      // Durable resumes after a crash only: an unpause of a live run
+      // (`live`) is no restart, nor is the wake of a parked one (`woken`,
+      // src/park.ts), nor a resume after a clean stop (`planned`): a run
+      // that lives through many updates and backups is not crash-looping.
+      const resumes = events.filter((e) => e.type === "run.resumed" && !e.live && !e.woken && !e.planned).length;
       if (resumes >= maxResumes) {
         report(name, runId, "skipped", `already resumed ${resumes} times (cap ${maxResumes}) — a step may be crashing the server; resume by hand`);
         return "seen";
@@ -4068,12 +4226,12 @@ export async function createStrut<TServices = unknown>(
         return "seen";
       }
       if (controllers.has(`${name}/${runId}`)) return "seen";
-      launchDurableResume(prepared);
+      launchDurableResume(prepared, o.planned ? { planned: true } : {});
       report(
         name,
         runId,
         "resumed",
-        `replaying ${Object.keys(prepared.journal).length} journaled step(s)${prepared.version ? ` against version ${prepared.version}` : ""}${prepared.callback ? `; run.end goes to ${callbackOrigin(prepared.callback.url)}` : ""}`,
+        `replaying ${Object.keys(prepared.journal).length} journaled step(s)${prepared.version ? ` against version ${prepared.version}` : ""}${prepared.callback ? `; run.end goes to ${callbackOrigin(prepared.callback.url)}` : ""}${o.planned ? "; after a clean stop, not counted as a crash" : ""}`,
       );
       return "seen";
     };
@@ -4177,6 +4335,11 @@ export async function createStrut<TServices = unknown>(
       // finalizes as `run.cancelled`, boot-time auto-resume must know this
       // run was being cancelled, not cut off (§5.3).
       await appendControlEvent(name, runId, "run.cancelling");
+      // Wake any live conversation watcher (`conversation/get { wait }`) so the
+      // UI sees `status: "cancelling"` immediately.
+      for (const [id, runs] of liveSessions) {
+        if (runs.has(runId)) await conversations.touch(id).catch(() => {});
+      }
       return { ok: true, runId, state: controller.state, status: 202 };
     }
     if (action === "pause") {
@@ -4759,6 +4922,7 @@ export async function createStrut<TServices = unknown>(
       ...(view.manifest.description ? { description: view.manifest.description } : {}),
       ...(view.manifest.icon ? { icon: view.manifest.icon } : {}),
       ...(view.manifest.permissions?.length ? { permissions: view.manifest.permissions } : {}),
+      ...(view.manifest.csp?.resourceDomains?.length ? { resourceDomains: view.manifest.csp.resourceDomains } : {}),
       // The wallet it asks for, as its build recorded it: a visitor's page
       // in a native host's web view is offered the person's wallet on it
       // (plans/app-payments.md §11 R8).
@@ -4832,7 +4996,7 @@ export async function createStrut<TServices = unknown>(
     fileHeaders: (path) => artifactHeaders(path),
     documentHeaders: (path) => artifactHeaders(path, true),
     serverName,
-    brandStyles: async () => brandStyles(await readBrand(dataDir)),
+    brandStyles: async (appName?: string) => brandStylesFor(await readBrand(dataDir), appName),
     liveStatus,
     apps: {
       info: publicAppInfo,
@@ -5010,7 +5174,7 @@ export async function createStrut<TServices = unknown>(
     stepSources: () => stepSources,
     app: async (name, version) => {
       const view = await apps.get(name, version).catch(() => null);
-      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
+      return view ? { version: view.version, title: view.manifest.title, ...(view.versions[view.version]?.summary ? { summary: view.versions[view.version]!.summary! } : {}), ...(view.manifest.account?.style === "none" ? { noAccount: true as const } : {}), grants: { workflows: view.manifest.grants.workflows, steps: view.manifest.grants.steps } } : null;
     },
     walk: (roots) => publicSurface.walk(roots),
   };
@@ -5077,10 +5241,13 @@ export async function createStrut<TServices = unknown>(
     // The box's Workers app says so (`workers: true`): what strut's UI opens
     // a waiting task in (src/apps/workers-app.ts). An admin's, so listed to
     // full scope alone. Without one, Tasks (`strut/tasks`, the workers' page)
-    // is left out of the list: a box with no workforce has no use for it. It
-    // is still seeded and served as before; the list alone leaves it out.
+    // is left out of the list unless a task type names it: a box with no
+    // workforce has no use for it. It is still seeded and served as before;
+    // the list alone leaves it out. (A journey's throwaway strut has task
+    // types and no Workers app: src/journeys/copy.ts.)
     const box = await workersApp().catch(() => null);
-    const listed = (await apps.list()).filter((a) => box || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
+    const tasksUsed = !!box || (await (hostTasks ?? tasks.capability).types().catch(() => [])).some((t) => t.app === TASKS_APP);
+    const listed = (await apps.list()).filter((a) => tasksUsed || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });
@@ -5608,6 +5775,79 @@ export async function createStrut<TServices = unknown>(
   app.delete(VISITOR_SESSION_PATH, (c) => {
     c.header("set-cookie", visitorSessionCookie(undefined, 0, isSecureRequest(c)));
     return c.body(null, 204);
+  });
+
+  // A WORKER WITH NO SPHINX ADDRESS WITHDRAWS (plans/browser-workers.md,
+  // ruled 2026-12-03). A sign-in with the browser's own key carries no
+  // address, so its HOST PAGE asks the worker where the money goes — an
+  // invoice, or a Lightning address and an amount — and posts it here, signed
+  // by that key over a fresh challenge (`payoutMessage`). Never the app's
+  // page: its frame reaches only the app door, where `task/withdraw` still
+  // takes an amount and nothing else (plans/human-steps.md §8.2). The
+  // session says who; the signature says the holder of their key asked for
+  // this destination, so a stolen token moves no money. Then the task
+  // service's own `withdraw`, as the step's: counted, checked, reserved, sent.
+  const payoutHttp: HttpCapability = opts.payments?.http ?? strangerHttp({ timeoutMs: LIGHTNING_ADDRESS_TIMEOUT_MS });
+  app.post(VISITOR_WITHDRAW_PATH, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    c.header("cache-control", "no-store");
+    const session = visitorOf(c);
+    if (!session?.actor) return c.json({ error: "unauthorized: sign in first (POST /visitors/session)" }, 401);
+    const actor = session.actor;
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse((await c.req.text()) || "{}") as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "the body is JSON: { challenge, key, sig, invoice }, or { challenge, key, sig, address, msat }" }, 400);
+    }
+    const refuse = (error: string) => c.json({ error: `unauthorized: ${error}` }, 401);
+    const refused = (err: PayoutError) => c.json({ error: err.message, code: err.code, ...err.detail }, err.code === "bad_request" || err.code === "bad_invoice" ? 400 : 409);
+    const challenge = typeof body["challenge"] === "string" ? body["challenge"] : "";
+    const key = fromHex(body["key"]);
+    const sig = fromHex(body["sig"]);
+    if (!key || !sig) return c.json({ error: "key and sig are hex: this browser's public key (SEC1) and its signature (r ‖ s)" }, 400);
+    const invoice = typeof body["invoice"] === "string" && body["invoice"].trim() ? body["invoice"] : undefined;
+    const address = invoice === undefined && typeof body["address"] === "string" ? body["address"] : undefined;
+    const msat = body["msat"];
+    if (invoice === undefined && address === undefined) return c.json({ error: "bad_request: send an invoice, or a Lightning address (name@wallet.com) and msat", code: "bad_request" }, 400);
+    if (address !== undefined && !parseLightningAddress(address)) return c.json({ error: "bad_address: that is not a Lightning address: one looks like name@wallet.com", code: "bad_address" }, 400);
+    if (address !== undefined && (typeof msat !== "number" || !Number.isSafeInteger(msat) || msat <= 0)) {
+      return c.json({ error: "bad_request: msat, what you receive, is a whole number of msat above 0", code: "bad_request" }, 400);
+    }
+    if (!browserKeyOf(actor)) return refused(new PayoutError("no_address", "only a sign-in with this browser's own key withdraws here: sign in with Peel (your Sphinx account) to withdraw"));
+    const claims = readVisitorChallenge(challenge);
+    if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
+    if (claims.host !== requestHost(c)) return refuse(`this challenge was for ${claims.host}`);
+    // Signed over exactly what the page sent: the destination is the key
+    // holder's, whoever carries the session.
+    const message = payoutMessage(challenge, invoice !== undefined ? { invoice } : { address: address!, msat: msat as number });
+    const signer = await VERIFIERS["ecdsa-p256"]!(new TextEncoder().encode(message), key, sig);
+    if (!signer || signer !== actor) return refuse("the signature is not your sign-in key's over this challenge and destination");
+    if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    if (!workerTasks?.withdraw) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
+    try {
+      let to: PayoutTo;
+      if (invoice !== undefined) to = { invoice };
+      else {
+        // Before a stranger's server is asked: withdrawing is open to this
+        // worker, and the amount is one they may ask now.
+        const payout = (await workerTasks.me(actor, {})).payout;
+        if (!payout?.on) return refused(new PayoutError(payout?.why === "off" ? "payouts_off" : "no_pay_credential", payout?.why === "off" ? "withdrawing is turned off on this server" : "this server cannot pay out now"));
+        if ((msat as number) < payout.minMsat) return refused(new PayoutError("below_minimum", `the least one withdrawal may ask is ${payout.minMsat / 1000} sats`, { maxMsat: payout.maxMsat }));
+        if ((msat as number) > payout.maxMsat) {
+          return refused(payout.out ? new PayoutError("payout_out", "your last withdrawal is still on its way: one at a time", { out: payout.out }) : new PayoutError("over_balance", `that is more than you may withdraw now (at most ${payout.maxMsat / 1000} sats)`, { maxMsat: payout.maxMsat }));
+        }
+        const got = await invoiceFromLightningAddress(payoutHttp, address!, msat as number);
+        to = { invoice: got.invoice, to: got.address };
+      }
+      return c.json(await workerTasks.withdraw(actor, to));
+    } catch (err) {
+      if (err instanceof PayoutError) return refused(err);
+      if (err instanceof LightningAddressError) return c.json({ error: `bad_address: ${err.message}`, code: "bad_address" }, 400);
+      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, 409);
+      throw err;
+    }
   });
 
   // LNURL-auth's callback (LUD-04): the WALLET, on a phone, signs `k1` with
@@ -7344,6 +7584,13 @@ export async function createStrut<TServices = unknown>(
       stepFor: (type) => mcpStepDef(type, mcpRegistry),
       notify: (job, update) => ((services as Record<string, unknown>)["jobs"] as JobsCapability | undefined)?.notify?.(job, update),
       changed: proposalChanged,
+      // A decision wakes the conversation it was made in — its own turn's
+      // card or a job's it started (`threadOf`) — so the assistant goes on
+      // without the person saying it was decided (src/wake.ts).
+      decided: (p) => {
+        const thread = threadOf(p);
+        if (thread) void wakes.jobEnded(thread, proposalEnd(p)).catch((err) => console.error(`[wake] proposal ${p.id}:`, err));
+      },
     });
   ownProposals.decide = decide;
 
@@ -7756,7 +8003,7 @@ export async function createStrut<TServices = unknown>(
     // A person's take-back of an earning in its hold (§8.1), a verdict on
     // an answer (§9.6) and the tests (§7.1): the service's, never a
     // capability's. None with a host's own store.
-    ...(hostTasks ? {} : { takeBack: tasks.takeBack, review: tasks.review, reviewGroup: tasks.reviewGroup, setGroupStatus: tasks.setGroupStatus, tests: tasks.tests }),
+    ...(hostTasks ? {} : { takeBack: tasks.takeBack, review: tasks.review, reviewGroup: tasks.reviewGroup, adjust: tasks.adjust, setGroupStatus: tasks.setGroupStatus, tests: tasks.tests }),
     // Withdraw's settings and payouts (§8.2): the payer's, whatever task
     // store the routes hold.
     payouts,
@@ -8116,7 +8363,8 @@ export async function createStrut<TServices = unknown>(
   // Every credential reads it; the gate keeps the write to full scope.
   app.get("/brand", async (c) => {
     const brand = await readBrand(dataDir);
-    return c.json({ brand, styles: brandStyles(brand) });
+    const appName = c.req.query("app") || undefined;
+    return c.json({ brand, styles: brandStylesFor(brand, appName) });
   });
   app.put("/brand", async (c) => {
     const body: unknown = await c.req.json().catch(() => undefined);
@@ -8855,6 +9103,9 @@ export async function createStrut<TServices = unknown>(
       /** A durable resume that WAKES a parked run (src/park.ts): recorded
        *  on `run.resumed` as `woken`. */
       woken?: boolean;
+      /** Boot's resume after a clean stop: recorded on `run.resumed` as
+       *  `planned` (§5.3). */
+      planned?: boolean;
     },
   ): string {
     const runId = body.runId ?? generateRunId();
@@ -8987,6 +9238,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.resume ? { resume: true } : {}),
         ...(extra?.resumeChanged ? { resumeChanged: extra.resumeChanged } : {}),
         ...(extra?.woken ? { woken: true } : {}),
+        ...(extra?.planned ? { planned: true } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}),
         ...(extra?.origin === "peer" && extra.peerPerson ? { peerPerson: true } : {}),
         ...(extra?.origin === "host" && extra.host ? { host: extra.host } : {}),
@@ -9033,11 +9285,16 @@ export async function createStrut<TServices = unknown>(
       )
       .then(async (res) => {
         // A PARKED run is not over (src/park.ts): nothing is charged, woken
-        // or posted until it really ends, after the wake that resumes it.
-        if (res.status === "waiting") return res;
+        // or posted until it really ends, after the wake that resumes it. A
+        // public one holds no slot in flight while it waits
+        // (plans/visitor-tasks.md §4).
+        if (res.status === "waiting") {
+          if (isPublic) publicRuns.parked(flow.name, runId);
+          return res;
+        }
         // A public run is charged when it ends (src/public-runs.ts): its
         // cost into the ledger's `daily`, which the daily cap reads.
-        if (isPublic) await publicRuns.ended(flow.name, runId);
+        if (isPublic) await endPublicRun(flow.name, runId);
         return res;
       })
       .then(async (res) => {
@@ -9302,9 +9559,10 @@ export async function createStrut<TServices = unknown>(
       if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
       if (start.origin === "app") return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
-      else if (start.wake && !start.wake.peer) {
+      else if (start.wake && !start.wake.peer && start.wake.job) {
+        // A job's run (a decision's mark names the job that proposed it).
         const woke = start.wake;
-        const run = (await readJobRecord(jobRoot(dataDir, woke.job)).catch(() => null))?.runs?.find((r) => r.runId === woke.runId);
+        const run = (await readJobRecord(jobRoot(dataDir, start.wake.job)).catch(() => null))?.runs?.find((r) => r.runId === woke.runId);
         at = run ? { workflow: run.workflow, runId: run.runId } : undefined;
       } else at = undefined;
     }
@@ -12227,6 +12485,18 @@ export async function createStrut<TServices = unknown>(
   let nodeFilesSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSwept: Promise<void> | undefined;
 
+  /** Record that this process is stopping on purpose (`stopped.json`, read
+   *  by the next boot: its resumes are `planned`, not crashes). Sync: a
+   *  stopping process exits within seconds. */
+  function markCleanStop(): void {
+    try {
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, CLEAN_STOP_FILE), JSON.stringify({ stoppedAt: new Date().toISOString() }) + "\n");
+    } catch (err) {
+      console.warn(`[auto-resume] could not record the clean stop in ${dataDir}:`, err);
+    }
+  }
+
   async function close(): Promise<void> {
     parking.close();
     await serveBooted;
@@ -12321,7 +12591,7 @@ export async function createStrut<TServices = unknown>(
     } catch {
       // never written, or unreadable: newest only
     }
-    await autoResumeStaleRuns({ ...(since !== undefined ? { since } : {}), ...autoResumeOpts });
+    await autoResumeStaleRuns({ ...(since !== undefined ? { since } : {}), ...(afterCleanStop ? { planned: true } : {}), ...autoResumeOpts });
     // The wakes a dead process left: after the scan, so a wake turn it
     // resumed is live and waited on (src/wake.ts).
     await wakes.reconcile().catch((err) => console.error(`[wake] boot reconcile failed:`, err));
@@ -12503,6 +12773,7 @@ export async function createStrut<TServices = unknown>(
     verifier,
     listen,
     close,
+    markCleanStop,
     parking: { register: (prefix, source) => parking.register(prefix, source) },
   };
 }

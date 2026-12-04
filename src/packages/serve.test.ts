@@ -108,8 +108,8 @@ describe("serve.yaml", () => {
     assert.deepEqual(plan.surface.visitors, { signIn: ["key", "nostr"], visitorKey: "domain", limits: { writesPerDay: 500 } });
     const quiet = planServe(parseServeFile("app: game\nvisitorKey: root\n"), info).surface;
     assert.equal(quiet.visitors, undefined, "no signIn: strut's default, unwritten");
-    assert.deepEqual(signInOf(quiet), ["sphinx"], "the default: a visitor's Sphinx account");
-    assert.deepEqual(planServe(parseServeFile("app: game\nvisitorKey: domain\n"), info).surface.visitors, { signIn: ["sphinx"], visitorKey: "domain" });
+    assert.deepEqual(signInOf(quiet), ["sphinx", "key"], "the default: a visitor's Sphinx account, or the browser's key");
+    assert.deepEqual(planServe(parseServeFile("app: game\nvisitorKey: domain\n"), info).surface.visitors, { signIn: ["sphinx", "key"], visitorKey: "domain" });
     assert.deepEqual(planServe(parseServeFile("app: game\nsignIn: []\n"), info).surface.visitors, { signIn: [] }, "signIn: [] is no sign-in");
     assert.deepEqual(signInOf(planServe(parseServeFile("app: game\nsignIn: []\n"), info).surface), []);
     assert.deepEqual(planServe(parseServeFile("app: game\nsignIn: [key]\nvisitorKey: root\n"), info).surface.visitors, { signIn: ["key"] });

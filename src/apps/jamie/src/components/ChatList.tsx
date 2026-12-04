@@ -12,7 +12,7 @@
 // folded at the end (plans/jamie-app.md §2.3): every conversation on this
 // server, whoever's, each with whose it is, searched with the rest; one
 // that is not theirs opens as a reader.
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
 import { useHost } from "@strut/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -23,11 +23,9 @@ import { prHoverItems, prIconColor, prPill, prSummaryState, type PrStatus } from
 import type { ConversationJob, ConversationListItem, ConversationPr } from "../lib/types";
 import { PAGE, useConversationList, useUpdateConversation } from "../hooks";
 import { useViewer } from "../viewer";
-import { IconButton, Notice, Pill, errorText } from "./bits";
+import { IconButton, Notice, Pill, RenameInput, errorText } from "./bits";
 import { usePullRequestStatuses } from "./PullRequestCard";
 import { useShareChat } from "./Share";
-
-const TITLE_MAX = 200;
 
 export interface ChatListProps {
   active: string | null;
@@ -479,47 +477,5 @@ function Jobs({
         </button>
       )}
     </div>
-  );
-}
-
-/** Enter or blur saves, Escape cancels, a blank title cancels. */
-function RenameInput({ initial, onDone }: { initial: string; onDone: (title: string | null) => void }) {
-  const [value, setValue] = useState(initial);
-  const done = useRef(false);
-  const ref = useRef<HTMLInputElement>(null);
-  // On the next frame: the menu that chose Rename is closing in this one.
-  useEffect(() => {
-    const f = requestAnimationFrame(() => {
-      ref.current?.focus();
-      ref.current?.select();
-    });
-    return () => cancelAnimationFrame(f);
-  }, []);
-  const finish = (save: boolean) => {
-    if (done.current) return;
-    done.current = true;
-    const t = value.trim();
-    onDone(save && t ? t.slice(0, TITLE_MAX) : null);
-  };
-  return (
-    <input
-      ref={ref}
-      aria-label="Chat title"
-      value={value}
-      maxLength={TITLE_MAX}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={() => finish(true)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          finish(true);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          finish(false);
-        }
-        e.stopPropagation();
-      }}
-      className="relative z-10 min-w-0 flex-1 rounded border bg-background px-1 text-sm outline-none focus:ring-1 focus:ring-ring"
-    />
   );
 }
