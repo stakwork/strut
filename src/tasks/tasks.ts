@@ -396,6 +396,9 @@ export interface TaskTypeInput {
    *  letting their time run out (`TaskType.retake`); never one they
    *  answered. Left out, it keeps what the type had, as `starter` does. */
   retake?: boolean;
+  /** Its workers pick their task from a list (`TaskType.pick`). Never with
+   *  `tests`. Left out, it keeps what the type had, as `starter` does. */
+  pick?: boolean;
   /** What one accepted answer earns, in sats to the msat (§8.1), at most
    *  `PAY_SATS_MAX`; absent or 0: unpaid. */
   paySats?: number;
@@ -496,6 +499,17 @@ export interface WorkerTask {
   /** True when this task is an unpaid, repeatable practice test. Never set
    *  for hidden check tests or real tasks. */
   practice?: true;
+}
+
+/** One task a worker may pick (`task/list`): what it asks, as `task/next`
+ *  would show it, and what an answer would earn were it taken now. */
+export interface OpenTask {
+  /** The task's id: `task/next { task }` takes it. */
+  task: string;
+  type: string;
+  show: unknown;
+  /** The type's pay now, msat; 0: unpaid. Locked when the task is taken. */
+  payMsat: number;
 }
 
 /** Feedback returned on `task/submit` for a practice test. */
@@ -802,6 +816,8 @@ export interface WorkerActivity {
 
 /** How many of a worker's leases `recent` lists. */
 export const RECENT_LEASES = 50;
+/** The most tasks `task/list` answers. */
+export const OPEN_TASKS_MAX = 100;
 
 /** p50 and p90 of `xs` by nearest rank; undefined for none. */
 export function percentiles(xs: readonly number[]): Percentiles | undefined {
@@ -858,8 +874,18 @@ export interface TasksCapability {
    *  `wait` (seconds, at most `NEXT_WAIT_MAX_S`) holds that long for a task
    *  to appear before answering `{ none: true }`; it counts as one call.
    *  `invite`: the token the worker's invite link opened `app` with
-   *  (§5.8): first, it gives them the app's invite-only types. */
-  next(actor: string, o?: { type?: string; app?: string; wait?: number; invite?: string; address?: string; practice?: boolean }): Promise<WorkerTask | { none: true }>;
+   *  (§5.8): first, it gives them the app's invite-only types.
+   *  `task`: the one task they picked from `openFor`, of a type saved `pick` —
+   *  leased to them under every check above, or `{ none: true }` at once
+   *  when it is no longer theirs to take (answered, taken, gone); holding
+   *  another task is `lease_held`. */
+  next(actor: string, o?: { type?: string; app?: string; wait?: number; invite?: string; address?: string; practice?: boolean; task?: string }): Promise<WorkerTask | { none: true }>;
+  /** The tasks the worker may pick from: every open task they could take
+   *  (whatever they hold now) of the types `app` draws that are saved
+   *  `pick` — or of the one `type` — in the order `next` hands them out, at
+   *  most `OPEN_TASKS_MAX` (`more` when there are others). A type they hold,
+   *  or an open one they may enter; nothing is entered or taken. */
+  openFor(actor: string, o?: { app?: string; type?: string; address?: string }): Promise<{ tasks: OpenTask[]; more?: true }>;
   /** Answers the lease: `answer` in the type's answer schema, and the
    *  files its `attachments` rule takes (§5.6) — `[{ name, mediaType?,
    *  data }]`, the chat's shape and caps — saved in the task's run before
@@ -1037,6 +1063,8 @@ export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "s
   withdraw?(actor: string, o: PayoutTo): Promise<PayoutAnswer>;
   /** Strut's own store's; a host's may have none (`task/history` answers no items). */
   history?: TasksCapability["history"];
+  /** Strut's own store's; a host's may have none (`task/list` answers no tasks). */
+  openFor?: TasksCapability["openFor"];
   /** Strut's own store's; a host's may have none (`task/group-submit` refuses). */
   groupSubmit?: TasksCapability["groupSubmit"];
 };
@@ -1308,13 +1336,20 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
   };
   /** One try at a task: the lease, or the types the worker may take now. */
-  const attempt = async (actor: string, o: { type?: string; app?: string; invite?: string; address?: string; practice?: boolean }): Promise<{ got?: WorkerTask; types: string[] }> => {
-    const seen = await worker(actor, o.address);
+  const attempt = async (actor: string, ask: { type?: string; app?: string; invite?: string; address?: string; practice?: boolean; task?: string }): Promise<{ got?: WorkerTask; types: string[] }> => {
+    const seen = await worker(actor, ask.address);
     const s = seen.s;
     if (seen.w.status === "suspended" || seen.w.status === "banned") mayWork(seen.w);
     // §5.8: an invite's link gives its worker the app's invite-only types.
-    const invited = await enterInvite(s, seen.w, o.app, o.invite);
+    const invited = await enterInvite(s, seen.w, ask.app, ask.invite);
     const kinds = new Map((await s.tasks.types()).map((t) => [t.name, t]));
+    // A task picked from `openFor`: of a type whose workers pick, and from here
+    // on an ask for that type, so every check below holds for it.
+    const picked = ask.task === undefined ? undefined : await s.tasks.task(ask.task);
+    if (ask.task !== undefined && (!picked || !kinds.get(picked.type)?.pick || (ask.type !== undefined && ask.type !== picked.type))) {
+      throw new TaskError("unknown_task", `no task ${ask.task} to pick here: a worker picks only a task of a type saved pick`);
+    }
+    const o = picked ? { ...ask, type: picked.type } : ask;
     // Ruling 9: the open types this ask reaches, never held, are entered now.
     const reach = [...kinds.values()].filter((k) => (o.app === undefined || k.app === o.app) && (o.type === undefined || k.name === o.type));
     const { w, closed } = await enter(s, invited, reach);
@@ -1333,7 +1368,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     const at = now();
     const live = await s.tasks.heldBy(actor, at);
     if (live) {
-      if (types.includes(live.type)) return { got: await workerTask(s, live), types };
+      if (picked ? live.task === picked.id : types.includes(live.type)) return { got: await workerTask(s, live), types };
       throw new TaskError("lease_held", `you hold a task of type ${live.type}; answer or skip it first`);
     }
     // Explicit practice request: unpaid, repeatable, excluded from limits,
@@ -1381,8 +1416,10 @@ export function createTasks(deps: TasksDeps): TasksService {
           if (got) return { got: await workerTask(s, got), types };
         }
       }
-      const taken = await s.tasks.take({ worker: actor, types: openFree, id: randomId(), now: at });
+      const taken = await s.tasks.take({ worker: actor, types: openFree, id: randomId(), now: at, ...(picked ? { task: picked.id } : {}) });
       if (taken) return { got: await workerTask(s, taken), types };
+      // The one they picked or nothing: never a task a standing type makes.
+      if (picked) return { types };
       // §5.7: nothing a run made is waiting for them, so a standing type
       // they may take makes its task now — a test in its place at the
       // type's rate, as for any task.
@@ -1402,7 +1439,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
     // Another call of the same worker may have taken one meanwhile.
     const raced = await s.tasks.heldBy(actor, at);
-    return raced && types.includes(raced.type) ? { got: await workerTask(s, raced), types } : { types };
+    return raced && (picked ? raced.task === picked.id : types.includes(raced.type)) ? { got: await workerTask(s, raced), types } : { types };
   };
   /** The types among `kinds` that `actor` may not be handed a task of now,
    *  each with why: its `perWorkerDay` done today (UTC), or its budget too
@@ -2056,8 +2093,9 @@ export function createTasks(deps: TasksDeps): TasksService {
         if (handed) wakeFor(handed.type, handed.tried);
         const left = deadline - Date.now();
         // A worker with nothing to take waits too: a page that asks again
-        // the moment it hears "none" would never stop asking.
-        if (left <= 0) return { none: true };
+        // the moment it hears "none" would never stop asking. A task they
+        // picked is theirs now or not at all.
+        if (left <= 0 || o.task !== undefined) return { none: true };
         const woke = await new Promise<Wake | null | "timeout">((resolve) => {
           const timer = setTimeout(() => {
             unwait(waiter);
@@ -2313,6 +2351,24 @@ export function createTasks(deps: TasksDeps): TasksService {
       return { actor: w.actor, status: w.status, completedTasks, types, ...(holding ? { holding } : {}), balance, ...(pendingMsat > 0 ? { pendingMsat } : {}), ...(payout ? { payout } : {}), ...(xp ? { xp } : {}) };
     },
 
+    async openFor(actor, o = {}) {
+      count(actor);
+      const { s, w } = await worker(actor, o.address);
+      if (w.status === "suspended" || w.status === "banned") mayWork(w);
+      const held = new Set(liveGrants(w));
+      const known = new Set(w.grants.map((g) => g.type));
+      // The types `next` would reach: held, or open and never entered (ruling 9).
+      const kinds = (await s.tasks.types()).filter(
+        (k) => k.pick && k.enabled && drawnBy(k, o) && (o.type === undefined || k.name === o.type) && (held.has(k.name) || (k.open && !known.has(k.name))),
+      );
+      const open = await s.tasks.openFor({ worker: w.actor, types: kinds.map((k) => k.name), now: now(), limit: OPEN_TASKS_MAX + 1 });
+      const pay = new Map(kinds.map((k) => [k.name, payMsatOf(k) ?? 0]));
+      return {
+        tasks: open.slice(0, OPEN_TASKS_MAX).map((t) => ({ task: t.id, type: t.type, show: t.show, payMsat: pay.get(t.type) ?? 0 })),
+        ...(open.length > OPEN_TASKS_MAX ? { more: true as const } : {}),
+      };
+    },
+
     async history(actor, o = {}) {
       count(actor);
       if (o.group !== undefined && typeof o.group !== "string") throw new TaskError("bad_request", "group is a group's name");
@@ -2458,6 +2514,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const open = input.open ?? true;
       if (input.starter !== undefined && typeof input.starter !== "boolean") throw new TaskError("bad_request", "starter is true or false");
       if (input.retake !== undefined && typeof input.retake !== "boolean") throw new TaskError("bad_request", "retake is true or false");
+      if (input.pick !== undefined && typeof input.pick !== "boolean") throw new TaskError("bad_request", "pick is true or false");
       const paySats = payOk(input.paySats);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
@@ -2477,6 +2534,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       const starter = input.starter ?? existed?.starter ?? false;
       if (starter && open) throw new TaskError("bad_request", "a starter type is given with every invite, so it is invite-only: save it with open false");
       const retake = input.retake ?? existed?.retake ?? false;
+      const pick = input.pick ?? existed?.pick ?? false;
+      if (pick && tests) throw new TaskError("bad_request", "a task type whose workers pick their task (pick) has no tests: a test is served in place of a task, and a list would show which tasks are not tests");
       const changedBy = by ?? existed?.changedBy;
       // Ruling 12: whether a paid open type qualifies newcomers is the
       // admin's; nothing here refuses one for want of tests.
@@ -2492,6 +2551,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         open,
         ...(starter ? { starter } : {}),
         ...(retake ? { retake } : {}),
+        ...(pick ? { pick } : {}),
         ...(paySats ? { paySats } : {}),
         holdHours,
         ...(payOn === "ok" ? { payOn } : {}),
@@ -3351,7 +3411,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     },
     capability: frozen,
     human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus }),
-    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, history: frozen.history, groupSubmit: frozen.groupSubmit, withdraw }),
+    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
       listeners.add(listener);

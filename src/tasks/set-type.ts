@@ -138,6 +138,12 @@ export const typeChangeInput = z.object({
     .describe(
       "true: a worker may be handed one of its tasks AGAIN after they passed on it or let their time on it run out: work a person looks at, puts down and comes back to (an errand that takes hours). Never a task they already answered. Leave it out for work where what one worker gives up should go to someone else for good, which is the default; false turns it off.",
     ),
+  pick: z
+    .boolean()
+    .optional()
+    .describe(
+      "true: its workers PICK their task. A worker's page lists every open task of it they could take, with what each asks (task/list), and takes the one they choose (task/next { task }): a board of errands, each different. Only for a type with no tests. Leave it out for work where a worker is handed the next task and sees no other, which is the default; false turns it off.",
+    ),
   paySats: z
     .number()
     .min(0)
@@ -292,7 +298,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -311,6 +317,7 @@ export function mergeType(
   const enabled = change.enabled ?? existing?.enabled;
   const starter = change.starter ?? existing?.starter;
   const retake = change.retake ?? existing?.retake;
+  const pick = change.pick ?? existing?.pick;
   // A starter type is invite-only: turned on with `open` left out, it is saved closed.
   const open = change.open ?? (change.starter === true ? false : existing?.open);
   const paySats = change.paySats ?? existing?.paySats;
@@ -329,6 +336,7 @@ export function mergeType(
   if (open !== undefined) out.open = open;
   if (starter !== undefined) out.starter = starter;
   if (retake !== undefined) out.retake = retake;
+  if (pick !== undefined) out.pick = pick;
   if (paySats !== undefined) out.paySats = paySats;
   if (holdHours !== undefined) out.holdHours = holdHours;
   // When it pays is whole: given, it replaces; null is as answered.
@@ -434,6 +442,7 @@ interface Planned {
   open: boolean;
   starter?: true;
   retake?: true;
+  pick?: true;
   paySats: number;
   holdHours: number;
   payOn?: "ok";
@@ -461,6 +470,7 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   open: t.open ?? true,
   ...(t.starter ? { starter: true as const } : {}),
   ...(t.retake ? { retake: true as const } : {}),
+  ...(t.pick ? { pick: true as const } : {}),
   paySats: t.paySats ?? 0,
   holdHours: t.holdHours,
   ...(t.payOn === "ok" ? { payOn: "ok" as const } : {}),
@@ -514,6 +524,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       open: merged.open ?? true,
       ...(merged.starter ? { starter: true as const } : {}),
       ...(merged.retake ? { retake: true as const } : {}),
+      ...(merged.pick ? { pick: true as const } : {}),
       paySats: pay,
       holdHours: merged.holdHours ?? DEFAULT_HOLD_HOURS,
       ...(merged.payOn === "ok" ? { payOn: "ok" as const } : {}),
@@ -751,6 +762,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (before.open !== after.open) line("who takes it", whoWords(before.open), whoWords(after.open));
     if (!!before.starter !== !!after.starter) changes.push(after.starter ? "given with every invite" : "no longer given with every invite");
     if (!!before.retake !== !!after.retake) changes.push(after.retake ? "a worker may take a task again after passing on it" : "a task a worker passed on is no longer theirs again");
+    if (!!before.pick !== !!after.pick) changes.push(after.pick ? "workers see its open tasks and pick one" : "workers are handed the next task, with no list to pick from");
     if (before.paySats !== after.paySats) line("pay", money(before.paySats), money(after.paySats));
     if (before.holdHours !== after.holdHours) line("hold", holdText(before.holdHours), holdText(after.holdHours));
     if ((before.payOn ?? "answer") !== (after.payOn ?? "answer")) line("paid", payOnWords(before.payOn), payOnWords(after.payOn));

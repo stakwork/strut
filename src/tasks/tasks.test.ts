@@ -10,6 +10,7 @@ import {
   createTasks,
   memoryTaskStores,
   openTaskStores,
+  OPEN_TASKS_MAX,
   RECENT_LEASES,
   tasksPath,
   TaskError,
@@ -396,6 +397,93 @@ for (const impl of impls) {
       // Turned on afterwards, what she passed on before is hers to take again.
       await tasks().setType("pet-match", { ...TYPE, retake: true }, "staff");
       assert.deepEqual((await take("ann")).show, { i: 0 });
+    });
+
+    it("a pick type: a worker lists the open tasks they could take and takes the one they choose, under take's guard", async () => {
+      const [a, b, c] = await setup({ n: 3 });
+      const PICK = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, pick: true, paySats: 5 };
+      assert.equal((await tasks().setType("pet-match", PICK, "staff")).pick, true);
+      const list = async (actor: string, o?: { type?: string; app?: string }) => (await tasks().openFor(actor, o)).tasks.map((t) => (t.show as { i: number }).i);
+
+      assert.deepEqual(await tasks().openFor("ann"), {
+        tasks: [a, b, c].map((t, i) => ({ task: t.id, type: "pet-match", show: { i }, payMsat: 5000 })),
+      });
+      assert.deepEqual(await list("ann", { app: "another" }), [], "only the types the asking app draws");
+      assert.deepEqual(await list("carl"), [], "invite-only: nothing for a worker without it");
+
+      // Ann picks the newest, not the one `next` would hand her.
+      const got = await tasks().next("ann", { task: c.id });
+      assert.ok(!("none" in got));
+      assert.deepEqual([got.show, got.payMsat], [{ i: 2 }, 5000]);
+      assert.deepEqual((await tasks().task(c.id))!.leases.map((x) => [x.worker, x.status]), [["ann", "open"]]);
+      // The list is what she could take were she holding nothing; the one in a hand is nobody's to pick.
+      assert.deepEqual(await list("ann"), [0, 1]);
+      assert.deepEqual(await list("bob"), [0, 1]);
+
+      // One task in hand: her own comes back, another is refused.
+      assert.equal(((await tasks().next("ann", { task: c.id })) as WorkerTask).lease, got.lease);
+      await assert.rejects(tasks().next("ann", { task: a.id }), refused("lease_held"));
+      // Taken by another: none at once, however long the ask would wait.
+      const began = Date.now();
+      assert.deepEqual(await tasks().next("bob", { task: c.id, wait: 5 }), { none: true });
+      assert.ok(Date.now() - began < 2_000, "a picked task is never waited for");
+
+      // Every check of a take holds: a grant, the app, a real task of a pick type.
+      await assert.rejects(tasks().next("carl", { task: a.id }), refused("not_active", /no task types yet/));
+      await assert.rejects(tasks().next("bob", { task: a.id, app: "another" }), refused("wrong_app"));
+      await assert.rejects(tasks().next("bob", { task: "nope" }), refused("unknown_task"));
+      await assert.rejects(tasks().next("bob", { task: a.id, type: "other" }), refused("unknown_task"));
+
+      // Answered, it is no longer hers to list or pick; the rest are.
+      assert.deepEqual(await tasks().submit("ann", { lease: got.lease, answer: [1, 2, 3, 4] }), { ok: true });
+      assert.deepEqual(await tasks().next("ann", { task: c.id }), { none: true });
+      assert.deepEqual(await list("ann"), [0, 1]);
+      // Passed on, a task leaves her list for good (no `retake`) and stays on Bob's.
+      const second = (await tasks().next("ann", { task: b.id })) as WorkerTask;
+      await tasks().skip("ann", { lease: second.lease });
+      assert.deepEqual(await list("ann"), [0]);
+      assert.deepEqual(await list("bob"), [0, 1]);
+      assert.deepEqual(await tasks().next("ann", { task: b.id }), { none: true });
+
+      // A suspended worker reads nothing.
+      await tasks().setWorker("bob", { status: "suspended" }, "staff");
+      await assert.rejects(tasks().openFor("bob"), refused("not_active"));
+    });
+
+    it("pick with retake: a task a worker gave back is on their list again, after the ones they never had", async () => {
+      const [a] = await setup({ n: 2, workers: ["ann"] });
+      await tasks().setType("pet-match", { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, pick: true, retake: true }, "staff");
+      const l = (await tasks().next("ann", { task: a.id })) as WorkerTask;
+      await tasks().skip("ann", { lease: l.lease });
+      assert.deepEqual((await tasks().openFor("ann")).tasks.map((t) => t.show), [{ i: 1 }, { i: 0 }]);
+      assert.deepEqual(((await tasks().next("ann", { task: a.id })) as WorkerTask).show, { i: 0 }, "and hers to pick again");
+    });
+
+    it("pick: kept by a save that leaves it out, turned off by false, never with tests; without it nothing is listed or picked", async () => {
+      const [a] = await setup({ workers: ["ann"] });
+      const TYPE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false };
+      assert.deepEqual(await tasks().openFor("ann"), { tasks: [] }, "a type not saved pick lists nothing");
+      await assert.rejects(tasks().next("ann", { task: a.id }), refused("unknown_task", /saved pick/));
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, pick: true }, "staff")).pick, true);
+      assert.equal((await tasks().setType("pet-match", TYPE, "staff")).pick, true, "a page that does not know the setting never clears it");
+      await assert.rejects(tasks().setType("pet-match", { ...TYPE, pick: "yes" as unknown as boolean }, "staff"), refused("bad_request", /pick is true or false/));
+      await assert.rejects(tasks().setType("pet-match", { ...TYPE, tests: { qualify: 0 } }, "staff"), refused("bad_request", /has no tests/));
+      assert.equal((await tasks().openFor("ann")).tasks.length, 1);
+      assert.equal((await tasks().setType("pet-match", { ...TYPE, pick: false }, "staff")).pick, undefined);
+      assert.deepEqual(await tasks().openFor("ann"), { tasks: [] });
+    });
+
+    it("an open pick type: a newcomer reads its tasks before entering, and their first pick enters them", async () => {
+      await tasks().setType("errand", { app: "workers", answer: BOX, pick: true }, "staff");
+      const made = [];
+      for (let i = 0; i < OPEN_TASKS_MAX + 1; i++) made.push((await tasks().ensure({ type: "errand", workflow: "post", runId: `r${i}`, path: "post/ask", show: { i }, files: [] })).task);
+      const read = await tasks().openFor("zed", { type: "errand" });
+      assert.equal(read.tasks.length, OPEN_TASKS_MAX);
+      assert.equal(read.more, true, "more than a page lists");
+      assert.deepEqual([(await tasks().me("zed")).status, (await tasks().worker("zed"))?.grants.length], ["new", 0], "reading enters nothing");
+      const got = await tasks().next("zed", { task: made[7]!.id });
+      assert.deepEqual((got as WorkerTask).show, { i: 7 });
+      assert.equal((await tasks().me("zed")).status, "active");
     });
 
     it("history: skips never crowd an answer out of the newest", async () => {

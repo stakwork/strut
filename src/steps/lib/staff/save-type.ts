@@ -15,6 +15,7 @@ const input = z.object({
   open: z.boolean().optional(),
   starter: z.boolean().optional(),
   retake: z.boolean().optional(),
+  pick: z.boolean().optional(),
   paySats: z.number().optional(),
   holdHours: z.number().optional(),
   payOn: z.enum(["answer", "ok"]).nullable().optional(),

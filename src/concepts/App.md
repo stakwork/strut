@@ -649,7 +649,9 @@ for it themselves. It is three things a person here makes once:
 
 - a TASK TYPE the workers answer (its form, its pay, its check), saved
   `retake: true` when the work takes a while, so a worker who puts a task
-  down can pick it up again;
+  down can pick it up again, and `pick: true` when each task is different,
+  so a worker's page lists the open ones (`useOpenTasks`) and takes the
+  one they choose (`useTask(type, { task })`);
 - a workflow anyone may RUN, PRICED and with a per-run cap, whose `human`
   steps make the tasks: its `input:` is what the visitor fills in, and one
   number field of it is the visitor's BUDGET in dollars, named on its
