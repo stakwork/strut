@@ -29,6 +29,7 @@ export default defineStep({
     "After you change its workflows, steps, apps or Concept pages, save what changed, in the person's terms. " +
     "It covers every edit not yet committed and a call replaces it, so read it first (leave `message` out; the answer also lists what changed here) and keep what is still true. " +
     "A package installed here and not opened as a repo keeps the message too, for its first Commit once moved (package/move-to-repo); the answer's `next` says so. " +
+    "A FOLLOWED one (a subscription keeps it up to date) is refused: a change to it is a code change in the repository it follows. " +
     "Nothing is pushed.",
   input,
   output: z.any(),
@@ -40,6 +41,8 @@ export default defineStep({
     // first Commit once it is moved to a repo, and the answer says so.
     const here = repo ? undefined : await packages.installed?.(cfg.package);
     if (!repo && !here) throw new Error(`package_repo_not_open: ${notOpened(cfg.package, undefined)}`);
+    // A followed package is never moved to a repo: no message waits for one.
+    if (here?.door === "distro") throw new Error(`package_distro_owned: ${notOpened(cfg.package, here)}`);
     const changed = (repo ? repo.forked : here!.edited).map((i) => i.name);
     const next = repo ? {} : { next: notOpened(cfg.package, here) };
     if (cfg.message === undefined) return { package: cfg.package, message: (repo ? repo.message : here!.message) ?? null, changed, ...next };

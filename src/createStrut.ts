@@ -185,7 +185,7 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, listInstalledPackages, withMissingSecrets } from "./packages/installed.js";
+import { holdsItsOwn, listInstalledPackages, withMissingSecrets, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
@@ -2605,6 +2605,9 @@ export async function createStrut<TServices = unknown>(
       // Whether an app's package is opened here as a repository: what
       // `origin` says of it (the repos are built further down).
       repoOf: (pkg) => repos.get(pkg),
+      // Whether a subscription keeps its package up to date, and from where:
+      // one read serves a listing's apps, which ask at once.
+      followedOf: (pkg) => (followedRead ??= followedPackages().finally(() => (followedRead = undefined))).then((m) => m.get(pkg)),
       // Each new version's one-line summary, by a small model (src/apps/summary.ts).
       summarize: llmSummarizer({ ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) }),
       // An app's declared graph types are registered here, on Neo4j.
@@ -6457,7 +6460,25 @@ export async function createStrut<TServices = unknown>(
   });
   packages.repos = repos;
   reposForSources = repos;
-  packageOrigins = async () => originResolver((await listInstalledPackages(packageDeps)).map((p) => p.package), await repos.records().catch(() => []), strutRepository());
+  /** The packages a subscription installed here (the distro door), each
+   *  with the `git+` ref it follows — a bundle part's own; none for a
+   *  catalog's. A change to one is a code change in that repository, never
+   *  an edit here (the `Packages` page). */
+  let followedRead: Promise<Map<string, { ref?: string }>> | undefined;
+  const followedPackages = async (installed?: InstalledPackage[]): Promise<Map<string, { ref?: string }>> => {
+    const distro = (installed ?? (await listInstalledPackages(packageDeps))).filter((p) => p.door === "distro");
+    if (!distro.length) return new Map();
+    const refs = new Map<string, string>();
+    // A bundle lists every part's packages under its own ref too: its parts come after, and win.
+    for (const s of await subscriptions.list().catch(() => [])) {
+      for (const x of [s, ...(s.parts ?? [])]) if (x.ref?.startsWith("git+")) for (const p of x.packages) refs.set(p.package, x.ref);
+    }
+    return new Map(distro.map((p) => [p.package, refs.has(p.package) ? { ref: refs.get(p.package)! } : {}]));
+  };
+  packageOrigins = async () => {
+    const installed = await listInstalledPackages(packageDeps);
+    return originResolver(installed.map((p) => p.package), await repos.records().catch(() => []), strutRepository(), await followedPackages(installed));
+  };
   // An OPEN repo's prefix takes new names (src/workspace.ts `OpenPackages`):
   // the author adds a workflow, step or app to the package from any door,
   // and the next Commit writes it. Every other installed package keeps the
@@ -6634,26 +6655,33 @@ export async function createStrut<TServices = unknown>(
   // A package installed here and not opened as a repo: what package/commit,
   // package/commit-message and package/move-to-repo say of it.
   packagesBag["installed"] ??= async (pkg: string) => {
-    const p = (await listInstalledPackages(packageDeps)).find((x) => x.package === pkg);
+    const installed = await listInstalledPackages(packageDeps);
+    const p = installed.find((x) => x.package === pkg);
     if (!p) return undefined;
     const message = await repos.pendingMessage(pkg);
+    const follows = p.door === "distro" ? (await followedPackages(installed)).get(pkg)?.ref : undefined;
     return {
       ...(p.door ? { door: p.door } : {}),
       ...(p.version ? { version: p.version } : {}),
       ...(p.source ? { source: p.source.ref } : {}),
+      ...(follows ? { follows } : {}),
       edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
       ...(message ? { message } : {}),
     };
   };
   // `package/recent`'s read (Recent Work's `Recent Packages`): the fold, each
-  // package with its repo when it is opened here.
+  // package with its repo when it is opened here, and the `git+` ref it
+  // follows when a subscription keeps it up to date.
   packagesBag["list"] ??= async () => {
     const opened = new Map((await repos.records().catch(() => [])).map((r) => [r.package, r.url]));
-    return (await listInstalledPackages(packageDeps)).map((p) => ({
+    const installed = await listInstalledPackages(packageDeps);
+    const followed = await followedPackages(installed);
+    return installed.map((p) => ({
       package: p.package,
       ...(p.version ? { version: p.version } : {}),
       ...(p.door ? { door: p.door } : {}),
       ...(p.source ? { source: p.source.ref } : {}),
+      ...(followed.get(p.package)?.ref ? { follows: followed.get(p.package)!.ref } : {}),
       edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
       ...(opened.get(p.package) ? { repo: opened.get(p.package) } : {}),
     }));

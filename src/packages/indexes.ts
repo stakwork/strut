@@ -252,12 +252,13 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   repo?(pkg: string): Promise<{ url: string; branch: string; path?: string; commit: string; forkOf?: string; forked: Array<{ kind: string; name: string }>; message?: string } | undefined>;
   /** A package installed here (not opened as a repo, or opened): its door,
    *  where it came from, the items edited here, and the commit message saved
-   *  for those edits while it is not opened (`saveMessage`). */
-  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+   *  for those edits while it is not opened (`saveMessage`). `follows`: the
+   *  `git+` ref a subscription keeps it up to date from (door `distro`). */
+  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; follows?: string; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
   /** Every package installed or opened here (`GET /packages`' fold): its
    *  door, where it came from, what is edited here, and the repository it is
-   *  opened from (package/recent). */
-  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; edited: Array<{ kind: string; name: string }>; repo?: string }>>;
+   *  opened from or the `git+` ref it is followed from (package/recent). */
+  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; edited: Array<{ kind: string; name: string }>; repo?: string }>>;
   /** `package/move-to-repo`'s door (src/packages/repos.ts `adopt`): moves an
    *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
    *  of that step for this very package and repository. */

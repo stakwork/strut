@@ -134,7 +134,10 @@ Packages, an item's line saying `package …` or `repo …, opened here`,
 `GET /packages`): it is changed on this server, in place, even when the
 person names its repository or says *fork*. Start it as kind `Workflow
 Builder` with "follow the Packages page" in the brief, and never with
-that repository in `repos`. An app whose line says `strut's
+that repository in `repos`. A package FOLLOWED here (`package …,
+followed from <address>`) is the other way: a change to it is a code
+change in that repository, which this server takes when the branch it
+follows moves. An app whose line says `strut's
 own, from …` goes the other way when that repository is one of the
 person's: a change to it is a code change there. When it is not, it is
 a build of a copy under another name. Several
