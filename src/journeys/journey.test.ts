@@ -58,6 +58,7 @@ steps:
   - as: ghost
   - fill: { value: x }
   - open
+  - ai: the button that starts
 `;
     try {
       parseJourney(bad, "bad");
@@ -65,7 +66,7 @@ steps:
     } catch (err) {
       assert.ok(err instanceof JourneyError);
       const all = err.problems.join("\n");
-      for (const want of [/step 1: unknown verb "teleport"/, /step 2: tap:/, /step 3: shoot:/, /step 4: a step is ONE verb/, /step 5: no persona "ghost"/, /step 6: fill: .*names its field/, /step 7: "open" needs an argument/, /as: no persona "nobody"/]) {
+      for (const want of [/step 1: unknown verb "teleport"/, /step 8: unknown verb "ai"/, /step 2: tap:/, /step 3: shoot:/, /step 4: a step is ONE verb/, /step 5: no persona "ghost"/, /step 6: fill: .*names its field/, /step 7: "open" needs an argument/, /as: no persona "nobody"/]) {
         assert.match(all, want);
       }
     }

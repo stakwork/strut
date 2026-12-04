@@ -146,7 +146,11 @@ export async function openCopy(
     for (const app of closure.apps) {
       const dir = join(root, "apps", app.name);
       await mkdir(dirname(dir), { recursive: true });
-      await cp(app.from, dir, { recursive: true, filter: (f) => !/(^|\/)(node_modules|\.state|\.usage|data\.db.*)$/.test(f) });
+      // Not its `journeys/`: the runner reads them where they are, and
+      // a journey naming an app the copy has not published yet would fail
+      // this build (app/build checks journey files).
+      const tests = join(app.from, "journeys");
+      await cp(app.from, dir, { recursive: true, filter: (f) => f !== tests && !/(^|\/)(node_modules|\.state|\.usage|data\.db.*)$/.test(f) });
       const published = await copy.apps.publish(dir, app.name, { surface: "person", actor: admin, source: "seed" });
       if (!published.ok) throw new Error(`journey copy: ${app.name} did not build: ${published.errors.join("; ")}`);
     }

@@ -10,7 +10,8 @@
  * closure is read for absolute paths that reach this machine's disk (the
  * path, or its folder, exists) outside the system's own folders. Any one
  * found refuses the journey, naming each step and path: a journey never
- * runs half-safe. Code that is only READ may stay where it is: a path to a
+ * runs half-safe. A file straight in a temp folder (`/tmp/out.jpg`) is a
+ * run's scratch, not data a step keeps, and does not count. Code that is only READ may stay where it is: a path to a
  * script (`.py`, `.js`, `.sh`, …) is allowed, and the script itself is read
  * the same way, one level deep, since it is what would open the data.
  */
@@ -42,6 +43,10 @@ export class LiveDataError extends Error {
 /** Folders of the system itself, never a step's data. */
 const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/proc", "/sys", "/dev", "/opt", "/nix", "/snap", "/System", "/Library", "/Applications"];
 
+/** Temp folders: a file straight in one is scratch, never data a step keeps.
+ *  A folder made inside one (`/tmp/books/ledger.db`) still counts. */
+const SCRATCH = ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"];
+
 /** A path that is code to run, read where it is. */
 const CODE = /\.(py|js|mjs|cjs|ts|mts|cts|sh|bash|zsh|rb|pl|php|lua|r|jl)$/i;
 
@@ -66,6 +71,7 @@ async function exists(p: string): Promise<boolean> {
  *  system's folders: it exists, or its folder does (a file not made yet). */
 async function reachesDisk(p: string): Promise<boolean> {
   if (SYSTEM.some((s) => p === s || p.startsWith(`${s}/`))) return false;
+  if (SCRATCH.includes(p) || SCRATCH.includes(dirname(p))) return false;
   if (await exists(p)) return true;
   const parent = dirname(p);
   return parent !== "/" && (await exists(parent));

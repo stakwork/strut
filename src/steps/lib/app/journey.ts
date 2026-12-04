@@ -18,9 +18,9 @@ export default defineStep({
   description:
     "PLAY an app's journeys — the YAML files in its `journeys/` (a one-line `claim` and the steps a person takes) — each on a THROWAWAY copy of this strut (the apps it opens, their workflows, the journey's seeded task types, test personas, a fake camera and wallet; nothing live is touched), in strut's own app host, as app/look opens an app. " +
     "`journey` runs one (its file's name), else all of them; `version` a published version, `path` an app directory not yet published. " +
-    "`mode`: `free` (default) — deterministic, the apps' model calls answered from the last full run's recording, `judge` steps not judged; `full` — the apps' real AI, `judge` and `ai` steps ask a model (a few cents a journey). " +
-    "Returns { app, results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], healed: [{ step, suggested, why }], notJudged, needsFullRun?, walkthrough, cost }] } — a walkthrough (a frame per step) for each. " +
-    "`healed`: a tap the model found when its words or selector no longer did; the file is NEVER changed — updating the test is the person's choice. `needsFullRun`: free mode had no recording for a model call: run it once in full mode; it says nothing about the app.",
+    "`mode`: `free` (default) — deterministic, the apps' model calls answered from the last full run's recording, `judge` steps not judged; `full` — the apps' real AI, and `judge` steps ask a model (a few cents a journey). " +
+    "Returns { app, results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], notJudged, needsFullRun?, walkthrough, cost }] } — a walkthrough (a frame per step) for each. " +
+    "`needsFullRun`: free mode had no recording for a model call: run it once in full mode; it says nothing about the app.",
   input: z
     .object({
       app: z.string().describe("The app's name on this server."),
@@ -30,7 +30,7 @@ export default defineStep({
       path: z.string().optional().describe("An app directory not yet published, relative to the job's (or run's) directory."),
       job: z.string().optional().describe("With `path`: another job whose directory it is relative to."),
       mode: z.enum(["free", "full"]).default("free"),
-      model: z.string().optional().describe("The model `judge` and `ai` steps ask (full mode); a sensible default when omitted."),
+      model: z.string().optional().describe("The model `judge` steps ask (full mode); a sensible default when omitted."),
     })
     .refine((q) => !(q.path && q.version), { message: "app/journey takes `path` (a directory, unpublished) or `version`, not both" }),
   output: z.any(),

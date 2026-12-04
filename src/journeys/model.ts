@@ -1,8 +1,8 @@
 /**
- * The journey's own MODEL (plans/app-journeys.md: AI lives in exactly two
- * verbs): `judge` reads a screenshot and the page's words against a
- * sentence; `ai` picks which element a step meant. One call each, through
- * the same resolver as the `llm` step (src/llm.ts), billed as the run's.
+ * The journey's own MODEL (plans/app-journeys.md: AI lives in one verb):
+ * `judge` reads a screenshot and the page's words against a sentence. One
+ * call, through the same resolver as the `llm` step (src/llm.ts), billed as
+ * the run's.
  */
 import type { StepContext } from "../core.js";
 import type { SecretsCapability } from "../capabilities.js";
@@ -46,12 +46,6 @@ export function journeyModel(ctx: StepContext<unknown>, model = JOURNEY_MODEL): 
         `You check one screen of an app for a test. Does this hold of what the screen shows? "${sentence}"\nAnswer holds: true only when the screen plainly shows it. why: one sentence on what you see.`,
         looked,
         { type: "object", properties: { holds: { type: "boolean" }, why: { type: "string" } }, required: ["holds", "why"], additionalProperties: false },
-      ),
-    pick: ({ meant, options, looked }) =>
-      ask(
-        `A test step could not find what it meant to tap: ${meant}. The screen may have changed. Which of these elements is the one it meant? Answer its index, or null when none is.\n${options.map((o, i) => `${i}: ${o.label}`).join("\n")}\nwhy: one sentence.`,
-        looked,
-        { type: "object", properties: { index: { type: ["integer", "null"] }, why: { type: "string" } }, required: ["index", "why"], additionalProperties: false },
       ),
   };
 }

@@ -65,6 +65,22 @@ describe("the live-data guard", () => {
     ]);
     assert.match(new LiveDataError(findings).message, /step type book\/ledger: .*books\.db.*data root/);
   });
+
+  it("a file straight in a temp folder is a run's scratch and passes; a folder made inside one still counts", async () => {
+    const scratch = `/tmp/strut-guard-scratch-${process.pid}.jpg`;
+    const kept = await mkdtemp("/tmp/strut-guard-kept-");
+    await writeFile(scratch, "");
+    try {
+      const findings = await liveDataFindings({
+        steps: [{ type: "media/thumb", code: `writeFileSync("${scratch}", png); spawn("ffmpeg", ["-i", "/tmp/in.mp4", "/var/tmp/out.jpg"]); const DB = "${kept}/ledger.db";` }],
+        workflows: [],
+      });
+      assert.deepEqual(findings, [{ step: "step type media/thumb", path: `${kept}/ledger.db` }]);
+    } finally {
+      await rm(scratch, { force: true });
+      await rm(kept, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("a journey's copy and the data root", () => {

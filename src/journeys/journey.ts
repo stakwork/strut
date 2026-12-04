@@ -36,7 +36,7 @@ export const VIEWPORTS = {
 } as const;
 
 export const JOURNEY_VERBS = [
-  "open", "tap", "fill", "press", "wait", "scroll", "back", "shoot", "as", "reload", "network", "expect", "check", "judge", "ai",
+  "open", "tap", "fill", "press", "wait", "scroll", "back", "shoot", "as", "reload", "network", "expect", "check", "judge",
 ] as const;
 export type JourneyVerb = (typeof JOURNEY_VERBS)[number];
 
@@ -73,7 +73,6 @@ export const VERB_ARGS = {
   check: z.object({ step: text.optional(), workflow: text.optional(), config: record.optional(), input: record.optional(), expect: record }).strict()
     .refine((c) => !!c.step !== !!c.workflow, { message: "check calls one step or one workflow: `step` or `workflow`" }),
   judge: text,
-  ai: text,
 } satisfies Record<JourneyVerb, z.ZodType>;
 
 export type JourneyStep = { [V in JourneyVerb]: { verb: V; arg: z.infer<(typeof VERB_ARGS)[V]>; index: number } }[JourneyVerb];

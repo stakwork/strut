@@ -23,7 +23,6 @@ const result = (journey: string, over: Partial<JourneyResult> = {}): JourneyResu
   claim: `The ${journey} claim`,
   layer: "app",
   pass: true,
-  healed: [],
   notJudged: [],
   cost: 0.01,
   ...over,
@@ -67,7 +66,7 @@ describe("the journeys workflow and its report", () => {
             ],
           };
         }
-        return { app: input.app, results: [result("read", { healed: [{ step: 1, suggested: "text=Open", why: "the button is Open now" }] })] };
+        return { app: input.app, results: [result("read")] };
       },
     };
     strut = await createStrut({
@@ -104,19 +103,18 @@ describe("the journeys workflow and its report", () => {
       { run: "shop", journeys: ["buy", "refund"], mode: "full" },
       { run: "blog", journeys: ["read"], mode: "full" },
     ]);
-    assert.deepEqual([out.mode, out.passed, out.failed, out.healed, out.cost, out.report], ["full", 2, 1, 1, 0.03, "journeys-report/index.html"]);
+    assert.deepEqual([out.mode, out.passed, out.failed, out.cost, out.report], ["full", 2, 1, 0.03, "journeys-report/index.html"]);
     assert.deepEqual(out.results.map((x) => [x.app, x.journey, x.pass, x.frames.length]), [["shop", "buy", true, 2], ["shop", "refund", false, 2], ["blog", "read", true, 0]]);
     assert.equal(out.results[1]!.frames[1]!.url, `/artifacts/${r.runId}/walkthroughs/002/02.png`);
     assert.equal(out.results[1]!.frames[1]!.failed, "no Pay");
     const dir = join(root, "data", "artifacts", r.runId, "journeys-report");
     const html = await readFile(join(dir, "index.html"), "utf8");
-    assert.match(html, /2 of 3 passed · 1 failed · 1 healed · full mode/);
+    assert.match(html, /2 of 3 passed · 1 failed · full mode/);
     assert.match(html, /shop · refund/);
     assert.match(html, /Expected: a button named Pay/);
     assert.match(html, /Fix the app/);
     assert.match(html, /Update the test/);
     assert.match(html, /journeys\/refund\.yaml/);
-    assert.match(html, /text=Open/);
     assert.ok(html.includes(`/artifacts/${r.runId}/walkthroughs/001/01.png`));
     assert.deepEqual(JSON.parse(await readFile(join(dir, "report.json"), "utf8")).failed, 1);
   });

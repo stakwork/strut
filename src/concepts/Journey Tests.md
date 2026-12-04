@@ -26,7 +26,7 @@ meta/run-workflow { name: "journeys", input: { apps?, journeys?, mode? } }
   the last full run's recording, and `judge` steps are reported "not
   judged".
 
-It answers `{ passed, failed, healed, cost, report, url, results }`.
+It answers `{ passed, failed, cost, report, url, results }`.
 `report` is `journeys-report/index.html` in your directory, with
 `report.json` beside it: list it as an artifact (`kind: html`). Each
 result carries the journey's `claim`, `pass`, its walkthrough (a frame
@@ -37,15 +37,11 @@ and never blocks a publish or going live.
 
 ## Reading the report
 
-Say the count first ("5 passed, 1 failed, 1 healed") and what it cost.
+Say the count first ("5 passed, 1 failed") and what it cost.
 Then, for each failure, its step, what was expected and what was seen
 (`failed: { step, verb, expected, seen }`), and the frame where it
 stopped (the last of its `frames`, as an image artifact).
 
-- `healed`: a `tap` whose words or selector no longer matched, found by a
-  model in full mode. The journey passed, but its file is out of date:
-  the report names the selector to write. The file is never changed on its
-  own.
 - `needsFullRun`: free mode had no recording for one of the app's model
   calls. It says nothing about the app: run that journey once in full mode.
 - A failure at step 0 is the copy not starting. Verb `live-data` is the

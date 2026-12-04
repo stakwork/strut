@@ -20,7 +20,7 @@ the convention, the live-data guard) are built; 3–4 are this server's.
   only inside the copy. Nothing live is touched.
 - **Two modes.** `free`: deterministic, the apps' model calls answered from
   recordings, `judge` steps not judged. `full`: the apps' real AI, `judge`
-  and `ai` steps ask a model (a few cents a journey). "Run the tests" uses
+  steps ask a model (a few cents a journey). "Run the tests" uses
   full by default.
 - **v1 runs on request**: the person asks Jamie to "run the tests"; Jamie
   answers with a report. Each failure offers two choices: **fix the app**, or
@@ -64,16 +64,15 @@ steps:
 | `expect` | `app`, `text`, `no_text`, `selector`, `debug`, `no_errors`; free and strict, waits up to its timeout |
 | `check` | a step or workflow run on the copy, compared by dot path; free |
 | `judge` | a model reads the screenshot and words against the sentence; full mode only |
-| `ai` | a model picks what to tap; full mode only. A `tap` that finds nothing in full mode asks it too and is reported **healed** with the selector to write — the file is never rewritten |
 
 ## Contracts
 
 - **Step `app/journey`**: `{ app, journey?, version?, path?, job?, mode?: free | full, model? }`
   → `{ results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen },
-  choices?: [fix-app, update-test], healed: [{ step, suggested, why }], notJudged,
+  choices?: [fix-app, update-test], notJudged,
   needsFullRun?, walkthrough, cost }] }`.
 - **Workflow `journeys`** (seeded): `{ apps?, journeys?, mode? }` (`full` by
-  default) → `{ passed, failed, healed, cost, report: "journeys-report/index.html", url, mode, results }`,
+  default) → `{ passed, failed, cost, report: "journeys-report/index.html", url, mode, results }`,
   each result app/journey's with its `app` and `frames`; `report.json` beside the page.
 - **Data root**: `ctx.dataRoot` in a step, `STRUT_DATA_ROOT` in an `exec`
   script or an agent's bash — the server's data folder (`dataDir`) on a live
@@ -91,7 +90,7 @@ steps:
 | throwaway strut: apps, closure from the release lock, seeds, personas | `copy.ts` |
 | host fakes: camera, wallet, location, haptics; network | `fakes.ts`, BrowserService `hostApp` |
 | driving across app frames, `back: host`, `reload` | `driver.ts` |
-| every verb, `judge`, `ai`, `check` | `play.ts`, `model.ts` |
+| every verb, `judge`, `check` | `play.ts`, `model.ts` |
 | free and full modes, recordings | `recorded.ts` |
 | a walkthrough per journey | `runner.ts` (`Recording`) |
 
@@ -180,4 +179,5 @@ capability, its report, and app/build's journey checks.
 - **(person)** First slice: book scanning, app journeys then end-to-end.
 - *(plan)* Data is always a throwaway strut, never the server's live data.
 - *(plan)* The driver is app/look's, not a second browser stack; journeys are YAML.
-- *(plan)* AI lives in `judge` and `ai`, plus the apps' own model calls in full mode. A healed step never rewrites the file.
+- *(plan)* AI lives in `judge`, plus the apps' own model calls in full mode.
+- **(person, 2026-12-04)** No `ai` verb and no tap healing: a journey passes only on what its file says, never on a model's guess at which button was meant (built in item 1, cut on review).

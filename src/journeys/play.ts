@@ -6,13 +6,10 @@
  *
  * - The first step that does not hold ends the journey: `failed` says which
  *   step, what it expected and what was seen. Nothing after it runs.
- * - `judge` and `ai` are the only verbs that ask a model, and only in
- *   `full` mode. In `free` mode a `judge` is listed under `notJudged` and the
- *   journey goes on; an `ai` step fails, saying it needs a full run.
- * - A `tap` that finds nothing, in full mode, asks the model which element
- *   the step meant: when one is found the journey goes on and the step is
- *   listed under `healed` with the selector to write instead. The file is
- *   never changed here: updating the test is the person's choice.
+ * - `judge` is the only verb that asks a model, and only in `full` mode.
+ *   In `free` mode it is listed under `notJudged` and the journey goes on.
+ * - A `tap` finds what it names or fails: a model never guesses what a
+ *   step meant, so a journey passes only on what its file says.
  */
 import { atPath, openOf, personaName, stepLabel, type Journey, type JourneyStep, type Persona } from "./journey.js";
 
@@ -25,14 +22,6 @@ export interface Looked {
   /** The app the host shows (its name, no version). */
   app?: string;
   url: string;
-}
-
-/** An element a person could tap, as the `ai` fallback offers it to a model. */
-export interface Tappable {
-  /** What to write in the journey to tap it again. */
-  selector: string;
-  /** Its role and visible words. */
-  label: string;
 }
 
 export type TapTarget = string | { text?: string; selector?: string; near?: string; exact?: boolean };
@@ -56,7 +45,6 @@ export interface JourneyDriver {
   /** The expectations not holding once `timeoutMs` ran out (empty: all hold). */
   expect(e: Expectations): Promise<string[]>;
   look(): Promise<Looked>;
-  tappables(): Promise<Tappable[]>;
 }
 
 export interface Expectations {
@@ -75,17 +63,15 @@ export interface ModelAnswer<T> {
   cost: number;
 }
 
-/** The two questions a journey asks a model, both over a screenshot. */
+/** The question a journey asks a model (`judge`), over a screenshot. */
 export interface JourneyModel {
   judge(q: { sentence: string; looked: Looked }): Promise<ModelAnswer<{ holds: boolean; why: string }>>;
-  /** Which of `options` (by index) a person doing `meant` would tap; null: none. */
-  pick(q: { meant: string; options: Tappable[]; looked: Looked }): Promise<ModelAnswer<{ index: number | null; why: string }>>;
 }
 
 export interface PlayDeps {
   driver: JourneyDriver;
   mode: JourneyMode;
-  /** Absent: no model here — full mode's AI steps then fail saying so. */
+  /** Absent: no model here — a `judge` in full mode then fails saying so. */
   model?: JourneyModel;
   /** Call a step or workflow on the throwaway strut (`check`). */
   check(c: { step?: string; workflow?: string; config?: Record<string, unknown>; input?: Record<string, unknown> }): Promise<unknown>;
@@ -106,17 +92,16 @@ export interface JourneyFailure {
 export interface Played {
   pass: boolean;
   failed?: JourneyFailure;
-  healed: Array<{ step: number; suggested: string; why: string }>;
   /** `judge` steps free mode did not ask a model about. */
   notJudged: number[];
-  /** Dollars the journey's own model calls cost (judge, ai). */
+  /** Dollars the journey's own model calls cost (`judge`). */
   cost: number;
 }
 
 /** Play `j` to its end or its first failure. Never throws for the app's
  *  sake: only the instrument breaking (no browser) escapes. */
 export async function playJourney(j: Journey, deps: PlayDeps): Promise<Played> {
-  const out: Played = { pass: true, healed: [], notJudged: [], cost: 0 };
+  const out: Played = { pass: true, notJudged: [], cost: 0 };
   const { driver } = deps;
   const fail = async (s: JourneyStep, expected: string, seen: string) => {
     out.pass = false;
@@ -155,7 +140,7 @@ async function playStep(s: JourneyStep, deps: PlayDeps, out: Played): Promise<{ 
       return void (await driver.open(o.app, o.input));
     }
     case "tap":
-      return tap(s, s.arg, deps, out);
+      return void (await driver.tap(s.arg));
     case "fill":
       return void (await driver.fill(s.arg));
     case "press":
@@ -195,39 +180,7 @@ async function playStep(s: JourneyStep, deps: PlayDeps, out: Played): Promise<{ 
       out.cost += a.cost;
       return a.value.holds ? undefined : { expected: s.arg, seen: a.value.why };
     }
-    case "ai": {
-      if (deps.mode === "free") return { expected: s.arg, seen: "an `ai` step needs a full run: free mode asks no model" };
-      const picked = await pickByModel(s.arg, deps, out);
-      if ("why" in picked) return { expected: s.arg, seen: picked.why };
-      return void (await driver.tap({ selector: picked.selector }));
-    }
   }
-}
-
-/** A tap, healed by the model in full mode when it finds nothing. */
-async function tap(s: JourneyStep, t: TapTarget, deps: PlayDeps, out: Played): Promise<undefined> {
-  try {
-    await deps.driver.tap(t);
-    return undefined;
-  } catch (err) {
-    if (deps.mode !== "full" || !deps.model) throw err;
-    const meant = typeof t === "string" ? t : t.text ?? t.selector ?? "";
-    const picked = await pickByModel(`tap "${meant}"${typeof t === "object" && t.near ? ` near "${t.near}"` : ""}`, deps, out);
-    if ("why" in picked) throw new Error(`${errorText(err)} (and the model found nothing it meant: ${picked.why})`);
-    await deps.driver.tap({ selector: picked.selector });
-    out.healed.push({ step: s.index + 1, suggested: `tap: { selector: ${JSON.stringify(picked.selector)} }`, why: picked.reason });
-    return undefined;
-  }
-}
-
-async function pickByModel(meant: string, deps: PlayDeps, out: Played): Promise<{ selector: string; reason: string } | { why: string }> {
-  if (!deps.model) return { why: "no model on this server" };
-  const [options, looked] = await Promise.all([deps.driver.tappables(), deps.driver.look()]);
-  if (!options.length) return { why: "nothing on the page can be tapped" };
-  const a = await deps.model.pick({ meant, options, looked });
-  out.cost += a.cost;
-  const chosen = a.value.index === null ? undefined : options[a.value.index];
-  return chosen ? { selector: chosen.selector, reason: a.value.why } : { why: a.value.why || "the model picked none" };
 }
 
 /** Deep equality the way a journey author means it: numbers and strings

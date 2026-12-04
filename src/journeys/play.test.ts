@@ -27,7 +27,6 @@ function fakeDriver(screens: Record<string, { text: string; taps?: Record<string
     shoot: async (n) => void did.push(`shoot ${n}`),
     expect: async (e) => (e.text ?? []).filter((t) => !screens[at]!.text.includes(t)).map((t) => `"${t}" on screen`),
     look: async () => ({ png: Buffer.from("png"), text: screens[at]!.text, url: `x?app=${at}`, app: at }),
-    tappables: async () => Object.keys(screens[at]!.taps ?? {}).map((w) => ({ selector: w, label: `button "${w}"` })),
   };
   return { driver, did, at: () => at };
 }
@@ -51,12 +50,11 @@ function deps(driver: JourneyDriver, o: Partial<PlayDeps> = {}): PlayDeps & { fr
   };
 }
 
-const model = (o: { holds?: boolean; pick?: number | null } = {}): JourneyModel & { asked: string[] } => {
+const model = (o: { holds?: boolean } = {}): JourneyModel & { asked: string[] } => {
   const asked: string[] = [];
   return {
     asked,
     judge: async (q) => (asked.push(`judge ${q.sentence}`), { value: { holds: o.holds ?? true, why: o.holds === false ? "it says Sent, not received" : "yes" }, cost: 0.01 }),
-    pick: async (q) => (asked.push(`pick ${q.meant}`), { value: { index: o.pick === undefined ? 0 : o.pick, why: "it starts the same thing" }, cost: 0.02 }),
   };
 };
 
@@ -67,7 +65,7 @@ describe("playing a journey", () => {
     const f = fakeDriver(SCREENS, "home");
     const d = deps(f.driver);
     const out = await playJourney(journey("  - open: home\n  - tap: Start\n  - shoot: 2\n  - tap: Done\n  - expect: { text: [Sent] }\n  - back: host\n  - check: { workflow: count, expect: { total: 3 } }\n"), d);
-    assert.deepEqual(out, { pass: true, healed: [], notJudged: [], cost: 0 });
+    assert.deepEqual(out, { pass: true, notJudged: [], cost: 0 });
     assert.deepEqual(f.did, ["as worker (journey-worker)", "open home", "tap Start", "shoot 2", "tap Done", "back host"]);
     assert.equal(d.frames.length, 7);
   });
@@ -82,17 +80,15 @@ describe("playing a journey", () => {
     assert.match(d.frames.at(-1)!, /✗ "Thanks" on screen/);
   });
 
-  it("a tap that finds nothing fails in free mode; full mode asks the model, goes on, and lists the step as healed without changing the file", async () => {
+  it("a tap that finds nothing fails, in full mode too: no model guesses what the step meant", async () => {
     const steps = "  - open: home\n  - tap: Go\n  - tap: Done\n";
+    const want = { step: 2, verb: "tap", expected: "tap: Go", seen: 'nothing to tap that says "Go"' };
     const free = await playJourney(journey(steps), deps(fakeDriver(SCREENS, "home").driver));
-    assert.deepEqual(free.failed, { step: 2, verb: "tap", expected: "tap: Go", seen: 'nothing to tap that says "Go"' });
-    const m = model({ pick: 1 });
+    assert.deepEqual(free.failed, want);
+    const m = model();
     const full = await playJourney(journey(steps), deps(fakeDriver(SCREENS, "home").driver, { mode: "full", model: m }));
-    assert.equal(full.pass, true);
-    assert.deepEqual(full.healed, [{ step: 2, suggested: 'tap: { selector: "Begin now" }', why: "it starts the same thing" }]);
-    assert.equal(full.cost, 0.02);
-    const none = await playJourney(journey(steps), deps(fakeDriver(SCREENS, "home").driver, { mode: "full", model: model({ pick: null }) }));
-    assert.match(none.failed!.seen, /model found nothing/);
+    assert.deepEqual(full.failed, want);
+    assert.deepEqual(m.asked, [], "the model was never asked");
   });
 
   it("judge: not judged in free mode, a model's verdict in full mode", async () => {
@@ -103,14 +99,6 @@ describe("playing a journey", () => {
     assert.deepEqual([yes.pass, yes.cost], [true, 0.01]);
     const no = await playJourney(journey(steps), deps(fakeDriver(SCREENS, "home").driver, { mode: "full", model: model({ holds: false }) }));
     assert.deepEqual(no.failed, { step: 2, verb: "judge", expected: "The person is told the photo was received", seen: "it says Sent, not received" });
-  });
-
-  it("an `ai` step needs a full run; in one, the model picks what to tap", async () => {
-    const steps = "  - open: home\n  - ai: the button that starts\n  - expect: { text: [Take a photo] }\n";
-    const free = await playJourney(journey(steps), deps(fakeDriver(SCREENS, "home").driver));
-    assert.match(free.failed!.seen, /needs a full run/);
-    const full = await playJourney(journey(steps), deps(fakeDriver(SCREENS, "home").driver, { mode: "full", model: model() }));
-    assert.equal(full.pass, true);
   });
 
   it("a check compares the copy's answer by path, and says what it saw", async () => {

@@ -14,7 +14,7 @@ import type { FrameLocator, Locator, Page } from "playwright-core";
 import { flattenObs, withoutHostRefusals, type BrowserService, type HostedNetwork, type StrutFetch, type Viewport } from "../browser/service.js";
 import { atPath, type Persona } from "./journey.js";
 import { CAMERA_GLOBAL } from "./fakes.js";
-import { sameValue, type Expectations, type JourneyDriver, type Looked, type TapTarget, type Tappable } from "./play.js";
+import { sameValue, type Expectations, type JourneyDriver, type Looked, type TapTarget } from "./play.js";
 
 /** How long a verb looks for its target, and an `expect` waits, by default. */
 export const JOURNEY_WAIT_MS = 10_000;
@@ -174,24 +174,6 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
         const text = await frame.locator("body").innerText({ timeout: wait }).catch(() => "");
         return { png, text, url: page.url(), ...appOf(page) };
       });
-    },
-    async tappables(): Promise<Tappable[]> {
-      return inPage("tappables", (_page, frame, wait) =>
-        frame.locator(":root").evaluate((root) => {
-          const out: Array<{ selector: string; label: string }> = [];
-          const els = root.querySelectorAll('button, a[href], [role="button"], [role="tab"], [role="link"], input[type="submit"], [onclick]');
-          els.forEach((el, i) => {
-            const box = (el as HTMLElement).getBoundingClientRect();
-            if (!box.width || !box.height) return;
-            const words = ((el as HTMLElement).innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim().replace(/\s+/g, " ");
-            const id = el.getAttribute("data-testid");
-            const aria = el.getAttribute("aria-label");
-            const selector = id ? `[data-testid="${id}"]` : aria ? `${el.tagName.toLowerCase()}[aria-label="${aria}"]` : words ? `${el.tagName.toLowerCase()}:has-text("${words.slice(0, 60).replace(/"/g, '\\"')}")` : `:nth-match(${el.tagName.toLowerCase()}, ${i + 1})`;
-            out.push({ selector, label: `${el.getAttribute("role") ?? el.tagName.toLowerCase()} "${words.slice(0, 80)}"` });
-          });
-          return out.slice(0, 80);
-        }, undefined, { timeout: wait }),
-      );
     },
     keys: () => [...sessions.keys()].map((p) => `${o.key}/${p}`),
     async close() {

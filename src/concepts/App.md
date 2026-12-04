@@ -1100,8 +1100,7 @@ device); `reload`; `network` (`offline`, `slow`, `normal`); `expect`
 (`app`, `text`, `no_text`, `selector`, `debug` — paths into
 `window.__debug` — `no_errors`; it waits); `check` (a step or workflow run
 on the copy, compared by dot path); `judge` (a model reads the screen
-against a sentence; full mode only); `ai` (a model picks what to tap; full
-mode only). Fixtures sit in `journeys/fixtures/`. `strut/tasks`'s own
+against a sentence; full mode only). Fixtures sit in `journeys/fixtures/`. `strut/tasks`'s own
 journeys (src/apps/tasks/journeys/) are a worked example.
 
 A WORKER APP's end-to-end journey (`layer: e2e`) covers the whole loop: a

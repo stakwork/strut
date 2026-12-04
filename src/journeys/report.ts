@@ -23,7 +23,6 @@ export interface JourneysReport {
   mode: "free" | "full";
   passed: number;
   failed: number;
-  healed: number;
   cost: number;
   /** Where the page is: `journeys-report/index.html`, as a path in the job's directory. */
   report: string;
@@ -41,7 +40,6 @@ export async function writeJourneysReport(sink: ShotSink, runs: JourneysRun[], m
     mode,
     passed: results.filter((r) => r.pass).length,
     failed: results.filter((r) => !r.pass).length,
-    healed: results.filter((r) => r.healed.length).length,
     cost: Math.round(results.reduce((n, r) => n + r.cost, 0) * 10_000) / 10_000,
     report,
     url: urlOf(sink, report),
@@ -94,17 +92,16 @@ const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;"
 const dollars = (n: number) => (n ? `$${n.toFixed(n < 0.1 ? 3 : 2)}` : "free");
 
 /** The page: self-contained, no script. */
-export function reportHtml(r: Pick<JourneysReport, "mode" | "passed" | "failed" | "healed" | "cost" | "results">): string {
+export function reportHtml(r: Pick<JourneysReport, "mode" | "passed" | "failed" | "cost" | "results">): string {
   const total = r.results.length;
   const lines = r.results
     .map((x) => {
-      const status = x.pass ? (x.healed.length ? "healed" : "passed") : x.failed?.verb === "live-data" ? "refused" : "failed";
+      const status = x.pass ? "passed" : x.failed?.verb === "live-data" ? "refused" : "failed";
       const failure = x.failed
         ? `<div class="why"><b>Step ${x.failed.step}${x.failed.step ? ` (${esc(x.failed.verb)})` : ` — ${esc(x.failed.verb)}`}</b><br>Expected: ${esc(x.failed.expected)}<br>Saw: ${esc(x.failed.seen)}</div>
           <div class="choices"><span><b>Fix the app</b> — the app broke the promise; start a fix with this journey as the thing to make pass.</span><span><b>Update the test</b> — the screen changed on purpose; edit <code>journeys/${esc(x.journey)}.yaml</code> to match and run it again.</span></div>`
         : "";
       const notes = [
-        ...x.healed.map((h) => `Step ${h.step} healed: write <code>${esc(h.suggested)}</code> (${esc(h.why)})`),
         ...(x.notJudged.length ? [`Not judged in free mode: step${x.notJudged.length > 1 ? "s" : ""} ${x.notJudged.join(", ")}`] : []),
         ...(x.needsFullRun?.length ? [`Needs one full run to record: ${x.needsFullRun.map(esc).join(", ")}`] : []),
       ];
@@ -124,7 +121,7 @@ h1{font-size:20px;margin:0 0 4px}.sum{color:#52525b;margin:0 0 20px}
 .line{background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:14px 16px;margin:0 0 14px}
 .line header{display:flex;gap:10px;align-items:center}.name{font-weight:600;flex:1}.layer,.cost{color:#71717a;font-size:12px}
 .badge{font-size:11px;font-weight:700;text-transform:uppercase;padding:2px 8px;border-radius:99px;background:#dcfce7;color:#166534}
-.failed .badge,.refused .badge{background:#fee2e2;color:#991b1b}.healed .badge{background:#fef9c3;color:#854d0e}
+.failed .badge,.refused .badge{background:#fee2e2;color:#991b1b}
 .claim{margin:8px 0}.why{background:#fef2f2;border-radius:8px;padding:8px 10px;margin:8px 0}
 .choices{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.choices span{border:1px solid #e4e4e7;border-radius:8px;padding:8px 10px}
 .notes{color:#52525b;margin:6px 0;padding-left:18px}
@@ -132,7 +129,7 @@ h1{font-size:20px;margin:0 0 4px}.sum{color:#52525b;margin:0 0 20px}
 figure.bad img{border:2px solid #dc2626}figcaption{font-size:11px;color:#52525b;word-break:break-word}
 </style></head><body>
 <h1>Journey tests</h1>
-<p class="sum">${r.passed} of ${total} passed · ${r.failed} failed${r.healed ? ` · ${r.healed} healed` : ""} · ${r.mode} mode · ${dollars(r.cost)}</p>
+<p class="sum">${r.passed} of ${total} passed · ${r.failed} failed · ${r.mode} mode · ${dollars(r.cost)}</p>
 ${lines || "<p>No journeys ran.</p>"}
 </body></html>
 `;

@@ -36,14 +36,13 @@ export interface JourneyResult {
   failed?: JourneyFailure;
   /** On a failure: what the person may do about it. */
   choices?: typeof FAILURE_CHOICES;
-  healed: Array<{ step: number; suggested: string; why: string }>;
   notJudged: number[];
   /** Model calls free mode had no recording for: the journey needs one full
    *  run, which says nothing about the app. */
   needsFullRun?: string[];
   /** The walkthrough's manifest: a frame per step. */
   walkthrough?: string;
-  /** Dollars: the journey's own judge/ai calls, and the apps' model calls in full mode. */
+  /** Dollars: the journey's own `judge` calls, and the apps' model calls in full mode. */
   cost: number;
 }
 
@@ -117,7 +116,7 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
   const fixtures = join(dir, "journeys");
   for (const f of fixturesOf(j)) pathInside(fixtures, f); // a fixture outside journeys/ is refused before anything opens
   const recorder = await Recorder.open(join(deps.recordings, input.app, `${j.name}.json`), input.mode, deps.modelAccess);
-  const base: JourneyResult = { journey: j.name, claim: j.claim, layer: j.layer, pass: false, healed: [], notJudged: [], cost: 0 };
+  const base: JourneyResult = { journey: j.name, claim: j.claim, layer: j.layer, pass: false, notJudged: [], cost: 0 };
   const apps: CopiedApp[] = [
     input.path ? { name: input.app, dir: input.path } : { name: input.app, ...(input.version ? { version: input.version } : {}) },
     ...j.apps.filter((a) => a !== input.app).map((name) => ({ name })),
@@ -157,7 +156,6 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
       ...base,
       pass: played.pass,
       ...(played.failed ? { failed: played.failed, choices: FAILURE_CHOICES } : {}),
-      healed: played.healed,
       notJudged: played.notJudged,
       ...needsFullRun,
       walkthrough: recording.url,

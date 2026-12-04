@@ -11,7 +11,7 @@ name: journeys
 #         journeys: only these journeys, by name;
 #         mode: full (default — the apps' real AI, `judge` steps judged, a
 #         few cents a journey) or free (deterministic, recorded answers).
-# Output: { passed, failed, healed, cost, report, url, mode, results }
+# Output: { passed, failed, cost, report, url, mode, results }
 #         report is journeys-report/index.html in the job's directory (or
 #         the run's artifacts), url its link; report.json sits beside it.
 #         results are app/journey's, each with its app and its frames.
