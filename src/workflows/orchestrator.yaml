@@ -412,6 +412,9 @@ params:
     # person's Commit starts from it.
     - package/commit
     - package/commit-message
+    # A package installed here moved to a repo, its edits here kept as the
+    # repo's pending edits: on an admin's yes — the call is a proposal.
+    - package/move-to-repo
     # Another strut server's public door (plans/paid-runs.md §10): what it
     # sells and what is held there, and credit bought on an admin's yes
     # (remote/buy-credit is a proposal, below). A run there is a job's or a
@@ -439,6 +442,7 @@ params:
     - app/make-public
     - package/install
     - package/commit
+    - package/move-to-repo
     - remote/buy-credit
     - task/grant
     - knowledge/edit-page

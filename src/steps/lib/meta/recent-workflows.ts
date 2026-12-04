@@ -12,7 +12,7 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/recent-workflows",
   description:
-    "The workflows you most likely mean: { items: [{ name, what (whose: yours or on this server; its description), at (its newest run) }] }, yours first, then the rest, newest run first (by the day, then by name). meta/get-workflow for one.",
+    "The workflows you most likely mean: { items: [{ name, what (whose: yours or on this server; where it comes from when not made here — package <name>; repo <address>, opened here; its description), at (its newest run) }] }, yours first, then the rest, newest run first (by the day, then by name). meta/get-workflow for one.",
   effect: "read",
   input: z.object({}),
   output: recentOutput,
@@ -24,7 +24,9 @@ export default defineStep({
       mine: w.mine,
       item: {
         name: w.name,
-        what: [w.mine ? "yours" : "on this server", w.description].filter(Boolean).join(", "),
+        // Whose it is, where it comes from when not made here (where a
+        // change to it goes), then what it is.
+        what: [w.mine ? "yours" : "on this server", w.origin, w.description].filter(Boolean).join(", "),
         ...(w.lastRunAt ? { at: new Date(w.lastRunAt).toISOString() } : {}),
       },
     }));

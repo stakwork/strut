@@ -10,6 +10,7 @@ To see one, `app/look` takes its name.
 
 A line says where an app not made here comes from. No mark: made here.
 `repo <address>, opened here`: a repository opened on this server, its
-files here. `package <name>`: installed from that package; a change
-here is this server's own copy. `strut's own, from <address>`: shipped
+files here. `package <name>`: installed from that package; changed here, on this
+server (an edit is this server's own until the package is moved to a
+repo: the `Packages` page). `strut's own, from <address>`: shipped
 with strut; the next boot puts it back.

@@ -12,6 +12,9 @@ import type { WorkspaceStore } from "../workspace.js";
 export interface StepExplorerDeps {
   workspace: Pick<WorkspaceStore, "listSteps" | "getStepSource">;
   registry: StepRegistry;
+  /** Where a custom step comes from (src/packages/origin.ts): a package's
+   *  step says so in the listings, so a change to it goes where it should. */
+  origin?: (type: string) => string | undefined;
 }
 
 /**
@@ -124,9 +127,11 @@ export async function lsSteps(path: string, deps: StepExplorerDeps) {
       ...extras,
     ];
     return {
-      entries: merged.map((s) =>
-        s.description ? `${s.type}  — ${s.description}` : s.type,
-      ),
+      entries: merged.map((s) => {
+        const origin = deps.origin?.(s.type);
+        const line = s.description ? `${s.type}  — ${s.description}` : s.type;
+        return origin ? `${line} (${origin})` : line;
+      }),
     };
   }
 
@@ -208,7 +213,10 @@ export async function searchSteps(query: string, deps: StepExplorerDeps) {
 
   results.sort((a, b) => b.score - a.score || a.type.localeCompare(b.type));
   return {
-    matches: results.slice(0, 20).map(({ score: _s, ...rest }) => rest),
+    matches: results.slice(0, 20).map(({ score: _s, ...rest }) => {
+      const origin = deps.origin?.(rest.type);
+      return origin ? { ...rest, origin } : rest;
+    }),
   };
 }
 

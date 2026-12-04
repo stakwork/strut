@@ -135,7 +135,7 @@ import { installSystemWorkflows } from "./system-workflows.js";
 import { PEERS_FILE, checkPeer, checkSelf, parsePeersEnv, parseSelfEnv, peerIdProblem, peerInfo, peerStore, peersCapability, personProblem, type Peer, type ReachedPeer, type SelfInfo } from "./peers.js";
 import { globToRegExp, grantWidenedBy, stepHashesFor } from "./closure.js";
 import { stepStats } from "./step-stats.js";
-import { aiWroteVersion, buildAuthoringCapability } from "./authoring.js";
+import { aiWroteVersion, buildAuthoringCapability, type Origin } from "./authoring.js";
 import type { ReachPolicy } from "./reach.js";
 import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
@@ -159,6 +159,7 @@ import { packArchive, packTar } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
+import { originResolver, strutRepository } from "./packages/origin.js";
 import { PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore } from "./packages/publisher.js";
 import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
@@ -969,7 +970,7 @@ export interface Strut<TServices = unknown> {
      *  (read with the token for its host, src/git-hosts.ts), or a bare name
      *  looked up in the indexes this strut follows — the first that lists
      *  its publisher, or the one `index` names. */
-    install(ref: string, opts?: Pick<InstallOptions, "digest" | "url" | "commit" | "actor" | "door" | "adoptPages" | "progress"> & { index?: string }): Promise<InstallResult>;
+    install(ref: string, opts?: Pick<InstallOptions, "digest" | "url" | "commit" | "actor" | "door" | "adoptLocal" | "takeOver" | "progress"> & { index?: string }): Promise<InstallResult>;
     uninstall(pkg: string, opts?: { door?: PackageDoor }): Promise<UninstallResult>;
     /** The first-boot installs (`STRUT_PACKAGES`, `StrutOptions.packages`;
      *  src/packages/boot.ts): settles once each listed package was installed,
@@ -1338,6 +1339,9 @@ export async function createStrut<TServices = unknown>(
   if (devSets && "sets" in devSets) console.log(`[concepts] dev: a change to strut's own pages is proposed into ${STRUT_CONCEPTS.dir} (${DEV_CONCEPTS_ENV}=1)`);
   else if (devSets && bootEnv()[DEV_CONCEPTS_ENV] === "1") console.log(`[concepts] ${DEV_CONCEPTS_ENV}=1 is not honoured: ${devSets.off}`);
   let reposForSources: Repos | undefined;
+  /** Where a workflow's or step's name comes from — a package installed or
+   *  opened here (src/packages/origin.ts) — set once the package doors are. */
+  let packageOrigins: (() => Promise<Origin>) | undefined;
   const conceptSources: ConceptSources | undefined = graph
     ? createConceptSources({
         graph,
@@ -3154,6 +3158,7 @@ export async function createStrut<TServices = unknown>(
       claims: claimsAuthoring,
       verifier,
       publishingEnabled: !registryWasInjected,
+      origins: async () => (packageOrigins ? packageOrigins() : () => undefined),
       getRegistry: async () => {
         await rebuildRegistry();
         return registry;
@@ -6412,7 +6417,7 @@ export async function createStrut<TServices = unknown>(
   // applies the result. Git merges; strut writes files and applies trees. A
   // person's act like install — behind the key, one write at a time — or an
   // accepted `package/commit` proposal (the door below).
-  const repoInstall = (ref: string, o: { digest: string; commit: string; actor?: string; adoptPages?: boolean }) =>
+  const repoInstall = (ref: string, o: { digest: string; commit: string; actor?: string; adoptLocal?: boolean; takeOver?: boolean }) =>
     installs.start({ ref, door: "repo", ...(o.actor ? { actor: o.actor } : {}) }, (progress) =>
       recorded(
         () =>
@@ -6424,7 +6429,8 @@ export async function createStrut<TServices = unknown>(
             forget: forgetWorkflow,
             progress,
             ...(o.actor ? { actor: o.actor } : {}),
-            ...(o.adoptPages ? { adoptPages: true } : {}),
+            ...(o.adoptLocal ? { adoptLocal: true } : {}),
+            ...(o.takeOver ? { takeOver: true } : {}),
           }),
         (res) => ({ cause: res ? `repo ${res.package}@${o.commit.slice(0, 12)}` : `repo ${ref}`, ...(o.actor ? { actor: o.actor } : {}) }),
       ).then(withItsBrowser),
@@ -6459,6 +6465,7 @@ export async function createStrut<TServices = unknown>(
   });
   packages.repos = repos;
   reposForSources = repos;
+  packageOrigins = async () => originResolver((await listInstalledPackages(packageDeps)).map((p) => p.package), await repos.records().catch(() => []), strutRepository());
   // An OPEN repo's prefix takes new names (src/workspace.ts `OpenPackages`):
   // the author adds a workflow, step or app to the package from any door,
   // and the next Commit writes it. Every other installed package keeps the
@@ -6468,7 +6475,7 @@ export async function createStrut<TServices = unknown>(
   const repoError = (c: Context, err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
     const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
-    const status = ({ package_repo_not_open: 404, package_repo_open: 409, package_repo_merging: 409, package_repo_not_empty: 409, push_rejected: 409, no_push_permission: 403, package_repo_unreachable: 502 } as Record<string, 403 | 404 | 409 | 502>)[code];
+    const status = ({ package_repo_not_open: 404, package_repo_open: 409, package_repo_merging: 409, package_repo_not_empty: 409, package_repo_unrelated: 409, package_cache_missing: 409, push_rejected: 409, no_push_permission: 403, package_repo_unreachable: 502 } as Record<string, 403 | 404 | 409 | 502>)[code];
     return status ? c.json({ error: message }, status) : packageError(c, err);
   };
   const repoOf = (c: Context) => `${c.req.param("publisher")}/${c.req.param("name")}`;
@@ -6530,6 +6537,31 @@ export async function createStrut<TServices = unknown>(
         }),
       );
       return c.json(created, 201);
+    } catch (err) {
+      return repoError(c, err);
+    }
+  });
+  // MOVE TO A REPO (src/packages/repos.ts `adopt`): a package installed
+  // here, its edits kept as the repo's pending edits — opened in place over
+  // its install. Also `package/move-to-repo`'s apply, below.
+  app.post("/packages/repos/adopt", async (c) => {
+    if (registryWasInjected) return c.json({ error: "Moving a package to a repo is disabled when the registry is provided at construction time" }, 409);
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    if (typeof body["package"] !== "string" || typeof body["url"] !== "string" || !body["url"] || !str(body["ref"]) || !str(body["path"])) {
+      return c.json({ error: "package is the installed package (publisher/name); url the repository to move it to — its own, a fork of it, or an empty one; ref (a branch) and path (the folder holding strut.yaml) are strings" }, 400);
+    }
+    const actor = await resolveActor(c);
+    try {
+      const moved = await oneAtATime(() =>
+        repos.adopt({
+          package: body["package"] as string,
+          url: body["url"] as string,
+          ...(body["ref"] ? { ref: body["ref"] as string } : {}),
+          ...(body["path"] ? { path: body["path"] as string } : {}),
+          ...(actor ? { actor } : {}),
+        }),
+      );
+      return c.json(moved, 201);
     } catch (err) {
       return repoError(c, err);
     }
@@ -6607,9 +6639,51 @@ export async function createStrut<TServices = unknown>(
     const r = await repos.get(pkg);
     return r ? { url: r.url, branch: r.branch, ...(r.path ? { path: r.path } : {}), commit: r.commit, forked: [...r.added, ...r.forked, ...r.deleted], ...(r.message ? { message: r.message } : {}) } : undefined;
   };
-  // `package/commit-message`'s door: a note on the repo's record that the
+  // A package installed here and not opened as a repo: what package/commit,
+  // package/commit-message and package/move-to-repo say of it.
+  packagesBag["installed"] ??= async (pkg: string) => {
+    const p = (await listInstalledPackages(packageDeps)).find((x) => x.package === pkg);
+    if (!p) return undefined;
+    const message = await repos.pendingMessage(pkg);
+    return {
+      ...(p.door ? { door: p.door } : {}),
+      ...(p.version ? { version: p.version } : {}),
+      ...(p.source ? { source: p.source.ref } : {}),
+      edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
+      ...(message ? { message } : {}),
+    };
+  };
+  // `package/recent`'s read (Recent Work's `Recent Packages`): the fold, each
+  // package with its repo when it is opened here.
+  packagesBag["list"] ??= async () => {
+    const opened = new Map((await repos.records().catch(() => [])).map((r) => [r.package, r.url]));
+    return (await listInstalledPackages(packageDeps)).map((p) => ({
+      package: p.package,
+      ...(p.version ? { version: p.version } : {}),
+      ...(p.door ? { door: p.door } : {}),
+      ...(p.source ? { source: p.source.ref } : {}),
+      edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
+      ...(opened.get(p.package) ? { repo: opened.get(p.package) } : {}),
+    }));
+  };
+  // `package/commit-message`'s door: a note on the repo's record (or, for a
+  // package not opened, beside it until it is moved to one) that the
   // person's Commit starts from — nothing leaves the server, so no ask.
   packagesBag["saveMessage"] ??= (pkg: string, message: string) => oneAtATime(() => repos.setMessage(pkg, message));
+  // `package/move-to-repo`'s door: a move only as the apply of an ACCEPTED
+  // proposal of that step for this very package and repository.
+  packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string; actor?: string }) => {
+    const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
+    const asked = (rec?.input ?? {}) as { package?: unknown; url?: unknown; ref?: unknown; path?: unknown };
+    if (!rec || rec.step !== "package/move-to-repo" || rec.status !== "accepted" || asked.package !== pkg || asked.url !== o.url || asked.ref !== o.ref || asked.path !== o.path) {
+      throw new Error(
+        `package_move_needs_person: moving ${pkg} to a repo runs only as the apply of a proposal a person accepted for it` +
+          (rec ? ` (proposal ${rec.id} is ${rec.status}, for ${rec.step}${asked.package ? ` ${String(asked.package)}` : ""})` : ""),
+      );
+    }
+    if (registryWasInjected) throw new Error("package_unsupported: moving a package to a repo is disabled when the registry is provided at construction time");
+    return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+  };
   packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; message?: unknown; branch?: unknown; pr?: unknown };

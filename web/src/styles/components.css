@@ -4081,6 +4081,9 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 /* The name takes the head's free space, so the branch and a fork's badge sit together at the right. */
 .repo-card .auto-card-head .package-name { flex: 1; min-width: 0; }
 .repo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.move-to-repo { margin-top: var(--sp-2); }
+.move-to-repo-form { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-2); }
+.move-to-repo-fork { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--text-sm, 13px); }
 .repo-panel { display: flex; flex-direction: column; gap: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
 .repo-panel .dialog-field { margin-bottom: 0; }
 .repo-push { display: flex; flex-direction: column; gap: var(--sp-1); }

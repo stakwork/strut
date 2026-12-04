@@ -39,6 +39,8 @@
  * manifest off the workspace's record, remembered in memory (`appManifests`)
  * and forgotten when the app's record is written (`watchAppWrites`).
  */
+import { itemOrigin, strutRepository } from "../packages/origin.js";
+export { strutRepository };
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { rename, rm, stat } from "node:fs/promises";
@@ -417,47 +419,10 @@ export interface AppsDeps {
   repository?: string;
 }
 
-/** A repository as the lists of Recent Work write one, `host/owner/name`,
- *  so an app's line and a repository's line read alike. */
-const repoAddress = (url: string): string =>
-  url
-    .replace(/^git\+/, "")
-    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "");
-
-/** Where strut's own code lives, as its package.json says (`repository`):
- *  what the line of an app strut seeded names. Undefined when the package
- *  names none, or cannot be read. */
-export function strutRepository(): string | undefined {
-  try {
-    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8")) as { repository?: string | { url?: string } };
-    const url = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url;
-    return url ? repoAddress(url) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Where an app comes from, in the few words its line in a list carries
- * (app/recent, app/list, app/get): what tells an agent WHERE a change to it
- * goes, so an app that is also in a repository is not taken for a code
- * change, nor strut's own for one that can be edited here
- * (plans/one-job-agent.md §7). The `Recent Apps` page says what each means.
- *
- *   - strut seeded it: the next boot publishes the committed version
- *     again. The line names strut's repository (`own`), so a server that
- *     holds it changes the code there, and any other changes a copy;
- *   - its package is opened here as a repository (app-repos.md §3): edited
- *     in place, and committed to the repository on a person's yes;
- *   - an installed package's: an edit here is this server's own copy;
- *   - none of these, undefined: made here, changed here.
- */
+/** Where an app comes from (src/packages/origin.ts `itemOrigin`): the words
+ *  its line in a list carries — app/recent, app/list, app/get. */
 export function appOrigin(app: Pick<AppVersionManifest, "seeded" | "package">, repo?: { url: string }, own?: string): string | undefined {
-  if (app.seeded) return own ? `strut's own, from ${own}` : "strut's own";
-  if (!app.package) return undefined;
-  return repo ? `repo ${repoAddress(repo.url)}, opened here` : `package ${app.package}`;
+  return itemOrigin(app, repo, own);
 }
 
 

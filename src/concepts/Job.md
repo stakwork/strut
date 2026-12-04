@@ -84,13 +84,14 @@ meta/verify-run on its test run, not on the job. When this thread has
 been compacted, what a page said went with it: open the page again
 before you write more.
 
-An app's line in Recent Work, and in app/list, says where it comes from
-when it was not made here: that is where a change to it goes. One from a
-repository opened here is changed here, in place, even when the person
-names the repository, and reaches it with package/commit when they ask.
-Save what you changed in it with package/commit-message: the person's
-Commit starts from that message. Strut's own comes back at the next boot. When the repository its line
-names is one of the person's, a change to it is a change to its code
+An app's, workflow's or step's line in Recent Work, and in app/list and
+meta/list-workflows, says where it comes from when it was not made here:
+that is where a change to it goes. One that belongs to a PACKAGE (its
+line says `package …` or `repo …, opened here`, or Recent Packages lists
+its prefix) is changed as the `Packages` page says: here, on this server,
+never in a checkout, even when the person names its repository. Strut's
+own (`strut's own, from …`) comes back at the next boot: when that
+repository is one of the person's, a change to it is a code change
 there; otherwise change a copy of it, under a name of your own.
 
 One published on a PEER is built there, by that server's builder. Run it

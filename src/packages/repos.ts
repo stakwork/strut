@@ -8,9 +8,21 @@
  *           `git/checkout`'s bare cache, on a branch of its own
  *           (`repo/<publisher>/<name>`) that tracks the remote's — and the
  *           package at its commit installed through the `repo` door.
- *   Create  a package BUILT from bare items (src/packages/build.ts), pushed
- *           as the first commit of an EMPTY remote, then opened. The bare
- *           originals stay; the answer names them, for the person to retire.
+ *   Create  a package BUILT from items made here (src/packages/build.ts),
+ *           pushed as the first commit of an EMPTY remote, then opened. A
+ *           bare item is copied under the prefix and its original stays (the
+ *           answer names it, for the person to retire); an item already
+ *           under the prefix — a package started here as itself — is taken
+ *           as the package's in place, renamed nowhere.
+ *   Adopt   MOVE TO A REPO: a package installed here by a person's door,
+ *           edited here or not, opened in place over its install, with no
+ *           uninstall. The repository must hold the package as installed:
+ *           at its branch's tip, or at the commit it was installed from, in
+ *           that branch's history (a fork of its repository); an EMPTY
+ *           repository first gets the release as installed, as its first
+ *           commit. The working copy starts at that commit, and the edits
+ *           made here are its pending edits (`forked`): the first Commit
+ *           pushes them as a pull request.
  *   Commit  the workspace's EDITS of the package — every item whose active
  *           version is not the one the repo door installed at the commit on
  *           file, and every item deleted here — written into the working
@@ -61,10 +73,12 @@ import { PACKAGE_NAME } from "./format.js";
 import { exportGitTree, packageFolder, parseGitRef, type GitPackageRef } from "./git-source.js";
 import { widenTypeFiles } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
-import { listInstalledPackages, packageConcepts } from "./installed.js";
+import { listInstalledPackages, packageConcepts, type InstalledPackage } from "./installed.js";
 
 /** The repos on file, beside the package cache: `<dataDir>/packages/repos.json`. */
 export const REPOS_FILE = "repos.json";
+/** Commit messages saved for packages installed here and not yet opened as a repo. */
+export const PENDING_FILE = "messages.json";
 
 /** One repo on file. The package name is its id: a prefix holds one package. */
 export interface RepoRecord {
@@ -143,8 +157,10 @@ export interface ReposDeps {
   /** A person's own machine (`STRUT_GIT_LOCAL`): with no token for the
    *  repository's host, git keeps this machine's own credentials. */
   gitLocal?: boolean;
-  /** Install a tree the cache holds through the `repo` door. */
-  install(ref: string, opts: { digest: string; commit: string; actor?: string; adoptPages?: boolean }): Promise<InstallResult>;
+  /** Install a tree the cache holds through the `repo` door: `adoptLocal`
+   *  takes items made here under the prefix (Create's), `takeOver` the
+   *  package a person's door installed (Adopt's; install.ts). */
+  install(ref: string, opts: { digest: string; commit: string; actor?: string; adoptLocal?: boolean; takeOver?: boolean }): Promise<InstallResult>;
   /** Build a package into the cache (Create repo; src/packages/build.ts). */
   build?(req: BuildRequest): Promise<CachedPackage>;
   /** Remove a bare original (a workflow, step or app). */
@@ -177,6 +193,17 @@ export interface CreateInput extends Omit<BuildRequest, "requires"> {
   url: string;
   /** The branch the first commit makes (default `main`). */
   branch?: string;
+  path?: string;
+  actor?: string;
+}
+
+export interface AdoptInput {
+  /** The package installed here, `publisher/name`. */
+  package: string;
+  /** The repository to move it to: its own (a fork of it), or an empty one. */
+  url: string;
+  /** A branch (default: the remote's default branch; `main` for an empty one). */
+  ref?: string;
   path?: string;
   actor?: string;
 }
@@ -229,16 +256,26 @@ export interface Repos {
    *  (`WorkspaceStore.setOpenPackages`). */
   isOpen(pkg: string): Promise<boolean>;
   list(): Promise<RepoView[]>;
+  /** The repos on file, as recorded: no edits read (`list` reads them). */
+  records(): Promise<RepoRecord[]>;
   get(pkg: string): Promise<RepoView | undefined>;
   open(input: OpenInput): Promise<RepoView & { install: InstallResult }>;
   /** The GitHub forks of a repository (its address, or the `git+` ref a
    *  package is installed from) that the actor's own token can push to. */
   forks(url: string, opts?: { actor?: string }): Promise<RepoFork[]>;
   create(input: CreateInput): Promise<RepoView & { install: InstallResult; originals: RepoItem[] }>;
+  /** Move a package installed here to a repo (the module comment): its
+   *  edits here are the repo's pending edits. `seeded`: the repository was
+   *  empty and got the release as installed first. */
+  adopt(input: AdoptInput): Promise<RepoView & { install: InstallResult; seeded: boolean }>;
   diff(pkg: string): Promise<RepoDiff>;
   commit(pkg: string, input: CommitInput): Promise<CommitResult>;
-  /** Save the commit message for the edits not yet committed; blank clears it. */
+  /** Save the commit message for the edits not yet committed; blank clears
+   *  it. A package installed here and not opened keeps it too, for the
+   *  first Commit once it is moved to a repo. */
   setMessage(pkg: string, message: string): Promise<void>;
+  /** The message saved for a package not opened here (`setMessage`). */
+  pendingMessage(pkg: string): Promise<string | undefined>;
   pull(pkg: string, opts?: { actor?: string }): Promise<PullResult>;
   retire(pkg: string, items: RepoItem[]): Promise<{ retired: RepoItem[]; failed: Array<RepoItem & { error: string }> }>;
   close(pkg: string): Promise<boolean>;
@@ -280,6 +317,27 @@ export function createRepos(deps: ReposDeps): Repos {
     return rec;
   };
   const save = async (rec: RepoRecord) => writeAll([...(await readAll()).filter((r) => r.package !== rec.package), rec]);
+  /** Messages saved for packages installed here and not opened (`messages`
+   *  in the same file): each goes onto the repo's record when it is moved
+   *  to one. */
+  const messagesFile = join(deps.cache.root, PENDING_FILE);
+  const readMessages = async (): Promise<Record<string, string>> => {
+    try {
+      return ((JSON.parse(await readFile(messagesFile, "utf8")) as { messages?: Record<string, string> }).messages ?? {}) as Record<string, string>;
+    } catch (err: any) {
+      if (err?.code === "ENOENT") return {};
+      throw err;
+    }
+  };
+  const writeMessage = async (pkg: string, message: string | undefined) => {
+    const all = await readMessages();
+    if (message) all[pkg] = message;
+    else delete all[pkg];
+    await mkdir(dirname(messagesFile), { recursive: true });
+    const tmp = `${messagesFile}.${randomBytes(4).toString("hex")}`;
+    await writeFile(tmp, `${JSON.stringify({ messages: all }, null, 2)}\n`, { mode: 0o600 });
+    await rename(tmp, messagesFile);
+  };
   /** The record once the edits its message describes are committed. */
   const said = ({ message: _m, ...rest }: RepoRecord): RepoRecord => rest;
 
@@ -616,7 +674,11 @@ export function createRepos(deps: ReposDeps): Repos {
     return { rec: next, install };
   };
 
-  const open = async (input: OpenInput, originals?: RepoItem[]): Promise<RepoView & { install: InstallResult }> => {
+  /** Open a repo. Create's open passes the `originals` it was built from
+   *  (and takes what was made under the prefix: `adoptLocal`); Adopt's, the
+   *  package installed here it moves (`takeOver`), its edits kept. */
+  const open = async (input: OpenInput, opts: { originals?: RepoItem[]; takeOver?: InstalledPackage; message?: string } = {}): Promise<RepoView & { install: InstallResult }> => {
+    const { originals, takeOver } = opts;
     const asked = parseGitRef(`git+${input.url.trim().replace(/\/+$/, "")}${input.ref ? `@${input.ref}` : ""}${input.path ? `#${input.path}` : ""}`);
     if (typeof asked === "string") throw refusal("package_source_invalid", asked);
     const { auth } = await authOf(asked.repo.url, input.actor);
@@ -634,8 +696,25 @@ export function createRepos(deps: ReposDeps): Repos {
         const commit = await commitOf(shell, cacheDir, [`refs/remotes/origin/${branch}`], o);
         if (!commit) throw refusal("package_repo_branch", `${branch} is not a branch of ${asked.repo.url}: a repo is opened on a branch, which Commit and Pull follow`);
         // No folder named: the root, or the one folder that holds strut.yaml, recorded on the repo.
-        const path = await packageFolder({ ref: asked, commit, cacheDir }, { shell, timeoutMs: GIT_TIMEOUT });
-        return { branch, commit, path, tree: await treeOf(path ? { ...asked, path } : asked, commit, cacheDir) };
+        const at = async (c: string) => {
+          const path = await packageFolder({ ref: asked, commit: c, cacheDir }, { shell, timeoutMs: GIT_TIMEOUT });
+          return { branch, commit: c, path, tree: await treeOf(path ? { ...asked, path } : asked, c, cacheDir) };
+        };
+        if (!takeOver) return at(commit);
+        // Moving a package here to a repo: the repository holds it as it was
+        // installed — at the tip, or at the commit it was installed from,
+        // in the branch's history. The working copy starts there.
+        const tip = await at(commit).catch(() => undefined);
+        if (tip && tip.tree.digest === takeOver.digest) return tip;
+        const from = takeOver.commit;
+        const inHistory = !!from && /^[0-9a-f]{7,64}$/.test(from) && (await run(["merge-base", "--is-ancestor", from, `refs/remotes/origin/${branch}`], cacheDir)).code === 0;
+        const base = inHistory ? await at(from!).catch(() => undefined) : undefined;
+        if (base && base.tree.digest === takeOver.digest) return base;
+        throw refusal(
+          "package_repo_unrelated",
+          `${asked.repo.url} (${branch}) does not hold ${takeOver.package} as it is installed here (${takeOver.version ?? ""} ${takeOver.digest?.replace(/^sha256:/, "").slice(0, 12) ?? ""}): ` +
+            `neither its branch's tip${from ? ` nor the commit it was installed from (${from.slice(0, 7)}) in that branch's history` : ""} — pick the package's own repository, a fork of it, or an empty repository`.replace("  ", " "),
+        );
       });
       const pkg = tree.manifest.package;
       if ((await readAll()).some((r) => r.package === pkg)) throw refusal("package_repo_open", `${pkg} is opened here already — one repo per package`);
@@ -664,17 +743,25 @@ export function createRepos(deps: ReposDeps): Repos {
         ...(input.actor ? { by: input.actor } : {}),
         ...(parent ? { forkOf: parent } : {}),
         ...(originals?.length ? { originals } : {}),
+        ...(opts.message ? { message: opts.message } : {}),
       };
       let install: InstallResult;
       try {
-        // Create repo's own open takes the pages it was built from (they are
-        // the same pages); a first Open of someone's repo never takes a page.
-        install = await deps.install(ref, { digest: tree.digest, commit, ...(input.actor ? { actor: input.actor } : {}), ...(originals ? { adoptPages: true } : {}) });
+        // Create repo's own open takes what it was built from (the same
+        // items and pages); a first Open of someone's repo never takes one.
+        install = await deps.install(ref, {
+          digest: tree.digest,
+          commit,
+          ...(input.actor ? { actor: input.actor } : {}),
+          ...(originals ? { adoptLocal: true } : {}),
+          ...(takeOver ? { takeOver: true } : {}),
+        });
       } catch (err) {
         await removeWorkdir(pkg, cacheDir);
         throw err;
       }
       await save(rec);
+      if (opts.message) await writeMessage(pkg, undefined);
       return { ...(await view(rec)), install };
     });
   };
@@ -698,6 +785,7 @@ export function createRepos(deps: ReposDeps): Repos {
     async list() {
       return Promise.all((await readAll()).map(view));
     },
+    records: () => readAll(),
     forks: (url, opts = {}) => forks(url, opts.actor),
     async get(pkg) {
       const rec = (await readAll()).find((r) => r.package === pkg);
@@ -722,14 +810,9 @@ export function createRepos(deps: ReposDeps): Repos {
           `${input.package} is installed here already (${here.door === "repo" ? "from a repo that was closed" : here.door === "distro" ? "by the distro" : `from ${here.source?.ref ?? "a package"}`}) — Create repo makes a NEW package: pick another name, or open that package's own repo`,
         );
       }
+      // Items made here under the prefix (a package started here as itself)
+      // are what the build carries as they are, and the open takes them.
       const prefix = `${input.package}/`;
-      const { workspace } = deps.files;
-      const taken = [
-        ...(await workspace.listWorkflows()).map((w) => w.name),
-        ...Object.keys(await workspace.getActiveStepHashes()),
-        ...(await workspace.listApps()).map((a) => a.name),
-      ].filter((n) => n.startsWith(prefix));
-      if (taken.length) throw refusal("package_conflict", `${taken.join(", ")} ${taken.length === 1 ? "is" : "are"} already here under ${prefix} — Create repo names its items under a new package: pick another name`);
       const { url: _u, branch: _b, path: _p, actor: _a, ...req } = input;
       const built = await deps.build(req);
       const { auth } = await authOf(repo.url, input.actor);
@@ -764,7 +847,7 @@ export function createRepos(deps: ReposDeps): Repos {
         const exists = i.kind === "workflow" ? !!(await ws.getWorkflowMetadata(bare)) : i.kind === "step" ? !!(await ws.getStepMetadata(bare)) : !!(await ws.getApp(bare));
         if (exists && !packagePrefixOf(bare)) originals.push({ kind: i.kind, name: bare });
       }
-      const opened = await open({ url: repo.url, ref: branch, ...(input.path ? { path: input.path } : {}), ...(input.actor ? { actor: input.actor } : {}) }, originals ?? []);
+      const opened = await open({ url: repo.url, ref: branch, ...(input.path ? { path: input.path } : {}), ...(input.actor ? { actor: input.actor } : {}) }, { originals });
       return { ...opened, originals };
     },
 
@@ -872,10 +955,65 @@ export function createRepos(deps: ReposDeps): Repos {
       });
     },
 
+    async adopt(input) {
+      if (!PACKAGE_NAME.test(input.package ?? "")) throw refusal("package_source_invalid", "a package is named publisher/name");
+      if ((await readAll()).some((r) => r.package === input.package)) throw refusal("package_repo_open", `${input.package} is opened here already`);
+      const here = (await listInstalledPackages(deps.files)).find((p) => p.package === input.package);
+      if (!here) throw refusal("package_not_installed", `${input.package} is not installed here — Create repo makes a package of what was made here`);
+      if (here.door === "repo") throw refusal("package_repo_open", `${input.package} came from a repo that was closed — open that repo again (Open repo)`);
+      if (here.door === "distro") throw refusal("package_distro_owned", `${input.package} was installed here by the distro, which updates it — a distro's package is not moved to a repo`);
+      const release = here.digest ? await deps.cache.get(here.digest).catch(() => undefined) : undefined;
+      if (!here.digest || !release) throw refusal("package_cache_missing", `${input.package} as installed here is not in the package cache, so what was edited here cannot be told — install it again first`);
+      const repo = parseRepo(input.url);
+      const { auth } = await authOf(repo.url, input.actor);
+      // An EMPTY repository first gets the release as installed: the commit
+      // the edits made here are pending against.
+      const seeded = await masked(auth?.token, async () => {
+        const scratch = join(deps.cache.root, ".scratch", `adopt-${randomBytes(8).toString("hex")}`);
+        await mkdir(scratch, { recursive: true });
+        try {
+          const remote = await run(["ls-remote", "--heads", repo.url], scratch, auth);
+          if (remote.code !== 0) throw refusal("package_repo_unreachable", `could not reach ${repo.url}: ${(remote.stderr || remote.stdout).trim().slice(-500)}`);
+          if (remote.stdout.trim()) return false;
+          const branch = input.ref ?? "main";
+          await ok(["init", "--quiet", "-b", branch], scratch);
+          const into = input.path ? join(scratch, ...input.path.split("/")) : scratch;
+          for (const rel of release.files) {
+            const to = join(into, ...rel.split("/"));
+            await mkdir(dirname(to), { recursive: true });
+            await copyFile(join(release.dir, ...rel.split("/")), to);
+          }
+          await ok(["add", "-A"], scratch);
+          await commitAs(scratch, await identityOf(repo, auth?.token, input.actor), `${input.package} ${here.version ?? ""}`.trim() + `\n\nThe package as installed on a strut server, before its edits there.`);
+          const push = await run(["push", "--quiet", repo.url, `HEAD:refs/heads/${branch}`], scratch, auth);
+          if (push.code !== 0) throw refusal("push_rejected", `the push to ${repo.url} failed — ${(push.stderr || push.stdout).trim().slice(-500)}`);
+          return true;
+        } finally {
+          await rm(scratch, { recursive: true, force: true });
+        }
+      });
+      const message = (await readMessages())[input.package];
+      const opened = await open(
+        { url: repo.url, ...(input.ref ? { ref: input.ref } : seeded ? { ref: "main" } : {}), ...(input.path ? { path: input.path } : {}), ...(input.actor ? { actor: input.actor } : {}) },
+        { takeOver: here, ...(message ? { message } : {}) },
+      );
+      if (opened.package !== input.package) throw refusal("package_name_mismatch", `${repo.url} holds ${opened.package}, not ${input.package}`);
+      return { ...opened, seeded };
+    },
+
     async setMessage(pkg, message) {
-      const rec = said(await record(pkg));
       const text = message.trim();
-      await save(text ? { ...rec, message: text } : rec);
+      const rec = (await readAll()).find((r) => r.package === pkg);
+      if (!rec) {
+        // Not opened: kept for the first Commit once it is moved to a repo.
+        if (!(await listInstalledPackages(deps.files)).some((p) => p.package === pkg)) await record(pkg);
+        return writeMessage(pkg, text || undefined);
+      }
+      await save(text ? { ...said(rec), message: text } : said(rec));
+    },
+
+    async pendingMessage(pkg) {
+      return (await readMessages())[pkg];
     },
 
     async pull(pkg, opts = {}) {
