@@ -17,6 +17,7 @@ import {
   type Channels,
   type ChannelTransport,
 } from "./channels.js";
+import { DEVICE_TOKEN_MAX_MS } from "./auth.js";
 
 /** A host's socket: records what strut sends it. */
 class Sock implements ChannelTransport {
@@ -375,6 +376,29 @@ describe("channels (plans/app-channels.md)", () => {
       assert.equal(channels.revokeDevice(chess, "sensor-1"), 2);
       assert.ok(d1.sock.terminated && d2.sock.terminated);
       assert.ok(!other.sock.terminated && !elsewhere.sock.terminated);
+    });
+
+    it("a revoked device's tokens minted before the revoke stay refused until they would have ended; a new one gets in", () => {
+      const minted = t - 1;
+      assert.equal(channels.deviceRevoked(chess, "sensor-1", minted), false);
+      assert.equal(channels.revokeDevice(chess, "sensor-1"), 0, "it need not be connected");
+      assert.equal(channels.deviceRevoked(chess, "sensor-1", minted), true);
+      assert.equal(channels.deviceRevoked(chess, "sensor-1", t), false, "a token minted after it");
+      assert.equal(channels.deviceRevoked(chess, "sensor-2", minted), false);
+      assert.equal(channels.deviceRevoked({ name: "go", version: "v1" }, "sensor-1", minted), false);
+      assert.equal(channels.deviceRevoked({ name: "chess", version: "v2" }, "sensor-1", minted), true, "an app's published versions share its channels");
+      t += DEVICE_TOKEN_MAX_MS;
+      channels.tick();
+      assert.equal(channels.deviceRevoked(chess, "sensor-1", minted), false, "forgotten once every token before it has ended");
+    });
+
+    it("a page never takes a device's socket by rejoining with its client id", () => {
+      const d = device("sensor-1");
+      const page = channels.connect(chess, { transport: new Sock(), rejoin: d.conn.client });
+      assert.notEqual(page.client, d.conn.client);
+      assert.ok(!d.sock.terminated);
+      d.conn.receive({ op: "send", messages: [{ data: 1 }] });
+      assert.deepEqual(d.sock.last("message").message.from, { device: "sensor-1" });
     });
   });
 });

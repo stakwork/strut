@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { DEVICE_SOCKET_PATH, deviceToken } from "../../../auth.js";
+import { DEVICE_SOCKET_PATH, DEVICE_TOKEN_MAX_MS, deviceToken } from "../../../auth.js";
 import { channelNameProblem } from "../../../channels.js";
 import { channelApp } from "./_shared.js";
 
@@ -21,7 +21,7 @@ export default defineStep({
   input: z.object({
     channel: z.string().describe("The channel it joins: a fixed name, or one channel/derive made."),
     device: z.string().min(1).max(128).describe("The device's id: what its messages and its presence are stamped with."),
-    ttlSec: z.number().int().min(5).max(86_400).default(600).describe("How long the token, and the socket it opens, lasts (seconds; default 10 minutes)."),
+    ttlSec: z.number().int().min(5).max(DEVICE_TOKEN_MAX_MS / 1000).default(600).describe("How long the token, and the socket it opens, lasts (seconds; default 10 minutes)."),
   }),
   output: z.object({ token: z.string(), path: z.string(), channel: z.string(), device: z.string(), expiresAt: z.number() }),
   effect: "write",

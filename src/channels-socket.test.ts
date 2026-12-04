@@ -285,11 +285,14 @@ describe("the channel socket", () => {
       await closed(short.ws);
       assert.ok(short.got.some((f) => f.op === "error" && /expired/.test(f.error)));
 
-      const revoked = await open(deviceSocket({ device: "revoked" }));
+      const token = deviceSocket({ device: "revoked" });
+      const revoked = await open(token);
       await revoked.until("joined", (f) => f.op === "joined");
       assert.equal(strut.channels.revokeDevice({ name: "chess", version: "v1" }, "revoked", "let go"), 1);
       await closed(revoked.ws);
       assert.ok(revoked.got.some((f) => f.op === "error" && f.error === "let go"));
+      assert.equal(await statusOf(token), 403, "its token no longer opens the socket");
+      assert.equal(await statusOf(deviceSocket({ device: "revoked" })), 101, "a token minted after the revoke does");
     });
   });
 });

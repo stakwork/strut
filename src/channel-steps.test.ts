@@ -104,7 +104,7 @@ describe("the channel steps", () => {
     assert.equal(res.status, "success", res.error?.message);
     const out = res.output as { token: string; path: string; channel: string; device: string; expiresAt: number };
     assert.equal(out.path, "/channels/device");
-    assert.deepEqual(verifyDeviceToken(out.token), { app: "chess", version: "v1", channel: "g1", device: "board-1", exp: out.expiresAt });
+    assert.deepEqual(verifyDeviceToken(out.token), { app: "chess", version: "v1", channel: "g1", device: "board-1", iat: out.expiresAt - 60_000, exp: out.expiresAt });
     const bad = await run(flow("gate", [{ id: "t", type: "channel/device-token", config: { channel: "no spaces", device: "board-1" } }]), { app: chess });
     assert.equal(bad.status, "error");
   });

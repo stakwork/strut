@@ -1307,6 +1307,9 @@ export function channelTicketOf(c: Context): ChannelTicket | undefined {
 const DEVICE_PREFIX = "strut-device.";
 /** A device token's default life. */
 export const DEVICE_TOKEN_MS = 10 * 60_000;
+/** The longest a device token lives, and so how long a revoke of its
+ *  device is remembered (`Channels.deviceRevoked`). */
+export const DEVICE_TOKEN_MAX_MS = 24 * 3_600_000;
 /** The one route a device token opens. */
 export const DEVICE_SOCKET_PATH = "/channels/device";
 
@@ -1318,13 +1321,16 @@ export interface DeviceToken {
   channel: string;
   /** What its messages are stamped with: `from: { device }`. */
   device: string;
+  /** When it was minted (ms): a revoke of its device after this refuses it. */
+  iat: number;
   exp: number;
 }
 
-/** A device token for `claims`, living `ttlMs`. */
+/** A device token for `claims`, living `ttlMs` (at most `DEVICE_TOKEN_MAX_MS`). */
 export function deviceToken(claims: { app: string; version: string; channel: string; device: string }, ttlMs = DEVICE_TOKEN_MS): { token: string; exp: number } {
-  const exp = Date.now() + ttlMs;
-  const body = { app: claims.app, version: claims.version, channel: claims.channel, device: claims.device, exp };
+  const iat = Date.now();
+  const exp = iat + Math.min(ttlMs, DEVICE_TOKEN_MAX_MS);
+  const body = { app: claims.app, version: claims.version, channel: claims.channel, device: claims.device, iat, exp };
   return { token: prefixedToken("device", DEVICE_PREFIX, body), exp };
 }
 
@@ -1332,9 +1338,10 @@ export function deviceToken(claims: { app: string; version: string; channel: str
 export function verifyDeviceToken(token: string, now = Date.now()): DeviceToken | undefined {
   const claims = readPrefixedToken("device", DEVICE_PREFIX, token, now);
   if (!claims) return undefined;
-  const { app, version, channel, device, exp } = claims;
+  const { app, version, channel, device, iat, exp } = claims;
   for (const v of [app, version, channel, device]) if (typeof v !== "string" || !v) return undefined;
-  return { app: app as string, version: version as string, channel: channel as string, device: device as string, exp: exp as number };
+  if (typeof iat !== "number") return undefined;
+  return { app: app as string, version: version as string, channel: channel as string, device: device as string, iat, exp: exp as number };
 }
 
 /** The token an upgrade of the device socket carries as `?token=`, verified. */

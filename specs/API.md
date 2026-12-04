@@ -2802,7 +2802,7 @@ uses its host's socket):
 | `channel/read` | `{ channel, since?, wait? (≤ 55 000 ms), limit? }` | `{ cursor, reset?, more?, messages, members }` |
 | `channel/derive` | `{ scope }` | `{ channel }` — `HMAC(per-app key, scope)`, 32 hex characters, nothing stored |
 | `channel/device-token` | `{ channel, device, ttlSec? (5–86 400, default 600) }` | `{ token, path: "/channels/device", channel, device, expiresAt }` — for the device socket below |
-| `channel/revoke` | `{ channel }` or `{ device }`, `reason?` | `{ revoked }` — the sockets put out now: a channel's (pages leave it, devices are closed; its messages go), or one device's |
+| `channel/revoke` | `{ channel }` or `{ device }`, `reason?` | `{ revoked }` — the sockets put out now: a channel's (pages leave it, devices are closed; its messages go; they may come back), or one device's, whose tokens minted before now are then refused |
 
 **A ticket** — what a browser host opens the socket with, since a browser
 cannot set a header on an upgrade:
@@ -2845,7 +2845,10 @@ A `?ticket=` never reaches the request log (`ticket=…`).
 plain HTTP is a 426), for a device that is not a page (a robot, a sensor,
 a kiosk; plans/app-channels.md §6). The token from `channel/device-token`
 is the whole credential: 401 for one strut cannot vouch for or that has
-expired, 404 when the app no longer has the version that minted it. The
+expired, 403 when its device was revoked after it was minted
+(`channel/revoke { device }`; remembered until the token would have
+ended, or strut restarts), 404 when the app no longer has the version
+that minted it. The
 socket is in the token's channel from the start and refuses any other;
 frames are a host's, `channel` optional. Its messages are stamped
 `from: { device }`, its presence `{ device, client, since }`, under the

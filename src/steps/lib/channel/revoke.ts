@@ -7,13 +7,16 @@ import { channelDoor } from "./_shared.js";
  * Put sockets out of the app's channels NOW (plans/app-channels.md §6):
  * everyone in a `channel` (a room whose name moved on, a session that
  * ended), or every socket of one `device` (a token handed to the wrong
- * device, a device moved to another channel). Each is told `reason`; a
- * page's host may join again with what it has, a device needs a new token.
+ * device, a device moved to another channel). Each is told `reason`. A
+ * channel's pages and devices may join it again with what they hold, so
+ * move its name to keep them out; a revoked device's tokens minted before
+ * now are refused until they end, so it needs a new one.
  */
 export default defineStep({
   type: "channel/revoke",
   description:
-    "Put sockets out of this app's channels now: everyone in `channel` (its kept messages go too), or every socket of one `device` — one of the two. " +
+    "Put sockets out of this app's channels now: everyone in `channel` (its kept messages go too; they may join again, so move its name to keep them out), " +
+    "or every socket of one `device`, whose tokens minted before now stop working — one of the two. " +
     "Each is told `reason`. Only with ctx.app, never from a page directly. Answers how many sockets were put out.",
   input: z
     .object({

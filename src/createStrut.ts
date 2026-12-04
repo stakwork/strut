@@ -8507,7 +8507,8 @@ export async function createStrut<TServices = unknown>(
   // `GET /channels/device?token=…`: a device that is not a page (a robot, a
   // sensor, a kiosk) in the one channel its token names (channel/device-token).
   // The token is the whole credential: the gate lets it through, and this
-  // route checks the app still has the version that minted it.
+  // route checks the app still has the version that minted it and that its
+  // device was not revoked since (channel/revoke { device }).
 
   const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const DEVICE_SLOT = Symbol("strut.device");
@@ -8520,6 +8521,9 @@ export async function createStrut<TServices = unknown>(
     if (!token) return c.json({ error: "unauthorized: a device token strut cannot vouch for, or one that has expired — mint another (channel/device-token)" }, 401);
     const found = await channelAppOf(token.app, token.version);
     if (!found) return c.json({ error: `App "${token.app}" has no version ${token.version}` }, 404);
+    if (channels.deviceRevoked(found, token.device, token.iat)) {
+      return c.json({ error: `forbidden: device "${token.device}" was revoked after this token was minted — the app's code mints it a new one if it lets it back in` }, 403);
+    }
     Object.assign(slot, { app: found, device: token.device, channel: token.channel, until: token.exp });
     return c.body(null, 204);
   });

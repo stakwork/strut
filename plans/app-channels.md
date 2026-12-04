@@ -312,10 +312,14 @@ code lets it in:
    place: a close leaves at once, and the socket is closed when the
    token's end passes, so the device connects again with a fresh token.
 3. **Revoking**: `channel/revoke { channel }` puts every socket in a
-   channel out now (pages leave it and may join again; devices are
-   closed), and its kept messages go; `channel/revoke { device }` closes
-   every socket of one device. Moving the epoch of a derived name and
-   revoking the old one is how a session is handed over.
+   channel out now (pages leave it, devices are closed; both may come
+   back with what they hold), and its kept messages go.
+   `channel/revoke { device }` closes every socket of one device, and the
+   device socket refuses (403) its tokens minted before the revoke until
+   they would have ended (at most a day, `DEVICE_TOKEN_MAX_MS`): it needs
+   a new one. That record is memory, like the channels, so a restart
+   forgets it. Moving the epoch of a derived name and revoking the old
+   one is how a session is handed over.
 
 ## 7. The kit: `useChannel`
 

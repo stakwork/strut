@@ -965,7 +965,8 @@ host that carries no channels (some MCP Apps hosts) gives
   `channel/device-token { channel, device }` and hands the token to the
   device, which opens `GET /channels/device?token=…`. Its messages are
   stamped `from: { device }`; the socket closes when the token ends.
-  `channel/revoke { channel }` or `{ device }` puts sockets out at once.
+  `channel/revoke { channel }` or `{ device }` puts sockets out at once;
+  a revoked device's older tokens stop working, so it needs a new one.
 - A page never calls `channel/send`, `channel/read`, `channel/derive`,
   `channel/device-token` or `channel/revoke`
   itself — they are refused from a page; they are for the app's own steps
