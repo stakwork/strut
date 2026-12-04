@@ -4205,6 +4205,11 @@ export async function createStrut<TServices = unknown>(
       // finalizes as `run.cancelled`, boot-time auto-resume must know this
       // run was being cancelled, not cut off (§5.3).
       await appendControlEvent(name, runId, "run.cancelling");
+      // Wake any live conversation watcher (`conversation/get { wait }`) so the
+      // UI sees `status: "cancelling"` immediately.
+      for (const [id, runs] of liveSessions) {
+        if (runs.has(runId)) await conversations.touch(id).catch(() => {});
+      }
       return { ok: true, runId, state: controller.state, status: 202 };
     }
     if (action === "pause") {
