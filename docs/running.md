@@ -359,7 +359,7 @@ engine deps (hono, zod, ai sdk)
 
 ### `Dockerfile`
 
-standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`
+standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`. What is the same on every arch builds once on the build host (`--platform=$BUILDPLATFORM`) and is copied in: the web UI (`web`), the kit's vendor layer (`kit`) and the compiled engine (`engine`, `npm run build:engine`). Only the native parts (apt, the venv, node_modules with Ladybug's addon) and the checks build per target, which for arm64 is under QEMU in CI: tsc there took 7 of a publish's 10 minutes before the engine stage (2026-12-04)
 
 ### `docker-compose.yml`
 
