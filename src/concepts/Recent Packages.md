@@ -5,10 +5,11 @@ step: package/recent
 parents:
   - Recent Work
 ---
-Every package here: the Packages tab (`GET /packages`). A package's
-workflows, steps and apps are changed HERE, whatever its line says, as
-the `Packages` page says. `repo <address>, opened here`: its repository
-is that one; a change reaches it with package/commit. `installed from
-…`: nothing carries an edit to git until it is moved to a repo
-(package/move-to-repo). A repository named on a line is never checked out
-to change the package.
+Every package here: the Packages tab (`GET /packages`). How a change to
+one is made is the `Packages` page's. `repo <address>, opened here`: its
+items are changed HERE, and a change reaches that repository with
+package/commit. `installed from …`: changed HERE; nothing carries an
+edit to git until it is moved to a repo (package/move-to-repo). Neither
+one's repository is checked out to change it. `followed from <address>`:
+a subscription keeps it up to date, so a change to it is a code change
+in that repository, never an edit here.

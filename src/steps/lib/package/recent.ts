@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { repoAddress } from "../../../packages/origin.js";
+import { followedFrom, repoAddress } from "../../../packages/origin.js";
 import { recentOutput } from "../context/recent.js";
 
 /**
@@ -15,8 +15,8 @@ import { recentOutput } from "../context/recent.js";
 export default defineStep({
   type: "package/recent",
   description:
-    "The packages on this server you most likely mean: { items: [{ name (publisher/name), what (where it comes from — repo <address>, opened here; installed from <source>; kept up to date by a subscription —, what is edited here, its version) }] }, " +
-    "the ones opened as a repo or edited here first, then by name. A change to any of them is made here (the `Packages` page).",
+    "The packages on this server you most likely mean: { items: [{ name (publisher/name), what (where it comes from — repo <address>, opened here; installed from <source>; followed from <address> (<branch>), which a subscription keeps up to date —, what is edited here, its version) }] }, " +
+    "the ones opened as a repo or edited here first, then by name. How a change to one is made is the `Packages` page's: a followed one's is a code change in that repository.",
   effect: "read",
   input: z.object({}),
   output: recentOutput,
@@ -24,8 +24,11 @@ export default defineStep({
     const list = ctx.services?.packages?.list;
     if (!list) return { items: [] };
     const rows = (await list()).map((p) => {
-      const from =
-        p.repo ? `repo ${repoAddress(p.repo)}, opened here` : p.door === "distro" ? "kept up to date by a subscription" : p.source ? `installed from ${p.source}` : "installed";
+      const from = p.repo
+        ? `repo ${repoAddress(p.repo)}, opened here`
+        : p.door === "distro"
+          ? p.follows ? `followed from ${followedFrom(p.follows)}` : "followed"
+          : p.source ? `installed from ${p.source}` : "installed";
       const edited = p.edited.length ? `${p.edited.length} edited here (${p.edited.slice(0, 3).map((i) => i.name.slice(p.package.length + 1)).join(", ")}${p.edited.length > 3 ? ", …" : ""})` : "";
       return { p, first: !!p.repo || p.edited.length > 0, item: { name: p.package, what: [from, edited, p.version ? `v${p.version}` : ""].filter(Boolean).join("; ") } };
     });

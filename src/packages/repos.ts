@@ -961,7 +961,7 @@ export function createRepos(deps: ReposDeps): Repos {
       const here = (await listInstalledPackages(deps.files)).find((p) => p.package === input.package);
       if (!here) throw refusal("package_not_installed", `${input.package} is not installed here — Create repo makes a package of what was made here`);
       if (here.door === "repo") throw refusal("package_repo_open", `${input.package} came from a repo that was closed — open that repo again (Open repo)`);
-      if (here.door === "distro") throw refusal("package_distro_owned", `${input.package} was installed here by the distro, which updates it — a distro's package is not moved to a repo`);
+      if (here.door === "distro") throw refusal("package_distro_owned", `${input.package} is followed here (a subscription keeps it up to date), so it is not moved to a repo — a change to it is a code change in the repository it follows`);
       const release = here.digest ? await deps.cache.get(here.digest).catch(() => undefined) : undefined;
       if (!here.digest || !release) throw refusal("package_cache_missing", `${input.package} as installed here is not in the package cache, so what was edited here cannot be told — install it again first`);
       const repo = parseRepo(input.url);
@@ -1006,7 +1006,9 @@ export function createRepos(deps: ReposDeps): Repos {
       const rec = (await readAll()).find((r) => r.package === pkg);
       if (!rec) {
         // Not opened: kept for the first Commit once it is moved to a repo.
-        if (!(await listInstalledPackages(deps.files)).some((p) => p.package === pkg)) await record(pkg);
+        const here = (await listInstalledPackages(deps.files)).find((p) => p.package === pkg);
+        if (!here) await record(pkg);
+        if (here?.door === "distro") throw refusal("package_distro_owned", `${pkg} is followed here (a subscription keeps it up to date): it is never moved to a repo, so no commit message waits for one — a change to it is a code change in the repository it follows`);
         return writeMessage(pkg, text || undefined);
       }
       await save(text ? { ...said(rec), message: text } : said(rec));

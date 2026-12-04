@@ -414,6 +414,9 @@ export interface AppsDeps {
   /** The repository a package is opened here from (src/packages/repos.ts),
    *  for `origin`. Absent: a repo's app reads as its package's. */
   repoOf?: (pkg: string) => Promise<{ url: string } | undefined>;
+  /** A package a subscription keeps up to date here, with the `git+` ref it
+   *  follows, for `origin`. Absent: it reads as installed. */
+  followedOf?: (pkg: string) => Promise<{ ref?: string } | undefined>;
   /** Where strut's own code lives, for a seeded app's `origin`. Default:
    *  what strut's package says (`strutRepository`). */
   repository?: string;
@@ -421,8 +424,8 @@ export interface AppsDeps {
 
 /** Where an app comes from (src/packages/origin.ts `itemOrigin`): the words
  *  its line in a list carries — app/recent, app/list, app/get. */
-export function appOrigin(app: Pick<AppVersionManifest, "seeded" | "package">, repo?: { url: string }, own?: string): string | undefined {
-  return itemOrigin(app, repo, own);
+export function appOrigin(app: Pick<AppVersionManifest, "seeded" | "package">, repo?: { url: string }, own?: string, followed?: { ref?: string }): string | undefined {
+  return itemOrigin(app, repo, own, followed);
 }
 
 
@@ -760,7 +763,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const app = await manifestOf(name);
       if (!app) return undefined;
       const repo = app.package && !app.seeded ? await deps.repoOf?.(app.package).catch(() => undefined) : undefined;
-      return appOrigin(app, repo, ownRepository);
+      const followed = app.package && !app.seeded && !repo ? await deps.followedOf?.(app.package).catch(() => undefined) : undefined;
+      return appOrigin(app, repo, ownRepository, followed);
     },
 
     versionDir,

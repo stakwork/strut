@@ -89,7 +89,8 @@ meta/list-workflows, says where it comes from when it was not made here:
 that is where a change to it goes. One that belongs to a PACKAGE (its
 line says `package …` or `repo …, opened here`, or Recent Packages lists
 its prefix) is changed as the `Packages` page says: here, on this server,
-never in a checkout, even when the person names its repository. Strut's
+never in a checkout, even when the person names its repository. One
+FOLLOWED (`…, followed from <address>`) is a code change there. Strut's
 own (`strut's own, from …`) comes back at the next boot: when that
 repository is one of the person's, a change to it is a code change
 there; otherwise change a copy of it, under a name of your own.

@@ -15,6 +15,9 @@
  *     in place, and committed to the repository on a person's yes;
  *   - an installed package's: edited here, this server's own until the
  *     package is moved to a repo;
+ *   - a FOLLOWED package's (a subscription installed it and keeps it up to
+ *     date): a change is a code change in the repository it follows, which
+ *     the line names when the subscription follows a `git+` branch;
  *   - none of these, undefined: made here, changed here.
  */
 import { readFileSync } from "node:fs";
@@ -29,6 +32,17 @@ export const repoAddress = (url: string): string =>
     .replace(/\/+$/, "")
     .replace(/\.git$/, "");
 
+/** The repository a `git+` ref names, as `repoAddress` writes one: its
+ *  branch (`@…`) and folder (`#…`) dropped. */
+export const refRepository = (ref: string): string => repoAddress(ref.replace(/#.*$/, "").replace(/@[^/@]*$/, ""));
+
+/** What a followed package's line names (`itemOrigin`): the repository of
+ *  the `git+` ref it follows, and the branch when the ref names one. */
+export function followedFrom(ref: string): string {
+  const branch = /@([^/@]+)$/.exec(ref.replace(/#.*$/, ""))?.[1];
+  return branch ? `${refRepository(ref)} (${branch})` : refRepository(ref);
+}
+
 /** Where strut's own code lives, as its package.json says (`repository`):
  *  what the line of an item strut seeded names. Undefined when the package
  *  names none, or cannot be read. */
@@ -42,20 +56,25 @@ export function strutRepository(): string | undefined {
   }
 }
 
-/** The line's words for one item (the module comment). */
-export function itemOrigin(item: { seeded?: boolean; package?: string }, repo?: { url: string }, own?: string): string | undefined {
+/** The line's words for one item (the module comment). `followed`: its
+ *  package came by a subscription, with the `git+` ref it follows if any. */
+export function itemOrigin(item: { seeded?: boolean; package?: string }, repo?: { url: string }, own?: string, followed?: { ref?: string }): string | undefined {
   if (item.seeded) return own ? `strut's own, from ${own}` : "strut's own";
   if (!item.package) return undefined;
-  return repo ? `repo ${repoAddress(repo.url)}, opened here` : `package ${item.package}`;
+  if (repo) return `repo ${repoAddress(repo.url)}, opened here`;
+  if (followed) return `package ${item.package}, followed${followed.ref ? ` from ${followedFrom(followed.ref)}` : ""}`;
+  return `package ${item.package}`;
 }
 
-/** A resolver for many names at once, from one read of what is installed
- *  and what is opened as a repo: an item is a package's when its name is
- *  under an installed package's prefix. `seeded` says strut put it there. */
+/** A resolver for many names at once, from one read of what is installed,
+ *  what is opened as a repo and what is followed: an item is a package's
+ *  when its name is under an installed package's prefix. `seeded` says
+ *  strut put it there. */
 export function originResolver(
   installed: Iterable<string>,
   repos: Iterable<{ package: string; url: string }>,
   own?: string,
+  followed: ReadonlyMap<string, { ref?: string }> = new Map(),
 ): (name: string, seeded?: boolean) => string | undefined {
   const packages = new Set(installed);
   const opened = new Map([...repos].map((r) => [r.package, r]));
@@ -63,6 +82,6 @@ export function originResolver(
     if (seeded) return itemOrigin({ seeded: true }, undefined, own);
     const pkg = packagePrefixOf(name);
     if (!pkg || !(packages.has(pkg) || opened.has(pkg))) return undefined;
-    return itemOrigin({ package: pkg }, opened.get(pkg), own);
+    return itemOrigin({ package: pkg }, opened.get(pkg), own, followed.get(pkg));
   };
 }
