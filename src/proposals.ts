@@ -504,11 +504,16 @@ export function proposalsCapability(
  * step itself refuses unless it runs as an accepted proposal
  * (`ctx.proposal`). No host gate: nothing changes.
  */
-export function requireApproval(type: string, ctx: StepContext): void {
+export async function requireApproval(type: string, ctx: StepContext, target?: { peer: string; workflow: string }): Promise<void> {
   if (ctx.proposal || !proposalsOf(ctx.services)?.hostGates?.(type)) return;
+  // A standing approval a person gave in advance (src/peer-approvals.ts):
+  // this run's workflow, this peer, this peer workflow — all three exactly.
+  const standing = (ctx.services as { peerApprovals?: { allows(k: { workflow: string; peer: string; peerWorkflow: string }): Promise<boolean> } } | undefined)?.peerApprovals;
+  if (target && standing && (await standing.allows({ workflow: workflowOf(ctx), peer: target.peer, peerWorkflow: target.workflow }))) return;
   throw new Error(
     `${type} needs the person's approval on this strut server (its host gates it), and this call is not an approved proposal. ` +
-      `Ask for it as a tool call the person approves; a workflow step, meta/run-step or a launch with \`peer\` cannot reach it.`,
+      `Ask for it as a tool call the person approves; a workflow step, meta/run-step or a launch with \`peer\` cannot reach it. ` +
+      `A person can allow this workflow to call this peer workflow without a card each time (POST /peer-approvals { workflow, peer, peerWorkflow }).`,
   );
 }
 

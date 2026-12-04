@@ -139,6 +139,7 @@ import type { ReachPolicy } from "./reach.js";
 import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
+import { filePeerApprovals } from "./peer-approvals.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
 import { seedViewsApp } from "./apps/views-seed.js";
 import { createAppDatabases } from "./apps/data.js";
@@ -1591,6 +1592,8 @@ export async function createStrut<TServices = unknown>(
     proposalChanges.push(p);
     projectProposal?.(p);
   };
+  // Standing peer approvals (src/peer-approvals.ts), read by `requireApproval`.
+  const peerApprovals = filePeerApprovals(dataDir);
   const ownProposals: ProposalsCapability = proposalsCapability(dataDir, {
     changed: proposalChanged,
     // What the host's deltas gate: a step that reaches past this strut
@@ -1821,6 +1824,7 @@ export async function createStrut<TServices = unknown>(
     // strut's tools for one turn of an outside coding agent (acp/prompt).
     turnDoors: turnDoors.capability,
     proposals: ownProposals,
+    peerApprovals,
     // Names, read alone (`people/names`); a visitor's bag carries their own.
     people: peopleReader(people),
     // The apps' own databases (`sqlite/*`): `ctx.app`'s, or the app a call
@@ -5441,6 +5445,29 @@ export async function createStrut<TServices = unknown>(
     if (!workflow) return c.json({ error: "workflow=<name> is required" }, 400);
     if (!(await apps.revoke(at.name, workflow))) return c.json({ error: `${at.name} holds no grant of "${workflow}"` }, 404);
     return c.json({ ok: true, name: at.name, workflow });
+  });
+
+  // STANDING PEER APPROVALS (src/peer-approvals.ts): a person allows one
+  // workflow to call one workflow on one peer with no card each time, e.g.
+  // a scheduled run. Person-only (a peer key is kept off every route not
+  // listed for it) and never a step or tool, so a model cannot grant itself.
+  app.get("/peer-approvals", async (c) => c.json({ approvals: await peerApprovals.list() }));
+  app.post("/peer-approvals", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const names = (["workflow", "peer", "peerWorkflow"] as const).map((k) => body[k]);
+    if (names.some((v) => typeof v !== "string" || !v.trim() || /[*?]/.test(v))) {
+      return c.json({ error: "workflow (the calling workflow), peer and peerWorkflow are required, each one exact name (no wildcards)" }, 400);
+    }
+    const [workflow, peer, peerWorkflow] = names as string[];
+    const actor = await resolveActor(c);
+    const approval = await peerApprovals.add({ workflow: workflow!, peer: peer!, peerWorkflow: peerWorkflow!, at: new Date().toISOString(), ...(actor ? { by: actor } : {}) });
+    return c.json({ ok: true, approval }, 201);
+  });
+  app.delete("/peer-approvals", async (c) => {
+    const workflow = c.req.query("workflow") ?? "", peer = c.req.query("peer") ?? "", peerWorkflow = c.req.query("peerWorkflow") ?? "";
+    if (!workflow || !peer || !peerWorkflow) return c.json({ error: "workflow, peer and peerWorkflow are required" }, 400);
+    if (!(await peerApprovals.remove({ workflow, peer, peerWorkflow }))) return c.json({ error: "no such approval" }, 404);
+    return c.json({ ok: true, workflow, peer, peerWorkflow });
   });
 
   // A CHANNEL TICKET (plans/app-channels.md §2; auth.ts): what a browser

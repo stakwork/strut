@@ -117,7 +117,7 @@ export default defineStep({
       );
     }
     // Another org's strut: when the host gates this step, only a person's yes reaches it.
-    requireApproval("strut/run-workflow", ctx);
+    await requireApproval("strut/run-workflow", ctx, { peer: cfg.peer, workflow: cfg.workflow });
     // A trial reaches no other strut (src/trials.ts): the run there is held.
     if (ctx.trial) throw new Error(`${TRIAL_HELD} — the workflow on "${cfg.peer}" was not run`);
 
