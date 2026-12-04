@@ -360,7 +360,7 @@ describe("the apps capability", () => {
 
     const scaffold = await apps.init(fresh("init"));
     assert.equal(scaffold.template, "default");
-    assert.deepEqual(scaffold.files, ["app.yaml", "src/App.tsx", "src/styles.css"]);
+    assert.deepEqual(scaffold.files, ["app.yaml", "journeys/home.yaml", "src/App.tsx", "src/styles.css"]);
     assert.ok(existsSync(join(scaffold.path, "db")), "an empty db/");
     assert.ok((await apps.build(scaffold.path)).ok, "the scaffold builds");
     const copied = await apps.init(fresh("init"), "hello");

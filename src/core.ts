@@ -300,6 +300,14 @@ export interface StepContext<TServices = unknown> {
    *  runner sets it, a subflow keeps it, and an agent's tool calls inherit
    *  it. Each step is then held to reach, as resolved (src/reach.ts). */
   aiAuthored?: boolean;
+  /** The DATA ROOT (plans/app-journeys.md "Data root"): the one folder a
+   *  step keeps data under that strut does not manage itself — a ledger, a
+   *  database of its own, photos. The server's data folder on a live run,
+   *  and the throwaway copy's on a journey's (src/journeys/copy.ts), so a
+   *  step that keeps its data here never reaches live data from a test.
+   *  `exec` hands it to its child as `STRUT_DATA_ROOT`. Set by the runner
+   *  from `ctx.services.dataDir`; absent on a bare in-code bag. */
+  dataRoot?: string;
   /** Set only when the step runs as an ACCEPTED proposal (src/proposals.ts
    *  `applyProposal`): which one, and who proposed it. A step that must
    *  only ever run on a person's yes requires it (`meta/set-automation`). */

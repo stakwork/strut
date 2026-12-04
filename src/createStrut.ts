@@ -246,6 +246,8 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
+import { createJourneys } from "./journeys/runner.js";
+import { seedJourneyWorkflows } from "./journeys/seed.js";
 import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
@@ -664,6 +666,9 @@ export interface StrutOptions<TServices = unknown> {
    *  (src/browser/seed.ts: browser-capture, browser-explore, browser-watch),
    *  seeded at boot by content hash like `job`. `false` seeds none. */
   browserWorkflows?: false;
+  /** The `journeys` workflow strut ships beside `app/journey`
+   *  (src/journeys/seed.ts), seeded at boot by content hash. `false` seeds it not. */
+  journeyWorkflows?: false;
   /** The `private-ask` workflow strut ships beside the privacy/* steps
    *  (src/privacy/seed.ts), seeded at boot by content hash. `false` seeds none. */
   privacyWorkflows?: false;
@@ -2533,6 +2538,21 @@ export async function createStrut<TServices = unknown>(
       ...(graph ? { graph } : {}),
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
+  // app's journeys on a throwaway copy of this server, in its browser.
+  (services as Record<string, unknown>)["journeys"] ??= createJourneys({
+    source: {
+      workspace,
+      apps,
+      registry: () => registry,
+      request: (path, init = {}) => sendInProcess(new Request(`http://localhost${path}`, init)),
+      ...(opts.kit ? { kit: opts.kit } : {}),
+      webDist,
+    },
+    browser: () => playwrightOf((services as Record<string, unknown>)["browser"]),
+    dataDir,
+    modelAccess: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
+  });
   /** A package's Workers app, published by its install
    *  (src/apps/workers-app.ts): with no database of its own yet, it takes
    *  strut/workers' database and viewers' state before its migrations run,
@@ -2800,6 +2820,12 @@ export async function createStrut<TServices = unknown>(
     for (const w of await seedBrowserWorkflows(workspace)) {
       if (w.changed) console.log(`[browser] seeded workflow: ${w.name} @ ${w.version}`);
     }
+  }
+
+  // `journeys` (src/journeys/seed.ts): "run the tests", seeded the same way.
+  if (opts.journeyWorkflows !== false) {
+    const w = await seedJourneyWorkflows(workspace);
+    if (w?.changed) console.log(`[journeys] seeded workflow: ${w.name} @ ${w.version}`);
   }
 
   // `private-ask` (src/privacy/seed.ts), seeded like the browser workflows.
@@ -5143,10 +5169,13 @@ export async function createStrut<TServices = unknown>(
     // The box's Workers app says so (`workers: true`): what strut's UI opens
     // a waiting task in (src/apps/workers-app.ts). An admin's, so listed to
     // full scope alone. Without one, Tasks (`strut/tasks`, the workers' page)
-    // is left out of the list: a box with no workforce has no use for it. It
-    // is still seeded and served as before; the list alone leaves it out.
+    // is left out of the list unless a task type names it: a box with no
+    // workforce has no use for it. It is still seeded and served as before;
+    // the list alone leaves it out. (A journey's throwaway strut has task
+    // types and no Workers app: src/journeys/copy.ts.)
     const box = await workersApp().catch(() => null);
-    const listed = (await apps.list()).filter((a) => box || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
+    const tasksUsed = !!box || (await (hostTasks ?? tasks.capability).types().catch(() => [])).some((t) => t.app === TASKS_APP);
+    const listed = (await apps.list()).filter((a) => tasksUsed || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });

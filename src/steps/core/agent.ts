@@ -1342,7 +1342,7 @@ const agentStep = defineStep({
     // request, so the note below says the same thing every turn whether a
     // key is stored yet or not: the bash tool's description is part of the
     // cached prefix.
-    const bashEnv: Record<string, string> = { ...secretEnv };
+    const bashEnv: Record<string, string> = { ...secretEnv, ...(ctx?.dataRoot ? { STRUT_DATA_ROOT: ctx.dataRoot } : {}) };
     let sshNote = "";
     if (cfg.sshKeys.length && process.platform !== "win32") {
       const secrets = (ctx?.services as { secrets?: SecretsCapability } | undefined)?.secrets;

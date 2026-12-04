@@ -1055,6 +1055,65 @@ record: the MCP client's `GET /mcp` 405 there is expected and costs
 nothing. Fast calls with a long gap between them mean the time went outside
 strut (the host's relay, the document's load, the page's render).
 
+## Journeys
+
+Every app ships with JOURNEYS (plans/app-journeys.md): small YAML files in
+`journeys/`, one per thing a person can do with it, which `app/journey`
+plays in strut's own app host on a THROWAWAY copy of this strut — the
+apps the journey opens, their workflows, test people, a fake camera and
+wallet. Nothing live is touched. Write them with the app: at least its
+main path and one way it can go wrong. Play them before publishing:
+`app/journey { app, path, mode: free }` on the directory. `app/init`'s
+templates start with `journeys/home.yaml`; `app/build` fails on a journey
+that does not read, names a fixture that is not in `journeys/`, or opens
+an app this server lacks, and warns when there are none. A person runs
+them with the `journeys` workflow (the `Journey Tests` page under Job).
+
+```yaml
+# journeys/answer-a-task.yaml
+claim: A worker takes a photo task, sends the photo with its answer and is paid
+layer: app                    # app (this app alone) | e2e (apps and backends together)
+as: worker                    # worker | new-worker | uninvited | reviewer | admin (+ journeys/personas.yaml)
+viewport: phone               # phone 390×844 | small-phone 320×568 | desktop
+seed:
+  workflows: { label-photos: fixtures/label-photos.yaml }   # the copy's own, from fixtures
+  task_types:                 # by name (copied from this server), or written here
+    - { name: label-photo, app: strut/tasks, paySats: 50, payOn: ok, standing: { workflow: label-photos } }
+  files: { book-scanning/books.db: fixtures/books.db }      # into the copy's data root
+fakes:
+  camera: [fixtures/label.jpg]  # or: deny
+steps:
+  - open: .                   # this app, whatever it is named; or another by name
+  - tap: Label photo
+  - shoot: 1
+  - fill: { label: Product, value: oat milk }
+  - tap: Send
+  - expect: { text: ["Sent. Thank you!"] }
+  - check: { step: task/report, expect: { "types.label-photo.spentSats": 50 } }
+```
+
+The verbs: `open` (an app, with its `input`); `tap`, `fill`, `press`,
+`wait`, `scroll` (by visible words or `{ selector }`; `tap` takes `near`);
+`back` (`app` or `host`, the host's Back after a hop); `shoot: n` (the
+fake camera's next n photos); `as` (another persona; `worker@2` is a second
+device); `reload`; `network` (`offline`, `slow`, `normal`); `expect`
+(`app`, `text`, `no_text`, `selector`, `debug` — paths into
+`window.__debug` — `no_errors`; it waits); `check` (a step or workflow run
+on the copy, compared by dot path); `judge` (a model reads the screen
+against a sentence; full mode only). Fixtures sit in `journeys/fixtures/`. `strut/tasks`'s own
+journeys (src/apps/tasks/journeys/) are a worked example.
+
+A WORKER APP's end-to-end journey (`layer: e2e`) covers the whole loop: a
+worker takes a task and answers it, a reviewer (`as: reviewer`) reviews it,
+the worker sees the reply, is paid (`check` task/report), and leaves and
+comes back (`back: host`, then Continue).
+
+A backend step that keeps data of its own (a database, a ledger, photos)
+keeps it under the DATA ROOT — `ctx.dataRoot` in a step, `$STRUT_DATA_ROOT`
+in an exec script — never at a fixed path: the server's data folder on a
+live run, the copy's in a journey. A journey refuses to start, naming the
+step and the path, when anything it reaches writes to a fixed folder.
+
 ## What the build refuses
 
 An import outside the kit and the installed apps; a relative import that
