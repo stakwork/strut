@@ -233,7 +233,7 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, proposalEnd, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
@@ -7483,11 +7483,12 @@ export async function createStrut<TServices = unknown>(
       stepFor: (type) => mcpStepDef(type, mcpRegistry),
       notify: (job, update) => ((services as Record<string, unknown>)["jobs"] as JobsCapability | undefined)?.notify?.(job, update),
       changed: proposalChanged,
-      // A decision wakes the conversation that raised it (src/wake.ts), so
-      // the assistant goes on without the person saying it was decided.
+      // A decision wakes the conversation it was made in — its own turn's
+      // card or a job's it started (`threadOf`) — so the assistant goes on
+      // without the person saying it was decided (src/wake.ts).
       decided: (p) => {
-        const session = p.by.session;
-        if (session && wakes.enabled) void wakes.proposalDecided(session, proposalEnd(p)).catch((err) => console.error(`[wake] proposal ${p.id}:`, err));
+        const thread = threadOf(p);
+        if (thread) void wakes.jobEnded(thread, proposalEnd(p)).catch((err) => console.error(`[wake] proposal ${p.id}:`, err));
       },
     });
   ownProposals.decide = decide;
@@ -9445,9 +9446,10 @@ export async function createStrut<TServices = unknown>(
       if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
       if (start.origin === "app") return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
-      else if (start.wake && !start.wake.peer) {
+      else if (start.wake && !start.wake.peer && start.wake.job) {
+        // A job's run (a decision's mark names the job that proposed it).
         const woke = start.wake;
-        const run = (await readJobRecord(jobRoot(dataDir, woke.job)).catch(() => null))?.runs?.find((r) => r.runId === woke.runId);
+        const run = (await readJobRecord(jobRoot(dataDir, start.wake.job)).catch(() => null))?.runs?.find((r) => r.runId === woke.runId);
         at = run ? { workflow: run.workflow, runId: run.runId } : undefined;
       } else at = undefined;
     }

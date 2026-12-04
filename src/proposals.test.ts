@@ -17,6 +17,7 @@ import {
   decideProposal,
   decides,
   proposalEnd,
+  threadOf,
   listProposals,
   pageSees,
   proposalResultLines,
@@ -235,11 +236,18 @@ describe("proposals", () => {
       assert.deepEqual(seen, ["failed", "applied", "rejected"]);
     });
 
-    it("proposalEnd is the wake's end for a decision: the proposing run and job, the reason or error, no actor", async () => {
+    it("proposalEnd: the decision's [proposal-result] line, the proposing run and job, no actor; a job's card names its job, for the conversation it wakes", async () => {
       const out = await decideProposal(root(), p.id, { action: "reject", reason: "not that one", by: "bob" }, deps());
-      const e = proposalEnd(out.body as Proposal);
+      const decided = out.body as Proposal;
+      const e = proposalEnd(decided);
       assert.deepEqual([e.runId, e.job, e.status, e.actor], ["r1", "j1", "rejected", undefined]);
-      assert.deepEqual(e.proposal, { id: p.id, status: "rejected", step: "dev/write", title: "Write a thing.", reason: "not that one" });
+      assert.deepEqual(e.proposal, { id: p.id, status: "rejected", line: proposalResultLines([decided])[0] });
+      assert.equal(threadOf(decided), "s1");
+      // Made in a job a conversation started: the conversation hears it, told which job waits on it.
+      const q = await cap().propose({ step: "dev/write", input: { name: "y" }, title: "Write y.", by: { workflow: "job", runId: "r2", path: "job/agent", job: "j2", session: "j2", conversation: "ann/c1" } });
+      const applied = (await decideProposal(root(), q.id, { action: "accept" }, deps())).body as Proposal;
+      assert.equal(threadOf(applied), "ann/c1");
+      assert.equal(proposalEnd(applied).proposal?.line, `${proposalResultLines([applied])[0]} · job j2`);
     });
 
     it("reject runs nothing and keeps the reason; a rejected proposal is final", async () => {

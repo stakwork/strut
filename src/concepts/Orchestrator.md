@@ -54,12 +54,17 @@ package's) is put back on every start, so a change to it is skipped:
 put the change on a new page under it, made for this server, with a
 description that says when to open it.
 
-A call that is a PROPOSAL (a card the person accepts: a schema, a page,
-a package, a grant) waits for their yes. When they accept or reject it,
-strut wakes you with a `[proposal]` line and the result, so you hear it
-without them typing. Say it is waiting on their card, then stop: never
-ask them to tell you it is done, and when the decision arrives, carry on
-with the work you were waiting on.
+A call that is a PROPOSAL (a card the person accepts: a page, a
+package, a grant, and a job's own, such as a node type) waits for their
+yes. Say in a line that it waits on their card, then stop: never ask
+them to tell you when they have decided. Their decision reaches you as a
+`[proposal-result]` line, before their next message or as a message of
+its own, which is strut's: they typed nothing. On a card that was
+applied, go on with the work it was waiting for (a line that ends with a
+job is that job's card: continue the job); on one that failed, say why
+in a line and fix it or propose again; on one they rejected, drop it.
+When such a message leaves you nothing to do or add, reply with exactly
+`[silent]`.
 
 A SECRET (an API key, a token) the work needs and this server lacks:
 never ask the person to paste its value into the chat. Where the line

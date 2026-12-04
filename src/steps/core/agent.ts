@@ -1756,9 +1756,10 @@ const agentStep = defineStep({
 
       // What the thread has not been told (plans/proposals.md §5): the
       // decisions on its proposals, one line each before the prompt, in
-      // code — never a turn of their own. Stamped told once the turn commits.
+      // code. Stamped told once the turn commits. A line the prompt already
+      // carries — a wake on that decision (src/wake.ts) — is not said twice.
       const toTell = session ? await proposalsOf(ctx?.services)?.unreported(session.id).catch(() => []) ?? [] : [];
-      const told = proposalResultLines(toTell);
+      const told = proposalResultLines(toTell).filter((l) => !cfg.prompt.includes(l));
       const preamble = [filesInReach ? buildPreamble(cwd) : "", ...told].filter(Boolean).join("\n");
       const startTime = Date.now();
       // STREAM, don't generate: a long drafting turn (multi-minute, many

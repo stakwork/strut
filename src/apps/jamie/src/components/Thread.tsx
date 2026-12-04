@@ -406,17 +406,18 @@ function Turn({ turn, conversation, carded, newest, onSecretStored }: { turn: Co
 }
 
 /** Every job a wake woke on has its card in the thread, whose pill already
- *  says it ended. */
+ *  says it ended; a decided proposal's card is in the thread, saying so. */
 function wakeCarded(wake: WakeMark | true, carded: ReadonlySet<string>): boolean {
-  return wake !== true && [wake, ...(wake.also ?? [])].every((j) => carded.has(j.job));
+  return wake !== true && [wake, ...(wake.also ?? [])].every((w) => w.proposal !== undefined || (w.job !== undefined && carded.has(w.job)));
 }
 
 /** A wake on a job the thread has no card for (a host's, another strut's):
  *  it ended, and the assistant says what came of it. */
 function WakeLine({ wake }: { wake: WakeMark | true }) {
-  const first = wake === true ? undefined : wake;
+  const jobs = wake === true ? [] : [wake, ...(wake.also ?? [])].filter((w) => w.proposal === undefined);
+  const first = jobs[0];
   const job = useJob(first?.job ?? "", false);
-  const more = first?.also?.length ?? 0;
+  const more = Math.max(jobs.length - 1, 0);
   const name = first ? (job.data?.title ?? first.job) : "A job";
   return (
     <div className={cn("flex items-center gap-1.5 px-1 text-xs text-muted-foreground")} data-testid="wake-line">

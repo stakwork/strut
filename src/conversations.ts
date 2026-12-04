@@ -884,7 +884,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
   const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => {
     const out: Delivery[] = [];
     for (const w of [mark, ...(mark.also ?? [])]) {
-      if (w.peer) continue;
+      // A decision delivered nothing new: its card is in the thread.
+      if (w.peer || w.proposal || !w.job) continue;
       const rec = await readJobRecord(jobRoot(deps.dataDir, w.job)).catch(() => null);
       const workflow = rec?.runs?.find((r) => r.runId === w.runId)?.workflow;
       if (!workflow) continue;

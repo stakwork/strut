@@ -8,8 +8,12 @@
  * (`JOB_WORKFLOWS`) ends naming a conversation on this strut — the
  * `startedBy.session` job/start recorded, or the `conversation` a host's
  * launch named — or a host hands in an end that happened on another strut
- * (`POST /conversations/wake`). `jobEnded` answers what strut will do, for
- * the job's own `run.end` (`wake: "launched" | "capped" | "none"`):
+ * (`POST /conversations/wake`), or a person DECIDES a proposal made in the
+ * conversation, by its own turn or by a job it started (`decideProposal`'s
+ * `decided`; the end is `proposalEnd`'s, its prompt the decision's
+ * `[proposal-result]` line, so the assistant goes on without being told it
+ * was decided). `jobEnded` answers what strut will do, for the job's own
+ * `run.end` (`wake: "launched" | "capped" | "none"`):
  *
  * - **none**: no conversation, the wake is off, the host did not ask for it
  *   (`wake: true` on the launch of the person's turn that started the job,
@@ -30,7 +34,8 @@
  * Durable: an end is written to `<dataDir>/wakes/<session>.json` before
  * anything launches, and leaves it when its turn ended; `reconcile` (at boot)
  * launches what a dead process left. Once per job run, keyed by its run id
- * (`<peer>/<runId>` for another strut's).
+ * (`<peer>/<runId>` for another strut's); once per proposal and status
+ * (`proposal/<id>/<status>`: a failed apply accepted again is heard again).
  *
  * The turn is one run of the conversation's workflow on its session, `input:
  * { prompt, session, context, agent? }`: the prompt is the workflow's own
@@ -62,13 +67,16 @@ const RETRY_MS = 2_000;
 
 export type WakeOutcome = "launched" | "capped" | "none";
 
-/** A job turn that ended, as the wake keeps it: everything the prompt needs,
- *  so a pending wake outlives the process. */
+/** A job turn that ended, or a decision on a card made in the conversation,
+ *  as the wake keeps it: everything the prompt needs, so a pending wake
+ *  outlives the process. */
 export interface WakeEnd {
-  /** The job run, and its workflow (`job`, `builder`). */
+  /** The job run, and its workflow (`job`, `builder`); for a decision, the
+   *  run that proposed it. */
   runId: string;
   workflow: string;
-  job: string;
+  /** The job; for a decision, the job that proposed it, if one did. */
+  job?: string;
   title?: string;
   status: string;
   /** The job's reply and its question (`replyOf`). */
@@ -92,10 +100,11 @@ export interface WakeEnd {
    *  no model turn — the outcome is `capped`, and the host shows the job's
    *  end as it is, its error that line. */
   budgetSpent?: string;
-  /** Not a job's end: a decision on a proposal this conversation raised.
-   *  `runId` is then the proposing run and `job` its job (or "proposal"); the
-   *  end is kept once per proposal id and status. */
-  proposal?: { id: string; status: string; step: string; title: string; reason?: string; error?: string };
+  /** Not a job's end: a person decided a proposal made in this
+   *  conversation, by its own turn or a job it started (src/proposals.ts
+   *  `proposalEnd`). `line` is what the prompt says of it; the end is kept
+   *  once per proposal and status. */
+  proposal?: { id: string; status: string; line: string };
 }
 
 /** What a session's wakes are, on disk. */
@@ -158,12 +167,12 @@ function outcomeOf(e: WakeEnd): string {
 
 /** One job's values for the template's section. */
 function jobValues(e: WakeEnd): Record<string, string> {
-  const job = line(e.job);
+  const job = line(e.job ?? "");
   const produced = e.artifacts.slice(0, 10).map((a) => (a.kind ? `${line(a.title)} (${line(a.kind, 40)})` : line(a.title)));
   const reply = e.text ?? (e.error ? `(no reply; the error: ${e.error})` : "(no reply text)");
   return {
     job,
-    title: line(e.title ?? e.job),
+    title: line(e.title ?? job),
     on: e.source ? ` on @${e.source}` : "",
     started: e.source
       ? `which @${e.source}'s assistant started for this conversation`
@@ -178,21 +187,6 @@ function jobValues(e: WakeEnd): Record<string, string> {
   };
 }
 
-/** The part of a wake prompt for decided proposals: one line each, then what
- *  to do. The full result line is the thread's preamble (src/proposals.ts
- *  `proposalResultLines`, put before the prompt in code). */
-function proposalSection(ends: readonly WakeEnd[]): string {
-  const lines = ends.map((e) => {
-    const p = e.proposal!;
-    const tail = p.reason ? ` · "${line(p.reason)}"` : p.error ? ` · ${line(p.error)}` : "";
-    return `[proposal] ${line(p.id, 64)} ${line(p.status, 20)}: ${line(p.title)}${tail}`;
-  });
-  return (
-    `You were invoked because the person decided proposal(s) you raised in this conversation (strut tells you; they typed nothing):\n${lines.join("\n")}\n\n` +
-    `The result is in the lines above. Never ask the person to confirm it. If it was accepted and applied, carry on with the work you were waiting on; if it failed, say why in a line and fix it or propose again; if it was rejected, drop that step and say what you will do instead, asking only what you cannot go on without. When there is nothing to do or add, reply with exactly \`${WAKE_SILENT}\`.`
-  );
-}
-
 const fill = (s: string, values: Record<string, string>) =>
   s.replace(/\{([a-z]+)\}/g, (whole, k: string) => values[k] ?? whole);
 
@@ -200,20 +194,19 @@ const SECTION = /\{each\}([\s\S]*?)\{\/each\}/;
 
 /**
  * The wake prompt: `template` (the workflow's `params.wake`) with the part
- * between `{each}` and `{/each}` once per end, its placeholders that end's —
- * `{job}`, `{title}`, `{on}`, `{started}`, `{outcome}`, `{produced}`,
+ * between `{each}` and `{/each}` once per job's end, its placeholders that
+ * end's — `{job}`, `{title}`, `{on}`, `{started}`, `{outcome}`, `{produced}`,
  * `{reply}` (capped, the markers it sits between unbreakable), `{question}`,
  * `{continue}` — and `{silent}` everywhere. Each piece is filled once, so a
  * job's words are never read as placeholders. Without a section, the whole
- * template once per end.
+ * template once per end. A decided proposal is its `[proposal-result]` line
+ * alone, after the jobs: what to do on one is the conversation's rules
+ * (the `Orchestrator` page), never this code.
  */
 export function wakePrompt(template: string, all: readonly WakeEnd[]): string {
-  const proposals = all.filter((e) => e.proposal);
-  if (proposals.length) {
-    const jobs = all.filter((e) => !e.proposal);
-    return [jobs.length ? wakePrompt(template, jobs) : "", proposalSection(proposals)].filter(Boolean).join("\n\n");
-  }
-  const ends = all;
+  const decided = all.flatMap((e) => (e.proposal ? [e.proposal.line] : []));
+  const ends = all.filter((e) => !e.proposal);
+  if (decided.length) return [ends.length ? wakePrompt(template, ends) : "", decided.join("\n")].filter(Boolean).join("\n\n");
   const silent = { silent: WAKE_SILENT };
   const m = SECTION.exec(template);
   if (!m) return ends.map((e) => fill(template, { ...jobValues(e), ...silent })).join("\n\n");
@@ -265,10 +258,16 @@ export function wakeContext(prev: unknown, now: Date): { line: string; where?: s
   return { line: wakeLine(now, timeZone) + (where ? `${where} ` : ""), ...(where ? { where } : {}), ...(timeZone ? { timeZone } : {}) };
 }
 
-/** The mark a wake turn carries for its ends. */
+/** The mark a wake turn carries for its ends: the jobs first, then each
+ *  decided proposal by its id (with the run, and the job, that proposed it). */
 export function wakeMarkOf(ends: readonly WakeEnd[]): WakeMark {
-  const one = (e: WakeEnd) => ({ job: e.job, runId: e.runId, ...(e.source ? { peer: e.source } : {}) });
-  const [first, ...rest] = ends;
+  const one = (e: WakeEnd) => ({
+    ...(e.job ? { job: e.job } : {}),
+    runId: e.runId,
+    ...(e.source ? { peer: e.source } : {}),
+    ...(e.proposal ? { proposal: e.proposal.id } : {}),
+  });
+  const [first, ...rest] = [...ends.filter((e) => !e.proposal), ...ends.filter((e) => e.proposal)];
   return { ...one(first!), ...(rest.length ? { also: rest.map(one) } : {}) };
 }
 
@@ -355,11 +354,9 @@ export interface WakeDeps {
 
 export interface Wakes {
   readonly enabled: boolean;
-  /** A job turn ended naming `session`: what strut does about it. */
+  /** A job turn ended naming `session`, or a proposal made in it was
+   *  decided (`end.proposal`): what strut does about it. */
   jobEnded(session: string, end: WakeEnd): Promise<WakeOutcome>;
-  /** A proposal this conversation raised was decided: the same wake, so the
-   *  assistant hears it without the person saying so. */
-  proposalDecided(session: string, end: WakeEnd): Promise<WakeOutcome>;
   /** A wake turn's run ended. `error` is its error's message, if it failed. */
   turnEnded(session: string, runId: string, error?: string): Promise<void>;
   /** A run launched on `session` ended: a waiting wake may go. */
@@ -496,9 +493,6 @@ export function createWakes(deps: WakeDeps): Wakes {
 
   return {
     enabled: deps.enabled,
-    proposalDecided(session, end) {
-      return this.jobEnded(session, end);
-    },
     async jobEnded(session, end) {
       if (!deps.enabled || idProblem(session)) return "none";
       const local = end.source ? undefined : end.startedBy;
@@ -509,13 +503,11 @@ export function createWakes(deps: WakeDeps): Wakes {
       // launch it made (`POST …/run { wake: true }`) — the person's turn
       // that started the job (`wakeAsked` on its run.start; for a job a wake
       // turn started, the person's latest turn), or the job's own launch for
-      // one the host started itself (`asked`). A host that still wakes on
-      // its own never gets two. An end handed in through the door is a host
-      // asking.
-      if (end.proposal) {
-        if (!anchor.start?.wakeAsked) return "none";
-      } else if (!end.source) {
-        const person = end.startedBy ? (launching && !launching.wake ? launching : anchor.start) : undefined;
+      // one the host started itself (`asked`); for a decision, the person's
+      // latest turn. A host that still wakes on its own never gets two. An
+      // end handed in through the door is a host asking.
+      if (!end.source) {
+        const person = end.startedBy ? (launching && !launching.wake ? launching : anchor.start) : end.proposal ? anchor.start : undefined;
         if (!end.asked && !person?.wakeAsked) return "none";
       }
       const workflow = local?.workflow ?? anchor.turns.at(-1)?.workflow ?? "orchestrator";

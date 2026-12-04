@@ -25,9 +25,12 @@ import { fenceRefused } from "./packages/fence.js";
  * /proposals/:id/decide`: on accept strut runs the step then and there with
  * the recorded input (the person's edits merged, re-parsed by the step's
  * own schema) under a minimal context — `releaseWith`'s shape (jobs.ts) —
- * and records the result; on reject it records the reason. Never a model
- * turn. The proposing session is told on its next turn, in code
- * (`[proposal-result]` lines before the prompt).
+ * and records the result; on reject it records the reason. The apply is
+ * never a model turn. The proposing session is told on its next turn, in
+ * code (`[proposal-result]` lines before the prompt); and the conversation
+ * it was made in is woken with that line where its host asked for wakes
+ * (`DecideDeps.decided` → src/wake.ts), so it goes on without the person
+ * saying it was decided.
  *
  * Nothing here knows what is proposed: the step is the contract, its schema
  * the validation, its `run` the apply. There are no proposal types.
@@ -188,8 +191,9 @@ function seesInList(viewer: NonNullable<ProposalFilter["viewer"]>, p: Pick<Propo
   return visibleTo(viewer.scope, viewer.actor, p, { host: viewer.host }) || (viewer.admin === true && !threadOf(p));
 }
 
-/** The thread a proposal shows in (`visibleTo`): its conversation, else its session. */
-function threadOf(p: Pick<Proposal, "by">): string | undefined {
+/** The thread a proposal shows in (`visibleTo`), and the conversation its
+ *  decision wakes: its conversation, else its session. */
+export function threadOf(p: Pick<Proposal, "by">): string | undefined {
   return p.by.conversation ?? p.by.session;
 }
 
@@ -708,8 +712,9 @@ export interface DecideDeps {
   stepFor?: (type: string) => Promise<AnyStepDef | undefined>;
   /** Told of each change the decision makes: its `StrutProposal` and the proposal feed (createStrut). */
   changed?: (p: Proposal) => void;
-  /** Told once a decision is final — rejected, applied or failed — so the
-   *  conversation that raised it can hear (src/wake.ts). */
+  /** Told once a decision is final — rejected, applied or failed, never
+   *  the `accepted` in between — so the conversation it was made in hears
+   *  it (createStrut: src/wake.ts). */
   decided?: (p: Proposal) => void;
 }
 
@@ -804,24 +809,21 @@ export async function decideProposal(root: string, id: string, decision: Decisio
   return { status: 200, body: p };
 }
 
-/** A decided proposal as the wake keeps it (src/wake.ts `WakeEnd.proposal`):
- *  the proposing run and job, who decided, and what came of it. */
+/** A decided proposal as the wake keeps it (src/wake.ts `WakeEnd.proposal`),
+ *  for the conversation it was made in (`threadOf`): the proposing run and
+ *  job, and the decision's `[proposal-result]` line — the one the proposing
+ *  session's next turn opens with — naming the job when a job made it, so
+ *  the conversation knows which job waits on it. No actor: the wake runs as
+ *  the conversation's person, not the decider. */
 export function proposalEnd(p: Proposal): WakeEnd {
+  const byJob = p.by.job && p.by.session !== threadOf(p) ? ` · job ${p.by.job}` : "";
   return {
     runId: p.by.runId,
     workflow: p.by.workflow,
-    job: p.by.job ?? "proposal",
+    ...(p.by.job ? { job: p.by.job } : {}),
     status: p.status,
     artifacts: [],
-    // No actor: the wake runs as the conversation's person, not the decider.
-    proposal: {
-      id: p.id,
-      status: p.status,
-      step: p.step,
-      title: p.title,
-      ...(p.decision?.reason ? { reason: p.decision.reason } : {}),
-      ...(p.result?.error ? { error: p.result.error } : {}),
-    },
+    proposal: { id: p.id, status: p.status, line: proposalResultLines([p])[0]! + byJob },
   };
 }
 
