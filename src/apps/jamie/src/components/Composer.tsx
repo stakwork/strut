@@ -2,7 +2,7 @@
 // paperclip, a drop or a paste, the model and effort pickers, "/" for a Concept, and
 // Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, FileText, Lock, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
@@ -22,13 +22,16 @@ export interface ComposerProps {
   onSend: (text: string, files: File[], model: string) => Promise<boolean>;
   /** A turn is running: Send becomes Stop. */
   running?: { onStop: () => void; stopping: boolean } | null;
+  /** Put a stopped turn's prompt back into the composer to edit and resend.
+   *  `force` replaces non-empty text (explicit Edit click); otherwise empty only. */
+  restore?: { id: string; text: string; force?: boolean } | null;
   disabled?: boolean;
   sending?: boolean;
   /** The conversation's effort; no `onChange` once it is fixed. */
   effort?: { value: string; onChange?: (v: string) => void };
 }
 
-export function Composer({ placeholder, onSend, running, disabled, sending, effort }: ComposerProps) {
+export function Composer({ placeholder, onSend, running, restore, disabled, sending, effort }: ComposerProps) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -128,6 +131,23 @@ export function Composer({ placeholder, onSend, running, disabled, sending, effo
   };
 
   useEffect(() => setSlashAt(0), [hits.length]);
+
+  const appliedRestore = useRef<string | null>(null);
+  useEffect(() => {
+    if (!restore || !restore.text || appliedRestore.current === restore.id) return;
+    appliedRestore.current = restore.id;
+    setText((prev) => {
+      if (!restore.force && prev.trim()) return prev;
+      return restore.text;
+    });
+    setSlash(null);
+    requestAnimationFrame(() => {
+      const el = area.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, [restore?.id]);
 
   const lit = dragging && !disabled;
 
@@ -233,13 +253,13 @@ export function Composer({ placeholder, onSend, running, disabled, sending, effo
           {running ? (
             <button
               type="button"
-              aria-label="Stop"
+              aria-label={running.stopping ? "Stopping…" : "Stop"}
               title={running.stopping ? "Stopping…" : "Stop"}
               disabled={running.stopping}
               onClick={running.onStop}
               className="inline-flex size-8 items-center justify-center rounded-full bg-foreground text-background transition-opacity disabled:opacity-50"
             >
-              <Square className="size-3 fill-current" />
+              {running.stopping ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3 fill-current" />}
             </button>
           ) : (
             <button

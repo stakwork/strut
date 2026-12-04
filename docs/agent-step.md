@@ -357,6 +357,18 @@ index. A change in this area updates this file, not AGENTS.md.
     step kills them from `ctx.onRunEnd`), so a backgrounded server or browser never
     outlives its run — on swarm38 (2026-10-01) the headless Chromes job runs
     left behind put the repo2graph container at 12 GB.
+  - **A cancel cuts off the model call in flight.** The step watches
+    `ctx.control.state` (every 100 ms, as the `bash` tool does) and aborts
+    one `AbortController` the moment the run turns cancelling. Its signal
+    goes with every model call of the turn: the loop's `stream`, the
+    compaction's `summarize`, the nudge and the forced final answer. After
+    each, the step calls `ctx.control.checkpoint()`, so it ends with the
+    `CancelledError` (`status: "cancelled"`), never a stream error or a
+    retry. A pause aborts nothing: the call in flight finishes. A turn that
+    has its answer when the cancel lands is dropped too: `finish`
+    checkpoints before it commits, so a cancelled turn never reaches the
+    session store and its output is not kept. Before 2026-12-04
+    (strut#1037) a cancel waited for the call in flight to end.
   - **A stream that ends in an error fails the step** (`streamFailure` +
     `streamError`). The step reads `result.stream`, never `consumeStream`:
     the SDK reports a request the provider REFUSED (a 400 on a later step)

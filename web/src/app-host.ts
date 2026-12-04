@@ -44,7 +44,7 @@ import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
 import { PAGE_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
-import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
+import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
@@ -106,7 +106,7 @@ export interface AppHostHandlers {
   /** The page asked for a photo (`strut/camera/capture`, @strut/kit/camera):
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
-  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | null>;
+  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
 }
 
 export interface AppHostOptions {
@@ -277,7 +277,7 @@ export const sellerOf = (from?: string) => sellerBase(from, API_BASE, location.h
  *  frame on the page, so two apps on screen share its limits. Null: nothing
  *  here plays one, and no page is offered it. */
 let hapticsPlayer: HapticsPlayer | null | undefined;
-function pageHaptics(): HapticsPlayer | null {
+export function pageHaptics(): HapticsPlayer | null {
   if (hapticsPlayer === undefined) {
     const device = hapticsDeviceOf(window);
     hapticsPlayer = device ? createHapticsPlayer(device, { visible: () => document.visibilityState === "visible" }) : null;
@@ -418,7 +418,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
               ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
               ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true } } : {}),
+              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true } } : {}),
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
               ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: imageHosts } } : {}),

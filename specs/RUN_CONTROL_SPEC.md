@@ -66,6 +66,9 @@ The leaves of a run tree cannot be frozen: an LLM call mid-stream, a
 `uv`-spawned grader subprocess, an HTTP request. All control is therefore
 **cooperative**: the current unit of work completes (and is paid for),
 and the run checks for a control signal before starting the next unit.
+A cancel (never a pause) also stops the leaves a step can stop: the agent
+step's model calls and the subprocesses strut spawns (§3, "In-flight
+work").
 
 Checkpoints, from coarse to fine:
 
@@ -163,13 +166,15 @@ launch children treat a cancelled child like a failed one (the existing
 error paths), except the enclosing run is itself cancelling and will not
 proceed.
 
-**In-flight work.** v1 does not kill the current unit: the LLM call or
-grader subprocess completes, its output is journaled, THEN the branch
-stops. v1.5 (optional): thread an `AbortSignal` (aborted on cancel only,
-never pause) into the agent step's AI-SDK calls and `services.http` for
-faster, cheaper teardown of the most expensive leaves. Subprocess
-graders keep run-to-completion semantics. Subprocesses strut itself
-spawns are the exception: the `exec` step and the agent step's `bash`
+**In-flight work.** v1 does not kill the current unit: an `llm` step's
+call or a grader subprocess completes, its output is journaled, THEN the
+branch stops. v1.5, built for the agent step (2026-12-04, strut#1037):
+each AI-SDK call of its turn carries an `AbortSignal`, aborted the moment
+the run turns cancelling (on cancel only, never pause), and the step then
+raises the `CancelledError`; a turn cancelled after it answered is not
+committed to its session either (docs/agent-step.md). `services.http` is
+not aborted yet. Subprocess graders keep run-to-completion semantics.
+Subprocesses strut itself spawns are the exception too: the `exec` step and the agent step's `bash`
 tool watch the run state and SIGTERM their process group when it turns
 cancelling, so a cancel never waits out a hung command (the `bash` tool's
 own cap is `bashTimeoutMs`, 5 min by default). Whatever a command leaves

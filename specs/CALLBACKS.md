@@ -57,7 +57,7 @@ When the run ends, strut sends **one** `POST` to your URL with a JSON body:
 | `runId`      | the id from step 1                                           |
 | `job`        | the job the run was launched under — only for a job run      |
 | `startedBy`  | `{ workflow, runId, session? }` — the TURN that started this job through `job/start` / `job/continue` (§5): the root run you launched, and the `session` your launch named. Only on a job run a turn started; what tells a room (§8) which conversation a job belongs to, since every job of the person arrives on one socket — over a URL, the URL you gave the turn already says |
-| `wake`       | on a JOB turn's `run.end` (`job`, `builder`): what strut did about it for the conversation it belongs to (§9) — `"launched"` (a wake turn's reply follows, even if it waits), `"capped"` (too many wakes in a row, or the job's budget is spent — its end is the fixed line `job_budget_spent: …`: show the job's own words), `"none"` (no conversation, the host did not ask — `wake: true` on its launches, §9 — a relay, or the wake is off). On a WAKE turn's `run.end`: `{ job, runId, peer?, also? }`, the job run it woke on |
+| `wake`       | on a JOB turn's `run.end` (`job`, `builder`): what strut did about it for the conversation it belongs to (§9) — `"launched"` (a wake turn's reply follows, even if it waits), `"capped"` (too many wakes in a row, or the job's budget is spent — its end is the fixed line `job_budget_spent: …`: show the job's own words), `"none"` (no conversation, the host did not ask — `wake: true` on its launches, §9 — a relay, or the wake is off). On a WAKE turn's `run.end`: `{ job, runId, peer?, also? }`, the job run it woke on — or `{ proposal, runId, job? }` for a card the person decided (§9), the jobs first |
 | `status`     | `"success"`, `"error"` or `"cancelled"`                      |
 | `output`     | the workflow's output (its last step's) — on success only    |
 | `error`      | `{ "message": "..." }` — on error only                       |
@@ -571,6 +571,18 @@ conversation that came in from another strut (a person token, a peer) or an
 app is a relay and never woken: the head of the chain wakes itself. Durable:
 a restart launches what was waiting. `createStrut({ orchestrator: { wake:
 false } })` (or `STRUT_HOST_CONFIG`'s `orchestrator.wake`) turns it off.
+
+**A decided card.** When the person decides a proposal made in the
+conversation — by one of its turns or by a job it started — strut wakes it
+the same way, so the assistant goes on without being told it was decided:
+the turn's prompt is the decision's `[proposal-result]` line (the job named
+at its end when a job made the card), and its mark names the card,
+`wake: { proposal, runId, job? }` — `runId` the run that proposed it, `job`
+the job, if any. Several that wait go as one turn, beside any job's end
+(`also`; the jobs first). Once per card and outcome: a failed apply
+accepted again is heard again. The same `wake: true` asks for it. Show the
+turn as a reply in the conversation; there is no job to show it under (the
+card itself already says what was decided).
 
 **A job that ran on another strut.** You heard its `run.end` on that
 strut's room (§8), not here. Hand it in, and the local conversation wakes on

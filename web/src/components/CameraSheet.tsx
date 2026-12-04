@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CameraAction, CameraActionResult, CameraPhoto } from "@strut/kit/camera";
+import { scannedCode, type CameraAction, type CameraActionResult, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
+import { pageHaptics } from "../app-host";
+import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { words } from "../words";
 import { sharedCamera } from "../camera-stream";
 
@@ -22,6 +24,15 @@ import { sharedCamera } from "../camera-stream";
 // and the live picture kept moving meanwhile, as if nothing was taken), and
 // Use photo waits for it only if it is not done yet. The camera stays on
 // while the person looks, so Retake is the live picture again at once.
+//
+// SCAN MODE (`scan`, off unless the page asks): a reticle over the live
+// picture says a code is expected, the frames are read as they come
+// (../code-reader: the browser's BarcodeDetector, else zxing-cpp), and the
+// first code of a format the page asked for is outlined where it is, held a
+// moment so the person sees it caught (and feels it: one short vibration
+// where the page can play one — Peel, a phone's browser; nothing on iOS
+// Safari, and never a sound), and answered as { code } — no shutter.
+// The shutter stays, for a photo when nothing reads.
 
 /** The size a frame of `w` × `h` is drawn at so its longest side is at most `max`. */
 export function photoSize(w: number, h: number, max: number): { width: number; height: number } {
@@ -51,6 +62,11 @@ const base64Of = (blob: Blob) =>
 
 type Size = { width: number; height: number };
 
+/** The pause between two reads of the live picture, and how long a code read
+ *  stays outlined before the sheet hands it over. */
+export const SCAN_EVERY_MS = 120;
+export const SCAN_HOLD_MS = 450;
+
 export function CameraSheet(props: {
   /** Who asks: the app's title. */
   app: string;
@@ -61,7 +77,9 @@ export function CameraSheet(props: {
   review: boolean;
   /** Buttons the page adds beside the shutter, on the live viewfinder only. */
   actions?: CameraAction[];
-  onDone: (photo: CameraPhoto | CameraActionResult | null) => void;
+  /** Read codes of these formats off the live picture (scan mode). */
+  scan?: { formats: CameraScanFormat[] };
+  onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | null) => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +90,8 @@ export function CameraSheet(props: {
   const [ready, setReady] = useState(false);
   // Each shot's flash, so the person sees it was taken.
   const [flash, setFlash] = useState(0);
+  // Scan mode: the code caught, outlined in the viewfinder's coordinates.
+  const [caught, setCaught] = useState<{ value: string; outline: Point[] } | null>(null);
 
   // The camera, while the sheet is open: the page's held stream
   // (../camera-stream), so the next photo asks the browser for nothing.
@@ -100,6 +120,42 @@ export function CameraSheet(props: {
     };
   }, [props.facing]);
 
+  // Scan mode: read the live picture until a code of a format asked for reads.
+  const formats = props.scan?.formats.join(",");
+  useEffect(() => {
+    if (!props.scan || !ready) return;
+    const asked = props.scan.formats;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async (reader: Awaited<ReturnType<typeof codeReader>>) => {
+      const v = video.current;
+      if (stopped || !v) return;
+      // Not while a shot is looked at or handed over: the picture is still.
+      if (v.videoWidth && !v.paused && !handing.current) {
+        const found = await reader.detect(v).catch(() => []);
+        if (stopped) return;
+        for (const f of found) {
+          const code = scannedCode(f.format, f.value, asked);
+          if (!code) continue;
+          stopped = true;
+          handing.current = true;
+          const box = v.getBoundingClientRect();
+          pageHaptics()?.play("heavy");
+          setCaught({ value: code.code.value, outline: f.corners.map((p) => coverPoint(p, { width: v.videoWidth, height: v.videoHeight }, box)) });
+          timer = setTimeout(() => props.onDone(code), SCAN_HOLD_MS);
+          return;
+        }
+      }
+      timer = setTimeout(() => void tick(reader), SCAN_EVERY_MS);
+    };
+    // A reader that cannot load leaves the shutter: the photo still works.
+    codeReader(asked).then((r) => void tick(r), () => undefined);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [formats, ready]);
+
   // Set at the press, before any state renders, so a second tap is refused
   // even in the frame before the buttons disable.
   const handing = useRef(false);
@@ -122,7 +178,7 @@ export function CameraSheet(props: {
   };
   const take = () => {
     const v = video.current;
-    if (!v?.videoWidth || busy || shot) return;
+    if (!v?.videoWidth || busy || shot || caught) return;
     setFlash((n) => n + 1);
     const size = photoSize(v.videoWidth, v.videoHeight, props.maxSide);
     const c = document.createElement("canvas");
@@ -141,13 +197,28 @@ export function CameraSheet(props: {
   };
 
   return (
-    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${words.asksForPhoto}`} data-testid="camera-sheet">
+    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet">
       <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
+      {props.scan && !shot && (
+        <div class={`camera-scan${caught ? " is-caught" : ""}`} data-testid="camera-scan">
+          {caught && caught.outline.length > 2 && (
+            <svg class="camera-scan-outline" aria-hidden="true">
+              <polygon points={caught.outline.map((p) => `${p.x},${p.y}`).join(" ")} />
+            </svg>
+          )}
+          <div class={`camera-reticle${scanTarget(props.scan.formats) === "qr" ? " is-square" : ""}`} aria-hidden="true">
+            {!caught && <div class="camera-reticle-line" />}
+          </div>
+          <div class="camera-scan-hint" role="status">
+            {caught ? `${words.scanFound}: ${caught.value}` : words.scanHint(scanTarget(props.scan.formats))}
+          </div>
+        </div>
+      )}
       {flash > 0 && <div key={flash} class="camera-flash" />}
       <div class="camera-top">
         <button type="button" class="camera-cancel" onClick={() => props.onDone(null)}>{words.cancel}</button>
         <div class="camera-asks">
-          <strong>{props.app}</strong> {words.asksForPhoto}
+          <strong>{props.app}</strong> {props.scan ? words.asksForCode : words.asksForPhoto}
           {props.title && !shot && <div class="camera-title">{props.title}</div>}
         </div>
       </div>
@@ -168,7 +239,7 @@ export function CameraSheet(props: {
                 <button type="button" key={a.id} class="camera-action" data-testid={`camera-action-${a.id}`} disabled={busy} onClick={() => props.onDone({ action: a.id })}>{a.label}</button>
               ))}
             </div>
-            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || busy} onClick={take} />
+            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || busy || !!caught} onClick={take} />
             <div class="camera-actions-balance" aria-hidden="true" />
           </>
         )}
