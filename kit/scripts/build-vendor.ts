@@ -217,7 +217,14 @@ const BUILD_OPTIONS = {
 /** Build everything into `outdir` (default `kit/vendor/`). `minify` is the
  *  stylesheets'; the modules are frozen as shipped and minified per app. */
 export async function buildVendor({ outdir = vendorDir, minify = true }: { outdir?: string; minify?: boolean } = {}): Promise<VendorBuild> {
-  rmSync(outdir, { recursive: true, force: true });
+  try {
+    rmSync(outdir, { recursive: true, force: true });
+  } catch {
+    // When `outdir` is a mount point (e.g. tmpfs in a pod), empty its entries instead.
+    if (existsSync(outdir)) {
+      for (const entry of readdirSync(outdir)) rmSync(join(outdir, entry), { recursive: true, force: true });
+    }
+  }
   mkdirSync(outdir, { recursive: true });
   const all = entries();
   const js = all.filter((e) => e.kind === "js");
