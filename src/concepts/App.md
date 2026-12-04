@@ -401,7 +401,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
-| `useCamera()` → `{ available, capture({ facing?, maxSide?, title?, review? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel); needs `camera` in `permissions:` — see "The camera" |
+| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
 | `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
@@ -607,6 +607,38 @@ the shutter hands each photo over at once, one tap a photo, with no Retake
 or Use photo. Ask again as soon as one comes back, with the next title
 (`"Page 13"`), and check or send the last one in the background: a page
 that waits for its server before it asks again makes the person wait too.
+
+#### Scanning a barcode or QR code
+
+For the one step that reads a code (a book's ISBN on its back cover, a QR
+code on a label), turn on SCAN MODE for that capture alone with `scan`:
+
+```tsx
+const camera = useCamera();
+const r = await camera.captureOrAction({
+  title: "The barcode on the back cover",
+  scan: { formats: ["ean_13"] },            // or scan: true for QR codes and product barcodes
+  actions: [{ id: "type", label: "Type it" }],
+});
+if (r && "code" in r) setIsbn(r.code.value);  // { format: "ean_13", value: "9780262033848" }
+else if (r && "photo" in r) readItYourself(r.photo); // the person pressed the shutter instead
+```
+
+The viewfinder then shows a scanner's frame and a line saying what to point
+at, reads the live picture as it comes, outlines the code where it is the
+moment one reads (with one short vibration where the phone can play it), and answers `{ code: { format, value } }` with no shutter
+press. The shutter stays, so a code that will not read can still be
+photographed. `formats` is any of `qr_code`, `ean_13`, `ean_8`, `upc_a`,
+`upc_e`, `code_128`, `code_39`, `itf`, `data_matrix`, `pdf417`; `scan: true`
+reads `qr_code`, `ean_13`, `ean_8`, `upc_a` and `upc_e`. Name only what the
+step expects: fewer formats read faster and catch nothing by mistake. Every
+other capture leaves `scan` out and is the plain camera. It reads with the
+browser's own barcode reader where there is one, and with strut's own
+elsewhere (an iPhone), so it works in every browser strut's camera does.
+
+`scanAvailable` is false on an older strut whose camera does not read
+codes: there the same call takes a photo, so keep reading the photo when no
+`code` comes back.
 
 ### Haptics
 
@@ -928,7 +960,15 @@ host that carries no channels (some MCP Apps hosts) gives
   "<game>:<epoch>" }` — a name only the app's code can work out, stored
   nowhere. Move the epoch to shut someone out. Pages drop messages whose
   `from.actor` is not on the roster.
-- A page never calls `channel/send`, `channel/read` or `channel/derive`
+- **Devices that are not pages** (a robot, a sensor, a kiosk) join one
+  channel on a socket of their own: a gatekeeper step or workflow mints
+  `channel/device-token { channel, device }` and hands the token to the
+  device, which opens `GET /channels/device?token=…`. Its messages are
+  stamped `from: { device }`; the socket closes when the token ends.
+  `channel/revoke { channel }` or `{ device }` puts sockets out at once;
+  a revoked device's older tokens stop working, so it needs a new one.
+- A page never calls `channel/send`, `channel/read`, `channel/derive`,
+  `channel/device-token` or `channel/revoke`
   itself — they are refused from a page; they are for the app's own steps
   and workflows.
 
@@ -1054,6 +1094,65 @@ the page's errors where they happened. A console they paste is not the
 record: the MCP client's `GET /mcp` 405 there is expected and costs
 nothing. Fast calls with a long gap between them mean the time went outside
 strut (the host's relay, the document's load, the page's render).
+
+## Journeys
+
+Every app ships with JOURNEYS (plans/app-journeys.md): small YAML files in
+`journeys/`, one per thing a person can do with it, which `app/journey`
+plays in strut's own app host on a THROWAWAY copy of this strut — the
+apps the journey opens, their workflows, test people, a fake camera and
+wallet. Nothing live is touched. Write them with the app: at least its
+main path and one way it can go wrong. Play them before publishing:
+`app/journey { app, path, mode: free }` on the directory. `app/init`'s
+templates start with `journeys/home.yaml`; `app/build` fails on a journey
+that does not read, names a fixture that is not in `journeys/`, or opens
+an app this server lacks, and warns when there are none. A person runs
+them with the `journeys` workflow (the `Journey Tests` page under Job).
+
+```yaml
+# journeys/answer-a-task.yaml
+claim: A worker takes a photo task, sends the photo with its answer and is paid
+layer: app                    # app (this app alone) | e2e (apps and backends together)
+as: worker                    # worker | new-worker | uninvited | reviewer | admin (+ journeys/personas.yaml)
+viewport: phone               # phone 390×844 | small-phone 320×568 | desktop
+seed:
+  workflows: { label-photos: fixtures/label-photos.yaml }   # the copy's own, from fixtures
+  task_types:                 # by name (copied from this server), or written here
+    - { name: label-photo, app: strut/tasks, paySats: 50, payOn: ok, standing: { workflow: label-photos } }
+  files: { book-scanning/books.db: fixtures/books.db }      # into the copy's data root
+fakes:
+  camera: [fixtures/label.jpg]  # or: deny
+steps:
+  - open: .                   # this app, whatever it is named; or another by name
+  - tap: Label photo
+  - shoot: 1
+  - fill: { label: Product, value: oat milk }
+  - tap: Send
+  - expect: { text: ["Sent. Thank you!"] }
+  - check: { step: task/report, expect: { "types.label-photo.spentSats": 50 } }
+```
+
+The verbs: `open` (an app, with its `input`); `tap`, `fill`, `press`,
+`wait`, `scroll` (by visible words or `{ selector }`; `tap` takes `near`);
+`back` (`app` or `host`, the host's Back after a hop); `shoot: n` (the
+fake camera's next n photos); `as` (another persona; `worker@2` is a second
+device); `reload`; `network` (`offline`, `slow`, `normal`); `expect`
+(`app`, `text`, `no_text`, `selector`, `debug` — paths into
+`window.__debug` — `no_errors`; it waits); `check` (a step or workflow run
+on the copy, compared by dot path); `judge` (a model reads the screen
+against a sentence; full mode only). Fixtures sit in `journeys/fixtures/`. `strut/tasks`'s own
+journeys (src/apps/tasks/journeys/) are a worked example.
+
+A WORKER APP's end-to-end journey (`layer: e2e`) covers the whole loop: a
+worker takes a task and answers it, a reviewer (`as: reviewer`) reviews it,
+the worker sees the reply, is paid (`check` task/report), and leaves and
+comes back (`back: host`, then Continue).
+
+A backend step that keeps data of its own (a database, a ledger, photos)
+keeps it under the DATA ROOT — `ctx.dataRoot` in a step, `$STRUT_DATA_ROOT`
+in an exec script — never at a fixed path: the server's data folder on a
+live run, the copy's in a journey. A journey refuses to start, naming the
+step and the path, when anything it reaches writes to a fixed folder.
 
 ## What the build refuses
 

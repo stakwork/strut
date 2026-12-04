@@ -85,7 +85,7 @@ decide, and why; each is open.
 | Where the proposal lives | **A file record under `dataDir`**, `proposals/<id>.json`, like `jobs/<id>.json` — plus the journal entry at `<agent path>#<call>`. No graph node until something must point at one (`jobs.md`'s rule for artifacts) |
 | How the host hears | **`run.end { proposals: [...] }`**, computed by strut like `transcripts` and `artifacts`; `job.update { kind: "proposal" }` on a job run as they are created and decided; `GET /proposals/:id` is the record. Never the model's `artifacts` list alone |
 | Whether the turn ends | **No.** The gate returns a result and the turn goes on. Ending the turn is `withStop`'s job and stays the automation steps' and Peel's device requests' (§8 says how they meet) |
-| How the agent learns the decision | **Prepended to its next turn, in code**: the agent step, opening a session, puts one `[proposal-result]` line per proposal of this session decided since the session's last turn before the prompt. No extra turn; the decision rides on the next message. A host may still forward a decision as a turn when the work must go on at once |
+| How the agent learns the decision | **Prepended to its next turn, in code**: the agent step, opening a session, puts one `[proposal-result]` line per proposal of this session decided since the session's last turn before the prompt. No extra turn; the decision rides on the next message. A host may still forward a decision as a turn when the work must go on at once. **Since 2026-12-04 (strut#1051) strut does that itself**: a final decision wakes the conversation the card was made in (a job's card, the conversation that started the job) with that line, where its host asked for wakes (`src/wake.ts`) |
 | Graph and Concept writes | **strut's `graph/*`** (a Concept is a node of type `Concept`; strut owns the root pages). The lab's `jarvis/*` twins are grantable the same way where a swarm's graph is jarvis's; which family the orchestrator seed grants is the lab's call |
 | Hive-owned effects (initiatives, milestones, prompts), later | **Lab steps that call hive's API** with the deployment's org key, the `pod/*` precedent — `hive/create-initiative`, …, gated like any other. Not hive's MCP: a decision may come days after the launch, and the apply runs under no run. Nothing in strut changes for them: that is the test of the design |
 | stakwork/hive#5551 | **Not merged as the path forward.** Its nine tools become nine entries in the orchestrator's `approve:` list; hive's side becomes a card that renders a strut proposal and a route that forwards the click |
@@ -272,7 +272,9 @@ is a card a host wants is the host's `approve` list.
 ## 5. What the agent learns
 
 The decision is for code, and code applied it. The agent is told on its
-next turn, without a turn of its own: the `agent` step, opening a session
+next turn (since 2026-12-04, strut#1051, that turn is also a wake of the
+conversation the card was made in, its prompt this line, where the host
+asked for wakes: `src/wake.ts`): the `agent` step, opening a session
 (`session:` set), reads `listProposals({ session, status: not pending })`
 with no `reportedAt`, puts one line each before this turn's prompt —
 
@@ -436,7 +438,8 @@ by `step`; Approve/Reject → hive's route → `decide` with the clicker as
 graph and Concept branches go — strut's steps apply them — and its
 initiative, milestone and prompt branches stay until the lab's `hive/*`
 steps exist. The job wake (`invokeCanvasAgentOnJobTurn`)
-is unchanged for jobs; a decision needs no wake. `read_conversation`'s
+is unchanged for jobs; a decision needs no wake (strut wakes the
+conversation on one itself since 2026-12-04, strut#1051). `read_conversation`'s
 proposal status reads strut's record. Later, with no conversation JSON
 holding proposals, hive's org MCP has no `propose_*` to offer:
 stakwork/hive#5551 closes.

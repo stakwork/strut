@@ -49,6 +49,9 @@ export interface SandboxRequest {
   job?: string;
   /** Whose home folder to mount. Absent: a throwaway one, removed with the sandbox. */
   person?: string;
+  /** Other jobs whose folders it mounts read-only, by name as `job`: the
+   *  jobs the run's conversation started. */
+  reads?: string[];
 }
 
 /** The sandbox's user (§2.1): the image's `node` user. */
@@ -85,6 +88,7 @@ export function sandboxFolders(req: SandboxRequest, s: LauncherSettings) {
     run: `${s.dataDir}/artifacts/${req.run}`,
     sockets: `${s.dataDir}/sandboxes/${req.run}`,
     job: req.job === undefined ? undefined : `${s.dataDir}/jobs/${encodeId(req.job)}`,
+    reads: (req.reads ?? []).map((j) => `${s.dataDir}/jobs/${encodeId(j)}`),
     steps: s.stepsDir,
   };
 }
@@ -113,6 +117,7 @@ export function sandboxCreate(req: SandboxRequest, s: LauncherSettings): { name:
     folderMount(f.run, s),
     folderMount(f.sockets, s),
     ...(f.job ? [folderMount(f.job, s)] : []),
+    ...f.reads.map((r) => folderMount(r, s, true)),
     folderMount(f.steps, s, true),
     { Type: "volume", Source: home, Target: HOME, VolumeOptions: { NoCopy: true } },
     { Type: "volume", Source: s.agentsVolume, Target: AGENTS, ReadOnly: true },
@@ -162,8 +167,9 @@ function jobNameProblem(name: string): string | null {
 
 /** Everything wrong with a create call for a sandbox, or `[]`. The ONE check
  *  (§3): strut's image, the sandbox's user, the given network, exactly the
- *  mounts of §2.1 for this run, Docker's init, `sleep infinity`, every
- *  capability dropped, no new privileges, the limits, and nothing else. */
+ *  mounts of §2.1 for this run (other jobs' folders read-only), Docker's
+ *  init, `sleep infinity`, every capability dropped, no new privileges, the
+ *  limits, and nothing else. */
 export function sandboxProblems(create: { name: string; body: unknown }, s: LauncherSettings): string[] {
   const problems: string[] = [];
   const no = (p: string) => problems.push(p);
@@ -204,19 +210,23 @@ export function sandboxProblems(create: { name: string; body: unknown }, s: Laun
   const f = sandboxFolders({ run }, s);
   const homeOk = (src: unknown) => typeof src === "string" && (PERSON_HOME_RE.test(src) || src === throwawayHome(run));
   // What each target must be, exactly; null when the target is no sandbox's.
-  const expected = (target: string): { kind: string; mount: Mount } | { kind: string; problem: string } | null => {
+  // A job's folder is the run's own job (read-write, one at most) or one its
+  // conversation started (`reads`: read-only, any number).
+  const expected = (target: string, readOnly: boolean): { kind: string; mount: Mount } | { kind: string; problem: string } | null => {
     if (target === f.run) return { kind: "run's folder", mount: folderMount(target, s) };
     if (target === f.sockets) return { kind: "run's socket folder", mount: folderMount(target, s) };
     if (target === f.steps) return { kind: "custom steps folder", mount: folderMount(target, s, true) };
     if (posix.dirname(target) === `${s.dataDir}/jobs`) {
+      const kind = readOnly ? `read-only job folder ${target}` : "job's folder";
       const problem = jobNameProblem(posix.basename(target));
-      return problem ? { kind: "job's folder", problem } : { kind: "job's folder", mount: folderMount(target, s) };
+      return problem ? { kind, problem } : { kind, mount: folderMount(target, s, readOnly) };
     }
     if (target === HOME) return { kind: "home folder", mount: { Type: "volume", Source: "", Target: HOME, VolumeOptions: { NoCopy: true } } };
     if (target === AGENTS) return { kind: "agent programs", mount: { Type: "volume", Source: s.agentsVolume, Target: AGENTS, ReadOnly: true } };
     return null;
   };
   const seen = new Set<string>();
+  const targets = new Set<string>();
   for (const m of mounts) {
     const target = isRecord(m) ? m["Target"] : undefined;
     if (!isRecord(m) || typeof target !== "string" || !posix.isAbsolute(target) || posix.normalize(target) !== target) {
@@ -225,11 +235,13 @@ export function sandboxProblems(create: { name: string; body: unknown }, s: Laun
       no(job ?? `mount target ${JSON.stringify(target)} is not a plain absolute path`);
       continue;
     }
-    const want = expected(target);
+    const want = expected(target, m["ReadOnly"] === true);
     if (!want) {
       no(`mount "${target}" is not one of a sandbox's`);
       continue;
     }
+    if (targets.has(target)) no(`a second mount at "${target}"`);
+    targets.add(target);
     if (seen.has(want.kind)) no(`a second ${want.kind}`);
     seen.add(want.kind);
     if ("problem" in want) no(want.problem);
@@ -250,7 +262,7 @@ export function sandboxProblems(create: { name: string; body: unknown }, s: Laun
 
 /** Why a program may not start in `cwd`, or null: it must be a plain
  *  absolute path inside one of the sandbox's mounted folders (§3). */
-export function cwdProblem(cwd: string, folders: string[]): string | null {
+export function cwdProblem(cwd: string, folders: readonly string[]): string | null {
   if (!posix.isAbsolute(cwd) || posix.normalize(cwd) !== cwd) return `working directory "${cwd}" is not a plain absolute path`;
   return folders.some((f) => cwd === f || cwd.startsWith(`${f}/`)) ? null : `working directory "${cwd}" is not inside a mounted folder`;
 }

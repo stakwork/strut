@@ -1,0 +1,12 @@
+# A JOURNEY (the App Concept page's Journeys section): what a person can do
+# with this app, as the steps they take. app/journey plays it on a throwaway
+# copy of strut; app/build checks it. Every app ships with at least its main
+# path and one way it can go wrong — rewrite this one as the app grows.
+# `open: .` is this app, whatever it is named.
+claim: A person opens the app on its home page and reaches its settings from the sidebar
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: [Hello], no_errors: true }
+  - tap: Settings
+  - expect: { text: [Nothing to set yet.] }

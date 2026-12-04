@@ -84,7 +84,8 @@ index. A change in this area updates this file, not AGENTS.md.
   for `STRUT_WORKDIR_TTL_DAYS` by the next kept checkout or `job/dir`.
   **Run control:** a journaled session step replays its output on resume
   and never reaches the store; "re-run from here" on one is a NEW turn — a
-  thread is never rewound. **In the graph** the projector stamps each
+  thread is never rewound. A turn the process died in goes on from its
+  last finished step and commits once ("A turn a restart cut off", below). **In the graph** the projector stamps each
   `StrutAgentSession` — one execution, so one TURN — with `session_id`
   (from `step.start`'s resolved config: a failed turn is grouped too) and
   `session_turn` (from the output: committed turns only), so "which nodes
@@ -106,8 +107,11 @@ index. A change in this area updates this file, not AGENTS.md.
   with no artifacts capability) with built-in general tools (`repo_overview` — adaptive, token-capped
   dir tree with build/dep/migration dirs collapsed; `fulltext_search`;
   `bash`; `str_replace_based_edit_tool` — view/create/str_replace/insert
-  files, sandboxed to `cwd`, a link out of it refused (docs/security.md
-  "Links") (the anthropic provider-defined text-editor
+  files, sandboxed to `cwd` and, in `local` mode, strut's temp folder
+  (`editRoots`), a link out of either refused (docs/security.md
+  "Links"), and in container mode what it makes handed to the sandbox's
+  user, so `bash` can change it (`textEditIn`, docs/agent-launcher.md
+  "Owners") (the anthropic provider-defined text-editor
   tool, with a generic-`tool()` fallback for other providers; pure handler
   `textEdit()` is unit-tested offline); + `web_search` + `web_fetch` on
   every provider (aieo: native on anthropic; elsewhere — and everywhere when
@@ -297,7 +301,11 @@ index. A change in this area updates this file, not AGENTS.md.
     strut can load is skipped. Not on Windows. The `job` workflow sets
     `sshKeys: [SSH_KEY]`. Verified 2026-11-19 against OpenSSH 10.3 (`ssh`
     into a local `sshd`) and the image's 9.2 (`ssh-add -L`, `ssh-keygen -Y
-    sign`).
+    sign`). In container mode the socket is in the run's socket folder,
+    `<dataDir>/sandboxes/<run>/ssh-<8 hex>.sock`, which the run's sandbox
+    mounts, handed to the sandbox's user: `ssh` in the sandbox signs with
+    the person's key and no key file is ever in it (docs/agent-launcher.md;
+    not on Docker Desktop for Mac, which can't carry the socket).
   - **Every tool call emits a nested run event** (`wrapToolsWithEmit`, applied
     to built-ins AND `agentTools` with one shared counter): a
     `step.start`/`step.end` (or `step.error`) at `<agentPath>/NNN-<tool>` with
@@ -339,7 +347,15 @@ index. A change in this area updates this file, not AGENTS.md.
     `stakgraph` and `git ls-files` the search tools run, start through the
     run's `ctx.startProgram` (`shell.ts` `StartProgram`; docs/engine.md
     "Shell"), `startLocal` when the run has none: never a step config's
-    choice.
+    choice. In container mode that is the run's own sandbox, and a `cwd`
+    outside its folders (the run's, its job's) fails the step at once:
+    `input.cwd` naming a host's own checkout is refused (§2.3). The edit
+    tool stays strut's code, on the same folder, and there it does not reach
+    strut's temp folder: `bash` has its sandbox's own `/tmp`, so a path
+    under strut's is refused (`escapes the working directory`) and a
+    scratch file goes in the working dir or through `bash`. `file_summary` is offered
+    when `stakgraph` is on strut's `PATH`, not the sandbox's (the same image
+    on a box).
   - **A `bash` command is one unit of run control.** The tool runs the line
     through `runShellProcess` (`shell.ts`: `runProcess` under the platform
     shell — its own PROCESS GROUP) and watches `ctx.control.state` while it
@@ -356,6 +372,18 @@ index. A change in this area updates this file, not AGENTS.md.
     step kills them from `ctx.onRunEnd`), so a backgrounded server or browser never
     outlives its run — on swarm38 (2026-10-01) the headless Chromes job runs
     left behind put the repo2graph container at 12 GB.
+  - **A cancel cuts off the model call in flight.** The step watches
+    `ctx.control.state` (every 100 ms, as the `bash` tool does) and aborts
+    one `AbortController` the moment the run turns cancelling. Its signal
+    goes with every model call of the turn: the loop's `stream`, the
+    compaction's `summarize`, the nudge and the forced final answer. After
+    each, the step calls `ctx.control.checkpoint()`, so it ends with the
+    `CancelledError` (`status: "cancelled"`), never a stream error or a
+    retry. A pause aborts nothing: the call in flight finishes. A turn that
+    has its answer when the cancel lands is dropped too: `finish`
+    checkpoints before it commits, so a cancelled turn never reaches the
+    session store and its output is not kept. Before 2026-12-04
+    (strut#1037) a cancel waited for the call in flight to end.
   - **A stream that ends in an error fails the step** (`streamFailure` +
     `streamError`). The step reads `result.stream`, never `consumeStream`:
     the SDK reports a request the provider REFUSED (a 400 on a later step)
@@ -372,6 +400,62 @@ index. A change in this area updates this file, not AGENTS.md.
     connection fault; a refusal or a cancel there fails the step too, since
     the next fallback would send the refused conversation again. With a
     `session`, nothing is committed.
+  - **A turn a restart cut off goes on from its last finished step**
+    (`bankedTurn`, `restartNote`). A restart (an update, the nightly
+    backup) kills the process, and boot's auto-resume runs the step it died
+    in again. Before 2026-12-04 that ran the whole turn again, and with it
+    every tool call the turn had made: model cost, and side effects such as
+    a comment posted twice or a second push. So the turn banks itself as it
+    goes in the step's own records (`ctx.records`: a file beside the run
+    log, `<run>/steps/<encoded path>.jsonl`, `RunStore.appendStepRecord`,
+    served by nothing), one line each:
+    - `{ start }`, before the first model call:
+      `{ id, thread, lead, prompt, messages, told }`. That is the thread's
+      length, a compaction at open, the task's text as sent (the cwd
+      preamble and the proposal lines change while the turn works; its
+      files are the run's, read again), the checklist's first note, and the
+      proposals it told.
+    - `{ step: k, … }`, as model step k ends, in `onStepEnd`, which the SDK
+      awaits before its next call. It holds the messages the record gained
+      since: the step's assistant message and tool results, and any note the
+      loop put before them. It also holds the totals: steps, usage, cost,
+      context, the tool-call counter, compactions, and the tool that ended
+      the turn, if one did.
+    - `{ call: k, tool, input }`, as each call of step k starts, before it
+      runs.
+
+    The step drops its records when the turn ends, answered, failed or
+    cancelled. Its `step.end.messages` is the record from then on, so no
+    message is kept twice. The run log gets one marker, `<path>#turn/0`
+    `{ id }`, the per-step journal job/start's launch record uses: a durable
+    resume hands it back as `ctx.journal`, and "re-run from here" or a
+    changed upstream step drops it, so records it doesn't name are not
+    continued.
+    A resume whose records match the marker, for a thread still the length
+    it was, rebuilds the turn from them. It skips the compaction at open and
+    the second checklist note, and the totals carry on. The call counter
+    goes on from the last banked step, so a call made again gets the number
+    the cut one had and job_start finds the job it started (`launchOnce`).
+    The step then adds one `[restart-notification]` user turn, and the loop
+    goes on. A turn a tool had ended (`withStop`) goes straight to its
+    answer turn, so it does not ask again.
+    **History stays append-only**: the request is the one the cut turn
+    would have sent next, byte for byte (thinking blocks replayed as
+    banked), with the note after it. The cut step's output was never sent
+    back to the model.
+    **A call cut halfway is never run again.** The step it was in is not
+    banked: a call can't be sent without its assistant message and its
+    result. So that step's calls (in flight, or finished in a step that
+    never ended) are named in the note with their input, and the model
+    checks whether each took effect, as the builder chat's restart notice
+    asks.
+    A turn whose thread another turn moved on starts over, as before. The
+    session commits the turn once, note included. A sub-agent banks
+    nothing: its parent's note names its call. A store without step records
+    (a host's own `RunStore`) gives none, and the turn starts over. The
+    builder's run view leaves the marker out. Tests:
+    `steps/core/agent-resume.test.ts`, and the store's in
+    `storage-conformance.test.ts`.
 
 - **An ACP agent gets strut's tools over MCP** (`acp/prompt`,
   plans/agent-containers.md §8). The step takes `agentTools` and `approve`
@@ -488,7 +572,7 @@ a turn's door (plans/agent-containers.md §8): `createTurnDoors(base)` → `capa
 
 ### `src/ssh-agent.ts`
 
-the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serveSshAgent(keys)` → `{ socket, close }` — REQUEST_IDENTITIES and SIGN_REQUEST over the keys `keys()` gives at each request (Ed25519, `crypto.sign`), FAILURE for every other message, frames over 256 KiB drop the connection; `newSshKey` (Ed25519, PKCS#8 PEM), `loadSshKey` (`ssh_key:` for anything else), `sshPublicKey` (the `authorized_keys` line, comment `strut`, and the `SHA256:` fingerprint), `SSH_KEY_SECRET`. Tests talk to it over the raw protocol and, where OpenSSH is on PATH, through `ssh-add` and `ssh-keygen -Y sign` — async only, since the agent answers on the same event loop
+the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serveSshAgent(keys, { dir? })` → `{ socket, close }` (with `dir`, the run's socket folder in container mode, a socket of its own there handed to the sandbox's user; `close` removes the socket and leaves the folder) — REQUEST_IDENTITIES and SIGN_REQUEST over the keys `keys()` gives at each request (Ed25519, `crypto.sign`), FAILURE for every other message, frames over 256 KiB drop the connection; `newSshKey` (Ed25519, PKCS#8 PEM), `loadSshKey` (`ssh_key:` for anything else), `sshPublicKey` (the `authorized_keys` line, comment `strut`, and the `SHA256:` fingerprint), `SSH_KEY_SECRET`. Tests talk to it over the raw protocol and, where OpenSSH is on PATH, through `ssh-add` and `ssh-keygen -Y sign` — async only, since the agent answers on the same event loop
 
 ### `src/steps/lib/acp/`
 

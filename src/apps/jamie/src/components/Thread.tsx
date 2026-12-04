@@ -18,14 +18,14 @@
 // that admins can read conversations here.
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, Hash, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
+import { Eye, Hash, Info, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useHost } from "@strut/kit";
+import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { ADMINS_READ, DEFAULT_EFFORT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { ADMINS_READ, DEFAULT_EFFORT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
-import type { ConversationTurn, WakeMark } from "../lib/types";
+import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
 import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { Deliverables } from "./Deliverables";
@@ -66,6 +66,11 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const conv = useConversation(draft ? null : session, everyone);
   const send = useSend();
   const stop = useStop();
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  /** The run the user explicitly stopped in this thread, so its prompt is
+   *  restored into the composer once it settles as cancelled. */
+  const stoppedByUser = useRef<string | null>(null);
+  const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
   const update = useUpdateConversation();
   const rename = useUpdateConversation();
   const [renaming, setRenaming] = useState(false);
@@ -75,9 +80,15 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
+  // Each turn's details (time, model, spend, tool calls): the viewer's, in every thread.
+  const [details, setDetails] = useAppState<boolean>("turnDetails", false);
 
   useEffect(() => {
     setRefusal(null);
+    setStoppingRunId(null);
+    setRestore(null);
+    stoppedByUser.current = null;
+    stop.reset();
     rename.reset();
   }, [session]);
   // The conversation's effort: picked before its first message, then its own.
@@ -105,7 +116,35 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const carded = useMemo(() => new Set(turns.flatMap((t) => t.jobs.map((j) => j.job))), [turns]);
   const newest = conv.view?.turns[0];
   const running = newest && inFlight(newest.status) ? newest : undefined;
+  const stopping = !!running && (stop.isPending || running.status === "cancelling" || stoppingRunId === running.runId);
   const unread = conv.view?.conversation.unread;
+
+  // Clear local stopping state once the run settles, and restore the prompt
+  // into the composer when a user-stopped turn finishes cancelling.
+  useEffect(() => {
+    if (stoppingRunId && running?.runId !== stoppingRunId) setStoppingRunId(null);
+    if (newest && newest.status === "cancelled" && !newest.wake && newest.prompt && stoppedByUser.current === newest.runId) {
+      stoppedByUser.current = null;
+      setRestore({ id: newest.runId, text: newest.prompt });
+    }
+  }, [newest?.runId, newest?.status, running?.runId, stoppingRunId]);
+
+  const onStop = () => {
+    if (!running || stopping) return;
+    const { workflow, runId } = running;
+    setStoppingRunId(runId);
+    stoppedByUser.current = runId;
+    stop.mutate(
+      { workflow, runId },
+      {
+        onSuccess: () => conv.refresh(),
+        onError: () => {
+          setStoppingRunId((cur) => (cur === runId ? null : cur));
+          if (stoppedByUser.current === runId) stoppedByUser.current = null;
+        },
+      },
+    );
+  };
 
   // Read while open: the reply that landed is seen.
   useEffect(() => {
@@ -146,6 +185,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const onSend = async (text: string, files: File[], model: string): Promise<boolean> => {
     if (!session) return false;
     setRefusal(null);
+    stop.reset();
     try {
       await send.mutateAsync({
         session,
@@ -225,6 +265,11 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         {session && !draft && conv.view && !reading && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
+        {turns.length > 0 && (
+          <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
+            <Info />
+          </IconButton>
+        )}
         <span className="shrink-0 text-xs text-muted-foreground">Jamie</span>
       </header>
       <div
@@ -249,7 +294,17 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
           <ReadOnlyContext.Provider value={reading}>
             <ThreadPrs.Provider value={threadPrs}>
               {turns.map((t) => (
-                <Turn key={t.runId} turn={t} conversation={session!} carded={carded} newest={t.runId === newest?.runId} onSecretStored={reading || hosted ? undefined : onSecretStored} />
+                <Turn
+                  key={t.runId}
+                  turn={t}
+                  conversation={session!}
+                  carded={carded}
+                  newest={t.runId === newest?.runId}
+                  details={details}
+                  stopping={stopping && t.runId === running?.runId}
+                  onSecretStored={reading || hosted ? undefined : onSecretStored}
+                  onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
+                />
               ))}
             </ThreadPrs.Provider>
           </ReadOnlyContext.Provider>
@@ -258,6 +313,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
       <div className="shrink-0 px-4 pb-4">
         <div className="mx-auto w-full max-w-3xl space-y-2">
           {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
+          {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
           {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
           {unreadable ? null : hosted ? (
             <>
@@ -290,7 +346,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
               sending={send.isPending}
               onSend={onSend}
               effort={{ value: effort, onChange: effortFixed ? undefined : setEffortPick }}
-              running={running ? { stopping: stop.isPending, onStop: () => stop.mutate({ workflow: running.workflow, runId: running.runId }) } : null}
+              running={running ? { stopping, onStop } : null}
+              restore={restore}
             />
           )}
           <p className="text-center text-[11px] text-muted-foreground" data-testid="admins-read">{ADMINS_READ}</p>
@@ -326,7 +383,26 @@ function turnRuns(turn: ConversationTurn): TurnRuns {
   return { byJob, byRun };
 }
 
-function Turn({ turn, conversation, carded, newest, onSecretStored }: { turn: ConversationTurn; conversation: string; carded: ReadonlySet<string>; newest: boolean; onSecretStored?: (prompt: string, model: string) => Promise<void> }) {
+function Turn({
+  turn,
+  conversation,
+  carded,
+  newest,
+  details,
+  stopping,
+  onSecretStored,
+  onEditPrompt,
+}: {
+  turn: ConversationTurn;
+  conversation: string;
+  carded: ReadonlySet<string>;
+  newest: boolean;
+  /** Show the turn's details line. */
+  details?: boolean;
+  stopping?: boolean;
+  onSecretStored?: (prompt: string, model: string) => Promise<void>;
+  onEditPrompt?: (prompt: string) => void;
+}) {
   const working = inFlight(turn.status);
   // A secret the reply asks for (its name checked by strut's `replyOf`): a
   // masked box on the newest turn only, where the viewer can reply here —
@@ -366,7 +442,7 @@ function Turn({ turn, conversation, carded, newest, onSecretStored }: { turn: Co
       {working && (
         <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
           <Loader2 className="size-3.5 animate-spin text-sky-600" />
-          <span className="text-sm font-medium">Jamie is working on it</span>
+          <span className="text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : "Jamie is working on it"}</span>
         </div>
       )}
       {!working && turn.text && !silent && (
@@ -385,9 +461,20 @@ function Turn({ turn, conversation, carded, newest, onSecretStored }: { turn: Co
       {!working && <Deliverables items={delivered.filter(shownHere)} runs={runs} card={card} />}
       {turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>}
       {turn.status === "cancelled" && (
-        <div className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
-          <Square className="size-2.5 fill-current" />
-          Stopped
+        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <Square className="size-2.5 fill-current" />
+            Stopped
+          </span>
+          {!turn.wake && turn.prompt && onEditPrompt && (
+            <button
+              type="button"
+              onClick={() => onEditPrompt(turn.prompt!)}
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            >
+              Edit
+            </button>
+          )}
         </div>
       )}
       {turn.status === "stale" && <Notice>This turn was cut off when the server restarted.</Notice>}
@@ -401,22 +488,44 @@ function Turn({ turn, conversation, carded, newest, onSecretStored }: { turn: Co
           <ProposalCard key={p.id} brief={p} />
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
+      {details && turn.details && <DetailsLine details={turn.details} />}
     </div>
   );
 }
 
+/** A turn's details, one muted line: time · model · effort · duration ·
+ *  tokens · cost · tool calls (by tool on hover). */
+function DetailsLine({ details }: { details: TurnDetails }) {
+  const { timeZone } = useHost();
+  const tools = toolCalls(details.tools);
+  return (
+    <p className="px-1 text-[11px] tabular-nums text-muted-foreground" data-testid="turn-details" title={details.startedAt}>
+      {detailParts(details, timeZone).join(" · ")}
+      {tools && (
+        <>
+          {" · "}
+          <span title={tools.byTool} className="cursor-help underline decoration-dotted underline-offset-2">
+            {tools.label}
+          </span>
+        </>
+      )}
+    </p>
+  );
+}
+
 /** Every job a wake woke on has its card in the thread, whose pill already
- *  says it ended. */
+ *  says it ended; a decided proposal's card is in the thread, saying so. */
 function wakeCarded(wake: WakeMark | true, carded: ReadonlySet<string>): boolean {
-  return wake !== true && [wake, ...(wake.also ?? [])].every((j) => carded.has(j.job));
+  return wake !== true && [wake, ...(wake.also ?? [])].every((w) => w.proposal !== undefined || (w.job !== undefined && carded.has(w.job)));
 }
 
 /** A wake on a job the thread has no card for (a host's, another strut's):
  *  it ended, and the assistant says what came of it. */
 function WakeLine({ wake }: { wake: WakeMark | true }) {
-  const first = wake === true ? undefined : wake;
+  const jobs = wake === true ? [] : [wake, ...(wake.also ?? [])].filter((w) => w.proposal === undefined);
+  const first = jobs[0];
   const job = useJob(first?.job ?? "", false);
-  const more = first?.also?.length ?? 0;
+  const more = Math.max(jobs.length - 1, 0);
   const name = first ? (job.data?.title ?? first.job) : "A job";
   return (
     <div className={cn("flex items-center gap-1.5 px-1 text-xs text-muted-foreground")} data-testid="wake-line">

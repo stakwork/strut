@@ -63,7 +63,9 @@ export default defineStep({
     await mkdir(root, { recursive: true });
     // Used now — so the sweep leaves this job alone.
     await touchJob(root, ctx.job);
-    await sweepJobs(services?.shell ?? shellCapability(), dataDir, jobTtlMs(), { release: releaseWith(ctx.registry, ctx.services) });
+    // Other jobs' folders: strut's own commands, never the run's sandbox
+    // (plans/agent-containers.md §4).
+    await sweepJobs(ctx.sandbox ? shellCapability() : (services?.shell ?? shellCapability()), dataDir, jobTtlMs(), { release: releaseWith(ctx.registry, ctx.services) });
     return { path: root, job: ctx.job, created };
   },
   // A resume replays this step (a wake after a park, a restart): the hold

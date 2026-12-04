@@ -136,6 +136,26 @@ describe("serveSshAgent", () => {
     await agent.close(); // twice is fine
   });
 
+  it("in a folder it is given (a run's socket folder), a socket of its own: close removes it and leaves the folder", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "strut-ssh-dir-"));
+    try {
+      const folder = join(dir, "sandboxes", "run-1"); // made when missing
+      const [a, b] = await Promise.all([serveSshAgent(async () => [newSshKey()], { dir: folder }), serveSshAgent(async () => [], { dir: folder })]);
+      assert.equal(join(a.socket, ".."), folder);
+      assert.notEqual(a.socket, b.socket);
+      const answer = await ask(a.socket, Buffer.from([11]));
+      assert.equal(answer[0], 12, "it answers a list");
+      assert.equal(answer.readUInt32BE(1), 1, "with the one key");
+      await a.close();
+      assert.equal(existsSync(a.socket), false);
+      assert.equal(existsSync(b.socket), true);
+      await b.close();
+      assert.equal(existsSync(folder), true, "the folder is the run's, not the agent's");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("OpenSSH's own tools use it: ssh-add lists the key, ssh-keygen signs through it", async (t) => {
     if (!(await onPath("ssh-add")) || !(await onPath("ssh-keygen"))) return t.skip("OpenSSH is not on PATH");
     const pem = newSshKey();

@@ -7,16 +7,22 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import type { ChannelApp, Channels } from "../../../channels.js";
 import { RUN_STEP_FLOW, runStepId } from "../../../run-step.js";
 
-/** The app whose channels this step reaches, and the strut server's channels. */
-export function channelDoor(type: string, ctx: StepContext<StrutCapabilities>): { app: ChannelApp; channels: Channels } {
+/** The app whose channels this step reaches. */
+export function channelApp(type: string, ctx: StepContext<unknown>): ChannelApp {
   if (!ctx.app) {
     throw new Error(
       `${type}: a channel is an app's — this step runs in a step the app's page called or a workflow the app launched (ctx.app), never on its own`,
     );
   }
+  return ctx.app;
+}
+
+/** The app whose channels this step reaches, and the strut server's channels. */
+export function channelDoor(type: string, ctx: StepContext<StrutCapabilities>): { app: ChannelApp; channels: Channels } {
+  const app = channelApp(type, ctx);
   const channels = (ctx.services as Partial<StrutCapabilities> | undefined)?.channels;
   if (!channels) throw new Error(`${type} needs the strut server's channels (ctx.services.channels)`);
-  return { app: ctx.app, channels };
+  return { app, channels };
 }
 
 /** Who sends, as strut stamps it: the workflow's name, or — in a step a

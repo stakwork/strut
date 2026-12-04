@@ -1,3 +1,4 @@
+import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { compress } from "hono/compress";
@@ -6,7 +7,7 @@ import { streamSSE } from "hono/streaming";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -40,7 +41,7 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage, type RunControl } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { inviteOf, principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
@@ -212,7 +213,7 @@ import { readLexicon } from "./steps/lib/dictation/_shared.js";
 import { createAudioUpgradeHandler } from "./audio/ws.js";
 import { driveLookStream, LOOK_STREAM_PATH, type LookTarget } from "./browser/look-stream.js";
 import { roomsFor } from "./rooms.js";
-import { createChannels, type ChannelApp, type Channels, type ChannelTransport } from "./channels.js";
+import { createChannels, type ChannelApp, type ChannelConnection, type Channels, type ChannelTransport } from "./channels.js";
 import { pipeChannelToPeer } from "./channels-peer.js";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import { STATUS_CODES, type IncomingMessage } from "node:http";
@@ -232,9 +233,11 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, PROPOSAL_LIST_DEFAULT, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
+import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
+import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -245,6 +248,8 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
+import { createJourneys } from "./journeys/runner.js";
+import { seedJourneyWorkflows } from "./journeys/seed.js";
 import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
@@ -663,6 +668,9 @@ export interface StrutOptions<TServices = unknown> {
    *  (src/browser/seed.ts: browser-capture, browser-explore, browser-watch),
    *  seeded at boot by content hash like `job`. `false` seeds none. */
   browserWorkflows?: false;
+  /** The `journeys` workflow strut ships beside `app/journey`
+   *  (src/journeys/seed.ts), seeded at boot by content hash. `false` seeds it not. */
+  journeyWorkflows?: false;
   /** The `private-ask` workflow strut ships beside the privacy/* steps
    *  (src/privacy/seed.ts), seeded at boot by content hash. `false` seeds none. */
   privacyWorkflows?: false;
@@ -783,6 +791,28 @@ export const DEFAULT_RESUME_MAX_LOG_BYTES = 64 * 1024 * 1024;
  *  mtime only when it is older than `since` by more than this. */
 const LOG_MTIME_SLACK_MS = 2_000;
 
+/** `<dataDir>/stopped.json`: written by `markCleanStop` as a process stops
+ *  on purpose (a SIGTERM), taken — removed — by the next one as it is
+ *  constructed, before any run can start. So it is there only when the
+ *  LAST process stopped cleanly: one that crashes later leaves none behind,
+ *  and the boot after it counts its resumes again (§5.3). */
+const CLEAN_STOP_FILE = "stopped.json";
+
+/** Take the clean-stop marker: true when the process before stopped
+ *  cleanly. A marker that cannot be removed counts as a crash: left in
+ *  place it would mark every later boot clean. */
+function takeCleanStop(dataDir: string): boolean {
+  const file = join(dataDir, CLEAN_STOP_FILE);
+  if (!existsSync(file)) return false;
+  try {
+    rmSync(file, { force: true });
+    return true;
+  } catch (err) {
+    console.warn(`[auto-resume] could not remove ${file}; counting the last stop as a crash:`, err);
+    return false;
+  }
+}
+
 export interface AutoResumeOptions {
   /** Ignore cut-off runs whose last event is older than this. Default 7 days. */
   maxAgeMs?: number;
@@ -800,6 +830,12 @@ export interface AutoResumeOptions {
    *  was last written before it (`RunStore.logWrittenAt`) is passed over
    *  unread, summary and all. */
   since?: number;
+  /** The process before STOPPED CLEANLY (`markCleanStop`, on a SIGTERM), so
+   *  what it cut off was a planned restart, not a crash: each resume is
+   *  marked `planned` on its `run.resumed`, which the `maxResumes` guard
+   *  does not count. The boot scan passes it when `<dataDir>/stopped.json`
+   *  was there. */
+  planned?: boolean;
 }
 
 /** One line of the boot-time chat auto-resume report (`autoResumeStaleChats`). */
@@ -1035,6 +1071,13 @@ export interface Strut<TServices = unknown> {
   /** Stop the server started by `listen()` (no-op otherwise). */
   close: () => Promise<void>;
 
+  /** Call as the process stops ON PURPOSE (its SIGTERM: an update, a
+   *  backup), before it exits: the next boot resumes the runs this cut off
+   *  as a planned restart (`run.resumed { planned }`), which the crash-loop
+   *  guard does not count (RUN_CONTROL_SPEC §5.3). A host that never calls
+   *  it has every restart counted as a crash. */
+  markCleanStop: () => void;
+
   /** Parked runs (src/park.ts, plans/human-steps.md §2): a SOURCE — what a
    *  step parks on with `ctx.park("<prefix>:<id>")` — registers under its
    *  prefix and gets the way it wakes a run when that settles. Registering
@@ -1169,9 +1212,15 @@ export async function createStrut<TServices = unknown>(
   // dataDir; anything else → in-memory). No capability is gated on it —
   // every store is the full interface. An explicitly passed store always wins.
   const fileBacked = baseWorkspace instanceof FileWorkspaceStore;
-  const dataDir =
+  // Where a run's programs start: `local`, or container mode (below). A
+  // value strut doesn't know stops the boot here.
+  const programsIn = launcherMode();
+  const dataDirAsGiven =
     opts.dataDir ??
     (fileBacked ? baseWorkspace.path : (bootEnv()["STRUT_WORKSPACE"] ?? "./workspace"));
+  // In container mode a path a step makes of it is a sandbox's folder, which
+  // is absolute (plans/agent-containers.md §2.1: the same path both sides).
+  const dataDir = programsIn === "docker" ? resolve(dataDirAsGiven) : dataDirAsGiven;
   // FILES ON A NODE (src/node-files.ts, plans/package-seams.md §1): every
   // package's folder on every node, under `<dataDir>/nodes`. A write lands
   // only on a node the graph holds live; a delete for good takes them
@@ -1321,8 +1370,9 @@ export async function createStrut<TServices = unknown>(
   // durable resume (§5) marked `woken`. The waiting runs are kept beside the
   // run store's kind, so a source's registration at the next boot finds
   // what settled while no process listened.
+  const waitingRuns = store instanceof MemoryRunStore ? new MemoryWaitingIndex() : new FileWaitingIndex(dataDir);
   const parking = createParking({
-    index: store instanceof MemoryRunStore ? new MemoryWaitingIndex() : new FileWaitingIndex(dataDir),
+    index: waitingRuns,
     delayMs: opts.wakeDelayMs ?? 1000,
     isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
     holdReason: () => drain.refusal() ?? null,
@@ -1587,9 +1637,13 @@ export async function createStrut<TServices = unknown>(
   // Each change is also an event on the proposal feed (plans/live-feeds.md,
   // "Proposal feed"): `proposal/changes` and `GET /proposals/changes` read it.
   const proposalChanges = createProposalFeed();
+  /** Wakes the run a decided proposal's step waits in (the `proposal`
+   *  park source, registered at the end). */
+  let proposalDecided: ((p: Proposal) => void) | undefined;
   const proposalChanged = (p: Proposal) => {
     proposalChanges.push(p);
     projectProposal?.(p);
+    proposalDecided?.(p);
   };
   const ownProposals: ProposalsCapability = proposalsCapability(dataDir, {
     changed: proposalChanged,
@@ -1776,9 +1830,26 @@ export async function createStrut<TServices = unknown>(
         ...(f.by.actor ? { actor: f.by.actor } : {}),
         ...(f.by.principal ? { principal: f.by.principal } : {}),
       };
-      return def.run(input, ctx);
+      // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
+      return inOwnSandbox(ctx, ctx.runId, (c) => def.run(input, c));
     },
   });
+  // Container mode (plans/agent-containers.md §1, `STRUT_AGENT_LAUNCHER`):
+  // every run starts its programs in a sandbox of its own, through the
+  // launcher in this process (`sandboxFor`, the runner's rule). No sandbox
+  // is made before the sweep of what a dead process left is done.
+  let sandboxFor: SandboxFor | undefined;
+  if (programsIn === "docker") {
+    const { createLauncher } = await import("./agent-launcher/launcher.js");
+    const settings = launcherSettings(dataDir);
+    await mkdir(settings.stepsDir, { recursive: true }); // Docker mounts only what exists
+    const launcher = createLauncher(settings);
+    const swept = launcher.sweep().then(
+      (runs) => void (runs.length && console.log(`[sandbox] removed the sandboxes of ${runs.length} run(s) a dead process left`)),
+      (err: unknown) => console.error("[sandbox] the sweep of what a dead process left failed:", err),
+    );
+    sandboxFor = sandboxRule(launcher, settings, { ready: swept });
+  }
   const services = {
     ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
       string,
@@ -1879,6 +1950,7 @@ export async function createStrut<TServices = unknown>(
     // The LLM auth seam, for the model-building call sites (llm.ts).
     ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}),
     ...(opts.settings ? { settings: opts.settings } : {}),
+    ...(sandboxFor ? { sandboxFor } : {}),
     ...((opts.services ?? {}) as Record<string, unknown>),
   } as TServices;
   // A name no step reads (env.ts `hiddenFromSteps`: the wallet's LIGHTNING_*
@@ -2473,6 +2545,9 @@ export async function createStrut<TServices = unknown>(
   /** When this process started — what the NEXT boot's scan reads back as
    *  the previous start (`boot.json`, §5.3). */
   const bootedAt = Date.now();
+  /** The process before this one stopped cleanly (`stopped.json`, taken
+   *  now): the boot scan marks what it resumes `planned`. */
+  const afterCleanStop = takeCleanStop(dataDir);
   const autoResumeChats = enableChat && autoResumeOn(!(chatStore instanceof MemoryChatStore));
   const chatMaxSteps =
     opts.chatMaxSteps ?? Number(bootEnv()["STRUT_CHAT_MAX_STEPS"] ?? 100);
@@ -2532,6 +2607,21 @@ export async function createStrut<TServices = unknown>(
       ...(graph ? { graph } : {}),
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
+  // app's journeys on a throwaway copy of this server, in its browser.
+  (services as Record<string, unknown>)["journeys"] ??= createJourneys({
+    source: {
+      workspace,
+      apps,
+      registry: () => registry,
+      request: (path, init = {}) => sendInProcess(new Request(`http://localhost${path}`, init)),
+      ...(opts.kit ? { kit: opts.kit } : {}),
+      webDist,
+    },
+    browser: () => playwrightOf((services as Record<string, unknown>)["browser"]),
+    dataDir,
+    modelAccess: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
+  });
   /** A package's Workers app, published by its install
    *  (src/apps/workers-app.ts): with no database of its own yet, it takes
    *  strut/workers' database and viewers' state before its migrations run,
@@ -2801,6 +2891,12 @@ export async function createStrut<TServices = unknown>(
     }
   }
 
+  // `journeys` (src/journeys/seed.ts): "run the tests", seeded the same way.
+  if (opts.journeyWorkflows !== false) {
+    const w = await seedJourneyWorkflows(workspace);
+    if (w?.changed) console.log(`[journeys] seeded workflow: ${w.name} @ ${w.version}`);
+  }
+
   // `private-ask` (src/privacy/seed.ts), seeded like the browser workflows.
   if (opts.privacyWorkflows !== false) {
     for (const w of await seedPrivacyWorkflows(workspace)) {
@@ -3063,8 +3159,8 @@ export async function createStrut<TServices = unknown>(
   }
 
   const app = new Hono();
-  // `?key=` (below) and a channel socket's `?ticket=` never reach the log.
-  app.use(logger((line, ...rest) => console.log(line.replace(/([?&](?:key|ticket)=)[^&\s]*/g, "$1…"), ...rest)));
+  // `?key=` (below), a channel socket's `?ticket=` and a device's `?token=` never reach the log.
+  app.use(logger((line, ...rest) => console.log(line.replace(/([?&](?:key|ticket|token)=)[^&\s]*/g, "$1…"), ...rest)));
   // gzip/br for a client that accepts it. A chat transcript is megabytes of
   // JSON, and nothing in front of strut compresses: over a 400 KB/s link
   // 2.8 MB took 7 s raw (swarm38, 2026-09-30). SSE is skipped by content
@@ -3153,7 +3249,9 @@ export async function createStrut<TServices = unknown>(
   // A sixth: a CHANNEL TICKET (`channelTicketOf`, auth.ts) opens the one
   // read it was minted for, `GET /channels` — a browser host's upgrade of
   // an app's channel socket (plans/app-channels.md §2), which carries no
-  // other credential: Hive's page has none.
+  // other credential: Hive's page has none. A DEVICE TOKEN
+  // (`deviceTokenOf`, auth.ts) likewise opens `GET /channels/device` alone:
+  // a device's socket in the one channel it names (§6).
   //
   // And a MEMBER's session (plans/member-rights.md; auth.ts "Sessions"):
   // a person a host signed in as `member` uses apps and nothing else. It
@@ -3236,7 +3334,7 @@ export async function createStrut<TServices = unknown>(
     // from the surface alone, so open to anyone — reads and a browser's
     // preflight for them.
     const open = read
-      ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
+      ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
       : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
@@ -3554,6 +3652,42 @@ export async function createStrut<TServices = unknown>(
       },
       201,
     );
+  });
+
+  // Export a workflow and, recursively, every workflow its subflow steps
+  // name, as one bundle (src/workflow-bundle.ts).
+  app.get("/workflows/:name/export", async (c) => {
+    try {
+      return c.json(await exportBundle(workspace, c.req.param("name")));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+    }
+  });
+
+  // Import a bundle: `mode` "skip" (default) leaves a name already here
+  // alone; "version" publishes it as the next version. One result per workflow.
+  app.post("/workflows/import", async (c) => {
+    const body = await c.req.json<{ bundle?: unknown; mode?: string }>();
+    let bundle;
+    try {
+      bundle = parseBundle(body.bundle);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+    const actor = await resolveActor(c);
+    const opts = httpPublishOptions("ui", actor);
+    const results = await importBundle(
+      {
+        getWorkflowMetadata: (n) => workspace.getWorkflowMetadata(n),
+        getWorkflowSource: (n, v) => workspace.getWorkflowSource(n, v),
+        publishWorkflow: (n, v, y, d, cat) => workspace.publishWorkflow(n, v, y, d, cat, undefined, opts),
+      },
+      bundle,
+      body.mode === "version" ? "version" : "skip",
+    );
+    for (const r of results) if (r.status === "created") await adoptWorkflow(r.name, actor);
+    await rebuildRegistry();
+    return c.json({ results });
   });
 
   app.get("/workflows/:name", async (c) => {
@@ -3908,7 +4042,7 @@ export async function createStrut<TServices = unknown>(
   };
 
   /** Relaunch a prepared durable resume under its ORIGINAL runId (§5). */
-  const launchDurableResume = (p: PreparedResume, how: { woken?: boolean } = {}) => {
+  const launchDurableResume = (p: PreparedResume, how: { woken?: boolean; planned?: boolean } = {}) => {
     launchDetached(
       p.flow,
       {
@@ -3926,6 +4060,7 @@ export async function createStrut<TServices = unknown>(
         journal: p.journal,
         resume: true,
         ...(how.woken ? { woken: true } : {}),
+        ...(how.planned ? { planned: true } : {}),
         ...(p.version ? { version: p.version } : {}),
         ...(p.changed ? { resumeChanged: p.changed } : {}),
         ...(p.runStart.automation ? { origin: "schedule" as const, automation: p.runStart.automation } : {}),
@@ -4083,9 +4218,11 @@ export async function createStrut<TServices = unknown>(
         report(name, runId, "skipped", `last event ${Math.round(ageMs / 3_600_000)}h ago exceeds the ${Math.round(maxAgeMs / 3_600_000)}h age cap`);
         return "seen";
       }
-      // Durable resumes only: an unpause of a live run (`live`) is no
-      // restart, nor is the wake of a parked one (`woken`, src/park.ts).
-      const resumes = events.filter((e) => e.type === "run.resumed" && !e.live && !e.woken).length;
+      // Durable resumes after a crash only: an unpause of a live run
+      // (`live`) is no restart, nor is the wake of a parked one (`woken`,
+      // src/park.ts), nor a resume after a clean stop (`planned`): a run
+      // that lives through many updates and backups is not crash-looping.
+      const resumes = events.filter((e) => e.type === "run.resumed" && !e.live && !e.woken && !e.planned).length;
       if (resumes >= maxResumes) {
         report(name, runId, "skipped", `already resumed ${resumes} times (cap ${maxResumes}) — a step may be crashing the server; resume by hand`);
         return "seen";
@@ -4096,12 +4233,12 @@ export async function createStrut<TServices = unknown>(
         return "seen";
       }
       if (controllers.has(`${name}/${runId}`)) return "seen";
-      launchDurableResume(prepared);
+      launchDurableResume(prepared, o.planned ? { planned: true } : {});
       report(
         name,
         runId,
         "resumed",
-        `replaying ${Object.keys(prepared.journal).length} journaled step(s)${prepared.version ? ` against version ${prepared.version}` : ""}${prepared.callback ? `; run.end goes to ${callbackOrigin(prepared.callback.url)}` : ""}`,
+        `replaying ${Object.keys(prepared.journal).length} journaled step(s)${prepared.version ? ` against version ${prepared.version}` : ""}${prepared.callback ? `; run.end goes to ${callbackOrigin(prepared.callback.url)}` : ""}${o.planned ? "; after a clean stop, not counted as a crash" : ""}`,
       );
       return "seen";
     };
@@ -4205,6 +4342,11 @@ export async function createStrut<TServices = unknown>(
       // finalizes as `run.cancelled`, boot-time auto-resume must know this
       // run was being cancelled, not cut off (§5.3).
       await appendControlEvent(name, runId, "run.cancelling");
+      // Wake any live conversation watcher (`conversation/get { wait }`) so the
+      // UI sees `status: "cancelling"` immediately.
+      for (const [id, runs] of liveSessions) {
+        if (runs.has(runId)) await conversations.touch(id).catch(() => {});
+      }
       return { ok: true, runId, state: controller.state, status: 202 };
     }
     if (action === "pause") {
@@ -5106,10 +5248,13 @@ export async function createStrut<TServices = unknown>(
     // The box's Workers app says so (`workers: true`): what strut's UI opens
     // a waiting task in (src/apps/workers-app.ts). An admin's, so listed to
     // full scope alone. Without one, Tasks (`strut/tasks`, the workers' page)
-    // is left out of the list: a box with no workforce has no use for it. It
-    // is still seeded and served as before; the list alone leaves it out.
+    // is left out of the list unless a task type names it: a box with no
+    // workforce has no use for it. It is still seeded and served as before;
+    // the list alone leaves it out. (A journey's throwaway strut has task
+    // types and no Workers app: src/journeys/copy.ts.)
     const box = await workersApp().catch(() => null);
-    const listed = (await apps.list()).filter((a) => box || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
+    const tasksUsed = !!box || (await (hostTasks ?? tasks.capability).types().catch(() => [])).some((t) => t.app === TASKS_APP);
+    const listed = (await apps.list()).filter((a) => tasksUsed || a.name !== TASKS_APP).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
     return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });
@@ -7446,6 +7591,13 @@ export async function createStrut<TServices = unknown>(
       stepFor: (type) => mcpStepDef(type, mcpRegistry),
       notify: (job, update) => ((services as Record<string, unknown>)["jobs"] as JobsCapability | undefined)?.notify?.(job, update),
       changed: proposalChanged,
+      // A decision wakes the conversation it was made in — its own turn's
+      // card or a job's it started (`threadOf`) — so the assistant goes on
+      // without the person saying it was decided (src/wake.ts).
+      decided: (p) => {
+        const thread = threadOf(p);
+        if (thread) void wakes.jobEnded(thread, proposalEnd(p)).catch((err) => console.error(`[wake] proposal ${p.id}:`, err));
+      },
     });
   ownProposals.decide = decide;
 
@@ -8381,6 +8533,60 @@ export async function createStrut<TServices = unknown>(
     ws.on("error", () => conn.close(false));
   };
 
+  // ── The device socket (plans/app-channels.md §6) ────────────────────────
+  //
+  // `GET /channels/device?token=…`: a device that is not a page (a robot, a
+  // sensor, a kiosk) in the one channel its token names (channel/device-token).
+  // The token is the whole credential: the gate lets it through, and this
+  // route checks the app still has the version that minted it and that its
+  // device was not revoked since (channel/revoke { device }).
+
+  const deviceWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const DEVICE_SLOT = Symbol("strut.device");
+  type DeviceSlot = { app?: ChannelApp; device?: string; channel?: string; until?: number };
+
+  app.get(DEVICE_SOCKET_PATH, async (c) => {
+    const slot = (c.env as Record<symbol, DeviceSlot | undefined> | undefined)?.[DEVICE_SLOT];
+    if (!slot) return c.json({ error: `upgrade required: GET ${DEVICE_SOCKET_PATH} is a WebSocket` }, 426);
+    const token = deviceTokenOf(c);
+    if (!token) return c.json({ error: "unauthorized: a device token strut cannot vouch for, or one that has expired — mint another (channel/device-token)" }, 401);
+    const found = await channelAppOf(token.app, token.version);
+    if (!found) return c.json({ error: `App "${token.app}" has no version ${token.version}` }, 404);
+    if (channels.deviceRevoked(found, token.device, token.iat)) {
+      return c.json({ error: `forbidden: device "${token.device}" was revoked after this token was minted — the app's code mints it a new one if it lets it back in` }, 403);
+    }
+    Object.assign(slot, { app: found, device: token.device, channel: token.channel, until: token.exp });
+    return c.body(null, 204);
+  });
+
+  /** A device socket the upgrade admitted, handed to the channels. */
+  const attachDeviceSocket = (ws: WsSocket, slot: Required<DeviceSlot>) => {
+    let conn: ChannelConnection;
+    try {
+      conn = channels.connectDevice(slot.app, {
+        device: slot.device,
+        channel: slot.channel,
+        until: slot.until,
+        transport: { send: (text) => ws.send(text), ping: () => ws.ping(), terminate: () => ws.terminate() },
+      });
+    } catch (err) {
+      ws.close(1008, (err as Error).message.slice(0, 120));
+      return;
+    }
+    ws.on("message", (data) => {
+      let frame: unknown;
+      try {
+        frame = JSON.parse(String(data));
+      } catch {
+        frame = undefined;
+      }
+      conn.receive(frame);
+    });
+    ws.on("pong", () => conn.pong());
+    ws.on("close", () => conn.close(true));
+    ws.on("error", () => conn.close(true));
+  };
+
   // ── A look that streams (src/browser/look-stream.ts) ────────────────────
   //
   // `GET /apps/look/stream?app=<name>&input=<deep link>` upgrades, through
@@ -8449,7 +8655,15 @@ export async function createStrut<TServices = unknown>(
     const url = new URL(req.url ?? "/", "http://localhost");
     const base = opts.basePath ?? "";
     const which =
-      url.pathname === `${base}/rooms` ? "rooms" : url.pathname === `${base}/channels` ? "channels" : url.pathname === `${base}${LOOK_STREAM_PATH}` ? "look" : undefined;
+      url.pathname === `${base}/rooms`
+        ? "rooms"
+        : url.pathname === `${base}/channels`
+          ? "channels"
+          : url.pathname === `${base}${DEVICE_SOCKET_PATH}`
+            ? "device"
+            : url.pathname === `${base}${LOOK_STREAM_PATH}`
+              ? "look"
+              : undefined;
     if (!which) return false;
     // A page of another origin — a neighbour box on the same site, whose
     // handshake the browser gives the person's cookie — opens a room or a
@@ -8472,6 +8686,14 @@ export async function createStrut<TServices = unknown>(
         const { look, browser } = slot;
         if (!look || !browser) return failed();
         lookWss.handleUpgrade(req, socket, head, (ws) => driveLookStream(ws, browser, look));
+        return;
+      }
+      if (which === "device") {
+        const slot: DeviceSlot = {};
+        if (!(await admitUpgrade(req, socket, DEVICE_SOCKET_PATH, url.search, { [DEVICE_SLOT]: slot }))) return;
+        const { app: found, device, channel, until } = slot;
+        if (!found || !device || !channel || until === undefined) return failed();
+        deviceWss.handleUpgrade(req, socket, head, (ws) => attachDeviceSocket(ws, { app: found, device, channel, until }));
         return;
       }
       const slot: ChannelSlot = {};
@@ -8958,6 +9180,9 @@ export async function createStrut<TServices = unknown>(
       /** A durable resume that WAKES a parked run (src/park.ts): recorded
        *  on `run.resumed` as `woken`. */
       woken?: boolean;
+      /** Boot's resume after a clean stop: recorded on `run.resumed` as
+       *  `planned` (§5.3). */
+      planned?: boolean;
     },
   ): string {
     const runId = body.runId ?? generateRunId();
@@ -9067,11 +9292,19 @@ export async function createStrut<TServices = unknown>(
       // its first turn: every run of it with a `reasoning` knob runs at it,
       // whatever its launch sends — the lock is the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
+      // Container mode: a conversation's turn reads the jobs it started
+      // with the agent's own tools too, from folders its sandbox mounts
+      // read-only (plans/agent-containers.md §2.3).
+      const readJobs =
+        conversation && (bag as { sandboxFor?: SandboxFor }).sandboxFor
+          ? (await conversations.record(conversation).catch(() => null))?.jobs
+          : undefined;
       return runWorkflow(flow, body.input ?? {}, registry, {
         runId,
         store,
         workspace,
         services: bag,
+        ...(readJobs?.length ? { readJobs } : {}),
         params,
         settings: body.settings,
         paramOverrides: body.paramOverrides,
@@ -9082,6 +9315,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.resume ? { resume: true } : {}),
         ...(extra?.resumeChanged ? { resumeChanged: extra.resumeChanged } : {}),
         ...(extra?.woken ? { woken: true } : {}),
+        ...(extra?.planned ? { planned: true } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}),
         ...(extra?.origin === "peer" && extra.peerPerson ? { peerPerson: true } : {}),
         ...(extra?.origin === "host" && extra.host ? { host: extra.host } : {}),
@@ -9402,9 +9636,10 @@ export async function createStrut<TServices = unknown>(
       if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
       if (start.origin === "app") return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
-      else if (start.wake && !start.wake.peer) {
+      else if (start.wake && !start.wake.peer && start.wake.job) {
+        // A job's run (a decision's mark names the job that proposed it).
         const woke = start.wake;
-        const run = (await readJobRecord(jobRoot(dataDir, woke.job)).catch(() => null))?.runs?.find((r) => r.runId === woke.runId);
+        const run = (await readJobRecord(jobRoot(dataDir, start.wake.job)).catch(() => null))?.runs?.find((r) => r.runId === woke.runId);
         at = run ? { workflow: run.workflow, runId: run.runId } : undefined;
       } else at = undefined;
     }
@@ -10584,6 +10819,29 @@ export async function createStrut<TServices = unknown>(
 
   // ── The builder's tools: what every door shares ──────────────────────────
 
+  /** Container mode: where the builder's `bash` runs on the MCP door
+   *  (plans/agent-containers.md §4). A sandbox for each call, removed after
+   *  it, since the door has no turn's end to remove one at; on the person's
+   *  own builder folder (`<dataDir>/artifacts/builder-<hash>`), which stays,
+   *  so a repository one call clones is there for the next. One call at a
+   *  time per person: the sandbox's name is the folder's. A chat turn has one
+   *  sandbox for the whole turn instead (`launchChatTurn`). */
+  /** The bag's rule, as the runner reads it: a host's own wins. */
+  const bagSandboxFor = (services as { sandboxFor?: SandboxFor }).sandboxFor;
+  const builderSandbox =
+    (actor: string | undefined) =>
+    <T>(use: (box: RunSandbox) => Promise<T>): Promise<T> => {
+      const run = `builder-${createHash("sha256").update(actor ?? "").digest("hex").slice(0, 16)}`;
+      return withLock(`sandbox:${run}`, async () => {
+        const box = bagSandboxFor!({ run, ...(actor ? { person: actor } : {}) });
+        try {
+          return await use(box);
+        } finally {
+          await box.remove();
+        }
+      });
+    };
+
   /** The `AiDeps` the chat turn and the MCP door (`POST /mcp`) both spread,
    *  then add their own to: the chat its per-turn caps, web tools, model
    *  catalog, verify watch, elicitation and the notifying detach; MCP its
@@ -10601,8 +10859,9 @@ export async function createStrut<TServices = unknown>(
     // list_workflows / get_workflow / run_workflow — as this actor reaches them.
     peers: peersFor(actor),
     // Build-time bash for the builder, cwd'd at the local data dir
-    // (scrubbed env — see shell.ts).
-    shell: { cwd: dataDir },
+    // (scrubbed env — see shell.ts). In container mode a sandbox for each
+    // call instead, in the person's builder folder (`builderSandbox`).
+    shell: { cwd: dataDir, ...(bagSandboxFor ? { sandbox: builderSandbox(actor) } : {}) },
     // Read-only graph_query (+ graph_get), when there is a graph backend.
     graph,
     // The claim tools + `claims` arg, and verify_run / add_evidence +
@@ -10709,6 +10968,11 @@ export async function createStrut<TServices = unknown>(
     ): void {
       void (async () => {
         let outcome: { status: "done" | "error"; text?: string; error?: { message: string }; stopped?: true } = { status: "done" };
+        // Container mode: the turn's `bash` runs in one sandbox, made at its
+        // first command and removed when the turn ends, on the chat's own
+        // folder (`<dataDir>/artifacts/chat-<chat>`), which stays between
+        // turns (plans/agent-containers.md §4). A chat has one turn at a time.
+        let turnSandbox: RunSandbox | undefined;
         // Synchronous (before any await): run-notifications arriving during
         // this turn must queue rather than launching a concurrent turn.
         notifier.turnStarted(chatId);
@@ -10738,6 +11002,7 @@ export async function createStrut<TServices = unknown>(
           // throws here and lands in the stream as chat.error, naming it.
           const meta = await chatStore.getMeta(chatId);
           const actor = meta?.actor;
+          if (bagSandboxFor) turnSandbox = bagSandboxFor({ run: `chat-${chatId.replace(/[^A-Za-z0-9_.-]+/g, "-")}`, ...(actor ? { person: actor } : {}) });
           const llm = await resolveModel({
             model: meta?.model ?? (await defaultModel(chatModel, secretsCap)),
             secrets: secretsCap,
@@ -10760,6 +11025,7 @@ export async function createStrut<TServices = unknown>(
 
           const deps = {
             ...builderDeps(actor),
+            ...(turnSandbox ? { shell: { cwd: dataDir, sandbox: <T>(use: (box: RunSandbox) => Promise<T>) => use(turnSandbox!) } } : {}),
             // A chat started over the assistant MCP door: its tool results
             // carry absolute links (an artifact's with its read token), so
             // the reply text the caller reads can be shared as it is.
@@ -11098,6 +11364,7 @@ export async function createStrut<TServices = unknown>(
           await chatStore.setMeta(chatId, { status: "error" });
         } finally {
           turnAborts.delete(chatId);
+          await turnSandbox?.remove().catch((err: unknown) => console.error(`[chat ${chatId}] turn ${turn}: its sandbox was not removed:`, err));
           // Drain run-notifications that queued during this turn — delivers
           // them all in ONE follow-up turn (launched via startTurn above).
           try {
@@ -12295,6 +12562,18 @@ export async function createStrut<TServices = unknown>(
   let nodeFilesSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSwept: Promise<void> | undefined;
 
+  /** Record that this process is stopping on purpose (`stopped.json`, read
+   *  by the next boot: its resumes are `planned`, not crashes). Sync: a
+   *  stopping process exits within seconds. */
+  function markCleanStop(): void {
+    try {
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, CLEAN_STOP_FILE), JSON.stringify({ stoppedAt: new Date().toISOString() }) + "\n");
+    } catch (err) {
+      console.warn(`[auto-resume] could not record the clean stop in ${dataDir}:`, err);
+    }
+  }
+
   async function close(): Promise<void> {
     parking.close();
     await serveBooted;
@@ -12348,6 +12627,7 @@ export async function createStrut<TServices = unknown>(
     for (const ws of roomsWss.clients) ws.terminate();
     // A channel's sockets too; the channels are memory, and go with the process.
     for (const ws of channelsWss.clients) ws.terminate();
+    for (const ws of deviceWss.clients) ws.terminate();
     // A look's socket too: its page closes with it.
     for (const ws of lookWss.clients) ws.terminate();
     channels.close();
@@ -12389,7 +12669,7 @@ export async function createStrut<TServices = unknown>(
     } catch {
       // never written, or unreadable: newest only
     }
-    await autoResumeStaleRuns({ ...(since !== undefined ? { since } : {}), ...autoResumeOpts });
+    await autoResumeStaleRuns({ ...(since !== undefined ? { since } : {}), ...(afterCleanStop ? { planned: true } : {}), ...autoResumeOpts });
     // The wakes a dead process left: after the scan, so a wake turn it
     // resumed is live and waited on (src/wake.ts).
     await wakes.reconcile().catch((err) => console.error(`[wake] boot reconcile failed:`, err));
@@ -12500,6 +12780,37 @@ export async function createStrut<TServices = unknown>(
       for (const t of settled) taskWaker.wake(t.workflow, t.runId);
     });
   }
+  // The proposals are the `proposal` SOURCE: a gated step of a workflow
+  // parks on `proposal:<id>` while the person decides (proposals.ts
+  // `requireApproval`); once it is applied, rejected or failed, its run
+  // wakes and the step finds the decision. A cancel of the waiting run
+  // rejects the proposal, so no card asks for a call nothing waits on.
+  // Only when the bag's proposals are this server's own.
+  if ((services as Record<string, unknown>)["proposals"] === ownProposals) {
+    const proposalOf = (on: string) => on.slice(PROPOSAL_PARK_PREFIX.length + 1);
+    const proposalWaker = parking.register(PROPOSAL_PARK_PREFIX, {
+      settled: async (on) => {
+        const p = await ownProposals.get(proposalOf(on));
+        return !p || DECIDED.has(p.status);
+      },
+      cancelled: async (on) => {
+        const id = proposalOf(on);
+        if ((await ownProposals.get(id))?.status === "pending") await decide(id, { action: "reject", reason: "the run that asked for it was cancelled" });
+      },
+    });
+    // Most proposals are an agent's, whose run waits on something else or
+    // nothing: only a run parked on this one is woken.
+    proposalDecided = (p) => {
+      if (!DECIDED.has(p.status)) return;
+      const on = `${PROPOSAL_PARK_PREFIX}:${p.id}`;
+      void waitingRuns
+        .list()
+        .then((runs) => {
+          if (runs.some((r) => r.workflow === p.by.workflow && r.runId === p.by.runId && r.on.includes(on))) proposalWaker.wake(p.by.workflow, p.by.runId);
+        })
+        .catch((err) => console.error(`[parking] waking the run that waits on proposal ${p.id} failed:`, err));
+    };
+  }
   // The task store's sweep (plans/human-steps.md §4.3 rule 8): now and every
   // minute, wherever a store is — dead leases let go, tasks past their time
   // expired.
@@ -12571,6 +12882,7 @@ export async function createStrut<TServices = unknown>(
     verifier,
     listen,
     close,
+    markCleanStop,
     parking: { register: (prefix, source) => parking.register(prefix, source) },
   };
 }

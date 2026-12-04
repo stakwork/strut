@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloPageAddress, soloTheme, strutLink } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink } from "./app-links";
 import { appLink } from "../../kit/src/links";
 
 /** The pure parts of the app host's relay (./app-links, what ./app-host
@@ -12,6 +12,13 @@ describe("the app host", () => {
     assert.equal(soloTheme("dark"), "dark");
     assert.equal(soloTheme("Light"), undefined);
     assert.equal(soloTheme(null), undefined);
+  });
+
+  it("the standalone page's &account=none suppresses the account overlay; anything else leaves it alone", () => {
+    assert.equal(soloAccount("none"), "none");
+    assert.equal(soloAccount("None"), undefined);
+    assert.equal(soloAccount("pill"), undefined);
+    assert.equal(soloAccount(null), undefined);
   });
 
   const here = { origin: "https://strut.test", pathname: "/" };

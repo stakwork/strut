@@ -9,6 +9,7 @@ import { MemoryRunStore } from "./store.js";
 import { createRegistry } from "./steps/registry.js";
 import { grantRefusal } from "./apps/tools.js";
 import { manifestSchema } from "./apps/manifest.js";
+import { verifyDeviceToken } from "./auth.js";
 
 // The channel/* steps (plans/app-channels.md §5): code an app runs — a step
 // its page called, a workflow it launched — sends and reads in process,
@@ -98,11 +99,36 @@ describe("the channel steps", () => {
     assert.notEqual(await derive("game-7:1", { name: "go", version: "v1" }), a);
   });
 
+  it("channel/device-token mints a token for one device and one channel of this app, which the device socket takes", async () => {
+    const res = await run(flow("gate", [{ id: "t", type: "channel/device-token", config: { channel: "g1", device: "board-1", ttlSec: 60 } }]), { app: chess });
+    assert.equal(res.status, "success", res.error?.message);
+    const out = res.output as { token: string; path: string; channel: string; device: string; expiresAt: number };
+    assert.equal(out.path, "/channels/device");
+    assert.deepEqual(verifyDeviceToken(out.token), { app: "chess", version: "v1", channel: "g1", device: "board-1", iat: out.expiresAt - 60_000, exp: out.expiresAt });
+    const bad = await run(flow("gate", [{ id: "t", type: "channel/device-token", config: { channel: "no spaces", device: "board-1" } }]), { app: chess });
+    assert.equal(bad.status, "error");
+  });
+
+  it("channel/revoke puts a channel's sockets out, or one device's, never both at once", async () => {
+    const board = new Sock();
+    channels.connectDevice(chess, { device: "board-1", channel: "g1", until: Date.now() + 60_000, transport: board });
+    const byDevice = await run(flow("rotate", [{ id: "r", type: "channel/revoke", config: { device: "board-1", reason: "moved" } }]), { app: chess });
+    assert.deepEqual(byDevice.output, { revoked: 1 });
+    assert.ok(board.frames.some((f) => f.op === "error" && f.error === "moved"));
+    const byChannel = await run(flow("rotate", [{ id: "r", type: "channel/revoke", config: { channel: "g1" } }]), { app: chess });
+    assert.deepEqual(byChannel.output, { revoked: 1 }, "the watcher");
+    assert.ok(watcher.frames.some((f) => f.op === "error" && f.channel === "g1"));
+    const both = await run(flow("rotate", [{ id: "r", type: "channel/revoke", config: { channel: "g1", device: "board-1" } }]), { app: chess });
+    assert.equal(both.status, "error");
+  });
+
   it("without an app every channel step refuses: a channel is an app's", async () => {
     for (const [type, config] of [
       ["channel/send", { channel: "g1", data: 1 }],
       ["channel/read", { channel: "g1" }],
       ["channel/derive", { scope: "x" }],
+      ["channel/device-token", { channel: "g1", device: "board-1" }],
+      ["channel/revoke", { channel: "g1" }],
     ] as const) {
       const res = await run(flow("loose", [{ id: "s", type, config }]));
       assert.equal(res.status, "error", type);
@@ -113,7 +139,7 @@ describe("the channel steps", () => {
 
   it("a page never calls them, whatever its grants say", () => {
     const manifest = manifestSchema.parse({ title: "Chess", grants: { steps: ["channel/*", "game/move"] } });
-    for (const type of ["channel/send", "channel/read", "channel/derive"]) {
+    for (const type of ["channel/send", "channel/read", "channel/derive", "channel/device-token", "channel/revoke"]) {
       assert.match(grantRefusal(type, {}, manifest, registry) ?? "", /not a thing a page does/, type);
     }
     assert.equal(grantRefusal("game/move", {}, manifest, registry), null, "the referee it grants, the page calls");

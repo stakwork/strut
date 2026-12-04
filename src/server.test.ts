@@ -1,7 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,8 +15,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
  *
  * Every case spawns a real child (`node --import tsx <entry>`, the
  * Dockerfile's CMD shape) on the fs backend with a throwaway workspace and
- * STRUT_PORT=0, and settles on the first of: the `ready` line `listen()`
- * prints on stdout, the child exiting, or a timeout.
+ * STRUT_PORT=0. On the `ready` line `listen()` prints on stdout it is sent
+ * SIGTERM, and the case settles once it exits — its stop handler writes
+ * into the workspace (`stopped.json`), so the scratch folder is removed
+ * only after — or on a timeout.
  */
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -58,8 +60,7 @@ function boot(entry: string, workspace: string, timeoutMs: number, extraEnv: Nod
       stdout += String(d);
       if (!ready && stdout.includes('"event":"ready"')) {
         ready = true;
-        child.kill("SIGTERM");
-        finish({ ready: true, exited: false, code: null });
+        child.kill("SIGTERM"); // settles on its exit, below
       }
     });
     child.stderr.on("data", (d) => {
@@ -92,9 +93,13 @@ describe("server.ts as the process entry", { concurrency: true }, () => {
     assert.equal(res.code, 0, res.stderr);
   });
 
-  it("run directly, it boots and prints the ready line", async () => {
-    const res = await boot(SERVER, path.join(scratch, "direct-ws"), 60_000);
+  it("run directly, it boots and prints the ready line; its SIGTERM records a clean stop", async () => {
+    const ws = path.join(scratch, "direct-ws");
+    const res = await boot(SERVER, ws, 60_000);
     assert.equal(res.ready, true, `${res.stdout}\n${res.stderr}`);
+    assert.equal(res.exited, true, `did not exit on SIGTERM:\n${res.stderr}`);
+    // The next boot resumes what this stop cut off as a planned restart (RUN_CONTROL_SPEC §5.3).
+    assert.ok(existsSync(path.join(ws, "stopped.json")), `no stopped.json after SIGTERM:\n${res.stderr}`);
   });
 
   it("run through a symlink, it still boots", async () => {

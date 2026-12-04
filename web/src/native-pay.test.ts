@@ -106,6 +106,8 @@ describe("finding the native host's wallet, once per page", () => {
     assert.equal(await cannot(win), undefined, "one that neither buys credit nor signs in");
     const signs = createHostWalletProbe(async () => ({ version: 1, ops: ["sign_in"], wallet: "Peel" }));
     assert.deepEqual((await signs(win))?.cap.ops, ["sign_in"], "one that only signs a visitor in counts");
+    const hidesAccount = createHostWalletProbe(async () => ({ version: 1, ops: [], account: false }));
+    assert.equal((await hidesAccount(win))?.cap.account, false, "one that suppresses the account overlay counts even with no ops");
     const silent = createHostWalletProbe(async () => undefined);
     assert.equal(await silent(win), undefined, "an older one");
   });

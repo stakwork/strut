@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { derivedChannelName } from "../../../auth.js";
+import { channelApp } from "./_shared.js";
 
 /**
  * A channel name only the app's own code can work out (plans/app-channels.md
@@ -23,9 +24,6 @@ export default defineStep({
   output: z.object({ channel: z.string() }),
   effect: "read",
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    if (!ctx.app) {
-      throw new Error("channel/derive: a channel is an app's — this step runs in a step the app's page called or a workflow the app launched (ctx.app), never on its own");
-    }
-    return { channel: derivedChannelName(ctx.app.name, cfg.scope) };
+    return { channel: derivedChannelName(channelApp("channel/derive", ctx).name, cfg.scope) };
   },
 });

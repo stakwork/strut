@@ -3,11 +3,11 @@ import { mkdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import type { StrutCapabilities } from "../../../capabilities.js";
+import { shellCapability, type StrutCapabilities } from "../../../capabilities.js";
 import { idProblem } from "../../../session-store.js";
-import { holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
+import { SANDBOX_CACHE_DIR, holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
 import {
-  cachePath,
+  cacheFor,
   cancelSignal,
   commitOf,
   dataDirOf,
@@ -99,7 +99,6 @@ export default defineStep({
     const dataDir = dataDirOf(ctx);
     const r = parseRepo(cfg.repo);
     const access = await gitAccessOf(ctx, r.url);
-    const cacheDir = cachePath(dataDir, r);
     const kept = cfg.workdir;
     if (kept !== undefined) {
       const problem = idProblem(kept);
@@ -112,23 +111,27 @@ export default defineStep({
     const ownRoot = kept === undefined ? await artifacts?.dir(ctx.runId) : undefined;
     const wtRoot = kept !== undefined ? jobRoot(dataDir, kept) : (ownRoot ?? worktreeRoot(dataDir, ctx.runId));
     const wtDir = join(wtRoot, r.name);
+    const cacheDir = cacheFor(ctx, dataDir, wtRoot, r);
 
     if (kept !== undefined) {
       holdJob(ctx, wtRoot, kept);
       // Used now — so the sweep, which runs before this checkout takes its
       // cache's lock (it takes others'), leaves this one alone.
       await touchJob(wtRoot, kept);
-      await sweepJobs(shell, dataDir, jobTtlMs(), { release: releaseWith(ctx.registry, ctx.services) });
+      // Other jobs' folders: strut's own commands, never the run's sandbox (§4).
+      await sweepJobs(ctx.sandbox ? shellCapability() : shell, dataDir, jobTtlMs(), { release: releaseWith(ctx.registry, ctx.services) });
     } else {
       // Cleanup is registered BEFORE anything is created, so a checkout that
       // fails halfway (or is cancelled mid-clone) still leaves no worktree.
       ctx.onRunEnd?.(async () => {
         await withLock(cacheDir, async () => {
-          if (existsSync(join(cacheDir, "HEAD"))) {
+          // A cache of the run's own (container mode) goes with it: no git.
+          if (!ctx.sandbox && existsSync(join(cacheDir, "HEAD"))) {
             await git(shell, ["worktree", "remove", "--force", "--force", wtDir], { cwd: cacheDir, timeoutMs: 60_000 });
             await git(shell, ["worktree", "prune"], { cwd: cacheDir, timeoutMs: 60_000 });
           }
           await rm(wtDir, { recursive: true, force: true });
+          if (ctx.sandbox) await rm(join(wtRoot, SANDBOX_CACHE_DIR), { recursive: true, force: true });
           // The fallback root is this step's own; the artifact dir is the run's.
           if (ownRoot === undefined) await rmdir(wtRoot).catch(() => {}); // only when this was the run's last working copy
         });
@@ -139,7 +142,7 @@ export default defineStep({
     try {
       return await withLock(cacheDir, async () => {
         const o = { ...access, timeoutMs: cfg.timeoutMs, signal: cancel.signal };
-        await fetchCache(shell, cacheDir, r.url, o);
+        await fetchCache(shell, cacheDir, r.url, o, ctx.sandbox ? wtRoot : undefined);
         await ctx.control?.checkpoint();
 
         const branch = await remoteDefaultBranch(shell, cacheDir, o);
