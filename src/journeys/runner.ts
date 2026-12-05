@@ -11,16 +11,17 @@
  */
 import { join } from "node:path";
 import type { BrowserService } from "../browser/service.js";
-import type { StepContext } from "../core.js";
+import { workflowOf, type StepContext } from "../core.js";
 import { Recording } from "../browser/walkthrough.js";
 import type { ShotSink } from "../browser/shot.js";
 import { pathInside } from "../links.js";
 import { VIEWPORTS, fixturesOf, withSelf, type Journey, type Persona } from "./journey.js";
 import { hostFakesScript } from "./fakes.js";
-import { dirFolder, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
-import { journeyRows, playedRows, type JourneyClaimRow } from "./claims.js";
+import { dirFolder, folderClaimLines, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
+import { journeyCheckResult, journeyRows, nodeVersion, playedRows, type JourneyClaimRow } from "./claims.js";
 import type { ClaimsReconcileOutcome, AppJourneyClaim } from "../claims-authoring.js";
-import type { AppVerifyResult } from "../verify.js";
+import type { AppVerifyResult, NodePlay } from "../verify.js";
+import { nodeSubjectName } from "../graph/claims.js";
 import type { LedgerClaim } from "../ledger.js";
 export { appPersonas, journeyFiles } from "./files.js";
 import { journeyDriver } from "./driver.js";
@@ -149,6 +150,31 @@ export interface JourneyClaimsDeps {
   verify(app: string, opts: { mode: JourneyMode; journeys?: readonly string[]; job?: string; principal?: string }): Promise<AppVerifyResult>;
   /** An app's claims and their status (`appLedger`). */
   ledger(app: string): Promise<LedgerClaim[]>;
+  /** A play of a NODE's journeys (plans/workspace-journey-claims.md): its
+   *  journeys recorded as its claims (`reconcileNodeClaims`), then each
+   *  result as its evidence (`recordNodePlay`). `error`: why they were not
+   *  recorded; the claims are then as they stood. */
+  recordNode(node: string, o: { journeys: readonly AppJourneyClaim[]; play: NodePlay }): Promise<{ claims: LedgerClaim[]; error?: string }>;
+  /** A node's claims and their status (`nodeLedger`). */
+  nodeLedger(node: string): Promise<LedgerClaim[]>;
+}
+
+/** A web run (`web`), and for a node the claims it is recorded as. */
+export interface WebJourneysRun extends JourneysRun {
+  /** The node it was played for, `<Type>/<name>`, when the call named one. */
+  node?: string;
+  /** Its journeys as its claims after this play, where this server keeps
+   *  claims: each claim's status, its newest verdict and walkthrough. */
+  claims?: JourneyClaimRow[];
+  /** Why the play was not recorded, when the call named a node. */
+  notRecorded?: string;
+}
+
+/** A node's journeys as its claims, as they stand (`journeys/claims`). */
+export interface NodeJourneyClaims {
+  /** `<Type>/<name>`. */
+  node: string;
+  journeys: JourneyClaimRow[];
 }
 
 /** One app's journeys as its claims: what "run the tests" and the claims
@@ -183,8 +209,10 @@ export interface JourneysCapability {
   /** The apps with journeys, and their names (`listJourneys`). */
   list(o?: { apps?: string[]; journeys?: string[] }): Promise<Array<{ app: string; journeys: string[] }>>;
   /** Play a folder of WEB journeys against links (./web.ts): journeys of
-   *  something that is not an app here, for the step that calls it. */
-  web(call: WebJourneysCall): Promise<JourneysRun>;
+   *  something that is not an app here, for the step that calls it. With
+   *  `node`, they are that node's claims: recorded, each play their
+   *  evidence, and the answer carries them (`claims`). */
+  web(call: WebJourneysCall): Promise<WebJourneysRun>;
   /** Whether a folder of web journeys, handed over as files, reads — as
    *  `journeys/check` checks a directory. Nothing is played. */
   check(files: Record<string, Uint8Array>): Promise<WebFolderCheck>;
@@ -199,6 +227,9 @@ export interface JourneysCapability {
   /** An app's journeys as its claims, as they stand: no play. Null where
    *  there are no claims. */
   claims(app: string): Promise<AppJourneyClaims | null>;
+  /** A node's journeys as its claims, as they stand: no play. Null where
+   *  there are no claims. */
+  nodeClaims(node: { type: string; name: string }): Promise<NodeJourneyClaims | null>;
 }
 
 /** What a web run takes from the step that asks for it (`web`'s `step`),
@@ -239,9 +270,28 @@ export function createJourneys(o: {
   };
   const capability: JourneysCapability = {
     list: (q) => listJourneys(o.source.apps, q),
-    web: ({ files, step, model, ...input }) => {
+    async web({ files, step, model, node, ...input }) {
+      // A node's name is checked before anything is played.
+      const name = node ? nodeSubjectName(node.type, node.name) : undefined;
       const { runId, ...deps } = webRunOf(step, input.mode, model);
-      return runWebJourneys({ browser: webBrowser(browserOf("journeys")), ...deps }, { ...input, folder: memoryFolder(files) }, runId);
+      const run = await runWebJourneys({ browser: webBrowser(browserOf("journeys")), ...deps }, { ...input, folder: memoryFolder(files) }, runId);
+      if (!name) return run;
+      const claims = claimsOf();
+      if (!claims) return { ...run, node: name, notRecorded: "this server keeps no claims (a plain-files workspace)" };
+      const ctx = step as Ctx;
+      const recorded = await claims.recordNode(name, {
+        journeys: await folderClaimLines(memoryFolder(files)),
+        play: {
+          key: workflowOf(ctx),
+          runId,
+          version: nodeVersion(run.commits),
+          ...(run.commits ? { commits: run.commits } : {}),
+          mode: input.mode,
+          ...(ctx.job ? { job: ctx.job } : {}),
+          results: run.results.map((r) => ({ journey: r.journey, check: journeyCheckResult(r) })),
+        },
+      });
+      return { ...run, node: name, claims: journeyRows(recorded.claims), ...(recorded.error ? { notRecorded: recorded.error } : {}) };
     },
     check: (files) => checkWebFolder(memoryFolder(files)),
     record,
@@ -283,6 +333,12 @@ export function createJourneys(o: {
       if (!claims) return null;
       const version = (await o.source.workspace.getApp(app).catch(() => null))?.version;
       return { app, ...(version ? { version } : {}), journeys: journeyRows(await claims.ledger(app)) };
+    },
+    async nodeClaims(node) {
+      const claims = claimsOf();
+      if (!claims) return null;
+      const name = nodeSubjectName(node.type, node.name);
+      return { node: name, journeys: journeyRows(await claims.nodeLedger(name)) };
     },
     async run(input, call) {
       const browser = browserOf("app/journey");

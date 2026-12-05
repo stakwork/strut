@@ -15,12 +15,12 @@ import { checkFolder, memoryFolder } from "./files.js";
 import { CHECK_SAID, playJourney, type PlayDeps } from "./play.js";
 import { commandAnswer, runWebJourneys, type Shell } from "./web.js";
 import { MAIN_LINK, type WebBrowser, type WebDriver } from "./web-driver.js";
-import { writeJourneysReport } from "./report.js";
 import type { ShotSink } from "../browser/shot.js";
 import type { BrowserService } from "../browser/service.js";
 import type { StepContext } from "../core.js";
 import { jobRoot } from "../jobs.js";
 import { createJourneys, webRunOf } from "./runner.js";
+import { journeyRows, nodeVersion } from "./claims.js";
 
 /** The plan's first workspace journey, as a workspace's setup would write it. */
 const SIGN_IN = `claim: The test user signs in with the Dev toggle and lands on Jamie
@@ -283,9 +283,6 @@ describe("web journeys: the runner", () => {
     assert.deepEqual([flaky!.pass, flaky!.flaky, flaky!.failed?.step, flaky!.choices], [true, true, 2, undefined]);
     assert.deepEqual([home!.pass, home!.flaky, home!.failed?.step, home!.choices], [false, undefined, 2, ["fix-app", "update-test"]]);
     assert.ok(f.did.includes("run-1/journey-1/again as guest"), "played again in fresh sessions");
-    const report = await writeJourneysReport(sink, [run], "free");
-    assert.deepEqual([report.passed, report.failed, report.flaky], [0, 1, 1]);
-    assert.deepEqual(report.ran, [{ what: "shop", target: "web", commits: { "acme/shop": "abc1234def" } }]);
   });
 
   it("needs a shell for check.run, seed.run and {{ env.* }}: without one, step 0 and no replay; with one, values read and the seed run first", async () => {
@@ -356,6 +353,50 @@ describe("web journeys: the capability a package calls", () => {
     assert.deepEqual([run.app, run.target], ["shop", "web"]);
     assert.deepEqual(run.results.map((r) => [r.journey, r.pass, r.failed?.step, r.failed?.verb]), [["needs-shell", false, 0, "shell"]]);
     assert.deepEqual([...new Set(used)].sort(), ["dispose", "page"], "the warm-up's try alone: the journey was never played");
+  });
+
+  it("web() with a node records the folder's journeys as its claims and each result as its check, and answers the claims", async () => {
+    const asked: unknown[] = [];
+    const ledger = [{ id: "c1", text: "x", status: "unknown" as const, assertedOnly: false, unverified: 1, openSlot: false, checks: [{ id: "k1", name: "needs-shell", lastVerify: { skipped: "cannot-launch" as const, reason: "not played (shell): x" } }] }];
+    const journeys = createJourneys({
+      source: {} as Parameters<typeof createJourneys>[0]["source"],
+      browser: () => none,
+      dataDir: root,
+      claims: () => ({
+        reconcile: async () => [],
+        verify: async () => Promise.reject(new Error("not here")),
+        ledger: async () => [],
+        recordNode: async (node, o) => (asked.push({ node, ...o }), { claims: ledger as never }),
+        nodeLedger: async () => ledger as never,
+      }),
+    });
+    const files = asFiles({ "needs-shell.yaml": "claim: The page counts\nsteps:\n  - open: /\n  - check: { run: count, expect: { exit: 0 } }\n", "personas.yaml": "{}\n" });
+    const call = { what: "stadeum", files, links: { [MAIN_LINK]: "https://shop.test/" }, mode: "free" as const, commits: { app: "abc" }, step: stepOf({ runId: "run-10", job: "job-10" }) };
+    const run = await journeys.web({ ...call, node: { type: "Workspace", name: "stadeum" } });
+    assert.equal(run.node, "Workspace/stadeum");
+    assert.deepEqual(run.claims?.map((r) => [r.journey, r.status, r.notPlayed]), [["needs-shell", "unknown", "not played (shell): x"]]);
+    assert.deepEqual(asked, [
+      {
+        node: "Workspace/stadeum",
+        journeys: [{ journey: "needs-shell", claim: "The page counts" }],
+        play: {
+          key: "",
+          runId: "run-10",
+          version: nodeVersion({ app: "abc" }),
+          commits: { app: "abc" },
+          mode: "free",
+          job: "job-10",
+          results: [{ journey: "needs-shell", check: { notEvaluated: "not played (shell): this run was given none (a plain URL has no shell)", cost: 0 } }],
+        },
+      },
+    ]);
+    // Without a node nothing is recorded; a node name that is not a graph type's is refused before anything is played.
+    asked.length = 0;
+    assert.equal((await journeys.web(call)).claims, undefined);
+    await assert.rejects(journeys.web({ ...call, node: { type: "Work space", name: "x" } }), /not a graph type's name/);
+    await assert.rejects(journeys.web({ ...call, node: { type: "StrutApp", name: "x" } }), /strut's own type/);
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await journeys.nodeClaims({ type: "Workspace", name: "stadeum" }), { node: "Workspace/stadeum", journeys: journeyRows(ledger as never) });
   });
 
   it("check() says whether a folder held in memory reads, as journeys/check says of a directory", async () => {

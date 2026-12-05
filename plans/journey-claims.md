@@ -86,11 +86,13 @@ change.
 - *(plan)* No door writes an app claim: they are its journeys. One retired
   by hand comes back at the next publish or boot, as a workflow block's does.
 - *(plan)* `app/journey-report` stays for workspace journeys (the pods
-  package calls it); app journeys no longer write a report.
+  package calls it); app journeys no longer write a report. (It went with
+  `workspace-journey-claims.md`.)
 
 ## Next, not in this pull request
 
-- **Claims on a workspace's journeys.** The web target already answers as a
+- **Claims on a workspace's journeys** — built: `workspace-journey-claims.md`.
+  The web target already answers as a
   check (`asCheck` in the pods package). A `Workspace` is the strut-code
   package's node, not one of strut's types, and its version is a commit per
   repository: claims there follow the Concept shape (evidence ABOUT the
