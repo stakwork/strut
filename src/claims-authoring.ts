@@ -696,7 +696,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
      */
     async reconcileNodeClaims(node: string, journeys: readonly AppJourneyClaim[], publisher?: string): Promise<ClaimsReconcileOutcome> {
       const at = nodeOfSubject(node);
-      if (!at) return { name: node, added: 0, existing: 0, error: `a node is named <Type>/<name>, not "${node}"` };
+      if (!at) return { name: node, added: 0, existing: 0, error: `a node is named <Type>/<name> of a package's type, not "${node}"` };
       try {
         for (const source of [CLAIM_TYPE, EVIDENCE_TYPE]) {
           if (!(await deps.graph.schemas.edgeSchema(CLAIM_EDGES.ABOUT, source, at.type))) await deps.graph.schemas.createEdgeSchema(source, CLAIM_EDGES.ABOUT, at.type);

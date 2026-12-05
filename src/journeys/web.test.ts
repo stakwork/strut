@@ -394,6 +394,7 @@ describe("web journeys: the capability a package calls", () => {
     asked.length = 0;
     assert.equal((await journeys.web(call)).claims, undefined);
     await assert.rejects(journeys.web({ ...call, node: { type: "Work space", name: "x" } }), /not a graph type's name/);
+    await assert.rejects(journeys.web({ ...call, node: { type: "StrutApp", name: "x" } }), /strut's own type/);
     assert.deepEqual(asked, []);
     assert.deepEqual(await journeys.nodeClaims({ type: "Workspace", name: "stadeum" }), { node: "Workspace/stadeum", journeys: journeyRows(ledger as never) });
   });

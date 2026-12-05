@@ -51,7 +51,7 @@ export const readSubjectSchema = z
     kind: z.enum(["step", "workflow", "job", "concept", "app", "node"]),
     name: z.string(),
   })
-  .refine((s) => s.kind !== "node" || nodeOfSubject(s.name) !== null, { message: "a node's name is <Type>/<name>", path: ["name"] });
+  .refine((s) => s.kind !== "node" || nodeOfSubject(s.name) !== null, { message: "a node's name is <Type>/<name>, of a package's type", path: ["name"] });
 
 export const checkSpecSchema = z
   .object({

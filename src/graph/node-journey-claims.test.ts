@@ -15,12 +15,14 @@ import { join } from "node:path";
 import type { RunEvent, StepRegistry } from "../core.js";
 import { coreRegistry } from "../steps/registry.js";
 import journeysClaims from "../steps/lib/journeys/claims.js";
+import appJourney from "../steps/lib/app/journey.js";
 import { MemoryRunStore } from "../store.js";
 import { buildClaimsAuthoring, type ClaimsAuthoring } from "../claims-authoring.js";
 import { createVerifier, type Verifier } from "../verify.js";
 import { journeyCheckResult, journeyRows, nodeVersion } from "../journeys/claims.js";
 import type { JourneyResult } from "../journeys/result.js";
 import { parseTypeFile } from "../packages/graph-types.js";
+import { manifestSchema } from "../apps/manifest.js";
 import { registerTypes } from "../apps/graph-types.js";
 import type { GraphBackend } from "./backend.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
@@ -37,7 +39,8 @@ for (const tb of testBackends()) describe(`a node's journey claims on ${tb.name}
   let store: MemoryRunStore;
   let claims: ClaimsAuthoring;
   let verifier: Verifier;
-  const registry: StepRegistry = { ...coreRegistry(), [journeysClaims.type]: journeysClaims } as StepRegistry;
+  let ws: GraphWorkspaceStore;
+  const registry: StepRegistry = { ...coreRegistry(), [journeysClaims.type]: journeysClaims, [appJourney.type]: appJourney } as StepRegistry;
 
   const result = (journey: string, over: Partial<JourneyResult> = {}): JourneyResult => ({
     journey,
@@ -83,7 +86,7 @@ for (const tb of testBackends()) describe(`a node's journey claims on ${tb.name}
   });
   beforeEach(async () => {
     await tb.clear(backend);
-    const ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
+    ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
     store = new MemoryRunStore();
     const getRegistry = async () => registry;
     claims = buildClaimsAuthoring({ graph: backend, workspace: ws, getRegistry });
@@ -148,6 +151,15 @@ for (const tb of testBackends()) describe(`a node's journey claims on ${tb.name}
     await play("1790000000013", { app: "aaa111" }, [result("sign-in", { judged: 1, cost: 0.02 })], [{ journey: "sign-in", claim: "The test user signs in with the Dev toggle" }]);
     const [row] = journeyRows(await verifier.nodeLedger(NODE));
     assert.deepEqual([row!.status, row!.asserted], ["supported", true]);
+  });
+
+  it("never takes strut's own type: an app named as a node keeps its claims", async () => {
+    await ws.publishApp("shop", "h1", manifestSchema.parse({ title: "Shop" }));
+    const app = { kind: "app", name: "shop" } as const;
+    assert.equal((await claims.reconcileAppClaims([{ app: "shop", journeys: [{ journey: "home", claim: "The home page opens" }] }]))[0]?.added, 1);
+    const outcome = await claims.reconcileNodeClaims("StrutApp/shop", [{ journey: "other", claim: "Something else" }]);
+    assert.match(outcome.error ?? "", /of a package's type/);
+    assert.deepEqual((await verifier.reader.claimsFor(app)).map((c) => c.claim_text), ["The home page opens"]);
   });
 
   it("is read by `journeys/claims`; a node that is not in the graph records nothing and says so; a name that is not <Type>/<name> is refused", async () => {

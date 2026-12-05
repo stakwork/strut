@@ -61,7 +61,7 @@ import type { CassetteMode } from "../cassette.js";
 import type { JobIndex } from "../job-index.js";
 import type { GraphBackend } from "./backend.js";
 import type { Dialect } from "./engine.js";
-import { typeValue } from "./strut-schemas.js";
+import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
 import { readConceptVersion } from "./concept-version.js";
 import type { WorkSubject } from "../work.js";
 
@@ -180,20 +180,22 @@ export const SUBJECT_KINDS: readonly SubjectRef["kind"][] = ["step", "workflow",
 /** A graph type's name, as a package's `graph/<Type>.yaml` names it. */
 const GRAPH_TYPE = /^[A-Za-z][A-Za-z0-9_]*$/;
 
-/** A node a package keeps, as a subject's name: `Workspace/stadeum`. */
+/** A node a package keeps, as a subject's name: `Workspace/stadeum`. The
+ *  type is a package's, never strut's own (`isPackageType`). */
 export function nodeSubjectName(type: string, name: string): string {
   if (!GRAPH_TYPE.test(type)) throw new Error(`"${type}" is not a graph type's name`);
+  if (!isPackageType(type)) throw new Error(`"${type}" is strut's own type: a node subject is a package's`);
   if (!name.trim()) throw new Error("a node subject needs the node's name");
   return `${type}/${name}`;
 }
 
 /** A node subject's type and `name`, from its name; null when it is not
- *  `<Type>/<name>`. */
+ *  `<Type>/<name>` of a package's type. */
 export function nodeOfSubject(name: string): { type: string; name: string } | null {
   const at = name.indexOf("/");
   const type = name.slice(0, Math.max(0, at));
   const rest = name.slice(at + 1);
-  return at > 0 && GRAPH_TYPE.test(type) && rest.trim() ? { type, name: rest } : null;
+  return at > 0 && isPackageType(type) && rest.trim() ? { type, name: rest } : null;
 }
 
 /** The exact version an observation was made on (`Evidence —ABOUT→`). */
@@ -252,6 +254,18 @@ const TYPED_KINDS = SUBJECT_KINDS.filter((k): k is Exclude<SubjectRef["kind"], "
  *  ABOUT any other type is about a package's node. */
 const TYPED_LABELS = new Set(TYPED_KINDS.flatMap((k) => [SUBJECT_NODE[k].label, SUBJECT_NODE[k].version]));
 
+/** Strut's own types besides its schema's (`isStrutType`): each subject
+ *  kind's, the claims layer's and the base type. */
+const OWN_TYPES = new Set([...TYPED_LABELS, CLAIM_TYPE, CHECK_TYPE, EVIDENCE_TYPE, TESTCASE_TYPE, THING_TYPE]);
+
+/** Whether a node subject can be of `type`: a graph type's name that is a
+ *  package's, never strut's own. Named by one of strut's (`StrutApp/x`), a
+ *  node would be that app, workflow or page under another kind, and a play
+ *  of its journeys would retire the claims it has. */
+function isPackageType(type: string): boolean {
+  return GRAPH_TYPE.test(type) && !OWN_TYPES.has(type) && !isStrutType(type);
+}
+
 /**
  * Where a subject of `kind` named `name` is in the graph, and the value its
  * key is matched with (`value`): its name, or for a node subject the node's
@@ -262,7 +276,7 @@ const TYPED_LABELS = new Set(TYPED_KINDS.flatMap((k) => [SUBJECT_NODE[k].label, 
 function nodeOf(kind: SubjectRef["kind"], name: string): SubjectNode & { value: string } {
   if (kind !== "node") return { ...SUBJECT_NODE[kind], value: name };
   const at = nodeOfSubject(name);
-  if (!at) throw new Error(`a node subject is named <Type>/<name>, not "${name}"`);
+  if (!at) throw new Error(`a node subject is named <Type>/<name> of a package's type, not "${name}"`);
   return { label: at.type, key: "name", version: at.type, versionKey: "name", versionHash: null, value: at.name };
 }
 
@@ -895,7 +909,7 @@ export class ClaimsReader {
       ...rows
         .flatMap((r) => {
           const type = typeValue(r["type"]);
-          if (!type || TYPED_LABELS.has(type) || typeof r["name"] !== "string" || !r["name"]) return [];
+          if (!type || !isPackageType(type) || typeof r["name"] !== "string" || !r["name"]) return [];
           return [{ subject: subjectOf("node", nodeSubjectName(type, r["name"])), ref_id: String(r["ref_id"]), edge_ref_id: String(r["edge_ref_id"]) }];
         })
         .sort((a, b) => subjectName(a.subject).localeCompare(subjectName(b.subject))),
@@ -1271,7 +1285,7 @@ export class ClaimsReader {
     );
     for (const r of nodes) {
       const type = typeValue(r["type"]);
-      if (!type || TYPED_LABELS.has(type) || typeof r["name"] !== "string" || !r["name"]) continue;
+      if (!type || !isPackageType(type) || typeof r["name"] !== "string" || !r["name"]) continue;
       each(String(r["e"]), (row) => {
         const version = row.source?.context?.version;
         if (typeof version === "string" && version) row.about ??= { kind: "node", name: nodeSubjectName(type, r["name"] as string), content_hash: version };

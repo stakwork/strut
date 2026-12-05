@@ -58,7 +58,7 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
   app.get("/claims", async (c) => {
     if (!claims) return c.json({ enabled: false, claims: [] });
     const subject = readSubjectSchema.safeParse({ kind: c.req.query("kind"), name: c.req.query("name") });
-    if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept | app | node) and name are required; a node's name is <Type>/<name>" }, 400);
+    if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept | app | node) and name are required; a node's name is <Type>/<name>, of a package's type" }, 400);
     const branch = c.req.query("branch") || undefined;
     if (branch && subject.data.kind !== "concept") return c.json({ error: "branch reads a Concept's claims: a step's, workflow's, job's, app's or node's status is one across branches" }, 400);
     const listing = await claims.listClaims(subject.data, branch ? { branch } : {});

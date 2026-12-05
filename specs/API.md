@@ -749,7 +749,9 @@ own app draws them).
 A NODE a package keeps (a workspace: the `Workspace` node of the package
 that keeps repositories) is a subject too, `{ kind: "node", name:
 "<Type>/<name>" }` — the live node of that graph type with that `name`;
-strut names no such type. Its claims are the journeys strut played for
+strut names no such type and never takes one of its own (`StrutApp`,
+`Concept`, `Claim`, …): `GET /claims` answers 400, and `journeys.web`
+refuses it before anything is played. Its claims are the journeys strut played for
 it: a package's step calls `ctx.services.journeys.web({ …, node: { type,
 name } })`, and the folder's journeys are recorded as its claims (one per
 file, its `claim:` the text, its one check external and named by the

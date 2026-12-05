@@ -526,7 +526,7 @@ describe("jobs — artifact refs", () => {
       await resolveArtifactRefs({ artifacts: [{ id: "w", title: "stadeum tests", node: "Workspace/stadeum" }, { id: "v", title: "Bad", kind: "claims", node: "stadeum" }] }, at("j-1")),
       [
         { id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" },
-        { id: "v", kind: "claims", title: "Bad", error: 'a node is named <Type>/<name>, not "stadeum"' },
+        { id: "v", kind: "claims", title: "Bad", error: `a node is named <Type>/<name> of a package's type, not "stadeum"` },
       ],
     );
     // Without apps (a bare bag), an app entry says so.

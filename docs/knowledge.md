@@ -171,7 +171,11 @@ index. A change in this area updates this file, not AGENTS.md.
   live node of that graph type with that `name` (`nodeSubjectName`,
   `nodeOfSubject`; `nodeOf` in src/graph/claims.ts reads it under its own
   label). Strut names no such type: packages meet in the graph by type
-  name. Its claims are the journeys strut PLAYED for it
+  name. Nor is it ever strut's own (`isPackageType`: no `StrutApp`,
+  `Concept`, `Claim`, `Thing` or any type in strut's schema): a node
+  named by one would be that app, workflow or page under another kind,
+  and a play would retire its claims. Its claims are the journeys strut
+  PLAYED for it
   (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact,
   one external check per journey named by its file, `manual`; the type's
   `Claim —ABOUT→` and `Evidence —ABOUT→` rules registered the first time)

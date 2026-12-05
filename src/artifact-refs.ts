@@ -334,7 +334,7 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
     // A node's claims: named, nothing to resolve — strut's own app reads them.
     const node = text(raw["node"]);
     if (node !== undefined && path === undefined && url === undefined && appName === undefined && text(raw["peer"]) === undefined) {
-      out.push(nodeOfSubject(node) ? { ...ref, kind: CLAIMS_KIND, node } : { ...ref, error: `a node is named <Type>/<name>, not "${node}"` });
+      out.push(nodeOfSubject(node) ? { ...ref, kind: CLAIMS_KIND, node } : { ...ref, error: `a node is named <Type>/<name> of a package's type, not "${node}"` });
       continue;
     }
     if (path === undefined && url === undefined && appName === undefined && !hasContent) {

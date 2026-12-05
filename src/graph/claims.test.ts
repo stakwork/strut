@@ -213,6 +213,11 @@ describe("claimStatus over a JOB subject (pure, plans/job-claims.md §2)", () =>
     assert.deepEqual(nodeOfSubject("Repository/github.com/acme/app"), { type: "Repository", name: "github.com/acme/app" });
     for (const bad of ["stadeum", "/stadeum", "Workspace/", "Work space/x", "9Lives/x"]) assert.equal(nodeOfSubject(bad), null, bad);
     assert.throws(() => nodeSubjectName("Work space", "x"), /not a graph type's name/);
+    // Never strut's own type: as one, a node would be that app, workflow or page under another kind.
+    for (const own of ["StrutApp", "StrutAppVersion", "StrutWorkflow", "StrutStep", "StrutJob", "StrutRun", "Concept", "Claim", "Check", "Evidence", "TestCase", "Thing", "StrutChat"]) {
+      assert.equal(nodeOfSubject(`${own}/x`), null, own);
+      assert.throws(() => nodeSubjectName(own, "x"), /strut's own type/, own);
+    }
   });
 });
 
