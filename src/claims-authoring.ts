@@ -177,12 +177,49 @@ export function mergeClaimSpecs(
   return out.length > 0 ? out : undefined;
 }
 
-/** What `reconcileWorkflowClaims` did for one workflow. */
+/** What `reconcileWorkflowClaims` did for one workflow (and
+ *  `reconcileAppClaims` for one app: `retired` too). */
 export interface ClaimsReconcileOutcome {
   name: string;
   added: number;
   existing: number;
+  retired?: number;
   error?: string;
+}
+
+/** The step that plays a journey: an app claim's one check (plans/journey-claims.md). */
+export const JOURNEY_CHECK_STEP = "app/journey";
+
+/** One journey of an app, as its claim is recorded from it. */
+export interface AppJourneyClaim {
+  /** The file's name, `journeys/<journey>.yaml`. */
+  journey: string;
+  /** Its `claim:` line. */
+  claim: string;
+}
+
+/** The journey an app claim's check plays (its config's `journey`), or
+ *  undefined for a check that plays none. */
+export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config">): string | undefined {
+  if (check.step_type !== JOURNEY_CHECK_STEP || !check.step_config) return undefined;
+  try {
+    const journey = (JSON.parse(check.step_config) as Record<string, unknown>)["journey"];
+    return typeof journey === "string" ? journey : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The check that plays one journey of `app` on the version under check:
+ *  what `verifyApp` hands it is `{ app, version, hash, mode }`. `manual`:
+ *  journeys are played when someone asks (plans/app-journeys.md, ruled). */
+export function journeyCheckSpec(app: string, journey: string): CheckSpecInput {
+  return {
+    name: journey,
+    type: JOURNEY_CHECK_STEP,
+    config: { app, journey, version: "{{ input.version }}", mode: "{{ input.mode }}" },
+    policy: "manual",
+  };
 }
 
 const fail = (e: unknown): { error: string } => {
@@ -442,6 +479,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     // Nobody published a Concept: the meta surface owns none (and its door
     // is refused before this).
     if (subject.kind === "concept") return false;
+    // An app's claims are its journeys: no door writes one (reconcileAppClaims).
+    if (subject.kind === "app") return false;
     if (subject.kind === "step") return (await deps.workspace.listSteps({ publisher: actor.publisher })).some((s) => s.type === subject.type);
     return (await deps.workspace.getWorkflowMetadata(subject.name))?.publisher === actor.publisher;
   }
@@ -548,6 +587,58 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           out.push({ name: w.name, added: r.added, existing: r.existing, ...(r.error ? { error: r.error } : {}) });
         } catch (e) {
           out.push({ name: w.name, added: 0, existing: 0, error: fail(e).error });
+        }
+      }
+      return out;
+    },
+
+    /**
+     * An APP's claims are its JOURNEYS (plans/journey-claims.md): one claim
+     * per file of its active version's `journeys/`, the file's `claim:` its
+     * text, its one check `app/journey` playing that file (`journeyCheckSpec`).
+     * EXACT where a workflow's block is additive: a claim about the app that
+     * no journey carries any more — its file gone, its `claim:` or its name
+     * changed — is retired (its evidence stays with it), and the journey's is
+     * recorded new. No door writes a claim about an app, so every one is a
+     * journey's. The speaker is the app's `publisher`, else `yaml`. Each app
+     * is an outcome, never a throw; the registry is built only when one has
+     * something to record. Safe to run at every boot, publish and play.
+     */
+    async reconcileAppClaims(apps: ReadonlyArray<{ app: string; journeys: readonly AppJourneyClaim[]; publisher?: string }>): Promise<ClaimsReconcileOutcome[]> {
+      const out: ClaimsReconcileOutcome[] = [];
+      let ctx: NormalizeCtx | undefined;
+      const keyOf = (journey: string, text: string) => `${journey}\n${text.trim()}`;
+      for (const a of apps) {
+        try {
+          const ref: SubjectRef = { kind: "app", name: a.app };
+          const want = new Map(a.journeys.filter((j) => j.claim.trim()).map((j) => [keyOf(j.journey, j.claim), j]));
+          let existing = 0;
+          let retired = 0;
+          for (const claim of await reader.claimsFor(ref)) {
+            const journeys = (await reader.checksFor(claim.id)).map(journeyOfCheck).filter((j): j is string => !!j);
+            const key = journeys.length === 1 ? keyOf(journeys[0]!, claim.claim_text) : undefined;
+            if (key && want.has(key)) {
+              want.delete(key);
+              existing++;
+            } else {
+              await writer.retireClaim(claim.id);
+              retired++;
+            }
+          }
+          let added = 0;
+          if (want.size) {
+            if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `app "${a.app}" is not in the graph`);
+            ctx ??= await normalizeCtx();
+            const actor: ClaimActor = { publisher: a.publisher || YAML_STAMP, scoped: false };
+            const specs = [...want.values()].map((j) => ({ text: j.claim.trim(), checks: [journeyCheckSpec(a.app, j.journey)] }));
+            for (const c of await normalizeClaims(specs, actor, ctx)) {
+              await writer.addClaim({ subjects: [ref], text: c.text, speaker: actor.publisher, checks: c.checks });
+              added++;
+            }
+          }
+          out.push({ name: a.app, added, existing, retired });
+        } catch (e) {
+          out.push({ name: a.app, added: 0, existing: 0, error: fail(e).error });
         }
       }
       return out;

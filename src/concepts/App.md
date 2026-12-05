@@ -1161,6 +1161,10 @@ templates start with `journeys/home.yaml`; `app/build` fails on a journey
 that does not read, names a fixture that is not in `journeys/`, or opens
 an app this server lacks, and warns when there are none. A person runs
 them with the `journeys` workflow (the `Journey Tests` page under Job).
+Each journey is a CLAIM about the app: its `claim` is recorded as one when
+the app is published, and each play is evidence about the version it
+played, so a new version's journeys read `stale` until they are run
+again. Write the `claim` as what a person can do, in their words.
 
 ```yaml
 # journeys/answer-a-task.yaml

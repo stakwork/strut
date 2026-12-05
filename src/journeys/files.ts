@@ -81,6 +81,24 @@ export async function journeyFiles(dir: string): Promise<string[]> {
   return [...(await journeysIn(dirFolder(join(dir, "journeys")))).keys()];
 }
 
+/** Each journey of an app directory with its `claim:` line, by name: what
+ *  the app's claims are recorded from (plans/journey-claims.md). A file
+ *  whose YAML does not load, or that has no `claim:`, is left out — its
+ *  steps are app/build's to judge. */
+export async function journeyClaimLines(dir: string): Promise<Array<{ journey: string; claim: string }>> {
+  const folder = dirFolder(join(dir, "journeys"));
+  const out: Array<{ journey: string; claim: string }> = [];
+  for (const [journey, file] of await journeysIn(folder)) {
+    try {
+      const raw = yaml.load(Buffer.from((await folder.read(file)) ?? new Uint8Array()).toString("utf8")) as { claim?: unknown } | null;
+      if (typeof raw?.claim === "string" && raw.claim.trim()) out.push({ journey, claim: raw.claim.trim() });
+    } catch {
+      // Not YAML: no claim.
+    }
+  }
+  return out;
+}
+
 async function personasText(folder: JourneyFolder): Promise<string | undefined> {
   const file = (await folder.top()).find((f) => PERSONAS_FILE.test(f));
   const bytes = file ? await folder.read(file) : undefined;

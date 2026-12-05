@@ -7,13 +7,14 @@
 // opens beside the chat from under it, for a page whose scripts should run.
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, Globe, Image as ImageIcon, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { ArtifactView, DocumentView, SheetView } from "strut/views";
 import { cn } from "@/lib/utils";
 import { artifactLink, cardWord, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
+import { AppClaims } from "./AppClaims";
 import { PullRequestCard } from "./PullRequestCard";
 import { prOf } from "../lib/pr";
 import { Notice } from "./bits";
@@ -50,7 +51,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const pr = prOf(artifact);
   if (pr) return <PullRequestCard pr={pr} title={artifact.title} {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show === "captcha") return <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
-  const inline = place.show === "file" || place.show === "content" || place.show === "sheet";
+  const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims";
   const Icon = iconOf(artifact, place);
   // Its word on the right: where a link goes, else the agent's label or the kind's.
   const word = place.show === "link" ? place.what : place.show === "missing" ? "" : cardWord(artifact, place.show === "file" ? place.path : "");
@@ -110,6 +111,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
 /** The card's icon, by what the entry is. */
 function iconOf(artifact: ArtifactRef, place: ArtifactPlace): LucideIcon {
   if (place.show === "missing") return TriangleAlert;
+  if (place.show === "claims") return ListChecks;
   if (place.show === "link" && place.what === "app") return AppWindow;
   if (place.show === "sheet" || (place.show === "file" && place.kind === "table") || artifact.kind === "table") return Table2;
   if (place.show === "link" && place.external) return Globe;
@@ -141,6 +143,7 @@ function Inline({ place, url }: { place: ArtifactPlace; url?: string }) {
   const found = useJobRun(needsRun ? place.job : undefined, url);
   if (place.show === "content") return <DocumentView text={place.text} kind={place.kind} className="max-h-[60vh] overflow-auto text-sm" />;
   if (place.show === "sheet") return <SheetView spreadsheet={place.spreadsheet} maxHeight="60vh" />;
+  if (place.show === "claims") return <AppClaims app={place.app} />;
   if (place.show !== "file") return null;
   const run = place.run ?? found.data;
   if (!run) return found.isPending ? <p className="text-xs text-muted-foreground">Reading…</p> : <Notice>This file's job is not on file here.</Notice>;

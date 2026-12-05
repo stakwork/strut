@@ -19,7 +19,7 @@ import { evidenceOf, type FileRun } from "../lib/artifacts";
 import type { LedgerClaim } from "../lib/types";
 import { Notice, errorText } from "./bits";
 
-const PILL: Record<ClaimPill, string> = {
+export const PILL: Record<ClaimPill, string> = {
   supported: "bg-emerald-500/10 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300",
   refuted: "bg-rose-500/10 text-rose-700 ring-rose-500/20 dark:text-rose-300",
   stale: "bg-amber-500/10 text-amber-700 ring-amber-500/20 dark:text-amber-300",

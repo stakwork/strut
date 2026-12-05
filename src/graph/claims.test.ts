@@ -202,7 +202,7 @@ describe("claimStatus over a JOB subject (pure, plans/job-claims.md §2)", () =>
     assert.equal(activeTurnOf([{ runId: "1702", parentRunId: "1701" }, { runId: "1701" }, { runId: "1700" }]), "1701");
     assert.equal(activeTurnOf([{ runId: "1702", parentRunId: "1701" }]), null);
     assert.equal(activeTurnOf([]), null);
-    assert.deepEqual(SUBJECT_KINDS, ["step", "workflow", "job", "concept"]);
+    assert.deepEqual(SUBJECT_KINDS, ["step", "workflow", "job", "concept", "app"]);
     for (const kind of SUBJECT_KINDS) assert.equal(subjectName(subjectOf(kind, "x/y")), "x/y");
     assert.deepEqual(subjectOf("job", "j-1"), { kind: "job", id: "j-1" });
     assert.deepEqual(subjectOf("concept", "Planning"), { kind: "concept", name: "Planning" });
