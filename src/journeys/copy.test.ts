@@ -1,0 +1,159 @@
+/**
+ * A journey's copy of a server like a live box: every run must have someone
+ * to bill (STRUT_MOTHERSHIP_REQUIRED, which the copy reads from the server's
+ * own process), the app's task type is a KEPT standing one paid per page,
+ * and its workflow calls a model with the built-in `agent` step — whose
+ * text, on Linux, names a folder that exists (`/run`). Each of these once
+ * stopped a journey before it played (2026-12-05, the Dissertation
+ * Scanner on the stakwork box). No browser: the copy is opened and asked
+ * directly, as `app/journey` does before it plays.
+ */
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createStrut, type Strut } from "../createStrut.js";
+import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
+import { MemoryRunStore } from "../store.js";
+import { kitForTests } from "../test-util/app-kit.js";
+import { inProcessRequest } from "../auth.js";
+import { openCopy, type JourneySource } from "./copy.js";
+import { parseJourney } from "./journey.js";
+import { Recorder } from "./recorded.js";
+
+const SCAN = `name: scan
+steps:
+  - id: scan
+    type: human
+    config:
+      task: scan
+  - id: read
+    type: agent
+    config:
+      prompt: "Read the title page"
+`;
+
+const TYPE = {
+  app: "scan-app",
+  answer: { type: "object", properties: {} },
+  attachments: { max: 2000, min: 1, types: ["image/*"] },
+  paySats: 50,
+  payOn: "ok",
+  payUnit: "page",
+  payPer: "file",
+  keep: true,
+  standing: { workflow: "scan" },
+};
+
+/** The workspace as the box's reads it: a built-in step's text names a
+ *  folder that exists on the machine, as `agent`'s names `/run` on Linux. */
+function builtInsNameAFolder(ws: WorkspaceStore, folder: string): WorkspaceStore {
+  return new Proxy(ws, {
+    get(target, key) {
+      if (key === "getStepSource") {
+        return async (type: string) => {
+          const src = await target.getStepSource(type);
+          return src && src.origin !== "custom" ? { ...src, code: `${src.code}\n// POST …${folder} { mcp }\n` } : src;
+        };
+      }
+      const v = Reflect.get(target, key, target) as unknown;
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+}
+
+describe("a journey's copy of a server that bills every run", () => {
+  let root: string;
+  let strut: Strut;
+  let kit: Awaited<ReturnType<typeof kitForTests>>;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await strut.app.fetch(
+      inProcessRequest(new Request(`http://localhost${path}`, { method, headers: { "content-type": "application/json" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }), "admin"),
+    );
+    const text = await res.text();
+    assert.ok(res.ok, `${method} ${path}: ${res.status} ${text}`);
+    return text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  };
+
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-journey-copy-"));
+    kit = await kitForTests();
+    strut = await createStrut({
+      workspace: new WorkspaceManager(join(root, "ws")),
+      dataDir: join(root, "data"),
+      store: new MemoryRunStore(),
+      kit,
+      serveUi: false,
+      enableChat: false,
+      scheduler: false,
+      autoResume: false,
+      stt: false,
+      job: false,
+      orchestrator: false,
+      builder: false,
+      jamie: false,
+      knowledge: false,
+      browserWorkflows: false,
+      privacyWorkflows: false,
+      mediaWorkflows: false,
+    });
+    // The person who built it owns it on the server.
+    await strut.workspace.publishWorkflowByContent("scan", SCAN, undefined, undefined, undefined, { actor: "evan" });
+    await strut.workspace.setWorkflowOwner("scan", "evan");
+    const dir = join(root, "src", "scan-app");
+    const files = { "app.yaml": "title: Scan\nicon: book\ngrants:\n  workflows: [scan]\n  steps: []\n", "src/App.tsx": "export default function App() { return <main>Scan</main>; }\n" };
+    for (const [rel, body] of Object.entries(files)) {
+      await mkdir(join(dir, dirname(rel)), { recursive: true });
+      await writeFile(join(dir, rel), body);
+    }
+    const r = await strut.apps.publish(dir, "scan-app", { surface: "person" });
+    assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+    await call("PUT", "/tasks/types/scan", TYPE);
+    // A journey's own workflow, standing in for one the server has.
+    await mkdir(join(root, "fixtures"), { recursive: true });
+    await writeFile(join(root, "fixtures", "read.yaml"), 'name: read-title\nsteps:\n  - id: read\n    type: agent\n    config:\n      prompt: "Read the title page"\n');
+  });
+  after(async () => {
+    await strut?.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("opens with the server's kept type as it is, its workflow startable, and strut's own steps not read by the live-data guard", async () => {
+    const source: JourneySource = {
+      workspace: builtInsNameAFolder(strut.workspace, root),
+      apps: strut.apps,
+      registry: () => strut.getRegistry(),
+      request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+      kit,
+    };
+    process.env["STRUT_MOTHERSHIP_REQUIRED"] = "1";
+    try {
+      const copy = await openCopy(source, {
+        journey: parseJourney("claim: A scan is kept\nseed:\n  workflows: { read-title: read.yaml }\n  task_types: [scan]\nsteps:\n  - open: scan-app\n", "kept"),
+        apps: [{ name: "scan-app" }],
+        fixtures: join(root, "fixtures"),
+        recorder: await Recorder.open(join(root, "rec", "kept.json"), "free"),
+      });
+      try {
+        const types = (await (await copy.request("/tasks/types")).json()) as { types: Array<Record<string, unknown>> };
+        const scan = types.types.find((t) => t["name"] === "scan");
+        assert.ok(scan, JSON.stringify(types));
+        assert.equal(scan["keep"], true);
+        assert.equal(scan["payPer"], "file");
+        assert.equal(scan["payUnit"], "page");
+        assert.equal(scan["paySats"], 50);
+        assert.deepEqual(scan["standing"], { workflow: "scan" });
+        assert.equal(scan["open"], false, "only the personas it grants");
+        const flow = (await (await copy.request("/workflows/scan")).json()) as { active: string; versions: Record<string, { actor?: string }> };
+        assert.equal(flow.versions[flow.active]?.actor, "journey-admin", "published by the copy's admin, who it bills");
+        const own = (await (await copy.request("/workflows/read-title")).json()) as { active: string; versions: Record<string, { actor?: string }> };
+        assert.equal(own.versions[own.active]?.actor, "journey-admin", "the journey's own workflows too");
+      } finally {
+        await copy.close();
+      }
+    } finally {
+      delete process.env["STRUT_MOTHERSHIP_REQUIRED"];
+    }
+  });
+});

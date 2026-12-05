@@ -44,7 +44,7 @@ describe("the live-data guard", () => {
     const findings = await liveDataFindings({
       steps: [
         { type: "book/ledger", code: `const DB = "${root}/live/books.db"; const NEW = "${root}/live/roles.json";` },
-        { type: "ok/step", code: `const db = join(ctx.dataRoot, "books.db"); spawn("/usr/bin/python3"); http("/api/tasks/types");` },
+        { type: "ok/step", code: `const db = join(ctx.dataRoot, "books.db"); spawn("/usr/bin/python3"); http("/api/tasks/types"); // POST …/run { mcp }` },
       ],
       workflows: [
         {
