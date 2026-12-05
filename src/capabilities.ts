@@ -784,6 +784,11 @@ export interface StrutCapabilities {
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the
    *  standard server; without it those steps read strut's own entry. */
   gitHosts?: GitHostsCapability;
+  /** The coding agent that takes an `agent` turn whose step names none
+   *  (plans/agent-containers.md §9.1, `STRUT_AGENT`): a preset (claude,
+   *  codex, …) or an ACP command line. A sub-agent (an agent called as a
+   *  tool) never gets it. Unset: strut's own agent. */
+  defaultAgent?: string;
 }
 
 /** The default standard services bag: global-fetch http + secrets + a local

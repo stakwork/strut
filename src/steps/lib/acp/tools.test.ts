@@ -1,6 +1,7 @@
 import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -353,6 +354,36 @@ describe("acp/prompt: strut's tools over MCP", () => {
 
   it("as a tool, the step takes no `agent`: the model would be choosing a command line strut runs", async () => {
     await assert.rejects(agentTurn({}, { agentTool: true }), /a sub-agent \(an agent called as a tool\) cannot take an `agent`/);
+  });
+
+  // `STRUT_AGENT` (`services.defaultAgent`): the agent for a step that names none.
+  const defaultTurn = (more: Record<string, unknown> = {}) =>
+    agentStep.run(
+      (agentStep.input as any).parse({ cwd: dir, system: "SYSTEM", prompt: "go", mode: "auto" }),
+      { runId: "r1", path: "wf/work", scope: {}, input: {}, emit: async () => {}, services: { ...strut.services, defaultAgent: `${process.execPath} ${agentFile}` }, registry: strut.getRegistry(), actor: "alice", ...more } as any,
+    ) as Promise<any>;
+
+  it("a step that names no agent goes to the server's default agent", async () => {
+    await rm(join(dir, "turn.json"), { force: true });
+    const out = await defaultTurn();
+    const seen = JSON.parse(await readFile(join(dir, "turn.json"), "utf8"));
+    assert.equal(seen.prompt, "SYSTEM\n\ngo");
+    assert.equal(out.text, "All done.");
+  });
+
+  it("a sub-agent never gets the server's default agent: strut's own takes it", async () => {
+    await rm(join(dir, "turn.json"), { force: true });
+    await defaultTurn({ agentTool: true }).catch(() => undefined);
+    assert.equal(existsSync(join(dir, "turn.json")), false, "the default agent never started");
+  });
+
+  it("createStrut hands its default agent to the steps", async () => {
+    const other = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws-default")), dataDir: join(dir, "data-default"), serveUi: false, enableChat: false, scheduler: false, systemWorkflows: false, builder: false, defaultAgent: " claude " });
+    try {
+      assert.equal((other.services as any).defaultAgent, "claude");
+    } finally {
+      await other.close();
+    }
   });
 
   it("a scripted turn (`reply`) calls no agent: the answer is the reply", async () => {

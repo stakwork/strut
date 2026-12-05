@@ -950,7 +950,9 @@ built and stays unused by strut.
     (OpenAI, Google, xAI). Only Anthropic's are checked above, and
     another's may be stricter. The grant path isn't affected.
 18. Who names the agent for a turn (§9.1): the launch alone, as today, or
-    also a default a person sets for themselves?
+    also a default a person sets for themselves? *Built (2026-12-04)*: a
+    server's default, `STRUT_AGENT`, for a strut on a person's own machine.
+    A person's own default on a shared box is still open.
 19. `secretsEnv` on a turn an ACP agent runs (§9.1): not passed, as
     proposed, since strut can't mask what the agent's own shell prints
     before its model reads it? The agent can still use a secret through

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.js";
+import type { ArtifactsCapability, SecretsCapability, StrutCapabilities } from "../../capabilities.js";
 import { attachmentParts, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../ai/attachments.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
 import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
@@ -1403,12 +1403,15 @@ const agentStep = defineStep({
       // thread whose name it can guess.
       if (ctx?.agentTool) throw new Error("agent: a sub-agent (an agent called as a tool) cannot take a `session`");
     }
-    // A coding agent over ACP takes the turn instead (plans/agent-containers.md §9.1).
+    // A coding agent over ACP takes the turn instead (plans/agent-containers.md §9.1):
+    // the step's own, else the server's default for any turn but a sub-agent's.
     if (cfg.agent?.trim()) {
       // As a tool the MODEL would be choosing it: a command line strut runs.
       if (ctx?.agentTool) throw new Error("agent: a sub-agent (an agent called as a tool) cannot take an `agent`");
       return acpAgentTurn(cfg, cwd, ctx);
     }
+    const defaultAgent = ctx?.agentTool ? undefined : (ctx?.services as StrutCapabilities | undefined)?.defaultAgent;
+    if (defaultAgent) return acpAgentTurn({ ...cfg, agent: defaultAgent }, cwd, ctx);
 
     // Model/provider resolution via aieo (shared with mcp) through strut's
     // resolver (src/llm.ts): friendly aliases ("sonnet", "grok"), canonical

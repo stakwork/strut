@@ -529,7 +529,10 @@ index. A change in this area updates this file, not AGENTS.md.
   plans/agent-containers.md §9.1). Set, it names a coding agent as
   acp/prompt's `agent` does (a preset, or any ACP command line), and the
   step hands it the turn through acp/prompt's own `run`, before resolving
-  a model: one turn's code for both. Carried over: `prompt`, `attachments`
+  a model: one turn's code for both. Unset, the server's default agent
+  takes the turn when it has one (`STRUT_AGENT`, `services.defaultAgent`:
+  on a person's own machine, `claude` puts every turn on their own Claude
+  Code), except a sub-agent's, which stays strut's own. Carried over: `prompt`, `attachments`
   (the files on the prompt, picked as for strut's own agent and sent as
   acp/prompt sends them, below), `agentTools`, `approve`, `mcp`, `schema`
   (as `final_answer`; `object` is its last call's input), `session`, the
