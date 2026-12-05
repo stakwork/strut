@@ -270,6 +270,10 @@ export interface WalkthroughFrame {
   ms?: number;
   /** Set on the frame where the recording stopped: why. */
   failed?: string;
+  /** The step the frame follows, as its recorder wrote it: a journey's is one
+   *  verb and its argument (`{ expect: { text: […] } }`), as the journey file
+   *  writes it; `browser/walkthrough`'s is its capture step (`{ do: "click", … }`). */
+  step?: Record<string, unknown>;
 }
 
 export interface Walkthrough {
@@ -300,12 +304,14 @@ export function parseWalkthrough(text: string, manifestPath: string): Walkthroug
     const file = str(r["file"]);
     const path = file ? resolveArtifactLink(manifestPath, file) : null;
     if (!path) continue;
+    const step = r["step"];
     frames.push({
       path,
       caption: str(r["caption"]) ?? "",
       ...(str(r["pageUrl"]) ? { pageUrl: r["pageUrl"] as string } : {}),
       ...(typeof r["ms"] === "number" ? { ms: r["ms"] } : {}),
       ...(str(r["failed"]) ? { failed: r["failed"] as string } : {}),
+      ...(typeof step === "object" && step !== null && !Array.isArray(step) ? { step: step as Record<string, unknown> } : {}),
     });
   }
   const failed = Array.isArray(m["failed"]) ? (m["failed"] as unknown[]).filter((x): x is string => typeof x === "string") : [];

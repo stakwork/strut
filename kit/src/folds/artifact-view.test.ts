@@ -337,11 +337,25 @@ describe("walkthroughs (plans/live-artifacts.md §4)", () => {
       status: "stopped",
       frames: [
         { path: "/jobs/j-1/files/walkthroughs/004/01.png", caption: "Open settings", pageUrl: "https://pod/settings", ms: 0 },
-        { path: "/jobs/j-1/files/walkthroughs/004/02.png", caption: "Click Billing", ms: 1840 },
+        { path: "/jobs/j-1/files/walkthroughs/004/02.png", caption: "Click Billing", ms: 1840, step: { do: "click" } },
         { path: "/jobs/j-1/files/walkthroughs/004/03.png", caption: "Switch to annual", failed: "text=Annual matched nothing" },
       ],
       failed: ["step 2 (click text=Annual): matched nothing"],
     });
+  });
+
+  it("parseWalkthrough: a frame keeps the step it follows as written, an object only", () => {
+    const w = parseWalkthrough(
+      JSON.stringify({
+        frames: [
+          { file: "07.png", caption: "expect: …", step: { expect: { text: ["All pages saved"], selector: ["[data-testid=page] >> nth=2"] } } },
+          { file: "08.png", caption: "reload", step: "reload" },
+          { file: "09.png", caption: "list", step: ["tap"] },
+        ],
+      }),
+      M,
+    );
+    assert.deepEqual(w!.frames.map((f) => f.step), [{ expect: { text: ["All pages saved"], selector: ["[data-testid=page] >> nth=2"] } }, undefined, undefined]);
   });
 
   it("parseWalkthrough: null for text that is not a manifest; a recording with no frames yet is empty, not null", () => {
