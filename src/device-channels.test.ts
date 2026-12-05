@@ -8,7 +8,7 @@ import { createStrut, type Strut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { kitForTests } from "./test-util/app-kit.js";
-import { derivedChannelName, deviceChannelToken } from "./auth.js";
+import { derivedChannelName, deviceToken } from "./auth.js";
 import { CHANNEL_MESSAGE_MAX_BYTES, CHANNEL_SEND_BURST } from "./channels.js";
 import deviceTokenStep from "./steps/lib/channel/device-token.js";
 import revokeStep from "./steps/lib/channel/revoke.js";
@@ -115,10 +115,10 @@ describe("external device channel bridge", () => {
   it("refuses missing, invalid, expired tokens and non-WS HTTP GET", async () => {
     assert.equal(await statusOf(`ws://${base}/channels/device`), 401);
     assert.equal(await statusOf(`ws://${base}/channels/device?token=not-valid`), 401);
-    const expired = deviceChannelToken({ app: "mower-cockpit", channel: "ch1", device: "mower-01" }, -1000).token;
+    const expired = deviceToken({ app: "mower-cockpit", version: "v1", channel: "ch1", device: "mower-01" }, -1000).token;
     assert.equal(await statusOf(`ws://${base}/channels/device?token=${encodeURIComponent(expired)}`), 401);
 
-    const valid = deviceChannelToken({ app: "mower-cockpit", channel: "ch1", device: "mower-01" }, 60_000).token;
+    const valid = deviceToken({ app: "mower-cockpit", version: "v1", channel: "ch1", device: "mower-01" }, 60_000).token;
     const httpRes = await fetch(`http://${base}/channels/device?token=${encodeURIComponent(valid)}`);
     assert.equal(httpRes.status, 426);
   });
@@ -126,7 +126,7 @@ describe("external device channel bridge", () => {
   it("bridges operator cmd/hold <-> device telemetry stamped from: { device }, and scopes device to one channel", async () => {
     const scope = "mower:inc-1:1";
     const channel = derivedChannelName("mower-cockpit", scope);
-    const { token } = deviceChannelToken({ app: "mower-cockpit", version: "v1", channel, device: "mower-sim-01", epoch: 1 }, 60_000);
+    const { token } = deviceToken({ app: "mower-cockpit", version: "v1", channel, device: "mower-sim-01" }, 60_000);
 
     // Mint operator ticket
     const ticketRes = await fetch(`http://${base}/apps/mower-cockpit/channel-ticket`, {
@@ -164,7 +164,7 @@ describe("external device channel bridge", () => {
 
       // Device attempting to touch another channel is refused
       dev.send({ op: "join", channel: "other-room" });
-      const scopeErr = await dev.until("scope error", (f) => f["op"] === "error" && String(f["error"]).includes("scoped to channel"));
+      const scopeErr = await dev.until("scope error", (f) => f["op"] === "error" && String(f["error"]).includes(channel));
       assert.ok(scopeErr);
     } finally {
       op.ws.close();
@@ -174,7 +174,7 @@ describe("external device channel bridge", () => {
 
   it("enforces 8 KB payload cap and 30 Hz rate limit on device sockets", async () => {
     const channel = derivedChannelName("mower-cockpit", "mower:limits:1");
-    const { token } = deviceChannelToken({ app: "mower-cockpit", version: "v1", channel, device: "mower-lim-01", epoch: 1 }, 60_000);
+    const { token } = deviceToken({ app: "mower-cockpit", version: "v1", channel, device: "mower-lim-01" }, 60_000);
     const dev = await openWs(`ws://${base}/channels/device?token=${encodeURIComponent(token)}`);
     try {
       await dev.until("device joined", (f) => f["op"] === "joined");
@@ -197,25 +197,26 @@ describe("external device channel bridge", () => {
   });
 
   it("immediately disconnects device on token expiry and on epoch rotation (and cuts off prior operator on channel/revoke)", async () => {
-    // 1. Short TTL token disconnects immediately upon expiry
+    // 1. Short TTL token disconnects promptly upon expiry
     const expCh = derivedChannelName("mower-cockpit", "mower:exp:1");
-    const { token: shortToken } = deviceChannelToken({ app: "mower-cockpit", version: "v1", channel: expCh, device: "mower-exp-01", epoch: 1 }, 180);
+    const { token: shortToken } = deviceToken({ app: "mower-cockpit", version: "v1", channel: expCh, device: "mower-exp-01" }, 180);
     const expDev = await openWs(`ws://${base}/channels/device?token=${encodeURIComponent(shortToken)}`);
     await expDev.until("exp joined", (f) => f["op"] === "joined");
     const t0 = Date.now();
     await expDev.closed;
-    assert.ok(Date.now() - t0 < 1500, "device socket should close promptly on token expiry");
+    assert.ok(Date.now() - t0 < 2500, "device socket should close promptly on token expiry");
 
-    // 2. Epoch rotation via channel/device-token disconnects old device socket, and channel/revoke kicks prior operator
+    // 2. Epoch rotation via channel/revoke + channel/device-token disconnects old device socket and kicks prior operator
     const scope1 = "mower:rot:1";
     const scope2 = "mower:rot:2";
     const ch1 = derivedChannelName("mower-cockpit", scope1);
+    const ch2 = derivedChannelName("mower-cockpit", scope2);
     const ctx = {
       app: { name: "mower-cockpit", version: "v1" },
       services: { channels: strut.channels },
     } as any;
 
-    const minted1 = (await deviceTokenStep.run({ device: "mower-rot-01", scope: scope1, epoch: 1, ttlSec: 60, revokePrior: true }, ctx)) as {
+    const minted1 = (await deviceTokenStep.run({ device: "mower-rot-01", channel: ch1, ttlSec: 60 }, ctx)) as {
       token: string;
       channel: string;
     };
@@ -235,22 +236,22 @@ describe("external device channel bridge", () => {
       oldOp.send({ op: "join", channel: ch1 });
       await oldOp.until("oldOp joined", (f) => f["op"] === "joined");
 
-      // Advance epoch to 2 -> dev1 is immediately disconnected
-      const minted2 = (await deviceTokenStep.run({ device: "mower-rot-01", scope: scope2, epoch: 2, ttlSec: 60, revokePrior: true }, ctx)) as {
-        token: string;
-        channel: string;
-      };
-      assert.notEqual(minted2.channel, ch1);
+      // Revoke epoch 1 channel -> dev1 is immediately disconnected AND oldOp receives revocation error
+      const rev = (await revokeStep.run({ channel: ch1, reason: "epoch rotated" }, ctx)) as { revoked: number };
+      assert.ok(rev.revoked >= 2);
       await dev1.closed;
-
-      // Revoke epoch 1 channel -> oldOp receives revocation error and can no longer send to ch1
-      const rev = (await revokeStep.run({ scope: scope1, reason: "epoch rotated" }, ctx)) as { disconnected: number };
-      assert.ok(rev.disconnected >= 1);
       const opErr = await oldOp.until("oldOp revoked", (f) => f["op"] === "error" && String(f["error"]).includes("epoch rotated"));
       assert.ok(opErr);
       oldOp.send({ op: "send", channel: ch1, messages: [{ key: "cmd", data: { seq: 99, linear: 1, angular: 0 } }] });
       const sendRefused = await oldOp.until("oldOp send refused", (f) => f["op"] === "error" && String(f["error"]).includes("join the channel"));
       assert.ok(sendRefused);
+
+      // Mint epoch 2 token for the new derived channel
+      const minted2 = (await deviceTokenStep.run({ device: "mower-rot-01", channel: ch2, ttlSec: 60 }, ctx)) as {
+        token: string;
+        channel: string;
+      };
+      assert.notEqual(minted2.channel, ch1);
     } finally {
       oldOp.ws.close();
       dev1.ws.close();

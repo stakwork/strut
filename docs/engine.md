@@ -105,18 +105,48 @@ variables, in a process group of its own. It is the only spawn in the engine
 (`env.test.ts`).
 
 The function belongs to the RUN, never to a step's config
-(plans/agent-containers.md §1): `RunOptions.startProgram`, handed to every
-step as `ctx.startProgram`. A run that has one gets `services.shell` built
-over it (the runner's `bindProgram`, over whatever shell the bag holds), so
-`exec`, git and a custom step's shell-out start their programs the run's
-way; the `agent` step's `bash` and search tools and `acp/prompt` read
-`ctx.startProgram` themselves. A subflow and an agent's tool calls share the
-run's, and a run it starts through `meta/run-step` or `meta/run-workflow`
-gets it in `RunCaller`, set by the runner over whatever the step sends: so
-`meta/run-step { type: exec }` runs where the caller's own `exec` would.
-Absent everywhere today, so every program is `startLocal`'s. Nothing records
-it on `run.start`. Tests: `start-program.test.ts` (a stand-in that spawns
-nothing).
+(plans/agent-containers.md §1), handed to every step as `ctx.startProgram`.
+A run that has one gets `services.shell` built over it (the runner's
+`bindProgram`, over whatever shell the bag holds), so `exec`, git and a
+custom step's shell-out start their programs the run's way; the `agent`
+step's `bash` and search tools and `acp/prompt` read `ctx.startProgram`
+themselves. A subflow and an agent's tool calls share the run's. In `local`
+mode (the default) no run has one, and every program is `startLocal`'s.
+
+**Container mode: a sandbox for each run.** With `STRUT_AGENT_LAUNCHER=docker`
+the services bag holds the deployment's rule, `sandboxFor` (`shell.ts`
+`SandboxFor`; built in `agent-launcher/runs.ts`, docs/agent-launcher.md). The
+runner asks it for each run (`{ run, job, person }`, the person being the
+actor, none on a public run; `reads`, the jobs the run's conversation
+started, which strut's launch passes as `RunOptions.readJobs` and the
+sandbox mounts read-only) and gets a `RunSandbox`: `start`, the
+`folders` a program may start in (the run's own first), the run's
+`sockets` folder, `remove`. The run's `startProgram` is that `start`, and
+`ctx.sandbox` says `{ folders, sockets }`. Nothing is made until the run
+starts its first program, so a run that starts none has none. The sandbox
+is removed last in the run's `finally`, after the step disposers (one may
+still start a program in it): success, error, cancel, a park. A child run
+(`meta/run-step`, `meta/run-workflow`) is a run, launched with the same bag:
+it gets a sandbox of its own on the same job and person, so `meta/run-step
+{ type: exec }` never runs in strut's own container (Decided 16 and 20).
+`RunCaller` carries no start function. A sandbox that can't be made fails
+every program of the run with `no_sandbox: …`, never a local spawn
+(Decided 19): the runner cancels the run's controller, and the run ends
+`error` with that message, also when a step read the failure as a result
+(an agent's `bash`). A step strut runs outside any run (a proposal's apply,
+a follow-up's look, a hold's release) gets a sandbox of its own the same way
+(`inOwnSandbox`). Nothing records the sandbox on `run.start`. Tests:
+`start-program.test.ts` (a stand-in that spawns nothing),
+`agent-launcher/runs.test.ts` (a fake launcher), `runs.live.test.ts`.
+
+What still runs in strut's own container in container mode, because none of
+it runs in a folder a sandbox can write (§4): the history's git
+(`history.ts`), a package's and the index's git (`packages/`), Concept
+sources' `git ls-files` (dev mode, strut's own folders), the job sweep and
+`DELETE /jobs/:id` (strut's own shell, and no git on a cache in a job's
+folder), the owner hand-off's `chown`, and a package's own steps (an admin
+installed them, behind their fence). A custom step's code runs in the run's
+sandbox ("Custom steps in the sandbox", below).
 
 - **`exec` step:** `cmd` + `args`, no shell (templated values are never
   re-parsed; `cmd: bash, args: ["-c", …]` for a pipeline). `script` writes
@@ -144,6 +174,78 @@ nothing).
 - **Environment ≠ step:** what's on PATH (python, ffmpeg, yt-dlp) is the
   deployment's business — the Dockerfile / `env.manifest` (EVOLVE_SPEC §4)
   on servers, the host's PATH on desktop. The step just spawns.
+
+## Custom steps in the sandbox
+
+In container mode (plans/agent-containers.md §5) a custom step's code never
+runs in strut's process: the registry holds a STAND-IN for it, and its code
+runs in the run's sandbox (`src/step-runner.ts`). Writing one is unchanged:
+`meta/create-step`, `meta/run-step`, `meta/edit-step`, the same source,
+no ask (Decided 18). `local` mode imports the file in process, as before.
+
+- **Its definition.** When the registry is built (boot, and after every
+  publish), each custom step file it hasn't met is imported in a throwaway
+  sandbox (no job, no person; one for every such file) and its definition
+  sent back as data (`StepDefinition`): its type, description, secrets,
+  effect and the rest, its input and output schemas as JSON Schema
+  (`z.toJSONSchema`, `io: "input"` for the config), and which of
+  `describe`, `answerGated`, `onReplay` it has. It is kept by the file's
+  hash (that of the file and every file it imports by a relative path,
+  `hashedUrl`) in `<dataDir>/steps/_definitions/<hash>.json`: derived,
+  read again when missing, so not in the workspace. An import error the
+  runner reports is kept the same way, and is what `create_step` /
+  `edit_step` hand back (`loadErrorOf`); a sandbox that can't start keeps
+  nothing.
+- **The stand-in** (`standInStep`) is an ordinary step: the definition's
+  data, its schemas back as zod (`z.fromJSONSchema`; defaults and
+  descriptions survive, a refinement or a transform doesn't, and needn't:
+  the runner parses the config again with the real schema), and a `run`
+  (and the functions it has) that asks the run's runner. `after.when` is
+  synchronous and doesn't cross, so a stand-in's `after` waits for every
+  pending proposal of its `after.step`. The engine, `GET /steps`, an
+  agent's tools and the canvas read it as any step. A pinned version
+  (`type@vN`) is one too.
+- **The runner.** One `node` per run's sandbox, started on the run's first
+  custom step, kept while the run lasts (one runner for every custom step
+  of the run, a `foreach` of a thousand included) and ended with the
+  sandbox. strut hands it its code (`RUNNER`, `node -e`), so it speaks this
+  strut's protocol whatever image the sandbox runs; from strut's image
+  (`/usr/src/strut`) it takes tsx, zod and `src/yaml.ts`. In it, `"strut"`
+  is a module of `z`, `defineStep`, `dumpYaml` and `loadYaml` alone, and a
+  step's own output on stdout goes to stderr. A child run (`meta/run-step`)
+  has a sandbox, and a runner, of its own.
+- **The wire:** JSON lines over its stdin and stdout, bytes as
+  `{ $bytes }`. The context it is sent is data: the run, the path, the
+  workflow, the input, the job, the person, the attachments, the settings.
+  `ctx.emit` sends the event back. `ctx.registry`, `ctx.control`,
+  `ctx.park` and `ctx.onRunEnd` don't cross. A cancel stops strut's wait
+  (the run's checkpoint raises its error); the step itself ends with the
+  sandbox.
+- **`ctx.services` goes home.** In the runner it is a proxy: each call is a
+  message to strut, made on the run's own services, as the run's person, so
+  a cassette records it and masking applies. Only the calls in `CROSSING`:
+  `http`, `secrets.get`, `shell` (in the run's sandbox), `artifacts.*` (the
+  run's own files alone), and `graph.reader`'s reads. Any other, such as
+  `secrets.forPrincipal`, answers with an error that names it. Adding one
+  is adding its name.
+- **A package's steps** (a custom step whose active version came from a
+  package) stay in strut's process, behind their fence: installing was an
+  admin's yes (open question 10, as proposed).
+- **The cassette** never wraps the bag's `sandboxFor`: it is the engine's,
+  not a service a step calls (`NOT_A_SERVICE`, src/cassette.ts).
+- **Measured** (2026-12-04, a busy Mac): in strut's image, Node with tsx,
+  the small `strut` and one step imported and its schema read: 0.19 s. A
+  `meta/run-step` of a custom step, its sandbox, runner and removal
+  included: 0.56 to 0.67 s; a create, its definition read in a throwaway
+  sandbox: 0.69 to 0.85 s. With strut in a container, its data in a volume
+  (load 15 to 22): 2.2 s each.
+
+Tests: `src/step-runner.test.ts` (the runner as a local child: a
+definition, a run whose services go home and the refusals, a throw, a
+step that doesn't load kept by hash, a helper's change read again, a
+sandbox that can't start, no sandbox, a package's step in process), and
+`src/agent-launcher/runs.live.test.ts` (written, run with a cassette,
+edited and run again in real sandboxes, as uid 1000).
 
 ## Key concepts
 
@@ -602,6 +704,11 @@ nothing).
   handling or a failed launch settles the run as an error
   (`settleUnfinishedRun`, runner.ts). Iterative code steps consume
   `ctx.journal` to resume completed iterations (harvey/evolve-loop does).
+  A step can keep records of its own beside the log while it runs
+  (`ctx.records`, `RunStore.appendStepRecord`), dropped when it ends: an
+  `agent` step the process died in goes on from the turn it banked there
+  instead of starting it over (docs/agent-step.md "A turn a restart cut
+  off").
   A step whose run held something in this process's memory puts it back
   when it is replayed: `StepDef.onReplay(cfg, ctx, output)`, called with
   the step's resolved config before its `step.replayed`, as one unit of the
@@ -615,7 +722,13 @@ nothing).
   (`RunStore.clearRunSummary`), so a summary always means the latest
   attempt finished and a resumed run reads as live everywhere. A log over
   `STRUT_RESUME_MAX_LOG_BYTES` (64 MB) is never read: the boot scan skips
-  it by its size, `POST …/resume` answers 413.
+  it by its size, `POST …/resume` answers 413. The boot scan's crash-loop
+  guard (5 durable resumes) does not count a resume after a CLEAN STOP:
+  `strut.markCleanStop()`, called by the default server's SIGTERM handler,
+  writes `<dataDir>/stopped.json`; the next process takes it as it is
+  constructed and marks its resumes `run.resumed { planned: true }`
+  (RUN_CONTROL_SPEC §5.3). A run that lives through many updates and
+  backups is not taken for a crash loop.
 
 - **Parked runs — a run that waits outside memory** (`src/park.ts`,
   RUN_CONTROL_SPEC §5.6, plans/human-steps.md §2). `ctx.park("<prefix>:<id>")`
@@ -650,7 +763,12 @@ nothing).
   waits on in the run overview and the step's flyout. strut's own source
   is the task store, `task`: the `human` core step (specs/SPEC.md §4.1.9)
   makes a task and parks on it, and a worker's answer, the task's expiry
-  or a cancel wakes the run.
+  or a cancel wakes the run. The other is the proposals, `proposal`: a
+  host-gated step of a workflow asks and parks on its proposal
+  (`requireApproval`, [jobs](jobs.md) "PROPOSALS"); once it is applied,
+  rejected or failed, only a run parked on it wakes (an agent's proposal
+  from a run waiting on something else does not), and a cancel of the
+  waiting run rejects a proposal still pending.
 
 - **`RunStore.append/finalize`** take `(workflow, runId, ...)`
   — the workflow name is the first param. `MemoryRunStore` keys
@@ -718,7 +836,7 @@ resume journal: step.end outputs → {path→output}; `from` invalidation; `chan
 
 ### `src/store.ts`
 
-RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tailJsonl / tailFromPolling. Keys are workflow names, plus two non-workflow buckets no workflow listing can see: `step:<type>` → steps/<type>/runs/ (kept run_step runs), `check:<id>` → checks/<id>/runs/ (paid check runs; the verifier keeps their spend tally beside it, checks/<id>/spend.json — src/check-spend.ts). The archive tier's store half (`useArchive`, `archiveRun`, restore before a read, `local()` / `localRuns` for scans): "The archive tier for run logs" above
+RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tailJsonl / tailFromPolling. Keys are workflow names, plus two non-workflow buckets no workflow listing can see: `step:<type>` → steps/<type>/runs/ (kept run_step runs), `check:<id>` → checks/<id>/runs/ (paid check runs; the verifier keeps their spend tally beside it, checks/<id>/spend.json — src/check-spend.ts). The archive tier's store half (`useArchive`, `archiveRun`, restore before a read, `local()` / `localRuns` for scans): "The archive tier for run logs" above. A step's own records (`appendStepRecord` / `stepRecords` / `dropStepRecords`, optional): `<run>/steps/<encoded path>.jsonl` beside the log, served by nothing, gone with the run's eviction; the runner hands them to the step at that path as `ctx.records`, and the step drops them when it ends — the agent step banks its turn there (docs/agent-step.md "A turn a restart cut off")
 
 ### `src/run-archive.ts`
 
@@ -750,7 +868,7 @@ the SPOT CHECK's engine (plans/spot-check.md): `buildProvenance(events, subject)
 
 ### `src/run-view.ts`
 
-the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring.ts): foldRun (the event log → the step tree, by path: `wf/sub/child`, `wf/each#3`, `wf/agent/042-bash`, `wf/step/onError`) + buildRunView — ONE level open (`path` picks which; that node is `focus` with its payloads), everything below rolled up (count / status histogram / by step type / last ids), the deepest errors first with the siblings before each, long lists kept head + tail + errors with `{ omitted }` gaps, previews, and a char budget (20k) that tightens in fixed levels and says so in `hint`. Size follows the DAG, never the execution; a transcript is never in it
+the run VIEW the builder reads (get_run + meta/get-run, via readRun in authoring.ts): foldRun (the event log → the step tree, by path: `wf/sub/child`, `wf/each#3`, `wf/agent/042-bash`, `wf/step/onError`; an agent's `#turn/0` marker and `reply.delta` are left out) + buildRunView — ONE level open (`path` picks which; that node is `focus` with its payloads), everything below rolled up (count / status histogram / by step type / last ids), the deepest errors first with the siblings before each, long lists kept head + tail + errors with `{ omitted }` gaps, previews, and a char budget (20k) that tightens in fixed levels and says so in `hint`. Size follows the DAG, never the execution; a transcript is never in it
 
 ### `src/workspace.ts`
 
@@ -774,7 +892,7 @@ a local model in a WORKER THREAD: `ModelWorker` builds an object in the worker f
 
 ### `src/shell.ts`
 
-every child process strut spawns: the seam (`StartProgram`, `Program`, `startLocal` — the one spawn; see "Shell" above), env scrubbing (allowlist, never process.env), runCmd/runShell (agent search tools + builder bash), runProcess / runShellProcess (the shell capability / exec step / the agent's bash: exit code, stdin, abort → process-group kill, head+tail output cap, `onLeftover` + `killGroups`). Each runner takes a `StartProgram`, `startLocal` by default
+every child process strut spawns: the seam (`StartProgram`, `Program`, `startLocal` — the one spawn; see "Shell" above), container mode's types (`RunSandbox`, `SandboxFor`) and `inOwnSandbox` (a step run outside any run), env scrubbing (allowlist, never process.env), runCmd/runShell (agent search tools + builder bash), runProcess / runShellProcess (the shell capability / exec step / the agent's bash: exit code, stdin, abort → process-group kill, head+tail output cap, `onLeftover` + `killGroups`). Each runner takes a `StartProgram`, `startLocal` by default
 
 ### `src/index.ts`
 
@@ -794,7 +912,11 @@ run/list, get, events, transcript, launch, cancel, workflow, files, provenance (
 
 ### `src/steps/registry.ts`
 
-auto-discovery: buildRegistry() core (static) + lib (dynamic) + workspace custom/ (dynamic); createRegistry() for in-code steps
+auto-discovery: buildRegistry() core (static) + lib (dynamic) + workspace custom/ (dynamic; in container mode, `sandboxed`, a stand-in for each, built from its definition, a package's step imported as before, and `loadErrorOf` the reason one didn't load); createRegistry() for in-code steps
+
+### `src/step-runner.ts`
+
+custom steps in the sandbox ("Custom steps in the sandbox", above): `RUNNER` (the runner's code, handed to `node -e`), `startRunner(start, cwd, root?)` → `{ inspect, call, exited }`, `standInStep`, `sandboxedSteps({ sandboxFor, cacheDir, root? })` → `{ define, standIn }` (what `buildRegistry`'s `sandboxed` takes), `CROSSING`, `StepDefinition`, `IMAGE_STRUT_ROOT`
 
 ### `src/*.test.ts`
 

@@ -9,6 +9,9 @@ import {
   creditFor,
   dayOf,
   earningOf,
+  adjustmentOf,
+  type Adjustment,
+  type AdjustmentTotal,
   int,
   LedgerError,
   msRange,
@@ -73,6 +76,26 @@ import {
   type WithdrawalInput,
   type WithdrawnRow,
 } from "./ledger.js";
+import {
+  accountCreditOf,
+  accountHoldOf,
+  accountOf,
+  chargeSplit,
+  holdRefusal,
+  ownerProblem,
+  type Account,
+  type AccountCharge,
+  type AccountCreditInput,
+  type AccountCreditResult,
+  type AccountEntry,
+  type AccountHold,
+  type AccountHoldInput,
+  type AccountHoldResult,
+  type AccountReleaseInput,
+  type OwnersOwed,
+} from "./accounts.js";
+
+type AccountRow = { owner: string; paid: number; spent: number; held: number; created: number; createdBy?: string };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHAIN_MAX = 64;
@@ -97,11 +120,18 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly payByTaskWorker = new Map<string, string>();
   private readonly payeeRows = new Map<string, { accepted: number; takenBack: number; withdrawn: number; out: number; answers: number; firstAt: number; lastAt: number }>();
   private readonly payDays = new Map<string, PayDailyRow>();
+  private readonly adjustments = new Map<string, Adjustment>();
   private readonly restores: PayRestore[] = [];
   /** Payouts (plans/human-steps.md §8.2), in the order they were reserved. */
   private readonly payoutList: Payout[] = [];
   private readonly payoutByKey = new Map<string, Payout>();
   private settingsRow: PayoutSettings | undefined;
+  /** Owner accounts (src/payments/accounts.ts): totals, entries in order,
+   *  each task's hold, and per type what its tasks hold and were charged. */
+  private readonly accountRows = new Map<string, AccountRow>();
+  private readonly accountLog: AccountEntry[] = [];
+  private readonly accountHoldRows = new Map<string, AccountHold>();
+  private readonly accountTypeRows = new Map<string, { held: number; spent: number }>();
 
   // ── writes ────────────────────────────────────────────────────────────
 
@@ -253,10 +283,16 @@ export class MemoryLedgerStore implements LedgerStore {
     positiveInt("msat", input.msat);
     need("paymentHash", input.paymentHash);
     int("at", at);
+    if (input.owner !== undefined) need("owner", input.owner);
     const known = this.deposits.get(input.paymentHash);
     if (known) return { ...known };
-    const d: Deposit = { at, msat: input.msat, paymentHash: input.paymentHash, ...(input.actor !== undefined ? { actor: input.actor } : {}) };
+    const a = input.owner !== undefined ? this.accountRow(input.owner) : undefined;
+    const d: Deposit = { at, msat: input.msat, paymentHash: input.paymentHash, ...(input.actor !== undefined ? { actor: input.actor } : {}), ...(input.owner !== undefined ? { owner: input.owner } : {}) };
     this.deposits.set(input.paymentHash, d);
+    if (a) {
+      a.paid += input.msat;
+      this.accountEntry({ at, owner: a.owner, kind: "deposit", msat: input.msat, key: input.paymentHash, ...(input.actor ? { actor: input.actor } : {}) });
+    }
     return { ...d };
   }
 
@@ -417,11 +453,13 @@ export class MemoryLedgerStore implements LedgerStore {
 
   async pay(input: PayInput): Promise<PayResult> {
     const e = earningOf(input);
+    if (input.owner !== undefined) need("owner", input.owner);
     const known = this.pays.get(e.lease);
     if (known) return { earning: { ...known }, existing: true };
     const part = e.lease.endsWith(":start") ? "start" : e.lease.endsWith(":time") ? "time" : e.lease.endsWith(":bonus") ? "bonus" : "";
     const tw = k(e.task, e.worker, part);
     if (this.payByTaskWorker.has(tw)) throw new Error(`UNIQUE constraint failed: pay.task, pay.worker (${e.task}, ${e.worker})`);
+    if (input.owner !== undefined) this.accountRow(input.owner);
     this.pays.set(e.lease, e);
     this.payByTaskWorker.set(tw, e.lease);
     const p = this.payeeRows.get(e.worker);
@@ -436,7 +474,8 @@ export class MemoryLedgerStore implements LedgerStore {
     const day = this.payDay(e);
     day.answers += 1;
     day.msat += e.msat;
-    return { earning: { ...e }, existing: false };
+    const charge = input.owner === undefined ? undefined : this.chargeAccount(e.at, { owner: input.owner, type: e.type, task: e.task, lease: e.lease, msat: e.msat });
+    return { earning: { ...e }, existing: false, ...(charge ? { charge } : {}) };
   }
 
   async payOf(lease: string): Promise<Earning | undefined> {
@@ -465,7 +504,8 @@ export class MemoryLedgerStore implements LedgerStore {
       const day = this.payDay(e);
       day.takenBackAnswers += 1;
       day.takenBackMsat += e.msat;
-      return { lease: input.lease, result: "taken", earning: { ...e } };
+      const refund = this.refundAccount(at, input.lease, input.why, input.by);
+      return { lease: input.lease, result: "taken", earning: { ...e }, ...(refund ? { refund } : {}) };
     }
     return { lease: input.lease, result: e.takenBack !== undefined ? "taken" : "released", earning: { ...e } };
   }
@@ -493,7 +533,9 @@ export class MemoryLedgerStore implements LedgerStore {
     const day = this.payDay(e);
     day.takenBackAnswers -= 1;
     day.takenBackMsat -= e.msat;
-    return { lease: input.lease, result: "restored", earning: { ...e } };
+    const last = [...this.accountLog].reverse().find((x) => x.lease === input.lease && x.kind === "charge");
+    const charge = last ? this.chargeAccount(at, { owner: last.owner, type: e.type, task: e.task, lease: e.lease, msat: e.msat }) : undefined;
+    return { lease: input.lease, result: "restored", earning: { ...e }, ...(charge ? { charge } : {}) };
   }
 
   async restoresOf(lease: string): Promise<PayRestore[]> {
@@ -542,7 +584,202 @@ export class MemoryLedgerStore implements LedgerStore {
     return out;
   }
 
-  private payDay(e: Earning): PayDailyRow {
+  async adjust(input: Adjustment, o: { capMsat?: number } = {}): Promise<{ row: Adjustment; existing: boolean }> {
+    const x = adjustmentOf(input);
+    const known = this.adjustments.get(x.key);
+    if (known) return { row: { ...known }, existing: true };
+    if (o.capMsat !== undefined) {
+      let given = 0;
+      if (x.ref !== undefined) for (const a of this.adjustments.values()) if (a.ref === x.ref && a.worker === x.worker) given += a.msat;
+      if (given + x.msat > o.capMsat) throw new LedgerError("over_cap", `${x.worker} was given ${given / 1000} sats on ${x.ref ?? "this"} already; ${x.msat / 1000} more passes the cap of ${o.capMsat / 1000}`);
+    }
+    if (x.owner !== undefined) {
+      const a = accountOf(this.accountRow(x.owner));
+      if (a.freeMsat < x.msat) throw new LedgerError("insufficient_funds", `${x.owner}'s account has ${a.freeMsat / 1000} sats free; the adjustment is ${x.msat / 1000}`);
+      this.chargeAccount(x.at, { owner: x.owner, type: x.type, msat: x.msat, key: x.key, ...(x.by ? { actor: x.by } : {}), ...(x.why ? { why: x.why } : {}) });
+    }
+    this.adjustments.set(x.key, x);
+    const p = this.payeeRows.get(x.worker) ?? { accepted: 0, takenBack: 0, withdrawn: 0, out: 0, answers: 0, firstAt: x.at, lastAt: x.at };
+    this.payeeRows.set(x.worker, { ...p, accepted: p.accepted + x.msat, firstAt: Math.min(p.firstAt, x.at), lastAt: Math.max(p.lastAt, x.at) });
+    this.payDay(x).msat += x.msat;
+    return { row: { ...x }, existing: false };
+  }
+
+  async adjustmentTotals(q: { types?: readonly string[]; since?: number } = {}): Promise<AdjustmentTotal[]> {
+    const sums = new Map<string, AdjustmentTotal>();
+    for (const x of this.adjustments.values()) {
+      if (x.at < (q.since ?? 0) || (q.types && !q.types.includes(x.type))) continue;
+      const t = sums.get(k(x.type, x.kind)) ?? { type: x.type, kind: x.kind, msat: 0 };
+      t.msat += x.msat;
+      sums.set(k(x.type, x.kind), t);
+    }
+    return [...sums.values()];
+  }
+
+  // ── owner accounts (src/payments/accounts.ts) ──────────────────────────
+
+  async openAccount(o: { owner: string; actor?: string; at?: number }): Promise<Account> {
+    const p = ownerProblem(o?.owner);
+    if (p) throw new RangeError(p);
+    const at = o.at ?? Date.now();
+    int("at", at);
+    const row = this.accountRows.get(o.owner) ?? { owner: o.owner, paid: 0, spent: 0, held: 0, created: at, ...(o.actor ? { createdBy: o.actor } : {}) };
+    this.accountRows.set(o.owner, row);
+    return accountOf(row);
+  }
+
+  async account(owner: string): Promise<Account | undefined> {
+    const row = this.accountRows.get(owner);
+    return row ? accountOf(row) : undefined;
+  }
+
+  async accounts(): Promise<Account[]> {
+    return [...this.accountRows.values()].sort((a, b) => (a.owner < b.owner ? -1 : a.owner > b.owner ? 1 : 0)).map((r) => accountOf(r));
+  }
+
+  async accountEntries(owner: string, o: { limit?: number; before?: number } = {}): Promise<AccountEntry[]> {
+    const limit = pageLimit(o.limit, ENTRIES_PAGE, ENTRIES_PAGE_MAX);
+    const before = o.before ?? Number.MAX_SAFE_INTEGER;
+    return this.accountLog.filter((e) => e.owner === owner && e.seq < before).reverse().slice(0, limit).map((e) => ({ ...e }));
+  }
+
+  async accountCredit(input: AccountCreditInput): Promise<AccountCreditResult> {
+    const c = accountCreditOf(input);
+    const row = this.accountRow(c.owner);
+    const known = this.accountLog.find((e) => e.owner === c.owner && e.key === c.key && (e.kind === "deposit" || e.kind === "adjustment"));
+    if (known) return { ok: true, entry: { ...known }, account: accountOf(row), existing: true };
+    if (c.msat < 0 && -c.msat > accountOf(row).freeMsat) return { ok: false, reason: "short", account: accountOf(row) };
+    if (c.msat > 0) row.paid += c.msat;
+    else row.spent += -c.msat;
+    const entry = this.accountEntry({ at: c.at, owner: c.owner, kind: c.kind, msat: c.msat, key: c.key, ...(c.actor ? { actor: c.actor } : {}), ...(c.why ? { why: c.why } : {}) });
+    return { ok: true, entry: { ...entry }, account: accountOf(row), existing: false };
+  }
+
+  async accountHold(input: AccountHoldInput): Promise<AccountHoldResult> {
+    const h = accountHoldOf(input);
+    const known = this.accountHoldRows.get(h.task);
+    if (known) return { ok: true, hold: { ...known }, existing: true };
+    const row = this.accountRow(h.owner);
+    const free = accountOf(row).freeMsat;
+    const t = this.accountTypeRows.get(h.type);
+    const refused = holdRefusal({ msat: h.msat, freeMsat: free, ...(h.budgetMsat !== undefined ? { budgetMsat: h.budgetMsat } : {}), typeUsedMsat: t ? t.held + t.spent : 0 });
+    if (refused) return { ok: false, reason: refused.reason, freeMsat: free, ...(refused.budgetLeftMsat !== undefined ? { budgetLeftMsat: refused.budgetLeftMsat } : {}) };
+    const hold: AccountHold = { task: h.task, owner: h.owner, type: h.type, msat: h.msat, leftMsat: h.msat, at: h.at };
+    this.accountHoldRows.set(h.task, hold);
+    row.held += h.msat;
+    this.typeMove(h.type, h.msat, 0);
+    this.accountEntry({ at: h.at, owner: h.owner, kind: "hold", msat: h.msat, type: h.type, task: h.task });
+    return { ok: true, hold: { ...hold }, existing: false };
+  }
+
+  async accountRelease(input: AccountReleaseInput): Promise<number> {
+    need("task", input?.task);
+    const keep = input.keepMsat ?? 0;
+    int("keepMsat", keep);
+    const at = input.at ?? Date.now();
+    int("at", at);
+    const h = this.accountHoldRows.get(input.task);
+    const x = h ? Math.max(0, h.leftMsat - keep) : 0;
+    if (!h || !x) return 0;
+    h.leftMsat -= x;
+    this.accountRows.get(h.owner)!.held -= x;
+    this.typeMove(h.type, -x, 0);
+    this.accountEntry({ at, owner: h.owner, kind: "release", msat: x, type: h.type, task: h.task, ...(input.why ? { why: input.why } : {}) });
+    return x;
+  }
+
+  async accountHoldOf(task: string): Promise<AccountHold | undefined> {
+    const h = this.accountHoldRows.get(task);
+    return h ? { ...h } : undefined;
+  }
+
+  async accountHolds(o: { after?: string; limit?: number } = {}): Promise<AccountHold[]> {
+    const limit = pageLimit(o.limit, ENTRIES_PAGE, ENTRIES_PAGE_MAX);
+    const after = o.after ?? "";
+    return [...this.accountHoldRows.values()]
+      .filter((h) => h.leftMsat > 0 && h.task > after)
+      .sort((a, b) => (a.task < b.task ? -1 : 1))
+      .slice(0, limit)
+      .map((h) => ({ ...h }));
+  }
+
+  async owedToOwners(): Promise<OwnersOwed> {
+    let owedMsat = 0;
+    let heldMsat = 0;
+    for (const r of this.accountRows.values()) {
+      owedMsat += r.paid - r.spent;
+      heldMsat += r.held;
+    }
+    return { owedMsat, heldMsat, accounts: this.accountRows.size };
+  }
+
+  private accountRow(owner: string): AccountRow {
+    const row = this.accountRows.get(owner);
+    if (!row) throw new LedgerError("unknown_account", `no account ${owner} here: an admin opens it`);
+    return row;
+  }
+
+  private accountEntry(e: Omit<AccountEntry, "seq">): AccountEntry {
+    const entry: AccountEntry = { seq: this.accountLog.length + 1, ...e };
+    this.accountLog.push(entry);
+    return entry;
+  }
+
+  private typeMove(type: string, held: number, spent: number): void {
+    const t = this.accountTypeRows.get(type) ?? { held: 0, spent: 0 };
+    t.held += held;
+    t.spent += spent;
+    this.accountTypeRows.set(type, t);
+  }
+
+  /** `ledger-sqlite.ts`'s charge: the task's hold first, then what is free. */
+  private chargeAccount(at: number, o: { owner: string; type: string; task?: string; lease?: string; msat: number; key?: string; actor?: string; why?: string }): AccountCharge {
+    const row = this.accountRow(o.owner);
+    const h = o.task ? this.accountHoldRows.get(o.task) : undefined;
+    const split = chargeSplit({ msat: o.msat, leftMsat: h && h.owner === o.owner ? h.leftMsat : 0, freeMsat: accountOf(row).freeMsat });
+    const msat = split.fromHold + split.fromFree;
+    if (split.fromHold) h!.leftMsat -= split.fromHold;
+    row.held -= split.fromHold;
+    row.spent += msat;
+    this.typeMove(o.type, -split.fromHold, msat);
+    this.accountEntry({
+      at,
+      owner: o.owner,
+      kind: "charge",
+      msat,
+      type: o.type,
+      ...(o.task ? { task: o.task } : {}),
+      ...(o.lease ? { lease: o.lease } : {}),
+      ...(o.key ? { key: o.key } : {}),
+      ...(o.actor ? { actor: o.actor } : {}),
+      ...(o.why ? { why: o.why } : {}),
+      ...(split.short ? { shortMsat: split.short } : {}),
+    });
+    return { owner: o.owner, msat, shortMsat: split.short };
+  }
+
+  /** Gives back what a lease's answer was charged, net of earlier refunds. */
+  private refundAccount(at: number, lease: string, why: string, by?: string): { owner: string; msat: number } | undefined {
+    const net = new Map<string, { owner: string; type: string; task?: string; msat: number }>();
+    for (const e of this.accountLog) {
+      if (e.lease !== lease || (e.kind !== "charge" && e.kind !== "refund")) continue;
+      const key = k(e.owner, e.type, e.task);
+      const n = net.get(key) ?? { owner: e.owner, type: e.type ?? "", ...(e.task ? { task: e.task } : {}), msat: 0 };
+      n.msat += e.kind === "charge" ? e.msat : -e.msat;
+      net.set(key, n);
+    }
+    let out: { owner: string; msat: number } | undefined;
+    for (const n of net.values()) {
+      if (n.msat <= 0) continue;
+      this.accountRows.get(n.owner)!.spent -= n.msat;
+      this.typeMove(n.type, 0, -n.msat);
+      this.accountEntry({ at, owner: n.owner, kind: "refund", msat: n.msat, type: n.type, ...(n.task ? { task: n.task } : {}), lease, why, ...(by ? { actor: by } : {}) });
+      out = { owner: n.owner, msat: n.msat };
+    }
+    return out;
+  }
+
+  private payDay(e: Pick<Earning, "at" | "type">): PayDailyRow {
     const day = dayOf(e.at);
     const key = k(day, e.type);
     let r = this.payDays.get(key);

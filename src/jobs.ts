@@ -55,6 +55,7 @@ import { writeNewFile, type Attachment } from "./ai/attachments.js";
 import { bootEnv } from "./env.js";
 import { pathInside } from "./links.js";
 import { withLock } from "./lock.js";
+import { inOwnSandbox } from "./shell.js";
 import { LiveFeed, type FeedRead } from "./live-feed.js";
 
 export interface JobRecord {
@@ -1007,7 +1008,8 @@ export function releaseWith(registry: StepRegistry | undefined, services: unknow
       registry,
       job,
     };
-    await def.run(def.input.parse(hold.release.input), ctx);
+    // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
+    await inOwnSandbox(ctx, `release-${job}-${hold.id}`, (c) => def.run(def.input.parse(hold.release.input), c));
   };
 }
 
@@ -1120,10 +1122,30 @@ export function jobTtlMs(): number {
   return Number.isFinite(days) && days > 0 ? days * 86_400_000 : 0;
 }
 
+/** Where container mode keeps a job's or a run's git caches, in its own
+ *  folder (git/checkout's `cacheFor`): `<root>/.git-cache/<host>/<owner>/<name>.git`. */
+export const SANDBOX_CACHE_DIR = ".git-cache";
+
 /** Remove one of a job's working copies: the worktree from its cache (when
  *  the cache still exists), then the directory. Under the cache's lock, so
- *  a checkout of the same repository never interleaves. */
+ *  a checkout of the same repository never interleaves.
+ *
+ *  A cache in the job's own folder (container mode) is the sandbox's to
+ *  write: any folder on the way to it may be a link it left, and its config
+ *  may run anything. So strut runs no git there, and removes only what is
+ *  right in the job's folder: the working copy and the whole cache folder,
+ *  `SANDBOX_CACHE_DIR`. `rm` takes a link there away and never follows it
+ *  (plans/agent-containers.md §2.3, §4). Every cache of the job goes at
+ *  once: the sweep and a delete remove all its working copies. */
 export async function removeJobRepo(shell: ShellCapability, dir: string, cache: string): Promise<void> {
+  const root = dirname(dir);
+  if (cache.startsWith(root + sep)) {
+    await withLock(cache, async () => {
+      await rm(dir, { recursive: true, force: true });
+      await rm(join(root, SANDBOX_CACHE_DIR), { recursive: true, force: true });
+    });
+    return;
+  }
   await withLock(cache, async () => {
     if (existsSync(join(cache, "HEAD"))) {
       const git = (args: string[]) =>

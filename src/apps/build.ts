@@ -25,6 +25,7 @@
  * those paths. Lazy-imported by whoever builds (the publish, `app/build`), as a lib
  * step's SDK is, so the registry build never loads esbuild.
  */
+import { checkJourneys } from "../journeys/files.js";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
@@ -71,6 +72,9 @@ export interface BuildDeps {
   installedApps?: () => Promise<string[]>;
   /** Does a workflow exist? A grant naming one that does not fails the build. */
   workflowExists?: (name: string) => Promise<boolean>;
+  /** Warn when the app has no journeys (`journeys/*.yaml`): an app an agent
+   *  builds or publishes ships with them (plans/app-journeys.md). */
+  expectJourneys?: boolean;
   now?: () => Date;
 }
 
@@ -97,7 +101,7 @@ export interface BuildInfo {
   account?: AppManifest["account"];
   /** The browser features the version's frame is granted beyond every
    *  app's (`app.yaml`'s `permissions:`, manifest.ts `DECLARED_PERMISSIONS`:
-   *  motion, camera, geolocation): a host reads them, with the version's
+   *  motion, camera, geolocation, live-video): a host reads them, with the version's
    *  file token, here and through a peer's read-through, and adds them to
    *  the frame's `allow` before the document loads
    *  (web/src/frame-permissions.ts). Absent: every app's alone. */
@@ -257,9 +261,13 @@ function publicFilesModule(list: readonly string[]): string {
  *  `connect-src data: blob:` lets `fetch` read the files the app imports
  *  (data: URLs) and the blobs the page makes, which loaders like three's need;
  *  neither scheme reaches a host, so the page still sends data nowhere but
- *  through its bridge. */
-export function cspFor(resourceDomains: readonly string[] = []): string {
+ *  through its bridge. A `live-video` app (`connectToResources`) may also
+ *  connect to its declared hosts, `https:` and `wss:`, to join a room there
+ *  (@strut/kit's `<LiveVideo />`): hosts it may already load from, and so
+ *  already send to. */
+export function cspFor(resourceDomains: readonly string[] = [], connectToResources = false): string {
   const extra = resourceDomains.length ? ` ${resourceDomains.join(" ")}` : "";
+  const connect = connectToResources ? resourceDomains.flatMap((d) => [d, d.replace(/^https:/, "wss:")]) : [];
   return [
     "default-src 'none'",
     "script-src 'unsafe-inline' 'wasm-unsafe-eval'",
@@ -267,7 +275,7 @@ export function cspFor(resourceDomains: readonly string[] = []): string {
     `img-src data: blob:${extra}`,
     `font-src data:${extra}`,
     `media-src data: blob:${extra}`,
-    "connect-src data: blob:",
+    `connect-src data: blob:${connect.map((d) => ` ${d}`).join("")}`,
     "frame-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
@@ -512,6 +520,16 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     if (size === undefined) errors.push(`screenshots[${i}]: "${shot.file}" is not a file in the app`);
     else if (size > SCREENSHOT_MAX_BYTES) errors.push(`screenshots[${i}]: "${shot.file}" is ${(size / 1e6).toFixed(1)} MB — a screenshot is at most ${SCREENSHOT_MAX_BYTES / 1024 / 1024} MB`);
   }
+  // Journeys (plans/app-journeys.md): each file reads, its fixtures are
+  // there and the apps it opens exist; none at all is a warning when asked.
+  const installed = deps.installedApps ? new Set(await deps.installedApps()) : undefined;
+  const journeys = await checkJourneys(root, {
+    ...(deps.name ? { self: deps.name } : {}),
+    ...(installed ? { appExists: async (n: string) => installed.has(n) } : {}),
+    ...(deps.expectJourneys ? { expect: true } : {}),
+  });
+  errors.push(...journeys.errors);
+  warnings.push(...journeys.warnings);
   const entryFound = await resolveFile(resolve(root, manifest.entry));
   const entryAbs = entryFound && realIn(root, entryFound);
   if (!entryAbs) errors.push(`entry: "${manifest.entry}" is not a file in the app (its default export is the root component)`);
@@ -776,7 +794,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     return { ok: false, errors: [`styles: ${e instanceof Error ? e.message : String(e)}`], warnings };
   }
 
-  const html = document(manifest.title, cspFor(manifest.csp?.resourceDomains ?? []), css, js);
+  const html = document(manifest.title, cspFor(manifest.csp?.resourceDomains ?? [], !!manifest.permissions?.includes("live-video")), css, js);
   const bytes = Buffer.byteLength(html, "utf8");
   if (bytes > LARGE_DOCUMENT_BYTES) {
     const fromPublic = publicBytes ? `, ${(publicBytes / 1e6).toFixed(1)} MB of it the files of ${PUBLIC_DIR}/ (all of them ship: keep only what the page reads)` : "";

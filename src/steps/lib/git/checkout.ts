@@ -3,11 +3,12 @@ import { mkdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import type { StrutCapabilities } from "../../../capabilities.js";
+import { shellCapability, type StrutCapabilities } from "../../../capabilities.js";
 import { idProblem } from "../../../session-store.js";
-import { holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
+import { refRepository, repoAddress } from "../../../packages/origin.js";
+import { SANDBOX_CACHE_DIR, holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
 import {
-  cachePath,
+  cacheFor,
   cancelSignal,
   commitOf,
   dataDirOf,
@@ -72,7 +73,8 @@ export default defineStep({
     `ref: a branch, tag or commit sha (default: the remote's default branch). ` +
     `workdir: the JOB whose directory keeps the working copy (usually "{{ $job }}") — the next run naming it finds the same path with every edit, untracked and ignored file in place (reused: true), which is how the files follow an agent's \`session\`. ` +
     `Auth: the run's token for the repository's host — the secret that serves it (GITHUB_TOKEN for github.com; a package's provides.git for another host), the person's own first — needed for private repos; it only ever reaches git's child env, for that host alone, never the log or the checkout. ` +
-    `Output: { path, sha, ref, branch, repo, host, url, reused? } — branch is the remote's default branch.\n\n${EXAMPLE}`,
+    `Output: { path, sha, ref, branch, repo, host, url, reused?, package? } — branch is the remote's default branch. ` +
+    `\`package\`: the repository is a package's on this server (opened here as a repo, or installed from it) — a change to that package is made here and committed with package/commit, not in this checkout (the \`Packages\` page).\n\n${EXAMPLE}`,
   input: z.object({
     repo: z.string().min(1).describe("repository URL, e.g. https://github.com/owner/repo — no credentials in the URL"),
     ref: z.string().min(1).optional().describe("branch, tag or commit sha to check out; omit for the remote's default branch"),
@@ -93,13 +95,13 @@ export default defineStep({
     host: z.string(),
     url: z.string(),
     reused: z.boolean().optional(),
+    package: z.object({ name: z.string(), hint: z.string() }).optional(),
   }),
   async run(cfg, ctx: GitCtx) {
     const shell = shellOf(ctx);
     const dataDir = dataDirOf(ctx);
     const r = parseRepo(cfg.repo);
     const access = await gitAccessOf(ctx, r.url);
-    const cacheDir = cachePath(dataDir, r);
     const kept = cfg.workdir;
     if (kept !== undefined) {
       const problem = idProblem(kept);
@@ -112,23 +114,27 @@ export default defineStep({
     const ownRoot = kept === undefined ? await artifacts?.dir(ctx.runId) : undefined;
     const wtRoot = kept !== undefined ? jobRoot(dataDir, kept) : (ownRoot ?? worktreeRoot(dataDir, ctx.runId));
     const wtDir = join(wtRoot, r.name);
+    const cacheDir = cacheFor(ctx, dataDir, wtRoot, r);
 
     if (kept !== undefined) {
       holdJob(ctx, wtRoot, kept);
       // Used now — so the sweep, which runs before this checkout takes its
       // cache's lock (it takes others'), leaves this one alone.
       await touchJob(wtRoot, kept);
-      await sweepJobs(shell, dataDir, jobTtlMs(), { release: releaseWith(ctx.registry, ctx.services) });
+      // Other jobs' folders: strut's own commands, never the run's sandbox (§4).
+      await sweepJobs(ctx.sandbox ? shellCapability() : shell, dataDir, jobTtlMs(), { release: releaseWith(ctx.registry, ctx.services) });
     } else {
       // Cleanup is registered BEFORE anything is created, so a checkout that
       // fails halfway (or is cancelled mid-clone) still leaves no worktree.
       ctx.onRunEnd?.(async () => {
         await withLock(cacheDir, async () => {
-          if (existsSync(join(cacheDir, "HEAD"))) {
+          // A cache of the run's own (container mode) goes with it: no git.
+          if (!ctx.sandbox && existsSync(join(cacheDir, "HEAD"))) {
             await git(shell, ["worktree", "remove", "--force", "--force", wtDir], { cwd: cacheDir, timeoutMs: 60_000 });
             await git(shell, ["worktree", "prune"], { cwd: cacheDir, timeoutMs: 60_000 });
           }
           await rm(wtDir, { recursive: true, force: true });
+          if (ctx.sandbox) await rm(join(wtRoot, SANDBOX_CACHE_DIR), { recursive: true, force: true });
           // The fallback root is this step's own; the artifact dir is the run's.
           if (ownRoot === undefined) await rmdir(wtRoot).catch(() => {}); // only when this was the run's last working copy
         });
@@ -136,10 +142,13 @@ export default defineStep({
     }
 
     const cancel = cancelSignal(ctx);
+    // A hint, never a refusal: a change only the repository holds (CI, a
+    // README) is still made in a checkout.
+    const pkg = await packageOfRepo(ctx, r.url);
     try {
-      return await withLock(cacheDir, async () => {
+      const out = await withLock(cacheDir, async () => {
         const o = { ...access, timeoutMs: cfg.timeoutMs, signal: cancel.signal };
-        await fetchCache(shell, cacheDir, r.url, o);
+        await fetchCache(shell, cacheDir, r.url, o, ctx.sandbox ? wtRoot : undefined);
         await ctx.control?.checkpoint();
 
         const branch = await remoteDefaultBranch(shell, cacheDir, o);
@@ -174,6 +183,7 @@ export default defineStep({
         await touchJob(wtRoot, kept, { dir: wtDir, cache: cacheDir, ref });
         return { path: wtDir, sha, ref, ...where, reused: false };
       });
+      return pkg ? { ...out, package: pkg } : out;
     } finally {
       cancel.stop();
     }
@@ -186,3 +196,23 @@ export default defineStep({
     await reholdJob(ctx, jobRoot(dataDirOf(ctx), cfg.workdir), cfg.workdir);
   },
 });
+
+/** The package on this server whose repository `url` is — opened here as a
+ *  repo, or installed from it — with what to do instead of editing it in a
+ *  checkout. None when it is no package's, or the server says nothing. */
+async function packageOfRepo(ctx: GitCtx, url: string): Promise<{ name: string; hint: string } | undefined> {
+  const list = (ctx.services as Partial<StrutCapabilities> | undefined)?.packages?.list;
+  if (!list) return undefined;
+  // A followed package's repository gets no hint: a change to it IS a code
+  // change there (the Packages page).
+  const same = (other: string | undefined) => !!other && refRepository(other).toLowerCase() === repoAddress(url).toLowerCase();
+  const found = (await list().catch(() => [])).find((p) => same(p.repo) || (!!p.source?.startsWith("git+") && same(p.source)));
+  if (!found) return undefined;
+  return {
+    name: found.package,
+    hint: found.repo
+      ? `This repository is opened on this server as the package ${found.package}: change its workflows, steps, apps and pages HERE, on the server, and commit them with package/commit — not in this checkout (the Packages page).`
+      : `The package ${found.package} is installed on this server from this repository: change it HERE, on the server, not in this checkout; to send the change to git, move it to a repo first (package/move-to-repo; the Packages page).`,
+  };
+}
+

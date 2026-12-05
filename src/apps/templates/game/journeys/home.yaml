@@ -1,0 +1,12 @@
+# A JOURNEY (the App Concept page's Journeys section): what a person can do
+# with this app, as the steps they take. app/journey plays it on a throwaway
+# copy of strut; app/build checks it. A canvas has no words to read, so the
+# game's state is read from `window.__debug` (`expect: { debug }`).
+# `open: .` is this app, whatever it is named.
+claim: A player opens the game and starts a round
+viewport: desktop
+steps:
+  - open: .
+  - expect: { text: [Coin rush, Start] }
+  - tap: Start
+  - expect: { debug: { phase: playing } }

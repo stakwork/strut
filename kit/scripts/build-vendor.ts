@@ -214,18 +214,19 @@ const BUILD_OPTIONS = {
   logLevel: "silent",
 } satisfies BuildOptions;
 
+/** Empties `dir`, making it if it isn't there. Never removes it: it can be a
+ *  mount point (a pod started from an image holds its git-ignored folders in
+ *  memory, each mounted back where it was), and removing one fails with
+ *  EBUSY. */
+function emptyDir(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true, force: true });
+}
+
 /** Build everything into `outdir` (default `kit/vendor/`). `minify` is the
  *  stylesheets'; the modules are frozen as shipped and minified per app. */
 export async function buildVendor({ outdir = vendorDir, minify = true }: { outdir?: string; minify?: boolean } = {}): Promise<VendorBuild> {
-  try {
-    rmSync(outdir, { recursive: true, force: true });
-  } catch {
-    // When `outdir` is a mount point (e.g. tmpfs in a pod), empty its entries instead.
-    if (existsSync(outdir)) {
-      for (const entry of readdirSync(outdir)) rmSync(join(outdir, entry), { recursive: true, force: true });
-    }
-  }
-  mkdirSync(outdir, { recursive: true });
+  emptyDir(outdir);
   const all = entries();
   const js = all.filter((e) => e.kind === "js");
   const css = all.filter((e) => e.kind === "css");

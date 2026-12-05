@@ -1467,6 +1467,20 @@ person's authority over the tools its grants name.
   cross-origin frame. Hive and Peel frame apps too; until they copy the
   frame's attributes and read `permissions` from build.json, an app shown
   there gets no more than microphone and clipboard.
+- **Live video only when the version declares `live-video`.** The page
+  joins the room itself (`<LiveVideo />`, @strut/kit, `livekit-client`):
+  for such a version the build adds its `csp.resourceDomains` to
+  `connect-src`, as `https://` and `wss://` (`cspFor`), so the page may
+  connect to the hosts it may already load from, and so already send to —
+  no new place for its words to go (the build refuses `live-video` with
+  none declared; the room's URL and token come from the app's workflow).
+  WebRTC itself runs in the sandboxed frame in every engine (app-channels.md
+  item 0); only LiveKit's signaling socket needed the CSP. `live-video`
+  adds nothing to the frame's `allow`. A stranger's page (`from=`) stays
+  closed: its host writes `APP_CSP` ahead of the document. Video only: no
+  audio is played. (First built as a host-drawn overlay over the frame,
+  2026-12-04; moved into the page 2026-12-05, deleting the
+  `strut/live-video/*` methods, since the CSP was the only wall.)
 - **The document's own CSP**, which a host may only tighten:
 
   ```

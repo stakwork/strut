@@ -15,7 +15,7 @@ import {
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useOpenTasks, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
+  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
 } from "./hooks.js";
 import { PAGE_CONTEXT, appLink, shareLink } from "./links.js";
 
@@ -1089,6 +1089,74 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     await act(async () => { await sleep(30); });
     assert.deepEqual(calls.filter((c) => c.type === "task/next").map((c) => c.config), [{ type: "errand", task: "t2" }, { type: "errand", task: "t1" }]);
     assert.equal(h.result().t.task, null);
+    await h.unmount();
+  });
+
+  it("useKept lists the type's kept tasks, starts one, saves files to it as they go, and hands it in; useKeptTask shows a save with no second read", async () => {
+    const END = 8_640_000_000_000_000;
+    const file = (name: string) => ({ name, mediaType: "image/jpeg", size: 3, path: `tasks/t1/${name}` });
+    let files = [file("p1.jpg")];
+    let handedIn = false;
+    const item = () => ({ lease: "k1", type: "scan", taken: 1, status: handedIn ? "submitted" : "open", kept: { count: files.length, first: files[0], files } });
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.history]: (c) => ({ items: c.config?.lease ? [item()] : [item(), { lease: "x1", type: "other", taken: 2, status: "open", kept: { count: 0 } }, { lease: "y1", type: "scan", taken: 3, status: "submitted" }] }),
+      [TASK_STEPS.next]: () => ({ ...TASK, lease: "k2", type: "scan", expires: END, kept: true, saved: { files: [] } }),
+      [TASK_STEPS.save]: (c) => {
+        const add = (c.config?.add as Array<{ name: string; at?: number }> | undefined) ?? [];
+        const gone = new Set((c.config?.remove as string[] | undefined) ?? []);
+        files = files.filter((f) => !gone.has(f.path));
+        for (const a of add) files.splice(a.at ?? files.length, 0, file(a.name));
+        return { ok: true, files, ...(c.config?.answer ? { answer: c.config.answer } : {}) };
+      },
+      [TASK_STEPS.submit]: () => ((handedIn = true), { ok: true }),
+      [TASK_STEPS.skip]: () => ({ ok: true }),
+    });
+    const h = await renderHook(() => ({ kept: useKept("scan"), one: useKeptTask("k1") }), { client });
+    await until(() => !h.result().kept.loading && h.result().one.data !== undefined, "the list and the task");
+    assert.deepEqual(h.result().kept.items.map((i) => i.lease), ["k1"], "this type's kept tasks alone");
+    assert.deepEqual(calls.find((c) => c.type === "task/history" && !c.config?.lease)?.config, { kept: true });
+    assert.deepEqual(h.result().one.data, { files: [file("p1.jpg")] });
+
+    // A new one: asked for by type, nothing waited for.
+    let started: { lease: string; kept?: true } | undefined;
+    await act(async () => { started = await h.result().kept.start(); });
+    assert.equal(started?.lease, "k2");
+    assert.deepEqual(calls.find((c) => c.type === "task/next")?.config, { type: "scan" });
+
+    // A page added, a retake put in the first one's place, the answer so far.
+    const reads = calls.filter((c) => c.type === "task/history" && c.config?.lease).length;
+    await act(async () => {
+      await h.result().kept.save("k1", { add: [new File([new Uint8Array([1, 2, 3])], "p2.jpg", { type: "image/jpeg" })] });
+      await h.result().kept.save("k1", { remove: ["tasks/t1/p1.jpg"], add: [{ file: new File([new Uint8Array([4])], "p1b.jpg", { type: "image/jpeg" }), at: 0 }], answer: { title: "On Scanning" } });
+    });
+    const saves = calls.filter((c) => c.type === "task/save").map((c) => c.config);
+    assert.deepEqual(saves[0], { lease: "k1", add: [{ name: "p2.jpg", mediaType: "image/jpeg", data: "AQID" }] });
+    assert.deepEqual(saves[1], { lease: "k1", answer: { title: "On Scanning" }, add: [{ name: "p1b.jpg", mediaType: "image/jpeg", data: "BA==", at: 0 }], remove: ["tasks/t1/p1.jpg"] });
+    await until(() => h.result().one.data?.files.length === 2 && h.result().one.data?.answer !== undefined, "the save shown");
+    assert.deepEqual(h.result().one.data, { answer: { title: "On Scanning" }, files: [file("p1b.jpg"), file("p2.jpg")] });
+    assert.equal(calls.filter((c) => c.type === "task/history" && c.config?.lease).length, reads, "what a save answers is shown as it is: no second read of the task");
+    assert.deepEqual(h.result().kept.items[0]!.kept, { count: 2, first: file("p1b.jpg"), answer: { title: "On Scanning" }, files: [file("p1b.jpg"), file("p2.jpg")] }, "and on the list");
+    assert.equal(calls.filter((c) => c.type === "task/history" && !c.config?.lease).length, 2, "the list was read at the start and after starting one: never for a save");
+
+    // Handed in with what was saved; the list is read again.
+    await act(async () => { await h.result().kept.submit("k1"); });
+    assert.deepEqual(calls.find((c) => c.type === "task/submit")?.config, { lease: "k1" });
+    await until(() => h.result().kept.items[0]?.status === "submitted", "the list read again");
+    await act(async () => { await h.result().kept.discard("k2"); });
+    assert.deepEqual(calls.find((c) => c.type === "task/skip")?.config, { lease: "k2" });
+    await h.unmount();
+  });
+
+  it("useTask keeps a kept task in hand: its end of time is no timer", async () => {
+    let nexts = 0;
+    const { client, calls } = fakeClient({
+      [TASK_STEPS.next]: () => (nexts++ === 0 ? { ...TASK, lease: "k1", expires: 8_640_000_000_000_000, kept: true, saved: { files: [] } } : new Promise(() => {})),
+    });
+    const h = await renderHook(() => useTask("scan"), { client });
+    await until(() => h.result().task?.lease === "k1", "the kept task");
+    await act(async () => { await sleep(60); });
+    assert.equal(h.result().task?.lease, "k1", "still in hand");
+    assert.equal(calls.filter((c) => c.type === "task/next").length, 1, "never asked for again");
     await h.unmount();
   });
 

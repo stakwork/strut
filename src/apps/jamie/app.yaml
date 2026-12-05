@@ -20,11 +20,13 @@ grants:
     - account/links
     - account/unlink
     - llm/models
+    - acp/agents
     - graph/find
     - job/get
     - job/updates
     - job/verify
     - job/evidence
+    - app/claims
     - proposal/get
     - proposal/decide
     - sheets/get-values

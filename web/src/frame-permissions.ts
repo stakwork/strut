@@ -38,6 +38,9 @@ export const FRAME_GRANTS: Readonly<Record<string, readonly string[]>> = {
   motion: ["accelerometer", "gyroscope"],
   camera: ["camera"],
   geolocation: ["geolocation"],
+  // Not a frame attribute: the page joins its room itself, its document's
+  // CSP letting it connect to its declared hosts (src/apps/build.ts `cspFor`).
+  "live-video": [],
   // Every app's already: accepted, and add nothing.
   fullscreen: [],
   "pointer-lock": [],

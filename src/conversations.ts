@@ -216,6 +216,12 @@ export interface ConversationRecord {
    *  sends (createStrut's launcher), so the prompt cache holds. Absent: its
    *  first turn chose none, and each launch's own knob stands. */
   reasoning?: ConversationEffort;
+  /** Its CODING AGENT: the `input.agent` its first turn launched with
+   *  (plans/agent-containers.md §9.1). Fixed from then on: every later turn
+   *  and wake of it runs on this agent, whatever its launch sends
+   *  (createStrut's launcher), since another agent cannot continue the
+   *  agent's own thread. Absent: its first turn named none. */
+  agent?: string;
 }
 
 /** One person's row for a conversation: the record's facts and their own
@@ -238,10 +244,11 @@ export interface ConversationEntry {
   /** Who took its first turn. In an admin's Everyone, for a row from before
    *  it was kept, the actor its id is under. */
   startedBy?: string;
-  /** The record's `about`, `from` and `reasoning`. */
+  /** The record's `about`, `from`, `reasoning` and `agent`. */
   about?: string;
   from?: string;
   reasoning?: ConversationEffort;
+  agent?: string;
 }
 
 /** A row of `conversation/list`. */
@@ -357,6 +364,49 @@ export interface ConversationTurn {
   error?: string;
   proposals: ProposalBrief[];
   jobs: TurnJob[];
+  /** What the turn's run took, once it settled (`turnDetails`). */
+  details?: TurnDetails;
+}
+
+/** What a settled turn's run took, read off its summary and log: what a
+ *  person sees behind a turn when they ask for its details. */
+export interface TurnDetails {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  /** The model and effort its agent ran on, as resolved at its start (a
+   *  turn on the default model names the model it got). */
+  model?: string;
+  reasoning?: string;
+  modelCalls?: number;
+  tokens?: number;
+  /** Dollars. */
+  cost?: number;
+  /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
+  tools?: Record<string, number>;
+}
+
+/** A settled run's details (`TurnDetails`): its timing and spend from the
+ *  summary, the model and effort from its first agent step's config. */
+export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): TurnDetails {
+  const agent = objectOf(events.find((e) => e.type === "step.start" && e.stepType === "agent")?.["input"]);
+  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+  const model = text(agent?.["model"]);
+  const reasoning = text(agent?.["reasoning"]);
+  const tools: Record<string, number> = {};
+  for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
+    if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
+  }
+  const spent = summary.totals;
+  return {
+    startedAt: summary.startedAt,
+    finishedAt: summary.finishedAt,
+    durationMs: summary.durationMs,
+    ...(model ? { model } : {}),
+    ...(reasoning ? { reasoning } : {}),
+    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, cost: spent.cost } : {}),
+    ...(Object.keys(tools).length ? { tools } : {}),
+  };
 }
 
 export interface ConversationView {
@@ -482,10 +532,15 @@ export interface Conversations extends ConversationsCapability {
       /** The launch's `params.reasoning`: the conversation's effort when
        *  this is its first turn (`ConversationRecord.reasoning`). */
       reasoning?: unknown;
+      /** The launch's `input.agent`: the conversation's agent when this is
+       *  its first turn (`ConversationRecord.agent`). */
+      agent?: unknown;
     },
-  ): Promise<ConversationEffort | undefined>;
+  ): Promise<Pick<ConversationRecord, "reasoning" | "agent">>;
   /** …and ended. */
   ended(id: string, runId: string, status: string): Promise<void>;
+  /** A live turn's state changed (e.g. cancelling): bump rev so `wait` wakes. */
+  touch(id: string): Promise<void>;
   /** The record on file, or null: never built here, so a session that is
    *  no conversation costs a file read (the graph projection's reader). */
   record(id: string): Promise<ConversationRecord | null>;
@@ -556,6 +611,7 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.about ? { about: rec.about } : {}),
     ...(rec.from ? { from: rec.from } : {}),
     ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
+    ...(rec.agent ? { agent: rec.agent } : {}),
   };
 }
 
@@ -884,7 +940,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
   const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => {
     const out: Delivery[] = [];
     for (const w of [mark, ...(mark.also ?? [])]) {
-      if (w.peer) continue;
+      // A decision delivered nothing new: its card is in the thread.
+      if (w.peer || w.proposal || !w.job) continue;
       const rec = await readJobRecord(jobRoot(deps.dataDir, w.job)).catch(() => null);
       const workflow = rec?.runs?.find((r) => r.runId === w.runId)?.workflow;
       if (!workflow) continue;
@@ -934,6 +991,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       ...(artifacts?.length ? { artifacts } : {}),
       ...(error ? { error } : {}),
       jobs: turnJobs(events),
+      // A parked run's summary is not its end.
+      ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
     };
     if (ended) {
       if (settled.size >= TURN_CACHE_MAX) settled.delete(settled.keys().next().value!);
@@ -974,6 +1033,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           // Chosen by its first turn, never after.
           const effort = next.turns.length ? undefined : conversationEffort(t.reasoning);
           if (effort) next.reasoning = effort;
+          const agent = !next.turns.length && typeof t.agent === "string" ? t.agent.trim() : "";
+          if (agent) next.agent = agent;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
           next.updatedAt = now;
           if (!next.title && !next.renamed && !t.wake) next.title = titleOf(t.prompt);
@@ -983,7 +1044,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         // Who wrote it has read it; the reply is what is new to them.
         () => (t.wake ? [] : [by ?? ""]),
       );
-      return rec?.reasoning;
+      return { ...(rec?.reasoning ? { reasoning: rec.reasoning } : {}), ...(rec?.agent ? { agent: rec.agent } : {}) };
     },
 
     async ended(id, runId, status) {
@@ -1000,6 +1061,10 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         rec.jobs = withJobs(rec.jobs ?? [], [jobs]);
         return rec;
       });
+    },
+
+    async touch(id) {
+      await mutate(id, (rec) => (rec ? rec : false));
     },
 
     record: conversationRecords(deps.dataDir).record,

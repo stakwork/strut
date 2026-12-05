@@ -23,7 +23,7 @@ export default defineStep({
     type: z.string().min(1).optional().describe("One task type, drawn by this app; every pick type the worker may take here when left out."),
   }),
   output: z.object({
-    tasks: z.array(z.object({ task: z.string(), type: z.string(), show: z.unknown(), payMsat: z.number() })),
+    tasks: z.array(z.object({ task: z.string(), type: z.string(), show: z.unknown(), payMsat: z.number(), payUnit: z.union([z.string(), z.record(z.string(), z.string())]).optional() })),
     more: z.literal(true).optional(),
   }),
   async run(cfg, ctx?: StepContext) {

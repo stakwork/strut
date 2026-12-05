@@ -397,3 +397,77 @@ export function CreateRepo(props: { pkg: string; request: () => Omit<api.Publish
     </div>
   );
 }
+
+/** MOVE TO A REPO, on an installed package's row (src/packages/repos.ts
+ *  `adopt`): pick one of the person's GitHub forks of the repository it was
+ *  installed from, or name a repository — the package's own, a fork, or an
+ *  empty one. Opened in place, nothing uninstalled: what was edited here is
+ *  the repo's pending edit, and the first Commit (under Repos) pushes it. */
+export function MoveToRepo(props: { pkg: api.InstalledPackage; onMoved?: () => void }) {
+  const p = props.pkg;
+  const edited = p.items.filter((i) => i.modified);
+  const from = p.source?.ref.startsWith("git+") ? p.source.ref : undefined;
+  const [open, setOpen] = useState(false);
+  const [forks, setForks] = useState<api.RepoFork[] | null>(null);
+  const [url, setUrl] = useState("");
+  const [path, setPath] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [moved, setMoved] = useState<(api.RepoInfo & { seeded: boolean }) | null>(null);
+  useEffect(() => {
+    if (!open || forks !== null) return;
+    if (!from) return setForks([]);
+    api.listRepoForks(from).then(setForks, () => setForks([]));
+  }, [open]);
+  const move = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setMoved(await api.moveToRepo({ package: p.package, url: url.trim(), ...(path ? { path } : {}) }));
+      props.onMoved?.();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (moved) {
+    return (
+      <div class="auto-hint">
+        Moved to {moved.url}{moved.seeded ? " (its first commit is the package as installed)" : ""}.{" "}
+        {moved.forked.length + moved.added.length ? `${moved.forked.length + moved.added.length} edit${moved.forked.length + moved.added.length === 1 ? "" : "s"} made here wait for a Commit, under Repos.` : "Nothing edited here to commit."}
+      </div>
+    );
+  }
+  return (
+    <div class="move-to-repo">
+      <button class={`btn btn-sm${open ? " btn-primary" : ""}`} onClick={() => setOpen(!open)}
+        title="Keep this package in a git repository: it is opened here in place, and what was edited here goes in its first Commit">
+        Move to a repo…
+      </button>
+      {open && (
+        <div class="move-to-repo-form">
+          <div class="auto-hint">
+            {edited.length
+              ? `Opened there in place, nothing uninstalled. Its edits here (${edited.map((i) => i.name.slice(p.package.length + 1)).join(", ")}) are kept as the repo's pending edits: Commit pushes them, under Repos. `
+              : "Opened there in place, nothing uninstalled: what is edited here from then on is committed from Repos. "}
+            The repository must hold the package as installed here (its own, or your fork of it), or be empty.
+          </div>
+          {forks === null && from && <div class="auto-hint">Looking for your forks…</div>}
+          {forks?.map((f) => (
+            <label class="move-to-repo-fork" key={f.url}>
+              <input type="radio" name={`move-${p.package}`} checked={url === f.url} onChange={() => { setUrl(f.url); setPath(f.path); }} />
+              <span>Your fork {f.name}</span>
+            </label>
+          ))}
+          <input class="input" placeholder="https://github.com/you/repo — your fork, or an empty repository" value={url}
+            onInput={(e) => { setUrl((e.target as HTMLInputElement).value); setPath(undefined); }} />
+          <div class="repo-actions">
+            <button class="btn btn-primary btn-sm" disabled={busy || !url.trim()} onClick={() => void move()}>{busy ? "Moving…" : "Move to this repo"}</button>
+          </div>
+          {error && <div class="auto-error">{error}</div>}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -47,8 +47,8 @@ const NO_PAYOUT = { on: false, why: "no_address", minMsat: 1_000_000, dayLeftMsa
  *  (plans/browser-workers.md): their host asks where a withdrawal goes, and
  *  payouts are off here until an admin turns them on. */
 const BROWSER_PAYOUT = { on: false, why: "off", to: "lightning", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 };
-/** XP with nothing earned (plans/worker-progress.md): Level 0, Level 1 at 1k sats. */
-const NO_XP = { sats: 0, level: 0, fromSats: 0, toSats: 1_000 };
+/** XP with nothing earned (plans/worker-progress.md): Level 1, Level 2 at 1k sats. */
+const NO_XP = { sats: 0, level: 1, fromSats: 0, toSats: 1_000 };
 const MATCH = {
   type: "object",
   properties: { same: { type: "boolean" }, note: { type: "string", maxLength: 200 } },
@@ -161,6 +161,23 @@ steps:
     config:
       files: "{{ photo.attachments }}"
       read: "{{ read.result }}"
+`;
+
+/** A dissertation scanned a page at a time (docs/tasks.md "Kept tasks"): the
+ *  whole of it is one answer, its pages the answer's files, in order. */
+const THESIS = `name: thesis
+steps:
+  - id: ask
+    type: human
+    config:
+      task: thesis-scan
+      show:
+        ask: Scan a dissertation, a page at a time
+  - id: done
+    type: pack
+    config:
+      title: "{{ ask.answer.title }}"
+      files: "{{ ask.attachments }}"
 `;
 
 /** A paid type's workflow (plans/human-steps.md §8.1). */
@@ -510,7 +527,7 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
       const me = (await call(worker.token, "task/me")).result as { balance: { totalMsat: number; heldMsat: number; withdrawableMsat: number; nextReleaseAt?: number } };
       assert.deepEqual([me.balance.totalMsat, me.balance.heldMsat, me.balance.withdrawableMsat], [21_000, 21_000, 0], "held");
       assert.ok(me.balance.nextReleaseAt! > Date.now() + HOUR - 60_000);
-      assert.deepEqual((me as { xp?: unknown }).xp, { sats: 21, level: 0, fromSats: 0, toSats: 1_000 }, "a held earning is XP already");
+      assert.deepEqual((me as { xp?: unknown }).xp, { sats: 21, level: 1, fromSats: 0, toSats: 1_000 }, "a held earning is XP already");
 
       // Staff see it: the worker's balance and the answer's pay.
       const workers = (await (await staff("GET", "/tasks/workers")).json()) as { workers: Array<{ actor: string; balance: { totalMsat: number } }> };
@@ -807,6 +824,81 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     const last = (await call(w.token, "task/next", { task: ids[0] }, otherIdentity)).result as { lease: string };
     assert.deepEqual(await call(w.token, "task/submit", { lease: last.lease, answer: { same: true } }, otherIdentity), { result: { ok: true } });
     assert.deepEqual(await call(w.token, "task/list", {}, otherIdentity), { result: { tasks: [] } });
+  });
+
+  it("a kept type through the door (docs/tasks.md \"Kept tasks\"): a browser's page starts one, saves pages to it, hands it in, and fixes it when it is sent back", async () => {
+    await strut.workspace.publishWorkflowByContent("thesis", THESIS);
+    const put = await staff("PUT", "/tasks/types/thesis-scan", {
+      app: "other",
+      answer: { type: "object", properties: { title: { type: "string" } }, required: ["title"] },
+      standing: { workflow: "thesis" },
+      keep: true,
+      attachments: { max: 300, min: 1, types: ["image/*"] },
+      paySats: 10,
+      payPer: "file",
+      payOn: "ok",
+    });
+    assert.equal(put.status, 200, await put.clone().text());
+    const type = ((await put.json()) as { type: { keep?: boolean; payPer?: string; attachments?: { max: number } } }).type;
+    assert.deepEqual([type.keep, type.payPer, type.attachments?.max], [true, "file", 300]);
+    const photo = (size: number, name = "image.jpg") => ({ name, mediaType: "image/jpeg", data: Buffer.from(jpeg(size)).toString("base64") });
+    interface Kept { lease: string; kept?: true; payMsat: number; payPer?: string; from?: string; saved?: { answer?: unknown; files: Array<{ name: string; path: string; size: number }> } }
+    const done = async (lease: string) => {
+      const task = (await strut.tasks.capability.list({ type: "thesis-scan", limit: 100 })).find((t) => t.leases.some((l) => l.id === lease))!;
+      const deadline = Date.now() + 8000;
+      for (;;) {
+        const s = await strut.store.getRunSummary("thesis", task.runId);
+        if (s?.status === "success") return { task, output: s.output as { title: string; files: Array<{ name: string; size: number }> } };
+        if (Date.now() > deadline) throw new Error(`thesis ${task.runId} did not finish (last: ${JSON.stringify(s?.status)})`);
+        await sleep(10);
+      }
+    };
+
+    // Anyone with a browser: no grant, no invite. Two people at once, each their own.
+    const [w, other] = await Promise.all([signIn(), signIn()]);
+    const got = (await call(w.token, "task/next", { type: "thesis-scan" }, otherIdentity)).result as Kept;
+    assert.deepEqual([got.kept, got.payMsat, got.payPer, got.saved], [true, 10_000, "file", { files: [] }]);
+    const theirs = (await call(other.token, "task/next", { type: "thesis-scan" }, otherIdentity)).result as Kept;
+    assert.notEqual(theirs.lease, got.lease);
+    assert.match((await call(w.token, "task/save", { lease: got.lease, add: [photo(900)] })).error ?? "", /not granted/, "an app whose grants do not name it");
+    assert.match((await call(other.token, "task/save", { lease: got.lease, add: [photo(900)] }, otherIdentity)).error ?? "", /^no_lease: /);
+
+    // Page by page; a save sent again adds nothing.
+    await call(w.token, "task/save", { lease: got.lease, add: [photo(2000)] }, otherIdentity);
+    const two = (await call(w.token, "task/save", { lease: got.lease, add: [photo(2100)], answer: { title: "On Scanning" } }, otherIdentity)).result as { files: Array<{ path: string; size: number }>; answer: unknown };
+    assert.deepEqual([two.files.map((f) => f.size), two.answer], [[2000, 2100], { title: "On Scanning" }]);
+    assert.equal(((await call(w.token, "task/save", { lease: got.lease, add: [photo(2100)] }, otherIdentity)).result as { files: unknown[] }).files.length, 2);
+    const read = (await call(w.token, "task/file", { lease: got.lease, path: two.files[1]!.path }, otherIdentity)).result as { bytes: number };
+    assert.equal(read.bytes, 2100);
+    assert.deepEqual(await strut.store.listRuns("thesis"), [], "no run until it is handed in");
+
+    // Handed in: one run, with every page.
+    assert.deepEqual(await call(w.token, "task/submit", { lease: got.lease }, otherIdentity), { result: { ok: true } });
+    const first = await done(got.lease);
+    assert.deepEqual([first.output.title, first.output.files.map((f) => f.size)], ["On Scanning", [2000, 2100]]);
+    const me = (await call(w.token, "task/me", {}, otherIdentity)).result as { pendingMsat?: number; holding?: unknown };
+    assert.deepEqual([me.pendingMsat, me.holding], [20_000, undefined]);
+
+    // Sent back: the worker reads why, and fixes it in a task started from it.
+    const sent = await staff("PUT", `/tasks/${first.task.id}/review`, { verdict: "rejected", why: "Page 1 is cut off" });
+    assert.equal(sent.status, 200, await sent.clone().text());
+    const list = (await call(w.token, "task/history", { kept: true }, otherIdentity)).result as { items: Array<{ lease: string; status: string; review?: { verdict: string; why?: string }; kept?: { count: number; files?: unknown } }> };
+    assert.deepEqual(list.items.map((i) => [i.lease, i.status, i.review?.verdict, i.review?.why, i.kept?.count, i.kept?.files]), [[got.lease, "submitted", "rejected", "Page 1 is cut off", 2, undefined]]);
+    const fix = (await call(w.token, "task/next", { from: got.lease }, otherIdentity)).result as Kept;
+    assert.deepEqual([fix.from, fix.saved?.answer, fix.saved?.files.map((f) => f.size)], [got.lease, { title: "On Scanning" }, [2000, 2100]]);
+    const retaken = (await call(w.token, "task/save", { lease: fix.lease, remove: [fix.saved!.files[0]!.path], add: [{ ...photo(2050), at: 0 }] }, otherIdentity)).result as { files: Array<{ size: number }> };
+    assert.deepEqual(retaken.files.map((f) => f.size), [2050, 2100]);
+    const one = (await call(w.token, "task/history", { lease: fix.lease }, otherIdentity)).result as { items: Array<{ kept?: { files?: Array<{ size: number }>; from?: string } }> };
+    assert.deepEqual([one.items[0]!.kept?.from, one.items[0]!.kept?.files?.map((f) => f.size)], [got.lease, [2050, 2100]]);
+    assert.deepEqual(await call(w.token, "task/submit", { lease: fix.lease }, otherIdentity), { result: { ok: true } });
+    const second = await done(fix.lease);
+    assert.notEqual(second.task.runId, first.task.runId);
+    assert.deepEqual(second.output.files.map((f) => f.size), [2050, 2100]);
+    assert.equal((await staff("PUT", `/tasks/${second.task.id}/review`, { verdict: "ok" })).status, 200);
+    const paid = (await call(w.token, "task/me", {}, otherIdentity)).result as { balance: { totalMsat: number }; pendingMsat?: number };
+    assert.deepEqual([paid.balance.totalMsat, paid.pendingMsat], [20_000, undefined], "ten sats a page, for the one that was marked ok");
+    // The other worker's is still theirs, untouched; let go of, it is gone.
+    assert.deepEqual(await call(other.token, "task/skip", { lease: theirs.lease }, otherIdentity), { result: { ok: true } });
   });
 
   it("group submission end to end: task/group-submit, task/group-status, and onGroupSubmit detached hook", async () => {

@@ -146,7 +146,7 @@ export function useStrutImages(): ImageClient {
   return useContext(ImagesContext);
 }
 
-/** The live video client of the nearest `StrutProvider` — what `<LiveVideo />` is over. */
+/** The live video client of the nearest `StrutProvider` — what `<HostLiveVideo />` is over. */
 export function useStrutLiveVideo(): LiveVideoClient {
   return useContext(LiveVideoContext);
 }

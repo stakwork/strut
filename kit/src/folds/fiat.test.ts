@@ -20,10 +20,12 @@ describe("fiat", () => {
     assert.equal(fiatText(12.5, "nope", "en-US"), "$12.50");
   });
 
-  it("satsWithFiat puts the fiat beside the sats, or leaves it off", () => {
+  it("satsWithFiat puts the fiat beside the sats, or leaves it off, with optional unit", () => {
     const en = formats("en-US");
     assert.equal(satsWithFiat(50_000, rate, en), "50 sats (≈ $0.03)");
     assert.equal(satsWithFiat(50_000, undefined, en), "50 sats");
     assert.equal(satsWithFiat(50_000, rate, en, "JPY"), "50 sats");
+    assert.equal(satsWithFiat(50_000, rate, en, undefined, "page"), "50 sats / page (≈ $0.03)");
+    assert.equal(satsWithFiat(50_000, undefined, en, undefined, "answer"), "50 sats / answer");
   });
 });

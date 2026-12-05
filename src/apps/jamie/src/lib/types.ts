@@ -29,6 +29,9 @@ export interface ConversationListItem {
   /** Its effort (`params.reasoning`), chosen by its first message: absent
    *  on one from before efforts, which runs at medium. */
   reasoning?: string;
+  /** Its coding agent (`input.agent`), chosen by its first message: every
+   *  turn of it runs on that one. Absent: strut's own agent. */
+  agent?: string;
 }
 
 /** An account on another medium linked to the viewer (`account/links`). */
@@ -90,11 +93,17 @@ export interface TurnJob {
   workflow?: string;
 }
 
-export interface WakeMark {
-  job: string;
+/** What a wake turn woke on: a job's run, or a decided proposal (`proposal`,
+ *  its id; `job` the job that proposed it, if one did). Jobs come first. */
+export interface WakeOn {
+  job?: string;
   runId: string;
   peer?: string;
-  also?: Array<{ job: string; runId: string; peer?: string }>;
+  proposal?: string;
+}
+
+export interface WakeMark extends WakeOn {
+  also?: WakeOn[];
 }
 
 export interface CardField {
@@ -194,6 +203,23 @@ export interface ConversationTurn {
   error?: string;
   proposals: ProposalBrief[];
   jobs: TurnJob[];
+  /** What the turn's run took, once it settled. */
+  details?: TurnDetails;
+}
+
+/** strut's `TurnDetails`: shown under a turn when details are on. */
+export interface TurnDetails {
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  model?: string;
+  reasoning?: string;
+  modelCalls?: number;
+  tokens?: number;
+  /** Dollars. */
+  cost?: number;
+  /** Calls per tool. */
+  tools?: Record<string, number>;
 }
 
 /** `conversation/get`. */
@@ -233,7 +259,25 @@ export interface JobView {
   artifacts?: Array<ArtifactRef & { runId?: string }>;
   text?: string;
   claims?: LedgerClaim[] | null;
+  /** What the job keeps alive beyond a run (a pod), as its tool wrote it. */
+  holds?: JobHold[];
   urls?: Record<string, string>;
+}
+
+/** One of a job's holds (src/jobs.ts `JobHold`), the fields the card reads. */
+export interface JobHold {
+  /** The resource's own id (a pod id). */
+  id: string;
+  /** What it is, in the tool's words ("pod"). */
+  kind: string;
+  /** When the hold was last written. */
+  since?: string;
+  /** The tool's note: a pod's is its workspace's name. */
+  note?: string;
+  /** Its address, once it has one. */
+  url?: string;
+  /** More addresses on it, by name (`{ admin: "https://…" }`). */
+  links?: Record<string, string>;
 }
 
 /** `run/get`: a run's summary. */
@@ -247,6 +291,11 @@ export interface RunSummary {
   artifacts?: ArtifactRef[];
   job?: string;
   title?: string;
+}
+
+/** `acp/agents`: the coding agents a turn can run on here. */
+export interface AgentList {
+  agents: Array<{ name: string; title: string; available: boolean }>;
 }
 
 /** `llm/models`. */

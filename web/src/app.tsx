@@ -18,9 +18,10 @@ import { searchSteps, searchWorkflows } from "../../src/search.js";
 import { ChatFlyout } from "./components/ChatFlyout";
 import { CategoryEditor } from "./components/CategoryEditor";
 import { RunCapEditor } from "./components/RunCapEditor";
-import { applyPeer, readPeer, togglePeer, type PeerValue } from "./peer-flag";
+import { applyPeer, optionToPeer, PEER_OPTIONS, peerToOption, peerTooltip, readPeer, type PeerValue } from "./peer-flag";
 import { OwnerEditor } from "./components/OwnerEditor";
 import { CreateDialog } from "./components/CreateDialog";
+import { ImportDialog } from "./components/ImportDialog";
 import { SecretsDialog } from "./components/SecretsDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { PublishDialog, type PublishTab } from "./components/PublishDialog";
@@ -135,7 +136,7 @@ export function App({ session = null }: { session?: PageSession | null } = {}) {
   const [page] = useState(() => pickPage(location.search, session, servedBox()));
   if (page.kind === "store") return <Store />;
   if (page.kind === "unserved") return <Unserved />;
-  if (page.kind === "app") return <SoloApp app={page.app} input={page.input} visitor={page.visitor} {...(page.from ? { from: page.from } : {})} {...(page.theme ? { theme: page.theme } : {})} />;
+  if (page.kind === "app") return <SoloApp app={page.app} input={page.input} visitor={page.visitor} {...(page.from ? { from: page.from } : {})} {...(page.theme ? { theme: page.theme } : {})} {...(page.noAccount ? { noAccount: true } : {})} />;
   if (page.kind === "refused") return <Refused message={page.message} />;
   if (page.kind === "artifact") {
     return isServedFilePath(page.artifact)
@@ -256,6 +257,7 @@ function Shell() {
   // name, and that workflow's steps. Empty = viewing the root.
   const [runDrill, setRunDrill] = useState<DrillFrame[]>([]);
   const [showCreate, setShowCreate] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [showSecrets, setShowSecrets] = useState(initialUrl.get("secrets") === "1");
   const [showSettings, setShowSettings] = useState(false);
   // `?install=<name>` — the store front's link into this strut (store-links.ts):
@@ -1565,6 +1567,7 @@ function Shell() {
           <div class="section-title">
             Workflows
             <button class="btn" style="float:right;padding:1px 8px;font-size:11px;margin-top:-3px;" onClick={() => setShowCreate(true)}>+</button>
+            <button class="btn" style="float:right;padding:1px 8px;font-size:11px;margin-top:-3px;margin-right:4px;" title="Import workflows from a bundle file" onClick={() => setShowImport(true)}>Import</button>
           </div>
           {workflows.length > 0 && (
             <input
@@ -1915,15 +1918,17 @@ function Shell() {
             />
           )}
           {wf && !selectedRun && !viewingOld && (
-            <button
-              type="button"
-              class={`app-tab-toggle${localPeer ? " is-on" : ""}`}
-              aria-pressed={!!localPeer}
-              title={localPeer === "person"
-                ? "Open to peers only via a person's credential (peer: person) — click to close"
-                : "Other strut servers (peers) can run this workflow through strut/run-workflow"}
-              onClick={() => setLocalPeer(togglePeer(localPeer, wfPeer))}
-            >{localPeer === "person" ? "Open to peers (person)" : "Open to peers"}</button>
+            <select
+              class={`app-tab-toggle peer-select${localPeer ? " is-on" : ""}`}
+              aria-label="Open to peers"
+              title={peerTooltip(localPeer)}
+              value={peerToOption(localPeer)}
+              onChange={(e) => setLocalPeer(optionToPeer((e.target as HTMLSelectElement).value))}
+            >
+              {PEER_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>{o.label}</option>
+              ))}
+            </select>
           )}
           {wf && mothership && (
             <OwnerEditor
@@ -2207,6 +2212,7 @@ function Shell() {
       )}
 
       {/* Create dialog */}
+      {showImport && <ImportDialog onClose={() => setShowImport(false)} onDone={async (first) => { await refreshWorkflows(); if (first) setSelectedWf(first); }} />}
       {showCreate && <CreateDialog onClose={() => setShowCreate(false)} onCreate={handleCreate} categories={categories} />}
       {showSecrets && <SecretsDialog onClose={() => setShowSecrets(false)} />}
       {publishTab && (

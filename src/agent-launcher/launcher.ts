@@ -6,20 +6,23 @@
  * argument; nothing here reads the environment. docs/agent-launcher.md.
  */
 
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { StartProgram } from "../shell.js";
 import { demux, docker, DockerError, type Docker } from "./docker.js";
+import { AGENTS_MANIFEST, agentsSet } from "./agents.js";
 import {
   AGENTS,
   HOME,
   LABEL,
   SANDBOX_USER,
+  agentsVolumeName,
   cwdProblem,
   homeVolume,
   sandboxCreate,
   sandboxFolders,
+  sandboxName,
   sandboxProblems,
   throwawayHome,
   type LauncherSettings,
@@ -42,6 +45,18 @@ export interface Launcher {
   /** Makes a run's sandbox and starts it. Refuses one the shape check
    *  refuses, before anything reaches Docker. */
   sandbox(req: SandboxRequest): Promise<Sandbox>;
+  /** The agent programs (§2.5), once this process has seen them there: on
+   *  the first call a short container fills the set's volume from npm when
+   *  it isn't filled yet (minutes, the first time on a machine). A failed
+   *  fill is tried again on the next call. */
+  agents(): Promise<void>;
+  /** Removes what a dead process left of strut's data folder: for each run
+   *  that still has a socket folder (made before its sandbox, removed after
+   *  it), the sandbox, its throwaway home and the folder; every hand-over
+   *  or fill container that ended; and every other set's agent programs
+   *  volume no container uses. Before the first sandbox: a resumed run
+   *  makes one by the same name. Returns those runs. */
+  sweep(): Promise<string[]>;
 }
 
 export function createLauncher(s: LauncherSettings): Launcher {
@@ -68,7 +83,7 @@ export function createLauncher(s: LauncherSettings): Launcher {
       }
       await api.call("POST", "/volumes/create", { Name: name, Labels: labels });
       try {
-        await handOver(name);
+        await handOver(name, HOME);
       } catch (e) {
         // Not left half made: the next sandbox would find it and skip the hand-off.
         await removeVolume(name).catch(() => {});
@@ -79,17 +94,19 @@ export function createLauncher(s: LauncherSettings): Launcher {
     return made;
   };
 
-  const handOver = async (volume: string) => {
+  /** The volume's top folder to the sandbox's user, by a short container
+   *  of strut's image as root with only `CHOWN` and no network. */
+  const handOver = async (volume: string, at: string) => {
     const { Id } = await api.call<{ Id: string }>("POST", "/containers/create", {
       Image: s.image,
       User: "0:0",
-      Entrypoint: ["chown", SANDBOX_USER, HOME],
+      Entrypoint: ["chown", SANDBOX_USER, at],
       Labels: { [LABEL]: "hand-over" },
       HostConfig: {
         NetworkMode: "none",
         CapDrop: ["ALL"],
         CapAdd: ["CHOWN"],
-        Mounts: [{ Type: "volume", Source: volume, Target: HOME, VolumeOptions: { NoCopy: true } }],
+        Mounts: [{ Type: "volume", Source: volume, Target: at, VolumeOptions: { NoCopy: true } }],
       },
     });
     try {
@@ -138,7 +155,89 @@ export function createLauncher(s: LauncherSettings): Launcher {
     }
   };
 
+  // ── the agent programs (§2.5) ──────────────────────────────────────────
+  const agentsVolume = agentsVolumeName(s);
+  const manifest = s.agents ?? AGENTS_MANIFEST;
+  let filled: Promise<void> | undefined;
+
+  /** One container, as the sandbox's user, that installs the set into its
+   *  volume unless an earlier fill finished it (`.ready`). `flock` keeps a
+   *  second fill, another strut's on the same Docker, waiting. A TTY, so its
+   *  log reads as plain text when it fails. */
+  const fill = async () => {
+    try {
+      await api.call("GET", `/volumes/${agentsVolume}`);
+    } catch (e) {
+      if (!(e instanceof DockerError && e.status === 404)) throw e;
+      await api.call("POST", "/volumes/create", { Name: agentsVolume, Labels: { "strut.agents": agentsSet(manifest) } });
+    }
+    // Docker makes a volume root's, the first sandbox that mounts it included.
+    await handOver(agentsVolume, AGENTS);
+    const { Id } = await api.call<{ Id: string }>("POST", "/containers/create", {
+      Image: s.image,
+      User: SANDBOX_USER,
+      Entrypoint: ["/bin/sh", "-c", FILL, "sh", JSON.stringify(manifest)],
+      Env: ["HOME=/tmp", ...NPM_QUIET],
+      Tty: true,
+      Labels: { [LABEL]: "fill" },
+      HostConfig: {
+        NetworkMode: s.network,
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges"],
+        PidsLimit: s.limits.pids,
+        Memory: s.limits.memory,
+        NanoCpus: Math.round(s.limits.cpus * 1e9),
+        Mounts: [{ Type: "volume", Source: agentsVolume, Target: AGENTS, VolumeOptions: { NoCopy: true } }],
+        ...(s.runtime ? { Runtime: s.runtime } : {}),
+      },
+    });
+    try {
+      await api.call("POST", `/containers/${Id}/start`);
+      const waited = api.call<{ StatusCode: number }>("POST", `/containers/${Id}/wait`);
+      waited.catch(() => {}); // after a timeout, the removal below ends it
+      const timeout = sleep(FILL_TIMEOUT_MS, { StatusCode: -1 }, { ref: false }); // never holds the process open
+      const { StatusCode } = await Promise.race([waited, timeout]);
+      if (StatusCode === 0) return;
+      const log = String((await api.call("GET", `/containers/${Id}/logs?stdout=true&stderr=true&tail=15`).catch(() => "")) ?? "");
+      const why = StatusCode === -1 ? `still running after ${FILL_TIMEOUT_MS / 60_000} minutes` : `exit ${StatusCode}`;
+      throw new Error(`installing the agent programs into ${agentsVolume} failed (${why})${log.trim() ? `: ${log.trim()}` : ""}`);
+    } finally {
+      await removeContainer(Id).catch(() => {});
+    }
+  };
+
   return {
+    agents() {
+      return (filled ??= fill().catch((e: unknown) => {
+        filled = undefined;
+        throw e;
+      }));
+    },
+    async sweep() {
+      const base = `${s.dataDir}/sandboxes`;
+      const runs = await readdir(base).catch(() => [] as string[]);
+      for (const run of runs) {
+        await removeContainer(sandboxName(run));
+        await removeVolume(throwawayHome(run));
+        await rm(`${base}/${run}`, { recursive: true, force: true });
+      }
+      for (const label of ["hand-over", "fill"]) {
+        const filters = encodeURIComponent(JSON.stringify({ label: [`${LABEL}=${label}`], status: ["exited", "dead"] }));
+        const ended = await api.call<{ Id: string }[]>("GET", `/containers/json?all=true&filters=${filters}`);
+        for (const c of ended) await removeContainer(c.Id).catch(() => {});
+      }
+      // Another set's programs: Docker refuses (409) one a container uses.
+      const set = new RegExp(`^${s.agentsVolume.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-[0-9a-f]{12}$`);
+      const named = encodeURIComponent(JSON.stringify({ name: [`${s.agentsVolume}-`] }));
+      const { Volumes } = await api.call<{ Volumes: { Name: string }[] | null }>("GET", `/volumes?filters=${named}`);
+      for (const v of Volumes ?? []) {
+        if (!set.test(v.Name) || v.Name === agentsVolume) continue;
+        await api.call("DELETE", `/volumes/${v.Name}`).catch((e: unknown) => {
+          if (!(e instanceof DockerError && (e.status === 404 || e.status === 409))) throw e;
+        });
+      }
+      return runs;
+    },
     async sandbox(req) {
       const create = sandboxCreate(req, s);
       const problems = sandboxProblems(create, s);
@@ -167,11 +266,22 @@ export function createLauncher(s: LauncherSettings): Launcher {
         await remove().catch(() => {});
         throw e;
       }
-      const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), f.steps, HOME, AGENTS];
+      const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), ...f.reads, f.steps, HOME, AGENTS];
       return { name: create.name, folders, start: startIn(api, create.name, folders, () => removing), remove };
     },
   };
 }
+
+/** The fill (§2.5): one at a time on a volume, nothing when an earlier one
+ *  finished, then `npm install` of the manifest (`$1`), which runs only the
+ *  install scripts it approves. */
+const FILL = `set -e; cd ${AGENTS}; exec 9>.lock; flock 9; [ -f .ready ] && exit 0; printf "%s" "$1" > package.json; npm install; touch .ready`;
+
+/** npm with no network calls of its own beyond the install, and plain output. */
+const NPM_QUIET = ["npm_config_cache=/tmp/npm", "npm_config_update_notifier=false", "npm_config_fund=false", "npm_config_audit=false", "npm_config_progress=false", "npm_config_color=false"];
+
+/** How long a fill may take: about 1 GB from npm. */
+const FILL_TIMEOUT_MS = 15 * 60_000;
 
 /** The program runs under `sh`, which first says its process id and then
  *  becomes the program. Docker makes each exec'd process the leader of its

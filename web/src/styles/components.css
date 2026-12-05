@@ -4081,6 +4081,9 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 /* The name takes the head's free space, so the branch and a fork's badge sit together at the right. */
 .repo-card .auto-card-head .package-name { flex: 1; min-width: 0; }
 .repo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.move-to-repo { margin-top: var(--sp-2); }
+.move-to-repo-form { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-2); }
+.move-to-repo-fork { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--text-sm, 13px); }
 .repo-panel { display: flex; flex-direction: column; gap: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
 .repo-panel .dialog-field { margin-bottom: 0; }
 .repo-push { display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -4792,6 +4795,10 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   color: var(--accent);
   border-color: var(--accent);
   background: rgba(110, 168, 255, 0.12);
+}
+.peer-select option {
+  background: var(--surface-2);
+  color: var(--text);
 }
 /* The sidebar's marker on a pinned app. */
 .app-tab-badge {
@@ -6444,30 +6451,76 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 
 /* The host's camera (components/CameraSheet.tsx): over the app's frame, which
    gets no camera of its own; the page gets only the photo "Use photo" hands it
-   (or the shutter itself, when the page asked with `review: false`). Its
-   chrome takes the brand's colors where the frame carries them (SoloApp sets
-   the brand's variables on `.app-solo`): the bars fade from the brand's page
-   color, the shutter and Use photo are its accent with the accent's own text.
-   The live picture stays on black. Without a brand, black and white. */
+   (or the shutter itself, when the page asked with `review: false`). It looks
+   like a phone's own camera, whatever the frame's brand: the live picture
+   with nothing laid over it, white controls on translucent black, and a
+   white shutter. */
 .camera-sheet {
-  --cam-chrome: var(--color-background-primary, #000);
-  --cam-fg: var(--color-text-primary, #fff);
-  --cam-accent: var(--color-background-inverse, #fff);
-  --cam-on-accent: var(--color-text-inverse, #000);
-  position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: var(--cam-chrome); color: var(--cam-fg);
+  --cam-scrim: rgba(0, 0, 0, 0.45);
+  position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: #000; color: #fff;
 }
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
-.camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-6); background: linear-gradient(color-mix(in srgb, var(--cam-chrome) 70%, transparent), transparent); font-size: 13px; }
-.camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: color-mix(in srgb, var(--cam-fg) 85%, transparent); }
-.camera-title { margin-top: 2px; color: var(--cam-fg); font-size: 14px; font-weight: 600; }
-.camera-cancel { flex: none; padding: 6px 12px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--cam-chrome) 50%, transparent); color: var(--cam-fg); font: inherit; cursor: pointer; }
+/* Scan mode: a reticle says a code is expected; the code caught is outlined where it is. */
+.camera-scan { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); pointer-events: none; --cam-caught: #22c55e; }
+.camera-reticle { position: relative; width: min(78vw, 360px); aspect-ratio: 16 / 10; border-radius: 14px; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35); overflow: hidden;
+  background:
+    linear-gradient(#fff, #fff) top left / 28px 4px no-repeat, linear-gradient(#fff, #fff) top left / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) top right / 28px 4px no-repeat, linear-gradient(#fff, #fff) top right / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) bottom left / 28px 4px no-repeat, linear-gradient(#fff, #fff) bottom left / 4px 28px no-repeat,
+    linear-gradient(#fff, #fff) bottom right / 28px 4px no-repeat, linear-gradient(#fff, #fff) bottom right / 4px 28px no-repeat; }
+.camera-reticle.is-square { width: min(64vw, 280px); aspect-ratio: 1; }
+.camera-reticle-line { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; border-radius: 2px; background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.9); animation: camera-scan-line 1.8s ease-in-out infinite alternate; }
+@keyframes camera-scan-line { from { top: 18%; } to { top: 82%; } }
+@media (prefers-reduced-motion: reduce) { .camera-reticle-line { animation: none; } }
+.camera-scan.is-caught .camera-reticle { box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.5); filter: drop-shadow(0 0 6px var(--cam-caught));
+  background-image: linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)), linear-gradient(var(--cam-caught), var(--cam-caught)); }
+.camera-scan-outline { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; }
+.camera-scan-outline polygon { fill: rgba(34, 197, 94, 0.25); stroke: var(--cam-caught); stroke-width: 3; stroke-linejoin: round; }
+.camera-scan-hint { position: relative; z-index: 2; max-width: 80vw; padding: 6px 14px; border-radius: 999px; background: var(--cam-scrim); color: #fff; font-size: 14px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
+.camera-scan.is-caught .camera-scan-hint { background: var(--cam-caught); color: #04210f; }
+.camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); font-size: 13px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: rgba(255, 255, 255, 0.85); }
+.camera-title { margin-top: 2px; color: #fff; font-size: 14px; font-weight: 600; }
+.camera-cancel { flex: none; padding: 6px 12px; border: 0; border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; cursor: pointer; }
 .camera-error { position: relative; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(127, 29, 29, 0.9); color: #fff; font-size: 13px; }
-.camera-bar { position: relative; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); background: linear-gradient(transparent, color-mix(in srgb, var(--cam-chrome) 75%, transparent)); }
-.camera-shutter { width: 74px; height: 74px; padding: 0; border: 4px solid var(--cam-accent); border-radius: 50%; background: var(--cam-accent); box-shadow: inset 0 0 0 4px var(--cam-chrome); cursor: pointer; }
+.camera-bar { position: relative; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); }
+/* A white ring round a white disc, the picture showing between them. */
+.camera-shutter { width: 74px; height: 74px; padding: 4px; border: 4px solid #fff; border-radius: 50%; background: #fff content-box; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; }
 .camera-actions, .camera-actions-balance { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
-.camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid color-mix(in srgb, var(--cam-fg) 70%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--cam-chrome) 45%, transparent); color: var(--cam-fg); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid rgba(255, 255, 255, 0.7); border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camera-shutter:active { transform: scale(0.94); }
 .camera-shutter:disabled { opacity: 0.4; cursor: default; }
+/* One tap a photo (`review: false`, ../camera-pile.ts): each shot becomes a
+   page-shaped card, large in the middle of the viewfinder, that flies to its
+   place right of the shutter and lands on the pile, the two before it askew
+   behind. The card is laid out in the pile; `--fly-x/-y/-s` (set at the shot,
+   `flyFrom`) are where its flight starts, so it lands at no transform. */
+.camera-pile-side { flex: 1; display: flex; justify-content: flex-end; min-width: 0; }
+.camera-pile { position: relative; flex: none; width: 48px; height: 64px; margin-right: var(--sp-2); }
+.camera-pile-card {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; box-sizing: border-box;
+  border: 2px solid #fff; border-radius: 6px; background: #222; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  transition: transform 260ms ease-out;
+}
+.camera-pile-card:nth-last-child(2) { transform: rotate(-8deg) translate(-4px, 1px); }
+.camera-pile-card:nth-last-child(3) { transform: rotate(7deg) translate(4px, 2px); }
+.camera-pile-card.is-flying { z-index: 3; animation: camera-pile-fly 640ms both; }
+/* A beat large, so the person sees the page they took; then off to the
+   corner, quick at first and slowing into the pile; a small bump as it lands. */
+@keyframes camera-pile-fly {
+  0% { transform: translate(var(--fly-x), var(--fly-y)) scale(var(--fly-s)); animation-timing-function: ease-out; }
+  22% { transform: translate(var(--fly-x), var(--fly-y)) scale(calc(var(--fly-s) * 0.94)); animation-timing-function: cubic-bezier(0.55, 0, 0.25, 1); }
+  86% { transform: translate(0, 0) scale(1.12); animation-timing-function: ease-out; }
+  100% { transform: translate(0, 0) scale(1); }
+}
+/* The next page's title comes in as the page asks for it. */
+.camera-title { animation: camera-title-in 240ms ease-out; }
+@keyframes camera-title-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .camera-pile-card.is-flying { animation: camera-pile-appear 160ms ease-out both; }
+  .camera-title { animation: none; }
+}
+@keyframes camera-pile-appear { from { opacity: 0; } }
 /* No square over the round shutter: Android's web view draws its tap highlight
    (and an older one a focus ring) as a rectangle round any tapped button. */
 .camera-sheet button { -webkit-tap-highlight-color: transparent; }
@@ -6475,10 +6528,10 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 /* Each shot's flash (keyed per shot, so the animation runs again). */
 .camera-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; animation: camera-flash 220ms ease-out; }
 @keyframes camera-flash { from { opacity: 0.75; } to { opacity: 0; } }
-.camera-btn { min-width: 128px; height: 46px; padding: 0 var(--sp-4); border: 0; border-radius: var(--r-lg); background: color-mix(in srgb, var(--cam-chrome) 70%, transparent); color: var(--cam-fg); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
-.camera-btn.is-primary { background: var(--cam-accent); color: var(--cam-on-accent); }
+.camera-btn { min-width: 128px; height: 46px; padding: 0 var(--sp-4); border: 0; border-radius: var(--r-lg); background: var(--cam-scrim); color: #fff; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.camera-btn.is-primary { background: #fff; color: #000; }
 .camera-btn.is-busy { display: inline-flex; align-items: center; justify-content: center; gap: 8px; opacity: 0.85; cursor: progress; }
-.camera-spinner { width: 16px; height: 16px; border: 2px solid color-mix(in srgb, var(--cam-on-accent) 25%, transparent); border-top-color: var(--cam-on-accent); border-radius: 50%; animation: camera-spin 0.8s linear infinite; }
+.camera-spinner { width: 16px; height: 16px; border: 2px solid rgba(0, 0, 0, 0.25); border-top-color: #000; border-radius: 50%; animation: camera-spin 0.8s linear infinite; }
 @keyframes camera-spin { to { transform: rotate(360deg); } }
 .public-sign-in-scope { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); border-left: 3px solid var(--accent); color: var(--text); font-size: 13px; font-weight: 500; }
 .public-pick { position: relative; flex: 1; min-width: 0; }

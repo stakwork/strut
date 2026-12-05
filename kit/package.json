@@ -1,6 +1,6 @@
 {
   "name": "@strut/kit",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "The app kit for strut apps (plans/apps.md §3): the frozen vendor layer every app build resolves against, the base stylesheet, the bootstrap and the hooks over one tool, step_run.",
   "type": "module",
   "sideEffects": [
@@ -92,6 +92,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "2.0.3",
+    "livekit-client": "2.26.2",
     "tailwindcss": "4.3.3"
   },
   "devDependencies": {

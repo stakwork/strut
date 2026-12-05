@@ -630,6 +630,24 @@ export const getWorkflowFlow = (name: string, version?: string) =>
     `${workflowPath(name)}/flow${version ? `?version=${encodeURIComponent(version)}` : ""}`,
   );
 
+/** A workflow and its subflows as one downloadable bundle (`GET …/export`). */
+export const exportWorkflowBundle = (name: string) =>
+  fetchJSON<{ root: string; workflows: { name: string }[]; missing?: string[] }>(`${workflowPath(name)}/export`);
+
+export interface ImportResult {
+  name: string;
+  status: "created" | "versioned" | "unchanged" | "skipped" | "error";
+  version?: string;
+  error?: string;
+}
+
+/** Import a bundle; `mode` says what happens to a name already here. */
+export const importWorkflowBundle = (bundle: unknown, mode: "skip" | "version") =>
+  fetchJSON<{ results: ImportResult[] }>(`/workflows/import`, {
+    method: "POST",
+    body: JSON.stringify({ bundle, mode }),
+  });
+
 export interface CreateWorkflowResponse {
   ok: true;
   /** Final workflow name (may differ from `requested` if auto-suffixed). */
@@ -2699,6 +2717,23 @@ export const retireRepoOriginals = (pkg: string, items: RepoItem[]) =>
   fetchJSON<{ retired: RepoItem[]; failed: Array<RepoItem & { error: string }> }>(`${repoPath(pkg)}/retire`, { method: "POST", body: JSON.stringify({ items }) });
 
 export const closeRepo = (pkg: string) => fetchJSON<{ ok: true }>(repoPath(pkg), { method: "DELETE" });
+
+/** A GitHub fork of a repository that the person's token can push to. */
+export interface RepoFork {
+  name: string;
+  url: string;
+  path?: string;
+}
+
+/** `GET /packages/repos/forks`: the forks of a repository (or of the `git+`
+ *  ref a package is installed from) the person can push to. */
+export const listRepoForks = (url: string) => fetchJSON<{ forks: RepoFork[] }>(`/packages/repos/forks?url=${encodeURIComponent(url)}`).then((r) => r.forks);
+
+/** `POST /packages/repos/adopt`: MOVE TO A REPO — an installed package opened
+ *  in place in a repository (its own, a fork of it, or an empty one), its
+ *  edits here kept as the repo's pending edits. */
+export const moveToRepo = (req: { package: string; url: string; ref?: string; path?: string }) =>
+  fetchJSON<RepoInfo & { seeded: boolean }>("/packages/repos/adopt", { method: "POST", body: JSON.stringify(req) });
 
 /** Point `channel` at one of a package's releases (a rollback is moving it
  *  back), or with `digest: null` take the package out — every strut that

@@ -1,10 +1,10 @@
 // The chat's pure parts — tested by src/apps/jamie.test.ts: the turn's
 // context (the time where the person is, where the reply is read), the
-// list's day groups, new conversation ids, what a refused send means, the
+// list's day groups, new conversation ids, the composer's drafts, what a refused send means, the
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { ConversationListItem, ModelCatalog } from "./types";
+import type { ConversationListItem, ModelCatalog, TurnDetails, AgentList } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
@@ -107,6 +107,32 @@ export function newConversationId(viewer: string, random: () => number = Math.ra
   return `${viewer}/${hex}`;
 }
 
+/** The composer's unsent text, kept per viewer (`useAppState`; a framed page
+ *  has no browser storage) under `draft:<slot>`: a conversation's id, or
+ *  `NEW_CHAT` for the new chat, which every New chat shares. */
+export const NEW_CHAT = "new";
+/** A draft untouched this long reads empty, and is dropped. */
+export const DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export interface Draft {
+  text: string;
+  /** When it was last typed in (ms). */
+  at: number;
+}
+const DRAFT = "draft:";
+export const draftKey = (slot: string) => DRAFT + slot;
+export const draftOf = (text: string, at: number): Draft | undefined => (text ? { text, at } : undefined);
+
+/** A kept draft's text: "" for none, or one past `DRAFT_TTL_MS`. */
+export function draftText(saved: unknown, now: number): string {
+  const d = saved as Partial<Draft> | null | undefined;
+  return typeof d?.text === "string" && typeof d.at === "number" && now - d.at < DRAFT_TTL_MS ? d.text : "";
+}
+
+/** The viewer's state keys that are drafts reading empty: what to drop. */
+export function staleDrafts(state: Record<string, unknown>, now: number): string[] {
+  return Object.keys(state).filter((k) => k.startsWith(DRAFT) && !draftText(state[k], now));
+}
+
 /** Is `id` the viewer's own (`<viewer>`, `<viewer>/…`)? */
 export function isOwn(id: string, viewer: string | undefined): boolean {
   return !!viewer && (id === viewer || id.startsWith(`${viewer}/`));
@@ -133,11 +159,6 @@ export function ownerLabel(item: Pick<ConversationListItem, "id" | "startedBy" |
 export function readsAsAdmin(item: Pick<ConversationListItem, "id" | "startedBy">, viewer: string | undefined): boolean {
   return !isOwn(item.id, viewer) && !(viewer && item.startedBy === viewer);
 }
-
-/** The line every viewer reads under the composer (plans/jamie-app.md §2.3).
- *  Recommended, not yet ruled: to drop it, delete this and the one line in
- *  Thread.tsx that shows it (`data-testid="admins-read"`). */
-export const ADMINS_READ = "Admins on this server can read conversations with Jamie.";
 
 /** What a refused send means to the person. */
 export type SendRefusal = { kind: "busy"; text: string } | { kind: "not-yours"; text: string } | { kind: "error"; text: string };
@@ -204,12 +225,47 @@ export function insertSlash(text: string, trigger: SlashTrigger, name: string): 
 
 // ── the composer's model picker ────────────────────────────────────────────
 
-/** The picker's choices: "Default" (`""`: no `params.model`, so the turn
- *  runs on the deployment's default), then each model `llm/models` says
- *  people may pick — the deployment's own list, when it has one. */
-export function modelChoices(catalog: ModelCatalog | undefined): Array<{ value: string; name: string }> {
+/** The picker's choices: each coding agent `acp/agents` says can run here
+ *  (`agent:<name>`, unless `modelsOnly`), then "Default" (`""`: no
+ *  `params.model`, so the turn runs on the deployment's default) and each
+ *  model `llm/models` says people may pick — the deployment's own list,
+ *  when it has one. The chip shows them under Agents and Models. */
+export function modelChoices(catalog: ModelCatalog | undefined, agents?: AgentList, modelsOnly = false): Array<{ value: string; name: string }> {
   const listed = (catalog?.models ?? []).filter((m) => m.available);
-  return [{ value: "", name: "Default" }, ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name }))];
+  const coding = modelsOnly ? [] : (agents?.agents ?? []).filter((a) => a.available);
+  return [
+    ...coding.map((a) => ({ value: agentPick(a.name), name: a.title })),
+    { value: "", name: "Default" },
+    ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name })),
+  ];
+}
+
+/** A coding agent's pick, kept beside the models' (`agent:<name>`). */
+export const agentPick = (name: string): string => `agent:${name}`;
+
+/** The coding agent a pick names, or `""` for a model's pick or Default. */
+export function pickedAgent(pick: string): string {
+  return pick.startsWith("agent:") ? pick.slice("agent:".length) : "";
+}
+
+/** What a turn the composer sends goes with, from the remembered pick:
+ *  - before a conversation's first message (`started` null): the pick while
+ *    it is still listed, else Default; and Default only when the
+ *    deployment's default model can run here, else the first coding agent
+ *    that can start (a server with no model key runs on the person's own);
+ *  - after, nothing for a conversation on an agent (strut holds every turn
+ *    of it to that one), and only a model for one that is not: another
+ *    agent could not continue its thread.
+ *  Until the lists are read, the pick stands. */
+export function turnPick(pick: string, started: { agent?: string } | null, catalog: ModelCatalog | undefined, agents: AgentList | undefined): string {
+  if (started) return started.agent ? "" : pickedAgent(pick) ? "" : sentModel(pick, catalog);
+  if (!catalog || !agents) return pick;
+  const agent = pickedAgent(pick);
+  const listed = agent ? agents.agents.some((a) => a.available && a.name === agent) : sentModel(pick, catalog) === pick;
+  if (pick && listed) return pick;
+  if (catalog.models.some((m) => m.available && m.name === catalog.default)) return "";
+  const first = agents.agents.find((a) => a.available);
+  return first ? agentPick(first.name) : "";
 }
 
 /** The model a turn sends: the remembered pick while `llm/models` still
@@ -258,4 +314,42 @@ export function effortLocked(draft: boolean, turns: number | undefined): boolean
  *  tribe for the Sphinx daemon's, else the host's name. */
 export function hostPlace(host: string): string {
   return host === "sphinx" ? "a Sphinx tribe" : host;
+}
+
+/** A turn's details as the short parts of one muted line: when it started
+ *  (in the viewer's zone; UTC for a bad one), its model (without the provider) and effort, how
+ *  long it took, its tokens and its cost. Its tool calls are `toolCalls`'. */
+export function detailParts(d: TurnDetails, timeZone?: string): string[] {
+  const parts: string[] = [];
+  const at = new Date(d.startedAt);
+  if (!Number.isNaN(at.getTime())) {
+    const format = (tz?: string) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(tz ? { timeZone: tz } : {}) }).format(at);
+    try {
+      parts.push(format(timeZone?.trim() || undefined));
+    } catch {
+      parts.push(format("UTC"));
+    }
+  }
+  if (d.model) parts.push(d.model.split("/").pop()!);
+  if (d.reasoning) parts.push(d.reasoning);
+  parts.push(duration(d.durationMs));
+  if (d.tokens) parts.push(`${d.tokens >= 1000 ? `${(d.tokens / 1000).toFixed(1)}k` : d.tokens} tokens`);
+  if (d.cost !== undefined) parts.push(d.cost > 0 && d.cost < 0.01 ? "<$0.01" : `$${d.cost.toFixed(2)}`);
+  return parts;
+}
+
+/** "4.2s", "3m 07s". */
+function duration(ms: number): string {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+}
+
+/** A turn's tool calls: "3 tool calls", and by tool (most first) for its
+ *  hover. None: undefined. */
+export function toolCalls(tools: Record<string, number> | undefined): { label: string; byTool: string } | undefined {
+  const rows = Object.entries(tools ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const total = rows.reduce((sum, [, n]) => sum + n, 0);
+  if (!total) return undefined;
+  return { label: `${total} tool call${total === 1 ? "" : "s"}`, byTool: rows.map(([tool, n]) => `${tool} ×${n}`).join("\n") };
 }

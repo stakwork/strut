@@ -147,7 +147,7 @@ export default function App() {
       services: { channels: strut.channels },
     } as any;
 
-    const devTok1 = (await deviceTokenStep.run({ device: "mower-sim-01", scope: scope1, epoch: 1, ttlSec: 300, revokePrior: true }, ctx)) as {
+    const devTok1 = (await deviceTokenStep.run({ device: "mower-sim-01", channel: ch1, ttlSec: 300 }, ctx)) as {
       token: string;
       channel: string;
       path: string;
@@ -284,8 +284,9 @@ export default function App() {
       assert.equal(freedTel.mode, "autonomous_mowing", "mower transitioned to autonomous_mowing");
 
       // (d) Epoch rotation disconnects simulator from epoch 1 and revokes prior operator
-      await deviceTokenStep.run({ device: "mower-sim-01", scope: scope2, epoch: 2, ttlSec: 300, revokePrior: true }, ctx);
-      await revokeStep.run({ scope: scope1, reason: "epoch rotated" }, ctx);
+      const ch2 = derivedChannelName("teleop-test", scope2);
+      await revokeStep.run({ channel: ch1, reason: "epoch rotated" }, ctx);
+      await deviceTokenStep.run({ device: "mower-sim-01", channel: ch2, ttlSec: 300 }, ctx);
       await sleep(200);
       const afterStatus = await sim.getStatus();
       assert.equal(afterStatus.wsConnected, false, "simulator disconnected immediately on epoch rotation");

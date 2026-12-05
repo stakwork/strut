@@ -25,7 +25,14 @@
  * credit on a token, never earnings: only the books check counts them, as
  * money the wallet should hold. A table of its own, added beside the rest
  * (`create table if not exists`), so a ledger file from before it opens
- * unchanged and a strut from before it still opens a file that has it.
+ * unchanged and a strut from before it still opens a file that has it. A
+ * deposit for an OWNER (below) is one of these too, with its account's
+ * `deposit` entry written in the same transaction.
+ *
+ * And OWNER ACCOUNTS (src/payments/accounts.ts, plans/task-owners.md): the
+ * msat an owner of task types holds here, set aside when its tasks are made
+ * and charged when their answers are booked — the charge in the transaction
+ * that books the worker's pay, a refund in the one that takes it back.
  *
  * And WORKER PAY (plans/human-steps.md §8.1), three tables of their own
  * added the same way: what an accepted answer of a paid task type earned
@@ -60,6 +67,18 @@
 import { join } from "node:path";
 import { packagePrefixOf } from "../package-lookup.js";
 import { defaultMaxFeeMsat } from "./fee.js";
+import type {
+  Account,
+  AccountCharge,
+  AccountCreditInput,
+  AccountCreditResult,
+  AccountEntry,
+  AccountHold,
+  AccountHoldInput,
+  AccountHoldResult,
+  AccountReleaseInput,
+  OwnersOwed,
+} from "./accounts.js";
 
 /** Whole micro-dollars. */
 export type Micros = number;
@@ -305,6 +324,10 @@ export interface DepositInput {
   paymentHash: string;
   /** Who asked for the invoice. */
   actor?: string;
+  /** The owner account it credits (src/payments/accounts.ts): its `deposit`
+   *  entry is written with the row, keyed by the payment hash. Absent: the
+   *  house's sats. */
+  owner?: string;
   /** When it settled, epoch ms. */
   at?: number;
 }
@@ -315,6 +338,8 @@ export interface Deposit {
   msat: number;
   paymentHash: string;
   actor?: string;
+  /** The owner account it credited. */
+  owner?: string;
 }
 
 export interface DepositedRow {
@@ -412,6 +437,10 @@ export interface PayInput {
   workflow?: string;
   runId?: string;
   path?: string;
+  /** The owner account the answer is charged to, in the same transaction
+   *  (src/payments/accounts.ts): the task's hold first, then what is free.
+   *  Absent: the house pays. */
+  owner?: string;
 }
 
 export interface Earning {
@@ -435,6 +464,8 @@ export interface PayResult {
   earning: Earning;
   /** false: the lease was booked already; nothing was written. */
   existing: boolean;
+  /** What the owner account was charged, when one was named and this call wrote it. */
+  charge?: AccountCharge;
 }
 
 export interface TakeBackInput {
@@ -451,6 +482,9 @@ export interface TakeBackResult {
   lease: string;
   result: "taken" | "released" | "none";
   earning?: Earning;
+  /** What was given back to the owner account its answer was charged to,
+   *  when this call took it back. */
+  refund?: { owner: string; msat: number };
 }
 
 /** A take-back undone while the earning is still held (plans/human-steps.md
@@ -467,6 +501,8 @@ export interface RestoreResult {
   lease: string;
   result: "restored" | "released" | "none";
   earning?: Earning;
+  /** The owner account its refund was charged back to. */
+  charge?: AccountCharge;
 }
 
 /** One take-back a restore cleared, kept: when, why and by whom it was
@@ -519,6 +555,40 @@ export interface PayDailyRow {
   msat: number;
   takenBackAnswers: number;
   takenBackMsat: number;
+}
+
+// ── Adjustments ────────────────────────────────────────────────────────
+
+/** An adjustment: sats given to a worker beside their answers' pay, for a
+ *  `kind` of reason ("bonus" by default). Positive, append-only and paid at
+ *  once (no hold, no take-back):
+ *  it raises the payee's `accepted` and the day's `msat` (not `answers`), so
+ *  the balance, XP, withdrawals and the daily totals count it. */
+export interface Adjustment {
+  /** Unique: the same key again writes nothing. */
+  key: string;
+  worker: string;
+  kind: string;
+  /** The task type it counts under (its spend, its budget). */
+  type: string;
+  /** Whole msat > 0. */
+  msat: number;
+  at: number;
+  /** A note for staff. */
+  why?: string;
+  by?: string;
+  /** What it was given on (a group's name). */
+  ref?: string;
+  /** The owner account it is charged to, from what is free, in the same
+   *  transaction; refused (`insufficient_funds`) when that is less. Absent:
+   *  the house pays. */
+  owner?: string;
+}
+
+export interface AdjustmentTotal {
+  type: string;
+  kind: string;
+  msat: number;
 }
 
 // ── Payouts (plans/human-steps.md §8.2, item 5b) ────────────────────────
@@ -840,6 +910,39 @@ export interface LedgerStore {
    *  no longer owed (`payees.out`). */
   owedToWorkers(o?: { now?: number }): Promise<WorkersOwed>;
 
+  /** Writes an adjustment with the payee's `accepted` and the day's `msat`, in
+   *  one transaction; the same `key` again writes nothing and answers the
+   *  first (`existing`). With `capMsat`, refused (`over_cap`) when what the
+   *  worker was already given on the same `ref` and this would pass it. */
+  adjust(input: Adjustment, o?: { capMsat?: number }): Promise<{ row: Adjustment; existing: boolean }>;
+  /** Adjustments given at or after `since`, by type and kind. */
+  adjustmentTotals(q?: { types?: readonly string[]; since?: number }): Promise<AdjustmentTotal[]>;
+
+  // Owner accounts (src/payments/accounts.ts).
+  /** Opens `owner`'s account, empty; one open already answers as it stands. */
+  openAccount(o: { owner: string; actor?: string; at?: number }): Promise<Account>;
+  account(owner: string): Promise<Account | undefined>;
+  /** Every account, by owner. */
+  accounts(): Promise<Account[]>;
+  /** An account's entries newest first, a page at a time (`ENTRIES_PAGE` before `before`). */
+  accountEntries(owner: string, o?: { limit?: number; before?: number }): Promise<AccountEntry[]>;
+  /** Money in by hand, or a person's correction: one entry per key. A −
+   *  adjustment larger than what is free is refused (`short`). */
+  accountCredit(input: AccountCreditInput): Promise<AccountCreditResult>;
+  /** Sets a task's pay aside, once per task: refused when it is more than
+   *  is free, or than the type's budget has left. The same task again
+   *  answers its hold (`existing`). */
+  accountHold(input: AccountHoldInput): Promise<AccountHoldResult>;
+  /** Releases what a task set aside beyond `keepMsat`; answers what it released. */
+  accountRelease(input: AccountReleaseInput): Promise<number>;
+  accountHoldOf(task: string): Promise<AccountHold | undefined>;
+  /** Holds with something still set aside, by task, a page at a time
+   *  (those after the task `after`): the sweep's, to release what ended
+   *  tasks no longer need. */
+  accountHolds(o?: { after?: string; limit?: number }): Promise<AccountHold[]>;
+  /** What every account has not spent, held included: the books'. */
+  owedToOwners(): Promise<OwnersOwed>;
+
   // Payouts (plans/human-steps.md §8.2).
   /** The payout's reserve, one transaction committed with
    *  `synchronous=full`: the switch, the minimum, one payout on its way per
@@ -875,7 +978,7 @@ export interface LedgerStore {
 
 export class LedgerError extends Error {
   constructor(
-    readonly code: "unknown_token" | "no_hold" | "payment_reused" | "subject_mismatch" | "unknown_payout" | "payout_failed" | "worker_send",
+    readonly code: "unknown_token" | "no_hold" | "payment_reused" | "subject_mismatch" | "unknown_payout" | "payout_failed" | "worker_send" | "unknown_account" | "insufficient_funds" | "over_cap",
     message: string,
   ) {
     super(`${code}: ${message}`);
@@ -984,6 +1087,17 @@ export function earningOf(input: PayInput): Earning {
     runId: input.runId ?? "",
     path: input.path ?? "",
   };
+}
+
+/** An `adjust(…)` input checked, as the row it writes. */
+export function adjustmentOf(input: Adjustment): Adjustment {
+  for (const k of ["key", "worker", "kind", "type"] as const) {
+    if (typeof input[k] !== "string" || !input[k]) throw new RangeError(`${k} is required`);
+  }
+  positiveInt("msat", input.msat);
+  int("at", input.at);
+  const { key, worker, kind, type, msat, at, why, by, ref, owner } = input;
+  return { key, worker, kind, type, msat, at, ...(why ? { why } : {}), ...(by ? { by } : {}), ...(ref ? { ref } : {}), ...(owner ? { owner } : {}) };
 }
 
 /** A payee's balance from its totals and what of it is held. `out` is what

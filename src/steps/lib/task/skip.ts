@@ -15,6 +15,7 @@ export default defineStep({
   worker: true,
   description:
     "A WORKER's page passes on the task it leases (the kit's useTask().skip): the task reopens for another worker and is never handed to this one again. " +
+    "A KEPT task (a type saved keep) passed on is deleted, with the files saved to it. " +
     "With all: true, the lease may be of a type any app the viewer can open here draws (task/me { all }'s holding.lease): a dashboard across apps letting go of the task in hand. Only an app page's own call, as its viewer.",
   input: z.object({
     lease: z.string().min(1).describe("The lease task/next handed out."),

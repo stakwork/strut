@@ -26,11 +26,11 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, EFFORTS, NOT_SHARED_NOTICE, effortLocked, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, holdLinks, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
-import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
+import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
+import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
 
@@ -45,6 +45,21 @@ import { attachmentShow } from "./jamie/src/lib/attachments.js";
 const runs = { byJob: new Map([["j1", { workflow: "job", runId: "r-job" }]]), byRun: new Map([["r-turn", { workflow: "orchestrator", runId: "r-turn" }]]) };
 
 describe("strut/jamie — the pure parts", () => {
+  it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
+    const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
+    assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);
+    assert.deepEqual(detailParts({ ...d, durationMs: 187_000, tokens: 900, cost: 0.004 }, "Not/AZone"), ["14:02", "claude-opus-5-5", "medium", "3m 07s", "900 tokens", "<$0.01"]);
+    // A turn that called no model: its time and duration alone.
+    assert.deepEqual(detailParts({ startedAt: d.startedAt, finishedAt: d.finishedAt, durationMs: 120 }, "UTC"), ["14:02", "0.1s"]);
+  });
+
+  it("toolCalls: the count, and by tool, most first, for the hover", () => {
+    assert.deepEqual(toolCalls({ job_start: 1, graph_search: 3, bash: 0 }), { label: "4 tool calls", byTool: "graph_search ×3\njob_start ×1" });
+    assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
+    assert.equal(toolCalls(undefined), undefined);
+    assert.equal(toolCalls({}), undefined);
+  });
+
   it("with an ask, the reply drops its closing question and request sentences, so the question shows once, in its box", () => {
     const plan = "Here's my plan:\n\n- **Pay:** $4 per visit. Please change this if you want.";
     const ask = "Does the plan work for you? Please send the names of your 6 shops.";
@@ -118,6 +133,25 @@ describe("strut/jamie — the pure parts", () => {
     assert.ok(!isOwn("alice/1", undefined));
   });
 
+  it("the composer's drafts: one per chat and one for New chat, empty dropped, a month untouched read empty and swept", () => {
+    const now = Date.UTC(2026, 11, 4);
+    assert.equal(draftKey(NEW_CHAT), "draft:new");
+    assert.equal(draftKey("alice/0123456789ab"), "draft:alice/0123456789ab", "a conversation's id never collides with New chat's");
+    assert.deepEqual(draftOf("hi", now), { text: "hi", at: now });
+    assert.equal(draftOf("", now), undefined, "text deleted is no draft: its key is removed");
+    assert.equal(draftText({ text: "hi", at: now - 1000 }, now), "hi");
+    assert.equal(draftText({ text: "hi", at: now - DRAFT_TTL_MS }, now), "", "untouched 30 days");
+    for (const bad of [undefined, null, "hi", { text: "hi" }, { at: now }]) assert.equal(draftText(bad, now), "");
+    const state = {
+      model: "x",
+      chatsHidden: true,
+      "draft:new": { text: "fresh", at: now - 60_000 },
+      "draft:alice/1": { text: "old", at: now - DRAFT_TTL_MS - 1 },
+      "draft:alice/2": "not a draft",
+    };
+    assert.deepEqual(staleDrafts(state, now), ["draft:alice/1", "draft:alice/2"], "only drafts, and only those reading empty");
+  });
+
   it("what a refused send means: busy, another person's conversation, else the error", () => {
     assert.deepEqual(sendRefusal("step_run: session_busy: alice/c1 is mid-turn"), { kind: "busy", text: BUSY_NOTICE });
     assert.deepEqual(sendRefusal('step_run: conversation_not_yours: "c-1" is another person\'s conversation'), { kind: "not-yours", text: NOT_YOURS_NOTICE });
@@ -156,6 +190,23 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(insertSlash("see /car please", t, "Cardiology"), { text: "see /Cardiology  please", caret: 16 });
   });
 
+  it("a turn's pick: the remembered one while listed; Default only when its model can run, else the first agent; a started conversation keeps its agent", () => {
+    const agents: AgentList = { agents: [{ name: "claude", title: "Claude Code", available: true }, { name: "codex", title: "Codex", available: false }] };
+    const keyed: ModelCatalog = { default: "anthropic/claude-opus-5-5", models: [{ name: "anthropic/claude-opus-5-5", provider: "anthropic", modelId: "claude-opus-5-5", default: true, available: true }] };
+    const keyless: ModelCatalog = { default: "anthropic/claude-opus-5-5", models: [{ name: "anthropic/claude-opus-5-5", provider: "anthropic", modelId: "claude-opus-5-5", default: true, available: false }] };
+    assert.equal(turnPick("", null, keyed, agents), "", "Default runs on the server's model");
+    assert.equal(turnPick("", null, keyless, agents), "agent:claude", "no key: the person's own agent");
+    assert.equal(turnPick("agent:claude", null, keyed, agents), "agent:claude");
+    assert.equal(turnPick("agent:codex", null, keyed, agents), "", "an agent that cannot start here is Default");
+    assert.equal(turnPick("agent:codex", null, keyless, agents), "agent:claude");
+    assert.equal(turnPick("anthropic/claude-opus-5-5", null, keyed, agents), "anthropic/claude-opus-5-5");
+    assert.equal(turnPick("agent:claude", null, undefined, agents), "agent:claude", "until the lists are read, the pick stands");
+    // Started: strut holds a conversation on an agent to it; one on strut's own takes a model, never an agent.
+    assert.equal(turnPick("anthropic/claude-opus-5-5", { agent: "claude" }, keyed, agents), "");
+    assert.equal(turnPick("agent:claude", {}, keyed, agents), "");
+    assert.equal(turnPick("anthropic/claude-opus-5-5", {}, keyed, agents), "anthropic/claude-opus-5-5");
+  });
+
   it("the model picker: Default, then what llm/models lists; a remembered pick no longer listed is Default and sends no model", () => {
     const catalog: ModelCatalog = {
       default: "anthropic/claude-opus-5-5",
@@ -179,6 +230,16 @@ describe("strut/jamie — the pure parts", () => {
     // What a message and a card's job turn carry: the pick, or nothing.
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5"), { params: { model: "anthropic/claude-opus-5-5" } });
     assert.deepEqual(modelParams(""), {}, "Default: the workflow's own model");
+    // The coding agents that can start here, between Default and the models.
+    const agents: AgentList = { agents: [{ name: "claude", title: "Claude Code", available: true }, { name: "goose", title: "Goose", available: false }] };
+    assert.deepEqual(modelChoices(catalog, agents).slice(0, 3), [
+      { value: "agent:claude", name: "Claude Code" },
+      { value: "", name: "Default" },
+      { value: "anthropic/claude-opus-5-5", name: "opus · anthropic" },
+    ]);
+    assert.ok(!modelChoices(catalog, agents, true).some((c) => c.value.startsWith("agent:")), "a started conversation on strut's own: models alone");
+    assert.equal(pickedAgent("agent:claude"), "claude");
+    assert.equal(pickedAgent("anthropic/claude-opus-5-5"), "");
     // A conversation's first message carries its effort; later ones none (locked).
     assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
@@ -201,6 +262,8 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(place({ id: "v", kind: "video", title: "Clip", url: "/artifacts/r-other/clip.mp4" }).show, "link", "an unknown run's file");
     assert.deepEqual(place({ id: "a", kind: "app", title: "Dash", url: "/apps/acme/dash/v3/files/dist/index.html", app: { name: "acme/dash", version: "v3" } }), { show: "link", href: "?app=acme%2Fdash%40v3", external: false, what: "app" });
     assert.equal(appKey({ id: "a", kind: "app", title: "x", peer: "web", app: { name: "dash", version: "v2" } }), "@web/dash", "a peer's app is its live version there");
+    assert.deepEqual(place({ id: "t", kind: "claims", title: "Journey tests", url: "/apps/glimmer/v2/files/dist/index.html", app: { name: "glimmer", version: "v2" } }), { show: "claims", app: "glimmer" }, "an app's claims are drawn in place, not opened");
+    assert.equal(cardWord({ kind: "claims" }), "tests");
     assert.deepEqual(place({ id: "f", kind: "markdown", title: "Report", peer: "acme-web", via: "lab", job: "j7", path: "report.md" }), { show: "link", href: "?artifact=%2Fpeers%2Facme-web%2Fpeers%2Flab%2Fjobs%2Fj7%2Ffiles%2Freport.md", external: false, what: "@acme-web" });
     assert.deepEqual(place({ id: "g", kind: "sheet", title: "Matrix", url: "https://docs.google.com/spreadsheets/d/abc_123/edit" }), { show: "sheet", spreadsheet: "abc_123" });
     assert.deepEqual(place({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), { show: "link", href: "https://github.com/a/b/pull/1", external: true, what: "github.com" });
@@ -320,16 +383,64 @@ describe("strut/jamie — the pure parts", () => {
 
   it("a job's card: a row for each hold with an address, opened beside the chat by the job and kind — never the address", () => {
     const pod = "https://p1a2b3-3000.stakwork.bot/_pods/open/tok";
-    assert.deepEqual(holdLinks("j 1", { pod }), [{ kind: "pod", label: "Open pod", url: pod, beside: "?job=j%201&hold=pod" }]);
-    assert.deepEqual(holdLinks("j", undefined), []);
-    const admin = "https://p-5173.example/_pods/open/t";
+    assert.deepEqual(holdRows("j 1", undefined, { pod }), [{ id: "pod", kind: "pod", links: [{ kind: "pod", label: "Open pod", url: pod, beside: "?job=j%201&hold=pod" }] }], "a server with no holds: a row for each address");
+    assert.deepEqual(holdRows("j", undefined, undefined), []);
+    assert.deepEqual(holdRows("j", undefined, { pod: "javascript:alert(1)", box: "/relative" }), [], "only an http(s) address");
+  });
+
+  it("a job's card: one row per pod, its workspace and links together, starting until it has an address", () => {
+    const since = "2026-11-04T14:02:00Z";
+    const pod = "https://p1-3000.example/_pods/open/a";
+    const admin = "https://p1-5173.example/_pods/open/b";
+    const other = "https://p2-3000.example/_pods/open/c";
+    const holds = [
+      { id: "p1", kind: "pod", note: "hive", since, url: pod, links: { admin, pod } },
+      { id: "p2", kind: "pod", note: " ", url: other },
+      { id: "p3", kind: "pod", note: "web", since },
+    ];
+    const rows = holdRows("j", holds, { pod, admin });
+    assert.deepEqual(rows[0], {
+      id: "p1",
+      kind: "pod",
+      note: "hive",
+      page: "hive workspace",
+      since,
+      links: [
+        { kind: "pod", label: "Open app", url: pod, beside: "?job=j&hold=pod" },
+        { kind: "admin", label: "Open admin", hint: "Another app in this pod: admin · p1-5173.example", url: admin, beside: "?job=j&hold=admin" },
+      ],
+    }, "its own address first, then its named ones, in one row; a named link repeating the kind is not twice");
+    assert.deepEqual(rows[1], { id: "p2", kind: "pod", links: [{ kind: "pod", label: "Open app", url: other, beside: other }] }, "a second pod's address is not the job's `urls.pod`: beside opens the address; a blank note names nothing");
+    assert.deepEqual(rows[2]!.links, [], "no address yet: starting");
+    const workers = "https://p4-8080.example/_pods/open/d";
+    const labels = (h: (typeof holds)[number]) => holdRows("j", [h], {})[0]!.links.map((l) => l.label);
+    assert.deepEqual(labels({ id: "p4", kind: "pod", url: pod }), ["Open app"], "only its main link");
+    assert.deepEqual(labels({ id: "p4", kind: "pod", url: pod, links: { workers } }), ["Open app", "Open workers"], "a named link by its name, never bare");
+    assert.equal(holdRows("j", [{ id: "p4", kind: "pod", url: pod, links: { workers } }], {})[0]!.links[1]!.hint, "Another app in this pod: workers · p4-8080.example");
+    assert.equal(rows[2]!.page, "web workspace");
+    assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
+    assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");
+    const now = new Date(2026, 10, 4, 18, 0);
+    assert.match(sinceWords(new Date(2026, 10, 4, 14, 2).toISOString(), now)!, /14:02|2:02/);
+    assert.match(sinceWords(new Date(2026, 10, 2, 9, 5).toISOString(), now)!, /2.*(09:05|9:05)/, "another day: the day too");
+    assert.equal(sinceWords(undefined, now), undefined);
+    assert.equal(sinceWords("not a date", now), undefined);
+  });
+
+  it("a job's live strip counts each pod once, by its id, as its newest update left it, named by its workspace", () => {
+    const at = "2026-11-04T10:00:00Z";
+    const url = "https://p1-3000.example/_pods/open/a";
+    const updates = [
+      { kind: "pod", at, id: "p1", state: "held" },
+      { kind: "pod", at, id: "p1", state: "held", url },
+    ];
+    assert.deepEqual(liveStrip(updates, "r1").tally, ["pod held"], "a link rewrites the hold: still one pod");
+    assert.deepEqual(liveStrip(updates, "r1", [{ id: "p1", kind: "pod", note: "hive" }]).tally, ["pod held: hive"]);
+    assert.deepEqual(liveStrip([...updates, { kind: "pod", at, id: "p1", state: "released" }], "r1").tally, [], "let go: none held");
     assert.deepEqual(
-      holdLinks("j", { pod, admin }).map((l) => [l.label, l.beside]),
-      [["Open pod", "?job=j&hold=pod"], ["Open admin", "?job=j&hold=admin"]],
-      "a pod's named frontend is a row of its own",
+      liveStrip([...updates, { kind: "pod", at, id: "p2", state: "held" }], "r1", [{ id: "p1", kind: "pod", note: "hive" }, { id: "p2", kind: "pod", note: "web" }]).tally,
+      ["2 pods held: hive, web"],
     );
-    assert.deepEqual(holdLinks("j", {}), [], "no hold has an address: no row");
-    assert.deepEqual(holdLinks("j", { pod: "javascript:alert(1)", box: "/relative" }), [], "only an http(s) address");
   });
 
   it("a job's card: its pill, and the live strip's line and tally for the run in flight", () => {
@@ -466,9 +577,27 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(canMerge({ state: "draft", mergeable: true }), false);
     assert.equal(prLive("open"), true);
     assert.equal(prLive("merged"), false);
+    const lintFailed = [{ name: "lint", status: "failed" as const }, { name: "test", status: "passed" as const }, { name: "e2e", status: "failed" as const }];
     assert.equal(
-      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", checks: [{ name: "lint", status: "failed" }, { name: "test", status: "passed" }, { name: "e2e", status: "failed" }] }),
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: true, checks: lintFailed }),
       "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request.",
+    );
+    // A conflicted PR runs no checks (GitHub can't make the merge commit), so
+    // conflicts alone offer Fix, with words of their own.
+    assert.equal(canFix({ state: "open", mergeable: false, checks: [] }), true, "conflicts alone: Fix");
+    assert.equal(canFix({ state: "open", mergeable: true, checks: lintFailed }), true, "failed checks: Fix");
+    assert.equal(canFix({ state: "open", mergeable: null, checks: [] }), false, "nothing wrong yet: no Fix");
+    assert.equal(canFix({ state: "open", mergeable: true, checks: [{ name: "test", status: "running" }] }), false);
+    assert.equal(canFix({ state: "draft", mergeable: false, checks: lintFailed }), false, "only an open PR");
+    assert.equal(canFix({ state: "merged", mergeable: false, checks: lintFailed }), false);
+    assert.equal(
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: [] }),
+      "a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
+    );
+    assert.equal(
+      fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: lintFailed }),
+      "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request. a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
+      "both: the checks' sentence first, as strut's own fix turn words it",
     );
   });
 

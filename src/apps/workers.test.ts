@@ -277,6 +277,14 @@ describe("the Workers app — a package's, an admin's, and its page's calls", ()
     assert.deepEqual((await admin("staff/groups", { status: "submitted" })).result, { groups: [] });
     assert.match((await admin("staff/group-status", { type: "pets", group: "Book one", status: "done" })).error ?? "", /unknown_group/);
     assert.match((await admin("staff/group-status", { type: "pets", group: "Book one", status: "submitted" })).error ?? "", /unknown_group/);
+    // Adjustments: with ok alone on a group; on their own in the admin's name, in the type's numbers.
+    assert.match((await admin("staff/review-group", { group: "Book one", verdict: "rejected", why: "x", adjustment: { sats: 5 } })).error ?? "", /bad_request: an adjustment comes with ok/);
+    const paid = await admin("staff/adjust", { worker: "w1", type: "pets", sats: 5, why: "sorry about the upload bug" });
+    assert.equal(paid.error, undefined, paid.error);
+    assert.deepEqual([paid.result.adjustment.msat, paid.result.adjustment.kind, paid.result.adjustment.by], [5_000, "bonus", "ada"]);
+    assert.match((await admin("staff/adjust", { worker: "nobody", type: "pets", sats: 5 })).error ?? "", /unknown_worker/);
+    const nums = (await admin("staff/numbers", { type: "pets" })).result.types[0];
+    assert.deepEqual([nums.spentSats, nums.adjustmentSats], [15, 5], "spent: the answer's pay and the adjustment");
     assert.equal((await strut.store.getRunEvents("pets", runId)).length, events, "the run is not touched");
     assert.deepEqual(await strut.store.getRunSummary("pets", runId), summary);
   });
@@ -313,8 +321,9 @@ describe("the Workers app — a package's, an admin's, and its page's calls", ()
       "staff/review": { task: "t1", verdict: "ok" },
       "staff/review-group": { group: "g", verdict: "ok" },
       "staff/group-status": { type: "pets", group: "g", status: "done" },
+      "staff/adjust": { worker: "w1", type: "pets", sats: 5 },
     };
-    for (const type of ["staff/stats", "staff/types", "staff/workers", "staff/tests", "staff/save-type", "staff/grant", "staff/review", "staff/groups", "staff/review-group", "staff/group-status"]) {
+    for (const type of ["staff/stats", "staff/types", "staff/workers", "staff/tests", "staff/save-type", "staff/grant", "staff/review", "staff/groups", "staff/review-group", "staff/group-status", "staff/adjust"]) {
       const r = await member(type, configs[type] ?? {});
       assert.ok(r.error, type);
       assert.match(r.error, /admin/, type);

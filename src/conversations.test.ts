@@ -10,8 +10,8 @@ import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { Scope } from "./auth.js";
-import type { RunEvent } from "./core.js";
-import { createConversations, isConversationFlow, pullRequestsOf, titleOf, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
+import type { RunEvent, RunSummary } from "./core.js";
+import { createConversations, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
 import { countReads } from "./test-util/count-reads.js";
 import { encodeId } from "./session-store.js";
 import listStep from "./steps/lib/conversation/list.js";
@@ -69,6 +69,47 @@ describe("conversations: the pure parts", () => {
       ],
     );
     assert.deepEqual(pullRequestsOf(undefined), []);
+  });
+
+  it("turnDetails: timing and spend from the summary, model and effort from the first agent, calls per tool", () => {
+    const ev = (e: Partial<RunEvent>) => ({ ts: "t", workflow: "orchestrator", runId: "r", ...e }) as RunEvent;
+    const summary = {
+      runId: "r",
+      workflow: "orchestrator",
+      startedAt: "2026-12-04T19:16:28.710Z",
+      finishedAt: "2026-12-04T19:16:37.702Z",
+      durationMs: 8992,
+      status: "success",
+      input: {},
+      stepCounts: {
+        agent: { success: 2, error: 0, lastAt: "t" },
+        "tool:job_start": { success: 1, error: 0, lastAt: "t" },
+        "tool:graph_search": { success: 2, error: 1, lastAt: "t" },
+      },
+      totals: { modelCalls: 3, usage: { inputTokens: 4, cacheReadTokens: 30, cacheWriteTokens: 1, outputTokens: 9, totalTokens: 44 }, cost: 0.03 },
+    } as RunSummary;
+    const events = [
+      ev({ type: "step.start", path: "o/rules", stepType: "context/concept", input: { model: "not-this" } }),
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "anthropic/claude-opus-5-5", reasoning: "medium" } }),
+      ev({ type: "step.start", path: "o/turn/002-sub", stepType: "agent", input: { model: "haiku" } }),
+    ];
+    assert.deepEqual(turnDetails(summary, events), {
+      startedAt: "2026-12-04T19:16:28.710Z",
+      finishedAt: "2026-12-04T19:16:37.702Z",
+      durationMs: 8992,
+      model: "anthropic/claude-opus-5-5",
+      reasoning: "medium",
+      modelCalls: 3,
+      tokens: 44,
+      cost: 0.03,
+      tools: { job_start: 1, graph_search: 3 },
+    });
+    // A run that called no model and no tool: its timing alone.
+    assert.deepEqual(turnDetails({ ...summary, stepCounts: {}, totals: undefined }, []), {
+      startedAt: summary.startedAt,
+      finishedAt: summary.finishedAt,
+      durationMs: 8992,
+    });
   });
 
   it("withJobs: each turn's jobs, a job seen again moved to the end", () => {
@@ -135,15 +176,29 @@ describe("conversations: reads bounded by what is returned", () => {
 
   it("a conversation's effort is its first turn's, never a later one's, never none", async () => {
     const c = index();
-    const launch = (id: string, reasoning: unknown) => c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning });
+    const launch = async (id: string, reasoning: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning })).reasoning;
     assert.equal(await launch("alice/e1", "high"), "high");
     assert.equal(await launch("alice/e1", "low"), "high", "a later turn's knob is not the conversation's");
     assert.equal((await c.record("alice/e1"))?.reasoning, "high");
     assert.equal(await launch("alice/e2", "none"), undefined, "none is a launch's knob, never a conversation's");
     assert.equal(await launch("alice/e2", "high"), undefined, "chosen by the first turn alone");
-    assert.equal(await turn(c, "alice/e3"), undefined);
+    assert.deepEqual(await turn(c, "alice/e3"), {});
     const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/e1");
     assert.equal(row?.reasoning, "high", "the list row says it");
+  });
+
+  it("a conversation's coding agent is its first turn's, never a later one's", async () => {
+    const c = index();
+    const launch = async (id: string, agent: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", agent })).agent;
+    assert.equal(await launch("alice/a1", "claude"), "claude");
+    assert.equal(await launch("alice/a1", "codex"), "claude", "a later turn's pick is not the conversation's");
+    assert.equal(await launch("alice/a1", undefined), "claude", "nor is a turn that names none");
+    assert.equal((await c.record("alice/a1"))?.agent, "claude");
+    assert.equal(await launch("alice/a2", undefined), undefined, "a first turn on strut's own agent fixes none");
+    assert.equal(await launch("alice/a2", "claude"), undefined, "chosen by the first turn alone");
+    assert.equal(await launch("alice/a3", "  "), undefined, "a blank agent is none");
+    const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/a1");
+    assert.equal(row?.agent, "claude", "the list row says it");
   });
 
   it("changed(since) opens the records written since, off the day logs; the log of older records is filled once", async () => {
@@ -363,6 +418,12 @@ describe("conversations through a whole strut", () => {
         [0, first, "alice", "success", "@acme-web\nflights to Lisbon?", "Hello."],
       ],
     );
+    // Each settled turn carries what its run took.
+    const details = view.turns[0].details;
+    assert.equal(details.model, "claude-sonnet-5-5");
+    assert.equal(details.reasoning, "medium");
+    assert.equal(details.modelCalls, 1);
+    assert.ok(details.tokens > 0 && details.durationMs >= 0 && details.startedAt && details.finishedAt, JSON.stringify(details));
     assert.equal((await list("carol")).body.conversations.length, 0, "not carol's");
     assert.equal((await get("carol", "c-1")).status, 404);
   });
@@ -594,6 +655,48 @@ describe("conversations through a whole strut", () => {
     const settled = await get("alice", "c-1", `&wait=20000&since=${before.rev}`);
     assert.ok(Date.now() - t1 < 1000, "a `since` behind answers at once");
     assert.equal(settled.body.turns[0].status, "success");
+  });
+
+  it("cancelling an in-flight orchestrator turn wakes wait, marks it cancelled, and leaves the session clean", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const { strut, get, req, idle, as } = await boot({
+      hold: () => (calls++ === 0 ? held : Promise.resolve()),
+    });
+    try {
+      const launched = await req(`/workflows/${ORCHESTRATOR_WORKFLOW}/run`, {
+        method: "POST",
+        body: { input: { prompt: "oops typo", session: "c-cancel" } },
+        headers: as("alice"),
+      });
+      assert.equal(launched.status, 202);
+      const runId = launched.body.runId as string;
+      for (let i = 0; i < 100 && calls === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(calls, 1);
+
+      const initial = await get("alice", "c-cancel");
+      assert.equal(initial.status, 200);
+      const rev = initial.body.rev as number;
+
+      // Start waiting, then cancel without force.
+      const waiting = get("alice", "c-cancel", `&wait=10000&since=${rev}`);
+      await new Promise((r) => setTimeout(r, 30));
+      const cancelled = await req(`/workflows/${ORCHESTRATOR_WORKFLOW}/runs/${runId}/cancel`, { method: "POST", headers: as("alice") });
+      assert.equal(cancelled.status, 202);
+
+      const woke = await waiting;
+      assert.ok(woke.body.rev > rev, "cancel woke wait with a higher rev");
+      assert.ok(["cancelling", "cancelled"].includes(woke.body.turns[0].status), `expected cancelling/cancelled, got ${woke.body.turns[0].status}`);
+
+      await idle();
+      const settled = await get("alice", "c-cancel");
+      assert.equal(settled.body.turns[0].status, "cancelled");
+      assert.equal(settled.body.turns[0].prompt, "oops typo");
+      assert.equal(await strut.sessionStore.load("c-cancel"), null, "cancelled turn committed nothing to the session");
+    } finally {
+      release();
+    }
   });
 
   it("a person's token sees its own conversations and shared ones; a plain peer none", async () => {

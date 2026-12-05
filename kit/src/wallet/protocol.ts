@@ -915,6 +915,9 @@ export interface HostWalletCapability {
   ops: HostWalletOp[];
   /** Its name for a person ("Peel"): what the host's own sheet calls it. */
   wallet?: string;
+  /** Whether strut draws its account overlay widget over a visitor's app.
+   *  Omitted / true: draw as usual; false: the host suppresses it. */
+  account?: boolean;
 }
 
 /** A native host's capability as this version reads it: an op it does not
@@ -927,7 +930,8 @@ export function hostWalletCapabilityOf(c: unknown): HostWalletCapability | undef
   if (w.version !== WALLET_PROTOCOL_VERSION || !Array.isArray(w.ops)) return undefined;
   const ops = HOST_WALLET_OPS.filter((o) => (w.ops as unknown[]).includes(o));
   const wallet = typeof w.wallet === "string" && w.wallet.trim() && w.wallet.length <= 40 ? w.wallet.trim() : undefined;
-  return { version: WALLET_PROTOCOL_VERSION, ops, ...(wallet ? { wallet } : {}) };
+  const account = w.account === false ? false : undefined;
+  return { version: WALLET_PROTOCOL_VERSION, ops, ...(wallet ? { wallet } : {}), ...(account === false ? { account } : {}) };
 }
 
 /** Why the credit is being bought, beside the invoice: the server's own words

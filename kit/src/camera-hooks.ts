@@ -10,12 +10,16 @@ export interface UseCamera {
   /** Open the host's camera; the photo the person took as a JPEG `File`, or
    *  null when they cancelled. Call it on a click. */
   capture(params?: CameraCaptureParams): Promise<File | null>;
-  /** Like `capture`, with `params.actions` (buttons beside the shutter): the
-   *  photo, the id of the action tapped, or null when cancelled. */
+  /** The host also reads codes: `captureOrAction({ scan: true })` may then
+   *  answer `{ code: { format, value } }` with no shutter press. */
+  scanAvailable: boolean;
+  /** Like `capture`, with `params.actions` (buttons beside the shutter) and
+   *  `params.scan` (read a barcode or QR code): the photo, the id of the
+   *  action tapped, the code read, or null when cancelled. */
   captureOrAction(params?: CameraCaptureParams): Promise<CameraOutcome>;
 }
 
 export function useCamera(): UseCamera {
   const camera = useStrutCamera();
-  return { available: camera.available(), capture: camera.capture, captureOrAction: camera.captureOrAction };
+  return { available: camera.available(), scanAvailable: camera.scanAvailable(), capture: camera.capture, captureOrAction: camera.captureOrAction };
 }

@@ -1,13 +1,15 @@
 // The composer (Hive's `SidebarChatInput`): a growing textarea, files by the
 // paperclip, a drop or a paste, the model and effort pickers, "/" for a Concept, and
-// Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line.
+// Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line. Its
+// text is each chat's own draft, kept until it is sent (`useDraft`); files
+// are not kept. A chat opened puts the focus in it, except on a touch screen.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, FileText, Lock, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { EFFORTS, detectSlash, insertSlash, modelChoices, type SlashTrigger } from "../lib/chat";
-import { useConcepts, useModelPick, useModels } from "../hooks";
+import { EFFORTS, detectSlash, insertSlash, modelChoices, pickedAgent, turnPick, type SlashTrigger } from "../lib/chat";
+import { useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import { IconButton } from "./bits";
 
 /** The server's caps on a run's files (src/ai/attachments.ts): checked here
@@ -16,24 +18,50 @@ const MAX_FILES = 10;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
 
+/** A touch screen's keyboard would cover the thread: there the input takes
+ *  the focus only when the person taps it. */
+const touchScreen = () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+
+/** The focus in the input, its caret after the text. */
+function focusEnd(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+
 export interface ComposerProps {
   placeholder: string;
-  /** Send the text and files; resolves when the turn is launched. */
-  onSend: (text: string, files: File[], model: string) => Promise<boolean>;
+  /** Where its text is kept until sent (`useDraft`): the conversation's id,
+   *  or `NEW_CHAT`. Another one starts with its own text and no files. */
+  draft: string;
+  /** Each time this changes (a chat opened, a new one) the input takes the
+   *  focus, its caret after the text. */
+  focusKey?: string | null;
+  /** Send the text and files with the turn's pick (`turnPick`: a model, a
+   *  coding agent's `agent:<name>`, or `""`); resolves when it is launched. */
+  onSend: (text: string, files: File[], pick: string) => Promise<boolean>;
   /** A turn is running: Send becomes Stop. */
   running?: { onStop: () => void; stopping: boolean } | null;
+  /** Put a stopped turn's prompt back into the composer to edit and resend.
+   *  `force` replaces non-empty text (explicit Edit click); otherwise empty only. */
+  restore?: { id: string; text: string; force?: boolean } | null;
   disabled?: boolean;
   sending?: boolean;
   /** The conversation's effort; no `onChange` once it is fixed. */
   effort?: { value: string; onChange?: (v: string) => void };
+  /** The conversation has started: its coding agent, when it has one. */
+  started?: { agent?: string } | null;
 }
 
-export function Composer({ placeholder, onSend, running, disabled, sending, effort }: ComposerProps) {
-  const [text, setText] = useState("");
+export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, started = null }: ComposerProps) {
+  const [text, setText] = useDraft(draft);
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
   // A pick no longer listed is Default: the turn sends no model.
-  const { sent: model, set: setModel } = useModelPick();
+  const { pick: remembered, set: setModel } = useModelPick();
+  const models = useModels();
+  const agents = useAgents();
+  const model = turnPick(remembered, started, models.data, agents.data);
   const [slash, setSlash] = useState<SlashTrigger | null>(null);
   const [slashAt, setSlashAt] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -128,6 +156,27 @@ export function Composer({ placeholder, onSend, running, disabled, sending, effo
   };
 
   useEffect(() => setSlashAt(0), [hits.length]);
+
+  useEffect(() => {
+    setFiles([]);
+    setFileError(null);
+    setSlash(null);
+  }, [draft]);
+
+  useEffect(() => {
+    if (!focusKey || touchScreen()) return;
+    const frame = requestAnimationFrame(() => focusEnd(area.current));
+    return () => cancelAnimationFrame(frame);
+  }, [focusKey]);
+
+  const appliedRestore = useRef<string | null>(null);
+  useEffect(() => {
+    if (!restore || !restore.text || appliedRestore.current === restore.id) return;
+    appliedRestore.current = restore.id;
+    if (restore.force || !text.trim()) setText(restore.text);
+    setSlash(null);
+    requestAnimationFrame(() => focusEnd(area.current));
+  }, [restore?.id]);
 
   const lit = dragging && !disabled;
 
@@ -226,20 +275,20 @@ export function Composer({ placeholder, onSend, running, disabled, sending, effo
         <IconButton label="Attach files" onClick={() => picker.current?.click()} disabled={disabled}>
           <Paperclip />
         </IconButton>
-        <ModelPicker value={model} onChange={setModel} />
+        <ModelPicker value={model} onChange={setModel} started={started} />
         {effort && <EffortPicker value={effort.value} onChange={effort.onChange} />}
         {fileError && <span className="truncate text-xs text-rose-600">{fileError}</span>}
         <div className="ml-auto">
           {running ? (
             <button
               type="button"
-              aria-label="Stop"
+              aria-label={running.stopping ? "Stopping…" : "Stop"}
               title={running.stopping ? "Stopping…" : "Stop"}
               disabled={running.stopping}
               onClick={running.onStop}
               className="inline-flex size-8 items-center justify-center rounded-full bg-foreground text-background transition-opacity disabled:opacity-50"
             >
-              <Square className="size-3 fill-current" />
+              {running.stopping ? <Loader2 className="size-3.5 animate-spin" /> : <Square className="size-3 fill-current" />}
             </button>
           ) : (
             <button
@@ -260,13 +309,33 @@ export function Composer({ placeholder, onSend, running, disabled, sending, effo
 }
 
 /** The model picker (Hive's `ModelPicker`): "Default" is the assistant's own
- *  model; any other is the turn's `params.model`. Remembered per viewer
- *  (`useAppState`), so every conversation uses it. */
-function ModelPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+ *  model; a coding agent takes the turn over ACP (`input.agent`); any other
+ *  is the turn's `params.model`. Remembered per viewer (`useAppState`), so
+ *  every conversation uses it. Once a conversation has started, its agent
+ *  is shown, locked; one with none offers the models alone. */
+function ModelPicker({ value, onChange, started }: { value: string; onChange: (v: string) => void; started: { agent?: string } | null }) {
   const [open, setOpen] = useState(false);
   const models = useModels();
-  const items = useMemo(() => modelChoices(models.data), [models.data]);
+  const agents = useAgents();
+  const items = useMemo(() => modelChoices(models.data, agents.data, !!started), [models.data, agents.data, started]);
   const current = items.find((i) => i.value === value);
+  // Under Agents and Models when there are agents; as one list when not.
+  const coding = items.filter((i) => pickedAgent(i.value));
+  const groups = coding.length
+    ? [
+        { heading: "Agents", items: coding },
+        { heading: "Models", items: items.filter((i) => !pickedAgent(i.value)) },
+      ]
+    : [{ heading: undefined, items }];
+  if (started?.agent) {
+    const title = agents.data?.agents.find((a) => a.name === started.agent)?.title ?? started.agent;
+    return (
+      <span data-testid="model-chip" data-locked="" title="Set when the conversation starts" className="flex max-w-48 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground">
+        <Lock className="size-3 shrink-0" />
+        <span className="truncate">{title}</span>
+      </span>
+    );
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -277,28 +346,32 @@ function ModelPicker({ value, onChange }: { value: string; onChange: (v: string)
           data-testid="model-chip"
           className="flex max-w-48 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          <span className="truncate">{value ? (current?.name ?? value) : "Default"}</span>
+          <span className="truncate">{value ? (current?.name ?? (pickedAgent(value) || value)) : "Default"}</span>
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-72 p-0">
         <Command>
-          <CommandInput placeholder="Search models" />
+          <CommandInput placeholder={coding.length ? "Search" : "Search models"} />
           <CommandList className="max-h-56">
-            <CommandEmpty>{models.isError ? "The models could not be read." : "No models match."}</CommandEmpty>
-            {items.map((item) => (
-              <CommandItem
-                key={item.value || "default"}
-                value={`${item.name} ${item.value}`}
-                onSelect={() => {
-                  onChange(item.value);
-                  setOpen(false);
-                }}
-                className="text-xs"
-              >
-                <Check className={cn("size-3.5 shrink-0", value !== item.value && "invisible")} />
-                <span className="truncate">{item.name}</span>
-              </CommandItem>
+            <CommandEmpty>{models.isError ? "The models could not be read." : coding.length ? "Nothing matches." : "No models match."}</CommandEmpty>
+            {groups.map((g) => (
+              <CommandGroup key={g.heading ?? "all"} heading={g.heading}>
+                {g.items.map((item) => (
+                  <CommandItem
+                    key={item.value || "default"}
+                    value={`${item.name} ${item.value}`}
+                    onSelect={() => {
+                      onChange(item.value);
+                      setOpen(false);
+                    }}
+                    className="text-xs"
+                  >
+                    <Check className={cn("size-3.5 shrink-0", value !== item.value && "invisible")} />
+                    <span className="truncate">{item.name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
             ))}
           </CommandList>
         </Command>

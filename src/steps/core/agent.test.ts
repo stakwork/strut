@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import http from "node:http";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileArtifactsCapability } from "../../capabilities.js";
@@ -15,6 +15,7 @@ import agent, {
   listedParts,
   repoTree,
   textEdit,
+  editRoots,
   buildRegistryTools,
   expandAgentTools,
   wrapToolsWithEmit,
@@ -659,6 +660,21 @@ describe("textEdit (str_replace_based_edit_tool handler)", () => {
     assert.equal(readFileSync(join(cwd, "sub/dir/new.txt"), "utf-8"), "hi");
   });
 
+  it("a create says what it made that was not there: the first folder, else the file; an edit makes nothing", () => {
+    const real = realpathSync(cwd);
+    const made: string[] = [];
+    textEdit({ command: "create", path: "sub/dir/new.txt", file_text: "hi" }, cwd, undefined, made);
+    assert.deepEqual(made, [join(real, "sub")]);
+    made.length = 0;
+    textEdit({ command: "create", path: "sub/dir/second.txt", file_text: "hi" }, cwd, undefined, made);
+    assert.deepEqual(made, [join(real, "sub/dir/second.txt")]);
+    made.length = 0;
+    textEdit({ command: "create", path: "sub/dir/second.txt", file_text: "again" }, cwd, undefined, made);
+    textEdit({ command: "str_replace", path: "sub/dir/second.txt", old_str: "again", new_str: "x" }, cwd, undefined, made);
+    textEdit({ command: "insert", path: "sub/dir/second.txt", insert_line: 0, insert_text: "y" }, cwd, undefined, made);
+    assert.deepEqual(made, []);
+  });
+
   it("str_replace replaces exactly one match", () => {
     writeFileSync(join(cwd, "a.txt"), "foo bar baz");
     const out = textEdit({ command: "str_replace", path: "a.txt", old_str: "bar", new_str: "QUX" }, cwd);
@@ -729,6 +745,15 @@ describe("textEdit (str_replace_based_edit_tool handler)", () => {
     } finally {
       rmSync(scratchPath, { force: true });
     }
+  });
+
+  it("in container mode strut's temp folder is out of reach: the agent's bash has its sandbox's own", () => {
+    const scratchPath = join(tmpdir(), `strut-scratch-${Date.now()}.py`);
+    assert.deepEqual(editRoots(cwd, false), [cwd, tmpdir()]);
+    assert.deepEqual(editRoots(cwd, true), [cwd]);
+    assert.match(textEdit({ command: "create", path: scratchPath, file_text: "x = 1\n" }, editRoots(cwd, true)), /^Error: path .* escapes the working directory$/);
+    assert.equal(existsSync(scratchPath), false);
+    assert.match(textEdit({ command: "create", path: "in.py", file_text: "x = 1\n" }, editRoots(cwd, true)), /Successfully created/);
   });
 
   it("refuses absolute path outside all roots (e.g. /etc/passwd)", () => {

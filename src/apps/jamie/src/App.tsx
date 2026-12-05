@@ -24,7 +24,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { newConversationId } from "./lib/chat";
-import { useConversationList } from "./hooks";
+import { useConversationList, useDraftSweep } from "./hooks";
 import { ViewerContext } from "./viewer";
 import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
@@ -46,6 +46,7 @@ function useNarrow() {
 
 export default function App() {
   const list = useConversationList({});
+  useDraftSweep();
   const viewer = list.data?.viewer;
   const input = useToolInput<{ session?: string }>();
   const host = useHost();

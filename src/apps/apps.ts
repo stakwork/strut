@@ -39,6 +39,8 @@
  * manifest off the workspace's record, remembered in memory (`appManifests`)
  * and forgotten when the app's record is written (`watchAppWrites`).
  */
+import { itemOrigin, strutRepository } from "../packages/origin.js";
+export { strutRepository };
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { rename, rm, stat } from "node:fs/promises";
@@ -311,7 +313,7 @@ export interface AppsCapability {
   versionDir(name: string, version?: string): Promise<{ path: string; version: string; hash: string } | null>;
   /** Build the directory in place (`dist/`), with the installed apps and the
    *  workspace's workflows in reach; `name` is the app's, when known. */
-  build(dir: string, opts?: { name?: string }): Promise<BuildResult>;
+  build(dir: string, opts?: { name?: string; expectJourneys?: boolean }): Promise<BuildResult>;
   /** A directory read back as an app. */
   getDir(dir: string): Promise<AppDirView>;
   /** An app's latest client-side errors (§8), newest first, by name. Empty
@@ -369,7 +371,7 @@ export interface AppsCapability {
   /** Strut's template names. */
   templates(): Promise<string[]>;
   /** The build's dependencies, for a caller that builds elsewhere. */
-  buildDeps(name?: string): BuildDeps;
+  buildDeps(name?: string, extra?: Pick<BuildDeps, "expectJourneys">): BuildDeps;
 }
 
 export interface AppsDeps {
@@ -400,6 +402,9 @@ export interface AppsDeps {
    *  run: createStrut moves strut/workers' database into a package's
    *  Workers app here (./workers-app.ts). A throw fails the publish. */
   beforeMigrate?: (name: string, manifest: AppManifest, opts: AppPublishOptions) => Promise<void>;
+  /** Called once a publish has recorded its version, not awaited: createStrut
+   *  records the app's journeys as its claims (plans/journey-claims.md). */
+  afterPublish?: (name: string) => void;
   /** What `manifestOf` remembers. Pass the one a host also hands
    *  `watchAppWrites` when something writes app records past this
    *  capability (createStrut: the seeds, a package install). Default: its own. */
@@ -412,52 +417,18 @@ export interface AppsDeps {
   /** The repository a package is opened here from (src/packages/repos.ts),
    *  for `origin`. Absent: a repo's app reads as its package's. */
   repoOf?: (pkg: string) => Promise<{ url: string } | undefined>;
+  /** A package a subscription keeps up to date here, with the `git+` ref it
+   *  follows, for `origin`. Absent: it reads as installed. */
+  followedOf?: (pkg: string) => Promise<{ ref?: string } | undefined>;
   /** Where strut's own code lives, for a seeded app's `origin`. Default:
    *  what strut's package says (`strutRepository`). */
   repository?: string;
 }
 
-/** A repository as the lists of Recent Work write one, `host/owner/name`,
- *  so an app's line and a repository's line read alike. */
-const repoAddress = (url: string): string =>
-  url
-    .replace(/^git\+/, "")
-    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "");
-
-/** Where strut's own code lives, as its package.json says (`repository`):
- *  what the line of an app strut seeded names. Undefined when the package
- *  names none, or cannot be read. */
-export function strutRepository(): string | undefined {
-  try {
-    const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf-8")) as { repository?: string | { url?: string } };
-    const url = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url;
-    return url ? repoAddress(url) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Where an app comes from, in the few words its line in a list carries
- * (app/recent, app/list, app/get): what tells an agent WHERE a change to it
- * goes, so an app that is also in a repository is not taken for a code
- * change, nor strut's own for one that can be edited here
- * (plans/one-job-agent.md §7). The `Recent Apps` page says what each means.
- *
- *   - strut seeded it: the next boot publishes the committed version
- *     again. The line names strut's repository (`own`), so a server that
- *     holds it changes the code there, and any other changes a copy;
- *   - its package is opened here as a repository (app-repos.md §3): edited
- *     in place, and committed to the repository on a person's yes;
- *   - an installed package's: an edit here is this server's own copy;
- *   - none of these, undefined: made here, changed here.
- */
-export function appOrigin(app: Pick<AppVersionManifest, "seeded" | "package">, repo?: { url: string }, own?: string): string | undefined {
-  if (app.seeded) return own ? `strut's own, from ${own}` : "strut's own";
-  if (!app.package) return undefined;
-  return repo ? `repo ${repoAddress(repo.url)}, opened here` : `package ${app.package}`;
+/** Where an app comes from (src/packages/origin.ts `itemOrigin`): the words
+ *  its line in a list carries — app/recent, app/list, app/get. */
+export function appOrigin(app: Pick<AppVersionManifest, "seeded" | "package">, repo?: { url: string }, own?: string, followed?: { ref?: string }): string | undefined {
+  return itemOrigin(app, repo, own, followed);
 }
 
 
@@ -589,7 +560,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
     return { name, version: rec.version, dir: path, hash: rec.hash };
   };
 
-  const buildDeps = (name?: string): BuildDeps => ({
+  const buildDeps = (name?: string, extra: Pick<BuildDeps, "expectJourneys"> = {}): BuildDeps => ({
+    ...extra,
     ...(deps.kit ? { kit: deps.kit } : {}),
     ...(name ? { name } : {}),
     resolveApp,
@@ -794,7 +766,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const app = await manifestOf(name);
       if (!app) return undefined;
       const repo = app.package && !app.seeded ? await deps.repoOf?.(app.package).catch(() => undefined) : undefined;
-      return appOrigin(app, repo, ownRepository);
+      const followed = app.package && !app.seeded && !repo ? await deps.followedOf?.(app.package).catch(() => undefined) : undefined;
+      return appOrigin(app, repo, ownRepository, followed);
     },
 
     versionDir,
@@ -806,7 +779,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       // apply is the build's error, before the publish meets it.
       const tried = deps.appDb ? await deps.appDb.check(dir) : null;
       if (tried && !tried.ok) return { ok: false, errors: tried.errors, warnings: check.warnings };
-      const built = await buildApp(dir, buildDeps(opts?.name));
+      const built = await buildApp(dir, buildDeps(opts?.name, opts?.expectJourneys ? { expectJourneys: true } : {}));
       return check.warnings.length ? { ...built, warnings: [...check.warnings, ...built.warnings] } : built;
     },
 
@@ -846,7 +819,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       }
       const check = await manifestCheck(read.manifest, name);
       if (check.errors.length) return { ok: false, errors: check.errors, warnings: check.warnings };
-      const built = await buildApp(dir, buildDeps(name));
+      // An app an agent publishes ships with journeys: none is a warning, never a refusal.
+      const built = await buildApp(dir, buildDeps(name, opts.surface === "ai" ? { expectJourneys: true } : {}));
       if (!built.ok) return { ...built, warnings: [...check.warnings, ...built.warnings] };
       // The tables before the version (§4.4): a migration that fails rolls
       // back and publishes nothing; the ones before it stay applied.
@@ -875,6 +849,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
         await recordTree(path, built.hash);
       });
       await evict(name);
+      deps.afterPublish?.(name);
       if (r.changed && opts.source !== "seed") {
         const principal = opts.principal ?? opts.actor;
         void summarize(name, r.version, built.manifest, path, { ...(opts.actor ? { actor: opts.actor } : {}), ...(principal ? { principal } : {}) });

@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { notOpened } from "./_shared.js";
 
 /**
  * An AGENT asks to commit a package this strut works on as a git repo; a
@@ -48,14 +49,15 @@ export default defineStep({
     "working copy and push them — a new branch with a pull request by default, or straight to the followed branch when the person says so. " +
     "The call becomes a proposal the person approves on a card that says where it goes and what changed; strut commits it when they accept and tells you the result on a later turn. " +
     "Put what changed in `message` and why in `rationale`, in the person's terms. Never pushes on its own: a direct call is refused. " +
-    "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin commits from Packages.",
+    "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin commits from Packages. " +
+    "A package installed here and not opened as a repo is moved to one first (package/move-to-repo), which keeps its edits here.",
   input,
   output: z.any(),
   approver: "admin",
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
     const title = `Commit ${cfg.package} to its repository`;
     const repo = await ctx.services?.packages?.repo?.(cfg.package).catch(() => undefined);
-    if (!repo) return { title, summary: `${cfg.package} is not opened here as a repo, so there is nothing to commit it to: an admin opens it from Packages → Repos.` };
+    if (!repo) return { title, summary: notOpened(cfg.package, await ctx.services?.packages?.installed?.(cfg.package).catch(() => undefined)) };
     const straight = cfg.branch === repo.branch;
     // A fork's pull request goes to the repository it was forked from.
     const into = repo.forkOf ? `${repo.forkOf}'s ${repo.branch}` : repo.branch;
@@ -80,7 +82,11 @@ export default defineStep({
           "Ask for it as a tool call the person approves (the agent's approve: list names it); a workflow step, meta/run-step or a subflow cannot reach it.",
       );
     }
-    const door = ctx.services?.packages?.commit;
+    const packages = ctx.services?.packages;
+    if (packages?.repo && !(await packages.repo(cfg.package).catch(() => undefined))) {
+      throw new Error(`package_repo_not_open: ${notOpened(cfg.package, await packages.installed?.(cfg.package).catch(() => undefined))}`);
+    }
+    const door = packages?.commit;
     if (!door) throw new Error("package/commit needs strut's package door (ctx.services.packages.commit); the standard strut server provides it.");
     return door(cfg.package, {
       proposal: ctx.proposal.id,

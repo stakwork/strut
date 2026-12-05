@@ -9,6 +9,10 @@
  * (ghcr.io/stakwork/strut:*), otherwise node:22-bookworm-slim (pulled when
  * missing), and says which. Everything it makes is removed at the end: the
  * sandboxes, their volumes, a temporary folder.
+ *
+ * With STRUT_TEST_AGENTS=1 too, it fills a volume with strut's real agent
+ * programs (about 1 GB from npm) and has each answer ACP's `initialize` in a
+ * sandbox.
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -18,8 +22,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runProcess } from "../shell.js";
 import { docker, DockerError } from "./docker.js";
+import { AGENT_PINS, agentsManifest, sandboxCommand } from "./agents.js";
 import { createLauncher, type Sandbox } from "./launcher.js";
-import { homeVolume, throwawayHome, type LauncherSettings } from "./shape.js";
+import { agentsVolumeName, homeVolume, throwawayHome, type LauncherSettings } from "./shape.js";
 
 const live = process.env["STRUT_TEST_DOCKER"] === "1";
 const host = process.env["DOCKER_HOST"];
@@ -105,7 +110,7 @@ describe("agent launcher live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
       stepsDir: join(root, "workspace", "steps", "custom"),
       agentsVolume: `strut-test-agents-${tag}`,
     };
-    volumes.add(settings.agentsVolume).add(homeVolume(person));
+    volumes.add(agentsVolumeName(settings)).add(homeVolume(person));
     await mkdir(settings.stepsDir, { recursive: true });
     await mkdir(jobFolder(), { recursive: true });
     await chmod(jobFolder(), 0o777);
@@ -257,5 +262,70 @@ describe("agent launcher live (STRUT_TEST_DOCKER=1)", { skip: live ? false : "ST
     }
     const ms = (xs: number[]) => `${Math.round(median(xs))} ms (${xs.map(Math.round).join(", ")})`;
     console.log(`[launcher live] medians of 5: make a sandbox ${ms(make)}; first program ${ms(first)}; next program ${ms(next)}; remove ${ms(drop)}`);
+  });
+
+  it("the agent programs: a set's volume filled once, as the sandbox's user, read-only in a sandbox; the sweep takes an older set's", async () => {
+    // One small package with a program stands in for the agents.
+    const s: LauncherSettings = { ...settings, agents: agentsManifest({ t: { package: "is-docker", version: "3.0.0", bin: "is-docker", args: [] } }) };
+    const volume = agentsVolumeName(s);
+    volumes.add(volume);
+    let t = performance.now();
+    await createLauncher(s).agents();
+    const fill = performance.now() - t;
+    t = performance.now();
+    await createLauncher(s).agents(); // another process: the volume says it is filled
+    const again = performance.now() - t;
+
+    const box = await sandbox(20, {}, s);
+    const r = await sh(box, "/opt/agents/node_modules/.bin/is-docker && echo inside; stat -c %u /opt/agents/node_modules; touch /opt/agents/x 2>/dev/null && echo wrote || echo read-only", runFolder(run(20)));
+    assert.equal(r.stdout, "inside\n1000\nread-only\n", r.stderr);
+    await remove(box);
+
+    const older = `${s.agentsVolume}-000000000000`;
+    volumes.add(older);
+    await api.call("POST", "/volumes/create", { Name: older });
+    await createLauncher(s).sweep();
+    assert.ok(await gone(`/volumes/${older}`), "no container uses it");
+    assert.equal(await gone(`/volumes/${volume}`), false, "this set's stays");
+    console.log(`[launcher live] agent programs: a fill of one package ${Math.round(fill)} ms; the next process's look ${Math.round(again)} ms`);
+  });
+
+  it("strut's agents: each answers ACP's initialize from the volume in a sandbox, and takes an HTTP MCP server", { skip: process.env["STRUT_TEST_AGENTS"] === "1" ? false : "STRUT_TEST_AGENTS not set (about 1 GB from npm)" }, async () => {
+    const s: LauncherSettings = { ...settings, limits: { ...settings.limits, memory: 2 * 1024 ** 3 } };
+    volumes.add(agentsVolumeName(s));
+    let t = performance.now();
+    await createLauncher(s).agents();
+    console.log(`[launcher live] strut's agent programs filled in ${Math.round((performance.now() - t) / 1000)} s`);
+    const box = await sandbox(21, { person }, s);
+    const init = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "strut", version: "1" } } });
+    for (const [name, pin] of Object.entries(AGENT_PINS)) {
+      const [cmd, ...args] = sandboxCommand(pin);
+      t = performance.now();
+      const p = box.start({ cmd: cmd!, args, cwd: runFolder(run(21)), stdin: true });
+      p.stdin!.write(`${init}\n`);
+      let err = "";
+      p.stderr.on("data", (d) => (err += d));
+      const answer = await new Promise<any>((resolve, reject) => {
+        let buf = "";
+        p.stdout.on("data", (d) => {
+          buf += d;
+          for (const line of buf.split("\n").slice(0, -1)) {
+            try {
+              const m = JSON.parse(line);
+              if (m.id === 1) return resolve(m);
+            } catch {
+              /* a log line */
+            }
+          }
+        });
+        p.exit.then(() => reject(new Error(`${name} exited before answering: ${err.slice(-500)}`)), reject);
+        setTimeout(() => reject(new Error(`${name} did not answer in 90 s: ${err.slice(-500)}`)), 90_000).unref();
+      });
+      p.kill("SIGKILL");
+      assert.equal(answer.result?.protocolVersion, 1, `${name}: ${JSON.stringify(answer)}`);
+      assert.equal(answer.result.agentCapabilities?.mcpCapabilities?.http, true, `${name} takes an HTTP MCP server`);
+      console.log(`[launcher live] ${name} ${pin.version}: initialize answered in ${Math.round(performance.now() - t)} ms`);
+    }
+    await remove(box);
   });
 });

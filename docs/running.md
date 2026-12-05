@@ -54,8 +54,18 @@ STRUT_TEST_S3_ENDPOINT=http://localhost:9100 STRUT_TEST_S3_BUCKET=strut-test STR
 # socket or /var/run/docker.sock. Skipped unless STRUT_TEST_DOCKER=1. It uses
 # strut's image when one is local (ghcr.io/stakwork/strut:*), otherwise
 # node:22-bookworm-slim (pulled when missing), says which, logs its timings,
-# and removes every sandbox and volume it made.
+# and removes every sandbox and volume it made. Also container mode's runs
+# (runs.live.test.ts): exec, bash, a child run, the walls, the boot sweep, an
+# ACP agent's turn (a stand-in) reaching its door from its sandbox.
 npm run test:docker
+# + strut's real agent programs: fills a volume from npm (about 1 GB, about
+# 35 s) and has each pinned agent answer ACP's initialize in a sandbox.
+STRUT_TEST_AGENTS=1 npm run test:docker
+# The same runs with strut in a container of its own image, as root, its data
+# in a volume, as on a box: the owner hand-off and the SSH agent's socket,
+# which Docker Desktop can't carry from a Mac. This checkout's src/ over the
+# image's (STRUT_SANDBOX_IMAGE, default ghcr.io/stakwork/strut:stable).
+npm run test:docker:linux
 
 # Speech-to-text live test — needs the sherpa addon (optionalDependency,
 # installed by `npm install` on supported platforms) and downloads the 57 MB
@@ -113,7 +123,9 @@ npm run build && node --import tsx build/server.js
 # build:kit, so `prepare` builds it too): scripts/build-kit.mjs installs the kit's
 # dependency set into kit/node_modules from kit/yarn.lock (yarn v1; never into
 # strut's node_modules, which carries no React) and runs its `build:vendor`.
-# ~7 s warm; a cold cache downloads ~410 MB in ~15 s.
+# ~7 s warm; a cold cache downloads ~410 MB in ~15 s. It empties kit/vendor (and
+# the library build kit/dist) rather than removing it: in a pod started from an
+# image, each git-ignored folder is a mount point, which can't be removed.
 npm run build:kit           # the vendor layer alone
 npm run test:app-build      # builds the fixture app (src/apps/__fixtures__/hello) with build/ against it
 # Where each deployment finds it (src/apps/kit.ts: `@strut/kit` when pinned, else <strut>/kit):
@@ -353,7 +365,7 @@ engine deps (hono, zod, ai sdk)
 
 ### `Dockerfile`
 
-standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`
+standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`. What is the same on every arch builds once on the build host (`--platform=$BUILDPLATFORM`) and is copied in: the web UI (`web`), the kit's vendor layer (`kit`) and the compiled engine (`engine`, `npm run build:engine`). Only the native parts (apt, the venv, node_modules with Ladybug's addon) and the checks build per target, which for arm64 is under QEMU in CI: tsc there took 7 of a publish's 10 minutes before the engine stage (2026-12-04)
 
 ### `docker-compose.yml`
 

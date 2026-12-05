@@ -1,47 +1,35 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { derivedChannelName } from "../../../auth.js";
-import { channelNameProblem } from "../../../channels.js";
+import { channelDoor } from "./_shared.js";
 
 /**
- * Revoke an active channel (e.g. a superseded epoch): immediately disconnects
- * every operator and device socket currently in that channel.
+ * Put sockets out of the app's channels NOW (plans/app-channels.md §6):
+ * everyone in a `channel` (a room whose name moved on, a session that
+ * ended), or every socket of one `device` (a token handed to the wrong
+ * device, a device moved to another channel). Each is told `reason`. A
+ * channel's pages and devices may join it again with what they hold, so
+ * move its name to keep them out; a revoked device's tokens minted before
+ * now are refused until they end, so it needs a new one.
  */
 export default defineStep({
   type: "channel/revoke",
   description:
-    "Immediately disconnect every operator and device socket on a channel (e.g. when rotating a session epoch). " +
-    "Pass `channel` or `scope` (same HMAC as channel/derive).",
-  input: z.object({
-    channel: z.string().min(1).max(128).optional().describe("Channel name to revoke (provide either `channel` or `scope`)."),
-    scope: z.string().min(1).max(256).optional().describe("Scope to derive the channel name from (same HMAC as channel/derive)."),
-    app: z.string().min(1).max(128).optional().describe("App name owning the channel. Defaults to ctx.app.name; required when run outside an app."),
-    reason: z.string().min(1).max(200).optional().describe("Reason sent to disconnected sockets (default: 'channel revoked')."),
-  }),
-  output: z.object({
-    channel: z.string(),
-    disconnected: z.number().int(),
-  }),
+    "Put sockets out of this app's channels now: everyone in `channel` (its kept messages go too; they may join again, so move its name to keep them out), " +
+    "or every socket of one `device`, whose tokens minted before now stop working — one of the two. " +
+    "Each is told `reason`. Only with ctx.app, never from a page directly. Answers how many sockets were put out.",
+  input: z
+    .object({
+      channel: z.string().optional().describe("Put everyone in this channel out."),
+      device: z.string().min(1).max(128).optional().describe("Close every socket of this device."),
+      reason: z.string().min(1).max(200).optional().describe("What each socket is told."),
+    })
+    .refine((v) => (v.channel === undefined) !== (v.device === undefined), { message: "give `channel` or `device`, one of the two" }),
+  output: z.object({ revoked: z.number().int() }),
   effect: "write",
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    if (!cfg.channel && !cfg.scope) {
-      throw new Error("channel/revoke: provide either `channel` or `scope`");
-    }
-    const appName = ctx.app ? ctx.app.name : cfg.app;
-    if (!appName) {
-      throw new Error("channel/revoke: `app` is required when run outside an app (ctx.app)");
-    }
-    if (ctx.app && cfg.app && cfg.app !== ctx.app.name) {
-      throw new Error(`channel/revoke: cannot revoke a channel for app "${cfg.app}" from app "${ctx.app.name}"`);
-    }
-    const version = ctx.app?.version ?? "v1";
-    const channel = cfg.channel ?? derivedChannelName(appName, cfg.scope!);
-    const problem = channelNameProblem(channel);
-    if (problem) throw new Error(`channel/revoke: ${problem}`);
-    const channels = (ctx.services as Partial<StrutCapabilities> | undefined)?.channels;
-    if (!channels) throw new Error("channel/revoke needs the strut server's channels (ctx.services.channels)");
-    const disconnected = channels.revoke({ name: appName, version }, channel, cfg.reason ?? "channel revoked");
-    return { channel, disconnected };
+    const { app, channels } = channelDoor("channel/revoke", ctx);
+    const revoked = cfg.channel !== undefined ? channels.revoke(app, cfg.channel, cfg.reason) : channels.revokeDevice(app, cfg.device!, cfg.reason);
+    return { revoked };
   },
 });

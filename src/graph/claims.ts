@@ -5,15 +5,20 @@
  * instrument that can test it, `Evidence` is what one test observed — and
  * the edges between them:
  *
- *   Claim    —ABOUT→        StrutStep | StrutWorkflow | StrutJob | Concept   (stable identity)
+ *   Claim    —ABOUT→        StrutStep | StrutWorkflow | StrutJob | Concept | StrutApp   (stable identity)
  *   Check    —TESTS→        Claim
  *   TestCase —TESTS→        Claim                            (a case several claims may share)
  *   Claim    —EVIDENCED_BY {strength ±1}→ Evidence
  *   Evidence —PRODUCED_BY→  Check                            (absent: no check produced it)
- *   Evidence —ABOUT→        StrutStepVersion | StrutWorkflowVersion | StrutRun (a job's TURN) | Concept
- *   Evidence —HAS_SOURCE {context, …}→ StrutRun
+ *   Evidence —ABOUT→        StrutStepVersion | StrutWorkflowVersion | StrutRun (a job's TURN) | Concept | StrutAppVersion
+ *   Evidence —HAS_SOURCE {context, …}→ StrutRun | a version node (a publish check's, an app's)
  *
- * Four subject kinds, one rule: a run observes each thing it used, at the
+ * An APP (plans/journey-claims.md) is the fifth: its claims are its
+ * JOURNEYS, its version the published version's tree hash, and nothing runs
+ * it — a journey is played when someone asks (`verifyApp`, src/verify.ts),
+ * so its evidence is sourced to the version it played, as a publish check's.
+ *
+ * Four run subject kinds, one rule: a run observes each thing it used, at the
  * version it used. A step and a workflow are TEMPLATES whose versions are
  * content hashes; a job (plans/job-claims.md §1–§2) is an INSTANCE whose
  * version is the turn — its newest top-level run, read from the job index —
@@ -150,10 +155,16 @@ export function testCaseId(workflow: string, input: unknown): string {
 
 /** What a claim is about: the STABLE identity, never a version. A job
  *  (plans/job-claims.md) is named by its id; its version is the turn. A
- *  Concept is named by its name, in the backend's own namespace. */
-export type SubjectRef = { kind: "workflow"; name: string } | { kind: "step"; type: string } | { kind: "job"; id: string } | { kind: "concept"; name: string };
+ *  Concept is named by its name, in the backend's own namespace. An app
+ *  (plans/journey-claims.md) by its name; its version is the tree hash. */
+export type SubjectRef =
+  | { kind: "workflow"; name: string }
+  | { kind: "step"; type: string }
+  | { kind: "job"; id: string }
+  | { kind: "concept"; name: string }
+  | { kind: "app"; name: string };
 
-export const SUBJECT_KINDS: readonly SubjectRef["kind"][] = ["step", "workflow", "job", "concept"];
+export const SUBJECT_KINDS: readonly SubjectRef["kind"][] = ["step", "workflow", "job", "concept", "app"];
 
 /** The exact version an observation was made on (`Evidence —ABOUT→`). */
 export interface VersionRef {
@@ -190,6 +201,9 @@ const SUBJECT_NODE: Record<SubjectRef["kind"], { label: string; key: string; ver
   // A Concept keeps no node per version: evidence is ABOUT the Concept, and
   // the version it observed rides on the evidence's source.
   concept: { label: "Concept", key: "name", version: "Concept", versionKey: "name", versionHash: null },
+  // An app has a workflow's shape: a node by name, a version node per tree
+  // hash, `active_version` mirroring `ACTIVE_VERSION`.
+  app: { label: "StrutApp", key: "name", version: "StrutAppVersion", versionKey: "name", versionHash: "content_hash" },
 };
 
 /** A job's active version: its newest TOP-LEVEL run (no `parentRunId`) on
@@ -270,6 +284,16 @@ export interface CheckResult {
   /** What was observed — one bounded string. */
   content: string;
   locator?: { path?: string; start_time?: number; end_time?: number; url?: string };
+  /** A model's judgment decided it (a journey's `judge`): the evidence is
+   *  `asserted` whatever the check's step is. */
+  asserted?: boolean;
+}
+
+/** What a check returns instead when it ran but says nothing about the
+ *  subject (a journey whose throwaway strut would not start): no evidence,
+ *  and this is why. */
+export interface CheckNotEvaluated {
+  notEvaluated: string;
 }
 
 /** `HAS_SOURCE.context` is ONE `?string` in jarvis's schema; strut writes
@@ -304,6 +328,11 @@ export interface SourceContext {
   model?: string;
   /** Who filled a slot or vouched: `person`, `ai`, a chat/session id. */
   by?: string;
+  /** An app's evidence (plans/journey-claims.md): the mode the journey was
+   *  played in (`free` | `full`), and the job whose files hold its
+   *  walkthrough, when it was played under one. */
+  mode?: string;
+  job?: string;
   [key: string]: unknown;
 }
 

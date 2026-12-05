@@ -1,0 +1,28 @@
+claim: A worker takes a photo task, sends the photo with its answer, reads the reply and is paid
+as: worker
+seed:
+  workflows: { label-photos: fixtures/label-photos.yaml }
+  task_types:
+    - name: label-photo
+      title: Label photo
+      app: strut/tasks
+      answer: { type: object, properties: { product: { type: string, title: Product, maxLength: 120 } } }
+      attachments: { max: 1, min: 1, types: ["image/*"] }
+      paySats: 50
+      payOn: ok
+      standing: { workflow: label-photos }
+fakes:
+  camera: [fixtures/label.jpg]
+steps:
+  - open: strut/tasks
+  - expect: { text: [Work you can do, Label photo] }
+  - tap: Label photo
+  - expect: { text: ["Photograph a nutrition label"] }
+  - tap: Take a photo
+  - shoot: 1
+  - fill: { label: Product, value: oat milk }
+  - tap: Send
+  - expect: { text: ["Sent. Thank you!"] }
+  - tap: Back to your work
+  - expect: { text: [Your work, Paid] }
+  - check: { step: task/report, expect: { "types.label-photo.spentSats": 50 } }

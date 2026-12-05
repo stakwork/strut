@@ -1,9 +1,12 @@
 # Agent containers: a sandbox for each run, and Claude Code and other ACP agents in it
 
-> **Status (2026-11-28): proposed. Built: work items 1, the seam
-> (stakwork/strut#947), 6, strut's tools over MCP (stakwork/strut#949), and
-> 8, any agent turn on an ACP agent (stakwork/strut#951); the rest is
-> not.** Written from a
+> **Status (2026-12-04): proposed. Built: work items 1, the seam
+> (stakwork/strut#947), 2, the launcher module, the link rule and container
+> mode in process (stakwork/strut#952, stakwork/strut#955,
+> stakwork/strut#958), 3, the ACP agent in the sandbox (stakwork/strut#1064),
+> 4, custom steps in the sandbox (stakwork/strut#1071), 6, strut's tools
+> over MCP (stakwork/strut#949), and 8, any agent turn on an ACP agent
+> (stakwork/strut#951); the rest is not.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
 > ruled on apps, custom steps and a sign-in UI (Decided 17, 18, 21). In
@@ -233,6 +236,7 @@ docker run -d --rm --init --name strut-sandbox-<run> \
   --mount <the run's folder>                               (same path)
   --mount <the run's socket folder>                        (same path)
   --mount <the job's folder, when the run has a job>       (same path)
+  --mount <each job its conversation started>,readonly     (same path)
   --mount <the custom steps folder>,readonly               (same path)
   --mount type=volume,src=strut-home-<person>,dst=/home/agent \
   --mount type=volume,src=strut-agents,dst=/opt/agents,readonly \
@@ -272,8 +276,8 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   those folders: not a process, and not `localhost` (§11).
 - **None is kept between runs.** A start is cheap enough (below). Keeping
   a person's sandbox for an app's calls is open question 9.
-- **A run with no person** (a visitor, a public run) has an anonymous
-  home.
+- **A run with no person** (a visitor, a public run) has a home of its
+  own, removed with its sandbox (§2.4).
 - **What a run leaves running** ends with its sandbox.
 - **Measured on 2026-11-28,** on a Mac with Docker Desktop and strut's own
   image, ten runs each. A Linux box is not measured and should be faster:
@@ -283,6 +287,24 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   | Start a sandbox shaped like §2.1 | about 0.15 s |
   | Start a program in a running sandbox | about 0.05 s |
   | Remove a sandbox | about 0.12 s |
+
+  Measured again on 2026-11-29 through strut's own launcher and real runs
+  (stakwork/strut#958), on the same Mac, which other test suites kept busy
+  (load 15 to 38; plain `docker run -d` with no mounts took 0.2 to 0.3 s at
+  the same moment). Ten each, medians:
+
+  | What | strut in its image, data in a volume | strut on the Mac, bind mounts |
+  | --- | --- | --- |
+  | Make and start a sandbox (a person's home already made) | 0.32 s | 0.54 s (up to 2.2 s) |
+  | … with no person (its own home made and handed over) | 0.56 s | 1.06 s |
+  | A run's first `exec`, sandbox made | 0.28 s | 0.68 s (up to 4 s) |
+  | An agent's first `bash`, sandbox made | 0.29 s | 0.53 s |
+  | A program in a running sandbox | 0.05 s | 0.02 to 0.04 s |
+  | Remove a sandbox | 0.19 s | 0.22 s |
+
+  Bind mounts through Docker Desktop's file sharing are most of the Mac
+  column. The removal is in the run's end, so whatever waits on the run (a
+  parent on its child) waits for it too. A Linux box is still not measured.
 
   The first version of this section had one sandbox for a whole tree of
   runs, with each child run's folder linked in and moved back afterwards,
@@ -300,13 +322,20 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   (docker-compose.yml:119), so each folder is a `volume-subpath` mount
   (Docker Engine 26 or newer). On a laptop, where strut isn't in Docker,
   it's a bind mount of the real folder.
+- **A conversation's jobs,** read-only. A turn of a conversation (the
+  orchestrator's, any conversation workflow) mounts the folders of the jobs
+  that conversation started, the newest 20, from the conversation's record:
+  so an agent on that turn reads a job's files with its own tools, as
+  `job/read` does. Mounts are fixed when a sandbox is made, so a job
+  started during a turn is there from the next turn (owner, 2026-11-29;
+  stakwork/strut#958).
 - **`input.cwd`:** a host's own checkout outside the job's folder isn't
   allowed in container mode. The launcher mounts nothing else.
 - **Owners.** strut runs as root, and the sandbox's user is 1000. strut
   hands a file to that user when it writes it into a mounted folder:
   `git/checkout`, `app/checkout`, `app/init`, `app/build`'s `dist/`, an
   attachment. One helper, used by each writer. A `chown -R` before a
-  turn's first program covers what earlier turns left. (The first version
+  run's first program covers what earlier runs left. (The first version
   handed the folder over once per turn, so the agent couldn't edit what
   `app/checkout` wrote during the turn.)
 - **Links.** Code in a sandbox can make a link that points outside its
@@ -331,11 +360,14 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
 - **Mounted only where its login may be used.** A sandbox mounts the
   person's home folder unless it holds a login the run may not use (§6):
   code in the sandbox can read whatever is in the home folder, so a grant
-  beside a mounted login protects nothing. Such a run gets an anonymous
-  home, and its agent starts a new thread. With own logins off, the
+  beside a mounted login protects nothing. Such a run gets a home of its
+  own (below), and its agent starts a new thread. With own logins off, the
   default, a home folder holds no login and is always mounted.
-- **A run with no person:** an anonymous volume that `--rm` removes. It
-  never has a login.
+- **A run with no person:** a volume of its own,
+  `strut-sandbox-<run>-home`, handed to the sandbox's user and removed with
+  the sandbox. It never has a login. Not Docker's anonymous volume: strut's
+  image has no `/home/agent`, so an anonymous volume there is root's and
+  the sandbox's user can't write to it (found 2026-11-28, #952).
 - **A new volume is root's,** so the sandbox's user can't write to it, and
   Codex won't start. The launcher hands the volume to that user when it
   makes it, and mounts it with `volume-nocopy`: without that, Docker gives
@@ -344,18 +376,23 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
 
 ### 2.5 The agent programs
 
-- **One volume,** `strut-agents`. Sandboxes mount it read-only, so no
-  agent can change what the next person runs.
-- **Who fills it:** the launcher, on first use, in a container of strut's
-  image that can write the volume: `npm install --prefix
-  /opt/agents/<set>` of the pinned packages, then it moves `current` to
-  the new set. A version bump is a new set; the old one goes when no
-  sandbox uses it. npm in strut's image (11.19) skips a package's install
-  script unless it is approved, Claude Code's among them, so the install
-  approves the pinned packages' scripts (found 2026-11-28).
-- **One list of pins,** replacing `ACP_PRESETS`' `npx -y` commands
-  (prompt.ts:35). Gemini's ACP flag there, `--experimental-acp`, is
-  deprecated: the list uses `--acp`.
+- **A volume for each set of pins,** `strut-agents-<set>`, `<set>` a hash
+  of the pins. Sandboxes mount it read-only, so no agent can change what
+  the next person runs. (This section first had one volume, `strut-agents`,
+  with a folder per set and a `current` link. Built with a volume per set,
+  a bump never changes what a running sandbox sees, and Docker refuses to
+  remove a volume a container uses, so the old set goes at a boot sweep
+  once nothing uses it.)
+- **Who fills it:** the launcher, on the first agent start in a process,
+  in a container of strut's image as the sandbox's user that can write the
+  volume: `npm install` of the pinned packages. A `.ready` file says it is
+  filled. npm in strut's image (11.19) skips a package's install script
+  unless the project's `allowScripts` approves it. Built (2026-12-04): only
+  opencode's is approved, pinned to its version; Claude's adapter at its
+  pin has none, and Gemini runs without its `node-pty` and `keytar`.
+- **One list of pins** (src/agent-launcher/agents.ts), which `ACP_PRESETS`'
+  `npx -y` commands read too. Gemini's ACP flag, `--experimental-acp`, is
+  deprecated: both use `--acp`.
 - **Unpacked sizes on npm, 2026-11-27:**
   - Claude Code's linux-x64 binary package
     (`@anthropic-ai/claude-agent-sdk-linux-x64`): about 400 MB
@@ -431,15 +468,27 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   line the agent wrote runs there. The token git gets is in that
   command's variables while it runs, where other code in the same sandbox
   can read it. Today any code in strut's container can. Keeping it in
-  strut is open question 11.
+  strut is open question 11. `git/checkout`'s shared cache under
+  `<dataDir>/repos/` can't be mounted (a worktree's `.git` points into it,
+  and a cache two people share would let one plant a hook that runs in the
+  other's sandbox), so in container mode each remote's cache is in the
+  folder its working copy is in: a job's first checkout clones, later ones
+  fetch (found while building item 2).
 - **The builder chat:** its `bash` starts in a sandbox for that chat
-  turn, with the chatting person's home (§2.2).
+  turn, with the chatting person's home, on the chat's own folder, which
+  stays between turns. The builder's MCP door has the same `bash` and no
+  turn's end to remove a sandbox at: there each call gets its own, on the
+  person's builder folder.
+- **A step strut runs outside any run** (a proposal's apply, a
+  follow-up's look, a hold's release) gets a sandbox of its own, as a run
+  does.
 - **strut's own commands outside any run** stay in strut's container: a
   package's git (src/packages/git-source.ts, repos.ts), history's bare
   repositories (src/history.ts), the job sweep. The rule for each: never
-  in a folder a sandbox can write. Check each caller of `runProcess`
-  against it (src/concept-sources.ts runs `git ls-files` in a source's
-  folder: to check).
+  in a folder a sandbox can write. Checked for each caller of
+  `runProcess` (src/concept-sources.ts runs `git ls-files` only in dev
+  mode, in strut's own pages' folders). The job sweep runs no git on a
+  cache in a job's folder: it removes it.
 
 ## 5. Custom steps
 
@@ -522,6 +571,28 @@ defineStep } from "strut"`, `ctx.services`), and no ask (Decided 18).
   So a run's first custom step waits about 0.75 s today, the sandbox's
   start included. That is what an app's button waits when its call
   reaches a custom step (§10).
+- **Built (2026-12-04),** with these differences (docs/engine.md "Custom
+  steps in the sandbox"):
+  - **strut hands the runner its code** (`node -e`) instead of a
+    `build/step-runner.js` in the image, so the runner always speaks the
+    protocol of the strut talking to it, whatever image the sandbox runs (a
+    laptop's strut against the `stable` image). It takes tsx, zod and
+    `src/yaml.ts` from strut's image.
+  - **The small `strut`** has `dumpYaml` and `loadYaml` too: a lab step
+    imports `dumpYaml` (stakgraph `mcp/src/lab/pod-setup/steps/finish.ts`).
+  - **The definition is read when the registry is built**, in a throwaway
+    sandbox, for every file it hasn't met, not in the run's sandbox at a
+    create or an edit. One path for a boot, a publish, `POST /steps` and a
+    pinned version.
+  - **It is kept by hash in `<dataDir>/steps/_definitions/`**, not with the
+    step's version in the workspace: it is derived and read again when
+    missing, so no schema entry.
+  - **The graph's reads** are `graph.reader`'s. A run's files are its own
+    run's alone. `after.when` doesn't cross: a stand-in's `after` waits
+    for every pending proposal of its step.
+  - Measured: Node, tsx, the small `strut` and a step imported in strut's
+    image, 0.19 s; a `meta/run-step` of a custom step on a busy Mac, its
+    sandbox and runner included, 0.56 to 0.67 s.
 
 ## 6. Which login a turn uses
 
@@ -769,7 +840,9 @@ the job's folder already, which the sandbox mounts. Nothing is copied.
 ## 11. What a job gives up in container mode
 
 - **strut's disk:** no reading another job's or run's folder, or strut's
-  data, with `cat`. The tools read them (`job/read`, `app/checkout`).
+  data, with `cat`. The tools read them (`job/read`, `app/checkout`). The
+  one exception: a conversation's turn mounts the jobs that conversation
+  started, read-only (§2.3).
 - **A shared job's thread splits by person:** each person continues their
   own thread in their own home folder. Today a job has one thread.
 - **A server the job starts** answers on `localhost` inside the sandbox
@@ -786,7 +859,8 @@ the job's folder already, which the sandbox mounts. Nothing is copied.
 - **No Mothership cap on own-login turns:** the person's plan limits them
   instead.
 - **A start to wait for:** a run's first program waits for the sandbox,
-  about 0.2 s measured (§2.2).
+  about 0.3 s measured with strut in a container, more on a Mac's bind
+  mounts (§2.2).
 - **For a custom step:** the calls of §5 that don't cross yet.
 
 ## 12. Pods
@@ -840,8 +914,11 @@ built and stays unused by strut.
 3. Pages on the first turn of a thread only, or every turn (§9)?
 4. The owner hand-off on a big job's folder (`node_modules`, §2.3): the
    cost of the `chown -R` before a turn, or a shared group instead?
-5. Codex's and Gemini's login file paths (§6), and whether each agent
-   supports HTTP MCP servers (§8).
+   Measured 2026-11-29: `chown -hR` of 50,000 files in a volume, about
+   45 ms.
+5. Codex's and Gemini's login file paths (§6). *Answered for §8
+   (2026-12-04):* each of the four pinned agents says in `initialize` that
+   it takes HTTP MCP servers.
 6. *Answered (Decided 20):* a sandbox for each run. No folder is linked.
 7. Anthropic's answer on own logins (above), including a turn nobody is
    at the keyboard for: a wake, an orchestrator's turn (§9.1).
@@ -853,6 +930,8 @@ built and stays unused by strut.
 10. A package's steps (§5): in strut's process on an admin's yes, as
     proposed, or in the sandbox like every other custom step? The second
     is one rule, and needs the list of §5 to cover what packages call.
+    *Built as proposed (2026-12-04)*: in strut's process, behind their
+    fence.
 11. A git token (§4): keep it in strut, with git asking strut for the
     credential, the "credential by NAME" piece docs/security.md names as
     later?
@@ -871,7 +950,12 @@ built and stays unused by strut.
     (OpenAI, Google, xAI). Only Anthropic's are checked above, and
     another's may be stricter. The grant path isn't affected.
 18. Who names the agent for a turn (§9.1): the launch alone, as today, or
-    also a default a person sets for themselves?
+    also a default a person sets for themselves? *Built (2026-12-05)*: the
+    person, per conversation. Jamie's composer lists the coding agents
+    beside the models (`acp/agents`) and remembers the pick; a
+    conversation keeps its first turn's agent (`ConversationRecord.agent`).
+    No server-wide default: switching agents is a new conversation, never
+    a restart.
 19. `secretsEnv` on a turn an ACP agent runs (§9.1): not passed, as
     proposed, since strut can't mask what the agent's own shell prints
     before its model reads it? The agent can still use a secret through
@@ -895,17 +979,26 @@ isn't protected before it.
    link helper and its callers, the SSH agent's socket, `no_sandbox:`. A
    live suite behind `STRUT_TEST_DOCKER=1`: `bash`, `exec`, a child run's
    `exec`, a link out of the folder. Docs: `docs/engine.md`,
-   `docs/agent-step.md`, `docs/environment.md`.
+   `docs/agent-step.md`, `docs/environment.md`. **Built**
+   (stakwork/strut#952, the module; stakwork/strut#955, the link rule;
+   stakwork/strut#958, container mode).
 3. **The ACP agent in the sandbox.** The agent programs volume and its
    pins (install scripts approved, Gemini's `--acp`), home folder volumes
    handed to the sandbox's user, the grant. Gateway grants only. The live
-   suite runs a stand-in ACP agent. Docs: `docs/agent-step.md`.
+   suite runs a stand-in ACP agent. Docs: `docs/agent-step.md`. **Built**
+   (stakwork/strut#1064): also the door's address a sandbox reaches strut at
+   (`STRUT_SANDBOX_STRUT_URL`, §8), and a live check that each real agent
+   starts from the volume.
 4. **Custom steps in the sandbox.** The runner and its small `strut`, the
    stand-in, the inspect
    at create and edit, the stored definition (a schema entry in
    src/graph/strut-schemas.ts and a conformance case, as any new
    workspace field), the list of calls that cross. The runner is tested
    offline as a local child. Docs: `docs/engine.md`, `docs/builder.md`.
+   **Built** (stakwork/strut#1071), with the differences in §5: the runner's code
+   from strut, the definition kept by hash in the data folder (no schema
+   entry). Also: the cassette leaves `sandboxFor` alone, which a cassette
+   run in container mode broke.
 5. **The launcher container.** Its entry point, the Unix socket protocol,
    the compose service and network (no metadata address, no traffic
    between sandboxes), `STRUT_API_KEY` required. Docs: `docs/running.md`,
@@ -950,7 +1043,9 @@ with the launcher container:
    `app/look`, `app/publish`. A link under `public/` to a file outside
    the folder is refused.
 8. `ssh` from `bash` signs with the person's key, and no key file is in
-   the sandbox.
+   the sandbox. (Docker Desktop for Mac can't carry the agent's Unix
+   socket through a bind mount, so on a Mac this holds only with strut in
+   a container: `npm run test:docker:linux`.)
 9. From a sandbox, the metadata address, Neo4j and another sandbox don't
    answer.
 10. With own logins on: a person signs in on the card, and their next turn

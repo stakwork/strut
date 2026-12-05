@@ -380,8 +380,7 @@ for (const impl of IMPLS) {
       const devA = rig.channels.connectDevice(appRef, {
         channel: chA,
         device: "mower-sim-01",
-        epoch: 1,
-        expiresAt: rig.clock + 600_000,
+        until: rig.clock + 600_000,
         transport: {
           send: () => {},
           terminate: () => {
@@ -471,8 +470,7 @@ for (const impl of IMPLS) {
       rig.channels.connectDevice(appRef, {
         channel: chA,
         device: "mower-sim-01",
-        epoch: 1,
-        expiresAt: rig.clock + 600_000,
+        until: rig.clock + 600_000,
         transport: { send: () => {}, terminate: () => { deviceRevoked = true; } },
       });
 

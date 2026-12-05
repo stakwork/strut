@@ -19,11 +19,12 @@
  * stored mid-turn signs at once.
  */
 
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { handToSandbox } from "./agent-launcher/runs.js";
 
 /** The secret the job's key is kept under: what `ssh/keygen` fills and the
  *  `job` workflow's agent names in `sshKeys`. */
@@ -96,10 +97,18 @@ export interface SshAgent {
 }
 
 /** Serve the agent for the private keys `keys()` gives (PEM strings; one
- *  that does not load is skipped), on a socket in a fresh 0700 directory. */
-export async function serveSshAgent(keys: () => Promise<string[]>): Promise<SshAgent> {
-  const dir = await mkdtemp(join(tmpdir(), "strut-ssh-"));
-  const socket = join(dir, "agent.sock");
+ *  that does not load is skipped), on a socket in a fresh 0700 directory.
+ *  With `dir` (container mode: the run's socket folder, which its sandbox
+ *  mounts, plans/agent-containers.md §4), on a socket of its own there,
+ *  handed to the sandbox's user, so the sandbox's ssh signs through it and
+ *  no key file is ever in the sandbox. */
+export async function serveSshAgent(keys: () => Promise<string[]>, opts: { dir?: string } = {}): Promise<SshAgent> {
+  let dir: string;
+  if (opts.dir) await mkdir((dir = opts.dir), { recursive: true });
+  else dir = await mkdtemp(join(tmpdir(), "strut-ssh-"));
+  const socket = join(dir, opts.dir ? `ssh-${randomBytes(4).toString("hex")}.sock` : "agent.sock");
+  // What close() removes: the socket alone in a folder that is not its own.
+  const own = opts.dir ? socket : dir;
   const open = new Set<Socket>();
   const server = createServer((conn) => {
     open.add(conn);
@@ -111,8 +120,10 @@ export async function serveSshAgent(keys: () => Promise<string[]>): Promise<SshA
       server.once("error", reject);
       server.listen(socket, () => resolve());
     });
+    if (opts.dir) await handToSandbox(socket);
   } catch (e) {
-    await rm(dir, { recursive: true, force: true });
+    server.close();
+    await rm(own, { recursive: true, force: true });
     throw e;
   }
   // A run that never closes it (no onRunEnd) must not keep the process up.
@@ -124,7 +135,7 @@ export async function serveSshAgent(keys: () => Promise<string[]>): Promise<SshA
       closed ??= (async () => {
         for (const c of open) c.destroy();
         await new Promise<void>((resolve) => server.close(() => resolve()));
-        await rm(dir, { recursive: true, force: true });
+        await rm(own, { recursive: true, force: true });
       })();
       return closed;
     },

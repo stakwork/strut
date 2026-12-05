@@ -10,6 +10,7 @@ import { createStrut, type Strut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { kitForTests } from "./test-util/app-kit.js";
+import { deviceToken } from "./auth.js";
 
 // The channel socket (plans/app-channels.md §2): a HOST's socket for an
 // app page, opened with a ticket (a browser host) or a credential and
@@ -236,5 +237,62 @@ describe("the channel socket", () => {
     } finally {
       server.close();
     }
+  });
+
+  describe("the device socket (plans/app-channels.md §6)", () => {
+    const deviceSocket = (claims: { channel?: string; device?: string; app?: string; version?: string } = {}, ttlMs = 60_000) =>
+      `ws://${base}/channels/device?token=${encodeURIComponent(
+        deviceToken({ app: claims.app ?? "chess", version: claims.version ?? "v1", channel: claims.channel ?? "lobby", device: claims.device ?? "board-1" }, ttlMs).token,
+      )}`;
+    const closed = (ws: WebSocket) => new Promise<void>((r) => (ws.readyState === ws.CLOSED ? r() : ws.once("close", () => r())));
+
+    it("opens with a device token strut signed for an app it has, and nothing else", async () => {
+      assert.equal(await statusOf(`ws://${base}/channels/device`), 401);
+      assert.equal(await statusOf(`ws://${base}/channels/device?token=strut-device.forged.sig`), 401);
+      assert.equal(await statusOf(deviceSocket({}, -1_000)), 401, "expired");
+      assert.equal(await statusOf(`ws://${base}/channels/device?token=${encodeURIComponent(await ticketFor("alice"))}`), 401, "a channel ticket is not a device token");
+      assert.equal(await statusOf(deviceSocket({ app: "nope" })), 404);
+      assert.equal(await statusOf(deviceSocket()), 101);
+      const plain = await fetch(deviceSocket().replace(/^ws:/, "http:"));
+      assert.equal(plain.status, 426);
+    });
+
+    it("a device and a page meet in the token's channel, each stamped by strut, and the device reaches no other", async () => {
+      const page = await open(socket(`ticket=${encodeURIComponent(await ticketFor("alice"))}`));
+      const device = await open(deviceSocket({ channel: "robots", device: "rover-7" }));
+      try {
+        await device.until("the device's joined", (f) => f.op === "joined" && f.channel === "robots");
+        page.send({ op: "join", channel: "robots" });
+        const joined = await page.until("the page's joined", (f) => f.op === "joined");
+        assert.ok(joined.members.some((m: { device?: string }) => m.device === "rover-7"));
+        page.send({ op: "send", channel: "robots", messages: [{ key: "drive", data: { speed: 0.5 } }] });
+        const drive = await device.until("the page's command", (f) => f.op === "message" && f.message.key === "drive");
+        assert.deepEqual(drive.message.from, { actor: "alice", client: joined.client });
+        device.send({ op: "send", messages: [{ key: "status", data: { battery: 80 } }] });
+        const status = await page.until("the device's status", (f) => f.op === "message" && f.message.key === "status");
+        assert.deepEqual(status.message.from, { device: "rover-7" });
+        device.send({ op: "join", channel: "lobby" });
+        assert.match((await device.until("a refusal", (f) => f.op === "error")).error, /opens the channel robots alone/);
+      } finally {
+        page.ws.close();
+        device.ws.close();
+      }
+    });
+
+    it("the socket closes when its token ends, and when the app's code revokes the device", async () => {
+      const short = await open(deviceSocket({ device: "short" }, 300));
+      await short.until("joined", (f) => f.op === "joined");
+      await closed(short.ws);
+      assert.ok(short.got.some((f) => f.op === "error" && /expired/.test(f.error)));
+
+      const token = deviceSocket({ device: "revoked" });
+      const revoked = await open(token);
+      await revoked.until("joined", (f) => f.op === "joined");
+      assert.equal(strut.channels.revokeDevice({ name: "chess", version: "v1" }, "revoked", "let go"), 1);
+      await closed(revoked.ws);
+      assert.ok(revoked.got.some((f) => f.op === "error" && f.error === "let go"));
+      assert.equal(await statusOf(token), 403, "its token no longer opens the socket");
+      assert.equal(await statusOf(deviceSocket({ device: "revoked" })), 101, "a token minted after the revoke does");
+    });
   });
 });

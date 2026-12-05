@@ -272,6 +272,9 @@ params:
     # person's Commit starts from it.
     - package/commit
     - package/commit-message
+    # A package installed here moved to a repo, its edits here kept as the
+    # repo's pending edits: on an admin's yes — the call is a proposal.
+    - package/move-to-repo
     # Another strut server's public door (plans/paid-runs.md §10): what it
     # sells, and a run or a tool call there spending the credit this strut
     # already holds — no ask (decision 16). Buying credit is an admin's yes:
@@ -284,9 +287,15 @@ params:
     # names one, so the job reads the types here and ASKS for a new one or a
     # change (task/set-type is a proposal, below). It grants no worker: a
     # person does. task/report is how the work is going, read, never rebuilt.
+    # A CUSTOMER (a member whose account an admin opened) sees their own
+    # types alone, makes their own with task/set-own-type (a proposal they
+    # accept, below) and reads what pays for them with task/account
+    # (plans/task-owners.md).
     - task/types
     - task/set-type
+    - task/set-own-type
     - task/report
+    - task/account
     # A server someone lets the job into over SSH: the public half of the
     # person's key, made the first time — the private half stays in strut
     # and signs through the agent's `sshKeys`, so bash's ssh just works.
@@ -296,16 +305,18 @@ params:
   # step, and strut runs it when they accept. Strut's own: package/install
   # (someone's code into this strut), package/commit (this server's edits pushed
   # to a repo with a person's credential), remote/buy-credit (this server's
-  # sats to another strut), task/set-type (a task type: what workers are
-  # shown and paid), app/make-public (an app in the public view: what
+  # sats to another strut), task/set-type and task/set-own-type (a task
+  # type: what workers are shown and paid), app/make-public (an app in the public view: what
   # anyone sees), a Concept page and graph/create-schema (a node type in
   # the server's ontology). A host appends its gated writes
   # (`createStrut({ job: { approve } })`).
   approve:
     - package/install
     - package/commit
+    - package/move-to-repo
     - remote/buy-credit
     - task/set-type
+    - task/set-own-type
     - app/make-public
     - knowledge/edit-page
     - knowledge/add-page

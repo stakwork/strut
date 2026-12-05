@@ -46,6 +46,21 @@ RUN yarn --cwd kit install --frozen-lockfile --ignore-scripts --production=false
 COPY kit ./kit
 RUN yarn --cwd kit build:vendor
 
+# Engine → build/: tsc plus the src/workflows copy (job.yaml, the `job`
+# workflow seeded at boot) and the seeded apps, via package.json's
+# build:engine script (`build` would also build the kit, which the `kit` stage
+# did). Compiled JS is arch-independent, so it builds once on the build host
+# like web/: under QEMU, arm64's tsc was 7 of a publish's 10 minutes
+# (2026-12-04). --ignore-scripts: tsc needs the packages' types, none of their
+# binaries.
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS engine
+WORKDIR /usr/src/strut
+COPY package.json yarn.lock ./
+RUN yarn install --frozen-lockfile --ignore-scripts && yarn cache clean
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build:engine
+
 FROM node:${NODE_VERSION}-bookworm-slim
 
 WORKDIR /usr/src/strut
@@ -100,12 +115,11 @@ RUN yarn install --frozen-lockfile --ignore-scripts && yarn cache clean \
     && node node_modules/@ladybugdb/core/install.js \
     && node -e "require('@ladybugdb/core')"
 
-# Engine build: tsc plus the src/workflows copy (job.yaml, the `job` workflow
-# seeded at boot), via package.json's build:engine script (`build` would also
-# build the kit, which the `kit` stage did).
+# The engine, built by the `engine` stage; src/ and tsconfig.json stay in the
+# image as they always have.
 COPY tsconfig.json ./
 COPY src ./src
-RUN npm run build:engine
+COPY --from=engine /usr/src/strut/build ./build
 
 # Ladybug's vector + fts extensions, which the graph backend needs to open:
 # the pinned bytes for the installed core on the target arch (extensions.ts,

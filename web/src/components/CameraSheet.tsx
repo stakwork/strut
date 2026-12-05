@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CameraAction, CameraActionResult, CameraPhoto } from "@strut/kit/camera";
+import { scannedCode, type CameraAction, type CameraActionResult, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
+import { pageHaptics } from "../app-host";
+import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { words } from "../words";
+import { sharedCamera } from "../camera-stream";
+import { CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom } from "../camera-pile";
 
 // ── The host's camera (@strut/kit/camera) ──────────────────────────────────
 //
@@ -16,11 +20,27 @@ import { words } from "../words";
 // shutter waits for the camera's first frame. Cancel, or the page going away,
 // answers null. In the page's language (../words).
 //
+// ONE TAP A PHOTO keeps the sheet up (../camera-pile): AppHost leaves it open
+// a moment after each such photo (`waiting`, the shutter off) and the page's
+// next ask (`ask`) arms it again, so the camera never blinks between pages.
+// Each shot shrinks into a page-shaped card that flies to the bar's right,
+// where the last few lie in a pile: the person sees every page taken go
+// somewhere, where before it only blinked and seemed lost.
+//
 // The shot shows the moment it is taken: the video stops on that frame while
 // the JPEG is made behind it (a phone's web view takes seconds to encode one,
 // and the live picture kept moving meanwhile, as if nothing was taken), and
 // Use photo waits for it only if it is not done yet. The camera stays on
 // while the person looks, so Retake is the live picture again at once.
+//
+// SCAN MODE (`scan`, off unless the page asks): a reticle over the live
+// picture says a code is expected, the frames are read as they come
+// (../code-reader: the browser's BarcodeDetector, else zxing-cpp), and the
+// first code of a format the page asked for is outlined where it is, held a
+// moment so the person sees it caught (and feels it: one short vibration
+// where the page can play one — Peel, a phone's browser; nothing on iOS
+// Safari, and never a sound), and answered as { code } — no shutter.
+// The shutter stays, for a photo when nothing reads.
 
 /** The size a frame of `w` × `h` is drawn at so its longest side is at most `max`. */
 export function photoSize(w: number, h: number, max: number): { width: number; height: number } {
@@ -50,6 +70,11 @@ const base64Of = (blob: Blob) =>
 
 type Size = { width: number; height: number };
 
+/** The pause between two reads of the live picture, and how long a code read
+ *  stays outlined before the sheet hands it over. */
+export const SCAN_EVERY_MS = 120;
+export const SCAN_HOLD_MS = 450;
+
 export function CameraSheet(props: {
   /** Who asks: the app's title. */
   app: string;
@@ -60,9 +85,24 @@ export function CameraSheet(props: {
   review: boolean;
   /** Buttons the page adds beside the shutter, on the live viewfinder only. */
   actions?: CameraAction[];
-  onDone: (photo: CameraPhoto | CameraActionResult | null) => void;
+  /** Read codes of these formats off the live picture (scan mode). */
+  scan?: { formats: CameraScanFormat[] };
+  /** One tap a photo: each shot flies to a pile beside the shutter (the page's `pile`, on unless false). */
+  pile?: boolean;
+  /** A light buzz at each shot, a firmer one when a code reads (the page's `haptics`, on unless false). */
+  haptics?: boolean;
+  /** Which of the page's asks this is: a new one, the sheet still up, arms the shutter again. */
+  ask?: number;
+  /** Between asks: the photo is handed over and the next ask not in yet. */
+  waiting?: boolean;
+  onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | null) => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  /** The pile's place, where each card lands (one tap a photo). */
+  const pileSlot = useRef<HTMLDivElement>(null);
+  /** The last few shots of this sitting, newest last; `fly` while one is landing. */
+  const [pile, setPile] = useState<{ id: number; src: string; fly: { x: number; y: number; s: number } | null }[]>([]);
+  const pileCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
   /** The shot being looked at: its JPEG, made in the background. */
   const [shot, setShot] = useState<({ jpeg: Promise<Blob | null> } & Size) | null>(null);
@@ -71,30 +111,81 @@ export function CameraSheet(props: {
   const [ready, setReady] = useState(false);
   // Each shot's flash, so the person sees it was taken.
   const [flash, setFlash] = useState(0);
+  // Scan mode: the code caught, outlined in the viewfinder's coordinates.
+  const [caught, setCaught] = useState<{ value: string; outline: Point[] } | null>(null);
 
-  // The camera, while the sheet is open.
+  // The camera, while the sheet is open: the page's held stream
+  // (../camera-stream), so the next photo asks the browser for nothing.
   useEffect(() => {
     setReady(false);
-    let stream: MediaStream | undefined;
+    const camera = sharedCamera();
+    if (!camera) return void setError(words.noCamera);
+    const size = streamSize(props.maxSide);
+    const el = video.current;
     let gone = false;
-    navigator.mediaDevices
-      ?.getUserMedia({ video: { facingMode: props.facing, ...streamSize(props.maxSide), frameRate: { ideal: 30, max: 30 } }, audio: false })
+    const hold = camera.hold(`${props.facing}:${size.width.ideal}`, {
+      video: { facingMode: props.facing, ...size, frameRate: { ideal: 30, max: 30 } },
+      audio: false,
+    });
+    hold.stream
       .then((s) => {
-        if (gone) return s.getTracks().forEach((t) => t.stop());
-        stream = s;
-        if (video.current) video.current.srcObject = s;
+        if (!gone && el) el.srcObject = s;
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-    if (!navigator.mediaDevices) setError(words.noCamera);
+      .catch((err: unknown) => {
+        if (!gone) setError(err instanceof Error ? err.message : String(err));
+      });
     return () => {
       gone = true;
-      stream?.getTracks().forEach((t) => t.stop());
+      if (el) el.srcObject = null;
+      hold.release();
     };
   }, [props.facing]);
+
+  // Scan mode: read the live picture until a code of a format asked for reads.
+  const formats = props.scan?.formats.join(",");
+  useEffect(() => {
+    if (!props.scan || !ready) return;
+    const asked = props.scan.formats;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async (reader: Awaited<ReturnType<typeof codeReader>>) => {
+      const v = video.current;
+      if (stopped || !v) return;
+      // Not while a shot is looked at or handed over: the picture is still.
+      if (v.videoWidth && !v.paused && !handing.current) {
+        const found = await reader.detect(v).catch(() => []);
+        if (stopped) return;
+        for (const f of found) {
+          const code = scannedCode(f.format, f.value, asked);
+          if (!code) continue;
+          stopped = true;
+          handing.current = true;
+          const box = v.getBoundingClientRect();
+          if (props.haptics !== false) pageHaptics()?.play("heavy");
+          setCaught({ value: code.code.value, outline: f.corners.map((p) => coverPoint(p, { width: v.videoWidth, height: v.videoHeight }, box)) });
+          timer = setTimeout(() => props.onDone(code), SCAN_HOLD_MS);
+          return;
+        }
+      }
+      timer = setTimeout(() => void tick(reader), SCAN_EVERY_MS);
+    };
+    // A reader that cannot load leaves the shutter: the photo still works.
+    codeReader(asked).then((r) => void tick(r), () => undefined);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [formats, ready]);
 
   // Set at the press, before any state renders, so a second tap is refused
   // even in the frame before the buttons disable.
   const handing = useRef(false);
+  // The page's next ask with the sheet still up (one tap a photo): the
+  // shutter is the person's again.
+  useEffect(() => {
+    handing.current = false;
+    setBusy(false);
+  }, [props.ask]);
   const hand = async (jpeg: Promise<Blob | null>, size: Size) => {
     if (handing.current) return;
     handing.current = true;
@@ -112,17 +203,38 @@ export function CameraSheet(props: {
       setBusy(false);
     }
   };
+  /** The shot, as a small card that flies from the middle of the viewfinder
+   *  to the pile. Small enough to make at once, before the JPEG is. */
+  const toPile = (shot: HTMLCanvasElement) => {
+    const crop = cardCrop(shot.width, shot.height);
+    const card = document.createElement("canvas");
+    card.width = CARD_WIDTH;
+    card.height = CARD_HEIGHT;
+    card.getContext("2d", { alpha: false })!.drawImage(shot, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, CARD_WIDTH, CARD_HEIGHT);
+    const slot = pileSlot.current?.getBoundingClientRect();
+    const view = video.current?.getBoundingClientRect();
+    const fly = slot && view ? flyFrom(view, slot) : null;
+    const id = ++pileCount.current;
+    setPile((p) => [...p.slice(1 - PILE_MAX), { id, src: card.toDataURL("image/jpeg", 0.7), fly }]);
+  };
+  const landed = (id: number) => setPile((p) => p.map((c) => (c.id === id ? { ...c, fly: null } : c)));
+
   const take = () => {
     const v = video.current;
-    if (!v?.videoWidth || busy || shot) return;
+    if (!v?.videoWidth || busy || shot || caught || props.waiting) return;
     setFlash((n) => n + 1);
+    // Felt as well as seen, where the page can play one (Peel, a phone's browser).
+    if (props.haptics !== false) pageHaptics()?.play("light");
     const size = photoSize(v.videoWidth, v.videoHeight, props.maxSide);
     const c = document.createElement("canvas");
     c.width = size.width;
     c.height = size.height;
     c.getContext("2d", { alpha: false })!.drawImage(v, 0, 0, size.width, size.height);
     const jpeg = new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", 0.88));
-    if (!props.review) return void hand(jpeg, size);
+    if (!props.review) {
+      if (props.pile !== false) toPile(c);
+      return void hand(jpeg, size);
+    }
     // The picture stops on the shot at once; the JPEG is made behind it.
     v.pause();
     setShot({ jpeg, ...size });
@@ -133,14 +245,30 @@ export function CameraSheet(props: {
   };
 
   return (
-    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${words.asksForPhoto}`} data-testid="camera-sheet">
+    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet">
       <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
+      {props.scan && !shot && (
+        <div class={`camera-scan${caught ? " is-caught" : ""}`} data-testid="camera-scan">
+          {caught && caught.outline.length > 2 && (
+            <svg class="camera-scan-outline" aria-hidden="true">
+              <polygon points={caught.outline.map((p) => `${p.x},${p.y}`).join(" ")} />
+            </svg>
+          )}
+          <div class={`camera-reticle${scanTarget(props.scan.formats) === "qr" ? " is-square" : ""}`} aria-hidden="true">
+            {!caught && <div class="camera-reticle-line" />}
+          </div>
+          <div class="camera-scan-hint" role="status">
+            {caught ? `${words.scanFound}: ${caught.value}` : words.scanHint(scanTarget(props.scan.formats))}
+          </div>
+        </div>
+      )}
       {flash > 0 && <div key={flash} class="camera-flash" />}
       <div class="camera-top">
         <button type="button" class="camera-cancel" onClick={() => props.onDone(null)}>{words.cancel}</button>
         <div class="camera-asks">
-          <strong>{props.app}</strong> {words.asksForPhoto}
-          {props.title && !shot && <div class="camera-title">{props.title}</div>}
+          <strong>{props.app}</strong> {props.scan ? words.asksForCode : words.asksForPhoto}
+          {/* Keyed by its words, so a new title (the next page's) comes in, not just changes. */}
+          {props.title && !shot && <div key={props.title} class="camera-title">{props.title}</div>}
         </div>
       </div>
       {error && <div class="camera-error">{words.camera}: {error}</div>}
@@ -157,11 +285,28 @@ export function CameraSheet(props: {
           <>
             <div class="camera-actions">
               {props.actions?.map((a) => (
-                <button type="button" key={a.id} class="camera-action" data-testid={`camera-action-${a.id}`} disabled={busy} onClick={() => props.onDone({ action: a.id })}>{a.label}</button>
+                <button type="button" key={a.id} class="camera-action" data-testid={`camera-action-${a.id}`} disabled={busy || props.waiting} onClick={() => props.onDone({ action: a.id })}>{a.label}</button>
               ))}
             </div>
-            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || busy} onClick={take} />
-            <div class="camera-actions-balance" aria-hidden="true" />
+            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || busy || !!caught || props.waiting} onClick={take} />
+            {props.review || props.pile === false ? (
+              <div class="camera-actions-balance" aria-hidden="true" />
+            ) : (
+              <div class="camera-pile-side" aria-hidden="true">
+                <div class="camera-pile" ref={pileSlot} data-testid="camera-pile">
+                  {pile.map((c) => (
+                    <img
+                      key={c.id}
+                      src={c.src}
+                      alt=""
+                      class={`camera-pile-card${c.fly ? " is-flying" : ""}`}
+                      style={c.fly ? { "--fly-x": `${c.fly.x}px`, "--fly-y": `${c.fly.y}px`, "--fly-s": String(c.fly.s) } : undefined}
+                      onAnimationEnd={() => landed(c.id)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

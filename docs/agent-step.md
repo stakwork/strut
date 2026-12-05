@@ -84,7 +84,8 @@ index. A change in this area updates this file, not AGENTS.md.
   for `STRUT_WORKDIR_TTL_DAYS` by the next kept checkout or `job/dir`.
   **Run control:** a journaled session step replays its output on resume
   and never reaches the store; "re-run from here" on one is a NEW turn — a
-  thread is never rewound. **In the graph** the projector stamps each
+  thread is never rewound. A turn the process died in goes on from its
+  last finished step and commits once ("A turn a restart cut off", below). **In the graph** the projector stamps each
   `StrutAgentSession` — one execution, so one TURN — with `session_id`
   (from `step.start`'s resolved config: a failed turn is grouped too) and
   `session_turn` (from the output: committed turns only), so "which nodes
@@ -106,8 +107,11 @@ index. A change in this area updates this file, not AGENTS.md.
   with no artifacts capability) with built-in general tools (`repo_overview` — adaptive, token-capped
   dir tree with build/dep/migration dirs collapsed; `fulltext_search`;
   `bash`; `str_replace_based_edit_tool` — view/create/str_replace/insert
-  files, sandboxed to `cwd`, a link out of it refused (docs/security.md
-  "Links") (the anthropic provider-defined text-editor
+  files, sandboxed to `cwd` and, in `local` mode, strut's temp folder
+  (`editRoots`), a link out of either refused (docs/security.md
+  "Links"), and in container mode what it makes handed to the sandbox's
+  user, so `bash` can change it (`textEditIn`, docs/agent-launcher.md
+  "Owners") (the anthropic provider-defined text-editor
   tool, with a generic-`tool()` fallback for other providers; pure handler
   `textEdit()` is unit-tested offline); + `web_search` + `web_fetch` on
   every provider (aieo: native on anthropic; elsewhere — and everywhere when
@@ -297,7 +301,11 @@ index. A change in this area updates this file, not AGENTS.md.
     strut can load is skipped. Not on Windows. The `job` workflow sets
     `sshKeys: [SSH_KEY]`. Verified 2026-11-19 against OpenSSH 10.3 (`ssh`
     into a local `sshd`) and the image's 9.2 (`ssh-add -L`, `ssh-keygen -Y
-    sign`).
+    sign`). In container mode the socket is in the run's socket folder,
+    `<dataDir>/sandboxes/<run>/ssh-<8 hex>.sock`, which the run's sandbox
+    mounts, handed to the sandbox's user: `ssh` in the sandbox signs with
+    the person's key and no key file is ever in it (docs/agent-launcher.md;
+    not on Docker Desktop for Mac, which can't carry the socket).
   - **Every tool call emits a nested run event** (`wrapToolsWithEmit`, applied
     to built-ins AND `agentTools` with one shared counter): a
     `step.start`/`step.end` (or `step.error`) at `<agentPath>/NNN-<tool>` with
@@ -339,7 +347,15 @@ index. A change in this area updates this file, not AGENTS.md.
     `stakgraph` and `git ls-files` the search tools run, start through the
     run's `ctx.startProgram` (`shell.ts` `StartProgram`; docs/engine.md
     "Shell"), `startLocal` when the run has none: never a step config's
-    choice.
+    choice. In container mode that is the run's own sandbox, and a `cwd`
+    outside its folders (the run's, its job's) fails the step at once:
+    `input.cwd` naming a host's own checkout is refused (§2.3). The edit
+    tool stays strut's code, on the same folder, and there it does not reach
+    strut's temp folder: `bash` has its sandbox's own `/tmp`, so a path
+    under strut's is refused (`escapes the working directory`) and a
+    scratch file goes in the working dir or through `bash`. `file_summary` is offered
+    when `stakgraph` is on strut's `PATH`, not the sandbox's (the same image
+    on a box).
   - **A `bash` command is one unit of run control.** The tool runs the line
     through `runShellProcess` (`shell.ts`: `runProcess` under the platform
     shell — its own PROCESS GROUP) and watches `ctx.control.state` while it
@@ -356,6 +372,18 @@ index. A change in this area updates this file, not AGENTS.md.
     step kills them from `ctx.onRunEnd`), so a backgrounded server or browser never
     outlives its run — on swarm38 (2026-10-01) the headless Chromes job runs
     left behind put the repo2graph container at 12 GB.
+  - **A cancel cuts off the model call in flight.** The step watches
+    `ctx.control.state` (every 100 ms, as the `bash` tool does) and aborts
+    one `AbortController` the moment the run turns cancelling. Its signal
+    goes with every model call of the turn: the loop's `stream`, the
+    compaction's `summarize`, the nudge and the forced final answer. After
+    each, the step calls `ctx.control.checkpoint()`, so it ends with the
+    `CancelledError` (`status: "cancelled"`), never a stream error or a
+    retry. A pause aborts nothing: the call in flight finishes. A turn that
+    has its answer when the cancel lands is dropped too: `finish`
+    checkpoints before it commits, so a cancelled turn never reaches the
+    session store and its output is not kept. Before 2026-12-04
+    (strut#1037) a cancel waited for the call in flight to end.
   - **A stream that ends in an error fails the step** (`streamFailure` +
     `streamError`). The step reads `result.stream`, never `consumeStream`:
     the SDK reports a request the provider REFUSED (a 400 on a later step)
@@ -372,6 +400,62 @@ index. A change in this area updates this file, not AGENTS.md.
     connection fault; a refusal or a cancel there fails the step too, since
     the next fallback would send the refused conversation again. With a
     `session`, nothing is committed.
+  - **A turn a restart cut off goes on from its last finished step**
+    (`bankedTurn`, `restartNote`). A restart (an update, the nightly
+    backup) kills the process, and boot's auto-resume runs the step it died
+    in again. Before 2026-12-04 that ran the whole turn again, and with it
+    every tool call the turn had made: model cost, and side effects such as
+    a comment posted twice or a second push. So the turn banks itself as it
+    goes in the step's own records (`ctx.records`: a file beside the run
+    log, `<run>/steps/<encoded path>.jsonl`, `RunStore.appendStepRecord`,
+    served by nothing), one line each:
+    - `{ start }`, before the first model call:
+      `{ id, thread, lead, prompt, messages, told }`. That is the thread's
+      length, a compaction at open, the task's text as sent (the cwd
+      preamble and the proposal lines change while the turn works; its
+      files are the run's, read again), the checklist's first note, and the
+      proposals it told.
+    - `{ step: k, … }`, as model step k ends, in `onStepEnd`, which the SDK
+      awaits before its next call. It holds the messages the record gained
+      since: the step's assistant message and tool results, and any note the
+      loop put before them. It also holds the totals: steps, usage, cost,
+      context, the tool-call counter, compactions, and the tool that ended
+      the turn, if one did.
+    - `{ call: k, tool, input }`, as each call of step k starts, before it
+      runs.
+
+    The step drops its records when the turn ends, answered, failed or
+    cancelled. Its `step.end.messages` is the record from then on, so no
+    message is kept twice. The run log gets one marker, `<path>#turn/0`
+    `{ id }`, the per-step journal job/start's launch record uses: a durable
+    resume hands it back as `ctx.journal`, and "re-run from here" or a
+    changed upstream step drops it, so records it doesn't name are not
+    continued.
+    A resume whose records match the marker, for a thread still the length
+    it was, rebuilds the turn from them. It skips the compaction at open and
+    the second checklist note, and the totals carry on. The call counter
+    goes on from the last banked step, so a call made again gets the number
+    the cut one had and job_start finds the job it started (`launchOnce`).
+    The step then adds one `[restart-notification]` user turn, and the loop
+    goes on. A turn a tool had ended (`withStop`) goes straight to its
+    answer turn, so it does not ask again.
+    **History stays append-only**: the request is the one the cut turn
+    would have sent next, byte for byte (thinking blocks replayed as
+    banked), with the note after it. The cut step's output was never sent
+    back to the model.
+    **A call cut halfway is never run again.** The step it was in is not
+    banked: a call can't be sent without its assistant message and its
+    result. So that step's calls (in flight, or finished in a step that
+    never ended) are named in the note with their input, and the model
+    checks whether each took effect, as the builder chat's restart notice
+    asks.
+    A turn whose thread another turn moved on starts over, as before. The
+    session commits the turn once, note included. A sub-agent banks
+    nothing: its parent's note names its call. A store without step records
+    (a host's own `RunStore`) gives none, and the turn starts over. The
+    builder's run view leaves the marker out. Tests:
+    `steps/core/agent-resume.test.ts`, and the store's in
+    `storage-conformance.test.ts`.
 
 - **An ACP agent gets strut's tools over MCP** (`acp/prompt`,
   plans/agent-containers.md §8). The step takes `agentTools` and `approve`
@@ -401,11 +485,45 @@ index. A change in this area updates this file, not AGENTS.md.
   step returns `text` as before. A turn with no grant, no MCP server and no
   `schema` serves nothing. The door's URL is on the address `listen()`
   bound (loopback for every interface: the agent runs on this machine),
-  else `STRUT_PUBLIC_URL`; with neither, none opens. Not for an ACP agent:
+  else `STRUT_PUBLIC_URL`; with neither, none opens. An agent in a run's
+  sandbox (below) is handed the address a sandbox reaches strut at
+  instead, since loopback there is the sandbox: `STRUT_SANDBOX_STRUT_URL`,
+  else `http://host.docker.internal:<port>` (`sandboxListenBase`, Docker
+  Desktop's name for the host, which reaches its loopback too), else
+  `STRUT_PUBLIC_URL`. Not for an ACP agent:
   the checklist notes and the withStop marker, which act on strut's own
   loop. `mcp: false` leaves the run's MCP servers out, as the `agent`
   step's does. Tests: `src/steps/lib/acp/tools.test.ts` (a stand-in agent
   calls the tools over HTTP).
+
+- **An ACP agent in a run's sandbox** (container mode,
+  plans/agent-containers.md §4, §6). When the run has a sandbox
+  (`ctx.sandbox`), `acp/prompt` starts the agent there, through the run's
+  `startProgram` as always:
+  - **The command.** A pinned preset (claude, codex, gemini, opencode)
+    starts from the agent programs volume,
+    `/opt/agents/node_modules/.bin/<bin>` (`sandboxCommand`,
+    src/agent-launcher/agents.ts), which the launcher fills on the first
+    agent start (docs/agent-launcher.md "The agent programs"). goose has no
+    npm package, so a sandbox has none: refused before anything starts. A
+    command line runs as it is, in the sandbox.
+  - **The login: a gateway grant.** `ctx.services.llm.grant({ name: <the
+    step's path>, hours: 12 })`, billed to the run's person (the runner
+    binds `llm` to the run's principal and job budget). Its variables
+    (`ANTHROPIC_*`, `OPENAI_*`, `GEMINI_*` on the gateway's routes) go on
+    top of the step's `env`, in the agent's variables alone, and the grant
+    is revoked when the turn ends, however it ends. No `llm` on the bag, or
+    a grant that answers null (no person, none of theirs on file):
+    `no_login:`, and the agent never starts. A person's own login (§7) is
+    not built, so a box without the Mothership's grants runs no ACP agent in
+    a sandbox.
+  - **The door** is on the address a sandbox reaches strut at (above).
+
+  In `local` mode nothing changes: no grant, the person's own install and
+  login. Tests: `src/steps/lib/acp/tools.test.ts` (the command, the grant's
+  variables, its revoke on a failed turn, `no_login:`, the door's address,
+  goose refused), and `src/agent-launcher/runs.live.test.ts` (a stand-in
+  agent's turn in a real sandbox, reaching its door from there).
 
 - **Any agent turn on an ACP agent** (`agent` on the `agent` step,
   plans/agent-containers.md §9.1). Set, it names a coding agent as
@@ -484,12 +602,14 @@ strut's tools for an agent, one module for the `agent` step and `acp/prompt`: `g
 
 ### `src/turn-doors.ts`
 
-a turn's door (plans/agent-containers.md §8): `createTurnDoors(base)` → `capability` (`ctx.services.turnDoors.open({ tools, instructions })` → `{ url, headers, close }`, undefined with no base) and `doorOf(path, authorization)`, what the gate and the route `/mcp/turns/:id` ask: the open door whose path the request names and whose token (`turnToken`, auth.ts) it carries. `listenBase`: loopback for a server on every interface
+a turn's door (plans/agent-containers.md §8): `createTurnDoors(base, sandboxBase?)` → `capability` (`ctx.services.turnDoors.open({ tools, instructions, sandbox? })` → `{ url, headers, close }`, on `sandboxBase` for an agent in a run's sandbox, undefined with no base) and `doorOf(path, authorization)`, what the gate and the route `/mcp/turns/:id` ask: the open door whose path the request names and whose token (`turnToken`, auth.ts) it carries. `listenBase`: loopback for a server on every interface. `sandboxListenBase(port)`: `http://host.docker.internal:<port>`, what a sandbox reaches it at on Docker Desktop
 
 ### `src/ssh-agent.ts`
 
-the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serveSshAgent(keys)` → `{ socket, close }` — REQUEST_IDENTITIES and SIGN_REQUEST over the keys `keys()` gives at each request (Ed25519, `crypto.sign`), FAILURE for every other message, frames over 256 KiB drop the connection; `newSshKey` (Ed25519, PKCS#8 PEM), `loadSshKey` (`ssh_key:` for anything else), `sshPublicKey` (the `authorized_keys` line, comment `strut`, and the `SHA256:` fingerprint), `SSH_KEY_SECRET`. Tests talk to it over the raw protocol and, where OpenSSH is on PATH, through `ssh-add` and `ssh-keygen -Y sign` — async only, since the agent answers on the same event loop
+the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serveSshAgent(keys, { dir? })` → `{ socket, close }` (with `dir`, the run's socket folder in container mode, a socket of its own there handed to the sandbox's user; `close` removes the socket and leaves the folder) — REQUEST_IDENTITIES and SIGN_REQUEST over the keys `keys()` gives at each request (Ed25519, `crypto.sign`), FAILURE for every other message, frames over 256 KiB drop the connection; `newSshKey` (Ed25519, PKCS#8 PEM), `loadSshKey` (`ssh_key:` for anything else), `sshPublicKey` (the `authorized_keys` line, comment `strut`, and the `SHA256:` fingerprint), `SSH_KEY_SECRET`. Tests talk to it over the raw protocol and, where OpenSSH is on PATH, through `ssh-add` and `ssh-keygen -Y sign` — async only, since the agent answers on the same event loop
 
 ### `src/steps/lib/acp/`
 
-acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, goose acp, gemini --experimental-acp, opencode acp) or any ACP command line; the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. `agentTools`, `approve` and `schema`: strut's tools and the reply's shape over MCP for the turn ("An ACP agent gets strut's tools over MCP", above); with `session`, the tools' context also holds the files strut's thread of that name carried in earlier turns, after this run's (`threadAttachments`), so job/start can hand one on; and `acpAgent`, the turn's `agent`, so a job job/start launches runs on it. `system`: the thread's system prompt — to an agent whose `initialize` says `agentCapabilities.sessionCapabilities.systemPrompt`, `systemPrompt: { mode: "append", content: [text] }` on session/new and on every session/load (the thread's first, kept in the session record as `system`; a record from before that takes the turn's), never on the message; to any other, the head of the thread's first message, before the opening. `opening`: text before the prompt on a thread's first turn (a session the agent starts afresh; every turn without `session`), and again when `openingKey` differs from the one the session record keeps. Output { text, object? (final_answer's last input), session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. `mcp` (default true): the run's MCP servers among the tools, as the agent step's. `attachments` (default true): the files after the prompt's text, picked as the agent step's are (the run's launch files, or the run's files it lists, at the same caps; none for the step called as a tool), each a `resource_link` with the `file://` URL of where strut saved it (every ACP agent takes one: Claude's adapter turns it into an `@name` mention its model opens with Claude Code's Read tool), and an image an `image` block (base64) before its link when the agent takes images (`initialize` → `agentCapabilities.promptCapabilities.image`; Claude's does), so its model sees it. A listed file that is not the run's fails the step before the agent starts. The `agent` step runs this step's `run` when it is handed an `agent` ("Any agent turn on an ACP agent", above): that is how a workflow's turn reaches one (docs/jobs.md)
+acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, at the pins of src/agent-launcher/agents.ts; goose acp, gemini --acp, opencode acp, as the person installed them) or any ACP command line; in a run's sandbox a pinned preset starts from the agent programs volume, on a gateway grant ("An ACP agent in a run's sandbox", above); the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. `agentTools`, `approve` and `schema`: strut's tools and the reply's shape over MCP for the turn ("An ACP agent gets strut's tools over MCP", above); with `session`, the tools' context also holds the files strut's thread of that name carried in earlier turns, after this run's (`threadAttachments`), so job/start can hand one on; and `acpAgent`, the turn's `agent`, so a job job/start launches runs on it. `system`: the thread's system prompt — to an agent whose `initialize` says `agentCapabilities.sessionCapabilities.systemPrompt`, `systemPrompt: { mode: "append", content: [text] }` on session/new and on every session/load (the thread's first, kept in the session record as `system`; a record from before that takes the turn's), never on the message; to any other, the head of the thread's first message, before the opening. `opening`: text before the prompt on a thread's first turn (a session the agent starts afresh; every turn without `session`), and again when `openingKey` differs from the one the session record keeps. Output { text, object? (final_answer's last input), session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. `mcp` (default true): the run's MCP servers among the tools, as the agent step's. `attachments` (default true): the files after the prompt's text, picked as the agent step's are (the run's launch files, or the run's files it lists, at the same caps; none for the step called as a tool), each a `resource_link` with the `file://` URL of where strut saved it (every ACP agent takes one: Claude's adapter turns it into an `@name` mention its model opens with Claude Code's Read tool), and an image an `image` block (base64) before its link when the agent takes images (`initialize` → `agentCapabilities.promptCapabilities.image`; Claude's does), so its model sees it. A listed file that is not the run's fails the step before the agent starts. The `agent` step runs this step's `run` when it is handed an `agent` ("Any agent turn on an ACP agent", above): that is how a workflow's turn reaches one (docs/jobs.md)
+
+acp/agents: the coding agents a turn can run on here, `{ agents: [{ name, title, available }] }`: each preset of acp/prompt (claude, codex, goose, gemini, opencode) with the title a person reads, `available` when it can run for a person here: on one person's own machine (`STRUT_LOCAL_AGENTS=1`, `services.localAgents`, the desktop's default) its program (`npx` for the npx presets) on strut's PATH (`onPath` over the boot PATH), on their own login; in container mode the pinned ones (src/agent-launcher/agents.ts), when the server can grant a turn the gateway (`services.llm`); on a shared server in local mode none, since the agent would run in strut's own container. Whether the person is signed in is the agent's own to say on its first turn. Jamie's composer offers the available ones under Agents, beside Models (docs/jobs.md, a conversation's coding agent).

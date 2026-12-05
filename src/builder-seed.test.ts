@@ -146,7 +146,7 @@ describe("the builder workflow strut ships", () => {
     const p = paramsOf(plain);
     const d = docOf(delta);
     assert.deepEqual(d.params.tools, [...p.tools, "pod/*"]);
-    assert.deepEqual((d.params as { approve?: string[] }).approve, ["package/install", "package/commit", "remote/buy-credit", "task/set-type", "app/make-public", "meta/publish-workflow"], "strut's own gate first, the host's after");
+    assert.deepEqual((d.params as { approve?: string[] }).approve, ["package/install", "package/commit", "package/move-to-repo", "remote/buy-credit", "task/set-type", "task/set-own-type", "app/make-public", "meta/publish-workflow"], "strut's own gate first, the host's after");
     assert.equal(d.params.system, `${p.system.trimEnd()}\n\nThis strut builds for acme.\n`);
     assert.equal(d.peer, true, "the delta leaves the key");
     assert.notEqual(contentHash(plain), contentHash(delta));
@@ -215,16 +215,16 @@ describe("the builder workflow strut ships", () => {
       // More approvals, or none overridden, pass the gate (checked off the seeded YAML itself).
       const { grantWidenedBy } = await import("./closure.js");
       const flow = await strut.workspace.getWorkflow(BUILDER_WORKFLOW);
-      assert.equal(grantWidenedBy(flow, { approve: ["package/install", "package/commit", "remote/buy-credit", "task/set-type", "app/make-public", "meta/publish-workflow", "meta/create-step", "meta/edit-step"] }, strut.getRegistry()), null);
+      assert.equal(grantWidenedBy(flow, { approve: ["package/install", "package/commit", "package/move-to-repo", "remote/buy-credit", "task/set-type", "task/set-own-type", "app/make-public", "meta/publish-workflow", "meta/create-step", "meta/edit-step"] }, strut.getRegistry()), null);
       assert.equal(grantWidenedBy(flow, { system: "a knob" }, strut.getRegistry()), null);
 
       // A host with no approvals (Hive's builder today): strut's own gates,
-      // package/install, package/commit, remote/buy-credit, task/set-type and app/make-public, are all there is to keep — and an override may not drop them.
+      // package/install, package/commit, remote/buy-credit, task/set-type, task/set-own-type and app/make-public, are all there is to keep — and an override may not drop them.
       const hive = await createStrut({ workspace: new WorkspaceManager(join(dir, "hive")), ...quiet() });
-      assert.equal(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "remote/buy-credit", "task/set-type", "app/make-public"] }, hive.getRegistry()), null);
-      assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "remote/buy-credit", "task/set-type"] }, hive.getRegistry()) ?? "", /"app\/make-public" taken out of approval/);
-      assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "remote/buy-credit"] }, hive.getRegistry()) ?? "", /"task\/set-type" taken out of approval/);
-      assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit"] }, hive.getRegistry()) ?? "", /"remote\/buy-credit" taken out of approval/);
+      assert.equal(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "package/move-to-repo", "remote/buy-credit", "task/set-type", "task/set-own-type", "app/make-public"] }, hive.getRegistry()), null);
+      assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "package/move-to-repo", "remote/buy-credit", "task/set-type", "task/set-own-type"] }, hive.getRegistry()) ?? "", /"app\/make-public" taken out of approval/);
+      assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "package/move-to-repo", "remote/buy-credit"] }, hive.getRegistry()) ?? "", /"task\/set-type" taken out of approval/);
+      assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: ["package/install", "package/commit", "package/move-to-repo"] }, hive.getRegistry()) ?? "", /"remote\/buy-credit" taken out of approval/);
       assert.match(grantWidenedBy(await hive.workspace.getWorkflow(BUILDER_WORKFLOW), { approve: [] }, hive.getRegistry()) ?? "", /"package\/install" taken out of approval/);
     } finally {
       await rm(dir, { recursive: true, force: true });

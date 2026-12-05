@@ -257,6 +257,13 @@ describe("mapCheckResult — the check contract", () => {
     assert.equal(mapCheckResult("clip/judge", ok({ supports: "yes", content: "x" })).kind, "cannot-run", "supports must be a boolean");
   });
 
+  it("a model's judgment is asserted; a check that ran and says nothing about the subject is not evaluated", () => {
+    assert.deepEqual(mapCheckResult("app/journey", ok({ results: [], supports: true, content: "Every step held.", asserted: true, cost: 0.02 })), {
+      kind: "evidence", supports: true, content: "Every step held.", asserted: true,
+    });
+    assert.deepEqual(mapCheckResult("app/journey", ok({ results: [], notEvaluated: "not played (setup): no browser" })), { kind: "cannot-run", reason: "not played (setup): no browser" });
+  });
+
   it("content is one bounded string", () => {
     const long = mapCheckResult("x", ok({ supports: true, content: "a".repeat(5000) }));
     assert.ok(long.kind === "evidence" && long.content.length === 500 && long.content.endsWith("…"));

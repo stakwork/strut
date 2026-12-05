@@ -857,6 +857,24 @@ for (const impl of earningsImpls) {
       assert.equal(ledgerOpen, undefined, "saving a type opens no ledger");
     });
 
+    it("payUnit is optional, trimmed, supports localized maps, and flows to me/next/openFor", async () => {
+      await assert.rejects(tasks().setType("t", { app: "a", answer: MATCH, payUnit: "x".repeat(41) }), /payUnit is at most 40/);
+      await assert.rejects(tasks().setType("t", { app: "a", answer: MATCH, payUnit: { "bad lang": "page" } }), /languages are codes/);
+      const saved = await tasks().setType("book", { app: "workers", answer: MATCH, open: true, pick: true, paySats: 50, payUnit: "  page  " }, "staff");
+      assert.equal(saved.payUnit, "page");
+      assert.equal((await tasks().types()).find((x) => x.name === "book")?.payUnit, "page");
+      await tasks().ensure({ type: "book", workflow: "w", runId: "r1", path: "p1", show: { ask: "Scan" } });
+      assert.equal((await tasks().me("ann", { app: "workers" })).types[0]!.payUnit, "page");
+      assert.equal((await tasks().openFor("ann", { app: "workers" })).tasks[0]!.payUnit, "page");
+      const taken = await tasks().next("ann", { app: "workers" });
+      assert.equal("lease" in taken ? taken.payUnit : undefined, "page");
+      const localized = await tasks().setType("book", { app: "workers", answer: MATCH, open: true, pick: true, paySats: 50, payUnit: { en: "page", es: "página" } }, "staff");
+      assert.deepEqual(localized.payUnit, { en: "page", es: "página" });
+      const cleared = await tasks().setType("book", { app: "workers", answer: MATCH, open: true, pick: true, paySats: 50, payUnit: null }, "staff");
+      assert.equal(cleared.payUnit, undefined);
+      assert.equal("payUnit" in (await tasks().me("ann", { app: "workers" })).types[0]!, false);
+    });
+
     it("next stamps the type's pay on the lease and hands it out; a change of pay after the take leaves the lease's", async () => {
       const [a, b] = await paid({ paySats: 21, paths: ["pets/a", "pets/b"] });
       const ann = await take("ann");
@@ -1165,13 +1183,13 @@ describe("the task store in a strut", () => {
     async run(cfg, ctx?: StepContext<StrutCapabilities>) {
       const tasks = ctx!.services.tasks!;
       assert.ok(Object.isFrozen(tasks), "the capability is frozen");
-      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus"], "the human step's, task/reply's, and task/group-status's calls alone (§9.2)");
+      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus", "runAdjust"], "the human step's, task/reply's, task/group-status's and task/adjust's calls alone (§9.2)");
       const { task, created } = await tasks.ensure({ type: cfg.type, workflow: workflowOf(ctx!), runId: ctx!.runId, path: ctx!.path, show: { hi: 1 } });
       return { id: task.id, created };
     },
   });
 
-  it("is ctx.services.tasks (ensure and reply alone), and makes <dataDir>/tasks/tasks.db only once used", async () => {
+  it("is ctx.services.tasks (the human step's call and the run's own alone), and makes <dataDir>/tasks/tasks.db only once used", async () => {
     const ws = join(dir, "ws");
     const strut = await createStrut({ workspace: new WorkspaceManager(ws), serveUi: false, scheduler: false, autoResume: false, registry: await createRegistry([ask]) });
     try {

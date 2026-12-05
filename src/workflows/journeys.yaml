@@ -1,0 +1,28 @@
+name: journeys
+# "Run the tests" (plans/journey-claims.md): each app's JOURNEYS are its
+# claims. Record them from the apps' live versions, play each on a throwaway
+# copy of strut (nothing live is touched), and keep each play as evidence
+# about the version it played. What Jamie runs when asked, following the
+# `Journey Tests` Concept page. A failure never blocks anything: it is a
+# claim refuted on that version, with where it stopped and its walkthrough,
+# and two choices — fix the app, or update the test.
+#
+# Input:  { apps?, journeys?, mode? }
+#         apps: only these apps (default: every app that has journeys);
+#         journeys: only these journeys, by name;
+#         mode: full (default — the apps' real AI, `judge` steps judged, a
+#         few cents a journey) or free (deterministic, recorded answers).
+# Output: app/verify's { mode, recorded, passed, failed, notPlayed, cost,
+#         apps: [{ app, version, journeys: [{ journey, claim, status,
+#         verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }] }] }
+input:
+  apps: { type: json, required: false, description: "only these apps, by name: [\"strut/tasks\"]; every app with journeys when omitted" }
+  journeys: { type: json, required: false, description: "only these journeys, by name" }
+  mode: { type: string, default: full, description: "full (the apps' real AI, judge steps judged; a few cents a journey) or free (deterministic)" }
+steps:
+  - id: verify
+    type: app/verify
+    config:
+      apps: "{{ input.apps }}"
+      journeys: "{{ input.journeys }}"
+      mode: "{{ input.mode }}"

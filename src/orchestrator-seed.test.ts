@@ -61,8 +61,11 @@ describe("the orchestrator workflow strut ships", () => {
     assert.deepEqual(flow.steps.find((st) => st.id === "builds")!.config, { name: "{{ params.buildConcept }}", docs: false, tool: "graph_graph_get" });
     assert.ok(paramsOf(text).tools.includes("graph/graph-get"), "the tool the lists name is granted");
     assert.match(promptOf(text), /open one yourself when you need what it says to talk with\s+the person/);
-    // The question is shown apart, under the reply (Jamie's box, Hive's line): the reply never asks it too.
-    assert.match(promptOf(text), /put\s+the question in `ask`\. It is shown under your reply, set apart, so\s+`text` leads up to it and never asks it too: what you need from the\s+person — a decision, names, a yes — is said once, in `ask`\./);
+    // The question is shown separately from `text`: the reply never asks it too.
+    assert.match(promptOf(text), /put\s+the question in `ask`\. It\s+is shown separately from `text`, so `text` leads up to it and never\s+asks it too: what you need from the person — a decision, names, a\s+yes — is said once, in `ask`\./);
+    // Generic orchestrator prompts never assume a host renders items "under your reply" (Peel, tribes, voice do not).
+    assert.doesNotMatch(promptOf(text), /under your reply|shown under `text`/);
+    assert.match(promptOf(text), /Never refer to deliverables, cards, or links as "below"/);
     assert.match(promptOf(text), /open its page in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
@@ -79,7 +82,10 @@ describe("the orchestrator workflow strut ships", () => {
     // The job the reply starts runs on the same agent.
     assert.equal((flow.steps.find((st) => st.id === "started")!.config as Record<string, unknown>)["agent"], "{{ input.agent }}");
     const ask = (turn["schema"] as { properties: { ask: { description: string } } }).properties.ask.description;
-    assert.match(ask, /shown under `text`, set apart, so `text` never asks it too/);
+    assert.match(ask, /shown separately from `text`, so `text` never asks it too/);
+    const artifactsDesc = (turn["schema"] as { properties: { artifacts: { description: string } } }).properties.artifacts.description;
+    assert.doesNotMatch(artifactsDesc, /under your reply/);
+    assert.match(artifactsDesc, /never refer to them as 'below'/);
     // The person's standing (proposal/standing) heads the turn's message only
     // when strut's records say they are an admin: a member, a person token
     // (Peel, the daemon: a person, never a role) and a host's launch with the
@@ -137,8 +143,10 @@ describe("the orchestrator workflow strut ships", () => {
     );
     assert.ok(system.includes("When it is one under `Workflow Builder`, the kind is `Workflow Builder`, and you name the one under it in the job's prompt."), system);
     assert.doesNotMatch(system, /workflow: builder/, "the orchestrator no longer picks a workflow");
-    // An app that is also in a repository is changed here (§7).
-    assert.ok(system.includes("The one exception is an app whose line in Recent Work says `repo …, opened here`: it is changed on this server, in place, so it is a build, even when the person names its repository."), system);
+    // Anything of a package installed or opened here is changed here (§7;
+    // the Packages page), even when the person names its repository.
+    assert.ok(system.includes("The one exception is anything of a PACKAGE installed or opened here (Recent Packages, an item's line saying `package …` or `repo …, opened here`, `GET /packages`): it is changed on this server, in place, even when the person names its repository or says *fork*."), system);
+    assert.ok(system.includes("Start it as kind `Workflow Builder` with \"follow the Packages page\" in the brief, and never with that repository in `repos`."), system);
     // Code in a repository is a code job's, whatever the person calls it
     // and whichever peer holds it: "an interface for peel" (a phone app)
     // once went to a builder on the peer that lists Peel's repositories.
@@ -229,7 +237,8 @@ describe("the orchestrator workflow strut ships", () => {
     ]);
     const p = (yaml.load(text) as { params: Record<string, string> }).params;
     assert.ok(p["system"]!.replace(/\s+/g, " ").includes('an app by its name, `{ kind: "app", app: "<name>" }`'));
-    assert.ok(p["wake"]!.includes("do not describe or list in `artifacts` what it produced — the person sees it under your reply"));
+    assert.ok(p["wake"]!.includes('do not describe or list in `artifacts` what it produced — it reaches the person on its own (never refer to it as "below" or "under this message")'));
+    assert.ok(!p["wake"]!.includes("under your reply"));
   });
   it("the host's delta is appended after strut's tools and prompt, and changes the hash; an empty one does not", async () => {
     const plain = await orchestratorWorkflowYaml();

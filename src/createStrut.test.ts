@@ -493,7 +493,7 @@ describe("createStrut", () => {
     );
     await ws.publishWorkflow("shouter", "v1", { steps: [{ id: "s", type: "clip/shout", config: { text: "{{ input.text }}" } }] });
     const store = new MemoryRunStore();
-    const strut = await createStrut({ workspace: ws, store, serveUi: false, enableChat: false, stt: false, systemWorkflows: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false });
+    const strut = await createStrut({ workspace: ws, store, serveUi: false, enableChat: false, stt: false, systemWorkflows: false, browserWorkflows: false, journeyWorkflows: false, privacyWorkflows: false, mediaWorkflows: false });
     const hash = (await ws.getActiveStepHashes())["clip/shout"]!;
     assert.equal(strut.claims, null, "a filesystem workspace has no claims layer");
 
@@ -1194,7 +1194,7 @@ describe("createStrut", () => {
     await ws.publishWorkflow("daily-digest", "v1", { steps }, "Summarize the day");
     await ws.publishWorkflow("slack-backfill", "v1", { steps });
     await ws.publishWorkflow("clip", "v1", { steps });
-    const strut = await createStrut({ workspace: ws, store: new MemoryRunStore(), serveUi: false, enableChat: false, job: false, orchestrator: false, builder: false, systemWorkflows: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false });
+    const strut = await createStrut({ workspace: ws, store: new MemoryRunStore(), serveUi: false, enableChat: false, job: false, orchestrator: false, builder: false, systemWorkflows: false, browserWorkflows: false, journeyWorkflows: false, privacyWorkflows: false, mediaWorkflows: false });
     const names = async (q: string) =>
       ((await (await strut.app.request(`/workflows?q=${encodeURIComponent(q)}`)).json()) as { name: string }[]).map((w) => w.name);
     assert.deepEqual(await names("slack"), ["slack-backfill"]);
@@ -1528,7 +1528,9 @@ describe("the API key gate", () => {
     // And a host's places (plans/jamie-in-tribes.md §5.4): its key's alone; and a
     // person's, which need the token Peel holds for a box. And whether the
     // voice service joins group calls (src/voice.ts): a call is a person's.
-    const fullOnlyReads = ["GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /tasks/types/x/round", "GET /tasks/workflows", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/types", "GET /tasks/workers", "GET /tasks/workers/x", "GET /tasks", "GET /tasks/x", "GET /tasks/tests", "GET /tasks/tests/x", "GET /tasks/stats", "GET /tasks/numbers", "GET /tasks/x/files/*", "GET /tasks/payouts", "GET /tasks/invites", "GET /tasks/groups", "GET /branches", "GET /branches/x/compare"];
+    // And the owners' accounts (plans/task-owners.md): balances, entries and
+    // deposits, money like the earnings.
+    const fullOnlyReads = ["GET /tasks/owners", "GET /tasks/owners/x", "GET /tasks/owners/x/deposits/x", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /tasks/types/x/round", "GET /tasks/workflows", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/types", "GET /tasks/workers", "GET /tasks/workers/x", "GET /tasks", "GET /tasks/x", "GET /tasks/tests", "GET /tasks/tests/x", "GET /tasks/stats", "GET /tasks/numbers", "GET /tasks/x/files/*", "GET /tasks/payouts", "GET /tasks/invites", "GET /tasks/groups", "GET /branches", "GET /branches/x/compare"];
     for (const r of fullOnlyReads) assert.ok(routes.includes(r), r);
     // So are anyone's launch, its cancel and a tool's call (plans/paid-runs.md §3).
     const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;
@@ -2319,7 +2321,7 @@ describe("actors and the principal rule", () => {
       job: false, // the suite is about the workflows IT publishes
       orchestrator: false, builder: false,
       systemWorkflows: false,
-      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+      browserWorkflows: false, journeyWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
       ...(o.resolveActor ? { resolveActor: o.resolveActor } : {}),
     });
     await strut.workspace.publishWorkflow("wf", "v1", { steps: STEPS });
@@ -3006,7 +3008,7 @@ describe("GET /workflows/:name/versions", () => {
       let reads = 0;
       const getRunSummary = store.getRunSummary.bind(store);
       store.getRunSummary = (w, r) => (reads++, getRunSummary(w, r));
-      const strut = await createStrut({ workspace: ws, store, serveUi: false, enableChat: false, stt: false, systemWorkflows: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false });
+      const strut = await createStrut({ workspace: ws, store, serveUi: false, enableChat: false, stt: false, systemWorkflows: false, browserWorkflows: false, journeyWorkflows: false, privacyWorkflows: false, mediaWorkflows: false });
       reads = 0;
       const body = (await (await strut.app.request("/workflows/busy/versions")).json()) as { versions: Array<{ version: string; runs: number }>; scanned: number; more?: boolean };
       assert.equal(reads, 1_000, "the newest 1,000 summaries, not all 1,200");

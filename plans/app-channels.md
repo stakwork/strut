@@ -294,6 +294,33 @@ anyone with a channel's name may join it.
 
 The kit's README and the `App` page carry this pattern.
 
+### Devices that are not pages
+
+A robot, a sensor, a kiosk: something that takes part in a channel but
+is no page in a host. It has no viewer and no ticket, so the app's own
+code lets it in:
+
+1. **A device token**: `channel/device-token { channel, device, ttlSec? }`,
+   called by a gatekeeper step or a workflow of the app (never a page),
+   mints `strut-device.<claims>.<hmac>` for ONE channel of this app and one
+   device id, living ten minutes by default. Signed like a ticket, and
+   unsigned in dev mode.
+2. **The device socket**: `GET /channels/device?token=…`. The device is in
+   the token's channel from the start (frames may leave `channel` out) and
+   in no other. Its messages are stamped `from: { device }` and its
+   presence `{ device, client }`; a page's limits hold. It never keeps its
+   place: a close leaves at once, and the socket is closed when the
+   token's end passes, so the device connects again with a fresh token.
+3. **Revoking**: `channel/revoke { channel }` puts every socket in a
+   channel out now (pages leave it, devices are closed; both may come
+   back with what they hold), and its kept messages go.
+   `channel/revoke { device }` closes every socket of one device, and the
+   device socket refuses (403) its tokens minted before the revoke until
+   they would have ended (at most a day, `DEVICE_TOKEN_MAX_MS`): it needs
+   a new one. That record is memory, like the channels, so a restart
+   forgets it. Moving the epoch of a derived name and revoking the old
+   one is how a session is handed over.
+
 ## 7. The kit: `useChannel`
 
 ```ts

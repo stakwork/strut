@@ -14,18 +14,22 @@
  * places beyond `data:` and `blob:` the document may load an image, a font
  * or a media file from (§9), and the only ones the host loads a picture
  * from for the page (`useImages`, web/src/host-images.ts): the frame's own
- * request carries no Referer, which a map's tile server asks for. `wallet` is the Lightning wallet connection
+ * request carries no Referer, which a map's tile server asks for. They are
+ * also the only hosts a `live-video` app's page may connect to, to join a
+ * room there.
+ * `wallet` is the Lightning wallet connection
  * the app asks the person's host for (plans/app-payments.md §4,
  * specs/WALLET.md §5): a REQUEST the person grants or narrows in their host,
  * which nothing here grants. `permissions` is what the host's frame grants
  * the page beyond what every app gets (§9) — motion sensors, the camera,
- * geolocation — only to a version that names them. `hosts` is which host
+ * geolocation, live video — only to a version that names them. `hosts` is which host
  * key may call which of the app's tools (`hostsSchema`). Every app already gets
  * what a game needs (fullscreen, pointer lock, the gamepad, the wake lock).
  * `screenshots` are images in the app's own directory that the package
  * store shows beside its title (src/packages/detail.ts): never loaded by
  * the app, never part of the document. Nothing else is declared: an app has
- * no `connectDomains` — it talks to the world through a workflow.
+ * no `connectDomains` — it talks to the world through a workflow (a
+ * `live-video` app's room servers are its `resourceDomains`).
  */
 import { readFile } from "node:fs/promises";
 import { pathInside } from "../links.js";
@@ -144,8 +148,12 @@ export const accountSchema = z
  *   The HOST takes the photo and reads the position for the page
  *   (`useCamera`, `useLocation`): Chrome refuses a sandboxed frame the
  *   camera, WebKit refuses it the location
+ * - `live-video` — the page joins a live video room itself (`<LiveVideo />`,
+ *   @strut/kit): its document may connect to its `csp.resourceDomains`
+ *   (build.ts `cspFor`), the room's server among them (`parseManifest`
+ *   refuses the permission with none). Adds nothing to the frame's `allow`
  */
-export const DECLARED_PERMISSIONS = ["motion", "camera", "geolocation"] as const;
+export const DECLARED_PERMISSIONS = ["motion", "camera", "geolocation", "live-video"] as const;
 /** Every app's already, so listing them changes nothing: a game's
  *  (`fullscreen`, `pointer-lock`, `gamepad`, `wake-lock`, granted to every
  *  app since 2026-11-10) and MCP Apps' `microphone` and `clipboard-write`.
@@ -282,7 +290,9 @@ export const manifestSchema = z
     permissions: permissionsSchema.optional(),
     csp: z
       .object({
-        /** Origins the document may load images, fonts and media from. */
+        /** Origins the document may load images, fonts and media from; the
+         *  only hosts strut's page loads a picture from for it; and, for a
+         *  `live-video` app, the hosts the page may connect to (a room's server). */
         resourceDomains: z.array(z.string().regex(/^https:\/\/[^\s'";]+$/, "a resource domain is an https:// origin")).default([]),
       })
       .strict()
@@ -321,6 +331,10 @@ export function parseManifest(text: string): ManifestResult {
   const errors: string[] = [];
   for (const [i, [s, , t]] of (m.data?.graph?.edges ?? []).entries()) {
     for (const end of [s, t]) if (!m.data?.graph?.types[end]) errors.push(`${MANIFEST_FILE}: data.graph.edges[${i}]: "${end}" is not a declared type`);
+  }
+  // Live video joins rooms only on servers the app declares.
+  if (m.permissions?.includes("live-video") && !m.csp?.resourceDomains.length) {
+    errors.push(`${MANIFEST_FILE}: permissions: live-video joins rooms only on servers the app declares — list each room server's origin (https://…) under csp.resourceDomains`);
   }
   return errors.length ? { ok: false, errors } : { ok: true, manifest: m };
 }

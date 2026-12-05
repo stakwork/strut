@@ -633,6 +633,28 @@ describe("parked runs", () => {
     }
   });
 
+  it("a decided proposal wakes only a run parked on it: an agent's proposal from a run waiting on something else leaves it waiting", async () => {
+    const src = testSource();
+    const calls: string[] = [];
+    const { strut, workspace, dir } = await makeServer({ steps: { "wait-for": waitStep(src.answers, calls) }, register: src.source });
+    try {
+      await workspace.publishWorkflow("review", "v1", { steps: [{ id: "b", type: "wait-for", config: { key: "k20" } }] });
+      const runId = await launch(strut, "review");
+      await waiting(strut, "review", runId);
+      const proposals = (strut.services as { proposals: { propose(p: unknown): Promise<{ id: string }> } }).proposals;
+      const p = await proposals.propose({ step: "value", input: { result: 1 }, title: "A value.", by: { workflow: "review", runId, path: "review/b" } });
+      const res = await strut.app.request(`/proposals/${p.id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "reject" }) });
+      assert.equal(((await res.json()) as { status: string }).status, "rejected");
+      await sleep(150);
+      assert.deepEqual(calls, ["ans:k20"], "not woken");
+      assert.ok(!(await events(strut, "review", runId)).some((e) => e.type === "run.resumed"));
+      assert.equal((await strut.store.getRunSummary("review", runId))?.status, "waiting");
+    } finally {
+      await strut.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a prefix registers once, and only as lowercase letters", async () => {
     const { strut, dir } = await makeServer();
     try {

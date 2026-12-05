@@ -12,6 +12,9 @@
  * - Once settled it is one row in the ledger's `deposits`, by payment hash
  *   (what SETTLED, and who asked). Never credit, never earnings: only the
  *   books check counts it, as sats the wallet should hold.
+ * - One asked for an OWNER (plans/task-owners.md) carries it from the ask to
+ *   the settle: the same row then credits that owner's account, in the
+ *   same ledger transaction (`LedgerStore.deposit` with `owner`).
  * - One read per payment hash at a time: a second caller joins the first.
  * - An invoice the wallet no longer knows (another wallet was set since) is
  *   forgotten; one the wallet cannot be asked about is read again, and
@@ -37,6 +40,8 @@ export const DEPOSIT_MAX_SATS = 10_000_000;
 export const DEPOSIT_FORGET_AFTER_MS = 24 * 60 * 60_000;
 /** What the invoice says it is for. */
 export const DEPOSIT_DESCRIPTION = "Sats added to this strut server's wallet";
+/** What an owner's deposit invoice says it is for, the owner after it. */
+export const DEPOSIT_OWNER_DESCRIPTION = "Sats added to the account of";
 
 /** An invoice for a deposit, asked for and not yet settled or expired. */
 export interface PendingDeposit {
@@ -45,6 +50,9 @@ export interface PendingDeposit {
   /** What it asks. */
   msat: number;
   actor?: string;
+  /** The owner account it credits once it settles (src/payments/accounts.ts);
+   *  absent: the house's sats. */
+  owner?: string;
   /** Epoch ms, when it was asked for. */
   at: number;
   /** Epoch ms, when its invoice expires. */
@@ -60,6 +68,8 @@ export interface DepositAnswer {
   paymentHash: string;
   /** What the invoice asks. */
   msat: number;
+  /** The owner account it credits. */
+  owner?: string;
   /** ISO 8601, when the invoice expires. */
   expires: string;
   /** While pending: the invoice to pay. */
@@ -94,8 +104,9 @@ export interface DepositsDeps {
 }
 
 export interface Deposits {
-  /** An invoice for `sats` into this server's wallet. */
-  ask(o: { sats: number; actor?: string }): Promise<DepositAnswer>;
+  /** An invoice for `sats` into this server's wallet; with `owner`, one
+   *  that credits that owner's account once it settles. */
+  ask(o: { sats: number; actor?: string; owner?: string }): Promise<DepositAnswer>;
   /** Read one now, by its payment hash; record it once settled. */
   read(paymentHash: string): Promise<DepositAnswer>;
   /** The invoices still payable or not yet read since they settled, newest first. */
@@ -152,10 +163,11 @@ export function createDeposits(deps: DepositsDeps): Deposits {
   const update = async (hash: string, patch: Partial<PendingDeposit>) =>
     save((await load()).map((p) => (p.paymentHash === hash ? { ...p, ...patch } : p)));
 
-  const answerOf = (p: Pick<PendingDeposit, "paymentHash" | "msat" | "expiresAt">, state: DepositAnswer["state"], extra: Partial<DepositAnswer> = {}): DepositAnswer => ({
+  const answerOf = (p: Pick<PendingDeposit, "paymentHash" | "msat" | "expiresAt" | "owner">, state: DepositAnswer["state"], extra: Partial<DepositAnswer> = {}): DepositAnswer => ({
     state,
     paymentHash: p.paymentHash,
     msat: p.msat,
+    ...(p.owner ? { owner: p.owner } : {}),
     expires: new Date(p.expiresAt).toISOString(),
     ...extra,
   });
@@ -172,7 +184,7 @@ export function createDeposits(deps: DepositsDeps): Deposits {
     if (!p) {
       const known = await ledger.depositOf(hash);
       if (!known) throw new DepositError(404, "not_found", `no deposit ${hash}: it was never asked for here, or it expired unpaid`);
-      return { state: "settled", paymentHash: hash, msat: known.msat, expires: new Date(known.at).toISOString(), deposit: known };
+      return { state: "settled", paymentHash: hash, msat: known.msat, ...(known.owner ? { owner: known.owner } : {}), expires: new Date(known.at).toISOString(), deposit: known };
     }
     const lightning = deps.lightning();
     if (!lightning) return answerOf(p, "pending", { invoice: p.invoice, error: "no wallet is set to ask" });
@@ -199,6 +211,7 @@ export function createDeposits(deps: DepositsDeps): Deposits {
         msat: found.msat && found.msat > 0 ? found.msat : p.msat,
         paymentHash: hash,
         ...(p.actor ? { actor: p.actor } : {}),
+        ...(p.owner ? { owner: p.owner } : {}),
         at: Number.isFinite(settledAt) ? settledAt : now(),
       });
       await forget(hash);
@@ -229,7 +242,7 @@ export function createDeposits(deps: DepositsDeps): Deposits {
       const msat = o.sats * 1000;
       let inv;
       try {
-        inv = await lightning.makeInvoice({ msat, description: DEPOSIT_DESCRIPTION, expirySecs: DEPOSIT_EXPIRY_SECS });
+        inv = await lightning.makeInvoice({ msat, description: o.owner ? `${DEPOSIT_OWNER_DESCRIPTION} ${o.owner}` : DEPOSIT_DESCRIPTION, expirySecs: DEPOSIT_EXPIRY_SECS });
       } catch (err) {
         throw walletRefusal(err, "an invoice");
       }
@@ -240,6 +253,7 @@ export function createDeposits(deps: DepositsDeps): Deposits {
         invoice: inv.invoice,
         msat,
         ...(o.actor ? { actor: o.actor } : {}),
+        ...(o.owner ? { owner: o.owner } : {}),
         at,
         expiresAt: Number.isFinite(expires) ? expires : at + DEPOSIT_EXPIRY_SECS * 1000,
       };

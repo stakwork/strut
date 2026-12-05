@@ -44,7 +44,7 @@ import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
 import { PAGE_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
-import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto } from "@strut/kit/camera";
+import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
@@ -121,7 +121,7 @@ export interface AppHostHandlers {
   /** The page asked for a photo (`strut/camera/capture`, @strut/kit/camera):
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
-  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | null>;
+  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
   /** Host-managed LiveKit video viewports (`@strut/kit/live-video`). */
   onLiveVideoMount?: (params: LiveVideoMountParams) => void;
   onLiveVideoRect?: (params: LiveVideoRectParams) => void;
@@ -298,7 +298,7 @@ export const sellerOf = (from?: string) => sellerBase(from, API_BASE, location.h
  *  frame on the page, so two apps on screen share its limits. Null: nothing
  *  here plays one, and no page is offered it. */
 let hapticsPlayer: HapticsPlayer | null | undefined;
-function pageHaptics(): HapticsPlayer | null {
+export function pageHaptics(): HapticsPlayer | null {
   if (hapticsPlayer === undefined) {
     const device = hapticsDeviceOf(window);
     hapticsPlayer = device ? createHapticsPlayer(device, { visible: () => document.visibilityState === "visible" }) : null;
@@ -419,11 +419,15 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // Where the person is, read by THIS page (WebKit gives a sandboxed frame
   // none): for an app that declares `geolocation`, on this server.
   const geolocation = !from && (opts.permissions ?? []).includes("geolocation") ? geolocationOf(window) : undefined;
-  // Pictures from the hosts the app declares, loaded by THIS page (the
-  // frame's own request carries no Referer): on this server, never a
-  // stranger's page, whose hosts would then see this site's name.
-  const imageHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
-  const loadImage = imageHosts.length ? createImageLoader(imageHosts) : undefined;
+  // The hosts the app declares (`csp.resourceDomains`): the only ones THIS
+  // page reaches on its behalf (@strut/kit's declared-hosts), and the ones a
+  // `live-video` app's page joins rooms on itself (its CSP lets it). On this
+  // server, never a stranger's page, whose hosts would then see this site's
+  // name.
+  const declaredHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
+  // Pictures from them, loaded by THIS page (the frame's own request
+  // carries no Referer).
+  const loadImage = declaredHosts.length ? createImageLoader(declaredHosts) : undefined;
   const liveVideoOn = !from && !!opts.handlers.onLiveVideoMount;
   const bridge = new AppBridge(
     client,
@@ -440,10 +444,10 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
               ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
               ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true } } : {}),
+              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true } } : {}),
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
-              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: imageHosts } } : {}),
+              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
               ...(liveVideoOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1 } } : {}),
             },
           }

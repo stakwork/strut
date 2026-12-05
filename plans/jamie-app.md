@@ -476,10 +476,9 @@ listed them all. Now (ruled, "Decided"):
   The page's own link to it (the host's address follows the open chat)
   reloads the same way: a link an admin may not read as themselves is read
   again with `everyone`.
-- **Members are told** (proposed, open question 9): every viewer reads
-  "Admins on this server can read conversations with Jamie." under the
-  composer. To drop it, delete `ADMINS_READ` (`src/apps/jamie/src/lib/chat.ts`)
-  and its one line in `Thread.tsx` (`data-testid="admins-read"`).
+- **Members are not told in Jamie** (open question 9, ruled 2026-12-05):
+  the line under the composer that said admins read conversations was
+  deleted; on a person's own machine they are the only person and the admin.
 
 ## 3. First-party apps (built — §3.1)
 
@@ -895,6 +894,6 @@ their own.
    own way to connect a person's GitHub (`org-home-swarm.md`).
 8. ~~**Where the conversation index lives**~~: files under `dataDir`, on
    every backend (§2.1).
-9. **Telling members that admins read their conversations** (§2.3).
-   Built as one line every viewer reads under Jamie's composer; proposed,
-   not yet ruled by the owner. Dropping it is one deletion.
+9. ~~**Telling members that admins read their conversations**~~ (§2.3).
+   Ruled 2026-12-05 by the owner: no line under Jamie's composer (it was
+   built as one, and deleted).

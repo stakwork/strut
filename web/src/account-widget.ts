@@ -27,11 +27,18 @@ export const PLACEMENT_INTERVAL_MS = 500;
 
 const isCorner = (c: unknown): c is AccountCorner => typeof c === "string" && (ACCOUNT_CORNERS as readonly string[]).includes(c);
 
-/** Whether strut draws the widget over this app: always, unless its
- *  version declares none (`account: { style: none }`), in which case the app
- *  draws its own sign-out and wallet. */
-export function drawsAccount(declared?: AccountDefault | null): boolean {
-  return declared?.style !== "none";
+/** Whether strut draws the widget over this app: always, unless the host
+ *  suppresses it (`?account=none` or `host_capability` `account: false`),
+ *  or — for this server's own app — its version declares none
+ *  (`account: { style: none }`), in which case the app draws its own
+ *  sign-out and wallet. Another server's app (`remote`) cannot hide the
+ *  widget on its own, though the host still can. */
+export function drawsAccount(
+  declared?: AccountDefault | null,
+  o?: { hostSuppressed?: boolean; remote?: boolean },
+): boolean {
+  if (o?.hostSuppressed) return false;
+  return o?.remote ? true : declared?.style !== "none";
 }
 
 /** The state before the app says anything: its declared corner (top-right)

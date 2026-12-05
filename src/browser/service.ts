@@ -275,6 +275,11 @@ export type AppLooked = Shot & {
   debugReads?: Array<{ step: number; value: unknown } | { step: number; error: string }>;
 };
 
+/** A hosted page's network (`hostApp`): as it is, none, or late. */
+export type HostedNetwork = "normal" | "offline" | "slow";
+/** How late a `slow` network answers each request. */
+export const SLOW_NETWORK_MS = 2_000;
+
 /** How much of the app's text `lookAtApp` returns: a page's gist, not a table dump. */
 export const LOOK_TEXT_CAP = 8_000;
 /** How much of `window.__debug`'s JSON one read returns. */
@@ -355,7 +360,7 @@ const HOST_REFUSALS: ReadonlyArray<{ http: RegExp; console: string }> = [
 /** `seen` without the host's refusals: each one's request, and as many of
  *  its console lines as there were requests — an app's own 404 keeps its
  *  console line, and its request line besides. */
-function withoutHostRefusals(seen: string[]): string[] {
+export function withoutHostRefusals(seen: string[]): string[] {
   const owed = new Map<string, number>();
   const rest = seen.filter((e) => {
     const refusal = HOST_REFUSALS.find((r) => r.http.test(e));
@@ -529,6 +534,8 @@ export class BrowserService {
   private strut?: StrutFetch;
   /** Strut's channel socket, answered in process for `lookAtApp`. */
   private channelSocket?: StrutChannelSocket;
+  /** Pages whose requests are already routed to a strut (`openApp`). */
+  private readonly routed = new WeakSet<Page>();
 
   constructor(opts: BrowserServiceOptions = {}) {
     if (opts.wsUrl && opts.cdpUrl) throw new Error("browser: set BROWSER_WS_URL (a Playwright server) or BROWSER_CDP_URL (a real Chrome), not both");
@@ -1542,24 +1549,86 @@ export class BrowserService {
     }
   }
 
+  /**
+   * A HOSTED page (app/journey, src/journeys/driver.ts): strut's UI hosting
+   * `app` alone, as `lookAtApp` opens it, but answered by `host.strut` — any
+   * strut in this process, a journey's throwaway copy — on the session
+   * under `key`, which stays open until `dispose(key)`. `host.init` runs in
+   * the host page before its own scripts (a journey's fake camera and
+   * wallet); `host.network` is asked at every request (`offline` fails it,
+   * `slow` answers it late). The first call opens the page and routes it;
+   * a later one on the same key goes to the new app in the same page, a
+   * history entry the host's Back returns through. Verbs then run in the
+   * app's frame (`withHosted`).
+   */
+  async hostApp(
+    key: string,
+    host: { strut: StrutFetch; channelSocket?: StrutChannelSocket; init?: string; network?: () => HostedNetwork },
+    input: { name: string; version?: string; actor?: string; link?: Record<string, string>; viewport?: Viewport; timeoutMs?: number },
+  ): Promise<{ rendered: boolean; hostError?: string; url: string }> {
+    const { page, ...shown } = await this.openApp(key, host.strut, { ...input, channelSocket: host.channelSocket ?? null, ...(host.init ? { init: host.init } : {}), ...(host.network ? { network: host.network } : {}) });
+    this.live(key).scope = appFrame(page);
+    return { ...shown, url: page.url() };
+  }
+
+  /** Run `fn` on a hosted page (`hostApp`): the page, the app's frame, and
+   *  the per-call cap in ms. Bounded like every verb. */
+  async withHosted<T>(key: string, verb: string, timeoutMs: number | undefined, fn: (page: Page, frame: FrameLocator, ms: number) => Promise<T>): Promise<T> {
+    return this.call(key, verb, timeoutMs, (s, ms) => fn(s.page, appFrame(s.page), ms));
+  }
+
+  /** Run `fn` on the page under `key` — one `page(key)` opened, the newest
+   *  when a popup replaced it — with the per-call cap in ms, bounded like
+   *  every verb (src/journeys/web-driver.ts). */
+  async withPage<T>(key: string, verb: string, timeoutMs: number | undefined, fn: (page: Page, ms: number) => Promise<T>): Promise<T> {
+    return this.call(key, verb, timeoutMs, (s, ms) => fn(s.page, ms));
+  }
+
+  /** Wait for the host to show an app again (after a hop, Back or a reload). */
+  async hostedShown(key: string, timeoutMs = LOOK_READY_MS): Promise<{ rendered: boolean; hostError?: string }> {
+    return this.call(key, "app", timeoutMs, (s, ms) => appShown(s.page, ms));
+  }
+
   // ── internals ────────────────────────────────────────────────────────────
 
   /** Open strut's UI hosting the app on the session under `key`, every
    *  request answered by `strut` in this process as `actor`, and wait for
-   *  it to show the app (`lookAtApp`, `streamApp`). */
+   *  it to show the app (`lookAtApp`, `streamApp`, `hostApp`). A page
+   *  already routed (`hostApp` again) only goes to the app. */
   private async openApp(
     key: string,
     strut: StrutFetch,
-    input: { name: string; version: string; actor?: string; link?: Record<string, string>; viewport?: Viewport; timeoutMs?: number },
+    input: {
+      name: string;
+      version?: string;
+      actor?: string;
+      link?: Record<string, string>;
+      viewport?: Viewport;
+      timeoutMs?: number;
+      /** Another strut's channel socket (null: none), in place of this one's. */
+      channelSocket?: StrutChannelSocket | null;
+      init?: string;
+      network?: () => HostedNetwork;
+    },
   ): Promise<{ page: Page; rendered: boolean; hostError?: string }> {
     const page = await this.page(key, { viewport: input.viewport });
-    await page.route(`${STRUT_ORIGIN}/**`, (route) => answerFromStrut(route, strut, input.actor));
-    // The app's channel socket: `page.route` sees no WebSocket, and the
-    // origin resolves nowhere. Answered here, so a multiplayer app looks
-    // connected (plans/app-channels.md item 7).
-    const channelSocket = this.channelSocket;
-    if (channelSocket) await page.routeWebSocket(STRUT_CHANNEL_SOCKET, (ws) => answerChannelSocket(ws, channelSocket, input.actor));
-    const q = new URLSearchParams({ app: `${input.name}@${input.version}`, solo: "1" });
+    if (!this.routed.has(page)) {
+      this.routed.add(page);
+      if (input.init) await page.addInitScript(input.init);
+      const network = input.network;
+      await page.route(`${STRUT_ORIGIN}/**`, async (route) => {
+        const mode = network?.() ?? "normal";
+        if (mode === "offline") return route.abort("internetdisconnected").catch(() => {});
+        if (mode === "slow") await sleep(SLOW_NETWORK_MS);
+        return answerFromStrut(route, strut, input.actor);
+      });
+      // The app's channel socket: `page.route` sees no WebSocket, and the
+      // origin resolves nowhere. Answered here, so a multiplayer app looks
+      // connected (plans/app-channels.md item 7).
+      const channelSocket = input.channelSocket === undefined ? this.channelSocket : input.channelSocket ?? undefined;
+      if (channelSocket) await page.routeWebSocket(STRUT_CHANNEL_SOCKET, (ws) => answerChannelSocket(ws, channelSocket, input.actor));
+    }
+    const q = new URLSearchParams({ app: input.version ? `${input.name}@${input.version}` : input.name, solo: "1" });
     const link = new URLSearchParams(input.link ?? {}).toString();
     if (link) q.set("input", link);
     const { status } = await this.goto(key, { url: `${STRUT_ORIGIN}/?${q}`, timeoutMs: input.timeoutMs });

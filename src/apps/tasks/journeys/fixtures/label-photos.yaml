@@ -1,0 +1,19 @@
+# The task the Tasks journeys work on: a standing photo task — the worker
+# takes it whenever they like — whose run replies to the worker and OKs the
+# answer, which pays it.
+name: label-photos
+steps:
+  - id: photo
+    type: human
+    config:
+      task: label-photo
+      show:
+        ask: "Photograph a nutrition label: the whole panel, flat, in good light."
+  - id: tell
+    type: task/reply
+    config:
+      task: "{{ photo.task }}"
+      show:
+        ask: "Thanks! We read your label."
+        product: "{{ photo.answer.product }}"
+      verdict: ok

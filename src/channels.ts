@@ -26,12 +26,21 @@
  *   A socket that dies waits `CHANNEL_REJOIN_MS` for its host to come back
  *   with the same client id before it leaves; one that stops answering
  *   pings is closed.
+ * - DEVICES (`connectDevice`): something that is not a page — a robot, a
+ *   sensor, a kiosk — on a socket of its own, in ONE channel its token
+ *   names. Its messages are stamped with its device id, under the same
+ *   limits as a page's; it leaves at once when its socket closes, and is
+ *   closed when its token's end passes. `revoke` and `revokeDevice` put
+ *   sockets out now: a channel whose name moved on, a device let go. A
+ *   revoked device's tokens minted before the revoke stay refused until
+ *   they would have ended (kept in memory: a restart forgets it).
  * - NOTHING KEPT: no run, no log line, no store. A restart empties every
  *   channel; a channel with nobody in it goes after `CHANNEL_IDLE_MS`.
  */
 
 import { randomBytes } from "node:crypto";
 import { isPreviewLabel } from "./apps/files.js";
+import { DEVICE_TOKEN_MAX_MS } from "./auth.js";
 import { FEED_MAX_WAIT_MS, LiveFeed } from "./live-feed.js";
 import { idProblem } from "./session-store.js";
 
@@ -76,7 +85,7 @@ export interface ChannelSender {
   client?: string;
   /** A step or workflow: its type or name. */
   code?: string;
-  /** An external device connected via the device channel bridge. */
+  /** A device on the device socket: the id its token names. */
   device?: string;
 }
 
@@ -91,6 +100,7 @@ export interface ChannelMessage {
 
 export interface ChannelMember {
   actor?: string;
+  /** A device's id, for a device's socket. */
   device?: string;
   client: string;
   /** When it joined (ms). */
@@ -150,19 +160,21 @@ export interface Channels {
    *  `CHANNEL_REJOIN_MS` (or while that socket still looks open here, which
    *  it then replaces). */
   connect(app: ChannelApp, opts: { actor?: string; transport: ChannelTransport; rejoin?: string }): ChannelConnection;
-  /** An external device socket bound to ONE epoch-scoped channel (`GET /channels/device?token=...`).
-   *  Auto-joins `channel`, stamps every message `from: { device }`, enforces the
-   *  same 8 KB / 30 Hz limits, and disconnects immediately on expiry or epoch rotation. */
-  connectDevice(
-    app: ChannelApp,
-    opts: { channel: string; device: string; epoch?: number; expiresAt: number; transport: ChannelTransport },
-  ): ChannelConnection;
-  /** Disconnect every socket (operator or device) currently on `channel` immediately
-   *  (e.g. on epoch rotation). Returns the number of sockets removed/terminated. */
+  /** A device's socket (the device door, `GET /channels/device`): in the
+   *  one `channel` from the start, every message stamped `device`, under a
+   *  page's limits. Closed at `until` (ms); closing it leaves at once. */
+  connectDevice(app: ChannelApp, opts: { device: string; channel: string; until: number; transport: ChannelTransport }): ChannelConnection;
+  /** Every socket in `channel` is put out now, told `reason`: a page's
+   *  leaves it, a device's (in that channel alone) closes. The channel and
+   *  what it kept go. Answers how many sockets were in it. */
   revoke(app: ChannelApp, channel: string, reason?: string): number;
-  /** Disconnect any active device socket for `(app, device)`, optionally only those
-   *  whose epoch is below `belowEpoch`. Returns the number of sockets terminated. */
-  revokeDevice(app: ChannelApp, device: string, opts?: { belowEpoch?: number; reason?: string }): number;
+  /** Every socket of `device` on this app is closed now, told `reason`,
+   *  and its tokens minted before now stop opening the device socket
+   *  (`deviceRevoked`). Answers how many sockets were closed. */
+  revokeDevice(app: ChannelApp, device: string, reason?: string): number;
+  /** Whether `device` was revoked after a token of it minted at `issuedAt`
+   *  (ms): the device socket refuses such a token. */
+  deviceRevoked(app: ChannelApp, device: string, issuedAt: number): boolean;
   /** A step or workflow sends, stamped `code`. Throws a `ChannelError` naming the limit. */
   send(app: ChannelApp, from: { actor?: string; code: string }, channel: string, messages: ChannelInput[]): { cursor: string };
   /** A step or workflow reads: what came after `since` (everything kept
@@ -217,10 +229,8 @@ interface Channel {
 interface Conn {
   client: string;
   actor?: string;
-  device?: string;
-  boundChannel?: string;
-  epoch?: number;
-  expiresAt?: number;
+  /** A device's socket: its id, the one channel it is in, and when it ends. */
+  device?: { id: string; channel: string; until: number };
   app: string;
   transport: ChannelTransport;
   channels: Set<Channel>;
@@ -251,8 +261,9 @@ const newClientId = () => randomBytes(9).toString("base64url");
 const socketSender = (actor: string | undefined, client: string) => `c:${actor ?? ""}\u0000${client}`;
 /** A step or workflow is one sender whoever set it off: its states are the code's. */
 const codeSender = (code: string) => `x:${code}`;
-/** An external device is one sender by its device id. */
+/** A device is one sender by its id, whichever socket it is on. */
 const deviceSender = (device: string) => `d:${device}`;
+const memberSender = (m: Member) => (m.device !== undefined ? deviceSender(m.device) : socketSender(m.actor, m.client));
 
 export function createChannels(opts: ChannelsOptions = {}): Channels {
   const now = opts.now ?? Date.now;
@@ -262,6 +273,8 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
   const clients = new Map<string, Conn>();
   /** Client ids whose socket died, kept for a socket that comes back. */
   const reserved = new Map<string, { actor?: string; app: string; until: number }>();
+  /** When each app's device was last revoked, for as long as a token minted before it lives. */
+  const revokedDevices = new Map<string, number>();
   const buckets = new Map<string, Bucket>();
   let lastPing = now();
   /** Makes each event's feed key its own: no later message replaces it. */
@@ -325,7 +338,7 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
   const leave = (ch: Channel, m: Member) => {
     ch.members.delete(m.client);
     m.conn?.channels.delete(ch);
-    const sender = m.device !== undefined ? deviceSender(m.device) : socketSender(m.actor, m.client);
+    const sender = memberSender(m);
     ch.feed.remove((e) => e.sender === sender && e.message.key !== undefined);
     ch.touchedAt = now();
     broadcast(ch, { op: "presence", channel: ch.name, left: member(m) });
@@ -391,14 +404,15 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
   /** A socket's channels: leave now (clean) or wait to come back. */
   const closeConn = (conn: Conn, clean: boolean) => {
     if (conn.closed) return;
+    // A device never comes back as the same socket: it connects again with a token.
+    if (conn.device) clean = true;
     conn.closed = true;
     if (clients.get(conn.client) === conn) clients.delete(conn.client);
     const t = now();
-    const immediate = clean || conn.device !== undefined;
     for (const ch of [...conn.channels]) {
       const m = ch.members.get(conn.client);
       if (!m || m.conn !== conn) continue;
-      if (immediate) {
+      if (clean) {
         leave(ch, m);
       } else {
         m.conn = undefined;
@@ -406,18 +420,18 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       }
     }
     conn.channels.clear();
-    if (!immediate) reserved.set(conn.client, { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), app: conn.app, until: t + CHANNEL_REJOIN_MS });
+    if (!clean) reserved.set(conn.client, { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), app: conn.app, until: t + CHANNEL_REJOIN_MS });
   };
 
-  /** Immediately disconnect a socket with an error frame (expiry or revocation). */
-  const kickConn = (conn: Conn, error: string, channel?: string) => {
+  /** Put a socket out now: it is told why, leaves everything and is closed. */
+  const kick = (conn: Conn, error: string) => {
     if (conn.closed) return;
-    deliver(conn, { op: "error", ...(channel !== undefined ? { channel } : {}), error });
+    deliver(conn, { op: "error", ...(conn.device ? { channel: conn.device.channel } : {}), error });
     closeConn(conn, true);
     try {
       conn.transport.terminate?.();
     } catch {
-      // socket already closing
+      // already closing
     }
   };
 
@@ -443,7 +457,7 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
         m = {
           client: conn.client,
           ...(conn.actor !== undefined ? { actor: conn.actor } : {}),
-          ...(conn.device !== undefined ? { device: conn.device } : {}),
+          ...(conn.device ? { device: conn.device.id } : {}),
           since: now(),
         };
         ch.members.set(conn.client, m);
@@ -469,18 +483,14 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       client: conn.client,
       receive(frame) {
         if (conn.closed) return;
-        if (conn.expiresAt !== undefined && now() >= conn.expiresAt) {
-          kickConn(conn, "device token expired", conn.boundChannel);
-          return;
-        }
+        if (conn.device && conn.device.until <= now()) return kick(conn, "the device token has expired: connect again with a fresh one");
         if (!isRecord(frame)) return refuse("a frame is a JSON object with an op: join, leave or send");
-        const rawName = frame["channel"] === undefined && conn.boundChannel !== undefined ? conn.boundChannel : frame["channel"];
-        const problem = channelNameProblem(rawName);
-        if (problem) return refuse(problem, typeof rawName === "string" ? rawName : undefined);
-        const channel = rawName as string;
-        if (conn.boundChannel !== undefined && channel !== conn.boundChannel) {
-          return refuse(`device token is scoped to channel "${conn.boundChannel}"`, channel);
-        }
+        // A device names its channel or leaves it out: it is in that one alone.
+        const name = conn.device && frame["channel"] === undefined ? conn.device.channel : frame["channel"];
+        const problem = channelNameProblem(name);
+        if (problem) return refuse(problem, typeof name === "string" ? name : undefined);
+        const channel = name as string;
+        if (conn.device && channel !== conn.device.channel) return refuse(`this device's token opens the channel ${conn.device.channel} alone`, channel);
         switch (frame["op"]) {
           case "join":
             return join(channel, frame["since"]);
@@ -494,11 +504,10 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
             const ch = channelOf(conn.app, channel, false);
             if (!ch || ch.members.get(conn.client)?.conn !== conn) return refuse("join the channel before sending to it", channel);
             try {
-              const sender = conn.device !== undefined ? deviceSender(conn.device) : socketSender(conn.actor, conn.client);
-              const from: ChannelSender = conn.device !== undefined
-                ? { device: conn.device }
+              const from: ChannelSender = conn.device
+                ? { device: conn.device.id }
                 : { ...(conn.actor !== undefined ? { actor: conn.actor } : {}), client: conn.client };
-              push(ch, sender, from, frame["messages"]);
+              push(ch, conn.device ? deviceSender(conn.device.id) : socketSender(conn.actor, conn.client), from, frame["messages"]);
             } catch (err) {
               if (!(err instanceof ChannelError)) throw err;
               refuse(err.message, channel);
@@ -528,7 +537,8 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       if (rejoin) {
         const live = clients.get(rejoin);
         const kept = reserved.get(rejoin);
-        if (live && live.actor === actor && live.app === appKey) {
+        // A device's socket is never a page's to take: its client id is in every member list.
+        if (live && !live.device && live.actor === actor && live.app === appKey) {
           // The host saw the drop before strut did: the new socket takes its place.
           closeConn(live, false);
           live.transport.terminate?.();
@@ -551,18 +561,14 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       return socketDoor(conn);
     },
 
-    connectDevice(app, { channel, device, epoch, expiresAt, transport }) {
+    connectDevice(app, { device, channel, until, transport }) {
       const problem = channelNameProblem(channel);
       if (problem) throw new ChannelError(problem);
-      if (!device) throw new ChannelError("device id is required");
-      const appKey = channelAppKey(app);
+      if (!device) throw new ChannelError("a device socket needs the device's id");
       const conn: Conn = {
-        client: `dev_${newClientId()}`,
-        device,
-        boundChannel: channel,
-        ...(epoch !== undefined ? { epoch } : {}),
-        expiresAt,
-        app: appKey,
+        client: newClientId(),
+        device: { id: device, channel, until },
+        app: channelAppKey(app),
         transport,
         channels: new Set(),
         alive: true,
@@ -570,49 +576,43 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
       };
       clients.set(conn.client, conn);
       const door = socketDoor(conn);
-      if (now() >= expiresAt) {
-        kickConn(conn, "device token expired", channel);
-      } else {
-        // Auto-join the device to its single epoch-scoped channel.
-        door.receive({ op: "join", channel });
-      }
+      door.receive({ op: "join", channel });
       return door;
     },
 
-    revoke(app, name, reason = "channel revoked") {
-      const appKey = channelAppKey(app);
-      const ch = channelOf(appKey, name, false);
+    revoke(app, name, reason = "this channel was revoked") {
+      const ch = channelOf(channelAppKey(app), name, false);
       if (!ch) return 0;
       let count = 0;
       for (const m of [...ch.members.values()]) {
-        const c = m.conn;
-        if (c) {
-          count++;
-          if (c.boundChannel === name) {
-            kickConn(c, reason, name);
-          } else {
-            deliver(c, { op: "error", channel: name, error: reason });
-            leave(ch, m);
-          }
-        } else {
-          leave(ch, m);
+        const conn = m.conn;
+        if (conn) count++;
+        if (conn?.device) {
+          kick(conn, reason);
+          continue;
         }
+        if (conn) deliver(conn, { op: "error", channel: name, error: reason });
+        if (ch.members.get(m.client) === m) leave(ch, m);
       }
       drop(ch);
       return count;
     },
 
-    revokeDevice(app, device, o = {}) {
+    revokeDevice(app, device, reason = "this device was revoked") {
       const appKey = channelAppKey(app);
-      const reason = o.reason ?? "epoch rotated";
+      revokedDevices.set(`${appKey}\u0000${device}`, now());
       let count = 0;
       for (const conn of [...clients.values()]) {
-        if (conn.app !== appKey || conn.device !== device) continue;
-        if (o.belowEpoch !== undefined && conn.epoch !== undefined && conn.epoch >= o.belowEpoch) continue;
+        if (conn.app !== appKey || conn.device?.id !== device) continue;
         count++;
-        kickConn(conn, reason, conn.boundChannel);
+        kick(conn, reason);
       }
       return count;
+    },
+
+    deviceRevoked(app, device, issuedAt) {
+      const at = revokedDevices.get(`${channelAppKey(app)}\u0000${device}`);
+      return at !== undefined && issuedAt < at;
     },
 
     send(app, from, name, messages) {
@@ -658,7 +658,9 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
         for (const m of [...ch.members.values()]) if (m.leaveAt !== undefined && m.leaveAt <= t) leave(ch, m);
         if (ch.members.size === 0 && t - ch.touchedAt >= CHANNEL_IDLE_MS) drop(ch);
       }
+      for (const conn of [...clients.values()]) if (conn.device && conn.device.until <= t) kick(conn, "the device token has expired: connect again with a fresh one");
       for (const [client, kept] of reserved) if (kept.until <= t) reserved.delete(client);
+      for (const [key, at] of revokedDevices) if (t - at >= DEVICE_TOKEN_MAX_MS) revokedDevices.delete(key);
       for (const [key, b] of buckets) if (b.tokens + ((t - b.at) / 1000) * CHANNEL_SEND_RATE >= CHANNEL_SEND_BURST) buckets.delete(key);
       if (t - lastPing >= CHANNEL_PING_MS) {
         lastPing = t;

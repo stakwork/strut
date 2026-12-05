@@ -179,6 +179,9 @@ export interface CheckRule {
 export interface LimitRule {
   budgetSats?: number;
   perWorkerDay?: number;
+  /** The most a run pays one worker of one task in adjustments
+   *  (`task/adjust`), in sats; absent, a run pays none. */
+  adjustSats?: number;
 }
 
 /** What leases of one type and one worker came to since a time: tasks
@@ -243,6 +246,9 @@ export interface TaskType {
    *  active minutes + bonus on verdict: "ok"). When set, overrides fixed `paySats`
    *  for lease stamping and worst-case budget reservation. */
   paySchedule?: PaySchedule;
+  /** What one payout is for, shown beside pay on worker cards (e.g. "page",
+   *  "photo", "item"); absent: default ("answer"). String or `{ en, es }` map. */
+  payUnit?: LocalText;
   /** How long an earning waits before it can be withdrawn, in hours. */
   holdHours: number;
   /** When an answer earns (`PAY_ON`): `"ok"`, only once a verdict says
@@ -272,9 +278,25 @@ export interface TaskType {
   /** Its check before an answer is accepted (§5.6.7 c); absent: none, every
    *  answer that fits the schema and the files rule is accepted. */
   check?: CheckRule;
+  /** A KEPT type (docs/tasks.md "Kept tasks"): a standing type whose task a
+   *  worker keeps open and fills in over time — a document scanned a page at
+   *  a time. Its lease has no timer and is not the one task in a worker's
+   *  hand: a worker holds any number, beside whatever else they hold, saves
+   *  an answer and files to each as they go (`keep`), and hands it in once.
+   *  Only on a standing type; never with `tests`, `copies`, `check` or
+   *  `pick`. Absent: a task is answered in one go, inside its lease. */
+  keep?: boolean;
+  /** What `paySats` is for: `"file"`, each file the answer carries (a page),
+   *  so an answer earns `paySats` times its files; absent, the answer. Only
+   *  on a kept type. */
+  payPer?: "file";
   /** Epoch ms, and who, of the last save. */
   changedAt: number;
   changedBy?: string;
+  /** Who owns it (plans/task-owners.md): an owner whose account
+   *  (src/payments/accounts.ts) its tasks' pay is set aside from and charged
+   *  to. Absent: the house's, paid from the wallet. */
+  owner?: string;
 }
 
 export interface TaskRecord {
@@ -334,6 +356,10 @@ export interface TaskRecord {
   attempts?: number;
   /** Optional note left by the previous worker on handoff (`task/skip`). */
   handoffNote?: string;
+  /** The owner account (src/payments/accounts.ts) its pay was set aside
+   *  from when it was made, and its answers are charged to. Absent: the
+   *  house pays, or a paid public run's credit does. */
+  payer?: string;
 }
 
 /** The most characters a task's `group` holds. */
@@ -432,7 +458,8 @@ export interface Lease {
   answer?: unknown;
   agrees?: boolean;
   /** The files its answer carried (§5.6), saved under the task's run's
-   *  artifacts; absent with none, and on a test instance (dropped). */
+   *  artifacts; absent with none, and on a test instance (dropped). On a
+   *  kept lease still open: the files saved so far, in order. */
   attachments?: RunAttachment[];
   /** Stamped 3-part pay schedule when taken on a `paySchedule` task type. */
   paySchedule?: PaySchedule;
@@ -446,6 +473,36 @@ export interface Lease {
   handoffNote?: string;
   /** The task's session epoch when this lease was taken. */
   epoch?: number;
+  /** A KEPT type's lease (`TaskType.keep`): no timer (`expires` is
+   *  `KEPT_UNTIL`), never the task in the worker's hand (`heldBy`), and
+   *  while open its `answer` and `attachments` are what was saved so far. */
+  kept?: true;
+  /** The handed-in kept lease this one was started from, its files and
+   *  answer copied: the fix of an answer that was sent back. */
+  from?: string;
+}
+
+/** A kept lease's `expires`, and its task's `due`: the last instant a
+ *  `Date` holds, so nothing that asks "is it past its time" ever says yes. */
+export const KEPT_UNTIL = 8_640_000_000_000_000;
+
+/** One file of a kept lease: what an answer's file records, and `sha`, the
+ *  start of its bytes' SHA-256: a file of the same `name` and `sha` is the
+ *  same file sent again (a save retried). The same bytes under another name
+ *  are another file. */
+export type KeptFile = RunAttachment & { sha?: string };
+/** One file a kept lease is handed (`keep`): what was written, and where
+ *  in the list it goes (0 first); left out, at the end. */
+export type KeptAdd = KeptFile & { at?: number };
+
+/** What `keep` did: the lease as it now stands, and of the files handed in
+ *  the ones it did not list — a file the lease already had (a retry), or
+ *  everything when the list would pass `max` (`full`) — which the caller
+ *  takes off the disk again. */
+export interface KeepResult {
+  lease: Lease;
+  unlisted: RunAttachment[];
+  full?: true;
 }
 
 /** A task that left `open`: what its run's wake needs. */
@@ -471,6 +528,8 @@ export interface NewTask {
   due: number;
   /** How many answers it wants; 1 when left out. */
   copies?: number;
+  /** The owner account its pay was set aside from (`TaskRecord.payer`). */
+  payer?: string;
 }
 
 export interface TaskListQuery {
@@ -734,7 +793,8 @@ export interface TaskStore {
    *  sweep marks them. */
   stats(o: { types: string[]; now: number }): Promise<{ types: QueueCounts[]; holding: number }>;
   lease(id: string): Promise<Lease | undefined>;
-  /** The worker's live lease, if any. */
+  /** The worker's live lease, if any: the one task in their hand. Never a
+   *  kept lease (`Lease.kept`), which is beside it. */
   heldBy(worker: string, now: number): Promise<Lease | undefined>;
   /** Rule 2, one guarded write: the oldest open task, not past due, of one
    *  of `types` (and enabled), that `worker` never held and nobody holds
@@ -765,6 +825,10 @@ export interface TaskStore {
     answer: unknown;
     /** The answer's files, saved already (§5.6.3): kept on the lease. */
     attachments?: RunAttachment[];
+    /** The lease's stamp is for each file (`TaskType.payPer`): what the
+     *  answer earns is the stamp times the files the lease holds, none
+     *  earning nothing. */
+    perFile?: boolean;
     now: number;
     decide?: (answers: unknown[], copies: number) => CopiesDecision | undefined;
   }): Promise<SettleResult | undefined>;
@@ -825,7 +889,42 @@ export interface TaskStore {
    *  stamped. Undefined when the guard failed. It lives as long as that
    *  lease: skipped or run out, it closes `expired` (never heard by
    *  `onSettle`: no run waits on it). */
-  takeStanding(o: { worker: string; type: string; lease: string; task: string; workflow: string; runId: string; path: string; show: unknown; now: number }): Promise<Lease | undefined>;
+  /** With `kept` (a type saved `keep`): whatever the worker holds, the task
+   *  and its lease with no timer (`KEPT_UNTIL`), the lease marked `kept` —
+   *  and, started from a handed-in one (`from`), carrying its answer and
+   *  the copies of its files. */
+  takeStanding(o: {
+    worker: string;
+    type: string;
+    lease: string;
+    task: string;
+    workflow: string;
+    runId: string;
+    path: string;
+    show: unknown;
+    now: number;
+    kept?: boolean;
+    from?: string;
+    answer?: unknown;
+    attachments?: RunAttachment[];
+  }): Promise<Lease | undefined>;
+  /** One guarded write on a KEPT lease, `worker`'s and still open: what was
+   *  saved so far changes. `answer` replaces the saved answer (left out, it
+   *  stays); `remove` takes those paths off the list; `add` puts files on
+   *  it, each at its `at` or at the end, in the order given — but a file
+   *  the list already has, by its name and bytes (`sha`), is not listed
+   *  again (a retry of a save that landed). Past `max` files nothing is
+   *  written (`full`).
+   *  Undefined when the guard failed. */
+  keep(o: { lease: string; worker: string; now: number; answer?: unknown; remove?: string[]; add?: KeptAdd[]; max: number }): Promise<KeepResult | undefined>;
+  /** The worker's kept leases, in progress and handed in (never one let go
+   *  of), of `types` when given, newest first, at most `limit`. `empty`:
+   *  only ones in progress that hold nothing yet — no file, no answer, not
+   *  started from another. */
+  keptBy(worker: string, o: { types?: string[]; limit: number; empty?: boolean }): Promise<Lease[]>;
+  /** The kept lease started from `from` (`Lease.from`), in progress or
+   *  handed in: there is one fix of an answer at a time. */
+  keptFrom(from: string): Promise<Lease | undefined>;
   /** A settled standing task's run was launched. Once. */
   launched(task: string, at: number): Promise<void>;
   /** Settled standing tasks whose run is not launched yet, oldest answer
@@ -899,6 +998,28 @@ export function payMsatOf(t: Pick<TaskType, "paySats" | "paySchedule"> | undefin
   return msat > 0 ? msat : undefined;
 }
 
+/** A kept lease's list after one `keep` (both stores' one rule): `remove`
+ *  taken off, then each of `add` put at its `at` (the end without one) in
+ *  the order given — but never a file the list has, by its name and its
+ *  bytes (`sha`), which is `unlisted` with nothing listed twice: the same
+ *  bytes under another name are another file, so a page retaken with a
+ *  photo that happens to match one already there is never lost. `full`
+ *  when the list would pass `max`: nothing changes. */
+export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly string[]; add?: readonly KeptAdd[]; max: number }): { files: KeptFile[]; unlisted: KeptFile[]; full?: true } {
+  const gone = new Set(o.remove ?? []);
+  const files = had.filter((f) => !gone.has(f.path));
+  const unlisted: KeptFile[] = [];
+  for (const { at, ...f } of o.add ?? []) {
+    if (f.sha !== undefined && files.some((x) => x.sha === f.sha && x.name === f.name)) {
+      unlisted.push(f);
+      continue;
+    }
+    files.splice(at === undefined ? files.length : Math.max(0, Math.min(files.length, Math.floor(at))), 0, f);
+  }
+  if (files.length > o.max) return { files: [...had], unlisted: [], full: true };
+  return { files, unlisted };
+}
+
 export function pageLimit(limit: number | undefined): number {
   if (limit === undefined) return TASK_LIST_PAGE;
   return Math.max(1, Math.min(TASK_LIST_MAX, Math.floor(limit)));
@@ -909,6 +1030,8 @@ export function pageLimit(limit: number | undefined): number {
 const keyOf = (workflow: string, runId: string, path: string) => `${workflow}\0${runId}\0${path}`;
 const reviewKey = (task: string, worker: string) => `${task}\0${worker}`;
 const live = (l: Lease, now: number) => l.status === "open" && l.expires > now;
+/** The one task in a worker's hand: live, and not a kept lease. */
+const inHand = (l: Lease, now: number) => live(l, now) && !l.kept;
 /** A lease that ran out (§9.4): swept as `expired` with no reason (one closed
  *  early has one), or open past its expiry before the sweep. */
 const ranOut = (l: Lease, now: number) => (l.status === "expired" && l.reason === undefined) || (l.status === "open" && l.expires <= now);
@@ -969,6 +1092,7 @@ export class MemoryTaskStore implements TaskStore {
       created: t.created,
       due: t.due,
       copies: t.copies ?? 1,
+      ...(t.payer === undefined ? {} : { payer: t.payer }),
     };
     this.tasks.set(rec.id, rec);
     this.byKeys.set(key, rec.id);
@@ -1040,7 +1164,7 @@ export class MemoryTaskStore implements TaskStore {
     const holding: Record<string, string> = {};
     for (const l of this.leases.values()) {
       if (l.status === "submitted" && (l.closed ?? 0) >= since) answered[l.worker] = (answered[l.worker] ?? 0) + 1;
-      if (live(l, now)) holding[l.worker] = l.type;
+      if (inHand(l, now)) holding[l.worker] = l.type;
     }
     return { answered, holding };
   }
@@ -1092,7 +1216,7 @@ export class MemoryTaskStore implements TaskStore {
 
   async stats(o: { types: string[]; now: number }): Promise<{ types: QueueCounts[]; holding: number }> {
     const leases = [...this.leases.values()];
-    const holding = leases.filter((l) => live(l, o.now)).length;
+    const holding = leases.filter((l) => inHand(l, o.now)).length;
     const types = o.types.map((type): QueueCounts => {
       const real = [...this.tasks.values()].filter((t) => t.type === type && t.test === undefined);
       // A standing task (§5.7) ends with its lease: counted as a skipped or
@@ -1146,7 +1270,7 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   async heldBy(worker: string, now: number): Promise<Lease | undefined> {
-    for (const l of this.leases.values()) if (l.worker === worker && live(l, now)) return clone(l);
+    for (const l of this.leases.values()) if (l.worker === worker && inHand(l, now)) return clone(l);
     return undefined;
   }
 
@@ -1154,7 +1278,7 @@ export class MemoryTaskStore implements TaskStore {
    *  when it is one they may), never an instance. */
   private takeable(o: { worker: string; types: string[]; now: number; task?: string }): TaskRecord | undefined {
     const leases = [...this.leases.values()];
-    if (leases.some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
+    if (leases.some((l) => l.worker === o.worker && inHand(l, o.now))) return undefined;
     const open = this.handOut_(o, leases);
     return o.task === undefined ? open[0] : open.find((t) => t.id === o.task);
   }
@@ -1238,8 +1362,16 @@ export class MemoryTaskStore implements TaskStore {
     if (!l || l.worker !== o.worker || !live(l, o.now)) return undefined;
     const t = this.tasks.get(l.task);
     if (!t || t.status !== "open" || t.due <= o.now) return undefined;
-    if (o.attachments?.length) l.attachments = clone(o.attachments);
+    // A kept lease keeps the files saved to it.
+    if (o.attachments?.length && !l.kept) l.attachments = clone(o.attachments);
+    if (o.perFile) {
+      const pay = (l.payMsat ?? 0) * (l.attachments?.length ?? 0);
+      if (pay > 0) l.payMsat = pay;
+      else delete l.payMsat;
+    }
     if (t.copies <= 1) {
+      // A kept lease's saved answer is the task's now.
+      if (l.kept) delete l.answer;
       Object.assign(l, { status: "submitted", closed: o.now });
       Object.assign(t, { status: "settled", settledAt: o.now, answer: clone(o.answer), by: o.worker });
       return { task: clone(t) };
@@ -1409,7 +1541,7 @@ export class MemoryTaskStore implements TaskStore {
   }
 
   async takeTest(o: { worker: string; type: string; kind?: TestKind; lease: string; task: string; now: number; pick: (n: number) => number }): Promise<Lease | undefined> {
-    if ([...this.leases.values()].some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
+    if ([...this.leases.values()].some((l) => l.worker === o.worker && inHand(l, o.now))) return undefined;
     const kind = this.kinds.get(o.type);
     if (!kind?.enabled) return undefined;
     const testKind: TestKind = o.kind ?? "check";
@@ -1472,9 +1604,9 @@ export class MemoryTaskStore implements TaskStore {
   // ── standing types (§5.7) ─────────────────────────────────────────────
 
   async takeStanding(o: Parameters<TaskStore["takeStanding"]>[0]): Promise<Lease | undefined> {
-    if ([...this.leases.values()].some((l) => l.worker === o.worker && live(l, o.now))) return undefined;
+    if (!o.kept && [...this.leases.values()].some((l) => l.worker === o.worker && inHand(l, o.now))) return undefined;
     const kind = this.kinds.get(o.type);
-    if (!kind?.enabled || !kind.standing) return undefined;
+    if (!kind?.enabled || !kind.standing || (o.kept && !kind.keep)) return undefined;
     const key = keyOf(o.workflow, o.runId, o.path);
     if (this.byKeys.has(key)) return undefined;
     const rec: TaskRecord = {
@@ -1490,13 +1622,45 @@ export class MemoryTaskStore implements TaskStore {
       status: "open",
       created: o.now,
       // It lives as long as its one lease.
-      due: o.now + kind.leaseSeconds * 1000,
+      due: o.kept ? KEPT_UNTIL : o.now + kind.leaseSeconds * 1000,
       copies: 1,
       standing: true,
     };
     this.tasks.set(rec.id, rec);
     this.byKeys.set(key, rec.id);
-    return clone(this.lease_(o.lease, rec, o.worker, o.now));
+    const lease = this.lease_(o.lease, rec, o.worker, o.now);
+    if (o.kept) {
+      Object.assign(lease, { expires: KEPT_UNTIL, kept: true, ...(o.from !== undefined ? { from: o.from } : {}) });
+      if (o.answer !== undefined) lease.answer = clone(o.answer);
+      if (o.attachments?.length) lease.attachments = clone(o.attachments);
+    }
+    return clone(lease);
+  }
+
+  async keep(o: Parameters<TaskStore["keep"]>[0]): Promise<KeepResult | undefined> {
+    const l = this.leases.get(o.lease);
+    if (!l || l.worker !== o.worker || !l.kept || !live(l, o.now)) return undefined;
+    const kept = keptFiles(l.attachments ?? [], o);
+    if (kept.full) return { lease: clone(l), unlisted: (o.add ?? []).map(({ at: _at, ...f }) => f), full: true };
+    if (kept.files.length) l.attachments = clone(kept.files);
+    else delete l.attachments;
+    if (o.answer !== undefined) l.answer = clone(o.answer);
+    return { lease: clone(l), unlisted: clone(kept.unlisted) };
+  }
+
+  async keptBy(worker: string, o: { types?: string[]; limit: number; empty?: boolean }): Promise<Lease[]> {
+    return [...this.leases.values()]
+      .filter((l) => l.worker === worker && l.kept && (l.status === "open" || l.status === "submitted") && (!o.types || o.types.includes(l.type)))
+      .filter((l) => !o.empty || (l.status === "open" && !l.attachments?.length && l.answer === undefined && l.from === undefined))
+      .reverse()
+      .sort((a, b) => b.taken - a.taken)
+      .slice(0, Math.max(0, o.limit))
+      .map(clone);
+  }
+
+  async keptFrom(from: string): Promise<Lease | undefined> {
+    for (const l of this.leases.values()) if (l.from === from && (l.status === "open" || l.status === "submitted")) return clone(l);
+    return undefined;
   }
 
   async launched(task: string, at: number): Promise<void> {

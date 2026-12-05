@@ -21,6 +21,7 @@ import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import type { InstalledPackage } from "./installed.js";
 import type { CommitResult, PullResult, RepoView } from "./repos.js";
+import moveToRepo from "../steps/lib/package/move-to-repo.js";
 
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
 const TOKEN = "ghp_SENTINELtoken0123456789abcdefSENTINEL";
@@ -525,7 +526,7 @@ describe("a repo", () => {
 
     const refused = (await (await req("/steps/package%2Fcommit-message/run", json({ config: { package: "acme/sun", message: "x" } }))).json()) as { status: string; error?: { message?: string } };
     assert.equal(refused.status, "error");
-    assert.match(refused.error?.message ?? "", /acme\/sun is not opened here as a repo/);
+    assert.match(refused.error?.message ?? "", /acme\/sun is neither installed nor opened here as a repo/);
   });
 
   it("refuses package/commit outside an accepted proposal", async () => {
@@ -727,7 +728,7 @@ describe("a name taken twice", () => {
     assert.equal((await req("/packages/install", json({ ref: other }))).status, 201);
   });
 
-  it("Create repo refuses a name installed here, or one with items under it, before pushing anything", async () => {
+  it("Create repo refuses a name installed here before pushing anything", async () => {
     await strut.workspace.publishWorkflowByContent("hello", SCORE("hello", "hi"));
     assert.equal((await req("/packages/install", json({ ref: await plainMoon("plain") }))).status, 201);
     const remote = await bareRemote();
@@ -735,11 +736,172 @@ describe("a name taken twice", () => {
     assert.equal(installedHere.status, 409);
     assert.match(((await installedHere.json()) as { error: string }).error, /package_conflict: acme\/moon is installed here already \(from file:.*Create repo makes a NEW package/);
     assert.equal(emptyLog(remote.dir), "", "nothing pushed");
+  });
 
+  it("Create repo takes items started here under the package's own name, in place: no copy, no rename, nothing to retire", async () => {
     await strut.workspace.publishWorkflowByContent("acme/made/hello", SCORE("acme/made/hello", "made"));
-    const under = await req("/packages/repos/create", json({ url: remote.url, package: "acme/made", version: "1.0.0", workflows: ["hello"] }));
-    assert.equal(under.status, 409);
-    assert.match(((await under.json()) as { error: string }).error, /package_conflict: acme\/made\/hello is already here under acme\/made\//);
-    assert.equal(emptyLog(remote.dir), "", "nothing pushed");
+    const remote = await bareRemote();
+    const created = await req("/packages/repos/create", json({ url: remote.url, package: "acme/made", version: "1.0.0", workflows: ["acme/made/hello"] }));
+    assert.equal(created.status, 201, await created.clone().text());
+    const view = (await created.json()) as RepoView & { originals: unknown[] };
+    assert.deepEqual(view.originals, [], "nothing bare to retire");
+    assert.match(remoteFile(remote.dir, "main", "workflows/hello.yaml"), /"made"/);
+    // The item is the package's now, at the commit: no pending edit, one version.
+    assert.deepEqual([view.added, view.forked, view.deleted], [[], [], []]);
+    const meta = (await strut.workspace.getWorkflowMetadata("acme/made/hello"))!;
+    assert.deepEqual(Object.keys(meta.versions), ["v1"]);
+    assert.equal(meta.versions[meta.active]!.source, "repo");
+    const pkg = ((await (await req("/packages")).json()) as { packages: InstalledPackage[] }).packages.find((p) => p.package === "acme/made");
+    assert.equal(pkg?.door, "repo");
+  });
+});
+
+describe("moving a package to a repo", () => {
+  let strut: Strut;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-repos-move-"));
+    strut = await boot(join(root, "ws"));
+  });
+  afterEach(async () => {
+    await strut.close?.();
+    await rm(root, { recursive: true, force: true });
+  });
+  const req = (path: string, init?: RequestInit) => strut.app.request(path, init);
+  const pkgOf = async (name: string): Promise<InstalledPackage | undefined> =>
+    ((await (await req("/packages")).json()) as { packages: InstalledPackage[] }).packages.find((p) => p.package === name);
+  /** acme/moon installed from a folder with what moonRemote's first commit holds. */
+  const installMoon = async () => {
+    const dir = join(root, `moon-${++n}`);
+    await write(dir, { "strut.yaml": "package: acme/moon\nversion: 0.1.0\n", "README.md": "# Moon\n", "workflows/score.yaml": SCORE("acme/moon/score", "one") });
+    const res = await req("/packages/install", json({ ref: `file:${dir}` }));
+    assert.equal(res.status, 201, await res.clone().text());
+  };
+  /** Edit the installed workflow here: a fork. */
+  const fork = async (to: string) => {
+    const res = await req("/steps/meta%2Fedit-workflow/run", json({ config: { name: "acme/moon/score", edits: [{ old: '"one"', new: JSON.stringify(to) }] } }));
+    const body = (await res.json()) as { status?: string; error?: unknown };
+    assert.equal(body.status, "success", JSON.stringify(body.error));
+  };
+  const activeSource = async () => {
+    const meta = (await strut.workspace.getWorkflowMetadata("acme/moon/score"))!;
+    return strut.workspace.getWorkflowSource("acme/moon/score", meta.active);
+  };
+
+  it("opens the package's repository in place over an install edited here: the edit stays active as the repo's pending edit, and the first Commit pushes it", async () => {
+    await installMoon();
+    await fork("mine");
+    assert.equal((await pkgOf("acme/moon"))?.door, "install");
+    const before = (await (await req("/steps/meta%2Flist-workflows/run", json({ config: { query: "acme/moon" } }))).json()) as { output: { workflows: Array<{ name: string; origin?: string }> } };
+    assert.equal(before.output.workflows.find((w) => w.name === "acme/moon/score")?.origin, "package acme/moon");
+    // A plain Open is refused, and names the way that keeps the edit.
+    const remote = await moonRemote();
+    const plain = await req("/packages/repos", json({ url: remote.url }));
+    assert.equal(plain.status, 409);
+    assert.match(((await plain.json()) as { error: string }).error, /move it to its repo \(Packages → Move to a repo\)/);
+
+    const moved = await req("/packages/repos/adopt", json({ package: "acme/moon", url: remote.url }));
+    assert.equal(moved.status, 201, await moved.clone().text());
+    const view = (await moved.json()) as RepoView & { seeded: boolean };
+    assert.equal(view.seeded, false);
+    assert.equal(view.commit, git(remote.dir, "rev-parse", "main"));
+    assert.deepEqual(view.forked, [{ kind: "workflow", name: "acme/moon/score" }]);
+    assert.deepEqual([view.added, view.deleted], [[], []]);
+    // The package is the repo's now; the edit is still what runs.
+    const pkg = await pkgOf("acme/moon");
+    assert.equal(pkg?.door, "repo");
+    assert.equal(pkg?.items.find((i) => i.name === "acme/moon/score")?.modified, true);
+    assert.match(await activeSource(), /"mine"/);
+    // Its workflow and the package's line say where a change to it goes.
+    const listed = (await (await req("/steps/meta%2Flist-workflows/run", json({ config: { query: "acme/moon" } }))).json()) as { output: { workflows: Array<{ name: string; origin?: string }> } };
+    assert.match(listed.output.workflows.find((w) => w.name === "acme/moon/score")?.origin ?? "", /^repo .*remote-\d+, opened here$/);
+    const recent = (await (await req("/steps/package%2Frecent/run", json({ config: {} }))).json()) as { output: { items: Array<{ name: string; what?: string }> } };
+    assert.match(recent.output.items.find((i) => i.name === "acme/moon")?.what ?? "", /^repo .*, opened here; 1 edited here \(score\); v0\.1\.0$/);
+    // Another door may no longer write it.
+    const again = await req("/packages/install", json({ ref: `file:${join(root, `moon-${n - 1}`)}` }));
+    assert.equal(again.status, 409);
+
+    // The first Commit pushes the edit, and it is no fork any more.
+    const done = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Mine", branch: "mine" }))).json()) as CommitResult;
+    assert.equal(done.committed, true);
+    assert.match(remoteFile(remote.dir, "mine", "workflows/score.yaml"), /"mine"/);
+    assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"one"/, "main is untouched");
+    const after = (await (await req("/packages/repos/acme/moon")).json()) as RepoView;
+    assert.deepEqual(after.forked, []);
+  });
+
+  it("keeps the commit message saved before the move, for the first Commit", async () => {
+    await installMoon();
+    await fork("mine");
+    const saved = await req("/steps/package%2Fcommit-message/run", json({ config: { package: "acme/moon", message: "Say mine" } }));
+    const body = (await saved.json()) as { status?: string; output?: { changed: string[]; next?: string }; error?: unknown };
+    assert.equal(body.status, "success", JSON.stringify(body.error));
+    assert.deepEqual(body.output?.changed, ["acme/moon/score"]);
+    assert.match(body.output?.next ?? "", /package\/move-to-repo/);
+    const remote = await moonRemote();
+    const view = (await (await req("/packages/repos/adopt", json({ package: "acme/moon", url: remote.url }))).json()) as RepoView;
+    assert.equal(view.message, "Say mine");
+  });
+
+  it("moves an install edited here to an EMPTY repository: the release as installed is its first commit, the edit pending", async () => {
+    await installMoon();
+    await fork("mine");
+    const remote = await bareRemote();
+    const moved = await req("/packages/repos/adopt", json({ package: "acme/moon", url: remote.url }));
+    assert.equal(moved.status, 201, await moved.clone().text());
+    const view = (await moved.json()) as RepoView & { seeded: boolean };
+    assert.equal(view.seeded, true);
+    assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"one"/, "the release, not the edit");
+    assert.deepEqual(view.forked, [{ kind: "workflow", name: "acme/moon/score" }]);
+    assert.match(await activeSource(), /"mine"/);
+  });
+
+  it("refuses a repository whose history does not hold the package as installed, and changes nothing", async () => {
+    await installMoon();
+    await fork("mine");
+    const remote = await moonRemote();
+    await pushElsewhere(remote.url, { "workflows/score.yaml": SCORE("acme/moon/score", "theirs") }, "theirs");
+    const res = await req("/packages/repos/adopt", json({ package: "acme/moon", url: remote.url }));
+    assert.equal(res.status, 409);
+    assert.match(((await res.json()) as { error: string }).error, /package_repo_unrelated: .* does not hold acme\/moon as it is installed here/);
+    assert.equal((await pkgOf("acme/moon"))?.door, "install");
+    assert.deepEqual(((await (await req("/packages/repos")).json()) as { repos: unknown[] }).repos, []);
+    assert.match(await activeSource(), /"mine"/);
+  });
+
+  it("refuses package/move-to-repo outside an accepted proposal", async () => {
+    await installMoon();
+    const remote = await moonRemote();
+    const res = await req("/steps/package%2Fmove-to-repo/run", json({ config: { package: "acme/moon", url: remote.url } }));
+    const body = (await res.json()) as { status?: string; error?: { message?: string } | string };
+    assert.notEqual(body.status, "success");
+    assert.match(JSON.stringify(body.error), /runs only as a proposal a person accepted/);
+    const door = (strut.services as { packages: { moveToRepo(p: string, o: { proposal: string; url: string }): Promise<unknown> } }).packages.moveToRepo;
+    await assert.rejects(door("acme/moon", { proposal: "nope", url: remote.url }), /package_move_needs_person/);
+    assert.equal((await pkgOf("acme/moon"))?.door, "install");
+  });
+
+  it("leaves a FOLLOWED package alone: its lines name the repository and branch it follows, a change to it is a code change there, and it is never moved", async () => {
+    const remote = await moonRemote();
+    assert.equal((await req("/packages/subscriptions/moon", json({ ref: `git+${remote.url}@main` }, "PUT"))).status, 200);
+    const synced = await req("/packages/subscriptions/moon/sync", { method: "POST" });
+    assert.equal(synced.status, 200, await synced.clone().text());
+    assert.equal((await pkgOf("acme/moon"))?.door, "distro");
+
+    // Its workflow's line and the package's own name where a change goes.
+    const listed = (await (await req("/steps/meta%2Flist-workflows/run", json({ config: { query: "acme/moon" } }))).json()) as { output: { workflows: Array<{ name: string; origin?: string }> } };
+    assert.match(listed.output.workflows.find((w) => w.name === "acme/moon/score")?.origin ?? "", /^package acme\/moon, followed from \S*remote-\d+ \(main\)$/);
+    const recent = (await (await req("/steps/package%2Frecent/run", json({ config: {} }))).json()) as { output: { items: Array<{ name: string; what?: string }> } };
+    assert.match(recent.output.items.find((i) => i.name === "acme/moon")?.what ?? "", /^followed from \S*remote-\d+ \(main\); v0\.1\.0$/);
+
+    // Never moved to a repo, and no commit message waits for one: each says it is a code change.
+    const moved = await req("/packages/repos/adopt", json({ package: "acme/moon", url: remote.url }));
+    assert.equal(moved.status, 409);
+    assert.match(((await moved.json()) as { error: string }).error, /^package_distro_owned: .*a code change in the repository it follows/);
+    const said = (await (await req("/steps/package%2Fcommit-message/run", json({ config: { package: "acme/moon", message: "Mine" } }))).json()) as { status?: string; error?: unknown };
+    assert.notEqual(said.status, "success");
+    assert.match(JSON.stringify(said.error), /package_distro_owned: acme\/moon is followed here from \S*remote-\d+ \(main\).*a code change in \S*remote-\d+ \(`Code Change`\)/);
+    const card = await moveToRepo.describe!({ package: "acme/moon", url: remote.url }, { services: strut.services } as never);
+    assert.match(card.summary ?? "", /is followed here .*it is not moved to a repo/);
+    assert.equal((await pkgOf("acme/moon"))?.door, "distro");
   });
 });

@@ -8,6 +8,8 @@
  * `tasks/<task id>/<name>`, where the `human` step's output names them and a
  * later agent's `attachments` list puts them on its prompt.
  */
+import { rm } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import type { ArtifactsCapability } from "../capabilities.js";
 import type { RunAttachment } from "../core.js";
 import { freeName, MAX_ATTACHMENTS, parseAttachments, type Attachment } from "../ai/attachments.js";
@@ -16,7 +18,9 @@ import type { TestFiles } from "./test-files.js";
 
 /** A task type's rule for the files an answer carries (§5.6.1). */
 export interface AttachmentRule {
-  /** How many one answer may carry: 1 to `MAX_ATTACHMENTS`. */
+  /** How many one answer may carry: 1 to `MAX_ATTACHMENTS` — on a kept type
+   *  (`TaskType.keep`), whose files arrive a few at a time, to
+   *  `KEPT_FILES_MAX`. */
   max: number;
   /** How many it must carry: 0 to `max`. */
   min: number;
@@ -29,12 +33,15 @@ export const DEFAULT_ATTACHMENT_TYPES: readonly string[] = Object.freeze(["image
 const DEFAULT_RULE: Readonly<AttachmentRule> = Object.freeze({ max: 1, min: 0, types: [...DEFAULT_ATTACHMENT_TYPES] });
 const RULE_KEYS = new Set(Object.keys(DEFAULT_RULE));
 const TYPES_MAX = 20;
+/** The most files a kept type's answer holds (`TaskType.keep`): a book's
+ *  pages. Each `task/save` still carries at most `MAX_ATTACHMENTS`. */
+export const KEPT_FILES_MAX = 5000;
 const MEDIA_TYPE_RE = /^[a-z0-9][a-z0-9.+-]*\/(?:\*|[a-z0-9][a-z0-9.+-]*)$/;
 
 /** A type's `attachments` as saved: undefined (null or absent) takes no
  *  files; an object is the defaults (one file, none required, images and
  *  PDFs) with what staff set over them, every field checked. */
-export function attachmentRuleOf(raw: unknown): AttachmentRule | undefined {
+export function attachmentRuleOf(raw: unknown, most: number = MAX_ATTACHMENTS): AttachmentRule | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "object" || Array.isArray(raw)) throw new RuleProblem("bad_request", "attachments is { max, min, types } — the files an answer carries — or null for none");
   for (const k of Object.keys(raw)) {
@@ -42,7 +49,7 @@ export function attachmentRuleOf(raw: unknown): AttachmentRule | undefined {
   }
   const set = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined)) as Partial<AttachmentRule>;
   const r = { ...DEFAULT_RULE, ...set };
-  if (!Number.isSafeInteger(r.max) || r.max < 1 || r.max > MAX_ATTACHMENTS) throw new RuleProblem("bad_request", `attachments.max is a whole number from 1 to ${MAX_ATTACHMENTS}`);
+  if (!Number.isSafeInteger(r.max) || r.max < 1 || r.max > most) throw new RuleProblem("bad_request", `attachments.max is a whole number from 1 to ${most}`);
   if (!Number.isSafeInteger(r.min) || r.min < 0 || r.min > r.max) throw new RuleProblem("bad_request", `attachments.min is a whole number from 0 to attachments.max (${r.max})`);
   if (!Array.isArray(r.types) || !r.types.length || r.types.length > TYPES_MAX) throw new RuleProblem("bad_request", `attachments.types is a list of 1 to ${TYPES_MAX} media types`);
   const types = r.types.map((t) => (typeof t === "string" ? t.trim().toLowerCase() : t));
@@ -68,6 +75,19 @@ export function answerAttachments(type: string, rule: AttachmentRule | undefined
   const list = parseAttachments(raw);
   if (list.length > rule.max) throw new Error(`task type ${type} takes at most ${rule.max === 1 ? "one file" : `${rule.max} files`} with an answer; this one has ${list.length}`);
   if (list.length < rule.min) throw new Error(`task type ${type} needs at least ${rule.min} files with each answer; this one has ${list.length}`);
+  const off = list.find((a) => !takesType(rule.types, a.mediaType));
+  if (off) throw new Error(`task type ${type} takes ${rule.types.join(", ")}; ${off.name} is ${off.mediaType}`);
+  return list;
+}
+
+/** The files one `task/save` adds to a kept task, or its `task/submit`
+ *  brings last, decoded and checked: the chat's parser and its caps for one
+ *  call, then the rule's types. How many the answer holds in all is the
+ *  caller's to count. Throws the first problem, as a sentence. */
+export function keptAttachments(type: string, rule: AttachmentRule | undefined, raw: unknown): Attachment[] {
+  if (raw === undefined || raw === null || (Array.isArray(raw) && !raw.length)) return [];
+  if (!rule) throw new Error(`task type ${type} takes no files with an answer`);
+  const list = parseAttachments(raw);
   const off = list.find((a) => !takesType(rule.types, a.mediaType));
   if (off) throw new Error(`task type ${type} takes ${rule.types.join(", ")}; ${off.name} is ${off.mediaType}`);
   return list;
@@ -105,6 +125,19 @@ export async function saveAnswerAttachments(artifacts: ArtifactsCapability, runI
     return await mine;
   } finally {
     if (saving.get(key) === mine) saving.delete(key);
+  }
+}
+
+/** Files of a task's answer taken off the disk (a kept task's, docs/tasks.md
+ *  "Kept tasks"): each `path` under `root`, the task's run's artifacts, and
+ *  only inside the task's own folder — anything else is left alone. One
+ *  already gone is no failure. */
+export async function removeAnswerFiles(root: string, task: string, paths: readonly string[]): Promise<void> {
+  const dir = resolve(root, answerFilesDir(task));
+  for (const p of paths) {
+    const abs = resolve(root, p);
+    if (!abs.startsWith(dir + sep)) continue;
+    await rm(abs, { force: true });
   }
 }
 
