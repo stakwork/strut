@@ -84,8 +84,10 @@ without naming the type: packages extend strut without changing it.
   step plays one journey of a node alone. `manual`, as an app's.
 - *(plan)* The evidence's source is the run that played it (its
   `StrutRun`), so a status reads one play, never the node's history.
-- *(plan)* No compatibility step: merge strut, then pods, before strut is
-  promoted. Until pods moves, its old code calls `app/journey-report`.
+- *(plan)* No compatibility step. The pods change runs on a strut without
+  this one (its plays are then not recorded, and it says so), but the old
+  pods calls `app/journey-report`, which goes: merge pods first, or both
+  before strut is promoted.
 
 ## Next, not in this pull request
 

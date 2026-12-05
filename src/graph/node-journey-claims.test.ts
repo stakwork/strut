@@ -121,6 +121,7 @@ for (const tb of testBackends()) describe(`a node's journey claims on ${tb.name}
     assert.equal(signIn.latest?.about, nodeVersion({ app: "aaa111", api: "bbb222" }));
     assert.equal(signIn.latest?.mode, "observed");
     assert.deepEqual(signIn.latest?.locator, { url: "/jobs/j-1/files/walkthroughs/sign-in/walkthrough.json", file: "walkthroughs/sign-in/walkthrough.json" });
+    assert.deepEqual((await verifier.reader.subjectsOf(signIn.id)).map((s) => s.subject), [{ kind: "node", name: NODE }]);
     const [evidence] = await verifier.reader.evidenceFor(signIn.id, { kind: "node", name: NODE });
     assert.equal(evidence!.source?.run_id, "1790000000001");
     assert.deepEqual(evidence!.source?.context?.commits, { app: "aaa111", api: "bbb222" });
