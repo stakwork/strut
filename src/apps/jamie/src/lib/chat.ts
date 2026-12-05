@@ -160,11 +160,6 @@ export function readsAsAdmin(item: Pick<ConversationListItem, "id" | "startedBy"
   return !isOwn(item.id, viewer) && !(viewer && item.startedBy === viewer);
 }
 
-/** The line every viewer reads under the composer (plans/jamie-app.md §2.3).
- *  Recommended, not yet ruled: to drop it, delete this and the one line in
- *  Thread.tsx that shows it (`data-testid="admins-read"`). */
-export const ADMINS_READ = "Admins on this server can read conversations with Jamie.";
-
 /** What a refused send means to the person. */
 export type SendRefusal = { kind: "busy"; text: string } | { kind: "not-yours"; text: string } | { kind: "error"; text: string };
 

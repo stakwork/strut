@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { ADMINS_READ, DEFAULT_EFFORT, NEW_CHAT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
 import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -357,7 +357,6 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
               restore={restore}
             />
           )}
-          <p className="text-center text-[11px] text-muted-foreground" data-testid="admins-read">{ADMINS_READ}</p>
         </div>
       </div>
     </div>
