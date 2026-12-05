@@ -112,6 +112,8 @@ export interface PrStatus {
   /** GitHub's answer to "can it merge cleanly": false on a conflict, null
    *  while GitHub is still working it out. */
   mergeable: boolean | null;
+  /** GitHub's mergeable_state (clean, blocked, behind, dirty, unstable, unknown…): branch protection and review included. */
+  mergeableState?: string;
   /** Failed first, then running, passed, skipped. */
   checks: PrCheck[];
   counts: { passed: number; failed: number; running: number; skipped: number; total: number };
@@ -250,6 +252,7 @@ export async function readPullRequest(api: PrStatusApi, owner: string, repo: str
     headSha: pr.head.sha,
     ...(pr.body ? { body: pr.body } : {}),
     mergeable: pr.mergeable ?? null,
+    ...(pr.mergeable_state ? { mergeableState: pr.mergeable_state } : {}),
     checks,
     counts: { passed: count("passed"), failed: count("failed"), running: count("running"), skipped: count("skipped"), total: checks.length },
   };

@@ -11,7 +11,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canFix, canMerge, checksLine, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
+import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { useModelPick } from "../hooks";
 import type { ConversationPr, JobView } from "../lib/types";
@@ -172,12 +172,16 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
           {canMerge(s) && (
             <button
               type="button"
-              disabled={merge.isPending}
+              disabled={merge.isPending || !!mergeBlock(s)}
               onClick={() => merge.mutate()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+              title={mergeBlock(s) ?? undefined}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-50",
+                mergeBlock(s) ? "cursor-not-allowed bg-muted text-muted-foreground" : "bg-emerald-600 text-white hover:bg-emerald-700",
+              )}
             >
               <GitMerge className="size-3.5" />
-              {merge.isPending ? "Merging…" : "Merge"}
+              {merge.isPending ? "Merging…" : mergeBlock(s) ? `Merge · ${mergeBlock(s)}` : "Merge"}
             </button>
           )}
           {job && canFix(s) && (
@@ -192,8 +196,7 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
               {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : "Fix"}
             </button>
           )}
-          {s.mergeable === null && s.state === "open" && <span className="text-xs text-muted-foreground">GitHub is still checking it merges cleanly.</span>}
-        </div>
+                  </div>
       )}
       {merge.isError && <div className="border-t px-3 py-2"><Notice tone="error">{said(merge.error)}</Notice></div>}
       {fix.isError && (
