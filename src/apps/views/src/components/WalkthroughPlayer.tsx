@@ -7,14 +7,17 @@
 // the one shown and its neighbours first, a filmstrip thumbnail once it
 // scrolls into view — and each is read once (react-query keeps it).
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { Pause, Play } from "lucide-react";
+import {
+  AppWindow, ArrowDownUp, ArrowLeft, Camera, CircleCheck, CircleX, Clock, Keyboard, MousePointerClick, Pause, Play, RotateCw, SquareDashed, Upload, UserRound, WifiOff, type LucideIcon,
+} from "lucide-react";
 import { parseWalkthrough, type Walkthrough, type WalkthroughFrame } from "@strut/kit";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { errorText } from "../lib/format";
 import { dataUrl, relPath, useRunFile, type RunFile } from "../lib/run-file";
 import {
-  RECORDING_POLL_MS, STEP_MS, frameIndex, keyStep, pickFrame, playBeat, playFrom, recordingHost, servedPath, statusText, stepSegments, stripScroll,
+  RECORDING_POLL_MS, STEP_MS, frameIndex, keyStep, pickFrame, playBeat, playFrom, recordingHost, servedPath, statusText, stepLine, stepSegments, stripScroll,
+  type StepChip, type StepIcon, type StepLine,
 } from "../lib/walkthrough-player";
 
 export type WalkthroughMode = "full" | "compact" | "thumb";
@@ -38,7 +41,8 @@ export interface WalkthroughPlayerProps {
 /**
  * A walkthrough played back: Play shows a frame every 800 ms (at the end it
  * starts over), the slider is drawn over a bar of one segment per step,
- * under the frame its number, caption and page, and a filmstrip to jump to
+ * under the frame its number, its caption (a journey's step drawn instead:
+ * `stepLine`) and page, and a filmstrip to jump to
  * any frame. A recording still being made is read again every 3 s and the
  * player follows its newest frame until the reader picks one. A frame where
  * the recording failed is outlined red with the reason.
@@ -96,6 +100,9 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
   const [playing, setPlaying] = useState(false);
   const i = frameIndex(at, count, recording);
   const frame = w.frames[i];
+  // A journey's frame: its step drawn in place of the caption's JSON.
+  const before = w.frames[i - 1];
+  const line = frame ? stepLine(frame.step, { failed: !!frame.failed, ...(frame.ms !== undefined && before?.ms !== undefined ? { waitedMs: frame.ms - before.ms } : {}) }) : null;
   // The frame shown, then the next and the one before, so a step or a beat of play finds its picture read.
   const cur = useFrame(workflow, runId, frame);
   const next = useFrame(workflow, runId, w.frames[i + 1]);
@@ -194,9 +201,13 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
             <span data-testid="walkthrough-count" className="shrink-0 tabular-nums text-muted-foreground">
               {i + 1} / {count}
             </span>
-            <span className="min-w-0 flex-1 truncate font-medium" title={frame.caption}>
-              {frame.caption}
-            </span>
+            {line ? (
+              <StepLineView line={line} failed={!!frame.failed} caption={frame.caption} />
+            ) : (
+              <span className="min-w-0 flex-1 truncate font-medium" title={frame.caption}>
+                {frame.caption}
+              </span>
+            )}
             {!compact && frame.pageUrl && (
               <span className="max-w-[40%] truncate text-muted-foreground" title={frame.pageUrl}>
                 {frame.pageUrl}
@@ -239,6 +250,45 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
       {!compact && w.failed.length > 0 && !w.frames.some((f) => f.failed) && <p className="text-xs text-destructive">{w.failed.join(" · ")}</p>}
     </div>
   );
+}
+
+const STEP_ICONS: Record<StepIcon, LucideIcon> = {
+  check: CircleCheck, tap: MousePointerClick, type: Keyboard, camera: Camera, wait: Clock, open: AppWindow, scroll: ArrowDownUp,
+  back: ArrowLeft, person: UserRound, reload: RotateCw, network: WifiOff, upload: Upload,
+};
+
+/** A journey's step under its frame, on one line: its icon (a check's tick,
+ *  a cross where the recording stopped), its words and its chips. Hovered,
+ *  it gives the step as the journey file writes it. */
+function StepLineView({ line, failed, caption }: { line: StepLine; failed: boolean; caption: string }) {
+  const Icon = failed ? CircleX : STEP_ICONS[line.icon];
+  return (
+    <span data-testid="walkthrough-step" title={caption} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", failed ? "text-destructive" : line.check ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")} />
+      <span className={cn("shrink-0 font-medium", failed ? "text-destructive" : line.check && "text-emerald-700 dark:text-emerald-300")}>{line.lead}</span>
+      {line.chips.map((c, n) => (
+        <Chip key={n} chip={c} />
+      ))}
+      {line.note && <span className="shrink-0 text-muted-foreground">{line.note}</span>}
+    </span>
+  );
+}
+
+function Chip({ chip }: { chip: StepChip }) {
+  if (chip.kind === "word") return <span className="shrink-0 text-muted-foreground">{chip.text}</span>;
+  if (chip.kind === "quote") {
+    return <span className="min-w-0 truncate rounded border border-blue-500/30 bg-blue-500/10 px-1.5 text-foreground">“{chip.text}”</span>;
+  }
+  if (chip.kind === "element") {
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1 rounded border bg-muted px-1.5">
+        <SquareDashed aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+        <span className="truncate font-mono text-[11px]">{chip.text}</span>
+        {chip.nth && <span className="shrink-0 text-muted-foreground">{chip.nth}</span>}
+      </span>
+    );
+  }
+  return <span className="min-w-0 truncate rounded border bg-muted px-1.5">{chip.text}</span>;
 }
 
 /** True once the element has come into view, and from then on. */

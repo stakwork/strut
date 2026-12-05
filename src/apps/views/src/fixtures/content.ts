@@ -21,6 +21,13 @@ const CHART = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="240" 
 
 const svgFile = (path: string, svg: string): RunFile => ({ path, mediaType: "image/svg+xml", bytes: svg.length, base64: b64(svg) });
 
+/** A journey's frames as src/journeys writes them: the caption `<verb>: <JSON>`, the step, the time since it began. */
+const journeyFrames = (frames: Array<[file: string, step: Record<string, unknown>, ms: number]>) =>
+  frames.map(([file, step, ms]) => {
+    const [verb, arg] = Object.entries(step)[0]!;
+    return { file, caption: `${verb}: ${typeof arg === "string" ? arg : JSON.stringify(arg)}`, step, ms };
+  });
+
 export const FILES: Record<string, RunFile> = {
   "report.md": {
     path: "report.md",
@@ -93,6 +100,50 @@ export const FILES: Record<string, RunFile> = {
         { file: "../walkthrough/frame-2.svg", caption: "Save the notifications row", failed: "The Save button never became enabled (waited 10 s)." },
       ],
       failed: ["The Save button never became enabled (waited 10 s)."],
+    }),
+  },
+  // A journey played the flow: each frame carries its step, drawn under it in place of the caption.
+  "walkthrough-journey/walkthrough.json": {
+    path: "walkthrough-journey/walkthrough.json",
+    mediaType: "application/json",
+    bytes: 900,
+    text: JSON.stringify({
+      title: "settings · turn-on-notifications: A person turns notifications on and they stay on",
+      url: "app/settings",
+      status: "done",
+      frames: journeyFrames([
+        ["../walkthrough/frame-1.svg", { open: "settings" }, 1200],
+        ["../walkthrough/frame-2.svg", { tap: { selector: "[data-testid=row] >> nth=1" } }, 1650],
+        ["../walkthrough/frame-2.svg", { expect: { text: ["Notifications"], selector: ["[data-testid=toggle]"] } }, 1800],
+        ["../walkthrough/frame-3.svg", { tap: "Save" }, 2300],
+        ["../walkthrough/frame-3.svg", { wait: { text: "Saved", ms: 10000 } }, 5400],
+        ["../walkthrough/frame-3.svg", { expect: { text: ["Saved"], no_text: ["Error"] } }, 5550],
+      ]),
+    }),
+  },
+  // The same journey stopped at a check: the cross, and what was missing.
+  "walkthrough-journey-stopped/walkthrough.json": {
+    path: "walkthrough-journey-stopped/walkthrough.json",
+    mediaType: "application/json",
+    bytes: 700,
+    text: JSON.stringify({
+      title: "settings · turn-on-notifications: A person turns notifications on and they stay on",
+      url: "app/settings",
+      status: "stopped",
+      frames: [
+        ...journeyFrames([
+          ["../walkthrough/frame-1.svg", { open: "settings" }, 1200],
+          ["../walkthrough/frame-2.svg", { tap: { selector: "[data-testid=row] >> nth=1" } }, 1650],
+        ]),
+        {
+          file: "../walkthrough/frame-2.svg",
+          caption: 'expect: {"text":["Saved"]}',
+          step: { expect: { text: ["Saved"] } },
+          ms: 11800,
+          failed: 'step 3 (expect): expected "Saved" on screen; saw Settings Notifications Save',
+        },
+      ],
+      failed: ['step 3 (expect): expected "Saved" on screen; saw Settings Notifications Save'],
     }),
   },
   "walkthrough/frame-1.svg": svgFile("walkthrough/frame-1.svg", frameSvg("Settings", -1)),

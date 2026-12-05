@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { artifactRel, parseWalkthrough } from "@strut/kit/folds";
 import {
-  STEP_MS, frameIndex, keyStep, pickFrame, playBeat, playFrom, recordingHost, servedPath, statusText, stepSegments, stripScroll,
+  STEP_MS, elementChip, frameIndex, keyStep, pickFrame, playBeat, playFrom, recordingHost, seconds, servedPath, statusText, stepLine, stepSegments, stripScroll,
 } from "./views/src/lib/walkthrough-player.js";
 import { createFixtureClient } from "./views/src/fixtures/client.js";
 
@@ -119,5 +119,83 @@ describe("strut/views — WalkthroughPlayer: the header's address", () => {
     assert.equal(recordingHost("http://localhost:3000/settings?x=1"), "localhost:3000");
     assert.equal(recordingHost(undefined), "");
     assert.equal(recordingHost("not a url"), "");
+  });
+});
+
+describe("strut/views — WalkthroughPlayer: a journey's step, drawn", () => {
+  const q = (text: string) => ({ kind: "quote", text });
+  const v = (text: string) => ({ kind: "value", text });
+  const w = (text: string) => ({ kind: "word", text });
+
+  it("the Dissertation Scanner's journey, step by step: actions quiet, checks a tick, a selector by its test id", () => {
+    assert.deepEqual(stepLine({ open: "dissertation-scanner" }), { icon: "open", check: false, lead: "Open", chips: [v("dissertation-scanner")] });
+    assert.deepEqual(stepLine({ tap: { selector: "[data-testid=start]" } }), { icon: "tap", check: false, lead: "Tap", chips: [{ kind: "element", text: "start" }] });
+    assert.deepEqual(stepLine({ tap: "Done" }), { icon: "tap", check: false, lead: "Tap", chips: [q("Done")] });
+    assert.deepEqual(stepLine({ shoot: 3 }), { icon: "camera", check: false, lead: "Take", chips: [v("3 photos")] });
+    assert.deepEqual(stepLine({ shoot: 1 })!.chips, [v("1 photo")]);
+    assert.deepEqual(stepLine({ expect: { text: ["All pages saved"], selector: ["[data-testid=page] >> nth=2"] } }), {
+      icon: "check", check: true, lead: "Sees", chips: [q("All pages saved"), { kind: "element", text: "page", nth: "3rd" }],
+    });
+    assert.deepEqual(stepLine({ wait: { text: "Tidal Patterns", ms: 60000 } }, { waitedMs: 19878 }), {
+      icon: "wait", check: false, lead: "Wait for", chips: [q("Tidal Patterns")], note: "20 s · up to 60 s",
+    });
+    assert.deepEqual(stepLine({ expect: { text: ["Tidal Patterns in Small Estuaries", "Under review"], selector: ["[data-testid=row-sent]"] } })!.chips, [
+      q("Tidal Patterns in Small Estuaries"), q("Under review"), { kind: "element", text: "row-sent" },
+    ]);
+  });
+
+  it("where the recording stopped, a check says what it expected", () => {
+    assert.equal(stepLine({ expect: { text: ["All pages saved", "3 pages"] } }, { failed: true })!.lead, "Expected to see");
+    assert.equal(stepLine({ expect: { no_text: ["Error"] } }, { failed: true })!.lead, "Expected not to see");
+    assert.equal(stepLine({ expect: { debug: { "pages.length": 3 } } }, { failed: true })!.lead, "Expected the app to say");
+    assert.equal(stepLine({ tap: "Snap" }, { failed: true })!.lead, "Tap", "an action keeps its words; the cross and the reason say the rest");
+  });
+
+  it("every other verb, app and web", () => {
+    assert.deepEqual(stepLine({ fill: { label: "Product", value: "oat milk" } })!.chips, [q("oat milk"), w("into"), q("Product")]);
+    assert.deepEqual(stepLine({ fill: { selector: "[data-testid=q]", value: "" } }), { icon: "type", check: false, lead: "Clear", chips: [{ kind: "element", text: "q" }] });
+    assert.deepEqual(stepLine({ press: "Enter" })!.chips, [v("Enter")]);
+    assert.deepEqual(stepLine({ press: { key: "Tab", selector: "#name" } })!.chips, [v("Tab"), w("in"), { kind: "element", text: "#name" }]);
+    assert.deepEqual(stepLine({ wait: 2500 }), { icon: "wait", check: false, lead: "Wait", chips: [v("2.5 s")] });
+    assert.deepEqual(stepLine({ wait: "Saved" }), { icon: "wait", check: false, lead: "Wait for", chips: [q("Saved")] });
+    assert.deepEqual(stepLine({ scroll: "down" })!.chips, [v("down")]);
+    assert.equal(stepLine({ scroll: { selector: "[data-testid=list]" } })!.lead, "Scroll to");
+    assert.deepEqual(stepLine({ back: null }), { icon: "back", check: false, lead: "Back", chips: [] });
+    assert.deepEqual(stepLine({ back: "host" })!.chips, [w("to the app before")]);
+    assert.deepEqual(stepLine({ as: "reviewer" }), { icon: "person", check: false, lead: "Switch to", chips: [v("reviewer")] });
+    assert.deepEqual(stepLine({ reload: null }), { icon: "reload", check: false, lead: "Reload", chips: [] });
+    assert.deepEqual(stepLine({ network: "offline" })!.chips, [v("offline")]);
+    assert.deepEqual(stepLine({ upload: { label: "Photo", file: "label.jpg" } })!.chips, [v("label.jpg"), w("into"), q("Photo")]);
+    assert.deepEqual(stepLine({ open: { link: "app", path: "/members" } })!.chips, [v("app"), v("/members")]);
+    assert.deepEqual(stepLine({ tap: { text: "Send", near: "Total" } })!.chips, [q("Send"), w("near"), q("Total")]);
+    assert.deepEqual(stepLine({ expect: { no_text: ["Error"] } }), { icon: "check", check: true, lead: "Does not see", chips: [q("Error")] });
+    assert.deepEqual(stepLine({ expect: { debug: { "pages.length": 3 } } }), { icon: "check", check: true, lead: "App says", chips: [v("pages.length = 3")] });
+    assert.deepEqual(stepLine({ expect: { app: "journey-camera", text: ["Ready"] } })!.chips, [q("Ready"), w("in"), v("journey-camera")]);
+    assert.deepEqual(stepLine({ check: { step: "task/report", expect: { "types.label-photo.spentSats": 50 } } }), {
+      icon: "check", check: true, lead: "Checks", chips: [v("task/report"), v("types.label-photo.spentSats = 50")],
+    });
+    assert.deepEqual(stepLine({ judge: "The launcher is shown again" }), { icon: "check", check: true, lead: "Judge", chips: [q("The launcher is shown again")] });
+  });
+
+  it("no step, a recorder's own step or more than one verb: no line, the caption shows", () => {
+    assert.equal(stepLine(undefined), null);
+    assert.equal(stepLine({ do: "click" }), null);
+    assert.equal(stepLine({ tap: "A", expect: {} }), null);
+  });
+
+  it("a selector by its test id and position; anything else as written", () => {
+    assert.deepEqual(elementChip("[data-testid=row-sent]"), { kind: "element", text: "row-sent" });
+    assert.deepEqual(elementChip('[data-testid="page"] >> nth=0'), { kind: "element", text: "page", nth: "1st" });
+    assert.deepEqual(elementChip("li.page >> nth=-1"), { kind: "element", text: "li.page", nth: "last" });
+    assert.deepEqual(elementChip("button.primary"), { kind: "element", text: "button.primary" });
+    assert.equal(elementChip("[data-testid=p] >> nth=10").nth, "11th");
+    assert.equal(elementChip("[data-testid=p] >> nth=21").nth, "22nd");
+  });
+
+  it("a duration in ms, seconds, then whole seconds", () => {
+    assert.equal(seconds(800), "800 ms");
+    assert.equal(seconds(2000), "2 s");
+    assert.equal(seconds(2540), "2.5 s");
+    assert.equal(seconds(19878), "20 s");
   });
 });
