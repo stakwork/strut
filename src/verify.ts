@@ -72,6 +72,7 @@ import {
   newEpistemicId,
   newestFirst,
   subjectName,
+  type CheckNotEvaluated,
   type CheckResult,
   type CheckRow,
   type ClaimRow,
@@ -477,6 +478,32 @@ export interface AppVerifyResult extends VerifyResult {
   claims: LedgerClaim[];
 }
 
+/** One play of a NODE's journeys (plans/workspace-journey-claims.md), as
+ *  strut's web runner measured it: what `recordNodePlay` writes. */
+export interface NodePlay {
+  /** The run that played them (its run-store key and id): the evidence's
+   *  source. */
+  key: string;
+  runId: string;
+  /** What was played: a hash of `commits` (`journeys/claims.ts`
+   *  `nodeVersion`), recorded on the source. */
+  version: string;
+  commits?: Record<string, string>;
+  mode: "free" | "full";
+  /** The job whose files hold the walkthroughs, when it ran under one. */
+  job?: string;
+  /** Each journey played, by its file's name, read as its check
+   *  (`journeyCheckResult`). */
+  results: ReadonlyArray<{ journey: string; check: CheckResult | CheckNotEvaluated }>;
+}
+
+/** What `recordNodePlay` returns: what it wrote, and the node's ledger —
+ *  each check's `lastVerify` from this play. */
+export interface NodePlayRecorded extends VerifyResult {
+  node: string;
+  claims: LedgerClaim[];
+}
+
 export interface AddEvidenceInput {
   claim: string;
   /** Run-store key: a workflow name, or `step:<type>`. Optional with `job`:
@@ -552,7 +579,8 @@ export function createVerifier(deps: VerifierDeps) {
   const detached = new Set<Promise<void>>();
   /** `close` was called: `schedule` starts nothing more. */
   let closed = false;
-  /** App passes in flight (`verifyApp`): `close` waits for them too. */
+  /** App passes in flight (`verifyApp`) and node plays being recorded
+   *  (`recordNodePlay`): `close` waits for them too. */
   const inflightApps = new Set<Promise<unknown>>();
   const dataDir = () => (deps.services() as { dataDir?: string } | undefined)?.dataDir ?? join(tmpdir(), "strut");
 
@@ -1385,6 +1413,71 @@ export function createVerifier(deps: VerifierDeps) {
     return done();
   }
 
+  /**
+   * Record a play of a NODE's journeys (plans/workspace-journey-claims.md):
+   * what strut's web runner measured against what a package runs, each
+   * journey's result written as its claim's evidence ABOUT the node (`node`,
+   * `<Type>/<name>`), sourced to the run that played it, with the version
+   * and the commits on that source — a Concept's shape. A journey with no
+   * claim (none recorded) writes nothing, nor does a result that says
+   * nothing (`notEvaluated`: it never reached the app). Nothing is run here:
+   * strut records only what it played. Returns what was written and the
+   * node's ledger.
+   */
+  function recordNodePlay(node: string, play: NodePlay): Promise<NodePlayRecorded> {
+    const recording = nodePlay(node, play).finally(() => inflightApps.delete(recording));
+    inflightApps.add(recording);
+    return recording;
+  }
+
+  async function nodePlay(node: string, play: NodePlay): Promise<NodePlayRecorded> {
+    const subject: SubjectRef = { kind: "node", name: node };
+    const pass = newPass(play.key, play.runId, true);
+    pass.job = play.job;
+    const played = new Map(play.results.map((r) => [r.journey, r.check]));
+    for (const claim of await claimsOf(pass, subject)) {
+      for (const check of await checksOf(pass, claim.id)) {
+        const journey = journeyOfCheck(check);
+        const result = journey ? played.get(journey) : undefined;
+        if (!journey || !result) continue;
+        if (!pass.result.subjects.length) pass.result.subjects.push(subject);
+        const path = `node:${node}/${journey}`;
+        let lastVerify: LastVerify;
+        try {
+          if ("notEvaluated" in result) lastVerify = { skipped: "cannot-launch", reason: result.notEvaluated };
+          else {
+            const sourceRef = await runRefOf(pass);
+            if (!sourceRef) lastVerify = { skipped: "cannot-launch", reason: `the run that played it (${play.key} ${play.runId}) is not on record` };
+            else {
+              const written = await writeEvidence({
+                id: evidenceId(check.id, play.runId, path),
+                claim,
+                check,
+                version: { kind: "node", name: node, content_hash: play.version },
+                sourceRef,
+                node: { content: bound(result.content), evidence_mode: result.asserted ? "asserted" : "observed", evidence_status: "collected", observed_at: new Date().toISOString() },
+                strength: result.supports ? 1 : -1,
+                context: { path, version: play.version, ...(play.commits ? { commits: play.commits } : {}), mode: play.mode, ...(play.job ? { job: play.job } : {}) },
+                locator: result.locator,
+              });
+              if (written === "written") pass.result.evidence++;
+              lastVerify = written === "written" ? { ran: true } : { skipped: "unknown-version", reason: `${node} is not in the graph` };
+            }
+          }
+        } catch (err) {
+          lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
+        }
+        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify });
+      }
+    }
+    return { ...pass.result, node, claims: (await buildLedger(reader, [subject], { result: pass.result }))[node] ?? [] };
+  }
+
+  /** A node's ledger alone: its claims (its journeys) and their status. */
+  async function nodeLedger(node: string): Promise<LedgerClaim[]> {
+    return (await buildLedger(reader, [{ kind: "node", name: node }]))[node] ?? [];
+  }
+
   /** An app's ledger alone: its claims (its journeys) and their status on
    *  the live version — what the app's claims card reads. */
   async function appLedger(name: string): Promise<LedgerClaim[]> {
@@ -1590,7 +1683,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

@@ -28,8 +28,11 @@ export type ArtifactPlace =
   | { show: "sheet"; spreadsheet: string }
   /** A captcha a person answers (src/browser/captcha.ts's manifest). */
   | { show: "captcha"; job: string; path: string; run?: FileRun }
-  /** An app's claims, its journeys (plans/journey-claims.md): drawn by AppClaims. */
+  /** An app's claims, its journeys (plans/journey-claims.md), or a node's
+   *  that a package keeps, a workspace's (`<Type>/<name>`,
+   *  plans/workspace-journey-claims.md): drawn by AppClaims. */
   | { show: "claims"; app: string }
+  | { show: "claims"; node: string }
   /** The host opens it: a strut deep link, or a link out. */
   | { show: "link"; href: string; external: boolean; what: string }
   | { show: "missing"; text: string };
@@ -155,6 +158,7 @@ export function placeArtifact(
   runs: { byJob: ReadonlyMap<string, FileRun>; byRun: ReadonlyMap<string, FileRun> },
 ): ArtifactPlace {
   if (ref.kind === "claims" && ref.app?.name) return { show: "claims", app: ref.app.name };
+  if (ref.kind === "claims" && ref.node) return { show: "claims", node: ref.node };
   if (ref.kind === "app" || ref.app) {
     const key = appKey(ref);
     return key ? { show: "link", href: appLink(key), external: false, what: "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };

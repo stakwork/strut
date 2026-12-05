@@ -11,8 +11,11 @@
  *   compiles on its first request, which should be no journey's).
  * - A failed journey is played once more from the start, in fresh
  *   sessions: passing then, it is FLAKY — a count of its own, never passed.
- * - Nothing is recorded: an app at a URL calls its models from its own
- *   code, so free mode only leaves `judge` unjudged.
+ * - No model answer is recorded: an app at a URL calls its models from its
+ *   own code, so free mode only leaves `judge` unjudged.
+ * - Called for a NODE a package keeps (`node`, a workspace), the journeys
+ *   are that node's claims and each play their evidence
+ *   (plans/workspace-journey-claims.md, ./runner.ts `web`).
  */
 import { randomBytes } from "node:crypto";
 import type { StepContext } from "../core.js";
@@ -54,6 +57,12 @@ export interface WebJourneysCall extends Omit<WebJourneysInput, "folder"> {
   step: StepContext<unknown>;
   /** `judge`'s model by name (full mode); a sensible default when omitted. */
   model?: string;
+  /** The node a package keeps whose journeys these are, by its graph type
+   *  and `name` (`{ type: "Workspace", name: "stadeum" }`): on a server
+   *  that keeps claims, the folder's journeys are recorded as its claims and
+   *  each play as their evidence (plans/workspace-journey-claims.md). Left
+   *  out, nothing is recorded. */
+  node?: { type: string; name: string };
 }
 
 export interface WebJourneysDeps {

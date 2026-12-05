@@ -1,7 +1,9 @@
 // An app's claims — its journeys (plans/journey-claims.md): each journey's
 // claim, its status on the live version, the newest play's verdict, and
 // that play's walkthrough, played in place. Read with `app/claims`; nothing
-// is played here (Jamie runs the tests).
+// is played here (Jamie runs the tests). A node a package keeps — a
+// workspace — has the same card (plans/workspace-journey-claims.md), read
+// with `journeys/claims`: its status is on the newest code played.
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
@@ -14,7 +16,7 @@ import { Notice, errorText } from "./bits";
 
 type Status = "supported" | "refuted" | "stale" | "unknown";
 
-/** One journey's claim, as `app/claims` answers it. */
+/** One journey's claim, as `app/claims` and `journeys/claims` answer it. */
 interface JourneyClaim {
   journey: string;
   claim: string;
@@ -26,9 +28,7 @@ interface JourneyClaim {
   asserted?: true;
 }
 
-interface AppClaimsView {
-  app: string;
-  version?: string;
+interface ClaimsView {
   journeys: JourneyClaim[];
 }
 
@@ -39,26 +39,41 @@ const HINT: Record<Status, string> = {
   unknown: "Never run.",
 };
 
+/** A node's: its code is whatever was played last. */
+const NODE_HINT: Record<Status, string> = {
+  supported: "Its newest run, on the newest code run, passed.",
+  refuted: "Its newest run, on the newest code run, failed.",
+  stale: "A later run was on newer code.",
+  unknown: "Never run.",
+};
+
 const RANK: Record<Status, number> = { refuted: 0, unknown: 1, stale: 2, supported: 3 };
 
-export function AppClaims({ app }: { app: string }) {
+/** An app's claims (`app`), or a node's (`node`: `Workspace/stadeum`). */
+export function AppClaims(of: { app: string } | { node: string }) {
   const client = useStrutClient();
+  const node = "node" in of ? of.node : undefined;
   const q = useQuery({
-    queryKey: ["assistant", "app-claims", app],
+    queryKey: ["assistant", "app-claims", node ? `node:${node}` : (of as { app: string }).app],
     staleTime: 10_000,
-    queryFn: () => client.run<AppClaimsView>("app/claims", { name: app }),
+    queryFn: () => {
+      if (!node) return client.run<ClaimsView>("app/claims", { name: (of as { app: string }).app });
+      const at = node.indexOf("/");
+      return client.run<ClaimsView>("journeys/claims", { type: node.slice(0, at), name: node.slice(at + 1) });
+    },
   });
   if (q.isPending) return <p className="text-xs text-muted-foreground">Reading…</p>;
   if (q.isError) return <Notice tone="error">{errorText(q.error)}</Notice>;
   const rows = [...q.data.journeys].sort((a, b) => RANK[a.status] - RANK[b.status] || a.journey.localeCompare(b.journey));
-  if (!rows.length) return <Notice tone="muted">This app has no journeys.</Notice>;
+  if (!rows.length) return <Notice tone="muted">{node ? "No journeys have run here yet." : "This app has no journeys."}</Notice>;
+  const hint = node ? NODE_HINT : HINT;
   return (
     <ul className="divide-y rounded-md border" data-testid="app-claims">
       {rows.map((r) => (
         <li key={r.id ?? r.journey} className="space-y-1 px-3 py-2">
           <div className="flex items-start gap-2">
             <span className="min-w-0 flex-1 text-sm">{r.claim}</span>
-            <span title={HINT[r.status]} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset", PILL[r.status])}>
+            <span title={hint[r.status]} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset", PILL[r.status])}>
               {r.status}
             </span>
           </div>

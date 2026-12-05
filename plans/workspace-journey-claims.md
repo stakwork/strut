@@ -1,6 +1,7 @@
 # Workspace journey claims — a web app's journeys are claims about its node
 
-> **Status (2026-12-04): approved; building** on `feature/workspace-journey-claims`. Extends `journey-claims.md` (an app's
+> **Status (2026-12-04): approved and built** on `feature/workspace-journey-claims`,
+> one strut pull request and one in the pods package. Extends `journey-claims.md` (an app's
 > journeys as its claims, stakwork/strut#1076) to the journeys strut plays
 > for a PACKAGE: a workspace's, played on its pod by the pods package
 > through the web target (`ctx.services.journeys.web`). Then the HTML

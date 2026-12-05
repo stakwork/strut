@@ -744,6 +744,33 @@ id?, status, verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }`.
 A deliverable `{ kind: "claims", app }` hands an app's claims over (strut's
 own app draws them).
 
+### 5.9 A node's claims (`src/journeys/claims.ts`; `plans/workspace-journey-claims.md`)
+
+A NODE a package keeps (a workspace: the `Workspace` node of the package
+that keeps repositories) is a subject too, `{ kind: "node", name:
+"<Type>/<name>" }` — the live node of that graph type with that `name`;
+strut names no such type. Its claims are the journeys strut played for
+it: a package's step calls `ctx.services.journeys.web({ …, node: { type,
+name } })`, and the folder's journeys are recorded as its claims (one per
+file, its `claim:` the text, its one check external and named by the
+file, policy `manual`, the speaker `yaml`; exact, as an app's), then each
+result as its evidence. The answer is the run (`{ app, target: "web",
+commits?, results }`) with `node`, `claims` (the rows below) and, when
+they were not recorded, `notRecorded`. No door writes one: `GET
+/claims?kind=node&name=Workspace/stadeum` reads them (`ClaimListing`).
+
+A play is evidence ABOUT the node itself, sourced to the run that played
+it (`StrutRun`), with `source.context: { path: "node:<Type>/<name>/<journey>",
+version, commits?, mode, job? }`: `version` is a hash of `commits`, the
+commit each repository was at. The node's active version is the newest
+any of its evidence recorded, so status is `supported` or `refuted` on
+it, `stale` once a later play saw other commits without the claim, or
+`unknown`. A result that never reached the app (step 0) writes nothing.
+
+Read by `journeys/claims { type, name }` → `{ node, journeys: rows }`,
+the rows of §5.8. A deliverable `{ kind: "claims", node: "<Type>/<name>" }`
+hands them over (strut's own app draws them).
+
 ## 6. Control a run
 
 ### 6.1 Live: cancel, pause, resume

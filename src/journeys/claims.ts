@@ -3,8 +3,12 @@
  * answer one play gives (`app/journey`, run as the claim's check), and the
  * rows "run the tests" and the app's claims card read. Pure; the claims
  * themselves are recorded by `reconcileAppClaims` (src/claims-authoring.ts)
- * and checked by `verifyApp` (src/verify.ts).
+ * and checked by `verifyApp` (src/verify.ts). A node a package keeps — a
+ * workspace — has the same rows (plans/workspace-journey-claims.md): its
+ * journeys are recorded by `reconcileNodeClaims` and each web play by
+ * `recordNodePlay`, versioned by `nodeVersion`.
  */
+import { createHash } from "node:crypto";
 import type { CheckNotEvaluated, CheckResult } from "../graph/claims.js";
 import type { LastVerify } from "../verify.js";
 import type { LedgerClaim } from "../ledger.js";
@@ -17,6 +21,16 @@ export interface AppCheckSubject {
   version: string;
   hash: string;
   mode: "free" | "full";
+}
+
+/** The version a web play of a node was of: a hash of the commit each
+ *  repository was at, in any order (none given: one version for every play,
+ *  so each claim's newest play decides). */
+export function nodeVersion(commits: Readonly<Record<string, string>> | undefined): string {
+  const lines = Object.entries(commits ?? {})
+    .map(([repo, sha]) => `${repo} ${sha}`)
+    .sort();
+  return createHash("sha256").update(lines.join("\n"), "utf8").digest("hex").slice(0, 16);
 }
 
 /** A served walkthrough's path under its job's or run's files:

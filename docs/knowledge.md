@@ -165,6 +165,25 @@ index. A change in this area updates this file, not AGENTS.md.
   `supports`, a journey's `judge`) or that it says nothing
   (`{ notEvaluated: "<why>" }`: no evidence). docs/apps.md "JOURNEYS AS
   CLAIMS" has the rest.
+  **A NODE is the sixth subject kind** (`plans/workspace-journey-claims.md`;
+  `{ kind: "node", name: "<Type>/<name>" }`): a node a PACKAGE keeps — a
+  workspace, the `Workspace` of the package that keeps repositories — the
+  live node of that graph type with that `name` (`nodeSubjectName`,
+  `nodeOfSubject`; `nodeOf` in src/graph/claims.ts reads it under its own
+  label). Strut names no such type: packages meet in the graph by type
+  name. Its claims are the journeys strut PLAYED for it
+  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact,
+  one external check per journey named by its file, `manual`; the type's
+  `Claim —ABOUT→` and `Evidence —ABOUT→` rules registered the first time)
+  and each play by `verifier.recordNodePlay`: strut records only what it
+  measured itself, and no door writes one. The node keeps no version node:
+  evidence is ABOUT the node and the version rides on its source, the run
+  that played it, as a Concept's (`SourceContext.version`, a hash of the
+  `commits` beside it). Strut cannot read the version of what a package
+  runs, so a node's ACTIVE version is the newest any of its evidence
+  recorded (`newestNodeVersion`): a claim reads `stale` once a later play
+  saw other commits without it. `GET /claims?kind=node` and
+  `journeys/claims` read them. docs/apps.md "WEB JOURNEYS" has the rest.
 
 - **The dream — a tree of Concepts kept in step with what people say**
   (`src/workflows/system/dream/`, `src/knowledge.ts`, the `knowledge/*` and

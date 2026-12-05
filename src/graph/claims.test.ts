@@ -14,6 +14,8 @@ import { nodeCount, rawEdge, rawNode, rawWrite, setNodeProps, testBackends } fro
 import {
   ClaimsReader,
   SUBJECT_KINDS,
+  nodeOfSubject,
+  nodeSubjectName,
   activeTurnOf,
   claimStatus,
   claimsReaderFor,
@@ -202,10 +204,15 @@ describe("claimStatus over a JOB subject (pure, plans/job-claims.md §2)", () =>
     assert.equal(activeTurnOf([{ runId: "1702", parentRunId: "1701" }, { runId: "1701" }, { runId: "1700" }]), "1701");
     assert.equal(activeTurnOf([{ runId: "1702", parentRunId: "1701" }]), null);
     assert.equal(activeTurnOf([]), null);
-    assert.deepEqual(SUBJECT_KINDS, ["step", "workflow", "job", "concept", "app"]);
+    assert.deepEqual(SUBJECT_KINDS, ["step", "workflow", "job", "concept", "app", "node"]);
     for (const kind of SUBJECT_KINDS) assert.equal(subjectName(subjectOf(kind, "x/y")), "x/y");
     assert.deepEqual(subjectOf("job", "j-1"), { kind: "job", id: "j-1" });
     assert.deepEqual(subjectOf("concept", "Planning"), { kind: "concept", name: "Planning" });
+    // A node a package keeps is `<Type>/<name>`: the name may hold a slash, the type may not.
+    assert.equal(nodeSubjectName("Workspace", "stadeum"), "Workspace/stadeum");
+    assert.deepEqual(nodeOfSubject("Repository/github.com/acme/app"), { type: "Repository", name: "github.com/acme/app" });
+    for (const bad of ["stadeum", "/stadeum", "Workspace/", "Work space/x", "9Lives/x"]) assert.equal(nodeOfSubject(bad), null, bad);
+    assert.throws(() => nodeSubjectName("Work space", "x"), /not a graph type's name/);
   });
 });
 

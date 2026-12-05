@@ -58,9 +58,9 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
   app.get("/claims", async (c) => {
     if (!claims) return c.json({ enabled: false, claims: [] });
     const subject = readSubjectSchema.safeParse({ kind: c.req.query("kind"), name: c.req.query("name") });
-    if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept | app) and name are required" }, 400);
+    if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept | app | node) and name are required; a node's name is <Type>/<name>" }, 400);
     const branch = c.req.query("branch") || undefined;
-    if (branch && subject.data.kind !== "concept") return c.json({ error: "branch reads a Concept's claims: a step's, workflow's, job's or app's status is one across branches" }, 400);
+    if (branch && subject.data.kind !== "concept") return c.json({ error: "branch reads a Concept's claims: a step's, workflow's, job's, app's or node's status is one across branches" }, 400);
     const listing = await claims.listClaims(subject.data, branch ? { branch } : {});
     // A built-in step has no node in the workspace: it simply has no contract.
     if (!("ok" in listing)) return c.json({ enabled: true, subject: subject.data, claims: [], note: listing.error });
