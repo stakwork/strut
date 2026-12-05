@@ -24,6 +24,7 @@ export interface PrStatus {
   headSha: string;
   body?: string;
   mergeable: boolean | null;
+  mergeableState?: string;
   checks: Array<{ name: string; status: "failed" | "running" | "passed" | "skipped"; url?: string; finishedAt?: string }>;
   counts: { passed: number; failed: number; running: number; skipped: number; total: number };
 }
@@ -142,6 +143,24 @@ export function checksLine(c: PrStatus["counts"]): string {
 
 /** Merge is offered on an open PR GitHub has not found a conflict in. */
 export const canMerge = (s: Pick<PrStatus, "state" | "mergeable">) => s.state === "open" && s.mergeable !== false;
+
+/** Why an open PR cannot be merged yet, or null when it can: checks done and
+ *  passing, no conflict, and GitHub's mergeable_state (branch protection,
+ *  required reviews) clean. */
+export function mergeBlock(s: Pick<PrStatus, "state" | "mergeable" | "mergeableState" | "counts">): string | null {
+  if (s.state !== "open") return null;
+  if (s.mergeable === false || s.mergeableState === "dirty") return "Has conflicts";
+  if (s.counts.running) return "Checks running";
+  if (s.counts.failed) return "Checks failed";
+  switch (s.mergeableState) {
+    case "blocked": return "Blocked: required review or branch protection";
+    case "behind": return "Branch is behind its base";
+    case "draft": return "Draft";
+    case "unstable": return "Checks not passing";
+  }
+  if (s.mergeable === null || s.mergeableState === "unknown") return "Checking mergeability…";
+  return null;
+}
 
 /** Fix is offered on an open PR whose checks failed or that conflicts with
  *  its base. A conflicted PR has no checks to fail: GitHub runs no
