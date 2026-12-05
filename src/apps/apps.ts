@@ -402,6 +402,9 @@ export interface AppsDeps {
    *  run: createStrut moves strut/workers' database into a package's
    *  Workers app here (./workers-app.ts). A throw fails the publish. */
   beforeMigrate?: (name: string, manifest: AppManifest, opts: AppPublishOptions) => Promise<void>;
+  /** Called once a publish has recorded its version, not awaited: createStrut
+   *  records the app's journeys as its claims (plans/journey-claims.md). */
+  afterPublish?: (name: string) => void;
   /** What `manifestOf` remembers. Pass the one a host also hands
    *  `watchAppWrites` when something writes app records past this
    *  capability (createStrut: the seeds, a package install). Default: its own. */
@@ -846,6 +849,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
         await recordTree(path, built.hash);
       });
       await evict(name);
+      deps.afterPublish?.(name);
       if (r.changed && opts.source !== "seed") {
         const principal = opts.principal ?? opts.actor;
         void summarize(name, r.version, built.manifest, path, { ...(opts.actor ? { actor: opts.actor } : {}), ...(principal ? { principal } : {}) });

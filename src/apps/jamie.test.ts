@@ -235,6 +235,8 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(place({ id: "v", kind: "video", title: "Clip", url: "/artifacts/r-other/clip.mp4" }).show, "link", "an unknown run's file");
     assert.deepEqual(place({ id: "a", kind: "app", title: "Dash", url: "/apps/acme/dash/v3/files/dist/index.html", app: { name: "acme/dash", version: "v3" } }), { show: "link", href: "?app=acme%2Fdash%40v3", external: false, what: "app" });
     assert.equal(appKey({ id: "a", kind: "app", title: "x", peer: "web", app: { name: "dash", version: "v2" } }), "@web/dash", "a peer's app is its live version there");
+    assert.deepEqual(place({ id: "t", kind: "claims", title: "Journey tests", url: "/apps/glimmer/v2/files/dist/index.html", app: { name: "glimmer", version: "v2" } }), { show: "claims", app: "glimmer" }, "an app's claims are drawn in place, not opened");
+    assert.equal(cardWord({ kind: "claims" }), "tests");
     assert.deepEqual(place({ id: "f", kind: "markdown", title: "Report", peer: "acme-web", via: "lab", job: "j7", path: "report.md" }), { show: "link", href: "?artifact=%2Fpeers%2Facme-web%2Fpeers%2Flab%2Fjobs%2Fj7%2Ffiles%2Freport.md", external: false, what: "@acme-web" });
     assert.deepEqual(place({ id: "g", kind: "sheet", title: "Matrix", url: "https://docs.google.com/spreadsheets/d/abc_123/edit" }), { show: "sheet", spreadsheet: "abc_123" });
     assert.deepEqual(place({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), { show: "link", href: "https://github.com/a/b/pull/1", external: true, what: "github.com" });

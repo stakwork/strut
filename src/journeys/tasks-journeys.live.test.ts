@@ -1,9 +1,11 @@
 /**
  * "Run the tests" against a REAL browser and strut's real UI (plans/
- * app-journeys.md item 2, "Checked by"): the seeded `journeys` workflow on
- * `strut/tasks`, whose own journeys (src/apps/tasks/journeys/) are the
- * worked example, gives a report with a line per journey and its frames;
- * a deliberately broken journey shows both choices.
+ * app-journeys.md item 2, "Checked by"; plans/journey-claims.md): the
+ * seeded `journeys` workflow on `strut/tasks`, whose own journeys
+ * (src/apps/tasks/journeys/) are the worked example, answers each journey's
+ * claim with its walkthrough; a deliberately broken journey is refuted at
+ * its step. On plain files, as here, nothing is recorded: the statuses are
+ * the plays' own (the graph half is src/graph/journey-claims.test.ts).
  *
  * Skipped unless STRUT_TEST_JOURNEYS=1; needs the UI built and a browser,
  * as journeys.live.test.ts says.
@@ -23,7 +25,7 @@ import { kitForTests } from "../test-util/app-kit.js";
 import { BrowserService } from "../browser/service.js";
 import { journeyFiles } from "./runner.js";
 import { TASKS_DIR } from "../apps/tasks-seed.js";
-import type { JourneysReport } from "./report.js";
+import type { JourneysVerified } from "./runner.js";
 
 const WEB_DIST = join(dirname(new URL(import.meta.url).pathname), "..", "..", "web", "dist");
 const skip = process.env["STRUT_TEST_JOURNEYS"] !== "1" ? "STRUT_TEST_JOURNEYS is not 1" : !existsSync(join(WEB_DIST, "index.html")) ? "the UI is not built (cd web && npm run build)" : false;
@@ -70,30 +72,39 @@ after(async () => {
   else await rm(root, { recursive: true, force: true });
 });
 
-async function runTests(input: Record<string, unknown>): Promise<{ out: JourneysReport; runId: string }> {
+async function runTests(input: Record<string, unknown>): Promise<JourneysVerified> {
   const r = await strut.run("journeys", input);
   assert.equal(r.status, "success", JSON.stringify(r.error));
-  return { out: r.output as JourneysReport, runId: r.runId };
+  return r.output as JourneysVerified;
 }
 
-const dump = (out: JourneysReport) => JSON.stringify(out.results.map(({ frames: _f, ...x }) => x), null, 2);
+const dump = (out: JourneysVerified) => JSON.stringify(out.apps, null, 2);
 
-test("the journeys workflow on Tasks: every journey of the worked example passes, with a report line and frames each", { skip }, async () => {
+/** A play's walkthrough's frames, read off its manifest in the run's artifacts. */
+async function framesOf(url: string | undefined): Promise<Array<{ caption: string; failed?: string }>> {
+  const m = /^\/artifacts\/([^/]+)\/(.+)$/.exec(url ?? "");
+  assert.ok(m, `a walkthrough in a run's artifacts: ${url}`);
+  return (JSON.parse(await readFile(join(root, "data", "artifacts", m[1]!, m[2]!), "utf8")) as { frames: Array<{ caption: string; failed?: string }> }).frames;
+}
+
+test("the journeys workflow on Tasks: every journey of the worked example passes, each claim with its walkthrough", { skip }, async () => {
   const names = await journeyFiles(TASKS_DIR);
   assert.ok(names.length >= 3, names.join(", "));
-  const { out, runId } = await runTests({ apps: ["strut/tasks"], mode: "free" });
-  assert.deepEqual(out.results.map((r) => r.journey), names);
+  const out = await runTests({ apps: ["strut/tasks"], mode: "free" });
+  assert.equal(out.recorded, false, "plain files keep no claims");
+  const [app] = out.apps;
+  assert.deepEqual(app!.journeys.map((r) => r.journey), names);
   assert.equal(out.failed, 0, dump(out));
   assert.equal(out.passed, names.length);
-  for (const r of out.results) assert.ok(r.frames.length >= 2, `${r.journey}: ${r.frames.length} frames`);
-  assert.equal(out.report, "journeys-report/index.html");
-  const html = await readFile(join(root, "data", "artifacts", runId, "journeys-report", "index.html"), "utf8");
-  for (const n of names) assert.ok(html.includes(`strut/tasks · ${n}`), n);
-  const json = JSON.parse(await readFile(join(root, "data", "artifacts", runId, "journeys-report", "report.json"), "utf8")) as JourneysReport;
-  assert.equal(json.passed, names.length);
+  for (const r of app!.journeys) {
+    assert.deepEqual([r.status, r.verdict], ["supported", "Every step held."], r.journey);
+    assert.ok(r.claim, r.journey);
+    const frames = await framesOf(r.walkthrough);
+    assert.ok(frames.length >= 2, `${r.journey}: ${frames.length} frames`);
+  }
 });
 
-test("a deliberately broken journey fails at its step with both choices in the report", { skip }, async () => {
+test("a deliberately broken journey is refuted at its step, its walkthrough showing where it stopped", { skip }, async () => {
   const dir = join(root, "broken");
   const files: Record<string, string> = {
     "app.yaml": "title: Broken\nicon: bug\ngrants:\n  workflows: []\n  steps: []\n",
@@ -106,15 +117,12 @@ test("a deliberately broken journey fails at its step with both choices in the r
   }
   const published = await strut.apps.publish(dir, "broken-app", { surface: "person" });
   assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
-  const { out, runId } = await runTests({ apps: ["broken-app"], mode: "free" });
+  const out = await runTests({ apps: ["broken-app"], mode: "free" });
   assert.equal(out.failed, 1, dump(out));
-  const [line] = out.results;
-  assert.deepEqual([line!.app, line!.failed!.step, line!.failed!.verb, line!.choices], ["broken-app", 3, "tap", ["fix-app", "update-test"]]);
-  assert.ok(line!.frames.at(-1)!.failed, "the last frame shows where it stopped");
-  const html = await readFile(join(root, "data", "artifacts", runId, "journeys-report", "index.html"), "utf8");
-  assert.match(html, /Fix the app/);
-  assert.match(html, /Update the test/);
-  assert.match(html, /journeys\/start\.yaml/);
+  const [line] = out.apps[0]!.journeys;
+  assert.deepEqual([out.apps[0]!.app, line!.journey, line!.claim, line!.status], ["broken-app", "start", "A person starts from the home page", "refuted"]);
+  assert.match(line!.verdict!, /^Stopped at step 3 \(tap\): expected /);
+  assert.ok((await framesOf(line!.walkthrough)).at(-1)!.failed, "the last frame shows where it stopped");
 });
 
 test("the starter templates' journeys (journeys/home.yaml, `open: .`) pass on a fresh app made from each", { skip }, async () => {
@@ -125,7 +133,7 @@ test("the starter templates' journeys (journeys/home.yaml, `open: .`) pass on a 
     await cp(join(templates, t), dir, { recursive: true });
     const published = await strut.apps.publish(dir, name, { surface: "person" });
     assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
-    const { out } = await runTests({ apps: [name], mode: "free" });
+    const out = await runTests({ apps: [name], mode: "free" });
     assert.deepEqual([out.passed, out.failed], [1, 0], dump(out));
   }
 });

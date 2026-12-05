@@ -17,7 +17,11 @@ import type { ShotSink } from "../browser/shot.js";
 import { pathInside } from "../links.js";
 import { VIEWPORTS, fixturesOf, withSelf, type Journey, type Persona } from "./journey.js";
 import { hostFakesScript } from "./fakes.js";
-import { dirFolder, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
+import { dirFolder, journeyClaimLines, journeyFiles, memoryFolder, readJourneys as readFolder } from "./files.js";
+import { journeyRows, playedRows, type JourneyClaimRow } from "./claims.js";
+import type { ClaimsReconcileOutcome, AppJourneyClaim } from "../claims-authoring.js";
+import type { AppVerifyResult } from "../verify.js";
+import type { LedgerClaim } from "../ledger.js";
 export { appPersonas, journeyFiles } from "./files.js";
 import { journeyDriver } from "./driver.js";
 import { LiveDataError } from "./guard.js";
@@ -135,6 +139,43 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
   }
 }
 
+/** What journeys need of the claims layer (plans/journey-claims.md), on a
+ *  server that has it (a graph workspace): createStrut's, built after the
+ *  capability, so handed over as a getter. */
+export interface JourneyClaimsDeps {
+  /** Record apps' journeys as their claims (`reconcileAppClaims`). */
+  reconcile(apps: ReadonlyArray<{ app: string; journeys: readonly AppJourneyClaim[]; publisher?: string }>): Promise<ClaimsReconcileOutcome[]>;
+  /** Play an app's journeys as its claims' checks (`verifyApp`). */
+  verify(app: string, opts: { mode: JourneyMode; journeys?: readonly string[]; job?: string; principal?: string }): Promise<AppVerifyResult>;
+  /** An app's claims and their status (`appLedger`). */
+  ledger(app: string): Promise<LedgerClaim[]>;
+}
+
+/** One app's journeys as its claims: what "run the tests" and the claims
+ *  card answer (plans/journey-claims.md). */
+export interface AppJourneyClaims {
+  app: string;
+  /** The version they are about: the live one. */
+  version?: string;
+  journeys: JourneyClaimRow[];
+}
+
+/** What "run the tests" answers (`app/verify`, the `journeys` workflow). */
+export interface JourneysVerified {
+  mode: JourneyMode;
+  /** The plays were recorded as evidence on the apps' claims; false where
+   *  this server keeps no claims (a plain-files workspace). */
+  recorded: boolean;
+  /** Plays this call made that held, that stopped, and journeys not played
+   *  (with why, on their row). */
+  passed: number;
+  failed: number;
+  notPlayed: number;
+  /** Dollars this call's plays cost. */
+  cost: number;
+  apps: AppJourneyClaims[];
+}
+
 /** `ctx.services.journeys`: what `app/journey` calls, built by createStrut
  *  over the server itself (`createJourneys`). */
 export interface JourneysCapability {
@@ -147,6 +188,17 @@ export interface JourneysCapability {
   /** Whether a folder of web journeys, handed over as files, reads — as
    *  `journeys/check` checks a directory. Nothing is played. */
   check(files: Record<string, Uint8Array>): Promise<WebFolderCheck>;
+  /** Record apps' journeys as their claims (every app when none is named):
+   *  at boot, after a publish, before a play. Empty where there are no claims. */
+  record(apps?: readonly string[]): Promise<ClaimsReconcileOutcome[]>;
+  /** RUN THE TESTS: record each app's journeys as its claims, play them (in
+   *  `mode`, under the calling step's job), and answer each journey's claim
+   *  with its status, verdict and walkthrough. Where there are no claims,
+   *  play them and answer the same rows, recording nothing. */
+  verify(q: { apps?: string[]; journeys?: string[]; mode: JourneyMode; model?: string }, step: StepContext<unknown>): Promise<JourneysVerified>;
+  /** An app's journeys as its claims, as they stand: no play. Null where
+   *  there are no claims. */
+  claims(app: string): Promise<AppJourneyClaims | null>;
 }
 
 /** What a web run takes from the step that asks for it (`web`'s `step`),
@@ -167,15 +219,71 @@ export function createJourneys(o: {
   browser: () => BrowserService | undefined;
   dataDir: string;
   modelAccess?: Omit<ModelAccess, "principal">;
+  /** The claims layer, where the server has one (plans/journey-claims.md). */
+  claims?: () => JourneyClaimsDeps | null;
 }): JourneysCapability {
   const browserOf = (what: string) => o.browser() ?? fail(`${what}: this server's browser is not strut's own (BrowserService), which journeys drive`);
-  return {
+  const claimsOf = () => o.claims?.() ?? null;
+  /** Each app's live version's journeys, read for its claims. */
+  const record = async (names?: readonly string[]): Promise<ClaimsReconcileOutcome[]> => {
+    const claims = claimsOf();
+    if (!claims) return [];
+    const listed = await o.source.workspace.listApps();
+    const apps: Array<{ app: string; journeys: AppJourneyClaim[]; publisher?: string }> = [];
+    for (const a of listed) {
+      if (names && !names.includes(a.name)) continue;
+      const dir = (await o.source.apps.versionDir(a.name).catch(() => null))?.path;
+      apps.push({ app: a.name, journeys: dir ? await journeyClaimLines(dir) : [], ...(a.publisher ? { publisher: a.publisher } : {}) });
+    }
+    return claims.reconcile(apps);
+  };
+  const capability: JourneysCapability = {
     list: (q) => listJourneys(o.source.apps, q),
     web: ({ files, step, model, ...input }) => {
       const { runId, ...deps } = webRunOf(step, input.mode, model);
       return runWebJourneys({ browser: webBrowser(browserOf("journeys")), ...deps }, { ...input, folder: memoryFolder(files) }, runId);
     },
     check: (files) => checkWebFolder(memoryFolder(files)),
+    record,
+    async verify(q, step) {
+      const claims = claimsOf();
+      const ctx = step as Ctx;
+      const principal = ctx.principal ?? ctx.actor;
+      const out: JourneysVerified = { mode: q.mode, recorded: !!claims, passed: 0, failed: 0, notPlayed: 0, cost: 0, apps: [] };
+      for (const { app, journeys } of await listJourneys(o.source.apps, { ...(q.apps?.length ? { apps: q.apps } : {}), ...(q.journeys?.length ? { journeys: q.journeys } : {}) })) {
+        if (!journeys.length) {
+          out.apps.push({ app, journeys: [] });
+          continue;
+        }
+        let rows: JourneyClaimRow[];
+        let version: string | undefined;
+        if (claims) {
+          await record([app]);
+          const r = await claims.verify(app, { mode: q.mode, journeys, ...(ctx.job ? { job: ctx.job } : {}), ...(principal ? { principal } : {}) });
+          rows = journeyRows(r.claims).filter((x) => journeys.includes(x.journey));
+          version = r.version;
+          out.cost += r.costUsd;
+        } else {
+          const { runId, ...call } = webRunOf(step, q.mode, q.model);
+          const run = await capability.run({ app, mode: q.mode, journeys }, { runId, ...call, ...(principal ? { principal } : {}) });
+          rows = playedRows(run.results);
+          out.cost += run.results.reduce((n, x) => n + x.cost, 0);
+        }
+        for (const x of rows) {
+          if (x.notPlayed) out.notPlayed++;
+          else if (x.played && x.status === "supported") out.passed++;
+          else if (x.played && x.status === "refuted") out.failed++;
+        }
+        out.apps.push({ app, ...(version ? { version } : {}), journeys: rows });
+      }
+      return out;
+    },
+    async claims(app) {
+      const claims = claimsOf();
+      if (!claims) return null;
+      const version = (await o.source.workspace.getApp(app).catch(() => null))?.version;
+      return { app, ...(version ? { version } : {}), journeys: journeyRows(await claims.ledger(app)) };
+    },
     async run(input, call) {
       const browser = browserOf("app/journey");
       return runJourneys(
@@ -192,6 +300,7 @@ export function createJourneys(o: {
       );
     },
   };
+  return capability;
 }
 
 function fail(message: string): never {

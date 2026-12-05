@@ -28,7 +28,8 @@ import type { Proposal } from "../proposals.js";
 import type { LocalText } from "./tasks.js";
 import { answerSchemaProblem } from "./answer-schema.js";
 import { copiesRuleOf } from "./task-copies.js";
-import { attachmentRuleOf, type AttachmentRule } from "./answer-files.js";
+import { attachmentRuleOf, KEPT_FILES_MAX, type AttachmentRule } from "./answer-files.js";
+import { MAX_ATTACHMENTS } from "../ai/attachments.js";
 import { openPayProblem, openPayWarning, RuleProblem, sameJson, testRulesOf } from "./task-tests.js";
 import { DEFAULT_HOLD_HOURS, PAY_ON, type CheckRule, type CopiesRule, type GradeRule, type LimitRule, type OnGroupSubmitRule, type RoundRule, type StandingRule, type TaskType, type TestRules } from "./task-store.js";
 import {
@@ -145,6 +146,19 @@ export const typeChangeInput = z.object({
     .describe(
       "true: its workers PICK their task. A worker's page lists every open task of it they could take, with what each asks (task/list), and takes the one they choose (task/next { task }): a board of errands, each different. Only for a type with no tests. Leave it out for work where a worker is handed the next task and sees no other, which is the default; false turns it off.",
     ),
+  keep: z
+    .boolean()
+    .optional()
+    .describe(
+      "true: a KEPT type, for work a person does over hours or days and comes back to — a document scanned a page at a time, a long form. Its task has no timer and a worker holds any number of them, beside whatever else they do: the page saves the answer and files to it as they go (task/save, the kit's useKept), reads them back, and hands it in once (task/submit). One task is the whole piece of work, so its workflow gets every file in order from its `human` step. A handed-in answer that is sent back (a rejected verdict) is fixed in a new task started from it, its files copied. Only on a STANDING type (set `standing`), with no tests, copies, check or pick; `attachments.max` may then be up to 5000. Never model such work as one task a page: use this. Leave it out for a task answered in one go, which is the default; false turns it off.",
+    ),
+  payPer: z
+    .enum(["file", "answer"])
+    .nullable()
+    .optional()
+    .describe(
+      'What `paySats` is for: "file", each file the answer carries (a page), so an answer of 200 pages earns 200 times paySats — only on a kept type (`keep`) that takes files; "answer" or null, the whole answer, the default. Left out, a type keeps what it had.',
+    ),
   paySats: z
     .number()
     .min(0)
@@ -206,9 +220,10 @@ export const typeChangeInput = z.object({
         .record(z.string(), z.any())
         .nullable()
         .optional()
-        .superRefine((v, c) => ruleIssue(c, () => attachmentRuleOf(v))),
+        // The widest a type may have (a kept one's): the merged type is held to its own.
+        .superRefine((v, c) => ruleIssue(c, () => attachmentRuleOf(v, KEPT_FILES_MAX))),
     )
-    .describe("The files a worker sends with each answer — a photo of a document, a signed form: { max, min, types }, merged over the type's own (or the defaults: 1, 0, [\"image/*\", \"application/pdf\"]); max at most 10, types media types (`image/*` a family); null: none. They are saved in the task's run, and the `human` step's output names them as `attachments`."),
+    .describe("The files a worker sends with each answer — a photo of a document, a signed form: { max, min, types }, merged over the type's own (or the defaults: 1, 0, [\"image/*\", \"application/pdf\"]); max at most 10 (a kept type's, `keep`, at most 5000: its files arrive a few at a time), types media types (`image/*` a family); null: none. They are saved in the task's run, and the `human` step's output names them as `attachments`."),
   standing: z
     .preprocess(fromJsonText, z.object({ workflow: z.string().min(1) }).strict().nullable().optional())
     .describe("A STANDING type, for work a worker starts — a photo of something they found: { workflow }. A worker's ask makes the task whenever they like, any number of workers at once, and each answer starts `workflow`, whose FIRST step must be this type's `human` step (its show reading only input and params, no files). The workflow runs only once someone answers, billed to its owner. null: not standing — a `human` step in a run makes its tasks."),
@@ -311,7 +326,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner" | "keep" | "payPer"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -331,6 +346,8 @@ export function mergeType(
   const starter = change.starter ?? existing?.starter;
   const retake = change.retake ?? existing?.retake;
   const pick = change.pick ?? existing?.pick;
+  const keep = change.keep ?? existing?.keep;
+  const payPer = change.payPer === undefined ? existing?.payPer : change.payPer;
   // A starter type is invite-only: turned on with `open` left out, it is saved closed.
   const open = change.open ?? (change.starter === true ? false : existing?.open);
   const paySats = change.paySats ?? existing?.paySats;
@@ -341,7 +358,8 @@ export function mergeType(
   // New open paid types default to `payOn: "ok"` + qualifying tests on when
   // not explicitly specified (raw PUT /tasks/types/:name keeps its defaults).
   const isNewOpenPaid = !existing && (open ?? true) && (paySats ?? 0) > 0;
-  const tests = rules<TestRules>(existing?.tests, change.tests !== undefined ? change.tests : isNewOpenPaid ? {} : undefined);
+  // (A kept type has no tests: its one answer is read by its workflow.)
+  const tests = rules<TestRules>(existing?.tests, change.tests !== undefined ? change.tests : isNewOpenPaid && !keep ? {} : undefined);
   const copies = rules<CopiesRule>(existing?.copies, change.copies);
   const attachments = rules<AttachmentRule>(existing?.attachments, change.attachments);
   if (leaseSeconds !== undefined) out.leaseSeconds = leaseSeconds;
@@ -351,6 +369,8 @@ export function mergeType(
   if (starter !== undefined) out.starter = starter;
   if (retake !== undefined) out.retake = retake;
   if (pick !== undefined) out.pick = pick;
+  if (keep !== undefined) out.keep = keep;
+  if (payPer !== undefined) out.payPer = payPer;
   if (paySats !== undefined) out.paySats = paySats;
   if (payUnit) out.payUnit = payUnit;
   if (holdHours !== undefined) out.holdHours = holdHours;
@@ -461,6 +481,8 @@ interface Planned {
   starter?: true;
   retake?: true;
   pick?: true;
+  keep?: true;
+  payPer?: "file";
   paySats: number;
   payUnit?: LocalText;
   holdHours: number;
@@ -494,6 +516,8 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.starter ? { starter: true as const } : {}),
   ...(t.retake ? { retake: true as const } : {}),
   ...(t.pick ? { pick: true as const } : {}),
+  ...(t.keep ? { keep: true as const } : {}),
+  ...(t.payPer === "file" ? { payPer: "file" as const } : {}),
   paySats: t.paySats ?? 0,
   ...(t.payUnit ? { payUnit: t.payUnit } : {}),
   holdHours: t.holdHours,
@@ -528,7 +552,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
   };
   const tests = rule("tests", () => testRulesOf(merged.tests, shapeOnly));
   const copies = rule("copies", () => copiesRuleOf(merged.copies, shapeOnly));
-  const attachments = rule("attachments", () => attachmentRuleOf(merged.attachments));
+  const attachments = rule("attachments", () => attachmentRuleOf(merged.attachments, merged.keep ? KEPT_FILES_MAX : MAX_ATTACHMENTS));
   const pay = merged.paySats && merged.paySats > 0 ? Math.round(merged.paySats * 1000) / 1000 : 0;
   // Ruling 12: who a paid open type lets in is the admin's, so this is
   // said, never refused. A new type has no tests yet; a host's store that
@@ -550,6 +574,8 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(merged.starter ? { starter: true as const } : {}),
       ...(merged.retake ? { retake: true as const } : {}),
       ...(merged.pick ? { pick: true as const } : {}),
+      ...(merged.keep ? { keep: true as const } : {}),
+      ...(merged.payPer === "file" ? { payPer: "file" as const } : {}),
       paySats: pay,
       ...(merged.payUnit ? { payUnit: typeof merged.payUnit === "string" ? merged.payUnit.trim() : merged.payUnit } : {}),
       holdHours: merged.holdHours ?? DEFAULT_HOLD_HOURS,
@@ -791,6 +817,8 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (!!before.starter !== !!after.starter) changes.push(after.starter ? "given with every invite" : "no longer given with every invite");
     if (!!before.retake !== !!after.retake) changes.push(after.retake ? "a worker may take a task again after passing on it" : "a task a worker passed on is no longer theirs again");
     if (!!before.pick !== !!after.pick) changes.push(after.pick ? "workers see its open tasks and pick one" : "workers are handed the next task, with no list to pick from");
+    if (!!before.keep !== !!after.keep) changes.push(after.keep ? "a worker keeps its task open and saves to it as they go" : "a task is answered in one go, inside its time");
+    if ((before.payPer ?? "answer") !== (after.payPer ?? "answer")) changes.push(after.payPer === "file" ? "pay is for each file of an answer" : "pay is for the whole answer");
     if (before.paySats !== after.paySats) line("pay", money(before.paySats), money(after.paySats));
     if (!sameJson(before.payUnit ?? "", after.payUnit ?? "")) line("pay unit", before.payUnit ? `per ${titleText(before.payUnit)}` : "per answer", after.payUnit ? `per ${titleText(after.payUnit)}` : "per answer");
     if (before.holdHours !== after.holdHours) line("hold", holdText(before.holdHours), holdText(after.holdHours));
@@ -825,7 +853,9 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   fields.push({
     label: "When",
     value: after.standing
-      ? `Any time: a worker starts one whenever they like, and many can work at once. Each one they hand in starts the workflow ${after.standing.workflow}.`
+      ? after.keep
+        ? `Any time: a worker starts one whenever they like, keeps it open with no time limit and adds to it as they go, any number at once. Handing one in starts the workflow ${after.standing.workflow}.`
+        : `Any time: a worker starts one whenever they like, and many can work at once. Each one they hand in starts the workflow ${after.standing.workflow}.`
       : after.round
         ? `One for each item, when you send a round: from Workers (Send a round), or by asking here. The workflow ${after.round.workflow} makes them.`
         : "When a workflow sends one out: one for each thing it asks about.",
@@ -861,7 +891,8 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
       ? `Anyone signed in to the worker page${qualify ? `, after passing a test of ${plural(qualify, "task")}` : ""}${warn ? `, ${warn.who}` : ""}.`
       : "Only people you invite: give it to each of them in Workers.";
   fields.push({ label: "Who can do it", value: who, ...(warn ? { danger: true } : {}) });
-  const perUnit = after.payUnit ? `per ${titleText(after.payUnit)}` : "for each one";
+  const byFile = after.payPer === "file";
+  const perUnit = after.payUnit ? `per ${titleText(after.payUnit)}` : byFile ? "for each file handed in" : "for each one";
   let pay = after.paySats
     ? after.payOn === "ok"
       ? `${money(after.paySats)} ${perUnit} marked OK — by you, or by the workflow itself — from this server's wallet; one marked rejected is never paid. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} after the OK` : "once it is OK'd"}.`
@@ -869,7 +900,8 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     : "Unpaid.";
   if (before && payBefore !== after.paySats) pay += ` It is ${money(payBefore)} now.`;
   const week = existing?.answeredWeek;
-  if (existing && week !== undefined && after.paySats) {
+  // Paid by the file, an answer's cost is its files': the week's answers say nothing of it.
+  if (existing && week !== undefined && after.paySats && !byFile) {
     pay += !week
       ? " None were done in the last week."
       : ` The last week's ${plural(week, "answer")} would have cost ${money(week * after.paySats)}` + (payBefore !== after.paySats ? `, against ${money(week * payBefore)} at the pay now.` : ".");
@@ -883,7 +915,9 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   fields.push({ label: "The answer", value: answerText(after.answer), detail: true });
   fields.push({
     label: "Time limits",
-    value: `${secondsText(after.leaseSeconds)} to finish one once started${after.standing ? "" : `; one nobody takes expires after ${plural(after.withinHours, "hour")}`}`,
+    value: after.keep
+      ? "None: a worker keeps one open as long as they like."
+      : `${secondsText(after.leaseSeconds)} to finish one once started${after.standing ? "" : `; one nobody takes expires after ${plural(after.withinHours, "hour")}`}`,
     detail: true,
   });
   const workers = existing?.workers;

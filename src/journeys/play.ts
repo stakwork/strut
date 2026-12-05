@@ -122,6 +122,9 @@ export interface Played {
   failed?: JourneyFailure;
   /** `judge` steps free mode did not ask a model about. */
   notJudged: number[];
+  /** `judge` steps a model was asked about (full mode): a verdict that rests
+   *  on one is a model's word (plans/journey-claims.md). */
+  judged?: number;
   /** Dollars the journey's own model calls cost (`judge`). */
   cost: number;
 }
@@ -238,6 +241,7 @@ async function playStep<P>(written: JourneyStep, deps: PlayDeps<P>, out: Played,
       const looked = await driver.look();
       const a = await deps.model.judge({ sentence: s.arg, looked });
       out.cost += a.cost;
+      out.judged = (out.judged ?? 0) + 1;
       return a.value.holds ? undefined : { expected: s.arg, seen: a.value.why };
     }
   }

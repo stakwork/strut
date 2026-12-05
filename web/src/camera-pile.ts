@@ -1,0 +1,74 @@
+// ── The shots taken, in sight (components/CameraSheet.tsx) ────────────────
+//
+// With `review: false` the shutter hands each photo over at once and the page
+// asks for the next: one tap a photo, the pages of a book. The sheet used to
+// close at each answer and open again at the next ask, so a shot only
+// blinked the viewfinder and went nowhere a person could see: a first-timer
+// thought it had failed. Now the sheet stays up between such asks (the
+// camera on, no blink), and each shot shrinks into a page-shaped card that
+// flies to the bar's right-hand corner, where the last few lie in a pile.
+//
+// The pure parts, here so they are tested without Preact: when the sheet
+// stays up, the card's crop, and the flight's start.
+
+/** A box on screen, as `getBoundingClientRect` gives it. */
+export interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** How long the sheet waits, up and still, for the page's next ask after a
+ *  photo it handed over at once. A page that asks again as each comes back
+ *  (src/concepts/App.md) asks within milliseconds; one that does not gets
+ *  the sheet closed, as before. */
+export const CAMERA_KEEP_OPEN_MS = 1000;
+
+/** The cards the pile shows: the newest on top, two behind it askew. */
+export const PILE_MAX = 3;
+
+/** A card's shape, width over height: a page held upright. */
+export const CARD_ASPECT = 3 / 4;
+
+/** A card's pixels: enough to stay sharp while it is still large. */
+export const CARD_WIDTH = 300;
+export const CARD_HEIGHT = 400;
+
+/** Whether the sheet stays up after this answer: a photo the shutter handed
+ *  over at once (`review: false`), the next one likely asked for at once.
+ *  Never after a cancel, an action's tap, a code read, or a reviewed photo. */
+export function staysOpen(capture: { review: boolean }, answer: unknown): boolean {
+  return !capture.review && typeof answer === "object" && answer !== null && typeof (answer as { data?: unknown }).data === "string";
+}
+
+/** The part of a `width` × `height` shot a card shows: the middle, cut to
+ *  the card's shape, as `object-fit: cover` would. */
+export function cardCrop(width: number, height: number, aspect = CARD_ASPECT): { sx: number; sy: number; sw: number; sh: number } {
+  if (width / height > aspect) {
+    const sw = Math.round(height * aspect);
+    return { sx: Math.round((width - sw) / 2), sy: 0, sw, sh: height };
+  }
+  const sh = Math.round(width / aspect);
+  return { sx: 0, sy: Math.round((height - sh) / 2), sw: width, sh };
+}
+
+/**
+ * Where a card's flight starts, as the transform that takes it from its
+ * place in the pile (`slot`) to a large card in the middle of the
+ * viewfinder (`view`): `translate(x, y) scale(s)` about the card's centre.
+ * The card is laid out in the pile and animates from there to no transform
+ * (components.css `camera-pile-fly`), so it lands where it lies.
+ *
+ * The large card is the page's shape at most 84% of the viewfinder's width
+ * and 62% of its height, clear of the bars above and below.
+ */
+export function flyFrom(view: Box, slot: Box): { x: number; y: number; s: number } {
+  if (!(slot.width > 0) || !(slot.height > 0) || !(view.width > 0) || !(view.height > 0)) return { x: 0, y: 0, s: 1 };
+  const aspect = slot.width / slot.height;
+  const height = Math.min(view.height * 0.62, (view.width * 0.84) / aspect);
+  const s = height / slot.height;
+  const x = view.left + view.width / 2 - (slot.left + slot.width / 2);
+  const y = view.top + view.height / 2 - (slot.top + slot.height / 2);
+  return { x: Math.round(x), y: Math.round(y), s: Math.round(s * 1000) / 1000 };
+}

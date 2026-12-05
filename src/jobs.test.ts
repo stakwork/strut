@@ -517,6 +517,10 @@ describe("jobs — artifact refs", () => {
       // A peer's: the name as given, resolved by nothing here.
       { id: "e", kind: "app", title: "Far", peer: "acme-web", job: "peer/j", app: { name: "theirs", version: "v3" } },
     ]);
+    // An app's CLAIMS (its journeys) are named as an app is, and keep their kind.
+    assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "t", title: "Journey tests", kind: "claims", app: "visits" }] }, { ...at("j-1"), appVersion }), [
+      { id: "t", kind: "claims", title: "Journey tests", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } },
+    ]);
     // Without apps (a bare bag), an app entry says so.
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "a", title: "A", app: "visits" }] }, at()), [{ id: "a", kind: "app", title: "A", error: "no apps here" }]);
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "x", title: "X" }] }, at()), [{ id: "x", kind: "url", title: "X", error: "one of path, url, app or content is required" }]);

@@ -25,6 +25,8 @@ export interface JourneyResult {
   /** On a failure: what the person may do about it. */
   choices?: typeof FAILURE_CHOICES;
   notJudged: number[];
+  /** `judge` steps a model was asked about (full mode). */
+  judged?: number;
   /** Model calls free mode had no recording for: the journey needs one full
    *  run, which says nothing about the app. */
   needsFullRun?: string[];
@@ -73,6 +75,7 @@ export async function playInto<P>(recording: Recording, j: Journey, deps: Omit<P
     pass: played.pass,
     ...(f ? { failed: f, choices: FAILURE_CHOICES } : {}),
     notJudged: played.notJudged,
+    ...(played.judged ? { judged: played.judged } : {}),
     walkthrough: recording.url,
     cost: played.cost,
   };

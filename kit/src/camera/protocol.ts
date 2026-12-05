@@ -9,9 +9,11 @@
 
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
  *  when it draws the camera: `{ v: 1 }`, plus `actions: true` when it draws
- *  a page's `actions` and `scan: true` when it reads codes (`scan`). A host
- *  without one refuses that field, so a client sends `actions` only when
- *  `cameraActionsOf` says so, and `scan` only when `cameraScanOf` does. */
+ *  a page's `actions`, `scan: true` when it reads codes (`scan`) and
+ *  `feedback: true` when it takes `pile` and `haptics`. A host without one
+ *  refuses that field, so a client sends `actions` only when
+ *  `cameraActionsOf` says so, `scan` only when `cameraScanOf` does, and
+ *  `pile` and `haptics` only when `cameraFeedbackOf` does. */
 export const CAMERA_CAPABILITY = "strut/camera";
 /** Page → host: take a photo. `{ facing?, maxSide?, title?, review? }` → a
  *  `CameraPhoto`, or `{ cancelled: true }` when the person closed the sheet. */
@@ -74,11 +76,19 @@ export interface CameraCaptureParams {
   /** Read a code as well as take a photo: `true`, or which codes. Off by
    *  default; the answer is then `{ code }` when one reads. */
   scan?: boolean | CameraScan;
+  /** With `review: false`: each shot flies, as a small card, to a pile
+   *  beside the shutter, so the person sees every photo taken go somewhere.
+   *  On by default; `false` for none (the flash stays). */
+  pile?: boolean;
+  /** A light buzz at each shot, and a firmer one when a code reads, where
+   *  the page can play one (Peel, a phone's browser). On by default;
+   *  `false` for none. */
+  haptics?: boolean;
 }
 
 /** A page's capture params as the host acts on them (`parseCaptureParams`):
  *  `scan` is there only when on, with its formats filled in. */
-export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review">> &
+export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review" | "pile" | "haptics">> &
   Pick<CameraCaptureParams, "title" | "actions"> & { scan?: { formats: CameraScanFormat[] } };
 
 /** What the host answers when the person tapped one of the page's actions. */
@@ -105,6 +115,12 @@ export function cameraCapabilityOf(hostCapabilities: unknown): boolean {
 export function cameraActionsOf(hostCapabilities: unknown): boolean {
   const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[CAMERA_CAPABILITY];
   return cameraCapabilityOf(hostCapabilities) && (c as { actions?: unknown }).actions === true;
+}
+
+/** Whether the host also takes `pile` and `haptics`. */
+export function cameraFeedbackOf(hostCapabilities: unknown): boolean {
+  const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[CAMERA_CAPABILITY];
+  return cameraCapabilityOf(hostCapabilities) && (c as { feedback?: unknown }).feedback === true;
 }
 
 /** Whether the host also reads codes (`scan`). */
@@ -139,7 +155,7 @@ export function cameraTitle(title: string): string {
 
 const ACTION_ID = /^[a-z0-9_-]{1,32}$/;
 
-const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan"];
+const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan", "pile", "haptics"];
 
 /** A page's `scan`, checked: off, or the formats to read. */
 function parseScan(v: unknown): { ok: true; scan?: { formats: CameraScanFormat[] } } | { ok: false; error: string } {
@@ -154,16 +170,16 @@ function parseScan(v: unknown): { ok: true; scan?: { formats: CameraScanFormat[]
   return { ok: true, scan: { formats: [...new Set(f as CameraScanFormat[])] } };
 }
 
-/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan? }` and nothing else. */
+/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics? }` and nothing else. */
 export function parseCaptureParams(params: unknown): { ok: true; params: CameraCapture } | { ok: false; error: string } {
   const p = (params ?? {}) as Record<string, unknown>;
-  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan? }" };
-  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions and scan)` };
+  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics? }" };
+  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions, scan, pile and haptics)` };
   if (p["facing"] !== undefined && p["facing"] !== "environment" && p["facing"] !== "user") return { ok: false, error: 'capture: facing is "environment" or "user"' };
   const side = p["maxSide"];
   if (side !== undefined && (typeof side !== "number" || !Number.isInteger(side) || side < 64 || side > CAMERA_MAX_SIDE)) return { ok: false, error: `capture: maxSide is a whole number of pixels, 64 to ${CAMERA_MAX_SIDE}` };
   if (p["title"] !== undefined && typeof p["title"] !== "string") return { ok: false, error: "capture: title is text, one line (a longer one is cut)" };
-  if (p["review"] !== undefined && typeof p["review"] !== "boolean") return { ok: false, error: "capture: review is true or false" };
+  for (const k of ["review", "pile", "haptics"]) if (p[k] !== undefined && typeof p[k] !== "boolean") return { ok: false, error: `capture: ${k} is true or false` };
   const actions: CameraAction[] = [];
   if (p["actions"] !== undefined) {
     const a = p["actions"];
@@ -186,6 +202,8 @@ export function parseCaptureParams(params: unknown): { ok: true; params: CameraC
       facing: (p["facing"] as "environment" | "user" | undefined) ?? "environment",
       maxSide: (side as number | undefined) ?? CAMERA_DEFAULT_SIDE,
       review: p["review"] !== false,
+      pile: p["pile"] !== false,
+      haptics: p["haptics"] !== false,
       ...(typeof p["title"] === "string" && cameraTitle(p["title"]) ? { title: cameraTitle(p["title"]) } : {}),
     },
   };

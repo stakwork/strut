@@ -12,6 +12,7 @@ import { AccountWidget } from "./AccountWidget";
 import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
+import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
 import { LiveVideoLayer } from "./LiveVideoLayer";
 import type { LiveVideoSpots } from "../live-video";
 import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
@@ -150,10 +151,15 @@ export function AppHost(props: {
   const [withdrawal, setWithdrawal] = useState<(WithdrawAsk & { done: (a: WithdrawAnswer | null) => void }) | null>(null);
   const withdrawalRef = useRef(withdrawal);
   withdrawalRef.current = withdrawal;
-  /** The photo the page asked for (@strut/kit/camera), and where it goes. */
-  const [camera, setCamera] = useState<(CameraCapture & { app: string; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
+  /** The photo the page asked for (@strut/kit/camera), and where it goes.
+   *  `ask` counts the page's asks; `waiting`: a photo handed over at once
+   *  (`review: false`), the sheet left up for the next ask (../camera-pile). */
+  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; waiting?: boolean; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
+  const cameraAsks = useRef(0);
+  /** Closes the sheet left up when the page's next ask does not come. */
+  const cameraLinger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** The live video spots the page reserved (@strut/kit/live-video), drawn over the frame. */
   const [liveVideo, setLiveVideo] = useState<LiveVideoSpots>({});
   const connRef = useRef<AppHostConnection | null>(null);
@@ -277,15 +283,25 @@ export function AppHost(props: {
             // The page's live video: strut joins the room and draws it over the frame.
             onLiveVideo: setLiveVideo,
             // The page's photo: strut's camera sheet, the frame having none.
+            // One tap a photo (`review: false`): the sheet stays up a moment
+            // after each photo, the next ask taking it over, so the camera
+            // never blinks between pages and the pile of shots stays in sight.
             onCapture: (params) =>
               new Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>((resolve) => {
+                clearTimeout(cameraLinger.current);
                 cameraRef.current?.done(null);
+                const ask = ++cameraAsks.current;
+                const close = () => setCamera((c) => (c?.ask === ask ? null : c));
                 setCamera({
                   ...params,
                   app: info?.title ?? app.title ?? app.name,
+                  ask,
                   done: (p) => {
-                    setCamera(null);
                     resolve(p);
+                    if (!staysOpen(params, p)) return close();
+                    // Up with the shutter off; Cancel, the page going away or no ask in time closes it.
+                    setCamera((c) => (c?.ask === ask ? { ...c, waiting: true, done: close } : c));
+                    cameraLinger.current = setTimeout(close, CAMERA_KEEP_OPEN_MS);
                   },
                 });
               }),
@@ -421,6 +437,7 @@ export function AppHost(props: {
       signInRef.current?.done(null);
       withdrawalRef.current?.done(null);
       cameraRef.current?.done(null);
+      clearTimeout(cameraLinger.current);
       // Its rooms are left with it.
       setLiveVideo({});
       clearTimeout(readyTimer);
@@ -479,6 +496,10 @@ export function AppHost(props: {
           facing={camera.facing}
           maxSide={camera.maxSide}
           review={camera.review}
+          pile={camera.pile}
+          haptics={camera.haptics}
+          ask={camera.ask}
+          waiting={!!camera.waiting}
           {...(camera.actions ? { actions: camera.actions } : {})}
           {...(camera.scan ? { scan: camera.scan } : {})}
           onDone={camera.done}

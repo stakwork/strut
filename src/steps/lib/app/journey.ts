@@ -5,13 +5,16 @@ import { shotSinkOf } from "../browser/_shared.js";
 import { resolveAppPath } from "./_shared.js";
 import { journeyModel } from "../../../journeys/model.js";
 import type { JourneysCapability } from "../../../journeys/runner.js";
+import { journeyCheckResult } from "../../../journeys/claims.js";
 
 /**
  * Play an app's JOURNEYS (plans/app-journeys.md): the YAML files in its
  * `journeys/`, each on a throwaway copy of this strut in strut's own app
  * host, in the server's browser — src/journeys/. A failure is a result,
  * never an error: the step that failed, what was expected and seen, and the
- * two choices (fix the app, update the test).
+ * two choices (fix the app, update the test). With one `journey` it also
+ * answers as that journey's CLAIM's check (plans/journey-claims.md): what
+ * the verify pass reads when someone runs the tests.
  */
 export default defineStep({
   type: "app/journey",
@@ -20,7 +23,8 @@ export default defineStep({
     "`journey` runs one (its file's name), else all of them; `version` a published version, `path` an app directory not yet published. " +
     "`mode`: `free` (default) — deterministic, the apps' model calls answered from the last full run's recording, `judge` steps not judged; `full` — the apps' real AI, and `judge` steps ask a model (a few cents a journey). " +
     "Returns { app, results: [{ journey, claim, layer, pass, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], notJudged, needsFullRun?, walkthrough, cost }] } — a walkthrough (a frame per step) for each. " +
-    "`needsFullRun`: free mode had no recording for a model call: run it once in full mode; it says nothing about the app.",
+    "`needsFullRun`: free mode had no recording for a model call: run it once in full mode; it says nothing about the app. " +
+    "With one `journey`, it also answers as that journey's claim's check: { supports, content, locator, asserted?, cost }, or { notEvaluated } when the play never reached the app.",
   input: z
     .object({
       app: z.string().describe("The app's name on this server."),
@@ -40,7 +44,7 @@ export default defineStep({
     const path = cfg.path ? await resolveAppPath(ctx, cfg.path, cfg.job) : undefined;
     const runId = ctx.runId || `journey-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const principal = ctx.principal ?? ctx.actor;
-    return journeys.run(
+    const played = await journeys.run(
       { app: cfg.app, mode: cfg.mode, ...(cfg.journey ? { journey: cfg.journey } : {}), ...(cfg.journeys?.length ? { journeys: cfg.journeys } : {}), ...(cfg.version ? { version: cfg.version } : {}), ...(path ? { path } : {}) },
       {
         runId,
@@ -49,5 +53,7 @@ export default defineStep({
         ...(principal ? { principal } : {}),
       },
     );
+    const one = cfg.journey && played.results.length === 1 ? played.results[0]! : undefined;
+    return one ? { ...played, ...journeyCheckResult(one) } : played;
   },
 });

@@ -29,6 +29,8 @@ const input = z.object({
   onGroupSubmit: z.record(z.string(), z.any()).nullable().optional(),
   check: z.record(z.string(), z.any()).nullable().optional(),
   owner: z.string().min(1).nullable().optional(),
+  keep: z.boolean().optional(),
+  payPer: z.enum(["file", "answer"]).nullable().optional(),
 });
 
 /** Every field a type takes (`TaskTypeInput`) is one this step takes too: a

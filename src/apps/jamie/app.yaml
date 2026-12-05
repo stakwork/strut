@@ -25,6 +25,7 @@ grants:
     - job/updates
     - job/verify
     - job/evidence
+    - app/claims
     - proposal/get
     - proposal/decide
     - sheets/get-values

@@ -56,7 +56,7 @@ import { taskRoutes } from "./tasks/routes.js";
 import { sphinxCapability, type SphinxDaemon } from "./payments/sphinx-dm.js";
 import { payoutLine, welcomeWorker } from "./steps/lib/support/_shared.js";
 import { dirTestFiles, memoryTestFiles, testFilesRoot } from "./tasks/test-files.js";
-import { saveAnswerAttachments } from "./tasks/answer-files.js";
+import { removeAnswerFiles, saveAnswerAttachments } from "./tasks/answer-files.js";
 import { standingTask } from "./tasks/standing.js";
 import { roundItems, roundProblem } from "./tasks/round.js";
 import { graderProblem, stepGrader } from "./tasks/grade-step.js";
@@ -250,7 +250,7 @@ import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
-import { createJourneys } from "./journeys/runner.js";
+import { createJourneys, type JourneyClaimsDeps, type JourneysCapability } from "./journeys/runner.js";
 import { seedJourneyWorkflows } from "./journeys/seed.js";
 import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
@@ -2120,6 +2120,23 @@ export async function createStrut<TServices = unknown>(
       if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
       return saveAnswerAttachments(artifacts, t.runId, t.id, files);
     },
+    // Kept tasks (docs/tasks.md "Kept tasks"): a file a worker took off, or
+    // one written and then not listed, leaves the task's folder; a task
+    // started from a handed-in one gets copies of its files, in order.
+    removeAttachments: async (t, paths) => {
+      if (!artifacts) return;
+      await removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths);
+    },
+    copyAttachments: async (from, to, files) => {
+      if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
+      const out: RunAttachment[] = [];
+      // One at a time: a book's pages never all in memory at once.
+      for (const f of files) {
+        const bytes = await artifacts.read(from.runId, f.path);
+        out.push(...(await saveAnswerAttachments(artifacts, to.runId, to.id, [{ name: f.name, mediaType: f.mediaType, bytes: Buffer.from(bytes) }])));
+      }
+      return out;
+    },
     graderProblem: graderProblem(() => registry),
     grade: stepGrader({ registry: () => registry, services: () => services as Record<string, unknown> }),
     ...(opts.tasks?.principal ? { principal: opts.tasks.principal } : {}),
@@ -2597,6 +2614,15 @@ export async function createStrut<TServices = unknown>(
   // app's own chat (src/apps/grants.ts): read by the publish and by the run
   // doors below (`openFlow`), on every backend under dataDir.
   const appGrants = fileAppGrants(dataDir);
+  /** An app's journeys being recorded as its claims (plans/journey-claims.md),
+   *  detached: at boot and after each publish. `close` waits for them, so no
+   *  claim is still being written once it returns. */
+  const journeysRecording = new Set<Promise<unknown>>();
+  const recordingJourneys = (p: Promise<unknown> | undefined): void => {
+    if (!p) return;
+    const tracked: Promise<unknown> = p.finally(() => journeysRecording.delete(tracked));
+    journeysRecording.add(tracked);
+  };
   const apps: AppsCapability =
     ((services as Record<string, unknown>)["apps"] as AppsCapability | undefined) ??
     createApps({
@@ -2615,6 +2641,17 @@ export async function createStrut<TServices = unknown>(
       appDb,
       // A package's Workers app takes strut/workers' tables first (below).
       beforeMigrate: (name, manifest, o) => takeWorkersPlace(name, manifest, o),
+      // Its journeys are its claims (plans/journey-claims.md): recorded from
+      // the version now live. Not awaited; a failure is a warning.
+      afterPublish: (name) => {
+        const journeys = (services as Record<string, unknown>)["journeys"] as JourneysCapability | undefined;
+        recordingJourneys(
+          journeys?.record?.([name]).then(
+            (out) => out.forEach((o) => o.error && console.warn(`[claims] ${name}'s journeys: ${o.error}`)),
+            (err) => console.warn(`[claims] ${name}'s journeys were not recorded as its claims:`, err),
+          ),
+        );
+      },
       manifests: appVersions,
       // Whether an app's package is opened here as a repository: what
       // `origin` says of it (the repos are built further down).
@@ -2629,8 +2666,12 @@ export async function createStrut<TServices = unknown>(
     });
   (services as Record<string, unknown>)["apps"] = apps;
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
-  // app's journeys on a throwaway copy of this server, in its browser.
+  // app's journeys on a throwaway copy of this server, in its browser. On a
+  // graph they are the app's claims (plans/journey-claims.md): the claims
+  // layer is built below and handed over through `journeyClaims`.
+  let journeyClaims: JourneyClaimsDeps | null = null;
   (services as Record<string, unknown>)["journeys"] ??= createJourneys({
+    claims: () => journeyClaims,
     source: {
       workspace,
       apps,
@@ -3026,6 +3067,29 @@ export async function createStrut<TServices = unknown>(
         isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
       })
     : null;
+  // An app's journeys are its claims (plans/journey-claims.md): recorded
+  // from each app's live version, here once a boot (the seeds are in) and
+  // after each publish, and played as their checks by `app/verify`. Not
+  // awaited: nothing at boot waits on an app's claims.
+  if (claimsAuthoring && verifier) {
+    journeyClaims = {
+      reconcile: (apps) => claimsAuthoring.reconcileAppClaims(apps),
+      verify: (app, o) => verifier.verifyApp(app, o),
+      ledger: (app) => verifier.appLedger(app),
+    };
+    const journeys = (services as Record<string, unknown>)["journeys"] as JourneysCapability | undefined;
+    recordingJourneys(
+      journeys?.record?.().then(
+        (out) => {
+          for (const o of out) {
+            if (o.error) console.warn(`[claims] ${o.name}'s journeys: ${o.error}`);
+            else if (o.added || o.retired) console.log(`[claims] ${o.name}: ${o.added} journey claim(s) recorded, ${o.retired ?? 0} retired`);
+          }
+        },
+        (err) => console.warn(`[claims] recording the apps' journeys as their claims failed:`, err),
+      ),
+    );
+  }
   // The WORK record (src/work.ts, plans/concept-evals.md): every run another
   // run caused is noted under its cause as it starts, so the verify pass
   // finds every run of a work and judges the Concepts it opened once all of
@@ -12700,6 +12764,11 @@ export async function createStrut<TServices = unknown>(
   }
 
   async function close(): Promise<void> {
+    // The verify passes in flight finish while every store is still open, and
+    // none starts after: no Evidence is written once close returns. So do
+    // the apps' journeys being recorded as their claims.
+    await verifier?.close();
+    while (journeysRecording.size) await Promise.allSettled([...journeysRecording]);
     parking.close();
     await serveBooted;
     await served?.close();

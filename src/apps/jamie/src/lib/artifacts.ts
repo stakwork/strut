@@ -28,6 +28,8 @@ export type ArtifactPlace =
   | { show: "sheet"; spreadsheet: string }
   /** A captcha a person answers (src/browser/captcha.ts's manifest). */
   | { show: "captcha"; job: string; path: string; run?: FileRun }
+  /** An app's claims, its journeys (plans/journey-claims.md): drawn by AppClaims. */
+  | { show: "claims"; app: string }
   /** The host opens it: a strut deep link, or a link out. */
   | { show: "link"; href: string; external: boolean; what: string }
   | { show: "missing"; text: string };
@@ -112,7 +114,7 @@ export function cardWord(ref: Pick<ArtifactRef, "kind" | "label">, path = ""): s
 
 const KIND_WORDS: Record<string, string> = {
   markdown: "", text: "", html: "page", image: "image", video: "video", audio: "audio", pdf: "PDF",
-  walkthrough: "recording", table: "table", sheet: "sheet", docx: "document", redline: "redline",
+  walkthrough: "recording", table: "table", sheet: "sheet", docx: "document", redline: "redline", claims: "tests",
   code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request",
 };
 
@@ -152,6 +154,7 @@ export function placeArtifact(
   ref: ArtifactRef,
   runs: { byJob: ReadonlyMap<string, FileRun>; byRun: ReadonlyMap<string, FileRun> },
 ): ArtifactPlace {
+  if (ref.kind === "claims" && ref.app?.name) return { show: "claims", app: ref.app.name };
   if (ref.kind === "app" || ref.app) {
     const key = appKey(ref);
     return key ? { show: "link", href: appLink(key), external: false, what: "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };

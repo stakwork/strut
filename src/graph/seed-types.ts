@@ -184,9 +184,9 @@ export interface SeedEdgeDef {
 }
 
 /** Every (source, edge, target) the claim layer and the Concept tree
- *  write: a claim is about a workflow, a step, a job or a Concept; its
- *  evidence about the version, the run or the Concept it observed, with the
- *  run or version as its source; checks test claims; claims and checks
+ *  write: a claim is about a workflow, a step, a job, a Concept or an app;
+ *  its evidence about the version, the run or the Concept it observed, with
+ *  the run or version as its source; checks test claims; claims and checks
  *  supersede their own kind. */
 export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "ABOUT", source: CLAIM_TYPE, target: "StrutWorkflow" },
@@ -198,7 +198,12 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   // page; its evidence is about the Concept, at the version the run read
   // (claims.ts, concept-version.ts).
   { edge: "ABOUT", source: CLAIM_TYPE, target: CONCEPT_TYPE },
+  // An app's claims are its journeys (plans/journey-claims.md): the claim
+  // hangs off the app, its evidence is about the version played, and that
+  // version is its source too (nothing RAN the app).
+  { edge: "ABOUT", source: CLAIM_TYPE, target: "StrutApp" },
   { edge: "ABOUT", source: EVIDENCE_TYPE, target: CONCEPT_TYPE },
+  { edge: "ABOUT", source: EVIDENCE_TYPE, target: "StrutAppVersion" },
   { edge: "ABOUT", source: EVIDENCE_TYPE, target: "StrutWorkflowVersion" },
   { edge: "ABOUT", source: EVIDENCE_TYPE, target: "StrutStepVersion" },
   { edge: "ABOUT", source: EVIDENCE_TYPE, target: "StrutRun" },
@@ -211,6 +216,7 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_SOURCE", source: EVIDENCE_TYPE, target: "StrutRun" },
   { edge: "HAS_SOURCE", source: EVIDENCE_TYPE, target: "StrutWorkflowVersion" },
   { edge: "HAS_SOURCE", source: EVIDENCE_TYPE, target: "StrutStepVersion" },
+  { edge: "HAS_SOURCE", source: EVIDENCE_TYPE, target: "StrutAppVersion" },
   { edge: "SUPERSEDES", source: CLAIM_TYPE, target: CLAIM_TYPE },
   { edge: "SUPERSEDES", source: CHECK_TYPE, target: CHECK_TYPE },
   { edge: "CHILD_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },

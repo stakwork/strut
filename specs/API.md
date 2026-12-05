@@ -717,6 +717,33 @@ into the checkout in the form its seeder or install reads and reloads it
 from there; its result is `{ checkout, dir, written, removed, reloaded,
 next }`.
 
+### 5.8 An app's claims (`src/journeys/claims.ts`; `plans/journey-claims.md`)
+
+An app's claims are its JOURNEYS: one per file of its live version's
+`journeys/`, the file's `claim:` its text, its one check `app/journey {
+app, journey, version: "{{ input.version }}", mode: "{{ input.mode }}" }`
+(policy `manual`), the speaker the app's publisher. They are recorded at
+boot, after each publish and before each play; a journey whose file is
+gone, or whose `claim:` or name changed, retires its claim. No door
+writes one: `GET /claims?kind=app&name=<app>` reads them (`ClaimListing`),
+and the writes in this section do not take the kind.
+
+A play is evidence ABOUT the app version it played (`StrutAppVersion`)
+and sourced to it, with `source.context: { path: "app:<name>#<n>", mode,
+job?, checkVersion, checkRun? }` — the n-th play of that version, so the
+newest decides — and the walkthrough as its locator (`latest.locator: {
+url, file }`). Status, on the live version: `supported`, `refuted`,
+`stale` (the newest play was of an earlier version), `unknown`. A play
+that never reached the app (the throwaway strut or browser did not
+start, the live-data guard, free mode with no recorded answer) writes
+nothing: the check returns `{ notEvaluated }`.
+
+Played by `app/verify` (the `journeys` workflow), read by `app/claims`
+(§ steps). Each answers a journey's claim as a row: `{ journey, claim,
+id?, status, verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }`.
+A deliverable `{ kind: "claims", app }` hands an app's claims over (strut's
+own app draws them).
+
 ## 6. Control a run
 
 ### 6.1 Live: cancel, pause, resume
@@ -3261,7 +3288,7 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/stats { type? }` | `GET /tasks/stats` | `TaskStats` |
 | `staff/numbers { type?, days? }` | `GET /tasks/numbers` | `{ types: TypeNumbers[] }` |
 | `staff/types` | `GET /tasks/types` | `{ types, tasks? }`, each type with `share: { public, link?, peelLink?, qrSvg? }` — whether its `app` is in the public view and, when it is, its share links (`publicAppLinks`, §17) and `peelLink` as a QR code (an SVG string); `tasks` the same for Tasks (`strut/tasks`), the page every invite opens; neither when the public view door has no share read (a host's own) |
-| `staff/save-type { name, title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, starter?, retake?, pick?, paySats?, payUnit?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check? }` | `PUT /tasks/types/:name` | `{ type }` |
+| `staff/save-type { name, title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, starter?, retake?, pick?, paySats?, payUnit?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check?, keep?, payPer? }` | `PUT /tasks/types/:name` | `{ type }` |
 | `staff/delete-type { name }` | `DELETE /tasks/types/:name` | `{ name, revoked }` |
 | `staff/round-items { type }` | `GET /tasks/types/:name/round` | `{ type, workflow, input?, items, last? }` |
 | `staff/send-round { type, input? }` | `POST /tasks/types/:name/round` | `{ runId, workflow }` |
@@ -6663,13 +6690,14 @@ call alone: no other step, workflow, agent tool or proposal finds them on
 
 | Step | Config | Answers |
 | --- | --- | --- |
-| `task/next` | `{ type?, wait?, invite?, task? }` | `{ lease, type, show, files, expires, answer, payMsat, payOn?, attachments? }` or `{ none: true }`: `payOn: "ok"` when the answer earns `payMsat` only once a verdict says ok. `task`: the one task the worker picked ("Picking a task" below) |
+| `task/next` | `{ type?, wait?, invite?, task?, from? }` | `{ lease, type, show, files, expires, answer, payMsat, payOn?, attachments? }` or `{ none: true }`: `payOn: "ok"` when the answer earns `payMsat` only once a verdict says ok. `task`: the one task the worker picked ("Picking a task" below). A kept type's task adds `kept: true`, `saved: { answer?, files }`, `payPer?` and `from?`; `from` starts one from a handed-in task that was sent back ("Kept tasks" below) |
+| `task/save` | `{ lease, answer?, add?, remove? }` | `{ ok: true, answer?, files: [{ name, mediaType, size, path }] }`: a kept task saved as the worker goes, answered as it now stands ("Kept tasks" below) |
 | `task/list` | `{ type? }` | `{ tasks: [{ task, type, show, payMsat }], more? }`: the open tasks the worker may pick from, of the app's types saved `pick` ("Picking a task" below) |
-| `task/submit` | `{ lease, answer, attachments? }` | `{ ok: true }` |
+| `task/submit` | `{ lease, answer?, attachments? }` | `{ ok: true }`. `answer` may be left out only on a kept task, whose saved answer is then the one handed in |
 | `task/skip` | `{ lease, reason?, all? }` | `{ ok: true }` |
 | `task/file` | `{ lease, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }` (`truncated: true` past 10 MB), as `run/files` answers |
 | `task/me` | `{ all?, invite? }` | `{ actor, status, types: [{ name, title?, app, payMsat, qualifying, standing, waiting }], holding?: { type, expires, lease }, balance: { heldMsat, withdrawableMsat, totalMsat, nextReleaseAt? }, pendingMsat?, payout: { on, why?, minMsat, dayLeftMsat, maxMsat, out? }, rate?: { perBtc, at, source }, xp?: { sats, level, fromSats, toSats? } }`: `xp`, their XP and level (plans/worker-progress.md, src/tasks/levels.ts) — everything they ever earned here in whole sats, accepted less taken back, which withdrawing never lowers; Level 1 at 1k sats, 2 at 2.5k, 3 at 5k, then from 10k at Level 4 round steps (12k, 15k, 20k, 25k, 30k, 40k, 50k, 60k, 80k) and ten times as much every ten levels (1 BTC at Level 44), the last level, 118, at 21M BTC; `toSats` absent at the top; absent with no ledger; `rate`, the exchange rate this server trusts (`GET /rate`'s, src/payments/rate.ts), units of each currency per bitcoin by ISO 4217 code (`perBtc.USD`, `perBtc.EUR`, …), for a page to show fiat beside sats — sats are what is paid; absent when no rate can be read (waited on at most 1.5 s; the kit's `fiatOfMsat(msat, rate, "EUR")`); `pendingMsat`, what their answers on types that pay on ok will earn once OK'd (not in `balance`; absent when nothing waits) |
-| `task/history` | `{ all?, group?, groups? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at, byRun? } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it); `review.byRun` when the task's own run gave the verdict (`task/reply`'s `verdict`), its reply then the message to the worker ("A run's reply", §22) |
+| `task/history` | `{ all?, group?, groups?, kept?, lease? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at, byRun? }, kept?: { count, first?, answer?, from?, files? } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it); `review.byRun` when the task's own run gave the verdict (`task/reply`'s `verdict`), its reply then the message to the worker ("A run's reply", §22) |
 | `task/group-submit` | `{ type, group, status?, why? }` | their own `TaskGroup` (no `workers`, no `statusBy`): the group moved to `submitted` (the default) or back to `open`; `404 unknown_group` unless they answered in it, `409 group_done` for a done group ("A group" in "A run's reply", §22) |
 | `task/withdraw` | `{ msat }` | `{ state, key, msat, feeMsat, maxFeeMsat, error? }` ("Withdraw" below) |
 
@@ -6796,7 +6824,7 @@ server whose task store is its host's (which answers none of them).
 | Route | |
 | --- | --- |
 | `GET /tasks/types` | `{ types: TaskType[] }` |
-| `PUT /tasks/types/:name` | `{ title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, starter?, retake?, pick?, paySats?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check? }` → `{ type: TaskType }`: the whole type — what is left out is the default (no title, 600 s, 72 h, enabled, open, unpaid, no hold, paid as answered, no tests, no copies, no files, not standing, no round, no check), but `starter`, `retake` and `pick`, which keep what the type had (a page that does not know them never clears them; `false` turns one off). `retake: true` lets a worker be handed a task of the type again ("Taking a task again" below). `pick: true` lets its workers read its open tasks and take the one they choose ("Picking a task" below); `400 bad_request` on a type with `tests`. `payOn` is `"answer"` (the default, never stored), `"ok"` or `null`: `"ok"` pays an answer only once a verdict says ok ("Pay" below; `400 bad_request` otherwise). `check` is `{ step, config? }` or `null`: a sealed step run on each answer before it is accepted ("A check before an answer is accepted" below) — `400 bad_request` for `"equal"` or another shape, `400 bad_grader` naming why when the step is not here or not sealed. `title` is what workers call it, in their language and any words (plans/i18n.md), at most 80 characters, trimmed; empty or `null` is none, and workers read the name (`400 bad_request` past 80 or not a string). `standing` is `{ workflow }` or `null` ("Standing task types" below): `400 bad_request` naming why when the workflow cannot be one. `round` is `{ workflow }` or `null`: a ROUND type, whose tasks that workflow's runs make, one for each item — `400 bad_request` when the workflow is not here or has no `human` step of this type (at any depth: a `foreach`'s body counts; a task named by a template is read with the input defaults and params), and when the type is standing too. `attachments` is the files an answer carries, `{ max, min, types }` over the defaults `{ max: 1, min: 0, types: ["image/*", "application/pdf"] }` (`max` 1 to 10, `min` 0 to `max`, `types` media types, `image/*` a family; `400` otherwise), or `null` for none ("Files from a worker" below). Whether a PAID open type qualifies newcomers on tests is the admin's: nothing is refused for want of them ("Open task types"). A NEW invite-only type is granted to the admin saving it (the request's actor, no qualifying), so they can try it at once |
+| `PUT /tasks/types/:name` | `{ title?, app, answer, leaseSeconds?, withinHours?, enabled?, open?, starter?, retake?, pick?, paySats?, holdHours?, payOn?, limits?, tests?, copies?, attachments?, standing?, round?, check?, keep?, payPer? }` → `{ type: TaskType }`: the whole type — what is left out is the default (no title, 600 s, 72 h, enabled, open, unpaid, no hold, paid as answered, no tests, no copies, no files, not standing, no round, no check), but `starter`, `retake`, `pick`, `keep` and `payPer`, which keep what the type had (a page that does not know them never clears them; `false` turns one off, `payPer: "answer"` the last). `retake: true` lets a worker be handed a task of the type again ("Taking a task again" below). `keep: true` makes a standing type's task one a worker keeps open and saves to, and `payPer: "file"` pays for each file of its answer ("Kept tasks" below). `pick: true` lets its workers read its open tasks and take the one they choose ("Picking a task" below); `400 bad_request` on a type with `tests`. `payOn` is `"answer"` (the default, never stored), `"ok"` or `null`: `"ok"` pays an answer only once a verdict says ok ("Pay" below; `400 bad_request` otherwise). `check` is `{ step, config? }` or `null`: a sealed step run on each answer before it is accepted ("A check before an answer is accepted" below) — `400 bad_request` for `"equal"` or another shape, `400 bad_grader` naming why when the step is not here or not sealed. `title` is what workers call it, in their language and any words (plans/i18n.md), at most 80 characters, trimmed; empty or `null` is none, and workers read the name (`400 bad_request` past 80 or not a string). `standing` is `{ workflow }` or `null` ("Standing task types" below): `400 bad_request` naming why when the workflow cannot be one. `round` is `{ workflow }` or `null`: a ROUND type, whose tasks that workflow's runs make, one for each item — `400 bad_request` when the workflow is not here or has no `human` step of this type (at any depth: a `foreach`'s body counts; a task named by a template is read with the input defaults and params), and when the type is standing too. `attachments` is the files an answer carries, `{ max, min, types }` over the defaults `{ max: 1, min: 0, types: ["image/*", "application/pdf"] }` (`max` 1 to 10, `min` 0 to `max`, `types` media types, `image/*` a family; `400` otherwise), or `null` for none ("Files from a worker" below). Whether a PAID open type qualifies newcomers on tests is the admin's: nothing is refused for want of them ("Open task types"). A NEW invite-only type is granted to the admin saving it (the request's actor, no qualifying), so they can try it at once |
 | `GET /tasks/workflows?type=` | The type editor's "When there is work" picker: `{ type, workflows: [{ name, standing }] }`, the workflows (not sealed) with a `human` step of that type at any depth — each can be its round workflow — and `standing` true for those whose FIRST step is that step (its standing workflow), by name. `400` without `type` |
 | `GET /tasks/types/:name/round` | A round type's round (src/tasks/round.ts): `{ type, workflow, input?, items: [{ label, value }], last?: { runId, at, tasks } }` — the items are the workflow's first `json` input whose default is a list (`input`, its name), each labelled by its text and number fields joined ("Bean There – 412 Main St"); none when it has no such list. `last`: the newest round — the run of the type's newest task, when it was made, and how many tasks that run made. `400` for a type with no `round` |
 | `POST /tasks/types/:name/round { input? }` | Send a round: the type's round workflow launched as the caller (as `POST /workflows/:name/run` launches), with `input` — the items to send under the input's name — or with none, its defaults sending every item → `{ runId, workflow }`. `400` for an input that is not an object or does not fit the workflow, while draining, or with the workflow off |
@@ -7052,6 +7080,79 @@ with `standing: { workflow }` has work whenever a worker asks.
   it fails; the server logs it once).
 - **`withinHours` and `copies` do not apply**: a standing task lives as long
   as its lease, and each answer is its own task.
+
+### Kept tasks (`keep`)
+
+For work a person does over hours or days and comes back to: a document
+scanned a page at a time. A task is otherwise answered in one go, inside its
+lease, and a worker holds one at a time. A STANDING type saved `keep: true`
+lifts both: the whole piece of work is ONE task, saved to as the worker
+goes, and handed in once.
+
+- **No time limit, any number at once.** `task/next { type }` makes a kept
+  task and its lease, whatever else the worker holds: `expires` is the last
+  instant a date holds (8,640,000,000,000,000 ms), the sweep never closes
+  it, and it is never the task "in hand" (`task/me`'s `holding`,
+  `lease_held`). The type must be named: an ask for the next of anything
+  never makes one. The one a worker opened and put nothing in comes back in
+  place of a second, so a page that asks twice makes one task. The type's
+  `limits` hold as for any task handed out; suspending, banning or revoking
+  a worker closes theirs, as it does any lease.
+- **`task/save { lease, answer?, add?, remove? }`** changes what is saved,
+  in one guarded write, and answers the task as it now stands, `{ ok,
+  answer?, files }`. `add` is files in `task/submit`'s shape with an
+  optional `at` — `[{ name, mediaType?, data, at? }]`, at most 10 a call,
+  5 MB an image, 15 MB together, of the types the type's `attachments`
+  rule takes — each put at `at` (0 first) or at the end; `remove` takes
+  files off by `path` and deletes them; `answer` replaces the saved answer
+  (any JSON object of at most 256 KB: the answer schema is held to at the
+  hand-in). Removals first, so a page retaken is one call: `{ remove:
+  [old], add: [{ …, at }] }`. A file the task already holds, by its name
+  and its bytes (each file keeps the start of its SHA-256), is not added
+  twice, so a save sent again does nothing; the same bytes under another
+  name are another file. Refused `bad_answer` past the rule's `max`, `bad_request`
+  on a task of a type that is not kept, and as any call on a lease
+  (`no_lease`, `lease_closed`, `wrong_app`, `not_active`).
+- **Reading it back.** `task/next`'s `saved`, `task/save`'s answer, and
+  `task/history { lease }` give the files in order; `task/file { lease,
+  path }` reads one, through the worker's own kept lease, in progress and
+  after it is handed in. `task/history { kept: true }` lists their kept
+  tasks, in progress (`status: "open"`) and handed in, newest first, at
+  most 200, each with `kept: { count, first?, answer?, from? }`; `files`
+  only with `lease`.
+- **`task/submit { lease, answer? }`** hands it in, once: the answer given,
+  else the one saved, held to the answer schema; the files saved (any sent
+  with it are added last), held to the rule's `min`. It settles as a
+  standing task does: its workflow is launched under the task's run id and
+  its `human` step returns the answer with `attachments`, every file in
+  order. A kept type has no `check`: its workflow reads the files and
+  answers with `task/reply { verdict }`.
+- **`task/skip { lease }`** lets one in progress go: the task closes
+  (`expired`, no run) and its files are deleted.
+- **Sent back.** A handed-in answer never changes. One marked `rejected`
+  (staff's review, or the run's reply) is fixed in a NEW task:
+  `task/next { from: <its lease> }` makes a kept task holding its answer
+  and copies of its files, in its own run (`from` on the task and on its
+  history item). One fix at a time: the fix already started comes back
+  while it is in progress, `lease_closed` once that was handed in;
+  `bad_request` for an answer that was not sent back, `no_lease` for a
+  lease that is not the worker's own handed-in kept one.
+- **Pay by the file.** `payPer: "file"` makes `paySats` what each file of
+  the answer earns: the lease's stamp is the rate when the task was started
+  (`task/next`'s `payMsat`, with `payPer: "file"`), and the hand-in writes
+  the stamp times the files it holds. Everything after is as for any
+  answer (`payOn`, `holdHours`, a rejection). The save refuses a rate that
+  would pass 1,000,000 sats at the rule's `max`.
+- **The type**: `keep` only with `standing`, never with `tests`, `copies`,
+  `check` or `pick` (`400 bad_request`); its `attachments.max` may be up to
+  5,000 (10 for any other type); `payPer: "file"` only with `keep` and an
+  `attachments` rule. A save that leaves `keep` or `payPer` out keeps what
+  the type had. A type with tasks in progress cannot be deleted (`in_use`):
+  turn it off.
+
+The kit: `useKept(type)` — `{ items, start({ from? }), save(lease, { answer?,
+add?, remove? }), submit(lease, answer?), discard(lease) }` — and
+`useKeptTask(lease)`, one task with every file.
 
 ### Pay (`plans/human-steps.md` §8.1)
 
