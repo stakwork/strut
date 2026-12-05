@@ -9454,8 +9454,9 @@ export async function createStrut<TServices = unknown>(
       // Once who pays is known: an automation's turn is its owner's. On
       // record before the run starts.
       let effort: string | undefined;
+      let agent: string | undefined;
       if (conversation) {
-        effort = await conversations
+        ({ reasoning: effort, agent } = await conversations
           .launched(conversation, {
             runId,
             workflow: flow.name,
@@ -9465,11 +9466,12 @@ export async function createStrut<TServices = unknown>(
             prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
             reasoning: body.params?.["reasoning"],
+            agent: (body.input as Record<string, unknown> | undefined)?.["agent"],
           })
-          .catch((err) => {
+          .catch((err): { reasoning?: string; agent?: string } => {
             console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err);
-            return undefined;
-          });
+            return {};
+          }));
       } else {
         // A job run of a conversation: one its turn started
         // (`startedBy.session`), or a job turn that wakes it (`conversation`).
@@ -9480,6 +9482,11 @@ export async function createStrut<TServices = unknown>(
       // its first turn: every run of it with a `reasoning` knob runs at it,
       // whatever its launch sends — the lock is the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
+      // Its CODING AGENT (`ConversationRecord.agent`), chosen by its first
+      // turn: every later turn and wake runs on it, since another agent
+      // cannot continue the agent's own thread.
+      const takesAgent = (flow.input as { shape?: Record<string, unknown> }).shape?.["agent"] !== undefined;
+      const input = agent && takesAgent ? { ...(body.input as Record<string, unknown> | undefined), agent } : (body.input ?? {});
       // Container mode: a conversation's turn reads the jobs it started
       // with the agent's own tools too, from folders its sandbox mounts
       // read-only (plans/agent-containers.md §2.3).
@@ -9487,7 +9494,7 @@ export async function createStrut<TServices = unknown>(
         conversation && (bag as { sandboxFor?: SandboxFor }).sandboxFor
           ? (await conversations.record(conversation).catch(() => null))?.jobs
           : undefined;
-      return runWorkflow(flow, body.input ?? {}, registry, {
+      return runWorkflow(flow, input, registry, {
         runId,
         store,
         workspace,

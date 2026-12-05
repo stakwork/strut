@@ -950,7 +950,12 @@ built and stays unused by strut.
     (OpenAI, Google, xAI). Only Anthropic's are checked above, and
     another's may be stricter. The grant path isn't affected.
 18. Who names the agent for a turn (§9.1): the launch alone, as today, or
-    also a default a person sets for themselves?
+    also a default a person sets for themselves? *Built (2026-12-05)*: the
+    person, per conversation. Jamie's composer lists the coding agents
+    beside the models (`acp/agents`) and remembers the pick; a
+    conversation keeps its first turn's agent (`ConversationRecord.agent`).
+    No server-wide default: switching agents is a new conversation, never
+    a restart.
 19. `secretsEnv` on a turn an ACP agent runs (§9.1): not passed, as
     proposed, since strut can't mask what the agent's own shell prints
     before its model reads it? The agent can still use a secret through

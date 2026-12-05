@@ -4,7 +4,7 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { ConversationListItem, ModelCatalog, TurnDetails } from "./types";
+import type { ConversationListItem, ModelCatalog, TurnDetails, AgentList } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
@@ -231,11 +231,46 @@ export function insertSlash(text: string, trigger: SlashTrigger, name: string): 
 // ── the composer's model picker ────────────────────────────────────────────
 
 /** The picker's choices: "Default" (`""`: no `params.model`, so the turn
- *  runs on the deployment's default), then each model `llm/models` says
- *  people may pick — the deployment's own list, when it has one. */
-export function modelChoices(catalog: ModelCatalog | undefined): Array<{ value: string; name: string }> {
+ *  runs on the deployment's default), then each coding agent `acp/agents`
+ *  says can start here (`agent:<name>`, unless `modelsOnly`), then each
+ *  model `llm/models` says people may pick — the deployment's own list,
+ *  when it has one. */
+export function modelChoices(catalog: ModelCatalog | undefined, agents?: AgentList, modelsOnly = false): Array<{ value: string; name: string }> {
   const listed = (catalog?.models ?? []).filter((m) => m.available);
-  return [{ value: "", name: "Default" }, ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name }))];
+  const coding = modelsOnly ? [] : (agents?.agents ?? []).filter((a) => a.available);
+  return [
+    { value: "", name: "Default" },
+    ...coding.map((a) => ({ value: agentPick(a.name), name: a.title })),
+    ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name })),
+  ];
+}
+
+/** A coding agent's pick, kept beside the models' (`agent:<name>`). */
+export const agentPick = (name: string): string => `agent:${name}`;
+
+/** The coding agent a pick names, or `""` for a model's pick or Default. */
+export function pickedAgent(pick: string): string {
+  return pick.startsWith("agent:") ? pick.slice("agent:".length) : "";
+}
+
+/** What a turn the composer sends goes with, from the remembered pick:
+ *  - before a conversation's first message (`started` null): the pick while
+ *    it is still listed, else Default; and Default only when the
+ *    deployment's default model can run here, else the first coding agent
+ *    that can start (a server with no model key runs on the person's own);
+ *  - after, nothing for a conversation on an agent (strut holds every turn
+ *    of it to that one), and only a model for one that is not: another
+ *    agent could not continue its thread.
+ *  Until the lists are read, the pick stands. */
+export function turnPick(pick: string, started: { agent?: string } | null, catalog: ModelCatalog | undefined, agents: AgentList | undefined): string {
+  if (started) return started.agent ? "" : pickedAgent(pick) ? "" : sentModel(pick, catalog);
+  if (!catalog || !agents) return pick;
+  const agent = pickedAgent(pick);
+  const listed = agent ? agents.agents.some((a) => a.available && a.name === agent) : sentModel(pick, catalog) === pick;
+  if (pick && listed) return pick;
+  if (catalog.models.some((m) => m.available && m.name === catalog.default)) return "";
+  const first = agents.agents.find((a) => a.available);
+  return first ? agentPick(first.name) : "";
 }
 
 /** The model a turn sends: the remembered pick while `llm/models` still

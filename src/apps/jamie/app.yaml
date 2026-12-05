@@ -20,6 +20,7 @@ grants:
     - account/links
     - account/unlink
     - llm/models
+    - acp/agents
     - graph/find
     - job/get
     - job/updates

@@ -627,6 +627,17 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(one.blocks, ["text", "image", "resource_link"], "the person's screenshot, shown and linked");
   });
 
+  it("a conversation keeps its first turn's agent: a later turn that names none, or another, runs on it", async () => {
+    const first = await launch("orchestrator", { prompt: "start", session: "alice/chat-lock", agent: agent("lock.jsonl") });
+    assert.equal(first.summary.status, "success", JSON.stringify(first.summary.error));
+    const none = await launch("orchestrator", { prompt: "go on", session: "alice/chat-lock" });
+    assert.equal(none.summary.status, "success", JSON.stringify(none.summary.error));
+    const other = await launch("orchestrator", { prompt: "and now", session: "alice/chat-lock", agent: agent("other.jsonl") });
+    assert.equal(other.summary.status, "success", JSON.stringify(other.summary.error));
+    assert.deepEqual((await sent("lock.jsonl")).map((t) => t.prompt.split("\n").pop()), ["start", "go on", "and now"]);
+    await assert.rejects(readFile(join(dir, "other.jsonl")), "the other agent never started");
+  });
+
   it("a job's next turn keeps its agent: job/continue carries the agent, its mode and model, and the agent's thread goes on", async () => {
     const first = await launch("job", { prompt: "fix the bug", agent: agent("keep.jsonl"), mode: "plan", model: "m1" }, "fix-4");
     assert.equal(first.summary.status, "success", JSON.stringify(first.summary.error));
