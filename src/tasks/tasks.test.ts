@@ -1183,13 +1183,13 @@ describe("the task store in a strut", () => {
     async run(cfg, ctx?: StepContext<StrutCapabilities>) {
       const tasks = ctx!.services.tasks!;
       assert.ok(Object.isFrozen(tasks), "the capability is frozen");
-      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus"], "the human step's, task/reply's, and task/group-status's calls alone (§9.2)");
+      assert.deepEqual(Object.keys(tasks), ["ensure", "reply", "groupStatus", "runAdjust"], "the human step's, task/reply's, task/group-status's and task/adjust's calls alone (§9.2)");
       const { task, created } = await tasks.ensure({ type: cfg.type, workflow: workflowOf(ctx!), runId: ctx!.runId, path: ctx!.path, show: { hi: 1 } });
       return { id: task.id, created };
     },
   });
 
-  it("is ctx.services.tasks (ensure and reply alone), and makes <dataDir>/tasks/tasks.db only once used", async () => {
+  it("is ctx.services.tasks (the human step's call and the run's own alone), and makes <dataDir>/tasks/tasks.db only once used", async () => {
     const ws = join(dir, "ws");
     const strut = await createStrut({ workspace: new WorkspaceManager(ws), serveUi: false, scheduler: false, autoResume: false, registry: await createRegistry([ask]) });
     try {

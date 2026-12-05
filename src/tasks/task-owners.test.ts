@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createTasks, memoryTaskStores, openTaskStores, tasksPath, TaskError, type TaskErrorCode, type TasksService, type TaskTypeInput, type WorkerTask } from "./tasks.js";
 import { MemoryLedgerStore } from "../payments/ledger-memory.js";
 import { openLedger, type LedgerStore } from "../payments/ledger.js";
+import { RunController } from "../run-control.js";
 
 /**
  * Task types an OWNER pays for (plans/task-owners.md), through the service:
@@ -197,6 +198,22 @@ for (const impl of IMPLS) {
       assert.equal((await account()).freeMsat, 40 * SAT);
       await assert.rejects(rig.svc.adjust({ worker: "ann", type: TYPE, sats: 60, by: "admin" }), refused("insufficient_funds"));
       assert.equal((await rig.ledger.payeeBalance("ann", { now: rig.clock })).totalMsat, 60 * SAT);
+    });
+
+    it("a run's adjustment is charged where the task's pay is, even after the type moves to the house", async () => {
+      await owned(150, { limits: { adjustSats: 100 } });
+      const { task } = await ask();
+      await answer("ann");
+      await heldReads(0);
+      const run = new RunController("r1", "label").forUnit();
+      const pay = (sats: number, kind: string) => tasks().runAdjust!({ task: task.id, worker: "ann", sats, kind }, { control: run });
+      assert.equal((await pay(30, "time")).adjustment.owner, OWNER);
+      assert.equal((await account()).freeMsat, 20 * SAT);
+      await tasks().setType(TYPE, { app: "workers", answer: LABEL, owner: null, limits: { adjustSats: 100 } }, "admin");
+      await pay(15, "bonus");
+      assert.equal((await account()).freeMsat, 5 * SAT, "the task's payer, not the type's owner now");
+      await assert.rejects(pay(10, "start"), refused("insufficient_funds"));
+      assert.equal((await rig.ledger.payeeBalance("ann", { now: rig.clock })).totalMsat, 145 * SAT);
     });
 
     it("a type with no owner is the house's: nothing is set aside or charged", async () => {

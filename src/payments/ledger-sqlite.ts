@@ -264,6 +264,7 @@ create table if not exists adjustments (
   ref text
 ) strict;
 create index if not exists adjustments_by_type on adjustments(type, at);
+create index if not exists adjustments_by_ref on adjustments(ref, worker) where ref is not null;
 create trigger if not exists adjustments_kept_update before update on adjustments
   begin select raise(abort, 'an adjustment is never changed'); end;
 create trigger if not exists adjustments_kept_delete before delete on adjustments
@@ -523,6 +524,7 @@ export class SqliteLedgerStore implements LedgerStore {
          on conflict (day, type) do update set answers = answers + 1, msat = msat + excluded.msat`,
       ),
       adjustmentOf: p("select * from adjustments where key = ?"),
+      adjustedOnRef: p("select coalesce(sum(msat), 0) msat from adjustments where ref = ? and worker = ?"),
       insertAdjustment: p("insert into adjustments (key, worker, kind, type, msat, at, why, by_actor, ref, owner) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
       payeeAdjustment: p(
         `insert into payees (worker, accepted, answers, first_at, last_at) values (?1, ?2, 0, ?3, ?3)
@@ -1024,11 +1026,15 @@ export class SqliteLedgerStore implements LedgerStore {
     return { owedMsat, heldMsat, withdrawableMsat: owedMsat - heldMsat, payees: Number(r.payees ?? 0) };
   }
 
-  async adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }> {
+  async adjust(input: Adjustment, o: { capMsat?: number } = {}): Promise<{ row: Adjustment; existing: boolean }> {
     const x = adjustmentOf(input);
     return this.tx(() => {
       const known = this.s.adjustmentOf.get(x.key) as Row | undefined;
       if (known) return { row: adjustmentRow(known), existing: true };
+      if (o.capMsat !== undefined) {
+        const given = x.ref === undefined ? 0 : Number((this.s.adjustedOnRef.get(x.ref, x.worker) as Row).msat);
+        if (given + x.msat > o.capMsat) throw new LedgerError("over_cap", `${x.worker} was given ${given / 1000} sats on ${x.ref ?? "this"} already; ${x.msat / 1000} more passes the cap of ${o.capMsat / 1000}`);
+      }
       if (x.owner !== undefined) {
         // The owner pays an adjustment from what is free, or it is not given.
         const a = accountOf(accountFields(this.accountRow(x.owner)));

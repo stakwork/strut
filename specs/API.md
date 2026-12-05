@@ -6658,7 +6658,7 @@ kept as a run (`worker: true` on the step's definition). The app must name
 the step in `grants.steps`. The worker's calls of the task store reach that
 call alone: no other step, workflow, agent tool or proposal finds them on
 `ctx.services.tasks`, which carries the `human` step's `ensure` and
-`task/reply`'s `reply` and `task/group-status`'s `groupStatus` alone, each held to the run that calls it
+`task/reply`'s `reply`, `task/group-status`'s `groupStatus` and `task/adjust`'s `runAdjust` alone, each held to the run that calls it
 (`plans/human-steps.md` §9.2); the staff's calls are the routes below.
 
 | Step | Config | Answers |
@@ -6834,7 +6834,7 @@ server whose task store is its host's (which answers none of them).
   "paySats": 21,                    // what an answer earns, sats to the msat; absent: unpaid
   "holdHours": 0,                   // how long an earning waits before it can be withdrawn; 0 (the default): at once
   // "payOn": "ok"                  — an answer earns only once a verdict says ok (staff's, or the run's task/reply); absent: as answered
-  "limits": { "budgetSats": 60000, "perWorkerDay": 540 }, // checked whenever a task is handed out: the most it pays in all, the most tasks one worker takes a UTC day; absent: none (limit_reached when one is hit)
+  "limits": { "budgetSats": 60000, "perWorkerDay": 540, "adjustSats": 500 }, // budgetSats and perWorkerDay checked whenever a task is handed out: the most it pays in all, the most tasks one worker takes a UTC day; adjustSats: the most a run pays one worker of one task in adjustments (task/adjust); absent: none (limit_reached when one is hit)
   "tests": {                        // absent: no tests (see "Tests, grading and standing")
     "rate": 0.05, "newRate": 0.25, "newTasks": 50, "qualify": 10,
     "window": 20, "minGraded": 10, "threshold": 0.8, "grade": "equal", "gradeCapUsd": 0.05
@@ -7552,6 +7552,51 @@ an `image` step drew from their photo):
 - **A standing type** works the same: its run launches under the task's run
   id after the answer.
 - **Opt-in**: a workflow that never calls it shows the worker nothing new.
+
+### A run's adjustments — `task/adjust`
+
+A run can pay a worker who held its task more than the task's pay: a start
+fee, the time they spent, a bonus. The run works out the amounts (a
+package's formula: minutes from its own records, a bonus once its check
+passes); strut pays each as an ADJUSTMENT, the record staff's
+`POST /tasks/adjustments` writes:
+
+```yaml
+- id: pay-time
+  type: task/adjust
+  config:
+    task: "{{ rescue.task }}"        # the human step's task
+    worker: "{{ rescue.by }}"        # or another worker who held it
+    sats: "{{ minutes.total * 20 }}"
+    kind: time                       # "start", "time", …; "bonus" by default
+```
+
+| Step | Config | Answers |
+| --- | --- | --- |
+| `task/adjust` | `{ task, worker, sats, kind?, why? }` | `{ adjustment: { key, worker, kind, type, msat, at, why?, by, ref, owner? } }` |
+
+- **Only the run that asked**, as `task/reply`: the calling run, read off
+  its control, must be the task's (`unknown_task`); never an agent's tool.
+  The worker must have held the task — answered it, passed it on or let it
+  run out (`unknown_worker` otherwise).
+- **Each kind once per worker and task**: its key is
+  `task:<task>:<worker>:<kind>`, so a replayed step pays nothing twice, and
+  the same kind again answers the first.
+- **Capped by the type**: in all, at most its `limits.adjustSats` per worker
+  and task, checked in the ledger's transaction (`limit_reached` past it);
+  a type without `adjustSats` pays no adjustments (`refused`). A save that
+  leaves `adjustSats` out keeps it; `limits: null` or `adjustSats: null`
+  clears it.
+- **Paid at once**, never held or taken back: in the worker's balance, XP,
+  the type's spend and budget, and `numbers`' `adjustmentSats`. `by` is
+  `workflow:<name>`, `ref` `task:<task>`.
+- **Charged where the task's pay is**: the owner account it was made under
+  (`TaskRecord.payer`, from what is free, else `insufficient_funds`), else
+  this server's wallet — whoever owns the type now. Never in a run a
+  visitor paid for (`refused`): it set aside the task's pay alone.
+- **After the step returns**: a run pays from the `human` step's output
+  (`task`, `by`, `answers`) and the workers its own records name. A task
+  that expired fails the step, so its workers are not paid this way.
 
 ### Review (`plans/human-steps.md` §9.6)
 
