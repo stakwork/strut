@@ -38,8 +38,8 @@ export const FRAME_GRANTS: Readonly<Record<string, readonly string[]>> = {
   motion: ["accelerometer", "gyroscope"],
   camera: ["camera"],
   geolocation: ["geolocation"],
-  // The host's own (app-host.ts offers `strut/live-video`): the video is
-  // drawn over the frame, never in it, so the frame gets nothing.
+  // Not a frame attribute: the page joins its room itself, its document's
+  // CSP letting it connect to its declared hosts (src/apps/build.ts `cspFor`).
   "live-video": [],
   // Every app's already: accepted, and add nothing.
   fullscreen: [],

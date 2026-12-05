@@ -261,9 +261,13 @@ function publicFilesModule(list: readonly string[]): string {
  *  `connect-src data: blob:` lets `fetch` read the files the app imports
  *  (data: URLs) and the blobs the page makes, which loaders like three's need;
  *  neither scheme reaches a host, so the page still sends data nowhere but
- *  through its bridge. */
-export function cspFor(resourceDomains: readonly string[] = []): string {
+ *  through its bridge. A `live-video` app (`connectToResources`) may also
+ *  connect to its declared hosts, `https:` and `wss:`, to join a room there
+ *  (@strut/kit's `<LiveVideo />`): hosts it may already load from, and so
+ *  already send to. */
+export function cspFor(resourceDomains: readonly string[] = [], connectToResources = false): string {
   const extra = resourceDomains.length ? ` ${resourceDomains.join(" ")}` : "";
+  const connect = connectToResources ? resourceDomains.flatMap((d) => [d, d.replace(/^https:/, "wss:")]) : [];
   return [
     "default-src 'none'",
     "script-src 'unsafe-inline' 'wasm-unsafe-eval'",
@@ -271,7 +275,7 @@ export function cspFor(resourceDomains: readonly string[] = []): string {
     `img-src data: blob:${extra}`,
     `font-src data:${extra}`,
     `media-src data: blob:${extra}`,
-    "connect-src data: blob:",
+    `connect-src data: blob:${connect.map((d) => ` ${d}`).join("")}`,
     "frame-src 'none'",
     "form-action 'none'",
     "base-uri 'none'",
@@ -790,7 +794,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     return { ok: false, errors: [`styles: ${e instanceof Error ? e.message : String(e)}`], warnings };
   }
 
-  const html = document(manifest.title, cspFor(manifest.csp?.resourceDomains ?? []), css, js);
+  const html = document(manifest.title, cspFor(manifest.csp?.resourceDomains ?? [], !!manifest.permissions?.includes("live-video")), css, js);
   const bytes = Buffer.byteLength(html, "utf8");
   if (bytes > LARGE_DOCUMENT_BYTES) {
     const fromPublic = publicBytes ? `, ${(publicBytes / 1e6).toFixed(1)} MB of it the files of ${PUBLIC_DIR}/ (all of them ship: keep only what the page reads)` : "";

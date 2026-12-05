@@ -48,8 +48,6 @@ import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCap
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
-import { LIVE_VIDEO_CAPABILITY, LIVE_VIDEO_MOUNT_METHOD, LIVE_VIDEO_PASS_THROUGH, LIVE_VIDEO_RECT_METHOD, LIVE_VIDEO_STATUS_METHOD, LIVE_VIDEO_UNMOUNT_METHOD, parseLiveVideoMount, parseLiveVideoRectParams, parseLiveVideoUnmount, type LiveVideoStatus } from "@strut/kit/live-video";
-import { mountSpot, moveSpot, unmountSpot, webrtcOf, type LiveVideoSpots } from "./live-video";
 import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
@@ -109,12 +107,6 @@ export interface AppHostHandlers {
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
   onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
-  /** The page's live video spots changed (`strut/live-video/*`,
-   *  @strut/kit/live-video): the host draws them over the frame
-   *  (components/LiveVideoLayer.tsx). Offered only to a page whose app
-   *  declares `live-video` and its rooms' servers (`csp.resourceDomains`),
-   *  on this server, where the browser has WebRTC. */
-  onLiveVideo?: (spots: LiveVideoSpots) => void;
 }
 
 export interface AppHostOptions {
@@ -222,8 +214,6 @@ export interface AppHostConnection {
    *  Called again (a link to the same app) it is sent in place, `{}` for
    *  none. */
   setToolInput(args: Record<string, string> | undefined): void;
-  /** Tell the page a live video spot's status (`strut/live-video/status`). */
-  liveVideoStatus(status: LiveVideoStatus): void;
   close(): Promise<void>;
 }
 
@@ -409,16 +399,14 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // none): for an app that declares `geolocation`, on this server.
   const geolocation = !from && (opts.permissions ?? []).includes("geolocation") ? geolocationOf(window) : undefined;
   // The hosts the app declares (`csp.resourceDomains`): the only ones THIS
-  // page reaches on its behalf (@strut/kit's declared-hosts). On this
+  // page reaches on its behalf (@strut/kit's declared-hosts), and the ones a
+  // `live-video` app's page joins rooms on itself (its CSP lets it). On this
   // server, never a stranger's page, whose hosts would then see this site's
   // name.
   const declaredHosts = !from ? (opts.resourceDomains ?? []).filter((h) => typeof h === "string") : [];
   // Pictures from them, loaded by THIS page (the frame's own request
   // carries no Referer).
   const loadImage = declaredHosts.length ? createImageLoader(declaredHosts) : undefined;
-  // Live video is the host's (the frame may open no WebRTC): for an app that
-  // declares it, where this browser can join a room, on a server among them.
-  const liveVideoOn = !!opts.handlers.onLiveVideo && !from && declaredHosts.length > 0 && (opts.permissions ?? []).includes("live-video") && webrtcOf(window);
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -427,7 +415,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage || liveVideoOn
+      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage
         ? {
             experimental: {
               ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
@@ -438,7 +426,6 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
               ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
-              ...(liveVideoOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
             },
           }
         : {}),
@@ -517,23 +504,6 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       if (!parsed.ok) throw new Error(parsed.error);
       return loadImage(parsed.url);
     }) as never);
-  }
-  if (liveVideoOn) {
-    const onLiveVideo = opts.handlers.onLiveVideo!;
-    let spots: LiveVideoSpots = {};
-    const set = (next: LiveVideoSpots) => {
-      if (next !== spots) onLiveVideo((spots = next));
-      return { ok: true };
-    };
-    const handle = <T>(method: string, parse: (p: unknown) => { ok: true; params: T } | { ok: false; error: string }, apply: (p: T) => LiveVideoSpots) =>
-      bridge.setRequestHandler(method as never, { params: LIVE_VIDEO_PASS_THROUGH } as never, (async (params: unknown) => {
-        const parsed = parse(params);
-        if (!parsed.ok) throw new Error(parsed.error);
-        return set(apply(parsed.params));
-      }) as never);
-    handle(LIVE_VIDEO_MOUNT_METHOD, (p) => parseLiveVideoMount(p, declaredHosts), (spot) => mountSpot(spots, spot));
-    handle(LIVE_VIDEO_RECT_METHOD, parseLiveVideoRectParams, (move) => moveSpot(spots, move));
-    handle(LIVE_VIDEO_UNMOUNT_METHOD, parseLiveVideoUnmount, ({ id }) => unmountSpot(spots, id));
   }
   bridge.onmessage = async (params) => {
     const text = (params.content ?? [])
@@ -688,9 +658,6 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     setToolInput(args) {
       toolInput = args;
       if (initialized) void bridge.sendToolInput({ arguments: args ?? {} });
-    },
-    liveVideoStatus(status) {
-      if (liveVideoOn) void bridge.notification({ method: LIVE_VIDEO_STATUS_METHOD, params: status as unknown as Record<string, unknown> }).catch(() => {});
     },
     async close() {
       stopWallet();
