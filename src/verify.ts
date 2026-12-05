@@ -87,6 +87,8 @@ import {
 import { boundedName } from "./graph/claims-writer.js";
 import type { EdgeInput } from "./graph/edge-writer.js";
 import { buildJobSubject, type JobCheckSubject } from "./job-subject.js";
+import type { AppCheckSubject } from "./journeys/claims.js";
+import { journeyOfCheck } from "./claims-authoring.js";
 import { jobRoot, type JobsCapability } from "./jobs.js";
 import { buildLedger, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
@@ -136,6 +138,10 @@ export const jobSubjectPath = (job: string) => `job:${job}`;
 /** A Concept subject's event path — `concept:<name>`: one per Concept a run
  *  opened, apart from the run's own path (the workflow subject's). */
 export const conceptSubjectPath = (name: string) => `concept:${name}`;
+
+/** An app subject's path — `app:<name>`; its evidence is written at
+ *  `app:<name>#<n>`, the n-th play of that version (plans/journey-claims.md). */
+export const appSubjectPath = (name: string) => `app:${name}`;
 
 /**
  * Rebuild the subjects from a run's event log alone (run events carry full
@@ -306,7 +312,7 @@ export function conceptsOpenedIn(events: readonly RunEvent[]): string[] | null {
 // ── The check contract ──────────────────────────────────────────────────────
 
 export type MappedCheck =
-  | { kind: "evidence"; supports: boolean; content: string; locator?: CheckResult["locator"] }
+  | { kind: "evidence"; supports: boolean; content: string; locator?: CheckResult["locator"]; asserted?: boolean }
   | { kind: "cannot-run"; reason: string };
 
 const tail = (s: string, n = PREVIEW_MAX_CHARS) => (s.length > n ? `…${s.slice(-(n - 1))}` : s);
@@ -318,16 +324,19 @@ function asCheckResult(v: unknown): CheckResult | null {
   if (typeof o["supports"] !== "boolean") return null;
   const content = typeof o["content"] === "string" ? o["content"] : o["content"] === undefined ? "" : JSON.stringify(o["content"]);
   const loc = o["locator"] && typeof o["locator"] === "object" ? (o["locator"] as CheckResult["locator"]) : undefined;
-  return { supports: o["supports"], content, ...(loc ? { locator: loc } : {}) };
+  return { supports: o["supports"], content, ...(loc ? { locator: loc } : {}), ...(o["asserted"] === true ? { asserted: true } : {}) };
 }
 
 /**
  * What a finished check run says (plans/claims.md §4, "The check contract").
  * Pure.
  *
- *   - `{ supports, content, locator? }` — as the step's output, or under
- *     `object` (an `agent` with a schema), `json` (an `exec` with parseJson),
- *     or as JSON on an `exec`'s stdout;
+ *   - `{ supports, content, locator?, asserted? }` — as the step's output, or
+ *     under `object` (an `agent` with a schema), `json` (an `exec` with
+ *     parseJson), or as JSON on an `exec`'s stdout; `asserted` when a model's
+ *     judgment decided it (a journey's `judge`);
+ *   - `{ notEvaluated: "<why>" }` — it ran and says nothing about the
+ *     subject (a journey that never reached the app): cannot run, with why;
  *   - a bare `exec` (or a workflow that ends in one): exit 0 → supports,
  *     non-zero → refutes, content = the output tail. 126 / 127 (not executable / command not found), a kill,
  *     or a timeout is the CHECK failing, not the subject;
@@ -339,6 +348,7 @@ export function mapCheckResult(stepType: string, result: Pick<RunStepResult, "st
   const out = result.output as Record<string, unknown> | null | undefined;
   const direct = asCheckResult(out) ?? asCheckResult(out?.["object"]) ?? asCheckResult(out?.["json"]);
   if (direct) return { kind: "evidence", ...direct, content: bound(direct.content) };
+  if (out && typeof out === "object" && typeof out["notEvaluated"] === "string") return { kind: "cannot-run", reason: bound(out["notEvaluated"] as string, 300) };
   // Shape, not type: a `subflow` check whose child ENDS in an exec hands back
   // that exec's result, and it reads the same way.
   const execShaped = !!out && typeof out === "object" && typeof out["stdout"] === "string" && "code" in out;
@@ -458,6 +468,15 @@ export interface JobVerifyResult extends VerifyResult {
   claims: LedgerClaim[];
 }
 
+/** What `verifyApp` returns: the pass over the app alone, the version it
+ *  played (its label), and the app's ledger — each check's `lastVerify`
+ *  from this pass. */
+export interface AppVerifyResult extends VerifyResult {
+  app: string;
+  version?: string;
+  claims: LedgerClaim[];
+}
+
 export interface AddEvidenceInput {
   claim: string;
   /** Run-store key: a workflow name, or `step:<type>`. Optional with `job`:
@@ -533,6 +552,8 @@ export function createVerifier(deps: VerifierDeps) {
   const detached = new Set<Promise<void>>();
   /** `close` was called: `schedule` starts nothing more. */
   let closed = false;
+  /** App passes in flight (`verifyApp`): `close` waits for them too. */
+  const inflightApps = new Set<Promise<unknown>>();
   const dataDir = () => (deps.services() as { dataDir?: string } | undefined)?.dataDir ?? join(tmpdir(), "strut");
 
   /** Each check's spend tally (src/check-spend.ts) is read and written one
@@ -633,6 +654,9 @@ export function createVerifier(deps: VerifierDeps) {
       /** The bag checks run with, when not the deployment's: a pass over a
        *  work adds the work (`ctx.services.work`, src/work.ts). */
       services: undefined as unknown,
+      /** An APP pass's caller's job: its checks run under it, so a journey's
+       *  frames land in the job's files (plans/journey-claims.md). */
+      job: undefined as string | undefined,
       /** Where a Concept is read on the run's branch: its page's ref_id and
        *  when the branch was made (`reader.scopeOf`), by name. */
       pages: new Map<string, string | null>(),
@@ -812,7 +836,7 @@ export function createVerifier(deps: VerifierDeps) {
     pass: Pass,
     check: CheckRow,
     subject: SubjectRef,
-    input: RunCheckSubject | PublishCheckSubject | JobCheckSubject,
+    input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject,
   ): Promise<{ skipped: SkipReason; reason?: string } | { mapped: MappedCheck; mode: EvidenceMode; checkVersion: string; model?: string; checkRun?: string }> {
     let config: Record<string, unknown>;
     try {
@@ -850,8 +874,9 @@ export function createVerifier(deps: VerifierDeps) {
       // A job check runs UNDER the job (plans/job-claims.md §4): what it
       // writes — a screenshot — lands in the job's directory, served and
       // swept with it. `origin: verify` keeps it off the job's run list; it
-      // takes no hold.
-      ...(subject.kind === "job" ? { job: subject.id } : {}),
+      // takes no hold. An app's runs under the job of whoever asked, when
+      // there is one: a journey's walkthrough is that job's file.
+      ...(subject.kind === "job" ? { job: subject.id } : subject.kind === "app" && pass.job ? { job: pass.job } : {}),
       ...(pass.budgetJob ? { budgetJob: pass.budgetJob } : {}),
       ...(pass.activeStepHashes[type] ? { stepHashes: { [type]: pass.activeStepHashes[type]! } } : {}),
       ...(pass.principal ? { principal: pass.principal } : {}),
@@ -860,8 +885,9 @@ export function createVerifier(deps: VerifierDeps) {
     const cost = reportedCost(run.events);
     // A job check that left a file behind (its evidence points into the
     // job's files) is kept too, so `context.checkRun` names a record a person
-    // can open when the screenshot looks wrong. Still never a turn.
-    const leftFiles = subject.kind === "job" && mapped.kind === "evidence" && typeof mapped.locator?.path === "string";
+    // can open when the screenshot looks wrong. Still never a turn. So is an
+    // app's: a journey's walkthrough is in its job's files, or its own.
+    const leftFiles = (subject.kind === "job" || subject.kind === "app") && mapped.kind === "evidence" && typeof mapped.locator?.path === "string";
     let checkRun: string | undefined;
     if (cost > 0) await keepPaidRun(check.id, subjectKey(subject), run, cost);
     else if (leftFiles) await persistRunUnder(store, checkRunKey(check.id), run);
@@ -875,8 +901,9 @@ export function createVerifier(deps: VerifierDeps) {
     const model = typeof config["model"] === "string" && !config["model"].includes("{{") ? (config["model"] as string) : undefined;
     return {
       mapped,
-      // A judgment is not an observation: anything with a model in its closure is asserted.
-      mode: paidInClosure ? "asserted" : "observed",
+      // A judgment is not an observation: anything with a model in its
+      // closure is asserted, and so is a result a model's judgment decided.
+      mode: paidInClosure || (mapped.kind === "evidence" && mapped.asserted) ? "asserted" : "observed",
       checkVersion,
       ...(model ? { model } : {}),
       ...(checkRun ? { checkRun } : {}),
@@ -1282,6 +1309,88 @@ export function createVerifier(deps: VerifierDeps) {
     return (await buildLedger(reader, [{ kind: "job", id: job }], opts.result ? { result: opts.result } : {}))[job] ?? [];
   }
 
+  /**
+   * Check an APP now (plans/journey-claims.md): an explicit pass over the app
+   * at its live version — each of its claims (its journeys; `journeys` names
+   * some) plays its journey in `mode`, `manual` checks included, since nothing
+   * runs an app and a journey is played when someone asks. Evidence is ABOUT
+   * that version and sourced to it, as a publish check's is; a second play of
+   * one version APPENDS (`app:<name>#<n>`), so the newest decides. Each check
+   * runs under `job` when given (a journey's frames are then that job's
+   * files), billed to `principal`. A play that never reached the app writes
+   * nothing and says why. Returns the pass and the app's ledger.
+   */
+  function verifyApp(name: string, opts: { mode?: "free" | "full"; journeys?: readonly string[]; job?: string; principal?: string } = {}): Promise<AppVerifyResult> {
+    const pass = appPass(name, opts).finally(() => inflightApps.delete(pass));
+    inflightApps.add(pass);
+    return pass;
+  }
+
+  async function appPass(name: string, opts: { mode?: "free" | "full"; journeys?: readonly string[]; job?: string; principal?: string }): Promise<AppVerifyResult> {
+    const subject: SubjectRef = { kind: "app", name };
+    const mode = opts.mode ?? "free";
+    const record = await workspace.getApp(name).catch(() => null);
+    const pass = newPass(appSubjectPath(name), `app:${record?.hash ?? "none"}`, true);
+    pass.job = opts.job;
+    pass.budgetJob = opts.job;
+    pass.principal = opts.principal;
+    const done = async (skipped?: VerifyResult["skipped"]): Promise<AppVerifyResult> => ({
+      ...pass.result,
+      ...(skipped ? { skipped } : {}),
+      app: name,
+      ...(record ? { version: record.version } : {}),
+      claims: (await buildLedger(reader, [subject], { result: pass.result }))[name] ?? [],
+    });
+    if (!record) return done("unknown-run");
+    const version: VersionRef = { kind: "app", name, content_hash: record.hash };
+    const versionRef = await reader.versionRefId(version);
+    const path = appSubjectPath(name);
+    const input: AppCheckSubject = { app: name, version: record.version, hash: record.hash, mode };
+    for (const claim of await claimsOf(pass, subject)) {
+      for (const check of await checksOf(pass, claim.id)) {
+        const journey = journeyOfCheck(check);
+        if (opts.journeys && (!journey || !opts.journeys.includes(journey))) continue;
+        if (!pass.result.subjects.length) pass.result.subjects.push(subject);
+        let lastVerify: LastVerify;
+        try {
+          if (!versionRef) lastVerify = { skipped: "unknown-version", reason: `${name} ${record.version} is not in the graph` };
+          else if (isExternalCheck(check)) lastVerify = { skipped: "cannot-launch", reason: "an app's check is a journey: a step" };
+          else {
+            const ran = await runCheck(pass, check, subject, input);
+            if ("skipped" in ran) lastVerify = ran;
+            else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
+            else {
+              const at = `${path}#${await reader.evidenceCount(claim.id, subject, { check: check.id, version: record.hash })}`;
+              const written = await writeEvidence({
+                id: evidenceId(check.id, record.hash, at),
+                claim,
+                check,
+                version,
+                sourceRef: versionRef,
+                node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
+                strength: ran.mapped.supports ? 1 : -1,
+                context: { path: at, checkVersion: ran.checkVersion, mode, ...(opts.job ? { job: opts.job } : {}), ...(ran.model ? { model: ran.model } : {}), ...(ran.checkRun ? { checkRun: ran.checkRun } : {}) },
+                locator: ran.mapped.locator,
+              });
+              if (written === "written") pass.result.evidence++;
+              lastVerify = written === "written" ? { ran: true } : { skipped: "unknown-version" };
+            }
+          }
+        } catch (err) {
+          lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
+        }
+        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify });
+      }
+    }
+    return done();
+  }
+
+  /** An app's ledger alone: its claims (its journeys) and their status on
+   *  the live version — what the app's claims card reads. */
+  async function appLedger(name: string): Promise<LedgerClaim[]> {
+    return (await buildLedger(reader, [{ kind: "app", name }]))[name] ?? [];
+  }
+
   /** The trigger: a DETACHED pass — `run_workflow` / `run_step` return
    *  exactly when they did before and never wait for it. */
   function schedule(key: string, runId: string): void {
@@ -1308,6 +1417,7 @@ export function createVerifier(deps: VerifierDeps) {
       ...detached,
       ...[...inflight.values(), ...inflightWorks.values()].map((p) => p.promise),
       ...inflightJobs.values(),
+      ...inflightApps,
     ];
     for (let left = running(); left.length; left = running()) await Promise.allSettled(left);
   }
@@ -1480,7 +1590,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

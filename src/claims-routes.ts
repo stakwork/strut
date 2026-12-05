@@ -24,7 +24,7 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { requireApiKey } from "./auth.js";
 import { toSubjectRef, type ClaimActor, type ClaimsAuthoring } from "./claims-authoring.js";
-import { CLAIMS_OFF, checkSpecSchema, claimSpecSchema, personSubjectSchema } from "./claims-schemas.js";
+import { CLAIMS_OFF, checkSpecSchema, claimSpecSchema, personSubjectSchema, readSubjectSchema } from "./claims-schemas.js";
 import type { Verifier } from "./verify.js";
 
 export interface ClaimsRoutesDeps {
@@ -57,10 +57,10 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
   // (plans/concept-evals.md item d).
   app.get("/claims", async (c) => {
     if (!claims) return c.json({ enabled: false, claims: [] });
-    const subject = personSubjectSchema.safeParse({ kind: c.req.query("kind"), name: c.req.query("name") });
-    if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept) and name are required" }, 400);
+    const subject = readSubjectSchema.safeParse({ kind: c.req.query("kind"), name: c.req.query("name") });
+    if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept | app) and name are required" }, 400);
     const branch = c.req.query("branch") || undefined;
-    if (branch && subject.data.kind !== "concept") return c.json({ error: "branch reads a Concept's claims: a step's, workflow's or job's status is one across branches" }, 400);
+    if (branch && subject.data.kind !== "concept") return c.json({ error: "branch reads a Concept's claims: a step's, workflow's, job's or app's status is one across branches" }, 400);
     const listing = await claims.listClaims(subject.data, branch ? { branch } : {});
     // A built-in step has no node in the workspace: it simply has no contract.
     if (!("ok" in listing)) return c.json({ enabled: true, subject: subject.data, claims: [], note: listing.error });

@@ -35,6 +35,18 @@ export const personSubjectSchema = z.object({
   name: z.string(),
 });
 
+/**
+ * A subject to READ the claims of (`GET /claims`): the kinds above and an
+ * APP, whose claims are its journeys (plans/journey-claims.md). No door
+ * writes a claim about an app: it is recorded from the app's
+ * `journeys/*.yaml` when the app is published, at boot, and before its
+ * journeys are played (`reconcileAppClaims`).
+ */
+export const readSubjectSchema = z.object({
+  kind: z.enum(["step", "workflow", "job", "concept", "app"]),
+  name: z.string(),
+});
+
 export const checkSpecSchema = z
   .object({
     type: z

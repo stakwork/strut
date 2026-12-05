@@ -3,6 +3,8 @@
 Status: **approved 2026-12-04**; items 1–2 on branch `feature/app-journeys`,
 one pull request. Items 1 (the runner) and 2 (running on request, the report,
 the convention, the live-data guard) are built; 3–4 are this server's.
+Since then a journey is a CLAIM about its app and the report is gone for app
+journeys: `journey-claims.md`.
 
 ## What v1 is
 

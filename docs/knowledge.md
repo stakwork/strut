@@ -150,6 +150,21 @@ index. A change in this area updates this file, not AGENTS.md.
   works run on it since it was made, at its own page's version — so one
   bad trial never marks main's claim refuted. Not built: Concepts in other
   namespaces, claims travelling with a package's pages, any UI.
+  **An APP is the fifth subject kind** (`plans/journey-claims.md`; `{
+  kind: "app", name }`): its claims are its JOURNEYS. Its node is
+  `StrutApp`, its version the published version's tree hash on
+  `StrutAppVersion` — a workflow's shape, so the reader's row is the
+  workflow's with the app's names. Nothing runs an app: a claim is checked
+  when someone asks (`verifier.verifyApp`, from `app/verify`), every check
+  `manual`, and its evidence is ABOUT the version played and sourced to it,
+  as a publish check's is, at `app:<name>#<n>` (a re-play appends; the
+  newest decides). Claims are recorded from the app's `journeys/` at boot,
+  after a publish and before a play (`reconcileAppClaims`: exact, a claim
+  no journey carries is retired); no door writes one, `GET /claims` reads
+  them. A check may say its verdict is a model's (`asserted: true` beside
+  `supports`, a journey's `judge`) or that it says nothing
+  (`{ notEvaluated: "<why>" }`: no evidence). docs/apps.md "JOURNEYS AS
+  CLAIMS" has the rest.
 
 - **The dream — a tree of Concepts kept in step with what people say**
   (`src/workflows/system/dream/`, `src/knowledge.ts`, the `knowledge/*` and

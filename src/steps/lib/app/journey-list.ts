@@ -4,7 +4,7 @@ import type { JourneysCapability } from "../../../journeys/runner.js";
 
 /**
  * Which apps on this server have JOURNEYS (plans/app-journeys.md), and
- * their names: what the `journeys` workflow plays. Read off each app's
+ * their names: what `app/verify` plays. Read off each app's
  * active version's `journeys/`.
  */
 export default defineStep({

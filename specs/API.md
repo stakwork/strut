@@ -717,6 +717,33 @@ into the checkout in the form its seeder or install reads and reloads it
 from there; its result is `{ checkout, dir, written, removed, reloaded,
 next }`.
 
+### 5.8 An app's claims (`src/journeys/claims.ts`; `plans/journey-claims.md`)
+
+An app's claims are its JOURNEYS: one per file of its live version's
+`journeys/`, the file's `claim:` its text, its one check `app/journey {
+app, journey, version: "{{ input.version }}", mode: "{{ input.mode }}" }`
+(policy `manual`), the speaker the app's publisher. They are recorded at
+boot, after each publish and before each play; a journey whose file is
+gone, or whose `claim:` or name changed, retires its claim. No door
+writes one: `GET /claims?kind=app&name=<app>` reads them (`ClaimListing`),
+and the writes in this section do not take the kind.
+
+A play is evidence ABOUT the app version it played (`StrutAppVersion`)
+and sourced to it, with `source.context: { path: "app:<name>#<n>", mode,
+job?, checkVersion, checkRun? }` — the n-th play of that version, so the
+newest decides — and the walkthrough as its locator (`latest.locator: {
+url, file }`). Status, on the live version: `supported`, `refuted`,
+`stale` (the newest play was of an earlier version), `unknown`. A play
+that never reached the app (the throwaway strut or browser did not
+start, the live-data guard, free mode with no recorded answer) writes
+nothing: the check returns `{ notEvaluated }`.
+
+Played by `app/verify` (the `journeys` workflow), read by `app/claims`
+(§ steps). Each answers a journey's claim as a row: `{ journey, claim,
+id?, status, verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }`.
+A deliverable `{ kind: "claims", app }` hands an app's claims over (strut's
+own app draws them).
+
 ## 6. Control a run
 
 ### 6.1 Live: cancel, pause, resume

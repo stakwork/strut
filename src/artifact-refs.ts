@@ -61,6 +61,12 @@
  * bridge (and reloads when the build's hash moves); one that does not shows
  * the link. A directory (`path`) is no app: a job's app is retired
  * (plans/chained-orchestrators.md §6).
+ *
+ * And one more: `claims`, `app: "<name>"` — that app's CLAIMS, its
+ * journeys (plans/journey-claims.md), what Jamie hands over after running
+ * the tests. Resolved as an app is (its live document is the `url` a host
+ * that does not know the kind opens), with the kind kept: strut's own app
+ * draws each journey's claim, its status and its walkthrough.
  */
 import { DOCUMENT_FILE } from "./apps/build.js";
 
@@ -138,6 +144,9 @@ export interface WorkspaceAppRef { name: string; version?: string; hash?: string
 
 /** The kind of a deliverable that is an app. */
 export const APP_KIND = "app";
+
+/** The kind of a deliverable that is an app's claims (its journeys). */
+export const CLAIMS_KIND = "claims";
 
 /** The link strut serves an app version's document at. */
 export function appDocumentUrl(name: string, version: string): string {
@@ -334,8 +343,9 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
       Object.assign(ref, { peer, ...(via ? { via } : {}), ...(job ? { job } : {}), ...(path !== undefined ? { path } : {}), ...(url !== undefined ? { url } : {}), ...(render !== undefined ? { render } : {}) });
       if (appName) ref.app = { name: appName, ...(appVersion ? { version: appVersion } : {}) };
     } else if (appName !== undefined && path === undefined && url === undefined) {
-      // A published app, by name: the version's document, or why not.
-      ref.kind = APP_KIND;
+      // A published app, by name: the version's document, or why not. Its
+      // claims (`claims`) are named the same way, and keep their kind.
+      ref.kind = text(raw["kind"]) === CLAIMS_KIND ? CLAIMS_KIND : APP_KIND;
       if (!at.appVersion) error = "no apps here";
       else {
         const v = await at.appVersion(appName, appVersion).catch(() => null);
