@@ -230,17 +230,17 @@ export function insertSlash(text: string, trigger: SlashTrigger, name: string): 
 
 // ── the composer's model picker ────────────────────────────────────────────
 
-/** The picker's choices: "Default" (`""`: no `params.model`, so the turn
- *  runs on the deployment's default), then each coding agent `acp/agents`
- *  says can start here (`agent:<name>`, unless `modelsOnly`), then each
+/** The picker's choices: each coding agent `acp/agents` says can run here
+ *  (`agent:<name>`, unless `modelsOnly`), then "Default" (`""`: no
+ *  `params.model`, so the turn runs on the deployment's default) and each
  *  model `llm/models` says people may pick — the deployment's own list,
- *  when it has one. */
+ *  when it has one. The chip shows them under Agents and Models. */
 export function modelChoices(catalog: ModelCatalog | undefined, agents?: AgentList, modelsOnly = false): Array<{ value: string; name: string }> {
   const listed = (catalog?.models ?? []).filter((m) => m.available);
   const coding = modelsOnly ? [] : (agents?.agents ?? []).filter((a) => a.available);
   return [
-    { value: "", name: "Default" },
     ...coding.map((a) => ({ value: agentPick(a.name), name: a.title })),
+    { value: "", name: "Default" },
     ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name })),
   ];
 }

@@ -233,8 +233,8 @@ describe("strut/jamie — the pure parts", () => {
     // The coding agents that can start here, between Default and the models.
     const agents: AgentList = { agents: [{ name: "claude", title: "Claude Code", available: true }, { name: "goose", title: "Goose", available: false }] };
     assert.deepEqual(modelChoices(catalog, agents).slice(0, 3), [
-      { value: "", name: "Default" },
       { value: "agent:claude", name: "Claude Code" },
+      { value: "", name: "Default" },
       { value: "anthropic/claude-opus-5-5", name: "opus · anthropic" },
     ]);
     assert.ok(!modelChoices(catalog, agents, true).some((c) => c.value.startsWith("agent:")), "a started conversation on strut's own: models alone");

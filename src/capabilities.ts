@@ -784,6 +784,11 @@ export interface StrutCapabilities {
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the
    *  standard server; without it those steps read strut's own entry. */
   gitHosts?: GitHostsCapability;
+  /** One person's own machine (`STRUT_LOCAL_AGENTS=1`, the desktop's
+   *  default): the coding agents installed here are offered to its person
+   *  (`acp/agents`), each on their own login. Never on a shared server in
+   *  local mode, where an agent would run in strut's own container. */
+  localAgents?: boolean;
 }
 
 /** The default standard services bag: global-fetch http + secrets + a local

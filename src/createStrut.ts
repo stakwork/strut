@@ -475,6 +475,10 @@ export interface StrutOptions<TServices = unknown> {
    *  a server uses no credential but the run's. With a token, the token
    *  wins, for its host alone, either way. */
   git?: { local?: boolean };
+  /** One person's own machine, as `STRUT_LOCAL_AGENTS=1`
+   *  (`StrutCapabilities.localAgents`): the coding agents installed here
+   *  are offered to its person. */
+  localAgents?: boolean;
   /** Public runs (plans/paid-runs.md §6): `principal`, the ONE principal
    *  every public run is billed to — a Mothership delegation of its own (say
    *  `public-runs`), so strangers' runs draw on a budget apart from any
@@ -1738,6 +1742,8 @@ export async function createStrut<TServices = unknown>(
   let boxHosts: readonly GitHost[] = STRUT_GIT_HOSTS;
   // A person's own machine: with no token, git keeps its own credentials.
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
+  // One person's own machine: the coding agents installed here are offered.
+  const localAgents = opts.localAgents ?? bootEnv()["STRUT_LOCAL_AGENTS"] === "1";
   /** Who ran one of a job's runs, and where its end went: its `run.start`
    *  — the conversation its end woke (`startedBy.session`, else the
    *  launch's `conversation`), its actor and principal, its `params.model`.
@@ -1941,6 +1947,7 @@ export async function createStrut<TServices = unknown>(
     // The box's git hosts and their forge steps (src/git-hosts.ts), as the
     // last package write left them.
     gitHosts: { hosts: () => boxHosts } satisfies GitHostsCapability,
+    ...(localAgents ? { localAgents } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
     // package's through its fence, and each run's writes name it (runner.ts).
     nodeFiles: nodeFilesCapability(nodeFiles),

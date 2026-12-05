@@ -20,9 +20,22 @@ describe("acp/agents", () => {
     );
   });
 
-  it("in container mode, the pinned agents are the ones that can start", async () => {
-    const out = (await agentsStep.run({}, { services: { sandboxFor: () => undefined } } as any)) as { agents: Array<{ name: string; available: boolean }> };
-    assert.deepEqual(Object.fromEntries(out.agents.map((a) => [a.name, a.available])), { claude: true, codex: true, goose: false, gemini: true, opencode: true });
+  const available = async (services: Record<string, unknown>) =>
+    Object.fromEntries(((await agentsStep.run({}, { services } as any)) as { agents: Array<{ name: string; available: boolean }> }).agents.map((a) => [a.name, a.available]));
+
+  it("a shared server in local mode offers none: an agent would run in strut's own container", async () => {
+    assert.deepEqual(await available({}), { claude: false, codex: false, goose: false, gemini: false, opencode: false });
+  });
+
+  it("one person's own machine (localAgents) offers the ones whose program is on strut's PATH", async () => {
+    const out = await available({ localAgents: true });
+    assert.equal(out["claude"], true, "npx is on the test runner's PATH");
+    assert.equal(out["codex"], true);
+  });
+
+  it("in container mode, the pinned agents, when the server can grant a turn the gateway", async () => {
+    assert.deepEqual(await available({ sandboxFor: () => undefined, llm: {} }), { claude: true, codex: true, goose: false, gemini: true, opencode: true });
+    assert.deepEqual(await available({ sandboxFor: () => undefined }), { claude: false, codex: false, goose: false, gemini: false, opencode: false }, "no gateway: none");
   });
 
   it("onPath: an executable file in one of PATH's folders, never a folder or a file that does not run", async () => {

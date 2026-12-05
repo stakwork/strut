@@ -58,6 +58,7 @@ carries it, else fs), STRUT_GRAPH_DB, STRUT_LADYBUG_EXTENSION_DIR,
 STRUT_GRAPH_EMBEDDINGS, STRUT_SECRET_KEY, STRUT_STT_MODEL,
 STRUT_STT_PARTIAL_MODEL, STRUT_GIT_LOCAL (1, this machine's own git
 credentials for a run with no token for the host; 0 turns it off),
+STRUT_LOCAL_AGENTS (1, the coding agents installed here are offered; 0 hides them),
 ESBUILD_BINARY_PATH (native/esbuild when the package carries it),
 ANTHROPIC_API_KEY.
 
@@ -112,6 +113,9 @@ dflt("STRUT_HOST", "127.0.0.1");
 // One person's own machine: a run with no token for a repository's host
 // keeps this machine's git credentials (src/git-hosts.ts). A server leaves it off.
 dflt("STRUT_GIT_LOCAL", "1");
+// The coding agents installed here (Claude Code, Codex, …) are offered to
+// this machine's person, each on their own login (acp/agents).
+dflt("STRUT_LOCAL_AGENTS", "1");
 dflt("STRUT_PORT", "0");
 dflt("STRUT_WORKSPACE", join(appSupport, "strut", "workspace"));
 dflt("STRUT_CACHE_DIR", cacheRoot); // models land at <cacheRoot>/strut/models

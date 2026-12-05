@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { EFFORTS, detectSlash, insertSlash, modelChoices, pickedAgent, turnPick, type SlashTrigger } from "../lib/chat";
 import { useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
@@ -319,6 +319,14 @@ function ModelPicker({ value, onChange, started }: { value: string; onChange: (v
   const agents = useAgents();
   const items = useMemo(() => modelChoices(models.data, agents.data, !!started), [models.data, agents.data, started]);
   const current = items.find((i) => i.value === value);
+  // Under Agents and Models when there are agents; as one list when not.
+  const coding = items.filter((i) => pickedAgent(i.value));
+  const groups = coding.length
+    ? [
+        { heading: "Agents", items: coding },
+        { heading: "Models", items: items.filter((i) => !pickedAgent(i.value)) },
+      ]
+    : [{ heading: undefined, items }];
   if (started?.agent) {
     const title = agents.data?.agents.find((a) => a.name === started.agent)?.title ?? started.agent;
     return (
@@ -344,22 +352,26 @@ function ModelPicker({ value, onChange, started }: { value: string; onChange: (v
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-72 p-0">
         <Command>
-          <CommandInput placeholder="Search models" />
+          <CommandInput placeholder={coding.length ? "Search" : "Search models"} />
           <CommandList className="max-h-56">
-            <CommandEmpty>{models.isError ? "The models could not be read." : "No models match."}</CommandEmpty>
-            {items.map((item) => (
-              <CommandItem
-                key={item.value || "default"}
-                value={`${item.name} ${item.value}`}
-                onSelect={() => {
-                  onChange(item.value);
-                  setOpen(false);
-                }}
-                className="text-xs"
-              >
-                <Check className={cn("size-3.5 shrink-0", value !== item.value && "invisible")} />
-                <span className="truncate">{item.name}</span>
-              </CommandItem>
+            <CommandEmpty>{models.isError ? "The models could not be read." : coding.length ? "Nothing matches." : "No models match."}</CommandEmpty>
+            {groups.map((g) => (
+              <CommandGroup key={g.heading ?? "all"} heading={g.heading}>
+                {g.items.map((item) => (
+                  <CommandItem
+                    key={item.value || "default"}
+                    value={`${item.name} ${item.value}`}
+                    onSelect={() => {
+                      onChange(item.value);
+                      setOpen(false);
+                    }}
+                    className="text-xs"
+                  >
+                    <Check className={cn("size-3.5 shrink-0", value !== item.value && "invisible")} />
+                    <span className="truncate">{item.name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
             ))}
           </CommandList>
         </Command>
