@@ -41,7 +41,7 @@ export class LiveDataError extends Error {
 }
 
 /** Folders of the system itself, never a step's data. */
-const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/proc", "/sys", "/dev", "/opt", "/nix", "/snap", "/System", "/Library", "/Applications"];
+const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/proc", "/sys", "/dev", "/run", "/opt", "/nix", "/snap", "/System", "/Library", "/Applications"];
 
 /** Temp folders: a file straight in one is scratch, never data a step keeps.
  *  A folder made inside one (`/tmp/books/ledger.db`) still counts. */

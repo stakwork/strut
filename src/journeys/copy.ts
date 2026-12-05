@@ -34,6 +34,7 @@ import yaml from "js-yaml";
 import { inProcessRequest } from "../auth.js";
 import type { StrutFetch } from "../browser/service.js";
 import type { WorkspaceStore } from "../workspace.js";
+import type { TaskTypeInput } from "../tasks/tasks.js";
 import { pathInside } from "../links.js";
 import { PERSONAS, type Journey, type Persona } from "./journey.js";
 import type { Recorder } from "./recorded.js";
@@ -135,12 +136,16 @@ export async function openCopy(
       return text ? (JSON.parse(text) as Record<string, unknown>) : {};
     };
 
-    // ── Workflows first: an app's grants must name ones that exist.
+    // ── Workflows first: an app's grants must name ones that exist. Each is
+    // published by the copy's admin, so a task type can start it where every
+    // run needs someone to bill (STRUT_MOTHERSHIP_REQUIRED, which the copy
+    // reads from the server's process). Model calls are still billed to the
+    // person running the journey (./recorded.ts).
     for (const [name, version] of closure.workflows) {
       const yaml = await source.workspace.getWorkflowSource(name, version);
-      await copy.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "journey");
+      await copy.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "journey", { actor: admin });
     }
-    for (const [name, yaml] of closure.seedWorkflows) await copy.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "journey");
+    for (const [name, yaml] of closure.seedWorkflows) await copy.workspace.publishWorkflowByContent(name, yaml, undefined, undefined, "journey", { actor: admin });
 
     // ── The apps.
     for (const app of closure.apps) {
@@ -259,12 +264,14 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
   return out;
 }
 
-/** Refuse a closure with a step that keeps data at a fixed path (./guard.ts). */
+/** Refuse a closure with a step that keeps data at a fixed path (./guard.ts).
+ *  Only the server's custom steps are read: strut's own (core, lib) keep
+ *  nothing outside strut, and their text is not code a person wrote here. */
 async function guard(source: JourneySource, closure: CopyClosure): Promise<void> {
   const steps: Array<{ type: string; code: string }> = [];
   for (const type of closure.steps) {
     const src = await source.workspace.getStepSource(type).catch(() => null);
-    if (src) steps.push({ type, code: src.code });
+    if (src?.origin === "custom") steps.push({ type, code: src.code });
   }
   const workflows: Array<{ name: string; steps: Step[] }> = [];
   const read = (text: string) => (yaml.load(text) as { steps?: Step[] } | undefined)?.steps;
@@ -280,12 +287,23 @@ async function guard(source: JourneySource, closure: CopyClosure): Promise<void>
   if (findings.length) throw new LiveDataError(findings);
 }
 
+/** A type's fields the copy takes as the server has them. */
+const COPIED = ["app", "answer", "title", "intro", "leaseSeconds", "withinHours", "enabled", "starter", "retake", "pick", "paySats", "payUnit", "payPer", "holdHours", "payOn", "limits", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "keep"] as const satisfies ReadonlyArray<keyof TaskTypeInput>;
+/** The ones it sets itself: no tests (they are the server's), closed (only
+ *  the personas it grants take tasks), no owner (the server's owners have no
+ *  account in the copy, so its pay is the house's). */
+const SET_HERE = ["tests", "open", "owner"] as const satisfies ReadonlyArray<keyof TaskTypeInput>;
+/** Every field a type takes is copied or set here: a field added to
+ *  `TaskTypeInput` and not here fails to compile, so the copy never drops a
+ *  setting the app depends on (`keep`, `payPer` and `payUnit` were). */
+type FieldsMissed = Exclude<keyof TaskTypeInput, (typeof COPIED)[number] | (typeof SET_HERE)[number]>;
+const everyTypeField: [FieldsMissed] extends [never] ? true : FieldsMissed = true;
+void everyTypeField;
+
 /** A task type as the server lists it → what `PUT /tasks/types/:name` takes. */
 function typeInput(t: Record<string, unknown>): Record<string, unknown> {
-  const keys = ["app", "answer", "title", "intro", "leaseSeconds", "withinHours", "enabled", "open", "starter", "retake", "pick", "paySats", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check"];
   const out: Record<string, unknown> = {};
-  for (const k of keys) if (t[k] !== undefined) out[k] = t[k];
-  // Pay is counted in the copy alone; its tests are the server's, not here.
+  for (const k of COPIED) if (t[k] !== undefined) out[k] = t[k];
   out["tests"] = null;
   out["open"] = false;
   return out;

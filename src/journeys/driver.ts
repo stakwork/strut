@@ -139,16 +139,22 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
           const sheet = page.locator('[data-testid="camera-sheet"]');
           await sheet.waitFor({ state: "visible", timeout: wait });
           const before = await page.evaluate((g) => (window as unknown as Record<string, { state: { opened: number } }>)[g]!.state.opened, CAMERA_GLOBAL);
+          const ask = await sheet.getAttribute("data-ask", { timeout: wait });
           await page.evaluate(([g, url]) => (window as unknown as Record<string, { show(u: string): Promise<void> }>)[g!]!.show(url!), [CAMERA_GLOBAL, dataUrl] as const);
           // A frame or two of the new photo reaches the video before the shutter.
           await page.waitForTimeout(250);
           await page.locator(".camera-shutter:not([disabled])").click({ timeout: wait });
           const use = page.locator(".camera-btn.is-primary");
           if (await use.isVisible().catch(() => false)) await use.click({ timeout: wait });
-          // Handed over: the sheet closed, or the page asked again (a new camera).
+          // Handed over: the sheet closed, the page's next ask took the sheet
+          // over (one tap a photo keeps it up between pages), or the page
+          // asked again with a new camera.
           await page.waitForFunction(
-            ([g, n]) => !document.querySelector('[data-testid="camera-sheet"]') || (window as unknown as Record<string, { state: { opened: number } }>)[g as string]!.state.opened > (n as number),
-            [CAMERA_GLOBAL, before] as const,
+            ([g, n, a]) => {
+              const up = document.querySelector('[data-testid="camera-sheet"]');
+              return !up || up.getAttribute("data-ask") !== a || (window as unknown as Record<string, { state: { opened: number } }>)[g as string]!.state.opened > (n as number);
+            },
+            [CAMERA_GLOBAL, before, ask] as const,
             { timeout: wait },
           );
         });

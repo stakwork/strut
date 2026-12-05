@@ -91,7 +91,8 @@ export function CameraSheet(props: {
   pile?: boolean;
   /** A light buzz at each shot, a firmer one when a code reads (the page's `haptics`, on unless false). */
   haptics?: boolean;
-  /** Which of the page's asks this is: a new one, the sheet still up, arms the shutter again. */
+  /** Which of the page's asks this is: a new one, the sheet still up, arms the shutter again.
+   *  On the sheet as `data-ask`, where a journey's `shoot` sees the next ask take it over. */
   ask?: number;
   /** Between asks: the photo is handed over and the next ask not in yet. */
   waiting?: boolean;
@@ -245,7 +246,7 @@ export function CameraSheet(props: {
   };
 
   return (
-    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet">
+    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet" data-ask={props.ask}>
       <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
       {props.scan && !shot && (
         <div class={`camera-scan${caught ? " is-caught" : ""}`} data-testid="camera-scan">
