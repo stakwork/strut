@@ -401,10 +401,13 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   the worker opened and put nothing in (`keptBy { empty }`) in place of a
   second; the typeless ask's standing loop skips kept types.
   `save` is one call: the files decoded and held to the rule's types
-  (`keptAttachments`: the chat's caps for one call), bytes the lease
+  (`keptAttachments`: the chat's caps for one call), a file the lease
   already holds dropped (`sha` on each kept file, the start of its
-  SHA-256, so a save sent again adds nothing and two photos of one name
-  are two files), the new ones written to the task's run's artifacts as
+  SHA-256: the same name AND the same bytes are the same file sent again,
+  so a retried save adds nothing; two photos of one name are two files,
+  and so are the same bytes under two names — bytes alone were the test
+  until 2026-12-05, when a retake whose photo matched another page's took
+  the old page off and added nothing), the new ones written to the task's run's artifacts as
   an answer's are (`saveAttachments`), then `store.keep` in one guarded
   write: `keptFiles` takes `remove` off, puts each `add` at its `at` or
   the end, and refuses the lot past the rule's `max` (`full`); what was

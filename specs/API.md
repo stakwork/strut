@@ -7080,9 +7080,10 @@ goes, and handed in once.
   files off by `path` and deletes them; `answer` replaces the saved answer
   (any JSON object of at most 256 KB: the answer schema is held to at the
   hand-in). Removals first, so a page retaken is one call: `{ remove:
-  [old], add: [{ …, at }] }`. Bytes the task already holds are not added
-  twice (each file keeps the start of its SHA-256), so a save sent again
-  does nothing. Refused `bad_answer` past the rule's `max`, `bad_request`
+  [old], add: [{ …, at }] }`. A file the task already holds, by its name
+  and its bytes (each file keeps the start of its SHA-256), is not added
+  twice, so a save sent again does nothing; the same bytes under another
+  name are another file. Refused `bad_answer` past the rule's `max`, `bad_request`
   on a task of a type that is not kept, and as any call on a lease
   (`no_lease`, `lease_closed`, `wrong_app`, `not_active`).
 - **Reading it back.** `task/next`'s `saved`, `task/save`'s answer, and

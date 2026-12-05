@@ -10,8 +10,8 @@ const FILE = z.object({ name: z.string(), mediaType: z.string(), size: z.number(
  * task type saved `keep` is work done over hours or days — a document
  * scanned a page at a time — so its task has no timer, and what the worker
  * has done so far is kept on the server, one save at a time, until they hand
- * it in (`task/submit`). A save sent again does nothing: bytes the task
- * already holds are not added twice.
+ * it in (`task/submit`). A save sent again does nothing: a file the task
+ * already holds, by its name and bytes, is not added twice.
  */
 export default defineStep({
   type: "task/save",
@@ -20,7 +20,7 @@ export default defineStep({
   description:
     "A WORKER's page saves to the KEPT task it holds (a task type saved keep; the kit's useKept().save): what is done so far stays on the server, so the worker can leave and come back on any device. " +
     "`add` puts files on it — `[{ name, mediaType?, data, at? }]`, base64 or a data URL, at most 10 a call, 5 MB an image, 15 MB together — each at `at` (0 is first) or at the end; `remove` takes files off by their `path`; `answer` replaces the answer saved so far (any JSON object: the type's answer schema is held to when it is handed in). " +
-    "One call may do all three, removals first: a page retaken is `{ remove: [old path], add: [{ …, at: its place }] }`. Sent again, a save does nothing more: bytes the task already holds are not added twice. " +
+    "One call may do all three, removals first: a page retaken is `{ remove: [old path], add: [{ …, at: its place }] }`. Sent again, a save does nothing more: a file the task already holds (the same name and the same bytes) is not added twice, so give each photo a name of its own. " +
     "Answers the task as it now stands: { ok: true, answer?, files: [{ name, mediaType, size, path }] } in order; read a file with task/file { lease, path }. With nothing to change it only reads. " +
     "Hand it in with task/submit { lease } (the saved answer and files are the answer); let it go with task/skip { lease }, which deletes it. Only an app page's own call, as its viewer.",
   input: z.object({

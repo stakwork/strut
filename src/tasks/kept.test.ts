@@ -204,7 +204,7 @@ for (const impl of ["SQLite", "memory"] as const) {
       assert.deepEqual(hist.items[0]!.kept, { count: 4, first: s.files[0], answer: { author: "A. Student" }, files: s.files });
     });
 
-    it("a save sent again does nothing: the same bytes are never added twice", async () => {
+    it("a save sent again does nothing: the same file, by its name and bytes, is never added twice", async () => {
       await kept();
       const t = await start();
       const first = await tasks().save("ann", { lease: t.lease, add: [page("p1"), page("p2")] });
@@ -222,6 +222,21 @@ for (const impl of ["SQLite", "memory"] as const) {
       const once = await tasks().save("ann", { lease: t.lease, ...retake });
       assert.deepEqual(await tasks().save("ann", { lease: t.lease, ...retake }), once);
       assert.equal(once.files.length, 3);
+    });
+
+    it("the same bytes under another name are another file: a retake that matches another page loses nothing", async () => {
+      await kept();
+      const t = await start();
+      const s = await tasks().save("ann", { lease: t.lease, add: [page("title", "a.jpg"), page("blank", "b.jpg"), page("three", "c.jpg")] });
+      // Page 3 retaken with a photo whose bytes are page 2's (two blank pages, a test camera): it takes page 3's place.
+      const retaken = await tasks().save("ann", { lease: t.lease, remove: [s.files[2]!.path], add: [{ ...page("blank", "c-again.jpg"), at: 2 }] });
+      assert.deepEqual(retaken.files.map((f) => f.name), ["a.jpg", "b.jpg", "c-again.jpg"]);
+      // And the same blank page photographed again goes on the end.
+      assert.equal((await tasks().save("ann", { lease: t.lease, add: [page("blank", "d.jpg")] })).files.length, 4);
+      await settled();
+      assert.equal((await onDisk(t)).length, 4);
+      // The same file sent again is still the same file.
+      assert.equal((await tasks().save("ann", { lease: t.lease, add: [page("blank", "d.jpg")] })).files.length, 4);
     });
 
     it("holds a save to the type's files rule and to its own task", async () => {
@@ -360,6 +375,29 @@ for (const impl of ["SQLite", "memory"] as const) {
       await assert.rejects(start("ann", { from: open.lease }), refused("no_lease"));
     });
 
+    it("a fix holds every page of an answer whose pages were placed, retaken and deleted on the way", async () => {
+      await kept();
+      const t = await start();
+      // Four pages, one at a time, as a camera hands them over; then page 2
+      // retaken, a page added after page 1, the last deleted.
+      for (const n of [1, 2, 3, 4]) await tasks().save("ann", { lease: t.lease, add: [page(`p${n}`, `page-${n}.jpg`)] });
+      let s = await tasks().save("ann", { lease: t.lease });
+      s = await tasks().save("ann", { lease: t.lease, remove: [s.files[1]!.path], add: [{ ...page("p2 again", "retake.jpg"), at: 1 }] });
+      s = await tasks().save("ann", { lease: t.lease, add: [{ ...page("p1b", "between.jpg"), at: 1 }] });
+      s = await tasks().save("ann", { lease: t.lease, remove: [s.files[4]!.path] });
+      assert.deepEqual(s.files.map((f) => f.name), ["page-1.jpg", "between.jpg", "retake.jpg", "page-3.jpg"]);
+      await settled();
+      await tasks().submit("ann", { lease: t.lease, answer: { title: "Edited" }, app: APP });
+      const task = (await tasks().list({ by: "ann" }))[0]!;
+      await svc.review({ task: task.id, verdict: "rejected", why: "Page 2", by: "staff" });
+      const fix = await start("ann", { from: t.lease });
+      assert.deepEqual(fix.saved?.files.map((f) => f.name), ["page-1.jpg", "between.jpg", "retake.jpg", "page-3.jpg"]);
+      for (const f of fix.saved!.files) assert.ok(said(await tasks().file("ann", { lease: fix.lease, path: f.path, app: APP })), `${f.name} was copied`);
+      // And is edited as any: a page of it retaken, in its place.
+      const retaken = await tasks().save("ann", { lease: fix.lease, remove: [fix.saved!.files[1]!.path], add: [{ ...page("between, sharp", "again.jpg"), at: 1 }] });
+      assert.deepEqual(retaken.files.map((f) => f.name), ["page-1.jpg", "again.jpg", "retake.jpg", "page-3.jpg"]);
+    });
+
     it("let go of, it is gone with its files", async () => {
       await kept();
       const t = await start();
@@ -400,11 +438,12 @@ describe("keptFiles: one save to a kept task's list", () => {
     assert.deepEqual(r.unlisted, []);
     assert.equal(had.length, 3, "what it was handed is untouched");
   });
-  it("never lists the same bytes twice, and past the most changes nothing", () => {
+  it("never lists the same file twice, by its name and bytes, and past the most changes nothing", () => {
     const had = [f("a", "1")];
-    const r = keptFiles(had, { add: [f("a-again", "1"), f("b", "2")], max: 10 });
-    assert.deepEqual(r.files.map((x) => x.name), ["a", "b"]);
-    assert.deepEqual(r.unlisted.map((x) => x.name), ["a-again"]);
+    const again = { ...f("a", "1"), path: "tasks/t/a-2" };
+    const r = keptFiles(had, { add: [again, f("other-name", "1"), f("b", "2")], max: 10 });
+    assert.deepEqual(r.files.map((x) => x.name), ["a", "other-name", "b"]);
+    assert.deepEqual(r.unlisted, [again]);
     const full = keptFiles(had, { add: [f("b", "2"), f("c", "3")], max: 2 });
     assert.equal(full.full, true);
     assert.deepEqual(full.files, had);

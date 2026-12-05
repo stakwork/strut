@@ -152,7 +152,8 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   `start()` makes one (the one opened and left empty comes back); `save`
   puts files on it (`add`: a `File`, or `{ file, at }` to place it, at most
   10 a call), takes files off by `path` and keeps the answer so far — each
-  save is on the server at once, and sending one again adds nothing —
+  save is on the server at once, and sending the same file again (its name
+  and bytes) adds nothing, so name each photo —
   answering `{ answer?, files }`; `submit` hands it in once, with the saved
   answer or the one given; `discard` deletes one in progress.
   `useKeptTask(lease)` is one kept task with every file in order (`{
