@@ -402,7 +402,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
-| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
+| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan?, pile?, haptics? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `<LiveVideo url token fit? placeholder? onStatus? />`, `useLiveVideo()` → `{ available }` | a live video room drawn by strut over a spot the page lays out, joined with a server URL and token the app's workflow hands it; needs `live-video` in `permissions:` and the server under `csp.resourceDomains` — see "Live video" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
@@ -609,6 +609,11 @@ the shutter hands each photo over at once, one tap a photo, with no Retake
 or Use photo. Ask again as soon as one comes back, with the next title
 (`"Page 13"`), and check or send the last one in the background: a page
 that waits for its server before it asks again makes the person wait too.
+Asked again within a second, the camera stays open between photos, and
+each one flies as a small card to a pile beside the shutter, so the person
+sees every page taken; the phone gives a light buzz at each where it can.
+`pile: false` leaves out the pile and `haptics: false` the buzz (both on
+by default).
 
 #### Scanning a barcode or QR code
 

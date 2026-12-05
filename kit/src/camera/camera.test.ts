@@ -26,10 +26,10 @@ describe("the host's camera contract", () => {
   });
 
   it("checks a page's params: facing, maxSide, title, review and nothing else", () => {
-    assert.deepEqual(parseCaptureParams(undefined), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: true } });
-    assert.deepEqual(parseCaptureParams({ facing: "user", maxSide: 800, title: "Smile" }), { ok: true, params: { facing: "user", maxSide: 800, review: true, title: "Smile" } });
+    assert.deepEqual(parseCaptureParams(undefined), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: true, pile: true, haptics: true } });
+    assert.deepEqual(parseCaptureParams({ facing: "user", maxSide: 800, title: "Smile" }), { ok: true, params: { facing: "user", maxSide: 800, review: true, pile: true, haptics: true, title: "Smile" } });
     // One tap a photo: the shutter hands it over, no Retake / Use photo.
-    assert.deepEqual(parseCaptureParams({ title: "Page 12", review: false }), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: false, title: "Page 12" } });
+    assert.deepEqual(parseCaptureParams({ title: "Page 12", review: false }), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: false, pile: true, haptics: true, title: "Page 12" } });
     assert.match((parseCaptureParams({ review: "no" }) as { error: string }).error, /review is true or false/);
     assert.match((parseCaptureParams({ zoom: 2 }) as { error: string }).error, /unknown field "zoom"/);
     assert.match((parseCaptureParams({ facing: "back" }) as { error: string }).error, /facing/);
@@ -89,6 +89,28 @@ describe("the host's camera contract", () => {
     assert.match(bad({ formats: [] })!, /scan is/);
     assert.match(bad({ formats: ["aztec_ish"] })!, /scan is/);
     assert.match(bad({ formats: ["qr_code"], area: 1 })!, /scan is/);
+  });
+
+  it("checks a page's pile and haptics: on unless false", () => {
+    const off = parseCaptureParams({ review: false, pile: false, haptics: false }) as { ok: true; params: { pile: boolean; haptics: boolean } };
+    assert.equal(off.params.pile, false);
+    assert.equal(off.params.haptics, false);
+    const on = parseCaptureParams({ pile: true }) as { ok: true; params: { pile: boolean; haptics: boolean } };
+    assert.equal(on.params.pile, true);
+    assert.equal(on.params.haptics, true);
+    assert.match((parseCaptureParams({ pile: "no" }) as { error: string }).error, /pile is true or false/);
+    assert.match((parseCaptureParams({ haptics: 0 }) as { error: string }).error, /haptics is true or false/);
+  });
+
+  it("sends pile and haptics only to a host that takes them", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), { cancelled: true }) });
+    await mk({ v: 1, actions: true, scan: true, feedback: true }).captureOrAction({ title: "Page 3", review: false, pile: false, haptics: false });
+    assert.deepEqual(asked[0]!.params, { title: "Page 3", review: false, pile: false, haptics: false });
+    // An older host draws no pile and plays no shutter buzz, and would refuse the fields.
+    asked.length = 0;
+    await mk({ v: 1, actions: true, scan: true }).captureOrAction({ title: "Page 3", review: false, pile: false, haptics: false });
+    assert.deepEqual(asked[0]!.params, { title: "Page 3", review: false });
   });
 
   it("hands over only a code of a format asked for", () => {

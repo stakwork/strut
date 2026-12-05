@@ -434,7 +434,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
               ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
               ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true } } : {}),
+              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true } } : {}),
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
               ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
