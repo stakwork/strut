@@ -56,7 +56,7 @@ import { taskRoutes } from "./tasks/routes.js";
 import { sphinxCapability, type SphinxDaemon } from "./payments/sphinx-dm.js";
 import { payoutLine, welcomeWorker } from "./steps/lib/support/_shared.js";
 import { dirTestFiles, memoryTestFiles, testFilesRoot } from "./tasks/test-files.js";
-import { saveAnswerAttachments } from "./tasks/answer-files.js";
+import { removeAnswerFiles, saveAnswerAttachments } from "./tasks/answer-files.js";
 import { standingTask } from "./tasks/standing.js";
 import { roundItems, roundProblem } from "./tasks/round.js";
 import { graderProblem, stepGrader } from "./tasks/grade-step.js";
@@ -2120,6 +2120,23 @@ export async function createStrut<TServices = unknown>(
       if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
       return saveAnswerAttachments(artifacts, t.runId, t.id, files);
     },
+    // Kept tasks (docs/tasks.md "Kept tasks"): a file a worker took off, or
+    // one written and then not listed, leaves the task's folder; a task
+    // started from a handed-in one gets copies of its files, in order.
+    removeAttachments: async (t, paths) => {
+      if (!artifacts) return;
+      await removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths);
+    },
+    copyAttachments: async (from, to, files) => {
+      if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
+      const out: RunAttachment[] = [];
+      // One at a time: a book's pages never all in memory at once.
+      for (const f of files) {
+        const bytes = await artifacts.read(from.runId, f.path);
+        out.push(...(await saveAnswerAttachments(artifacts, to.runId, to.id, [{ name: f.name, mediaType: f.mediaType, bytes: Buffer.from(bytes) }])));
+      }
+      return out;
+    },
     graderProblem: graderProblem(() => registry),
     grade: stepGrader({ registry: () => registry, services: () => services as Record<string, unknown> }),
     ...(opts.tasks?.principal ? { principal: opts.tasks.principal } : {}),
@@ -2597,6 +2614,15 @@ export async function createStrut<TServices = unknown>(
   // app's own chat (src/apps/grants.ts): read by the publish and by the run
   // doors below (`openFlow`), on every backend under dataDir.
   const appGrants = fileAppGrants(dataDir);
+  /** An app's journeys being recorded as its claims (plans/journey-claims.md),
+   *  detached: at boot and after each publish. `close` waits for them, so no
+   *  claim is still being written once it returns. */
+  const journeysRecording = new Set<Promise<unknown>>();
+  const recordingJourneys = (p: Promise<unknown> | undefined): void => {
+    if (!p) return;
+    const tracked: Promise<unknown> = p.finally(() => journeysRecording.delete(tracked));
+    journeysRecording.add(tracked);
+  };
   const apps: AppsCapability =
     ((services as Record<string, unknown>)["apps"] as AppsCapability | undefined) ??
     createApps({
@@ -2619,9 +2645,11 @@ export async function createStrut<TServices = unknown>(
       // the version now live. Not awaited; a failure is a warning.
       afterPublish: (name) => {
         const journeys = (services as Record<string, unknown>)["journeys"] as JourneysCapability | undefined;
-        void journeys?.record?.([name]).then(
-          (out) => out.forEach((o) => o.error && console.warn(`[claims] ${name}'s journeys: ${o.error}`)),
-          (err) => console.warn(`[claims] ${name}'s journeys were not recorded as its claims:`, err),
+        recordingJourneys(
+          journeys?.record?.([name]).then(
+            (out) => out.forEach((o) => o.error && console.warn(`[claims] ${name}'s journeys: ${o.error}`)),
+            (err) => console.warn(`[claims] ${name}'s journeys were not recorded as its claims:`, err),
+          ),
         );
       },
       manifests: appVersions,
@@ -3050,14 +3078,16 @@ export async function createStrut<TServices = unknown>(
       ledger: (app) => verifier.appLedger(app),
     };
     const journeys = (services as Record<string, unknown>)["journeys"] as JourneysCapability | undefined;
-    void journeys?.record?.().then(
-      (out) => {
-        for (const o of out) {
-          if (o.error) console.warn(`[claims] ${o.name}'s journeys: ${o.error}`);
-          else if (o.added || o.retired) console.log(`[claims] ${o.name}: ${o.added} journey claim(s) recorded, ${o.retired ?? 0} retired`);
-        }
-      },
-      (err) => console.warn(`[claims] recording the apps' journeys as their claims failed:`, err),
+    recordingJourneys(
+      journeys?.record?.().then(
+        (out) => {
+          for (const o of out) {
+            if (o.error) console.warn(`[claims] ${o.name}'s journeys: ${o.error}`);
+            else if (o.added || o.retired) console.log(`[claims] ${o.name}: ${o.added} journey claim(s) recorded, ${o.retired ?? 0} retired`);
+          }
+        },
+        (err) => console.warn(`[claims] recording the apps' journeys as their claims failed:`, err),
+      ),
     );
   }
   // The WORK record (src/work.ts, plans/concept-evals.md): every run another
@@ -12734,6 +12764,11 @@ export async function createStrut<TServices = unknown>(
   }
 
   async function close(): Promise<void> {
+    // The verify passes in flight finish while every store is still open, and
+    // none starts after: no Evidence is written once close returns. So do
+    // the apps' journeys being recorded as their claims.
+    await verifier?.close();
+    while (journeysRecording.size) await Promise.allSettled([...journeysRecording]);
     parking.close();
     await serveBooted;
     await served?.close();
