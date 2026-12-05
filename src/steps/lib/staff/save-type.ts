@@ -20,7 +20,7 @@ const input = z.object({
   payUnit: z.union([z.string(), z.record(z.string(), z.string())]).nullable().optional(),
   holdHours: z.number().optional(),
   payOn: z.enum(["answer", "ok"]).nullable().optional(),
-  limits: z.object({ budgetSats: z.number().optional(), perWorkerDay: z.number().optional() }).nullable().optional(),
+  limits: z.object({ budgetSats: z.number().optional(), perWorkerDay: z.number().optional(), adjustSats: z.number().optional() }).nullable().optional(),
   tests: z.record(z.string(), z.any()).nullable().optional(),
   copies: z.record(z.string(), z.any()).nullable().optional(),
   attachments: z.record(z.string(), z.any()).nullable().optional(),

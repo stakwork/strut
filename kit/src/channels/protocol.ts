@@ -31,6 +31,8 @@ export interface ChannelSender {
   client?: string;
   /** A step or workflow of the app: its type or name. */
   code?: string;
+  /** A device on the device socket: the id its token names. */
+  device?: string;
 }
 
 export interface ChannelMessage {
@@ -43,6 +45,8 @@ export interface ChannelMessage {
 
 export interface ChannelMember {
   actor?: string;
+  /** A device's id, for a device's socket. */
+  device?: string;
   client: string;
   since: number;
 }
@@ -66,9 +70,12 @@ export const CHANNEL_PASS_THROUGH = {
   "~standard": { version: 1 as const, vendor: "strut", validate: (value: unknown) => ({ value }) },
 };
 
-/** Whose states a message replaces: a page by its actor and client, code by its name. */
+/** Whose states a message replaces: a page by its actor and client, code
+ *  by its name, a device by its id (whichever socket it is on). */
 export function senderKey(from: ChannelSender): string {
-  return from.code !== undefined ? `x:${from.code}` : `c:${from.actor ?? ""}\u0000${from.client ?? ""}`;
+  if (from.code !== undefined) return `x:${from.code}`;
+  if (from.device !== undefined) return `d:${from.device}`;
+  return `c:${from.actor ?? ""}\u0000${from.client ?? ""}`;
 }
 
 /** Events a page keeps of a channel, as strut keeps (`CHANNEL_KEEP`). */
@@ -123,7 +130,8 @@ export function applyChannelFrame(state: ChannelState, frame: ChannelFrame, fres
         return { ...state, members: [...state.members.filter((m) => m.client !== j.client), j] };
       }
       if (frame.left) {
-        const gone = senderKey({ ...(frame.left.actor !== undefined ? { actor: frame.left.actor } : {}), client: frame.left.client });
+        const { actor, device, client } = frame.left;
+        const gone = senderKey(device !== undefined ? { device } : { ...(actor !== undefined ? { actor } : {}), client });
         return {
           ...state,
           members: state.members.filter((m) => m.client !== frame.left!.client),

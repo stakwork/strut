@@ -216,6 +216,12 @@ export interface ConversationRecord {
    *  sends (createStrut's launcher), so the prompt cache holds. Absent: its
    *  first turn chose none, and each launch's own knob stands. */
   reasoning?: ConversationEffort;
+  /** Its CODING AGENT: the `input.agent` its first turn launched with
+   *  (plans/agent-containers.md §9.1). Fixed from then on: every later turn
+   *  and wake of it runs on this agent, whatever its launch sends
+   *  (createStrut's launcher), since another agent cannot continue the
+   *  agent's own thread. Absent: its first turn named none. */
+  agent?: string;
 }
 
 /** One person's row for a conversation: the record's facts and their own
@@ -238,10 +244,11 @@ export interface ConversationEntry {
   /** Who took its first turn. In an admin's Everyone, for a row from before
    *  it was kept, the actor its id is under. */
   startedBy?: string;
-  /** The record's `about`, `from` and `reasoning`. */
+  /** The record's `about`, `from`, `reasoning` and `agent`. */
   about?: string;
   from?: string;
   reasoning?: ConversationEffort;
+  agent?: string;
 }
 
 /** A row of `conversation/list`. */
@@ -525,8 +532,11 @@ export interface Conversations extends ConversationsCapability {
       /** The launch's `params.reasoning`: the conversation's effort when
        *  this is its first turn (`ConversationRecord.reasoning`). */
       reasoning?: unknown;
+      /** The launch's `input.agent`: the conversation's agent when this is
+       *  its first turn (`ConversationRecord.agent`). */
+      agent?: unknown;
     },
-  ): Promise<ConversationEffort | undefined>;
+  ): Promise<Pick<ConversationRecord, "reasoning" | "agent">>;
   /** …and ended. */
   ended(id: string, runId: string, status: string): Promise<void>;
   /** A live turn's state changed (e.g. cancelling): bump rev so `wait` wakes. */
@@ -601,6 +611,7 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.about ? { about: rec.about } : {}),
     ...(rec.from ? { from: rec.from } : {}),
     ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
+    ...(rec.agent ? { agent: rec.agent } : {}),
   };
 }
 
@@ -1022,6 +1033,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           // Chosen by its first turn, never after.
           const effort = next.turns.length ? undefined : conversationEffort(t.reasoning);
           if (effort) next.reasoning = effort;
+          const agent = !next.turns.length && typeof t.agent === "string" ? t.agent.trim() : "";
+          if (agent) next.agent = agent;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
           next.updatedAt = now;
           if (!next.title && !next.renamed && !t.wake) next.title = titleOf(t.prompt);
@@ -1031,7 +1044,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         // Who wrote it has read it; the reply is what is new to them.
         () => (t.wake ? [] : [by ?? ""]),
       );
-      return rec?.reasoning;
+      return { ...(rec?.reasoning ? { reasoning: rec.reasoning } : {}), ...(rec?.agent ? { agent: rec.agent } : {}) };
     },
 
     async ended(id, runId, status) {

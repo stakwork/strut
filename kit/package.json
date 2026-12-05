@@ -1,6 +1,6 @@
 {
   "name": "@strut/kit",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "The app kit for strut apps (plans/apps.md §3): the frozen vendor layer every app build resolves against, the base stylesheet, the bootstrap and the hooks over one tool, step_run.",
   "type": "module",
   "sideEffects": [
@@ -55,10 +55,6 @@
       "types": "./dist/image/index.d.ts",
       "import": "./dist/image/index.js"
     },
-    "./live-video": {
-      "types": "./dist/live-video/index.d.ts",
-      "import": "./dist/live-video/index.js"
-    },
     "./node": {
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"
@@ -72,7 +68,7 @@
     "build:vendor": "tsx scripts/build-vendor.ts",
     "build:lib": "tsx scripts/build-lib.ts",
     "shadcn": "shadcn add --all --overwrite --yes",
-    "test": "tsx --test src/*.test.ts src/folds/*.test.ts src/folds/run-graph/*.test.ts src/wallet/*.test.ts src/channels/*.test.ts src/visitor/*.test.ts src/camera/*.test.ts src/haptics/*.test.ts src/location/*.test.ts src/image/*.test.ts src/live-video/*.test.ts"
+    "test": "tsx --test src/*.test.ts src/folds/*.test.ts src/folds/run-graph/*.test.ts src/wallet/*.test.ts src/channels/*.test.ts src/visitor/*.test.ts src/camera/*.test.ts src/haptics/*.test.ts src/location/*.test.ts src/image/*.test.ts"
   },
   "peerDependencies": {
     "@tanstack/react-query": "5.104.5",
@@ -92,6 +88,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "2.0.3",
+    "livekit-client": "2.26.2",
     "tailwindcss": "4.3.3"
   },
   "devDependencies": {

@@ -317,7 +317,7 @@ function causeChain(err: Error): string {
 }
 
 /** The run's view of the services bag: `secrets`, `llm` (the grants it
- *  bills, src/llm.ts), `remote` and `peers` bound to the principal when the
+ *  bills, src/llm.ts), `remote`, `peers` and `taskTypes` bound to the principal when the
  *  capability supports it (`forPrincipal`), else the bag itself. */
 export function bindPrincipal<TServices>(services: TServices, principal: string | undefined, budgetJob?: string): TServices {
   if (!principal || services == null || typeof services !== "object") return services;
@@ -325,7 +325,8 @@ export function bindPrincipal<TServices>(services: TServices, principal: string 
   let bound = false;
   // `remote`: a launch's `signIn` signs in at a seller as this person (src/remote.ts).
   // `peers`: this person's own token for a peer, else the box's (src/peers.ts).
-  for (const name of ["secrets", "llm", "remote", "peers"]) {
+  // `taskTypes`: a customer's own task types alone (src/tasks/set-type.ts).
+  for (const name of ["secrets", "llm", "remote", "peers", "taskTypes"]) {
     const cap = view[name] as { forPrincipal?: (p: string, budgetJob?: string) => unknown } | undefined;
     if (typeof cap?.forPrincipal !== "function") continue;
     // A grant made in a run that spends a job's budget is held to it (src/mothership.ts).
@@ -1632,8 +1633,9 @@ async function executeLoop(
   const maxIterations = resolveConfig(step.config["maxIterations"], scope) as number;
   const delayMs = (resolveConfig(step.config["delayMs"], scope) as number) ?? 0;
   const untilExpr = step.config["until"] as string; // raw template, re-evaluated each iteration
-  // Use the raw (unresolved) body step — we re-resolve its config each iteration
-  const rawBody = step.config["body"] as Step;
+  // Use the raw (unresolved) body step — we re-resolve its config each
+  // iteration — its type as this frame means it (a package's own first).
+  const rawBody = stepOfFrame(step.config["body"] as Step, exec);
 
   let current: unknown = undefined;
 
@@ -1769,10 +1771,12 @@ async function executeForeach(
     );
   }
 
-  const rawBody = step.config["body"] as Step;
-  if (!rawBody || typeof rawBody !== "object" || !rawBody.type) {
+  const body = step.config["body"] as Step;
+  if (!body || typeof body !== "object" || !body.type) {
     throw new Error(`foreach step "${step.id}" requires a "body" step`);
   }
+  // Its type as this frame means it: a package's own step first.
+  const rawBody = stepOfFrame(body, exec);
 
   const concurrencyRaw = step.config["concurrency"] != null
     ? (resolveConfig(step.config["concurrency"], scope) as number)
@@ -2001,10 +2005,12 @@ async function executeSubflow(
 // ── Utilities ──────────────────────────────────────────────────────────────
 
 /** A step as its frame means it: its type found in the frame's package
- *  first (src/package-lookup.ts). Control flow and a templated type are
- *  what they say. */
+ *  first (src/package-lookup.ts). Every step that runs comes through here:
+ *  a flow's own (`executeStep`) and a `loop`'s or `foreach`'s `body`.
+ *  Control flow and a templated type are what they say; a body that is not
+ *  a step is left for its executor to refuse. */
 function stepOfFrame(step: Step, exec: Exec): Step {
-  if (!exec.package || SELF_RESOLVING_STEPS.has(step.type) || step.type.includes("{{")) return step;
+  if (!exec.package || typeof step?.type !== "string" || SELF_RESOLVING_STEPS.has(step.type) || step.type.includes("{{")) return step;
   const type = stepInPackage(exec.package, step.type, (t) => !!exec.registry[t]);
   return type === step.type ? step : { ...step, type };
 }

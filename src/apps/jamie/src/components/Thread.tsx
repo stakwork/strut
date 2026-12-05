@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { ADMINS_READ, DEFAULT_EFFORT, NEW_CHAT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
 import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -97,6 +97,9 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   useEffect(() => setEffortPick(DEFAULT_EFFORT), [session]);
   const effortFixed = effortLocked(draft, conv.view?.conversation.turns);
   const effort = effortFixed && conv.view ? (conv.view.conversation.reasoning ?? DEFAULT_EFFORT) : effortPick;
+  // Its coding agent, likewise: chosen by its first message, then its own.
+  const startedAgent = effortFixed && conv.view ? (conv.view.conversation.agent ?? "") : null;
+  const started = useMemo(() => (startedAgent === null ? null : startedAgent ? { agent: startedAgent } : {}), [startedAgent]);
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
@@ -182,7 +185,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
     setPinned(true);
   };
 
-  const onSend = async (text: string, files: File[], model: string): Promise<boolean> => {
+  const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
+    const agent = pickedAgent(pick);
     if (!session) return false;
     setRefusal(null);
     stop.reset();
@@ -191,7 +195,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         session,
         prompt: text || (files.length ? "See the attached files." : ""),
         context: turnContext(new Date(), host.timeZone),
-        ...(model ? { model } : {}),
+        ...(agent ? { agent } : pick ? { model: pick } : {}),
         ...(effortFixed ? {} : { effort }),
         files,
       });
@@ -348,11 +352,11 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
               sending={send.isPending}
               onSend={onSend}
               effort={{ value: effort, onChange: effortFixed ? undefined : setEffortPick }}
+              started={started}
               running={running ? { stopping, onStop } : null}
               restore={restore}
             />
           )}
-          <p className="text-center text-[11px] text-muted-foreground" data-testid="admins-read">{ADMINS_READ}</p>
         </div>
       </div>
     </div>

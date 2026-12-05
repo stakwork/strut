@@ -583,10 +583,15 @@ export class MemoryLedgerStore implements LedgerStore {
     return out;
   }
 
-  async adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }> {
+  async adjust(input: Adjustment, o: { capMsat?: number } = {}): Promise<{ row: Adjustment; existing: boolean }> {
     const x = adjustmentOf(input);
     const known = this.adjustments.get(x.key);
     if (known) return { row: { ...known }, existing: true };
+    if (o.capMsat !== undefined) {
+      let given = 0;
+      if (x.ref !== undefined) for (const a of this.adjustments.values()) if (a.ref === x.ref && a.worker === x.worker) given += a.msat;
+      if (given + x.msat > o.capMsat) throw new LedgerError("over_cap", `${x.worker} was given ${given / 1000} sats on ${x.ref ?? "this"} already; ${x.msat / 1000} more passes the cap of ${o.capMsat / 1000}`);
+    }
     if (x.owner !== undefined) {
       const a = accountOf(this.accountRow(x.owner));
       if (a.freeMsat < x.msat) throw new LedgerError("insufficient_funds", `${x.owner}'s account has ${a.freeMsat / 1000} sats free; the adjustment is ${x.msat / 1000}`);

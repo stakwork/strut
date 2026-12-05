@@ -2290,7 +2290,7 @@ components as an app other apps import (`import { RunTimeline } from
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/apps` | `{ apps: [{ name, activeVersion, versions, title, description?, icon?, grants, publisher?, owner?, pinned?, live?, admin?, workers?, warnings? }] }` — `pinned: true` only on an app pinned as a tab; `live` (the release id) only on an app held at a release; `admin: true` only on an ADMIN-ONLY app, which is listed to full scope alone (§14.14); `workers: true` only on the box's Workers app (§14.15), to full scope; `strut/tasks` (§14.16) only on a box that has a Workers app, though it is seeded and served on every box; `warnings` (§14.6) only when the active version has some from the last day |
-| GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` / `live-video` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads — `live-video` adds nothing there and has the host draw live video over the page, docs/apps.md "LIVE VIDEO"), `stale` (the document is older than the sources, or an imported kit moved), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
+| GET    | `/apps/:name[?version=vN]` | one version (the active one by default): the record (`version`, `hash`, `manifest`, `createdAt`, `upstream?`, `active`, `versions: { vN: { createdAt, hash, publisher?, source?, actor?, upstream?, summary? } }`, `publisher?`, `owner?`, `pinned?`) plus `dir`, `files`, `build` (`dist/build.json`: `kit`, `builtAt`, `hash`, `imports: [{ name, version, hash, pinned? }]`, `bytes`, `warnings`, `title?`, `wallet?`, `permissions?` — what the version's frame is granted beyond every app's, `motion` / `camera` / `geolocation` / `live-video` from `app.yaml`'s `permissions:`, which a host adds to the frame's `allow` before the document loads — `live-video` adds nothing there: it lets the page connect to its `csp.resourceDomains` (the build's CSP), to join a live video room itself, docs/apps.md "LIVE VIDEO"), `stale` (the document is older than the sources, or an imported kit moved), `missing` (the directory is not on this host), `inertGrants` (granted workflows that no longer exist), `live?` and `releases?: [{ id, version, createdAt, by? }]` (§14.5, without their locks); 404 |
 | GET    | `/apps/:name/usage` | what the app's pages cost the server (§14.6): `{ app, since, lastCallAt?, hour, day, minutes, types, warnings }`; 404 for an unknown app |
 | GET    | `/apps/:name/data` | the app's own SQLite database (§14.17) as a file: `application/vnd.sqlite3`, `content-disposition: attachment; filename="<name, / as ->.db"`, a copy taken in one go (`VACUUM INTO`), so consistent while pages write. Full scope only (the deployment key, an admin's session), 403 otherwise; 404 for an unknown app or one with no database yet |
 | GET    | `/apps/:name/versions` | `{ name, active, versions` (each `{ createdAt, hash, source?, actor?, publisher?, upstream?, summary? }` — `summary` is the version's ONE-LINE change summary, written by a small model a moment AFTER the publish returns, so absent while pending, when no model was available, and on versions older than the feature), `publisher?, owner?, pinned?, live, releases, behind }` — `live` is the live release's id or `"latest"`; `releases` each with its `lock` (§14.5); `behind: [{ kind: "workflow" \| "step", name, locked, current }]`, what the live release's lock names that has moved on since (`current: null` when gone) |
@@ -6712,7 +6712,7 @@ kept as a run (`worker: true` on the step's definition). The app must name
 the step in `grants.steps`. The worker's calls of the task store reach that
 call alone: no other step, workflow, agent tool or proposal finds them on
 `ctx.services.tasks`, which carries the `human` step's `ensure` and
-`task/reply`'s `reply` and `task/group-status`'s `groupStatus` alone, each held to the run that calls it
+`task/reply`'s `reply`, `task/group-status`'s `groupStatus`, `task/adjust`'s `runAdjust` and `task/leases`' `runLeases` alone, each held to the run that calls it
 (`plans/human-steps.md` §9.2); the staff's calls are the routes below.
 
 | Step | Config | Answers |
@@ -6889,7 +6889,7 @@ server whose task store is its host's (which answers none of them).
   "paySats": 21,                    // what an answer earns, sats to the msat; absent: unpaid
   "holdHours": 0,                   // how long an earning waits before it can be withdrawn; 0 (the default): at once
   // "payOn": "ok"                  — an answer earns only once a verdict says ok (staff's, or the run's task/reply); absent: as answered
-  "limits": { "budgetSats": 60000, "perWorkerDay": 540 }, // checked whenever a task is handed out: the most it pays in all, the most tasks one worker takes a UTC day; absent: none (limit_reached when one is hit)
+  "limits": { "budgetSats": 60000, "perWorkerDay": 540, "adjustSats": 500 }, // budgetSats and perWorkerDay checked whenever a task is handed out: the most it pays in all, the most tasks one worker takes a UTC day; adjustSats: the most a run pays one worker of one task in adjustments (task/adjust); absent: none (limit_reached when one is hit)
   "tests": {                        // absent: no tests (see "Tests, grading and standing")
     "rate": 0.05, "newRate": 0.25, "newTasks": 50, "qualify": 10,
     "window": 20, "minGraded": 10, "threshold": 0.8, "grade": "equal", "gradeCapUsd": 0.05
@@ -7681,6 +7681,95 @@ an `image` step drew from their photo):
   id after the answer.
 - **Opt-in**: a workflow that never calls it shows the worker nothing new.
 
+### A run's adjustments — `task/adjust`
+
+A run can pay a worker who held its task more than the task's pay: a start
+fee, the time they spent, a bonus. The run works out the amounts (a
+package's formula: minutes from its own records, a bonus once its check
+passes); strut pays each as an ADJUSTMENT, the record staff's
+`POST /tasks/adjustments` writes:
+
+```yaml
+- id: pay-time
+  type: task/adjust
+  config:
+    task: "{{ rescue.task }}"        # the human step's task
+    worker: "{{ rescue.by }}"        # or another worker who held it
+    sats: "{{ minutes.total * 20 }}"
+    kind: time                       # "start", "time", …; "bonus" by default
+```
+
+| Step | Config | Answers |
+| --- | --- | --- |
+| `task/adjust` | `{ task, worker, sats, kind?, why? }` | `{ adjustment: { key, worker, kind, type, msat, at, why?, by, ref, owner? } }` |
+
+- **Only the run that asked**, as `task/reply`: the calling run, read off
+  its control, must be the task's (`unknown_task`); never an agent's tool.
+  The worker must have held the task — answered it, passed it on or let it
+  run out (`unknown_worker` otherwise).
+- **Each kind once per worker and task**: its key is
+  `task:<task>:<worker>:<kind>`, so a replayed step pays nothing twice, and
+  the same kind again answers the first.
+- **Capped by the type**: in all, at most its `limits.adjustSats` per worker
+  and task, checked in the ledger's transaction (`limit_reached` past it);
+  a type without `adjustSats` pays no adjustments (`refused`). A save that
+  leaves `adjustSats` out keeps it; `limits: null` or `adjustSats: null`
+  clears it.
+- **Paid at once**, never held or taken back: in the worker's balance, XP,
+  the type's spend and budget, and `numbers`' `adjustmentSats`. `by` is
+  `workflow:<name>`, `ref` `task:<task>`.
+- **Charged where the task's pay is**: the owner account it was made under
+  (`TaskRecord.payer`, from what is free, else `insufficient_funds`), else
+  this server's wallet — whoever owns the type now. Never in a run a
+  visitor paid for (`refused`): it set aside the task's pay alone.
+- **After the step returns**: a run pays from the `human` step's output
+  (`task`, `by`, `answers`) and the workers its own records name. A task
+  that expired fails the step, so its workers are not paid this way.
+
+### A run's leases — `task/leases`
+
+The run that asked a task reads who holds it now and who held it, so it
+can act on a hand-over while its `human` step still waits: tell a device
+who may drive it, close the room the last worker was in, pay that worker
+for their time (`task/adjust`). A branch beside the `human` step reads it
+by the step's id; `since` and `wait` make a `loop` turn once per change:
+
+```yaml
+- id: watch
+  depends: []                        # beside the human step, while it waits
+  type: loop
+  config:
+    maxIterations: 200
+    until: "{{ $current.status && $current.status !== 'open' }}"
+    body:
+      id: leases
+      type: task/leases
+      config:
+        step: rescue                   # a top-level human step of this run
+        since: "{{ $current?.cursor }}"
+        wait: 50000
+```
+
+| Step | Config | Answers |
+| --- | --- | --- |
+| `task/leases` | `{ task \| step, since?, wait? }` | `{ task: string \| null, status?, holders: string[], leases: [{ worker, taken, expires, status, closed?, reason? }], cursor }` |
+
+- **`task` or `step`**, one of them: the `human` step's `task` output, or
+  the id of a top-level `human` step of this run. By `step`, `task: null`
+  (and `cursor: "none"`) until the step has made its task.
+- **Each lease, oldest first**: `status` `open` (`holders` are these
+  workers), `submitted` (answered), `skipped` (passed on, with the
+  `reason` the worker gave) or `expired` — an open lease past `expires`
+  reads `expired` before the sweep marks it; `closed` is when it ended.
+  Never a lease's id: that is the worker's.
+- **`since` + `wait`**: `since` is a read's `cursor`; with `wait` (ms, at
+  most 55 000) the read holds while the task's status and leases are the
+  same, looking every 250 ms, and answers as soon as one changes or `wait`
+  runs out. Without `since` it answers at once.
+- **Only the run that asked**, as `task/reply` (`unknown_task`); never an
+  agent's tool. The run's wake on its `human` step is held while the branch
+  runs: end the loop when `status` leaves `open`.
+
 ### Review (`plans/human-steps.md` §9.6)
 
 A settled answer has woken its run, and the run has gone on. So a review
@@ -7738,6 +7827,20 @@ says yes. Two steps, on every step's bag, over `ctx.services.taskTypes`:
 | `task/set-type` | `{ name, title?, app, answer?, leaseSeconds?, withinHours?, enabled?, open?, paySats?, holdHours?, payOn?, limits?, tests?, copies? }` | `{ type: TaskType }`, as a PROPOSAL an admin accepted (§12) |
 | `task/report` | `{ type?, days? }` | `{ types: TypeNumbers[] }` (`GET /tasks/numbers`'s): how the work is going, read inside the assistant's turn |
 | `task/grant` | `{ type, worker? }` | `{ worker, type, status, notice? }`, as a PROPOSAL an admin accepted: `worker` left out is the person who asked |
+| `task/set-own-type` | `task/set-type`'s config without `owner`, `starter`, `standing`, `round`, `onGroupSubmit`, `check` | `{ type: TaskType }`, owned by the CUSTOMER who accepted the PROPOSAL (below) |
+| `task/account` | `{ before?, limit? }` | `{ owner, entries }` (`GET /tasks/owners/:owner`'s): the run's customer's own account |
+
+- **Customers** (`plans/task-owners.md`): a customer is a member whose
+  account an admin opened under the member's own id. On a customer's run,
+  `task/types` and `task/report` answer their own types alone, and
+  `task/account` their own account (`not_a_customer:` for anyone else).
+  `task/set-own-type` is a proposal the CUSTOMER accepts; its door opens
+  only for that accepted record, saves the type owned by them, and refuses
+  a name another customer or the house has (`name_taken:`), a step grader
+  or comparator (`admin_field:`), and a change of pay or copies while any of
+  the type's tasks is open (`open_tasks:`). A customer's runs ask only their
+  own types; another customer's type, or the house's, fails the `human`
+  step with `refused:`.
 
 - **Only as a proposal an admin accepted** (`approver: "admin"`, as
   `package/install`): a direct call, a workflow's step, `meta/run-step`

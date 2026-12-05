@@ -475,6 +475,10 @@ export interface StrutOptions<TServices = unknown> {
    *  a server uses no credential but the run's. With a token, the token
    *  wins, for its host alone, either way. */
   git?: { local?: boolean };
+  /** One person's own machine, as `STRUT_LOCAL_AGENTS=1`
+   *  (`StrutCapabilities.localAgents`): the coding agents installed here
+   *  are offered to its person. */
+  localAgents?: boolean;
   /** Public runs (plans/paid-runs.md §6): `principal`, the ONE principal
    *  every public run is billed to — a Mothership delegation of its own (say
    *  `public-runs`), so strangers' runs draw on a budget apart from any
@@ -1738,6 +1742,8 @@ export async function createStrut<TServices = unknown>(
   let boxHosts: readonly GitHost[] = STRUT_GIT_HOSTS;
   // A person's own machine: with no token, git keeps its own credentials.
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
+  // One person's own machine: the coding agents installed here are offered.
+  const localAgents = opts.localAgents ?? bootEnv()["STRUT_LOCAL_AGENTS"] === "1";
   /** Who ran one of a job's runs, and where its end went: its `run.start`
    *  — the conversation its end woke (`startedBy.session`, else the
    *  launch's `conversation`), its actor and principal, its `params.model`.
@@ -1941,6 +1947,7 @@ export async function createStrut<TServices = unknown>(
     // The box's git hosts and their forge steps (src/git-hosts.ts), as the
     // last package write left them.
     gitHosts: { hosts: () => boxHosts } satisfies GitHostsCapability,
+    ...(localAgents ? { localAgents } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
     // package's through its fence, and each run's writes name it (runner.ts).
     nodeFiles: nodeFilesCapability(nodeFiles),
@@ -2090,6 +2097,14 @@ export async function createStrut<TServices = unknown>(
       runLineage(control).some((c) => noRemoteSpend.has(c)) && !paidPublicRun(control)
         ? "a stranger's free public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3, plans/visitor-tasks.md §3)"
         : undefined,
+    // A customer's task types (plans/task-owners.md): an admin's run asks any
+    // customer's, and the house's. Nothing saying otherwise — a launch with
+    // the key, the console, an automation — is the admin's; a member's page,
+    // a peer's, a host's or a public run is not.
+    adminRun: async (control) => {
+      const own = runLineage(control)[0];
+      return !!own && (await personIsAdmin(own.runId)) !== false;
+    },
     funds: {
       paid: (control) => !!paidPublicRun(control),
       fund: async (control, usd) => {
@@ -8190,6 +8205,14 @@ export async function createStrut<TServices = unknown>(
         proposal: (id) => readProposal(proposalsRoot(dataDir), id),
         appProblem: typeAppProblem,
         usdPerBtc: async () => (await payments.rate.read()).usdPerBtc,
+        // A CUSTOMER (plans/task-owners.md): a member whose account an admin
+        // opened, by their own id. Strut's own store's alone.
+        ...(hostTasks
+          ? {}
+          : {
+              customer: async (principal: string) => !!(await (await ledgerIfAny())?.account(principal)),
+              account: (owner: string, o?: { before?: number; limit?: number }) => tasks.owners.get(owner, o),
+            }),
       }),
     );
   }
@@ -9467,8 +9490,9 @@ export async function createStrut<TServices = unknown>(
       // Once who pays is known: an automation's turn is its owner's. On
       // record before the run starts.
       let effort: string | undefined;
+      let agent: string | undefined;
       if (conversation) {
-        effort = await conversations
+        ({ reasoning: effort, agent } = await conversations
           .launched(conversation, {
             runId,
             workflow: flow.name,
@@ -9478,11 +9502,12 @@ export async function createStrut<TServices = unknown>(
             prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
             reasoning: body.params?.["reasoning"],
+            agent: (body.input as Record<string, unknown> | undefined)?.["agent"],
           })
-          .catch((err) => {
+          .catch((err): { reasoning?: string; agent?: string } => {
             console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err);
-            return undefined;
-          });
+            return {};
+          }));
       } else {
         // A job run of a conversation: one its turn started
         // (`startedBy.session`), or a job turn that wakes it (`conversation`).
@@ -9493,6 +9518,11 @@ export async function createStrut<TServices = unknown>(
       // its first turn: every run of it with a `reasoning` knob runs at it,
       // whatever its launch sends — the lock is the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
+      // Its CODING AGENT (`ConversationRecord.agent`), chosen by its first
+      // turn: every later turn and wake runs on it, since another agent
+      // cannot continue the agent's own thread.
+      const takesAgent = (flow.input as { shape?: Record<string, unknown> }).shape?.["agent"] !== undefined;
+      const input = agent && takesAgent ? { ...(body.input as Record<string, unknown> | undefined), agent } : (body.input ?? {});
       // Container mode: a conversation's turn reads the jobs it started
       // with the agent's own tools too, from folders its sandbox mounts
       // read-only (plans/agent-containers.md §2.3).
@@ -9500,7 +9530,7 @@ export async function createStrut<TServices = unknown>(
         conversation && (bag as { sandboxFor?: SandboxFor }).sandboxFor
           ? (await conversations.record(conversation).catch(() => null))?.jobs
           : undefined;
-      return runWorkflow(flow, body.input ?? {}, registry, {
+      return runWorkflow(flow, input, registry, {
         runId,
         store,
         workspace,

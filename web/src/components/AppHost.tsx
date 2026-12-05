@@ -13,8 +13,6 @@ import { appIdentityOf, createPlacementController, drawsAccount, initialState, s
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
-import { LiveVideoLayer } from "./LiveVideoLayer";
-import type { LiveVideoSpots } from "../live-video";
 import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
 import { WithdrawSheet } from "./WithdrawSheet";
@@ -160,8 +158,6 @@ export function AppHost(props: {
   const cameraAsks = useRef(0);
   /** Closes the sheet left up when the page's next ask does not come. */
   const cameraLinger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  /** The live video spots the page reserved (@strut/kit/live-video), drawn over the frame. */
-  const [liveVideo, setLiveVideo] = useState<LiveVideoSpots>({});
   const connRef = useRef<AppHostConnection | null>(null);
   /** A visitor's account widget (../account-widget): its placement, and what
    *  it reads and does through the connection. */
@@ -280,8 +276,6 @@ export function AppHost(props: {
           handlers: {
             onInitialized: markReady,
             onSession: () => setSessionTick((t) => t + 1),
-            // The page's live video: strut joins the room and draws it over the frame.
-            onLiveVideo: setLiveVideo,
             // The page's photo: strut's camera sheet, the frame having none.
             // One tap a photo (`review: false`): the sheet stays up a moment
             // after each photo, the next ask taking it over, so the camera
@@ -438,8 +432,6 @@ export function AppHost(props: {
       withdrawalRef.current?.done(null);
       cameraRef.current?.done(null);
       clearTimeout(cameraLinger.current);
-      // Its rooms are left with it.
-      setLiveVideo({});
       clearTimeout(readyTimer);
       frame.removeEventListener("load", onLoad);
       connRef.current = null;
@@ -470,7 +462,6 @@ export function AppHost(props: {
     <div class={`app-host${theme === "light" ? " light" : ""}`}>
       {/* Every app's attributes; the effect sets the version's before the srcdoc. */}
       <iframe ref={frameRef} class="app-frame" sandbox={BASE_FRAME.sandbox} allow={BASE_FRAME.allow} title={app.name} />
-      <LiveVideoLayer spots={liveVideo} onStatus={(s) => connRef.current?.liveVideoStatus(s)} />
       {account && visitor && (
         <AccountWidget
           placement={account.placement}

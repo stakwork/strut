@@ -26,8 +26,9 @@ const impls: Array<{ name: string; open: (dir: string) => Promise<LedgerStore> }
 
 describe("account rules", () => {
   it("an owner id is a slug", () => {
-    for (const ok of ["acme", "a", "acme-co", "a.b_c", "x1"]) assert.equal(ownerProblem(ok), undefined, ok);
-    for (const bad of ["", "Acme", "acme/x", "-acme", "acme-", "a".repeat(65), 7]) assert.ok(ownerProblem(bad), String(bad));
+    // A customer's is the member's own id: Stadeum's `<email name>-<cuid>`, up to 65.
+    for (const ok of ["acme", "a", "acme-co", "a.b_c", "x1", `${"a".repeat(39)}-cm4x7k2q90000abcdefghijklm`, "a".repeat(128)]) assert.equal(ownerProblem(ok), undefined, ok);
+    for (const bad of ["", "Acme", "acme/x", "-acme", "acme-", "a".repeat(129), "p256:abc", 7]) assert.ok(ownerProblem(bad), String(bad));
   });
   it("a charge takes the hold first, then what is free; the rest is short", () => {
     assert.deepEqual(chargeSplit({ msat: 100, leftMsat: 100, freeMsat: 0 }), { fromHold: 100, fromFree: 0, short: 0 });

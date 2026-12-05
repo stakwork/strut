@@ -138,6 +138,7 @@ import {
   type TaskRecord,
   type TaskReply,
   type LeaseStatus,
+  type TaskStatus,
   type TaskSettled,
   type TaskStore,
   type TaskType,
@@ -193,6 +194,10 @@ export const SWEEP_EVERY_MS = 60_000;
 /** §5.1: the longest `next { wait }` holds for a task to appear, in
  *  seconds — under a host's 60 s tool-call timeout. */
 export const NEXT_WAIT_MAX_S = 25;
+/** `task/leases { wait }`: the longest a run's read holds for its task's
+ *  leases to change (ms), as `channel/read`'s; and how often it looks. */
+export const LEASES_WAIT_MAX_MS = 55_000;
+export const LEASES_POLL_MS = 250;
 /** §5.2: the store's own limit, in memory — worker calls (`next`, `submit`,
  *  `skip`, `file`, `me`) one worker may make in a minute. A held `next
  *  { wait }` counts once. */
@@ -381,6 +386,10 @@ export interface EnsureOptions {
   /** The run asking: refused where the deps' `refusal` says (a run that
    *  may not ask a person, plans/human-steps.md §3). */
   control?: RunControl;
+  /** Who the run asking is billed to (`StepContext.principal`, the `human`
+   *  step's): a customer's task types are made by that customer's own runs,
+   *  and a customer's runs make only their own (plans/task-owners.md). */
+  principal?: string;
   /** Called once, and only when the task is MADE: the `files` entries as
    *  the task keeps them — each pattern expanded, each path checked on disk
    *  (src/tasks/files.ts). A task made already keeps the list it was made
@@ -433,7 +442,8 @@ export interface TaskTypeInput {
    *  answered. */
   payOn?: PayOn | null;
   /** Its budget and per-worker daily cap (`LimitRule`), checked whenever a
-   *  task of it is handed out; absent or null: none. */
+   *  task of it is handed out; absent or null: none. Its `adjustSats` (a
+   *  run's adjustments) is kept when a save leaves it out; null clears it. */
   limits?: LimitRule | null;
   /** Its test rules (§7.2, §7.5): §7.8's defaults with these over them;
    *  absent or null: off. */
@@ -957,6 +967,22 @@ export interface TasksCapability {
    *  part of (at most `GROUP_MAX` characters); one of them at least. Replaces
    *  the reply before; a group stays until another is named. */
   reply(input: ReplyInput, o: { control?: RunControl }): Promise<{ task: string; at: number }>;
+  /** The `task/adjust` step's: a run pays a worker who held a task IT asked
+   *  (answered, skipped or run out) an adjustment beside the task's pay — a
+   *  start fee, time, a bonus. Each `kind` once per worker and task (the same
+   *  again answers the first); in all at most the type's `limits.adjustSats`
+   *  per worker and task (`limit_reached`), and refused without it. Charged
+   *  where the task's pay is (its owner's account, else the house); never on
+   *  a run a visitor paid for. By `workflow:<name>`. */
+  runAdjust?(input: RunAdjustInput, o: { control?: RunControl }): Promise<{ adjustment: Adjustment }>;
+  /** The `task/leases` step's: who holds a task IT asked now, and who held
+   *  it — each lease's worker, when it was taken and ended, how (answered,
+   *  skipped, ran out) and the reason a skip gave; never a lease's id, which
+   *  is the worker's. By the task's id, or by the id of the run's top-level
+   *  `human` step that made it (`task: null` until it has). With `since`,
+   *  the `cursor` of a read before, and `wait`, holds while nothing changed
+   *  (at most `LEASES_WAIT_MAX_MS`). */
+  runLeases?(input: RunLeasesInput, o: { control?: RunControl }): Promise<RunLeases>;
   /** The `task/group-status` step's: a workflow run moves an existing group
    *  of `(type, group)` between `open` and `submitted` (never to or from
    *  `done`: `group_done`). Records `by: "workflow:<name>"`. */
@@ -1097,9 +1123,9 @@ export interface TasksService {
   /** Frozen: the whole store — the staff routes' (`src/tasks/routes.ts`),
    *  which hold it. Never on a services bag (plans/human-steps.md §9.2). */
   capability: TasksCapability;
-  /** Frozen: `ensure` and `reply` alone, the `human` step's and
-   *  `task/reply`'s — what every step's `ctx.services.tasks` is on the
-   *  shared bag (§9.2). */
+  /** Frozen: the `human` step's call and the run's own (`task/reply`,
+   *  `task/group-status`, `task/adjust`) — what every step's
+   *  `ctx.services.tasks` is on the shared bag (§9.2). */
   human: HumanTasksCapability;
   /** Frozen: the worker's calls alone — what a `worker: true` step's own
    *  call bag carries on an app door (`step_run` on `POST /mcp` and `POST
@@ -1195,13 +1221,66 @@ export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "s
 };
 
 /** What the shared services bag carries (§9.2): the `human` step's call,
- *  `task/reply`'s, and `task/group-status`'s, each held to the run that calls it. */
+ *  `task/reply`'s, `task/group-status`'s and `task/adjust`'s, each held to
+ *  the run that calls it. */
 export type HumanTasksCapability = Pick<TasksCapability, "ensure"> & {
   /** Strut's own store's; a host's may have none (`task/reply` refuses). */
   reply?: TasksCapability["reply"];
   /** Strut's own store's; a host's may have none (`task/group-status` refuses). */
   groupStatus?: TasksCapability["groupStatus"];
+  /** Strut's own store's; a host's may have none (`task/adjust` refuses). */
+  runAdjust?: TasksCapability["runAdjust"];
+  /** Strut's own store's; a host's may have none (`task/leases` refuses). */
+  runLeases?: TasksCapability["runLeases"];
 };
+
+/** What `task/leases` hands the store: the task, by its id or by the
+ *  run's `human` step that made it, and whether to wait for a change. */
+export interface RunLeasesInput {
+  task?: string;
+  /** The id of a top-level `human` step of the calling run. */
+  step?: string;
+  /** The `cursor` of a read before: with `wait`, hold while it is the same. */
+  since?: string;
+  /** Ms, at most `LEASES_WAIT_MAX_MS`. */
+  wait?: number;
+}
+
+/** One worker's hold on a task, as the run that asked it sees it. */
+export interface RunLease {
+  worker: string;
+  taken: number;
+  expires: number;
+  /** `expired` once `expires` passed, before the sweep marks it. */
+  status: LeaseStatus;
+  /** When it ended: answered, skipped or ran out. */
+  closed?: number;
+  /** What the worker said when they skipped it. */
+  reason?: string;
+}
+
+/** What `task/leases` answers. */
+export interface RunLeases {
+  /** Null: the step has made no task yet. */
+  task: string | null;
+  status?: TaskStatus;
+  /** The workers holding it now: a live lease each. */
+  holders: string[];
+  /** Oldest first. */
+  leases: RunLease[];
+  /** Hand back as `since` to wait for the next change. */
+  cursor: string;
+}
+
+/** What `task/adjust` hands the store: who, how much and for what. */
+export interface RunAdjustInput {
+  task: string;
+  worker: string;
+  sats: number;
+  /** "bonus" by default; a short lowercase word ("start", "time"). */
+  kind?: string;
+  why?: string;
+}
 
 /** What `task/reply` hands the store: the task, and what its workers see. */
 export interface ReplyInput {
@@ -1269,6 +1348,10 @@ export interface TasksDeps {
     paid(control: RunControl | undefined): boolean;
     fund(control: RunControl | undefined, usd: number): Promise<string | undefined>;
   };
+  /** Whether the run `control` belongs to is an ADMIN's (plans/task-owners.md):
+   *  it makes tasks of any customer's types, and of the house's. Left out:
+   *  none is. */
+  adminRun?(control: RunControl | undefined): Promise<boolean>;
   /** Whether a store is on file already, so a read or the timer opens one
    *  only then. Left out: never (memory). */
   exists?(): boolean;
@@ -1899,6 +1982,29 @@ export function createTasks(deps: TasksDeps): TasksService {
    *  of the wallet, as before owners. */
   const payerFor = (control: RunControl | undefined, kind: TaskType): "run" | "house" | { owner: string } =>
     deps.funds?.paid(control) ? "run" : kind.owner ? { owner: kind.owner } : "house";
+  /** Whether `principal` is a CUSTOMER here: a member whose account an admin
+   *  opened (`staff/open-owner`), named by their own id. */
+  const isCustomer = async (principal: string | undefined): Promise<boolean> => {
+    if (!principal) return false;
+    const ledger = await deps.ledgerIfAny?.();
+    return !!(ledger && (await ledger.account(principal)));
+  };
+  /** Customers (plans/task-owners.md): a customer's task type is asked only by
+   *  that customer's own runs, or an admin's; a customer's runs ask only their
+   *  own types, never the house's or another customer's. A run its launcher
+   *  paid for pays its own way (`payerFor`), and the house's types are asked
+   *  by everyone else as before. */
+  const customerGate = async (o: EnsureOptions, kind: TaskType): Promise<void> => {
+    if (deps.funds?.paid(o.control)) return;
+    const mine = kind.owner ? kind.owner === o.principal : !(await isCustomer(o.principal));
+    if (mine || (await deps.adminRun?.(o.control)) === true) return;
+    throw new TaskError(
+      "refused",
+      kind.owner
+        ? `task type ${kind.name} is a customer's: only their own runs, or an admin's, make its tasks`
+        : `task type ${kind.name} is not yours: a customer's runs make tasks of their own task types only (task/types lists them)`,
+    );
+  };
   /** The most answers a task may be paid for: the copies it asks, or the
    *  type's `copies.max` when a disagreement asks one more. */
   const mostAnswers = (kind: TaskType, copies: number): number => (copies > 1 && kind.copies?.onDisagree === "more" ? Math.max(copies, kind.copies.max) : copies);
@@ -2282,6 +2388,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const kind = await s.tasks.type(type);
       if (!kind) throw new TaskError("unknown_type", `no task type ${type} here; an admin adds it`);
       if (!kind.enabled) throw new TaskError("type_disabled", `task type ${type} is turned off`);
+      await customerGate(o, kind);
       // §7.6: each copy is paid work, so how many a step may ask is the
       // type's, an admin's.
       const max = kind.copies?.max ?? 1;
@@ -2394,6 +2501,80 @@ export function createTasks(deps: TasksDeps): TasksService {
         await review({ task: id, ...(t.by ? { worker: t.by } : {}), verdict, ...(input.why !== undefined ? { why: input.why } : {}), by: `${RUN_REVIEWER_PREFIX}${t.workflow}` });
       }
       return { task: id, at };
+    },
+
+    async runAdjust(input, o) {
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "an adjustment is { task, worker, sats, kind?, why? }");
+      const id = need("task", input.task);
+      actorOk(input.worker);
+      const { sats } = adjustmentRuleOf({ sats: input.sats }) as { sats: number };
+      const kind = kindOf(input.kind);
+      const why = input.why === undefined ? undefined : text("why", input.why).trim();
+      // The task's run is the CALLING run, as `reply`'s.
+      const run = runLineage(o?.control)[0];
+      const s = await storesIfAny();
+      const t = s && run ? await s.tasks.task(id) : undefined;
+      if (!t || t.test !== undefined || t.runId !== run!.runId || t.workflow !== run!.workflow) throw new TaskError("unknown_task", `no task ${id} asked by this run`);
+      // A visitor's run set aside the task's pay and nothing more (plans/visitor-tasks.md).
+      if (deps.funds?.paid(o?.control)) throw new TaskError("refused", "a run a visitor paid for pays its workers the task's pay alone");
+      const cap = (await s!.tasks.type(t.type))?.limits?.adjustSats;
+      if (cap === undefined) throw new TaskError("refused", `task type ${t.type} has no limits.adjustSats, so a run pays its workers the task's pay alone`);
+      if (!(await s!.tasks.leasesOf([id])).some((l) => l.worker === input.worker)) throw new TaskError("unknown_worker", `${input.worker} never held task ${id}`);
+      if (!deps.ledger) throw new TaskError("bad_request", "an adjustment is paid from this server's ledger, and it has none");
+      const adjustment = await writeAdjustment(
+        s!,
+        { key: `task:${id}:${input.worker}:${kind}`, worker: input.worker, kind, type: t.type, msat: Math.round(sats * 1000), ref: `task:${id}`, by: `${RUN_REVIEWER_PREFIX}${t.workflow}`, ...(why ? { why } : {}) },
+        // Where the task's pay is: its owner's account when it was made, else the house.
+        { owner: t.payer ?? null, capMsat: Math.round(cap * 1000) },
+      );
+      return { adjustment };
+    },
+
+    async runLeases(input, o) {
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "a task's leases are read as { task } or { step }, with since? and wait?");
+      if ((input.task === undefined) === (input.step === undefined)) throw new TaskError("bad_request", "name the task, or the human step that made it: one of task or step");
+      const id = input.task === undefined ? undefined : need("task", input.task);
+      const step = input.step === undefined ? undefined : need("step", input.step);
+      if (input.since !== undefined && typeof input.since !== "string") throw new TaskError("bad_request", "since is the cursor of a read before");
+      const wait = input.wait === undefined ? 0 : Number(input.wait);
+      if (!Number.isFinite(wait) || wait < 0) throw new TaskError("bad_request", "wait is a number of ms");
+      // The task's run is the CALLING run, as `reply`'s and `runAdjust`'s.
+      const run = runLineage(o?.control)[0];
+      if (!run) throw new TaskError("unknown_task", "task/leases reads the tasks of the run that calls it, and there is none");
+      const read = async (): Promise<RunLeases> => {
+        const s = await storesIfAny();
+        const t = !s ? undefined : id !== undefined ? await s.tasks.task(id) : await s.tasks.byKey(run.workflow, run.runId, `${run.workflow}/${step}`);
+        const mine = t && t.test === undefined && t.runId === run.runId && t.workflow === run.workflow;
+        if (!mine) {
+          if (id !== undefined || t) throw new TaskError("unknown_task", `no task ${id ?? `at ${step}`} asked by this run`);
+          return { task: null, holders: [], leases: [], cursor: "none" };
+        }
+        const at = now();
+        const leases = (await s!.tasks.leasesOf([t.id])).map((l): RunLease => {
+          // Live while open and unexpired: past `expires` it ran out, whether
+          // or not the sweep has marked it yet.
+          const ran = l.status === "open" && l.expires <= at;
+          const closed = ran ? l.expires : l.closed;
+          return {
+            worker: l.worker,
+            taken: l.taken,
+            expires: l.expires,
+            status: ran ? "expired" : l.status,
+            ...(closed !== undefined ? { closed } : {}),
+            ...(l.reason ? { reason: l.reason } : {}),
+          };
+        });
+        const holders = leases.filter((l) => l.status === "open").map((l) => l.worker);
+        const cursor = createHash("sha256").update(JSON.stringify([t.status, leases])).digest("hex").slice(0, 16);
+        return { task: t.id, status: t.status, holders, leases, cursor };
+      };
+      let out = await read();
+      const deadline = Date.now() + Math.min(wait, LEASES_WAIT_MAX_MS);
+      while (input.since !== undefined && out.cursor === input.since && Date.now() < deadline && run.state === "running") {
+        await new Promise((r) => setTimeout(r, Math.min(LEASES_POLL_MS, deadline - Date.now())));
+        out = await read();
+      }
+      return out;
     },
 
     async groupStatus(input, o) {
@@ -2936,7 +3117,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const payUnit = payUnitOk(input.payUnit);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
-      const limits = limitsOk(input.limits);
+      const given = limitsOk(input.limits);
       const title = titleOk(input.title);
       const intro = introOk(input.intro);
       const tests = ruled(() => testRulesOf(input.tests, graderProblem));
@@ -2968,6 +3149,12 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (starter && open) throw new TaskError("bad_request", "a starter type is given with every invite, so it is invite-only: save it with open false");
       const retake = input.retake ?? existed?.retake ?? false;
       const pick = input.pick ?? existed?.pick ?? false;
+      // `limits.adjustSats` is kept by a save that leaves it out, as `retake`
+      // is, so a page that does not know it never clears it; `limits: null`
+      // or `adjustSats: null` clears it.
+      const named = input.limits === null || (typeof input.limits === "object" && "adjustSats" in input.limits);
+      const keptAdjust = named ? undefined : existed?.limits?.adjustSats;
+      const limits = keptAdjust === undefined || given?.adjustSats !== undefined ? given : { ...given, adjustSats: keptAdjust };
       if (pick && tests) throw new TaskError("bad_request", "a task type whose workers pick their task (pick) has no tests: a test is served in place of a task, and a list would show which tasks are not tests");
       const changedBy = by ?? existed?.changedBy;
       const owner = await ownerOk(input.owner, existed?.owner);
@@ -3388,13 +3575,16 @@ export function createTasks(deps: TasksDeps): TasksService {
   };
 
   /** Writes an adjustment in the ledger, paid now — by the type's owner,
-   *  from what is free, when it has one (plans/task-owners.md). */
-  const writeAdjustment = async (s: TaskStores, x: Omit<Adjustment, "at" | "owner">) => {
-    const owner = (await s.tasks.type(x.type))?.owner;
+   *  from what is free, when it has one (plans/task-owners.md); `o.owner`
+   *  names the payer instead (null: the house). `o.capMsat`: the most the
+   *  worker is given on `x.ref` in all (`limit_reached`). */
+  const writeAdjustment = async (s: TaskStores, x: Omit<Adjustment, "at" | "owner">, o: { owner?: string | null; capMsat?: number } = {}) => {
+    const owner = o.owner === undefined ? (await s.tasks.type(x.type))?.owner : o.owner;
     try {
-      return (await (await deps.ledger!()).adjust({ ...x, ...(owner ? { owner } : {}), at: now() })).row;
+      return (await (await deps.ledger!()).adjust({ ...x, ...(owner ? { owner } : {}), at: now() }, o.capMsat === undefined ? {} : { capMsat: o.capMsat })).row;
     } catch (err) {
       if (err instanceof LedgerError && err.code === "insufficient_funds") throw new TaskError("insufficient_funds", err.message.replace(/^insufficient_funds: /, ""));
+      if (err instanceof LedgerError && err.code === "over_cap") throw new TaskError("limit_reached", err.message.replace(/^over_cap: /, ""));
       throw err;
     }
   };
@@ -3404,8 +3594,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     actorOk(o.worker);
     const type = need("type", o.type);
     const { sats } = adjustmentRuleOf({ sats: o.sats }) as { sats: number };
-    const kind = o.kind === undefined ? "bonus" : need("kind", o.kind);
-    if (!/^[a-z][a-z0-9-]{0,31}$/.test(kind)) throw new TaskError("bad_request", "kind is a short lowercase word");
+    const kind = kindOf(o.kind);
     const why = o.why === undefined ? undefined : text("why", o.why).trim();
     const s = await storesIfAny();
     if (!s || !(await s.tasks.type(type))) throw new TaskError("unknown_type", `no task type ${type} here`);
@@ -3982,7 +4171,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       return types.map((t) => t.name);
     },
     capability: frozen,
-    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus }),
+    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, runAdjust: frozen.runAdjust, runLeases: frozen.runLeases }),
     worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
@@ -4055,6 +4244,13 @@ export function createTasks(deps: TasksDeps): TasksService {
 /** A worker's live grants, by type. */
 function grantsOf(w: WorkerRecord): Map<string, Grant> {
   return new Map(w.grants.filter((g) => g.revokedAt === undefined).map((g) => [g.type, g]));
+}
+
+/** An adjustment's kind: a short lowercase word, "bonus" when absent. */
+function kindOf(v: unknown): string {
+  if (v === undefined) return "bonus";
+  if (typeof v !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(v)) throw new TaskError("bad_request", "kind is a short lowercase word");
+  return v;
 }
 
 /** An adjustment's rule checked: a whole percentage from 1 to 1000, or sats
@@ -4221,14 +4417,15 @@ function holdOk(v: unknown): number {
 }
 
 /** A type's limits: `budgetSats` 0 to `BUDGET_SATS_MAX` (sats to the
- *  msat), `perWorkerDay` a whole number from 1; neither: none. */
+ *  msat), `perWorkerDay` a whole number from 1, `adjustSats` above 0 to
+ *  `PAY_SATS_MAX` (sats to the msat); none of them: none. */
 export const BUDGET_SATS_MAX = 1_000_000_000;
 export const PER_WORKER_DAY_MAX = 100_000;
 function limitsOk(v: unknown): LimitRule | undefined {
   if (v === undefined || v === null) return undefined;
-  if (typeof v !== "object" || Array.isArray(v)) throw new TaskError("bad_request", "limits is { budgetSats?, perWorkerDay? }, or null for none");
+  if (typeof v !== "object" || Array.isArray(v)) throw new TaskError("bad_request", "limits is { budgetSats?, perWorkerDay?, adjustSats? }, or null for none");
   const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (k !== "budgetSats" && k !== "perWorkerDay") throw new TaskError("bad_request", `limits has budgetSats and perWorkerDay, not ${k}`);
+  for (const k of Object.keys(o)) if (k !== "budgetSats" && k !== "perWorkerDay" && k !== "adjustSats") throw new TaskError("bad_request", `limits has budgetSats, perWorkerDay and adjustSats, not ${k}`);
   const out: LimitRule = {};
   if (o["budgetSats"] !== undefined && o["budgetSats"] !== null) {
     const b = o["budgetSats"];
@@ -4243,6 +4440,13 @@ function limitsOk(v: unknown): LimitRule | undefined {
       throw new TaskError("bad_request", `limits.perWorkerDay is a whole number from 1 to ${PER_WORKER_DAY_MAX}: the most tasks of the type one worker takes in a UTC day`);
     }
     out.perWorkerDay = d as number;
+  }
+  if (o["adjustSats"] !== undefined && o["adjustSats"] !== null) {
+    const a = o["adjustSats"];
+    if (typeof a !== "number" || !Number.isFinite(a) || a <= 0 || a > PAY_SATS_MAX || Math.abs(a * 1000 - Math.round(a * 1000)) > 1e-6) {
+      throw new TaskError("bad_request", `limits.adjustSats is sats to the msat, above 0 and at most ${PAY_SATS_MAX}: the most a run pays one worker of one task in adjustments`);
+    }
+    out.adjustSats = a;
   }
   return Object.keys(out).length ? out : undefined;
 }

@@ -176,15 +176,29 @@ describe("conversations: reads bounded by what is returned", () => {
 
   it("a conversation's effort is its first turn's, never a later one's, never none", async () => {
     const c = index();
-    const launch = (id: string, reasoning: unknown) => c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning });
+    const launch = async (id: string, reasoning: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning })).reasoning;
     assert.equal(await launch("alice/e1", "high"), "high");
     assert.equal(await launch("alice/e1", "low"), "high", "a later turn's knob is not the conversation's");
     assert.equal((await c.record("alice/e1"))?.reasoning, "high");
     assert.equal(await launch("alice/e2", "none"), undefined, "none is a launch's knob, never a conversation's");
     assert.equal(await launch("alice/e2", "high"), undefined, "chosen by the first turn alone");
-    assert.equal(await turn(c, "alice/e3"), undefined);
+    assert.deepEqual(await turn(c, "alice/e3"), {});
     const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/e1");
     assert.equal(row?.reasoning, "high", "the list row says it");
+  });
+
+  it("a conversation's coding agent is its first turn's, never a later one's", async () => {
+    const c = index();
+    const launch = async (id: string, agent: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", agent })).agent;
+    assert.equal(await launch("alice/a1", "claude"), "claude");
+    assert.equal(await launch("alice/a1", "codex"), "claude", "a later turn's pick is not the conversation's");
+    assert.equal(await launch("alice/a1", undefined), "claude", "nor is a turn that names none");
+    assert.equal((await c.record("alice/a1"))?.agent, "claude");
+    assert.equal(await launch("alice/a2", undefined), undefined, "a first turn on strut's own agent fixes none");
+    assert.equal(await launch("alice/a2", "claude"), undefined, "chosen by the first turn alone");
+    assert.equal(await launch("alice/a3", "  "), undefined, "a blank agent is none");
+    const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/a1");
+    assert.equal(row?.agent, "claude", "the list row says it");
   });
 
   it("changed(since) opens the records written since, off the day logs; the log of older records is filled once", async () => {

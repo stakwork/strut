@@ -912,8 +912,9 @@ export interface LedgerStore {
 
   /** Writes an adjustment with the payee's `accepted` and the day's `msat`, in
    *  one transaction; the same `key` again writes nothing and answers the
-   *  first (`existing`). */
-  adjust(input: Adjustment): Promise<{ row: Adjustment; existing: boolean }>;
+   *  first (`existing`). With `capMsat`, refused (`over_cap`) when what the
+   *  worker was already given on the same `ref` and this would pass it. */
+  adjust(input: Adjustment, o?: { capMsat?: number }): Promise<{ row: Adjustment; existing: boolean }>;
   /** Adjustments given at or after `since`, by type and kind. */
   adjustmentTotals(q?: { types?: readonly string[]; since?: number }): Promise<AdjustmentTotal[]>;
 
@@ -977,7 +978,7 @@ export interface LedgerStore {
 
 export class LedgerError extends Error {
   constructor(
-    readonly code: "unknown_token" | "no_hold" | "payment_reused" | "subject_mismatch" | "unknown_payout" | "payout_failed" | "worker_send" | "unknown_account" | "insufficient_funds",
+    readonly code: "unknown_token" | "no_hold" | "payment_reused" | "subject_mismatch" | "unknown_payout" | "payout_failed" | "worker_send" | "unknown_account" | "insufficient_funds" | "over_cap",
     message: string,
   ) {
     super(`${code}: ${message}`);
