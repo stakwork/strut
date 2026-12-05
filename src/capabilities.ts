@@ -750,7 +750,8 @@ export interface StrutCapabilities {
   remote?: RemoteCapability;
   /** The TASK STORE (plans/human-steps.md §4, src/tasks/tasks.ts): people as
    *  a step of a workflow. On the shared bag, the `human` step's call and
-   *  the run's own (`task/reply`, `task/group-status`, `task/adjust`), each
+   *  the run's own (`task/reply`, `task/group-status`, `task/adjust`,
+   *  `task/leases`), each
    *  held to the run that calls it (§9.2): no step, workflow or agent tool reaches the
    *  worker's calls or the staff's. A `worker: true` step's own call on an
    *  app door (`step_run`) gets the worker's calls in its place (§5.2,
