@@ -63,7 +63,7 @@ export function journeyCheckResult(r: JourneyResult): (CheckResult | CheckNotEva
   ];
   const content = r.pass
     ? ["Every step held.", ...notes].join(" ")
-    : [`Stopped at step ${f!.step} (${f!.verb}): expected ${f!.expected}; saw ${f!.seen}.`, ...notes].join(" ");
+    : [`Stopped at step ${f!.step} (${f!.verb}): expected ${f!.expected}; saw ${f!.seen.replace(/[.\s]+$/, "")}.`, ...notes].join(" ");
   const rel = r.walkthrough ? relOf(r.walkthrough) : undefined;
   return {
     supports: r.pass,

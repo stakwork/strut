@@ -89,11 +89,12 @@ export function appKey(ref: ArtifactRef): string | null {
   return app.version && !ref.peer ? `${name}@${app.version}` : name;
 }
 
-/** A deliverable that opens something: a link, words, an app, or another
- *  workspace's file. One with none of them — a copy that kept only a title,
- *  a file that is not there — is no card among a reply's own. */
+/** A deliverable that opens something: a link, words, an app, a node's
+ *  claims, or another workspace's file. One with none of them — a copy that
+ *  kept only a title, a file that is not there — is no card among a reply's
+ *  own. */
 export function openable(ref: ArtifactRef): boolean {
-  return !!ref.url || ref.content !== undefined || !!ref.app || !!(ref.peer && ref.path);
+  return !!ref.url || ref.content !== undefined || !!ref.app || !!ref.node || !!(ref.peer && ref.path);
 }
 
 /** A JOB's deliverable has a card even when strut could not resolve it: it
