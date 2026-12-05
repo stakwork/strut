@@ -94,8 +94,12 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     await rm(dir, { recursive: true, force: true });
   });
   // Runs are projected when they end, detached: let them land before the
-  // next test wipes the graph under them.
-  afterEach(() => projectionsSettled(backend));
+  // next test wipes the graph under them. Closing the strut waits for the
+  // verify passes its runs' ends started, which write too.
+  afterEach(async () => {
+    await projectionsSettled(backend);
+    await strut.close();
+  });
   beforeEach(async () => {
     await tb.clear(backend);
     delete process.env["STRUT_VERIFY_BUDGET_USD"];

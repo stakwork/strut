@@ -528,6 +528,11 @@ export function createVerifier(deps: VerifierDeps) {
   const inflightJobs = new Map<string, Promise<JobVerifyResult>>();
   /** Passes over a work in flight, by its root run: a second one joins. */
   const inflightWorks = new Map<string, { explicit: boolean; promise: Promise<VerifyResult | null> }>();
+  /** The passes `schedule` started, from the moment it was called until
+   *  each settles: what `close` waits for, with the maps above. */
+  const detached = new Set<Promise<void>>();
+  /** `close` was called: `schedule` starts nothing more. */
+  let closed = false;
   const dataDir = () => (deps.services() as { dataDir?: string } | undefined)?.dataDir ?? join(tmpdir(), "strut");
 
   /** Each check's spend tally (src/check-spend.ts) is read and written one
@@ -1280,14 +1285,31 @@ export function createVerifier(deps: VerifierDeps) {
   /** The trigger: a DETACHED pass — `run_workflow` / `run_step` return
    *  exactly when they did before and never wait for it. */
   function schedule(key: string, runId: string): void {
-    setImmediate(() => {
-      verifyRun(key, runId)
-        .catch((err): VerifyResult => {
-          console.error(`[verify] pass over ${key}/${runId} failed:`, err);
-          return { key, runId, skipped: "unknown-run", subjects: [], checks: [], evidence: 0, slots: 0, costUsd: 0 };
-        })
-        .then((r) => deps.onSettled?.(r));
-    });
+    if (closed) return;
+    const pass: Promise<void> = new Promise<void>((next) => setImmediate(next))
+      .then(() => verifyRun(key, runId))
+      .catch((err): VerifyResult => {
+        console.error(`[verify] pass over ${key}/${runId} failed:`, err);
+        return { key, runId, skipped: "unknown-run", subjects: [], checks: [], evidence: 0, slots: 0, costUsd: 0 };
+      })
+      .then((r) => deps.onSettled?.(r))
+      .finally(() => detached.delete(pass));
+    detached.add(pass);
+  }
+
+  /** Start no more passes, and wait for every one in flight (a detached one,
+   *  a person's, a job's, a work's): `strut.close()` calls it first, so a
+   *  closed strut leaves no check running and no Evidence still to write. A
+   *  pass that outlived its strut was still writing when the next test wiped
+   *  the graph, and the wipe deadlocked (dream.test.ts in CI, 2026-12-05). */
+  async function close(): Promise<void> {
+    closed = true;
+    const running = (): Promise<unknown>[] => [
+      ...detached,
+      ...[...inflight.values(), ...inflightWorks.values()].map((p) => p.promise),
+      ...inflightJobs.values(),
+    ];
+    for (let left = running(); left.length; left = running()) await Promise.allSettled(left);
   }
 
   /**
@@ -1458,7 +1480,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyPublish, addEvidence, schedule, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

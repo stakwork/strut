@@ -12717,6 +12717,9 @@ export async function createStrut<TServices = unknown>(
   }
 
   async function close(): Promise<void> {
+    // The verify passes in flight finish while every store is still open, and
+    // none starts after: no Evidence is written once close returns.
+    await verifier?.close();
     parking.close();
     await serveBooted;
     await served?.close();
