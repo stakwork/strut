@@ -222,6 +222,50 @@ describe("a package with bare references, installed", () => {
     assert.equal((await buyer.run("tidy", {})).output, "the buyer's tidy");
   });
 
+  it("runs its own step by its bare name as a loop's and a foreach's body", async () => {
+    const tree = {
+      ...PACKAGE,
+      "workflows/repeat.yaml": `name: acme/tools/repeat
+steps:
+  - id: again
+    type: loop
+    config:
+      maxIterations: 3
+      until: "{{ $current }}"
+      body: { id: turn, type: clip/shout, config: { text: once } }
+  - id: each
+    type: foreach
+    config:
+      items: [a, b]
+      body: { id: one, type: clip/shout, config: { text: "{{ $current }}" } }
+  - id: nested
+    type: loop
+    config:
+      maxIterations: 1
+      until: "{{ true }}"
+      body:
+        id: inner
+        type: foreach
+        config:
+          items: [c]
+          body: { id: deep, type: clip/shout, config: { text: "{{ $current }}" } }
+  - id: out
+    type: pack
+    config: { again: "{{ again }}", each: "{{ each }}", nested: "{{ nested }}" }
+`,
+    };
+    const r = await install(buyer, `file:${await writeTree(tree, "repeat")}`);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const run = await buyer.run("acme/tools/repeat", {});
+    assert.equal(run.status, "success", run.error?.message);
+    assert.deepEqual(run.output, { again: "HELLO once", each: ["HELLO a", "HELLO b"], nested: ["HELLO c"] });
+
+    const events = await buyer.store.getRunEvents("acme/tools/repeat", run.runId);
+    const start = (path: string) => events.find((e) => e.type === "step.start" && e.path === path);
+    assert.equal(start("acme/tools/repeat/again#0")?.stepType, "acme/tools/clip/shout", "the body that ran, on the event");
+    assert.equal(start("acme/tools/repeat/each#1")?.stepType, "acme/tools/clip/shout");
+  });
+
   it("launches and reads a run of its own workflow by its bare name", async () => {
     assert.equal((await install(buyer, `file:${await writeTree(PACKAGE, "tools")}`)).status, 201);
     const run = await buyer.run("acme/tools/launcher", {});

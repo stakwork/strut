@@ -1633,8 +1633,9 @@ async function executeLoop(
   const maxIterations = resolveConfig(step.config["maxIterations"], scope) as number;
   const delayMs = (resolveConfig(step.config["delayMs"], scope) as number) ?? 0;
   const untilExpr = step.config["until"] as string; // raw template, re-evaluated each iteration
-  // Use the raw (unresolved) body step — we re-resolve its config each iteration
-  const rawBody = step.config["body"] as Step;
+  // Use the raw (unresolved) body step — we re-resolve its config each
+  // iteration — its type as this frame means it (a package's own first).
+  const rawBody = stepOfFrame(step.config["body"] as Step, exec);
 
   let current: unknown = undefined;
 
@@ -1770,10 +1771,12 @@ async function executeForeach(
     );
   }
 
-  const rawBody = step.config["body"] as Step;
-  if (!rawBody || typeof rawBody !== "object" || !rawBody.type) {
+  const body = step.config["body"] as Step;
+  if (!body || typeof body !== "object" || !body.type) {
     throw new Error(`foreach step "${step.id}" requires a "body" step`);
   }
+  // Its type as this frame means it: a package's own step first.
+  const rawBody = stepOfFrame(body, exec);
 
   const concurrencyRaw = step.config["concurrency"] != null
     ? (resolveConfig(step.config["concurrency"], scope) as number)
@@ -2002,10 +2005,12 @@ async function executeSubflow(
 // ── Utilities ──────────────────────────────────────────────────────────────
 
 /** A step as its frame means it: its type found in the frame's package
- *  first (src/package-lookup.ts). Control flow and a templated type are
- *  what they say. */
+ *  first (src/package-lookup.ts). Every step that runs comes through here:
+ *  a flow's own (`executeStep`) and a `loop`'s or `foreach`'s `body`.
+ *  Control flow and a templated type are what they say; a body that is not
+ *  a step is left for its executor to refuse. */
 function stepOfFrame(step: Step, exec: Exec): Step {
-  if (!exec.package || SELF_RESOLVING_STEPS.has(step.type) || step.type.includes("{{")) return step;
+  if (!exec.package || typeof step?.type !== "string" || SELF_RESOLVING_STEPS.has(step.type) || step.type.includes("{{")) return step;
   const type = stepInPackage(exec.package, step.type, (t) => !!exec.registry[t]);
   return type === step.type ? step : { ...step, type };
 }

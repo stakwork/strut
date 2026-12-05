@@ -54,6 +54,22 @@ describe("the channel fold", () => {
     assert.deepEqual(s.members.map((m) => m.client), ["ca"]);
   });
 
+  it("a device is one sender by its id: its key replaces only its own state, and its leave drops them", () => {
+    let s = fold([joined([])]);
+    for (const f of [
+      { op: "presence", channel: "lobby", joined: { device: "mower-1", client: "d1", since: 2 } },
+      { op: "presence", channel: "lobby", joined: { device: "mower-2", client: "d2", since: 2 } },
+      { op: "message", channel: "lobby", cursor: "e.2", message: msg({ device: "mower-1" }, "m1a", "pos") },
+      { op: "message", channel: "lobby", cursor: "e.3", message: msg({ device: "mower-2" }, "m2a", "pos") },
+      { op: "message", channel: "lobby", cursor: "e.4", message: msg({ device: "mower-1" }, "m1b", "pos") },
+    ] as ChannelFrame[]) s = applyChannelFrame(s, f);
+    assert.deepEqual(s.states.map((m) => [m.from.device, m.data]), [["mower-2", "m2a"], ["mower-1", "m1b"]]);
+    assert.deepEqual(s.members.map((m) => m.device), [undefined, "mower-1", "mower-2"]);
+    s = applyChannelFrame(s, { op: "presence", channel: "lobby", left: { device: "mower-1", client: "d1", since: 2 } });
+    assert.deepEqual(s.states.map((m) => m.data), ["m2a"]);
+    assert.deepEqual(s.members.map((m) => m.client), ["ca", "d2"]);
+  });
+
   it("keeps the newest events, as many as strut does; an error is kept; a drop is not ready", () => {
     let s = fold([joined([])]);
     for (let i = 0; i < CHANNEL_EVENTS_KEPT + 5; i++) s = applyChannelFrame(s, { op: "message", channel: "lobby", cursor: `e.${i}`, message: msg(alice, i) });
