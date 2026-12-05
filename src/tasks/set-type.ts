@@ -32,14 +32,6 @@ import { copiesRuleOf } from "./task-copies.js";
 import { attachmentRuleOf, KEPT_FILES_MAX, type AttachmentRule } from "./answer-files.js";
 import { MAX_ATTACHMENTS } from "../ai/attachments.js";
 import { openPayProblem, openPayWarning, RuleProblem, sameJson, testRulesOf } from "./task-tests.js";
-import {
-  DEFAULT_MIN_INSPECT_SEC,
-  MAX_MIN_INSPECT_SEC,
-  MAX_PAY_MINUTES,
-  normalizePaySchedule,
-  payScheduleMaxSats,
-  type PaySchedule,
-} from "./pay-schedule.js";
 import { DEFAULT_HOLD_HOURS, PAY_ON, type CheckRule, type CopiesRule, type GradeRule, type LimitRule, type OnGroupSubmitRule, type RoundRule, type StandingRule, type TaskType, type TestRules } from "./task-store.js";
 import {
   DEFAULT_LEASE_SECONDS,
@@ -175,22 +167,6 @@ export const typeChangeInput = z.object({
     .optional()
     .refine((v) => v === undefined || Math.abs(v * 1000 - Math.round(v * 1000)) <= 1e-6, "paySats is sats to the msat (at most three decimals)")
     .describe("What one accepted answer earns its worker, in sats (0: unpaid, a new type's default). A rise is shown to the admin as a danger."),
-  paySchedule: z
-    .preprocess(
-      fromJsonText,
-      z
-        .object({
-          startSats: z.number().min(0).max(PAY_SATS_MAX).optional().describe("Credited once per lease after minInspectSec of verified active session, in sats."),
-          minInspectSec: z.number().int().min(0).max(MAX_MIN_INSPECT_SEC).optional().describe(`Minimum verified active session seconds before startSats is earned (default ${DEFAULT_MIN_INSPECT_SEC}).`),
-          perMinuteSats: z.number().min(0).max(PAY_SATS_MAX).optional().describe("Credited per minute of server-measured active control time, in sats."),
-          maxMinutes: z.number().min(0).max(MAX_PAY_MINUTES).optional().describe("Maximum billable active minutes per lease."),
-          bonusSats: z.number().min(0).max(PAY_SATS_MAX).optional().describe("Credited only when task/reply or staff/review sets verdict: \"ok\" (at most once per task), in sats."),
-        })
-        .strict()
-        .nullable()
-        .optional(),
-    )
-    .describe("Optional 3-part pay schedule: { startSats, minInspectSec?, perMinuteSats, maxMinutes, bonusSats } — start fee + capped server-measured active minutes + success bonus on OK. null clears it."),
   payUnit: z
     .union([z.string().max(PAY_UNIT_MAX), z.record(z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/), z.string().max(PAY_UNIT_MAX))])
     .nullable()
@@ -383,7 +359,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  *  type with no `answer` takes `EMPTY_ANSWER`. */
 export function mergeType(
   name: string,
-  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "paySchedule" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner" | "keep" | "payPer"> & { open?: boolean }) | undefined,
+  existing: (Pick<TaskType, "title" | "intro" | "app" | "answer" | "leaseSeconds" | "withinHours" | "enabled" | "paySats" | "payUnit" | "holdHours" | "payOn" | "limits" | "tests" | "copies" | "attachments" | "standing" | "round" | "onGroupSubmit" | "check" | "starter" | "retake" | "pick" | "owner" | "keep" | "payPer"> & { open?: boolean }) | undefined,
   change: TypeFields,
 ): TaskTypeInput {
   // A new type with no shape given takes the empty object: a files-only
@@ -407,24 +383,14 @@ export function mergeType(
   const payPer = change.payPer === undefined ? existing?.payPer : change.payPer;
   // A starter type is invite-only: turned on with `open` left out, it is saved closed.
   const open = change.open ?? (change.starter === true ? false : existing?.open);
-  const paySchedule = change.paySchedule === undefined ? existing?.paySchedule : change.paySchedule === null ? null : { ...(existing?.paySchedule ?? {}), ...change.paySchedule };
-  const paySats = paySchedule ? undefined : (change.paySats ?? existing?.paySats);
+  const paySats = change.paySats ?? existing?.paySats;
   const payUnit = change.payUnit === undefined ? existing?.payUnit : change.payUnit;
   const holdHours = change.holdHours ?? existing?.holdHours;
   // Limits merge key by key over the type's own; null turns them off.
   const limits = change.limits === undefined ? existing?.limits : change.limits === null ? null : { ...(existing?.limits ?? {}), ...change.limits };
   // New open paid types default to `payOn: "ok"` + qualifying tests on when
   // not explicitly specified (raw PUT /tasks/types/:name keeps its defaults).
-  let scheduleMax = 0;
-  if (paySchedule) {
-    try {
-      const normalized = normalizePaySchedule(paySchedule, PAY_SATS_MAX);
-      scheduleMax = normalized ? payScheduleMaxSats(normalized) : 0;
-    } catch {
-      scheduleMax = 0;
-    }
-  }
-  const isNewOpenPaid = !existing && (open ?? true) && ((paySats ?? 0) > 0 || scheduleMax > 0);
+  const isNewOpenPaid = !existing && (open ?? true) && (paySats ?? 0) > 0;
   // (A kept type has no tests: its one answer is read by its workflow.)
   const tests = rules<TestRules>(existing?.tests, change.tests !== undefined ? change.tests : isNewOpenPaid && !keep ? {} : undefined);
   const copies = rules<CopiesRule>(existing?.copies, change.copies);
@@ -439,11 +405,10 @@ export function mergeType(
   if (keep !== undefined) out.keep = keep;
   if (payPer !== undefined) out.payPer = payPer;
   if (paySats !== undefined) out.paySats = paySats;
-  if (paySchedule !== undefined) out.paySchedule = paySchedule;
   if (payUnit) out.payUnit = payUnit;
   if (holdHours !== undefined) out.holdHours = holdHours;
   // When it pays is whole: given, it replaces; null is as answered.
-  const payOn = change.payOn === undefined ? (existing ? existing.payOn : isNewOpenPaid && !paySchedule ? "ok" : undefined) : change.payOn;
+  const payOn = change.payOn === undefined ? (existing ? existing.payOn : isNewOpenPaid ? "ok" : undefined) : change.payOn;
   if (payOn !== undefined) out.payOn = payOn;
   if (limits !== undefined) out.limits = limits;
   if (tests !== undefined) out.tests = tests;
@@ -614,7 +579,6 @@ interface Planned {
   keep?: true;
   payPer?: "file";
   paySats: number;
-  paySchedule?: PaySchedule;
   payUnit?: LocalText;
   holdHours: number;
   payOn?: "ok";
@@ -650,7 +614,6 @@ const plannedOf = (t: TaskTypeRow): Planned => ({
   ...(t.keep ? { keep: true as const } : {}),
   ...(t.payPer === "file" ? { payPer: "file" as const } : {}),
   paySats: t.paySats ?? 0,
-  ...(t.paySchedule ? { paySchedule: t.paySchedule } : {}),
   ...(t.payUnit ? { payUnit: t.payUnit } : {}),
   holdHours: t.holdHours,
   ...(t.payOn === "ok" ? { payOn: "ok" as const } : {}),
@@ -669,13 +632,12 @@ interface Problems {
   tests?: string;
   copies?: string;
   attachments?: string;
-  paySchedule?: string;
 }
 
 function plan(name: string, existing: TaskTypeRow | undefined, change: TypeFields): { planned: Planned; problems: Problems; openWarning?: string } {
   const problems: Problems = {};
   const merged = mergeType(name, existing, change);
-  const rule = <T>(key: "tests" | "copies" | "attachments" | "paySchedule", check: () => T | undefined): T | undefined => {
+  const rule = <T>(key: "tests" | "copies" | "attachments", check: () => T | undefined): T | undefined => {
     try {
       return check();
     } catch (err) {
@@ -686,14 +648,12 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
   const tests = rule("tests", () => testRulesOf(merged.tests, shapeOnly));
   const copies = rule("copies", () => copiesRuleOf(merged.copies, shapeOnly));
   const attachments = rule("attachments", () => attachmentRuleOf(merged.attachments, merged.keep ? KEPT_FILES_MAX : MAX_ATTACHMENTS));
-  const paySchedule = rule("paySchedule", () => normalizePaySchedule(merged.paySchedule, PAY_SATS_MAX));
-  const pay = paySchedule ? 0 : merged.paySats && merged.paySats > 0 ? Math.round(merged.paySats * 1000) / 1000 : 0;
-  const effectiveMaxPay = paySchedule ? payScheduleMaxSats(paySchedule) : pay;
+  const pay = merged.paySats && merged.paySats > 0 ? Math.round(merged.paySats * 1000) / 1000 : 0;
   // Ruling 12: who a paid open type lets in is the admin's, so this is
   // said, never refused. A new type has no tests yet; a host's store that
   // counts none is not counted here.
   const ready = existing ? existing.readyTests : 0;
-  const paid = { name, open: merged.open ?? true, paySats: effectiveMaxPay, ...(tests ? { tests } : {}) };
+  const paid = { name, open: merged.open ?? true, paySats: pay, ...(tests ? { tests } : {}) };
   const openWarning = problems.tests ? undefined : (openPayWarning(paid) ?? (ready === undefined ? undefined : openPayProblem(paid, ready)));
   return {
     ...(openWarning ? { openWarning } : {}),
@@ -712,7 +672,6 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(merged.keep ? { keep: true as const } : {}),
       ...(merged.payPer === "file" ? { payPer: "file" as const } : {}),
       paySats: pay,
-      ...(paySchedule ? { paySchedule } : {}),
       ...(merged.payUnit ? { payUnit: typeof merged.payUnit === "string" ? merged.payUnit.trim() : merged.payUnit } : {}),
       holdHours: merged.holdHours ?? DEFAULT_HOLD_HOURS,
       ...(merged.payOn === "ok" ? { payOn: "ok" as const } : {}),
@@ -836,19 +795,7 @@ function rulesDiff(label: string, before: object | undefined, after: object | un
 }
 
 /** What the save would refuse, first by field: the card's "Approving it fails". */
-const failureOf = (problems: Problems): string | undefined => problems.paySchedule ?? problems.tests ?? problems.copies ?? problems.attachments;
-
-/** 3-part pay schedule in the card's words, with sats and USD breakdown. */
-function payScheduleText(ps: PaySchedule, money: (sats: number) => string): string {
-  const parts: string[] = [];
-  if (ps.startSats > 0) parts.push(`${money(ps.startSats)} start (after ${ps.minInspectSec}s active)`);
-  if (ps.perMinuteSats > 0 && ps.maxMinutes > 0) {
-    parts.push(`${money(ps.perMinuteSats)}/min active (capped at ${plural(ps.maxMinutes, "minute")}, max ${money(ps.perMinuteSats * ps.maxMinutes)})`);
-  }
-  if (ps.bonusSats > 0) parts.push(`${money(ps.bonusSats)} bonus on OK`);
-  const max = payScheduleMaxSats(ps);
-  return `${parts.join(" + ")} — up to ${money(max)} per lease`;
-}
+const failureOf = (problems: Problems): string | undefined => problems.tests ?? problems.copies ?? problems.attachments;
 
 /** A type's limits in words: "stops at $60.00 (60,000 sats) paid in all;
  *  at most 540 a worker a day"; "none". */
@@ -968,13 +915,6 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (!!before.keep !== !!after.keep) changes.push(after.keep ? "a worker keeps its task open and saves to it as they go" : "a task is answered in one go, inside its time");
     if ((before.payPer ?? "answer") !== (after.payPer ?? "answer")) changes.push(after.payPer === "file" ? "pay is for each file of an answer" : "pay is for the whole answer");
     if (before.paySats !== after.paySats) line("pay", money(before.paySats), money(after.paySats));
-    if (!problems.paySchedule && !sameJson(before.paySchedule ?? null, after.paySchedule ?? null)) {
-      line(
-        "pay schedule",
-        before.paySchedule ? payScheduleText(before.paySchedule, money) : "none",
-        after.paySchedule ? payScheduleText(after.paySchedule, money) : "none",
-      );
-    }
     if (!sameJson(before.payUnit ?? "", after.payUnit ?? "")) line("pay unit", before.payUnit ? `per ${titleText(before.payUnit)}` : "per answer", after.payUnit ? `per ${titleText(after.payUnit)}` : "per answer");
     if (before.holdHours !== after.holdHours) line("hold", holdText(before.holdHours), holdText(after.holdHours));
     if ((before.payOn ?? "answer") !== (after.payOn ?? "answer")) line("paid", payOnWords(before.payOn), payOnWords(after.payOn));
@@ -994,10 +934,8 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     if (before.owner !== after.owner) line("paid by", ownerWords(before.owner), ownerWords(after.owner));
   }
   const shapeChanged = !!before && after.answer !== undefined && !sameJson(before.answer, after.answer);
-  const effectivePay = (p: Pick<Planned, "paySats" | "paySchedule"> | undefined) => (p?.paySchedule ? payScheduleMaxSats(p.paySchedule) : (p?.paySats ?? 0));
-  const payBefore = effectivePay(before);
-  const payAfter = effectivePay(after);
-  const rises = payAfter > payBefore;
+  const payBefore = before?.paySats ?? 0;
+  const rises = after.paySats > payBefore;
 
   // Shown: what the person decides on, in their words.
   const fields: CardField[] = [];
@@ -1030,9 +968,9 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     label: "Checked when handed in",
     value: after.check
       ? `Yes: ${checkWords(after.check)}. One that fails is refused with the reason: the worker keeps the task and sends it again, and nothing is paid for it.${after.check.step === "grade/judge" ? " Each answer costs one model call." : ""}`
-      : `No: every answer that fits is accepted${payAfter && after.payOn !== "ok" && !after.paySchedule ? ", and paid," : ""} the moment it is handed in.`,
+      : `No: every answer that fits is accepted${after.paySats && after.payOn !== "ok" ? ", and paid," : ""} the moment it is handed in.`,
   };
-  if (after.check || payAfter) fields.push(checked);
+  if (after.check || after.paySats) fields.push(checked);
   // A paid type anyone may take (ruling 12), in the person's words: no
   // qualifying test, or too few of its test tasks ready.
   const qualify = after.tests?.qualify ?? 0;
@@ -1050,32 +988,20 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   fields.push({ label: "Who can do it", value: who, ...(warn ? { danger: true } : {}) });
   const byFile = after.payPer === "file";
   const perUnit = after.payUnit ? `per ${titleText(after.payUnit)}` : byFile ? "for each file handed in" : "for each one";
-  let pay: string;
-  if (problems.paySchedule) {
-    pay = `refused: ${problems.paySchedule}`;
-  } else if (after.paySchedule) {
-    pay = `${payScheduleText(after.paySchedule, money)}, from this server's wallet. Workers can withdraw settled earnings ${after.holdHours ? `${holdText(after.holdHours)} later` : "at once"}.`;
-    if (before && !sameJson(before.paySchedule ?? null, after.paySchedule) && payBefore > 0) {
-      pay += ` Previously up to ${money(payBefore)}.`;
-    }
-  } else if (after.paySats) {
-    pay =
-      after.payOn === "ok"
-        ? `${money(after.paySats)} ${perUnit} marked OK — by you, or by the workflow itself — from this server's wallet; one marked rejected is never paid. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} after the OK` : "once it is OK'd"}.`
-        : `${money(after.paySats)} ${perUnit}, from this server's wallet. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} later` : "at once"}.`;
-    if (before && payBefore !== after.paySats) pay += ` It is ${money(payBefore)} now.`;
-  } else {
-    pay = "Unpaid.";
-    if (before && payBefore !== 0) pay += ` It is ${money(payBefore)} now.`;
-  }
+  let pay = after.paySats
+    ? after.payOn === "ok"
+      ? `${money(after.paySats)} ${perUnit} marked OK — by you, or by the workflow itself — from this server's wallet; one marked rejected is never paid. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} after the OK` : "once it is OK'd"}.`
+      : `${money(after.paySats)} ${perUnit}, from this server's wallet. Workers can withdraw it ${after.holdHours ? `${holdText(after.holdHours)} later` : "at once"}.`
+    : "Unpaid.";
+  if (before && payBefore !== after.paySats) pay += ` It is ${money(payBefore)} now.`;
   const week = existing?.answeredWeek;
   // Paid by the file, an answer's cost is its files': the week's answers say nothing of it.
-  if (existing && week !== undefined && payAfter && !byFile && !problems.paySchedule) {
+  if (existing && week !== undefined && after.paySats && !byFile) {
     pay += !week
       ? " None were done in the last week."
-      : ` The last week's ${plural(week, "answer")} would have cost ${after.paySchedule ? "up to " : ""}${money(week * payAfter)}` + (payBefore !== payAfter ? `, against ${money(week * payBefore)} at the pay now.` : ".");
+      : ` The last week's ${plural(week, "answer")} would have cost ${money(week * after.paySats)}` + (payBefore !== after.paySats ? `, against ${money(week * payBefore)} at the pay now.` : ".");
   }
-  fields.push({ label: "Pay", value: pay, ...(rises || problems.paySchedule ? { danger: true } : {}) });
+  fields.push({ label: "Pay", value: pay, ...(rises ? { danger: true } : {}) });
   if (after.limits) fields.push({ label: "Limits", value: limitsText(after.limits, money) });
 
   // Under Details: the type's own settings, for whoever wants them.
@@ -1120,22 +1046,14 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   }
   fields.push(problems.tests ? { label: "Tests", value: `refused: ${problems.tests}`, danger: true } : { label: "Tests", value: testsText(after.tests), detail: true });
   fields.push(problems.copies ? { label: "Copies", value: `refused: ${problems.copies}`, danger: true } : { label: "Copies", value: copiesText(after.copies), detail: true });
-  if (!after.check && !payAfter) fields.push({ ...checked, detail: true });
+  if (!after.check && !after.paySats) fields.push({ ...checked, detail: true });
 
   const lines: string[] = [];
   if (!existing) {
     const whoShort = after.starter ? "Everyone you invite, whatever the invite is for," : after.open ? "Anyone signed in to the worker page" : "Only people you invite";
     const whenShort = after.standing ? " whenever they like, as many as they like," : " when a workflow sends one out,";
     const unitShort = after.payUnit ? `per ${titleText(after.payUnit)}` : "each";
-    lines.push(
-      `${whoShort} can do the "${human}" task${whenShort} ${
-        after.paySchedule
-          ? `for ${payScheduleText(after.paySchedule, money)}, paid from this server's wallet`
-          : after.paySats
-            ? `for ${money(after.paySats)} ${unitShort}, paid from this server's wallet`
-            : "unpaid"
-      }.`,
-    );
+    lines.push(`${whoShort} can do the "${human}" task${whenShort} ${after.paySats ? `for ${money(after.paySats)} ${unitShort}, paid from this server's wallet` : "unpaid"}.`);
     if (!after.enabled) lines.push("It starts switched off: nobody gets one until it is turned on.");
   } else if (turnsOff) {
     lines.push(`Turns off the "${human}" task: nobody gets a new one, and the open ones expire when due.`);
@@ -1143,7 +1061,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     lines.push(changes.length ? `Changes the "${human}" task: ${changes.map((c) => c.split(":")[0]).join(", ")}.` : `Changes nothing in the "${human}" task: it is already so.`);
   }
   if (appProblem) lines.push(`Workers cannot do it yet: ${appProblem}.`);
-  if (rises && existing) lines.push(`Its pay goes up from ${money(payBefore)} to ${after.paySchedule ? `up to ${money(payAfter)}` : money(payAfter)} each.`);
+  if (rises && existing) lines.push(`Its pay goes up from ${money(payBefore)} to ${money(after.paySats)} each.`);
   if (warn) lines.push(warn.summary);
   const fails = failureOf(problems);
   if (fails) lines.push(`Approving it fails: ${fails}.`);

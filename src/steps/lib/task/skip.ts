@@ -20,17 +20,11 @@ export default defineStep({
   input: z.object({
     lease: z.string().min(1).describe("The lease task/next handed out."),
     reason: z.string().max(2000).optional().describe("Why, in the worker's words; kept on the lease."),
-    handoffNote: z.string().max(2000).optional().describe("Optional handoff note preserved on the reopened task for the next worker."),
     all: z.boolean().optional().describe("A task another app draws, of any app the viewer can open here (a dashboard across apps)."),
   }),
   output: z.object({ ok: z.literal(true) }),
   async run(cfg, ctx?: StepContext) {
     const call = workerCall("task/skip", ctx);
-    return call.tasks.skip(call.actor, {
-      lease: cfg.lease,
-      ...(await appsOf(call, cfg.all)),
-      ...(cfg.reason === undefined ? {} : { reason: cfg.reason }),
-      ...(cfg.handoffNote === undefined ? {} : { handoffNote: cfg.handoffNote }),
-    });
+    return call.tasks.skip(call.actor, { lease: cfg.lease, ...(await appsOf(call, cfg.all)), ...(cfg.reason === undefined ? {} : { reason: cfg.reason }) });
   },
 });

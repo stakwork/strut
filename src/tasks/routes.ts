@@ -379,7 +379,6 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
         ...(b["retake"] !== undefined ? { retake: b["retake"] as boolean } : {}),
         ...(b["pick"] !== undefined ? { pick: b["pick"] as boolean } : {}),
         ...(b["paySats"] !== undefined ? { paySats: b["paySats"] as number } : {}),
-        ...(b["paySchedule"] !== undefined ? { paySchedule: b["paySchedule"] as TaskTypeInput["paySchedule"] } : {}),
         ...(b["payUnit"] !== undefined ? { payUnit: b["payUnit"] as TaskTypeInput["payUnit"] } : {}),
         ...(b["holdHours"] !== undefined ? { holdHours: b["holdHours"] as number } : {}),
         ...(b["payOn"] !== undefined ? { payOn: b["payOn"] as PayOn | null } : {}),

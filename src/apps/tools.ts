@@ -125,7 +125,6 @@ const NOT_A_PAGES: Record<string, string> = {
   "channel/derive": "a page that could derive a room's name could derive any room's: a gatekeeper step the app grants calls channel/derive and hands the name to the players it lets in (plans/app-channels.md §6)",
   "channel/device-token": "a page that could mint a device token could put any device in any channel: a gatekeeper step the app grants calls channel/device-token and hands the token to the device it lets in (plans/app-channels.md §6)",
   "channel/revoke": "a page that could revoke could put anyone out of any channel: the app's own steps and workflows revoke (plans/app-channels.md §6)",
-  "livekit/token": "a page cannot mint LiveKit tokens directly: a workflow or gatekeeper step mints short-lived subscribe-only tokens",
 };
 
 /** Families this strut does not serve to an app yet, by work item. */

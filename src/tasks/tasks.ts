@@ -98,19 +98,6 @@ import { LedgerError, ZERO_BALANCE, type Earning, type Adjustment, type LedgerSt
 import { ownerProblem, type Account, type AccountEntry } from "../payments/accounts.js";
 import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
-import type { ChannelApp, Channels } from "../channels.js";
-import {
-  DEFAULT_ACTIVITY_GAP_MAX_MS,
-  baseLeaseId,
-  computeScheduleSessionPay,
-  leaseKeyPart,
-  normalizePaySchedule,
-  payScheduleBonusMsat,
-  scheduleLeaseKey,
-  type PayBreakdown,
-  type PaySchedule,
-  type PayScheduleInput,
-} from "./pay-schedule.js";
 import {
   DEFAULT_HOLD_HOURS,
   DEFAULT_TEST_RULES,
@@ -437,9 +424,6 @@ export interface TaskTypeInput {
   /** What one accepted answer earns, in sats to the msat (§8.1), at most
    *  `PAY_SATS_MAX`; absent or 0: unpaid. */
   paySats?: number;
-  /** Optional 3-part variable pay schedule (start/inspection + server-measured
-   *  active minutes + bonus on verdict: "ok"); null clears it. */
-  paySchedule?: PayScheduleInput | null;
   /** What one payout is for (e.g. "page", "photo", "item"), at most
    *  `PAY_UNIT_MAX` characters; a string or `{ en, es }` map. Empty or null:
    *  default ("answer"). */
@@ -571,14 +555,6 @@ export interface WorkerTask {
   /** `ok`: the answer earns `payMsat` only once a verdict says ok (the
    *  type's `payOn`), as it is told when sent. Absent: as it is answered. */
   payOn?: "ok";
-  /** Optional 3-part pay schedule stamped on this lease. */
-  paySchedule?: PaySchedule;
-  /** Monotonic session epoch of this task (incremented on handoff/timeout). */
-  epoch?: number;
-  /** Number of prior attempts (handoffs/timeouts) on this task. */
-  attempts?: number;
-  /** Optional note left by the previous worker on handoff (`task/skip`). */
-  handoffNote?: string;
   /** The files an answer carries (§5.6): how many, and of what types.
    *  Absent: the type takes none. */
   attachments?: AttachmentRule;
@@ -696,8 +672,6 @@ export interface WorkerTypeView {
   intro?: LocalText;
   /** `ok`: an answer earns only once marked ok (`TaskType.payOn`). */
   payOn?: "ok";
-  /** Optional 3-part pay schedule (`TaskType.paySchedule`). */
-  paySchedule?: PaySchedule;
   /** Given with every invite (`TaskType.starter`): the first-time run. */
   starter?: true;
   standing: boolean;
@@ -724,8 +698,6 @@ export interface WorkerHistoryItem {
   closed?: number;
   status: LeaseStatus;
   earned?: { msat: number; releases: number; takenBack?: true };
-  /** 3-part earnings breakdown on a `paySchedule` lease (start + time + bonus + activeMs). */
-  payBreakdown?: PayBreakdown;
   /** On a type that pays on ok (`TaskType.payOn`), what an answer earns
    *  once a verdict says ok, while none has: never with `earned`, and gone
    *  once rejected. */
@@ -756,7 +728,7 @@ export type LeaseEarning = Pick<Earning, "msat" | "at" | "releases" | "takenBack
  *  type that pays on ok has booked nothing for it (no money moved, so it
  *  can always change) — and `final` whether that has passed. */
 export type LeaseReview = Omit<ReviewRecord, "task" | "worker"> & { until?: number; final: boolean };
-export type LeaseView = Lease & { earning?: LeaseEarning; payBreakdown?: PayBreakdown; review?: LeaseReview };
+export type LeaseView = Lease & { earning?: LeaseEarning; review?: LeaseReview };
 export type TaskView = TaskRecord & { leases: LeaseView[] };
 /** A worker as staff read them: with what they are owed here (§8.1), and
  *  their standing in each type with tests they hold (§7.5). */
@@ -963,7 +935,6 @@ export interface TypeNumbers {
   enabled: boolean;
   open: boolean;
   paySats?: number;
-  paySchedule?: PaySchedule;
   payUnit?: LocalText;
   limits?: LimitRule;
   /** Answers' pay and adjustments, in all. */
@@ -1048,7 +1019,7 @@ export interface TasksCapability {
   /** The task reopens for someone else; never handed to this worker again.
    *  With `apps` in place of `app` (the dashboard across apps, `task/me`'s
    *  `all`): a lease of a type any of those apps draws, the worker's own. */
-  skip(actor: string, o: { lease: string; reason?: string; handoffNote?: string; app?: string; apps?: string[] }): Promise<{ ok: true }>;
+  skip(actor: string, o: { lease: string; reason?: string; app?: string; apps?: string[] }): Promise<{ ok: true }>;
   /** One file the leased task names (`files`), as `run/files` answers one
    *  (§5.5): only a path on the task's list, only through the caller's own
    *  live lease, whether or not another path exists. Through a lease they
@@ -1208,15 +1179,6 @@ export interface TasksService {
   /** Resolves once nothing waits in the queue: no answered test to grade
    *  and no copies task for a step to decide (a test's wait). */
   grading(): Promise<void>;
-  /** Record a server-verified activity heartbeat/command on an open lease,
-   *  accumulating server-measured active control time (ms). */
-  recordActivity(lease: string, at?: number): Promise<{ activeMs: number; lastActivityAt: number } | undefined>;
-  /** Bind a live lease to a real-time channel so verified operator messages
-   *  automatically accumulate active control time and handoff/expiry revokes
-   *  the channel immediately. */
-  bindChannel(lease: string, o: { app: ChannelApp; channel: string; worker: string }): void;
-  /** Attach the server's Channels instance after construction. */
-  attachChannels(channels: Channels): void;
   /** Rule 8, now, and §8.1's backstop: books every answer whose earning is
    *  not booked, queues every answered test not graded (§7.4: after a
    *  restart) and every copies task with all its answers and no decision
@@ -1419,13 +1381,6 @@ export interface TasksDeps {
   newWorker?(w: { actor: string; address: string }): Promise<void>;
   /** §7.2's draws, and the tie between least-served tests: [0, 1). */
   random?(): number;
-  /** Optional channels service for server-measured active time from verified
-   *  channel heartbeats/commands and immediate channel revocation on epoch rotation. */
-  channels?: Channels;
-  /** Maximum gap (ms) between consecutive verified heartbeats counted as continuous active time. */
-  activityGapMaxMs?: number;
-  /** Optional observer invoked whenever a task's session epoch rotates (on skip/handoff or lease expiry). */
-  onEpochRotate?: (ev: { task: string; lease: string; prevEpoch: number; nextEpoch: number; reason: string }) => void;
   gradeTimeoutMs?: number;
   now?(): number;
   sweepEveryMs?: number;
@@ -1435,36 +1390,6 @@ export function createTasks(deps: TasksDeps): TasksService {
   const now = deps.now ?? Date.now;
   const random = deps.random ?? Math.random;
   const pick = (n: number) => Math.floor(random() * n);
-  const activityGapMaxMs = deps.activityGapMaxMs ?? DEFAULT_ACTIVITY_GAP_MAX_MS;
-  /** Live lease ↔ channel bindings for automatic activity tracking and epoch revocation. */
-  const boundByLease = new Map<string, { app: ChannelApp; channel: string; worker: string; key: string }>();
-  const boundByChannel = new Map<string, { lease: string; worker: string }>();
-  const channelBindKey = (appName: string, channel: string) => `${appName}\0${channel}`;
-  let activeChannels: Channels | undefined = deps.channels;
-  let unsubChannels: (() => void) | undefined;
-  const subscribeChannels = (ch: Channels) => {
-    unsubChannels?.();
-    activeChannels = ch;
-    unsubChannels = ch.onMessage?.((ev) => {
-      const bound = boundByChannel.get(channelBindKey(ev.app, ev.channel));
-      if (!bound || ev.message.from.actor !== bound.worker) return;
-      void recordActivity(bound.lease, ev.message.at).catch(() => {});
-    });
-  };
-  const unbindChannel = (leaseId: string, revokeReason?: string) => {
-    const b = boundByLease.get(leaseId);
-    if (!b) return;
-    boundByLease.delete(leaseId);
-    if (boundByChannel.get(b.key)?.lease === leaseId) boundByChannel.delete(b.key);
-    if (revokeReason && activeChannels) {
-      try {
-        activeChannels.revoke(b.app, b.channel, revokeReason);
-      } catch (err) {
-        console.warn(`[tasks] revoking channel ${b.channel} for lease ${leaseId} failed:`, err);
-      }
-    }
-  };
-  if (deps.channels) subscribeChannels(deps.channels);
   /** The ACTIVE workers, by actor: loaded when the store opens, kept by
    *  every write of a worker row (`note`). */
   const active = new Set<string>();
@@ -1708,13 +1633,13 @@ export function createTasks(deps: TasksDeps): TasksService {
         if (r && r.answered + r.open >= k.limits!.perWorkerDay!) out.set(k.name, `you have done today's ${k.limits!.perWorkerDay} of ${plainText(k.title) ?? k.name}; more tomorrow`);
       }
     }
-    const budgeted = kinds.filter((k) => k.limits?.budgetSats !== undefined && payMsatOf(k));
+    const budgeted = kinds.filter((k) => k.limits?.budgetSats !== undefined && k.paySats);
     if (budgeted.length) {
       const names = budgeted.map((k) => k.name);
       const [all, adjusted] = await Promise.all([s.tasks.totals({ types: names, since: 0, now: at }), adjustmentTotals(names)]);
       for (const k of budgeted) {
         const spent = [...all, ...adjusted].filter((x) => x.type === k.name).reduce((n, x) => n + ("msat" in x ? x.msat : x.payMsat + x.openPayMsat), 0);
-        if (spent + payMsatOf(k)! > Math.round(k.limits!.budgetSats! * 1000)) out.set(k.name, `${plainText(k.title) ?? k.name} has used its budget: there is no more of this work`);
+        if (spent + Math.round(k.paySats! * 1000) > Math.round(k.limits!.budgetSats! * 1000)) out.set(k.name, `${plainText(k.title) ?? k.name} has used its budget: there is no more of this work`);
       }
     }
     return out;
@@ -1888,11 +1813,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       answer: kind?.answer ?? ({ type: "object", properties: {} } as AnswerSchema),
       payMsat: l.payMsat ?? 0,
       ...(kind?.payUnit ? { payUnit: kind.payUnit } : {}),
-      ...(l.payMsat && kind?.payOn === "ok" && !l.paySchedule ? { payOn: "ok" as const } : {}),
-      ...(l.paySchedule ? { paySchedule: l.paySchedule } : {}),
-      ...(t?.epoch !== undefined ? { epoch: t.epoch } : {}),
-      ...(t?.attempts ? { attempts: t.attempts } : {}),
-      ...(t?.handoffNote !== undefined ? { handoffNote: t.handoffNote } : {}),
+      ...(l.payMsat && kind?.payOn === "ok" ? { payOn: "ok" as const } : {}),
       ...(kind?.attachments ? { attachments: kind.attachments } : {}),
       ...(test?.kind === "practice" ? { practice: true as const } : {}),
       ...(l.kept ? { kept: true as const, saved: savedOf(l) } : {}),
@@ -1908,60 +1829,16 @@ export function createTasks(deps: TasksDeps): TasksService {
     void deps.removeAttachments(t, paths).catch((err) => console.warn(`[tasks] task ${t.id}: removing ${paths.length} file(s) failed:`, err instanceof Error ? err.message : err));
   };
 
-  /** Aggregates legacy (`l.id`) or 3-part scheduled (`l.id:start|time|bonus`) ledger earnings for one lease. */
-  const summarizeLeaseEarnings = (
-    l: Lease,
-    allEarnings: readonly Earning[],
-  ): { earning?: LeaseEarning; payBreakdown?: PayBreakdown; bonusEarning?: Earning } => {
-    const rows = allEarnings.filter((e) => e.lease === l.id || baseLeaseId(e.lease) === l.id);
-    if (!l.paySchedule) {
-      const e = rows.find((x) => x.lease === l.id);
-      return e ? { earning: leaseEarning(e) } : {};
-    }
-    let startMsat = 0;
-    let timeMsat = 0;
-    let bonusMsat = 0;
-    let bonusEarning: Earning | undefined;
-    const liveRows: Earning[] = [];
-    for (const r of rows) {
-      const part = leaseKeyPart(r.lease);
-      if (part === "bonus") bonusEarning = r;
-      if (r.takenBack === undefined) {
-        liveRows.push(r);
-        if (part === "start") startMsat += r.msat;
-        else if (part === "time") timeMsat += r.msat;
-        else if (part === "bonus") bonusMsat += r.msat;
-      }
-    }
-    const payBreakdown: PayBreakdown = { startMsat, timeMsat, bonusMsat, activeMs: l.activeMs ?? 0 };
-    if (!rows.length) return { payBreakdown };
-    const source = liveRows.length ? liveRows : rows;
-    const totalMsat = source.reduce((n, r) => n + r.msat, 0);
-    const earliestAt = Math.min(...source.map((r) => r.at));
-    const latestReleases = Math.max(...source.map((r) => r.releases));
-    const allTakenBack = liveRows.length === 0;
-    const lastTaken = allTakenBack ? rows[rows.length - 1] : undefined;
-    const earning: LeaseEarning = {
-      msat: totalMsat,
-      at: earliestAt,
-      releases: latestReleases,
-      ...(lastTaken?.takenBack !== undefined ? { takenBack: lastTaken.takenBack } : {}),
-      ...(lastTaken?.takenBackWhy !== undefined ? { takenBackWhy: lastTaken.takenBackWhy } : {}),
-      ...(lastTaken?.takenBackBy !== undefined ? { takenBackBy: lastTaken.takenBackBy } : {}),
-    };
-    return { earning, payBreakdown, ...(bonusEarning ? { bonusEarning } : {}) };
-  };
-
   const views = async (s: TaskStores, tasks: TaskRecord[]): Promise<TaskView[]> => {
     const leases: LeaseView[] = await s.tasks.leasesOf(tasks.map((t) => t.id));
-    // Each answer's (or scheduled handoff's) earning, from the ledger.
-    if (leases.some((l) => (l.payMsat !== undefined && l.status === "submitted") || l.paySchedule !== undefined)) {
+    // Each answer's earning, from the ledger — read only where one is, and
+    // only when an answer on the page was paid.
+    if (leases.some((l) => l.payMsat !== undefined && l.status === "submitted")) {
       const ledger = await deps.ledgerIfAny?.();
-      const allEarnings = ledger ? await ledger.payFor(tasks.map((t) => t.id)) : [];
+      const earned = ledger ? new Map((await ledger.payFor(tasks.map((t) => t.id))).map((e) => [e.lease, e])) : undefined;
       for (const l of leases) {
-        const sum = summarizeLeaseEarnings(l, allEarnings);
-        if (sum.earning) l.earning = sum.earning;
-        if (sum.payBreakdown && l.status !== "open") l.payBreakdown = sum.payBreakdown;
+        const e = earned?.get(l.id);
+        if (e) l.earning = leaseEarning(e);
       }
     }
     await withReviews(s, leases);
@@ -1991,49 +1868,21 @@ export function createTasks(deps: TasksDeps): TasksService {
     const kinds = new Map((await s.tasks.types()).map((k) => [k.name, k]));
     const unread = reviewed.filter((l) => l.payMsat !== undefined && !l.earning);
     const ledger = unread.length ? await deps.ledgerIfAny?.() : undefined;
-    const allEarnings = ledger ? await ledger.payFor([...new Set(unread.map((l) => l.task))]) : [];
+    const earned = ledger ? new Map((await ledger.payFor([...new Set(unread.map((l) => l.task))])).map((e) => [e.lease, e])) : undefined;
     const at = now();
     for (const l of reviewed) {
-      const sum = summarizeLeaseEarnings(l, allEarnings);
-      const refEarning = l.paySchedule ? sum.bonusEarning : (l.earning ?? sum.earning);
-      const until = l.paySchedule
-        ? (refEarning?.releases ?? undefined)
-        : holdEnd(l, kinds.get(l.type), refEarning);
+      const until = holdEnd(l, kinds.get(l.type), l.earning ?? earned?.get(l.id));
       l.review = leaseReview(reviews.get(`${l.task}\0${l.worker}`)!, until, at);
     }
   };
 
   // ── earnings (§8.1) ───────────────────────────────────────────────────
-  /** Syncs a `paySchedule` lease's `settledPayMsat` from its live ledger rows. */
-  const syncSettledPay = async (s: TaskStores, ledger: LedgerStore, l: Lease): Promise<number> => {
-    const rows = (await ledger.payFor([l.task])).filter((e) => baseLeaseId(e.lease) === l.id && e.takenBack === undefined);
-    const total = rows.reduce((n, r) => n + r.msat, 0);
-    await s.tasks.setSettledPay(l.id, total);
-    return total;
-  };
-
-  /** Books a closed lease's earning in the ledger, then marks the lease booked
-   *  here. For `paySchedule` leases, settles `startSats` + server-measured
-   *  `perMinuteSats` idempotently under `${lease}:start` and `${lease}:time`
-   *  (never the bonus, which waits for `verdict: "ok"`). */
+  /** Books a submitted, paid lease's earning in the ledger, then marks the
+   *  lease booked here. The ledger answers the first row for a lease it
+   *  holds already, so a crash between the two books nothing twice. */
   const book = async (s: TaskStores, leaseId: string): Promise<boolean> => {
     const l = await s.tasks.lease(leaseId);
-    if (!l || l.bookedAt !== undefined || !deps.ledger) return false;
-    if (l.paySchedule) {
-      if (l.status === "open") return false;
-      const [t, kind] = await Promise.all([s.tasks.task(l.task), s.tasks.type(l.type)]);
-      const { startMsat, timeMsat } = computeScheduleSessionPay(l.paySchedule, l.activeMs ?? 0);
-      const at = l.closed ?? now();
-      const releases = at + Math.round((kind?.holdHours ?? DEFAULT_HOLD_HOURS) * HOUR_MS);
-      const ledger = await deps.ledger();
-      const base = { task: l.task, worker: l.worker, type: l.type, at, releases, workflow: t?.workflow ?? "", runId: t?.runId ?? "", path: t?.path ?? "" };
-      if (startMsat > 0) await ledger.pay({ ...base, lease: scheduleLeaseKey(l.id, "start"), msat: startMsat });
-      if (timeMsat > 0) await ledger.pay({ ...base, lease: scheduleLeaseKey(l.id, "time"), msat: timeMsat });
-      await syncSettledPay(s, ledger, l);
-      await s.tasks.booked(l.id, now());
-      return true;
-    }
-    if (l.status !== "submitted" || !l.payMsat) return false;
+    if (!l || l.status !== "submitted" || !l.payMsat || l.bookedAt !== undefined || !deps.ledger) return false;
     const [t, kind] = await Promise.all([s.tasks.task(l.task), s.tasks.type(l.type)]);
     // A type that pays on ok books an answer once it earns (`earnsNow`):
     // its ok, or a test's grade. Until then it is owed nothing.
@@ -2065,47 +1914,6 @@ export function createTasks(deps: TasksDeps): TasksService {
     // The task's last answer charged: what it set aside beyond that goes back.
     if (t?.payer && t.status !== "open") await releaseUnneeded(s, [t.id]);
     return true;
-  };
-
-  /** Credits `bonusSats` on `verdict: "ok"` for a `paySchedule` lease — at most
-   *  once per task across all leases/handoffs. */
-  const bookBonus = async (s: TaskStores, l: Lease, kind: TaskType | undefined): Promise<Earning | undefined> => {
-    if (!l.paySchedule || !deps.ledger) return undefined;
-    const bonusMsat = payScheduleBonusMsat(l.paySchedule);
-    if (bonusMsat <= 0) return undefined;
-    const ledger = await deps.ledger();
-    const existingTaskEarnings = await ledger.payFor([l.task]);
-    const existingBonus = existingTaskEarnings.find((e) => leaseKeyPart(e.lease) === "bonus" && e.takenBack === undefined);
-    if (existingBonus) return existingBonus.lease === scheduleLeaseKey(l.id, "bonus") ? existingBonus : undefined;
-    const t = await s.tasks.task(l.task);
-    const at = now();
-    const res = await ledger.pay({
-      lease: scheduleLeaseKey(l.id, "bonus"),
-      task: l.task,
-      worker: l.worker,
-      type: l.type,
-      msat: bonusMsat,
-      at,
-      releases: at + Math.round((kind?.holdHours ?? DEFAULT_HOLD_HOURS) * HOUR_MS),
-      workflow: t?.workflow ?? "",
-      runId: t?.runId ?? "",
-      path: t?.path ?? "",
-    });
-    await syncSettledPay(s, ledger, l);
-    return res.earning;
-  };
-
-  const recordActivity: TasksService["recordActivity"] = async (lease, at) => {
-    const s = await storesIfAny();
-    if (!s) return undefined;
-    return s.tasks.recordActivity(lease, at ?? now(), activityGapMaxMs);
-  };
-
-  const bindChannel: TasksService["bindChannel"] = (lease, o) => {
-    unbindChannel(lease);
-    const key = channelBindKey(o.app.name, o.channel);
-    boundByLease.set(lease, { app: o.app, channel: o.channel, worker: o.worker, key });
-    boundByChannel.set(key, { lease, worker: o.worker });
   };
   /** The owner account an answer to `t` is charged to: the one its pay was
    *  set aside from; for a task no run made (a test served in a real task's
@@ -2780,12 +2588,11 @@ export function createTasks(deps: TasksDeps): TasksService {
       }
       const r = await s.tasks.settle({ lease: l.id, worker: actor, answer, ...(attachments ? { attachments } : {}), ...(l.kept && kind.payPer === "file" ? { perFile: true } : {}), now: now(), decide: inlineDecider(kind) });
       if (!r) return whyNot(s, w, l.id);
-      unbindChannel(l.id);
       const settled = r.task;
       // The answer is accepted: what it earns is owed (§8.1), a test's as a
       // real task's (§7.9), or the pay would tell. A booking that fails is
       // never the worker's — the sweep books it.
-      if (l.payMsat || l.paySchedule) {
+      if (l.payMsat) {
         await book(s, l.id).catch((err) => console.error(`[tasks] booking lease ${l.id}'s earning failed; the next sweep books it:`, err));
       }
       // §7.3: no run waits on a test instance, so nothing is woken: it is
@@ -2850,26 +2657,10 @@ export function createTasks(deps: TasksDeps): TasksService {
         if (!k || !drawnBy(k, o)) throw new TaskError("wrong_app", `task type ${l.type} is drawn by an app you can't open here`);
       } else await appOk(s, l, o.app);
       const reason = o.reason === undefined ? undefined : text("reason", o.reason);
-      const handoffNote = o.handoffNote === undefined ? undefined : text("handoffNote", o.handoffNote);
-      const prevEpoch = (await s.tasks.task(l.task))?.epoch ?? 1;
       const kept = l.kept && l.attachments?.length ? await s.tasks.task(l.task) : undefined;
-      if (!(await s.tasks.skip({ lease: l.id, worker: actor, ...(reason === undefined ? {} : { reason }), ...(handoffNote === undefined ? {} : { handoffNote }), now: now() }))) return whyNot(s, w, l.id);
+      if (!(await s.tasks.skip({ lease: l.id, worker: actor, ...(reason === undefined ? {} : { reason }), now: now() }))) return whyNot(s, w, l.id);
       // A kept task let go of is gone, and its files with it.
       if (kept) unlink(kept, l.attachments!.map((f) => f.path));
-      // Rotate/revoke bound session channel immediately on handoff.
-      unbindChannel(l.id, "handoff");
-      const nextEpoch = (await s.tasks.task(l.task))?.epoch ?? prevEpoch + 1;
-      if (nextEpoch !== prevEpoch) {
-        try {
-          deps.onEpochRotate?.({ task: l.task, lease: l.id, prevEpoch, nextEpoch, reason: "handoff" });
-        } catch (err) {
-          console.warn(`[tasks] onEpochRotate listener threw:`, err);
-        }
-      }
-      // Settle earned start + server-measured active minutes (no bonus) on handoff.
-      if (l.paySchedule) {
-        await book(s, l.id).catch((err) => console.error(`[tasks] settling handoff lease ${l.id} failed; the next sweep settles it:`, err));
-      }
       // The task is open for someone else.
       wakeFor(l.type);
       return { ok: true };
@@ -2986,7 +2777,6 @@ export function createTasks(deps: TasksDeps): TasksService {
           ...(qualify ? { qualify } : {}),
           ...(k.intro !== undefined ? { intro: k.intro } : {}),
           ...(k.payOn === "ok" ? { payOn: "ok" as const } : {}),
-          ...(k.paySchedule ? { paySchedule: k.paySchedule } : {}),
           ...(k.starter ? { starter: true as const } : {}),
           standing: !!k.standing,
           ...(k.keep ? { keep: true as const } : {}),
@@ -3092,9 +2882,9 @@ export function createTasks(deps: TasksDeps): TasksService {
             : await s.tasks.recentLeases(w.actor, RECENT_LEASES, { worked: true }))
       ).filter((l) => mine(l.type));
       const byId = new Map((grouped ?? (await s.tasks.byIds([...new Set(leases.map((l) => l.task))]))).map((t) => [t.id, t]));
-      const paid = leases.filter((l) => (l.status === "submitted" && l.payMsat) || l.paySchedule !== undefined);
+      const paid = leases.filter((l) => l.status === "submitted" && l.payMsat);
       const ledger = paid.length ? await deps.ledgerIfAny?.() : undefined;
-      const allEarnings = ledger ? await ledger.payFor([...new Set(paid.map((l) => l.task))]) : [];
+      const earned = ledger ? new Map((await ledger.payFor([...new Set(paid.map((l) => l.task))])).map((e) => [e.lease, e])) : new Map<string, Earning>();
       // Staff's verdict on each answer of theirs (§9.6): what to fix, and why.
       const answered = leases.filter((l) => l.status === "submitted");
       const verdicts = answered.length ? new Map((await s.tasks.reviewsOf([...new Set(answered.map((l) => l.task))])).filter((r) => r.worker === w.actor).map((r) => [r.task, r])) : new Map<string, ReviewRecord>();
@@ -3114,31 +2904,17 @@ export function createTasks(deps: TasksDeps): TasksService {
       const groups = o.groups ? (await s.tasks.groups({ worker: w.actor, types: [...kinds.keys()].filter(mine) })).map(({ workers: _w, statusBy: _b, ...g }) => g) : undefined;
       return {
         items: leases.map((l): WorkerHistoryItem => {
-          const sum = summarizeLeaseEarnings(l, allEarnings);
-          const e = sum.earning;
+          const e = earned.get(l.id);
           const t = byId.get(l.task);
-          let pay: { msat: number; releases: number; takenBack?: true } | undefined;
-          let pending: { msat: number } | undefined;
-          let payBreakdown: PayBreakdown | undefined;
-          if (l.paySchedule) {
-            if (l.status !== "open") payBreakdown = sum.payBreakdown;
-            if (e && e.msat > 0) {
-              pay = { msat: e.msat, releases: e.releases, ...(e.takenBack !== undefined ? { takenBack: true as const } : {}) };
-            }
-            if (l.status === "submitted" && l.paySchedule.bonusSats > 0 && !verdicts.get(l.task) && t?.grade !== "fail" && !sum.bonusEarning) {
-              pending = { msat: payScheduleBonusMsat(l.paySchedule) };
-            }
-          } else {
-            // An answer not booked yet is booked by the next sweep: its hold
-            // runs from when it was answered, as booking will set it. One a
-            // type that pays on ok has not booked waits for its ok, and a
-            // rejected one (or a test graded fail) earns nothing.
-            const waits = !e && kinds.get(l.type)?.payOn === "ok";
-            const until = holdEnd(l, kinds.get(l.type), e);
-            pay = l.status === "submitted" && l.payMsat && !waits && until !== undefined ? { msat: e?.msat ?? l.payMsat, releases: until, ...(e?.takenBack !== undefined ? { takenBack: true as const } : {}) } : undefined;
-            pending =
-              l.status === "submitted" && l.payMsat && waits && verdicts.get(l.task)?.verdict !== "rejected" && t?.grade !== "fail" ? { msat: l.payMsat } : undefined;
-          }
+          // An answer not booked yet is booked by the next sweep: its hold
+          // runs from when it was answered, as booking will set it. One a
+          // type that pays on ok has not booked waits for its ok, and a
+          // rejected one (or a test graded fail) earns nothing.
+          const waits = !e && kinds.get(l.type)?.payOn === "ok";
+          const until = holdEnd(l, kinds.get(l.type), e);
+          const pay = l.status === "submitted" && l.payMsat && !waits && until !== undefined ? { msat: e?.msat ?? l.payMsat, releases: until, ...(e?.takenBack !== undefined ? { takenBack: true as const } : {}) } : undefined;
+          const pending =
+            l.status === "submitted" && l.payMsat && waits && verdicts.get(l.task)?.verdict !== "rejected" && t?.grade !== "fail" ? { msat: l.payMsat } : undefined;
           const ask = askOf(t?.show);
           // The run's reply reaches those who answered, never a skip or a lease run out.
           const reply = l.status === "submitted" ? t?.reply : undefined;
@@ -3177,7 +2953,6 @@ export function createTasks(deps: TasksDeps): TasksService {
             ...(l.closed !== undefined ? { closed: l.closed } : {}),
             status: l.status,
             ...(pay ? { earned: pay } : {}),
-            ...(payBreakdown ? { payBreakdown } : {}),
             ...(pending ? { pending } : {}),
             ...(reply ? { reply } : {}),
             ...(t?.group !== undefined && l.status === "submitted" ? { group: t.group } : {}),
@@ -3239,15 +3014,6 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (input.keep !== undefined && typeof input.keep !== "boolean") throw new TaskError("bad_request", "keep is true or false");
       if (input.payPer !== undefined && input.payPer !== null && input.payPer !== "file" && input.payPer !== "answer") throw new TaskError("bad_request", 'payPer is "file" (each file of the answer earns paySats) or "answer"');
       const paySats = payOk(input.paySats);
-      let paySchedule: PaySchedule | undefined;
-      try {
-        paySchedule = normalizePaySchedule(input.paySchedule, PAY_SATS_MAX);
-      } catch (err) {
-        throw new TaskError("bad_request", err instanceof Error ? err.message : String(err));
-      }
-      if (paySchedule && paySats) {
-        throw new TaskError("bad_request", "set either paySats or paySchedule, not both");
-      }
       const payUnit = payUnitOk(input.payUnit);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
@@ -3308,7 +3074,6 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(retake ? { retake } : {}),
         ...(pick ? { pick } : {}),
         ...(paySats ? { paySats } : {}),
-        ...(paySchedule ? { paySchedule } : {}),
         ...(payUnit ? { payUnit } : {}),
         holdHours,
         ...(payOn === "ok" ? { payOn } : {}),
@@ -3467,7 +3232,6 @@ export function createTasks(deps: TasksDeps): TasksService {
           enabled: k.enabled,
           open: k.open,
           ...(k.paySats ? { paySats: k.paySats } : {}),
-          ...(k.paySchedule ? { paySchedule: k.paySchedule } : {}),
           ...(k.payUnit ? { payUnit: k.payUnit } : {}),
           ...(k.limits ? { limits: k.limits } : {}),
           spentSats: sats(ofAll.reduce((n, r) => n + r.payMsat, 0) + adjustmentMsat),
@@ -3577,27 +3341,13 @@ export function createTasks(deps: TasksDeps): TasksService {
     const answered = (await s.tasks.leasesOf([t.id])).filter((l) => l.status === "submitted" && (o.worker === undefined || l.worker === o.worker));
     const out: TakeBackOutcome[] = [];
     for (const l of answered) {
-      if ((!l.payMsat && !l.paySchedule) || !deps.ledger) {
+      if (!l.payMsat || !deps.ledger) {
         out.push({ lease: l.id, worker: l.worker, result: "none" });
         continue;
       }
       // Booked first, so a take-back never loses a race with the sweep.
       await book(s, l.id);
-      const ledger = await deps.ledger();
-      if (l.paySchedule) {
-        const parts: Array<"start" | "time" | "bonus"> = ["start", "time", "bonus"];
-        let lastResult: TakeBackOutcome["result"] = "none";
-        for (const part of parts) {
-          const r = await ledger.takeBack({ lease: scheduleLeaseKey(l.id, part), why, ...(o.by === undefined ? {} : { by: o.by }), at: now() });
-          if (r.result === "taken") lastResult = "taken";
-          else if (r.result === "released" && lastResult === "none") lastResult = "released";
-        }
-        await syncSettledPay(s, ledger, l);
-        const sum = summarizeLeaseEarnings(l, await ledger.payFor([l.task]));
-        out.push({ lease: l.id, worker: l.worker, result: lastResult, ...(sum.earning ? { earning: sum.earning } : {}) });
-        continue;
-      }
-      const r = await ledger.takeBack({ lease: l.id, why, ...(o.by === undefined ? {} : { by: o.by }), at: now() });
+      const r = await (await deps.ledger()).takeBack({ lease: l.id, why, ...(o.by === undefined ? {} : { by: o.by }), at: now() });
       out.push({ lease: l.id, worker: l.worker, result: r.result, ...(r.earning ? { earning: leaseEarning(r.earning) } : {}) });
     }
     return out;
@@ -3620,44 +3370,6 @@ export function createTasks(deps: TasksDeps): TasksService {
     const l = answers[0]!;
     const at = now();
     const kind = await s.tasks.type(l.type);
-    // 3-part `paySchedule`: start + time are earned for verified work regardless
-    // of verdict; ONLY `bonusSats` is gated on `verdict: "ok"` (paid at most once per task).
-    if (l.paySchedule) {
-      const bonusKey = scheduleLeaseKey(l.id, "bonus");
-      let bonusEarning: Earning | undefined;
-      if (deps.ledger) {
-        await book(s, l.id);
-        bonusEarning = await (await deps.ledger()).payOf(bonusKey);
-      }
-      let until = bonusEarning?.releases;
-      const before = (await s.tasks.reviewsOf([t.id])).find((r) => r.worker === l.worker);
-      if (before && until !== undefined && at >= until) {
-        throw new TaskError("final", `final: the hold on ${l.worker}'s answer to task ${t.id} ended at ${new Date(until).toISOString()}, so its verdict (${before.verdict}) can no longer change`);
-      }
-      if (bonusEarning && until !== undefined && at < until && deps.ledger) {
-        const ledger = await deps.ledger();
-        if (o.verdict === "rejected") {
-          bonusEarning = (await ledger.takeBack({ lease: bonusKey, why: `${REVIEW_TAKE_BACK}${why}`, ...(o.by ? { by: o.by } : {}), at })).earning ?? bonusEarning;
-          await syncSettledPay(s, ledger, l);
-        } else if (bonusEarning.takenBack !== undefined && bonusEarning.takenBackWhy?.startsWith(REVIEW_TAKE_BACK)) {
-          bonusEarning = (await ledger.restore({ lease: bonusKey, ...(o.by ? { by: o.by } : {}), at })).earning ?? bonusEarning;
-          await syncSettledPay(s, ledger, l);
-        }
-      }
-      const row = await s.tasks.putReview({ task: t.id, worker: l.worker, verdict: o.verdict, ...(why ? { why } : {}), ...(o.by ? { by: o.by } : {}), at });
-      if (o.verdict === "ok" && !bonusEarning && deps.ledger) {
-        try {
-          bonusEarning = await bookBonus(s, l, kind);
-        } catch (err) {
-          console.error(`[tasks] booking lease ${l.id}'s bonus on its ok failed:`, err);
-        }
-        until = bonusEarning?.releases;
-      }
-      if (o.verdict === "rejected" && kind?.tests) await standingCheck(s, l.worker, kind);
-      const allEarnings = deps.ledger ? await (await deps.ledger()).payFor([t.id]) : [];
-      const sum = summarizeLeaseEarnings(l, allEarnings);
-      return { task: t.id, worker: l.worker, lease: l.id, review: leaseReview(row, until, at), ...(sum.earning ? { earning: sum.earning } : {}) };
-    }
     // A type that pays on ok books an answer when its ok comes (below);
     // until then nothing is owed, so nothing is booked here.
     const onOk = kind?.payOn === "ok";
@@ -4282,18 +3994,6 @@ export function createTasks(deps: TasksDeps): TasksService {
     const s = await stores();
     const swept = await s.tasks.sweep(now());
     tell(swept.expired);
-    // Revoke bound channels and notify epoch rotation for leases that just expired.
-    for (const l of swept.expiredLeases ?? []) {
-      unbindChannel(l.id, "lease_expired");
-      const nextEpoch = (await s.tasks.task(l.task))?.epoch;
-      if (nextEpoch !== undefined) {
-        try {
-          deps.onEpochRotate?.({ task: l.task, lease: l.id, prevEpoch: Math.max(1, nextEpoch - 1), nextEpoch, reason: "lease_expired" });
-        } catch (err) {
-          console.warn(`[tasks] onEpochRotate listener threw:`, err);
-        }
-      }
-    }
     // Dead leases let go of: their tasks are free, of types not known here.
     if (swept.leases) wakeAll();
     // §8.1's backstop: an accepted answer whose booking failed (or whose
@@ -4413,9 +4113,6 @@ export function createTasks(deps: TasksDeps): TasksService {
       return () => void agreedListeners.delete(listener);
     },
     grading: () => (gradingNow === 0 && !gradeQueue.length ? Promise.resolve() : new Promise<void>((resolve) => drained.push(resolve))),
-    recordActivity,
-    bindChannel,
-    attachChannels: subscribeChannels,
     sweep,
     start() {
       if (timer) return;
@@ -4430,9 +4127,6 @@ export function createTasks(deps: TasksDeps): TasksService {
     async close() {
       if (timer) clearInterval(timer);
       timer = undefined;
-      unsubChannels?.();
-      boundByLease.clear();
-      boundByChannel.clear();
       // Every held wait answers "none" now, before the store goes; nothing
       // more is graded (the next boot's sweep grades what is left).
       closing = true;

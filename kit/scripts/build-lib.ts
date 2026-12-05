@@ -16,7 +16,7 @@ export async function buildLib({ outdir = join(kitDir, "dist") } = {}) {
   for (const name of readdirSync(outdir)) rmSync(join(outdir, name), { recursive: true, force: true });
   await build({
     absWorkingDir: kitDir,
-    entryPoints: ["src/index.ts", "src/bootstrap.ts", "src/folds/index.ts", "src/wallet/index.ts", "src/channels/index.ts", "src/visitor/index.ts", "src/camera/index.ts", "src/haptics/index.ts", "src/location/index.ts", "src/image/index.ts", "src/live-video/index.ts", "src/node.ts"],
+    entryPoints: ["src/index.ts", "src/bootstrap.ts", "src/folds/index.ts", "src/wallet/index.ts", "src/channels/index.ts", "src/visitor/index.ts", "src/camera/index.ts", "src/haptics/index.ts", "src/location/index.ts", "src/image/index.ts", "src/node.ts"],
     bundle: true,
     format: "esm",
     platform: "neutral",
