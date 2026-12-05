@@ -381,6 +381,10 @@ export interface EnsureOptions {
   /** The run asking: refused where the deps' `refusal` says (a run that
    *  may not ask a person, plans/human-steps.md §3). */
   control?: RunControl;
+  /** Who the run asking is billed to (`StepContext.principal`, the `human`
+   *  step's): a customer's task types are made by that customer's own runs,
+   *  and a customer's runs make only their own (plans/task-owners.md). */
+  principal?: string;
   /** Called once, and only when the task is MADE: the `files` entries as
    *  the task keeps them — each pattern expanded, each path checked on disk
    *  (src/tasks/files.ts). A task made already keeps the list it was made
@@ -1291,6 +1295,10 @@ export interface TasksDeps {
     paid(control: RunControl | undefined): boolean;
     fund(control: RunControl | undefined, usd: number): Promise<string | undefined>;
   };
+  /** Whether the run `control` belongs to is an ADMIN's (plans/task-owners.md):
+   *  it makes tasks of any customer's types, and of the house's. Left out:
+   *  none is. */
+  adminRun?(control: RunControl | undefined): Promise<boolean>;
   /** Whether a store is on file already, so a read or the timer opens one
    *  only then. Left out: never (memory). */
   exists?(): boolean;
@@ -1921,6 +1929,29 @@ export function createTasks(deps: TasksDeps): TasksService {
    *  of the wallet, as before owners. */
   const payerFor = (control: RunControl | undefined, kind: TaskType): "run" | "house" | { owner: string } =>
     deps.funds?.paid(control) ? "run" : kind.owner ? { owner: kind.owner } : "house";
+  /** Whether `principal` is a CUSTOMER here: a member whose account an admin
+   *  opened (`staff/open-owner`), named by their own id. */
+  const isCustomer = async (principal: string | undefined): Promise<boolean> => {
+    if (!principal) return false;
+    const ledger = await deps.ledgerIfAny?.();
+    return !!(ledger && (await ledger.account(principal)));
+  };
+  /** Customers (plans/task-owners.md): a customer's task type is asked only by
+   *  that customer's own runs, or an admin's; a customer's runs ask only their
+   *  own types, never the house's or another customer's. A run its launcher
+   *  paid for pays its own way (`payerFor`), and the house's types are asked
+   *  by everyone else as before. */
+  const customerGate = async (o: EnsureOptions, kind: TaskType): Promise<void> => {
+    if (deps.funds?.paid(o.control)) return;
+    const mine = kind.owner ? kind.owner === o.principal : !(await isCustomer(o.principal));
+    if (mine || (await deps.adminRun?.(o.control)) === true) return;
+    throw new TaskError(
+      "refused",
+      kind.owner
+        ? `task type ${kind.name} is a customer's: only their own runs, or an admin's, make its tasks`
+        : `task type ${kind.name} is not yours: a customer's runs make tasks of their own task types only (task/types lists them)`,
+    );
+  };
   /** The most answers a task may be paid for: the copies it asks, or the
    *  type's `copies.max` when a disagreement asks one more. */
   const mostAnswers = (kind: TaskType, copies: number): number => (copies > 1 && kind.copies?.onDisagree === "more" ? Math.max(copies, kind.copies.max) : copies);
@@ -2304,6 +2335,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const kind = await s.tasks.type(type);
       if (!kind) throw new TaskError("unknown_type", `no task type ${type} here; an admin adds it`);
       if (!kind.enabled) throw new TaskError("type_disabled", `task type ${type} is turned off`);
+      await customerGate(o, kind);
       // §7.6: each copy is paid work, so how many a step may ask is the
       // type's, an admin's.
       const max = kind.copies?.max ?? 1;

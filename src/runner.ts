@@ -317,7 +317,7 @@ function causeChain(err: Error): string {
 }
 
 /** The run's view of the services bag: `secrets`, `llm` (the grants it
- *  bills, src/llm.ts), `remote` and `peers` bound to the principal when the
+ *  bills, src/llm.ts), `remote`, `peers` and `taskTypes` bound to the principal when the
  *  capability supports it (`forPrincipal`), else the bag itself. */
 export function bindPrincipal<TServices>(services: TServices, principal: string | undefined, budgetJob?: string): TServices {
   if (!principal || services == null || typeof services !== "object") return services;
@@ -325,7 +325,8 @@ export function bindPrincipal<TServices>(services: TServices, principal: string 
   let bound = false;
   // `remote`: a launch's `signIn` signs in at a seller as this person (src/remote.ts).
   // `peers`: this person's own token for a peer, else the box's (src/peers.ts).
-  for (const name of ["secrets", "llm", "remote", "peers"]) {
+  // `taskTypes`: a customer's own task types alone (src/tasks/set-type.ts).
+  for (const name of ["secrets", "llm", "remote", "peers", "taskTypes"]) {
     const cap = view[name] as { forPrincipal?: (p: string, budgetJob?: string) => unknown } | undefined;
     if (typeof cap?.forPrincipal !== "function") continue;
     // A grant made in a run that spends a job's budget is held to it (src/mothership.ts).

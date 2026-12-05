@@ -1,7 +1,9 @@
 # Task owners: who pays for a task type, and who may use it
 
-Status: building. Part 1 (the money) and part 2 (access) are two stacked
-pull requests.
+Status: part 1 (the money) built, stakwork/strut#1069. Part 2 (access)
+built as customers below; it replaces stakwork/strut#1072's design (a people
+list per owner with its own roles, and an owner's door for app pages), ruled
+2026-12-05: a customer IS a member.
 
 ## The decision
 
@@ -14,17 +16,23 @@ Customers) needs strut to enforce two things it cannot enforce itself:
   and nothing stopped a customer's tasks from being made and paid while its
   balance in the package read negative.
 - **Access.** A customer makes and edits its own task types and reads its own
-  tasks, answers and spend, and nobody else's.
+  types and spend, and nobody else's.
 
-Strut holds the generic pieces that control money and access, and never says
-"customer". The word here is **owner**: an id a task type names
-(`TaskType.owner`), with an **account** in strut's ledger and **members** who
-act for it. Null on a type is the **house**: the admins' types, paid from the
-wallet, exactly as before. A box with no owners behaves as it always did.
+In Stadeum's words (ruled 2026-12-05): a **customer** is a **member** mapped
+to a budget and a set of task types. **Workers** are visitors: any of them
+does any type they are granted, or one open to anyone. Payouts come from the
+customer's budget. Customers never see each other's task types. There is no
+customer → worker mapping.
 
-What a customer IS — its name, contacts, billing, requests, the
-customer-facing app — stays the package's. The package maps a customer to an
-owner id.
+In strut, the customer's id is the member's own id, and it is what a task
+type names as its **owner** (`TaskType.owner`), with an **account** in
+strut's ledger. Null on a type is the **house**: the admins' types, paid from
+the wallet, exactly as before. A box with no customers behaves as it always
+did. An admin makes a type for any customer or for none; a customer makes
+types for themselves alone.
+
+What a customer is besides — its name, contacts, billing, requests — stays
+the package's (stakwork/strut-workers' Customers), keyed by the member's id.
 
 Workers are not per owner. A worker stays one server-wide actor with one
 balance, grants per task type, and is paid out from the house wallet. Suspend
@@ -126,27 +134,32 @@ admin by how much to top it up.
 
 ## Part 2: access
 
-1. **Membership**: which actors act for an owner, with a role (`admin` or
-   `member`), in the task store. Admins, and an owner's own admins, manage it.
-2. **Only an owner's own runs make tasks of its types**: `ensure` refuses
-   unless the run's principal is a member of the owner or the run is an
-   admin's. A paid public run is allowed only on types the owner opted in to
-   public runs (`publicRuns`).
-3. **A door scoped to the owner**, for an app opened by an owner's member:
-   - type saves: only its owner's types, the owner forced and the name
-     prefixed `<owner>/`; no `starter`; `app` only from the shared worker
-     apps; a paid open type still needs tests;
-   - reads: types, tasks, answers, files, reports and the balance, filtered to
-     the owner; workers as pseudonymous ids and levels, never Sphinx
-     addresses or names;
-   - grants: grant and revoke workers on its own types;
-   - admin-only: suspend and ban; worker grants stay global, payouts from the
-     house wallet.
+1. **A customer is a member with an account.** An admin opens the account
+   under the member's own id (`staff/open-owner`); owner ids take up to 128
+   characters, since Stadeum's are `<email name>-<cuid>`.
+2. **Whose runs make whose tasks** (`ensure`): a customer's type is asked by
+   that customer's own runs (the run's principal) or an admin's run; a
+   customer's runs ask only their own types, never the house's or another
+   customer's. A member who is no customer asks the house's types as before.
+   A paid public run pays its own way, as in part 1.
+3. **What a customer sees**: the task types door is bound to the run's
+   person (`forPrincipal`), so a customer's `task/types` and `task/report`
+   read their own types alone, and `task/account` their own account. Everyone
+   else sees every type, as before.
+4. **A customer makes their own types through Jamie**: `task/set-own-type`,
+   a card the customer accepts. The type is theirs, its name one nobody else
+   has; what an admin alone sets (owner, starter, a standing, round or group
+   workflow, a check, a step grader) is not theirs to set; pay and copies
+   change only while none of its tasks are out.
+
+Not built, on purpose: a people list per customer, customer admins, a
+separate door for app pages, worker pseudonyms, customers granting workers.
+Workers and their grants stay the admins'.
 
 ## What strut-workers does next
 
 - Move its Customers onto owners: open an account per customer
-  (`staff/open-owner`, the customer's slug as the owner id), set each linked
+  (`staff/open-owner`, the customer's member id as the owner id), set each linked
   type's `owner` (from `customer_types`), and move each customer's
   `customer_deposits` in once as `staff/owner-credit` deposits (key: the
   row's id, so a rerun writes nothing). Then drop `customer_types` and
@@ -156,8 +169,8 @@ admin by how much to top it up.
   `staff/owner-deposit`.
 - Keep in the package what strut does not need: the customer's name,
   contacts, billing and requests.
-- After part 2: add the customer's people as owner members, and build the
-  customer-facing app on the owner door.
+- A customer works through Jamie: their task types, their spend
+  (`task/report`) and their balance (`task/account`).
 
 ## Known limits
 
@@ -168,3 +181,13 @@ admin by how much to top it up.
 - `pick` lists show a task's `show` to every eligible worker, whoever owns
   the type.
 - The house's cut (a fee on each charge or each deposit) is not decided.
+- Only task types and accounts are a customer's alone. A member's other
+  tools still reach box-wide: runs (`meta/list-runs`, `meta/get-run`,
+  `meta/search-runs`), workflows and apps by any name (`meta/publish-workflow`,
+  `app/publish`), and Concept pages. Not decided.
+- An admin's run is any run nothing marks as a person's: a launch with the
+  key, the console, an automation. A customer who could make such a run
+  (an automation a host lets a member create) would ask any customer's
+  types.
+- Customers top up by an admin's hand or an admin's Lightning invoice
+  (`staff/owner-deposit`); a customer's own deposit is not built.

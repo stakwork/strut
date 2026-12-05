@@ -2090,6 +2090,14 @@ export async function createStrut<TServices = unknown>(
       runLineage(control).some((c) => noRemoteSpend.has(c)) && !paidPublicRun(control)
         ? "a stranger's free public run, a run another strut launched without a person's credential, or a run either started cannot ask a person (plans/human-steps.md §3, plans/visitor-tasks.md §3)"
         : undefined,
+    // A customer's task types (plans/task-owners.md): an admin's run asks any
+    // customer's, and the house's. Nothing saying otherwise — a launch with
+    // the key, the console, an automation — is the admin's; a member's page,
+    // a peer's, a host's or a public run is not.
+    adminRun: async (control) => {
+      const own = runLineage(control)[0];
+      return !!own && (await personIsAdmin(own.runId)) !== false;
+    },
     funds: {
       paid: (control) => !!paidPublicRun(control),
       fund: async (control, usd) => {
@@ -8177,6 +8185,14 @@ export async function createStrut<TServices = unknown>(
         proposal: (id) => readProposal(proposalsRoot(dataDir), id),
         appProblem: typeAppProblem,
         usdPerBtc: async () => (await payments.rate.read()).usdPerBtc,
+        // A CUSTOMER (plans/task-owners.md): a member whose account an admin
+        // opened, by their own id. Strut's own store's alone.
+        ...(hostTasks
+          ? {}
+          : {
+              customer: async (principal: string) => !!(await (await ledgerIfAny())?.account(principal)),
+              account: (owner: string, o?: { before?: number; limit?: number }) => tasks.owners.get(owner, o),
+            }),
       }),
     );
   }

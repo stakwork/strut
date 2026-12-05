@@ -425,8 +425,11 @@ params:
     # is going (spend against its limits, what each worker did) answered
     # inside the turn, and a worker given a type's work on an admin's yes
     # (task/grant is a proposal, below) — never an app built for any of it.
+    # A CUSTOMER (a member whose account an admin opened) sees their own
+    # types alone, and reads what pays for them (task/account).
     - task/types
     - task/report
+    - task/account
     - task/grant
   # Tools among the grants that need the PERSON's approval
   # (plans/proposals.md): a call records a proposal instead of running the

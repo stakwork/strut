@@ -36,12 +36,13 @@
  */
 import { int, positiveInt } from "./ledger.js";
 
-/** An owner's id: what a task type's `owner` names, and the first segment of
- *  the types an owner's own door saves (`acme/receipt-check`). */
-export const OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+/** An owner's id: what a task type's `owner` names. A customer is a
+ *  member, so it is the member's own id (Stadeum's `<email name>-<cuid>`,
+ *  up to 65 characters), hence 128. */
+export const OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/;
 
 export function ownerProblem(owner: unknown): string | undefined {
-  if (typeof owner !== "string" || !OWNER_PATTERN.test(owner)) return "an owner is 1 to 64 lowercase letters, digits, '.', '_' or '-', starting and ending with a letter or digit";
+  if (typeof owner !== "string" || !OWNER_PATTERN.test(owner)) return "an owner is 1 to 128 lowercase letters, digits, '.', '_' or '-', starting and ending with a letter or digit";
   return undefined;
 }
 
