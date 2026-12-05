@@ -115,7 +115,7 @@ export class MemoryLedgerStore implements LedgerStore {
   private readonly chargeByRun = new Map<string, LedgerEntry>();
   private readonly deposits = new Map<string, Deposit>();
   private readonly days = new Map<string, DailyRow>();
-  /** Worker pay: by lease, by task + worker, by worker, by day + type. */
+  /** Worker pay: by lease, by task + worker + component, by worker, by day + type. */
   private readonly pays = new Map<string, Earning>();
   private readonly payByTaskWorker = new Map<string, string>();
   private readonly payeeRows = new Map<string, { accepted: number; takenBack: number; withdrawn: number; out: number; answers: number; firstAt: number; lastAt: number }>();
@@ -456,7 +456,8 @@ export class MemoryLedgerStore implements LedgerStore {
     if (input.owner !== undefined) need("owner", input.owner);
     const known = this.pays.get(e.lease);
     if (known) return { earning: { ...known }, existing: true };
-    const tw = k(e.task, e.worker);
+    const part = e.lease.endsWith(":start") ? "start" : e.lease.endsWith(":time") ? "time" : e.lease.endsWith(":bonus") ? "bonus" : "";
+    const tw = k(e.task, e.worker, part);
     if (this.payByTaskWorker.has(tw)) throw new Error(`UNIQUE constraint failed: pay.task, pay.worker (${e.task}, ${e.worker})`);
     if (input.owner !== undefined) this.accountRow(input.owner);
     this.pays.set(e.lease, e);

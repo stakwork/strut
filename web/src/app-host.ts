@@ -48,6 +48,21 @@ import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCap
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
+import {
+  LIVE_VIDEO_CAPABILITY,
+  LIVE_VIDEO_MOUNT_METHOD,
+  LIVE_VIDEO_PASS_THROUGH,
+  LIVE_VIDEO_RECT_METHOD,
+  LIVE_VIDEO_STATUS_METHOD,
+  LIVE_VIDEO_UNMOUNT_METHOD,
+  parseLiveVideoMount,
+  parseLiveVideoRectParams,
+  parseLiveVideoUnmount,
+  type LiveVideoMountParams,
+  type LiveVideoRectParams,
+  type LiveVideoStatus,
+  type LiveVideoUnmountParams,
+} from "@strut/kit/live-video";
 import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
@@ -107,6 +122,10 @@ export interface AppHostHandlers {
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
   onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
+  /** Host-managed LiveKit video viewports (`@strut/kit/live-video`). */
+  onLiveVideoMount?: (params: LiveVideoMountParams) => void;
+  onLiveVideoRect?: (params: LiveVideoRectParams) => void;
+  onLiveVideoUnmount?: (params: LiveVideoUnmountParams) => void;
 }
 
 export interface AppHostOptions {
@@ -214,6 +233,8 @@ export interface AppHostConnection {
    *  Called again (a link to the same app) it is sent in place, `{}` for
    *  none. */
   setToolInput(args: Record<string, string> | undefined): void;
+  /** Report a host-managed live video status change to the page. */
+  notifyLiveVideoStatus(status: LiveVideoStatus): void;
   close(): Promise<void>;
 }
 
@@ -407,6 +428,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   // Pictures from them, loaded by THIS page (the frame's own request
   // carries no Referer).
   const loadImage = declaredHosts.length ? createImageLoader(declaredHosts) : undefined;
+  const liveVideoOn = !from && !!opts.handlers.onLiveVideoMount;
   const bridge = new AppBridge(
     client,
     { name: "strut-ui", version: "0" },
@@ -415,7 +437,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage
+      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage || liveVideoOn
         ? {
             experimental: {
               ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
@@ -426,6 +448,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
               ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
               ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
               ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
+              ...(liveVideoOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1 } } : {}),
             },
           }
         : {}),
@@ -503,6 +526,26 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       const parsed = parseLoadParams(params);
       if (!parsed.ok) throw new Error(parsed.error);
       return loadImage(parsed.url);
+    }) as never);
+  }
+  if (liveVideoOn) {
+    bridge.setRequestHandler(LIVE_VIDEO_MOUNT_METHOD as never, { params: LIVE_VIDEO_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseLiveVideoMount(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      opts.handlers.onLiveVideoMount!(parsed.params);
+      return { ok: true };
+    }) as never);
+    bridge.setRequestHandler(LIVE_VIDEO_RECT_METHOD as never, { params: LIVE_VIDEO_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseLiveVideoRectParams(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      opts.handlers.onLiveVideoRect?.(parsed.params);
+      return { ok: true };
+    }) as never);
+    bridge.setRequestHandler(LIVE_VIDEO_UNMOUNT_METHOD as never, { params: LIVE_VIDEO_PASS_THROUGH } as never, (async (params: unknown) => {
+      const parsed = parseLiveVideoUnmount(params);
+      if (!parsed.ok) throw new Error(parsed.error);
+      opts.handlers.onLiveVideoUnmount?.(parsed.params);
+      return { ok: true };
     }) as never);
   }
   bridge.onmessage = async (params) => {
@@ -658,6 +701,9 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     setToolInput(args) {
       toolInput = args;
       if (initialized) void bridge.sendToolInput({ arguments: args ?? {} });
+    },
+    notifyLiveVideoStatus(status) {
+      void bridge.notification({ method: LIVE_VIDEO_STATUS_METHOD, params: status as unknown as Record<string, unknown> }).catch(() => {});
     },
     async close() {
       stopWallet();
