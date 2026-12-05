@@ -138,6 +138,7 @@ import {
   type TaskRecord,
   type TaskReply,
   type LeaseStatus,
+  type TaskStatus,
   type TaskSettled,
   type TaskStore,
   type TaskType,
@@ -193,6 +194,10 @@ export const SWEEP_EVERY_MS = 60_000;
 /** §5.1: the longest `next { wait }` holds for a task to appear, in
  *  seconds — under a host's 60 s tool-call timeout. */
 export const NEXT_WAIT_MAX_S = 25;
+/** `task/leases { wait }`: the longest a run's read holds for its task's
+ *  leases to change (ms), as `channel/read`'s; and how often it looks. */
+export const LEASES_WAIT_MAX_MS = 55_000;
+export const LEASES_POLL_MS = 250;
 /** §5.2: the store's own limit, in memory — worker calls (`next`, `submit`,
  *  `skip`, `file`, `me`) one worker may make in a minute. A held `next
  *  { wait }` counts once. */
@@ -970,6 +975,14 @@ export interface TasksCapability {
    *  where the task's pay is (its owner's account, else the house); never on
    *  a run a visitor paid for. By `workflow:<name>`. */
   runAdjust?(input: RunAdjustInput, o: { control?: RunControl }): Promise<{ adjustment: Adjustment }>;
+  /** The `task/leases` step's: who holds a task IT asked now, and who held
+   *  it — each lease's worker, when it was taken and ended, how (answered,
+   *  skipped, ran out) and the reason a skip gave; never a lease's id, which
+   *  is the worker's. By the task's id, or by the id of the run's top-level
+   *  `human` step that made it (`task: null` until it has). With `since`,
+   *  the `cursor` of a read before, and `wait`, holds while nothing changed
+   *  (at most `LEASES_WAIT_MAX_MS`). */
+  runLeases?(input: RunLeasesInput, o: { control?: RunControl }): Promise<RunLeases>;
   /** The `task/group-status` step's: a workflow run moves an existing group
    *  of `(type, group)` between `open` and `submitted` (never to or from
    *  `done`: `group_done`). Records `by: "workflow:<name>"`. */
@@ -1217,7 +1230,47 @@ export type HumanTasksCapability = Pick<TasksCapability, "ensure"> & {
   groupStatus?: TasksCapability["groupStatus"];
   /** Strut's own store's; a host's may have none (`task/adjust` refuses). */
   runAdjust?: TasksCapability["runAdjust"];
+  /** Strut's own store's; a host's may have none (`task/leases` refuses). */
+  runLeases?: TasksCapability["runLeases"];
 };
+
+/** What `task/leases` hands the store: the task, by its id or by the
+ *  run's `human` step that made it, and whether to wait for a change. */
+export interface RunLeasesInput {
+  task?: string;
+  /** The id of a top-level `human` step of the calling run. */
+  step?: string;
+  /** The `cursor` of a read before: with `wait`, hold while it is the same. */
+  since?: string;
+  /** Ms, at most `LEASES_WAIT_MAX_MS`. */
+  wait?: number;
+}
+
+/** One worker's hold on a task, as the run that asked it sees it. */
+export interface RunLease {
+  worker: string;
+  taken: number;
+  expires: number;
+  /** `expired` once `expires` passed, before the sweep marks it. */
+  status: LeaseStatus;
+  /** When it ended: answered, skipped or ran out. */
+  closed?: number;
+  /** What the worker said when they skipped it. */
+  reason?: string;
+}
+
+/** What `task/leases` answers. */
+export interface RunLeases {
+  /** Null: the step has made no task yet. */
+  task: string | null;
+  status?: TaskStatus;
+  /** The workers holding it now: a live lease each. */
+  holders: string[];
+  /** Oldest first. */
+  leases: RunLease[];
+  /** Hand back as `since` to wait for the next change. */
+  cursor: string;
+}
 
 /** What `task/adjust` hands the store: who, how much and for what. */
 export interface RunAdjustInput {
@@ -2475,6 +2528,53 @@ export function createTasks(deps: TasksDeps): TasksService {
         { owner: t.payer ?? null, capMsat: Math.round(cap * 1000) },
       );
       return { adjustment };
+    },
+
+    async runLeases(input, o) {
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "a task's leases are read as { task } or { step }, with since? and wait?");
+      if ((input.task === undefined) === (input.step === undefined)) throw new TaskError("bad_request", "name the task, or the human step that made it: one of task or step");
+      const id = input.task === undefined ? undefined : need("task", input.task);
+      const step = input.step === undefined ? undefined : need("step", input.step);
+      if (input.since !== undefined && typeof input.since !== "string") throw new TaskError("bad_request", "since is the cursor of a read before");
+      const wait = input.wait === undefined ? 0 : Number(input.wait);
+      if (!Number.isFinite(wait) || wait < 0) throw new TaskError("bad_request", "wait is a number of ms");
+      // The task's run is the CALLING run, as `reply`'s and `runAdjust`'s.
+      const run = runLineage(o?.control)[0];
+      if (!run) throw new TaskError("unknown_task", "task/leases reads the tasks of the run that calls it, and there is none");
+      const read = async (): Promise<RunLeases> => {
+        const s = await storesIfAny();
+        const t = !s ? undefined : id !== undefined ? await s.tasks.task(id) : await s.tasks.byKey(run.workflow, run.runId, `${run.workflow}/${step}`);
+        const mine = t && t.test === undefined && t.runId === run.runId && t.workflow === run.workflow;
+        if (!mine) {
+          if (id !== undefined || t) throw new TaskError("unknown_task", `no task ${id ?? `at ${step}`} asked by this run`);
+          return { task: null, holders: [], leases: [], cursor: "none" };
+        }
+        const at = now();
+        const leases = (await s!.tasks.leasesOf([t.id])).map((l): RunLease => {
+          // Live while open and unexpired: past `expires` it ran out, whether
+          // or not the sweep has marked it yet.
+          const ran = l.status === "open" && l.expires <= at;
+          const closed = ran ? l.expires : l.closed;
+          return {
+            worker: l.worker,
+            taken: l.taken,
+            expires: l.expires,
+            status: ran ? "expired" : l.status,
+            ...(closed !== undefined ? { closed } : {}),
+            ...(l.reason ? { reason: l.reason } : {}),
+          };
+        });
+        const holders = leases.filter((l) => l.status === "open").map((l) => l.worker);
+        const cursor = createHash("sha256").update(JSON.stringify([t.status, leases])).digest("hex").slice(0, 16);
+        return { task: t.id, status: t.status, holders, leases, cursor };
+      };
+      let out = await read();
+      const deadline = Date.now() + Math.min(wait, LEASES_WAIT_MAX_MS);
+      while (input.since !== undefined && out.cursor === input.since && Date.now() < deadline && run.state === "running") {
+        await new Promise((r) => setTimeout(r, Math.min(LEASES_POLL_MS, deadline - Date.now())));
+        out = await read();
+      }
+      return out;
     },
 
     async groupStatus(input, o) {
@@ -4071,7 +4171,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       return types.map((t) => t.name);
     },
     capability: frozen,
-    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, runAdjust: frozen.runAdjust }),
+    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, runAdjust: frozen.runAdjust, runLeases: frozen.runLeases }),
     worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {

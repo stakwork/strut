@@ -6685,7 +6685,7 @@ kept as a run (`worker: true` on the step's definition). The app must name
 the step in `grants.steps`. The worker's calls of the task store reach that
 call alone: no other step, workflow, agent tool or proposal finds them on
 `ctx.services.tasks`, which carries the `human` step's `ensure` and
-`task/reply`'s `reply`, `task/group-status`'s `groupStatus` and `task/adjust`'s `runAdjust` alone, each held to the run that calls it
+`task/reply`'s `reply`, `task/group-status`'s `groupStatus`, `task/adjust`'s `runAdjust` and `task/leases`' `runLeases` alone, each held to the run that calls it
 (`plans/human-steps.md` §9.2); the staff's calls are the routes below.
 
 | Step | Config | Answers |
@@ -7698,6 +7698,50 @@ passes); strut pays each as an ADJUSTMENT, the record staff's
 - **After the step returns**: a run pays from the `human` step's output
   (`task`, `by`, `answers`) and the workers its own records name. A task
   that expired fails the step, so its workers are not paid this way.
+
+### A run's leases — `task/leases`
+
+The run that asked a task reads who holds it now and who held it, so it
+can act on a hand-over while its `human` step still waits: tell a device
+who may drive it, close the room the last worker was in, pay that worker
+for their time (`task/adjust`). A branch beside the `human` step reads it
+by the step's id; `since` and `wait` make a `loop` turn once per change:
+
+```yaml
+- id: watch
+  depends: []                        # beside the human step, while it waits
+  type: loop
+  config:
+    maxIterations: 200
+    until: "{{ $current.status && $current.status !== 'open' }}"
+    body:
+      id: leases
+      type: task/leases
+      config:
+        step: rescue                   # a top-level human step of this run
+        since: "{{ $current?.cursor }}"
+        wait: 50000
+```
+
+| Step | Config | Answers |
+| --- | --- | --- |
+| `task/leases` | `{ task \| step, since?, wait? }` | `{ task: string \| null, status?, holders: string[], leases: [{ worker, taken, expires, status, closed?, reason? }], cursor }` |
+
+- **`task` or `step`**, one of them: the `human` step's `task` output, or
+  the id of a top-level `human` step of this run. By `step`, `task: null`
+  (and `cursor: "none"`) until the step has made its task.
+- **Each lease, oldest first**: `status` `open` (`holders` are these
+  workers), `submitted` (answered), `skipped` (passed on, with the
+  `reason` the worker gave) or `expired` — an open lease past `expires`
+  reads `expired` before the sweep marks it; `closed` is when it ended.
+  Never a lease's id: that is the worker's.
+- **`since` + `wait`**: `since` is a read's `cursor`; with `wait` (ms, at
+  most 55 000) the read holds while the task's status and leases are the
+  same, looking every 250 ms, and answers as soon as one changes or `wait`
+  runs out. Without `since` it answers at once.
+- **Only the run that asked**, as `task/reply` (`unknown_task`); never an
+  agent's tool. The run's wake on its `human` step is held while the branch
+  runs: end the loop when `status` leaves `open`.
 
 ### Review (`plans/human-steps.md` §9.6)
 
