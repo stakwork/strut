@@ -1467,26 +1467,20 @@ person's authority over the tools its grants name.
   cross-origin frame. Hive and Peel frame apps too; until they copy the
   frame's attributes and read `permissions` from build.json, an app shown
   there gets no more than microphone and clipboard.
-- **Live video only when the version declares `live-video`.** The frame's
-  `connect-src` is `data: blob:` and an app has no `connectDomains`, so a
-  page cannot join a WebRTC room — and a host that loosened the CSP for
-  one would hand the page a channel out. As with the camera, the HOST does
-  it: the page reserves a spot (`<LiveVideo />`, @strut/kit/live-video) and
-  sends the host the room's server URL, a token its own workflow minted and
-  the spot's rect (`strut/live-video/mount`, then `…/rect` as it moves,
-  `…/unmount`); strut's page joins the room with `livekit-client` (loaded
-  only then, never in the main bundle) and draws the video over the frame,
-  lined up with the spot, clicks passing through to the page. The stream
-  never enters the frame: the page hears only `strut/live-video/status`.
-  `live-video` adds nothing to the frame's `allow`. The room's URL is a
-  place the page's words go, so strut's page joins only a `wss:` server
-  under the version's `csp.resourceDomains` (no credentials in the URL, no
-  default server; the build refuses `live-video` with none declared): the
-  hosts the document may already load from, and so already send to, are
-  the only ones the host reaches for it. Offered only for this server's apps (not a `from=` stranger's),
-  where the browser has WebRTC, at most `LIVE_VIDEO_MAX` (4) spots a page;
-  elsewhere `available` is false and the spot shows its placeholder. Video
-  only: no audio is played.
+- **Live video only when the version declares `live-video`.** The page
+  joins the room itself (`<LiveVideo />`, @strut/kit, `livekit-client`):
+  for such a version the build adds its `csp.resourceDomains` to
+  `connect-src`, as `https://` and `wss://` (`cspFor`), so the page may
+  connect to the hosts it may already load from, and so already send to —
+  no new place for its words to go (the build refuses `live-video` with
+  none declared; the room's URL and token come from the app's workflow).
+  WebRTC itself runs in the sandboxed frame in every engine (app-channels.md
+  item 0); only LiveKit's signaling socket needed the CSP. `live-video`
+  adds nothing to the frame's `allow`. A stranger's page (`from=`) stays
+  closed: its host writes `APP_CSP` ahead of the document. Video only: no
+  audio is played. (First built as a host-drawn overlay over the frame,
+  2026-12-04; moved into the page 2026-12-05, deleting the
+  `strut/live-video/*` methods, since the CSP was the only wall.)
 - **The document's own CSP**, which a host may only tighten:
 
   ```

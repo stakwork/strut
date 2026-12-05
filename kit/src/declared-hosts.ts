@@ -2,8 +2,9 @@
 // `csp.resourceDomains` in app.yaml are the only hosts an app's document may
 // load from, so the only hosts it can send anything to. Whatever the HOST
 // reaches on a page's behalf stays within them too: the pictures it loads
-// (./image), the live video rooms it joins (./live-video). Both sides ask,
-// the page to know whether to ask the host, the host before it reaches out.
+// (./image). A `live-video` app's page may also connect to them, to join a
+// room (../live-video-hooks.ts). Both sides ask: the page before it asks the
+// host or connects, the host before it reaches out.
 
 /** One declared host as `csp.resourceDomains` writes it: `https://` then a
  *  host (`*.` first for any subdomain), an optional port (`*` for any) and

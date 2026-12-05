@@ -129,6 +129,27 @@ describe("the app build", () => {
     assert.ok(html.includes("'wasm-unsafe-eval'"), "Rapier compiles its WebAssembly: the CSP allows it");
   });
 
+  it("a live-video app joins its room from the page: livekit-client in its document, its hosts in connect-src; an app with no <LiveVideo /> carries none of it", async () => {
+    const live = await writeApp(fresh(), {
+      "app.yaml": "title: Watch\npermissions: [live-video]\ncsp: { resourceDomains: [https://rooms.example] }\n",
+      "src/App.tsx": 'import { LiveVideo } from "@strut/kit";\nexport default function App() { return <LiveVideo url="wss://rooms.example" token="t" />; }\n',
+    });
+    const r = await build(live);
+    assert.ok(r.ok, errorsOf(r).join("\n"));
+    assert.deepEqual(r.warnings, []);
+    const html = await readFile(join(live, "dist", "index.html"), "utf8");
+    assert.ok(html.includes(`content="${cspFor(["https://rooms.example"], true)}"`), "its CSP connects to the declared host, https: and wss:");
+    assert.ok(html.includes("connect-src data: blob: https://rooms.example wss://rooms.example;"));
+    assert.ok(html.includes("trackSubscribed"), "livekit-client is in the document");
+
+    const plain = await writeApp(fresh(), minimal('import { useLiveVideo } from "@strut/kit";', "return <p>{String(useLiveVideo().available)}</p>;"));
+    const p = await build(plain);
+    assert.ok(p.ok, errorsOf(p).join("\n"));
+    const other = await readFile(join(plain, "dist", "index.html"), "utf8");
+    assert.ok(!other.includes("trackSubscribed"), "no <LiveVideo />, no livekit-client");
+    assert.ok(other.includes("connect-src data: blob:;"), "and it connects nowhere");
+  });
+
   it("an imported model, sound or texture is a data URL; three's addons import by path, under either prefix", async () => {
     const dir = await writeApp(fresh(), {
       "app.yaml": "title: Assets\n",
@@ -529,6 +550,8 @@ wallet:
       "a room's server is a place the page's words go: it must be declared",
     );
     assert.equal(errors("permissions: [live-video]\ncsp: { resourceDomains: [https://rooms.example] }\n"), "");
+    assert.match(cspFor(["https://rooms.example", "https://*.livekit.cloud"], true), /; connect-src data: blob: https:\/\/rooms\.example wss:\/\/rooms\.example https:\/\/\*\.livekit\.cloud wss:\/\/\*\.livekit\.cloud;/, "a live-video app's page may connect to the hosts it declares");
+    assert.match(cspFor(["https://rooms.example"]), /; connect-src data: blob:;/, "any other app's to none");
     assert.match(errors("permissions: [vibrate]\n"), /"vibrate" is not a permission: browsers block navigator\.vibrate in a cross-origin frame.*useHaptics\(\)/);
     assert.match(errors("permissions: fullscreen\n"), /app\.yaml: permissions: .*expected array/);
   });

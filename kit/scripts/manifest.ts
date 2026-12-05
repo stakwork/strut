@@ -25,7 +25,7 @@ export const PACKAGES = [
   "date-fns", "lodash", "zod", "react-hook-form", "@hookform/resolvers",
   "papaparse", "mathjs", "simple-statistics", "fuse.js",
   "react-markdown", "remark-gfm", "@mermaid-js/tiny",
-  "@modelcontextprotocol/ext-apps",
+  "@modelcontextprotocol/ext-apps", "livekit-client",
 ];
 
 /** Bare specifiers → bundled as JS entries. Order is cosmetic. */
