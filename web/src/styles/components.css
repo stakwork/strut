@@ -6510,6 +6510,37 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 .camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid rgba(255, 255, 255, 0.7); border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camera-shutter:active { transform: scale(0.94); }
 .camera-shutter:disabled { opacity: 0.4; cursor: default; }
+/* One tap a photo (`review: false`, ../camera-pile.ts): each shot becomes a
+   page-shaped card, large in the middle of the viewfinder, that flies to its
+   place right of the shutter and lands on the pile, the two before it askew
+   behind. The card is laid out in the pile; `--fly-x/-y/-s` (set at the shot,
+   `flyFrom`) are where its flight starts, so it lands at no transform. */
+.camera-pile-side { flex: 1; display: flex; justify-content: flex-end; min-width: 0; }
+.camera-pile { position: relative; flex: none; width: 48px; height: 64px; margin-right: var(--sp-2); }
+.camera-pile-card {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; box-sizing: border-box;
+  border: 2px solid #fff; border-radius: 6px; background: #222; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  transition: transform 260ms ease-out;
+}
+.camera-pile-card:nth-last-child(2) { transform: rotate(-8deg) translate(-4px, 1px); }
+.camera-pile-card:nth-last-child(3) { transform: rotate(7deg) translate(4px, 2px); }
+.camera-pile-card.is-flying { z-index: 3; animation: camera-pile-fly 640ms both; }
+/* A beat large, so the person sees the page they took; then off to the
+   corner, quick at first and slowing into the pile; a small bump as it lands. */
+@keyframes camera-pile-fly {
+  0% { transform: translate(var(--fly-x), var(--fly-y)) scale(var(--fly-s)); animation-timing-function: ease-out; }
+  22% { transform: translate(var(--fly-x), var(--fly-y)) scale(calc(var(--fly-s) * 0.94)); animation-timing-function: cubic-bezier(0.55, 0, 0.25, 1); }
+  86% { transform: translate(0, 0) scale(1.12); animation-timing-function: ease-out; }
+  100% { transform: translate(0, 0) scale(1); }
+}
+/* The next page's title comes in as the page asks for it. */
+.camera-title { animation: camera-title-in 240ms ease-out; }
+@keyframes camera-title-in { from { opacity: 0; transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .camera-pile-card.is-flying { animation: camera-pile-appear 160ms ease-out both; }
+  .camera-title { animation: none; }
+}
+@keyframes camera-pile-appear { from { opacity: 0; } }
 /* No square over the round shutter: Android's web view draws its tap highlight
    (and an older one a focus ring) as a rectangle round any tapped button. */
 .camera-sheet button { -webkit-tap-highlight-color: transparent; }
