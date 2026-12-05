@@ -7756,6 +7756,20 @@ says yes. Two steps, on every step's bag, over `ctx.services.taskTypes`:
 | `task/set-type` | `{ name, title?, app, answer?, leaseSeconds?, withinHours?, enabled?, open?, paySats?, holdHours?, payOn?, limits?, tests?, copies? }` | `{ type: TaskType }`, as a PROPOSAL an admin accepted (§12) |
 | `task/report` | `{ type?, days? }` | `{ types: TypeNumbers[] }` (`GET /tasks/numbers`'s): how the work is going, read inside the assistant's turn |
 | `task/grant` | `{ type, worker? }` | `{ worker, type, status, notice? }`, as a PROPOSAL an admin accepted: `worker` left out is the person who asked |
+| `task/set-own-type` | `task/set-type`'s config without `owner`, `starter`, `standing`, `round`, `onGroupSubmit`, `check` | `{ type: TaskType }`, owned by the CUSTOMER who accepted the PROPOSAL (below) |
+| `task/account` | `{ before?, limit? }` | `{ owner, entries }` (`GET /tasks/owners/:owner`'s): the run's customer's own account |
+
+- **Customers** (`plans/task-owners.md`): a customer is a member whose
+  account an admin opened under the member's own id. On a customer's run,
+  `task/types` and `task/report` answer their own types alone, and
+  `task/account` their own account (`not_a_customer:` for anyone else).
+  `task/set-own-type` is a proposal the CUSTOMER accepts; its door opens
+  only for that accepted record, saves the type owned by them, and refuses
+  a name another customer or the house has (`name_taken:`), a step grader
+  or comparator (`admin_field:`), and a change of pay or copies while any of
+  the type's tasks is open (`open_tasks:`). A customer's runs ask only their
+  own types; another customer's type, or the house's, fails the `human`
+  step with `refused:`.
 
 - **Only as a proposal an admin accepted** (`approver: "admin"`, as
   `package/install`): a direct call, a workflow's step, `meta/run-step`

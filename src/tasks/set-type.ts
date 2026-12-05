@@ -25,7 +25,8 @@
 import { z } from "zod";
 import type { CardField, ProposalDescription } from "../core.js";
 import type { Proposal } from "../proposals.js";
-import type { LocalText } from "./tasks.js";
+import type { LocalText, OwnerView } from "./tasks.js";
+import type { AccountEntry } from "../payments/accounts.js";
 import { answerSchemaProblem } from "./answer-schema.js";
 import { copiesRuleOf } from "./task-copies.js";
 import { attachmentRuleOf, KEPT_FILES_MAX, type AttachmentRule } from "./answer-files.js";
@@ -270,6 +271,18 @@ export function askOver(waiting: TypeChange, ask: TypeChange): TypeChange {
 /** The fields to change, without the name: what `save` takes. */
 export type TypeFields = Omit<TypeChange, "name">;
 
+/** A CUSTOMER's own task type (plans/task-owners.md): the step their
+ *  assistant asks with, a card the customer accepts. */
+export const SET_OWN_TYPE_STEP = "task/set-own-type";
+/** What a customer never sets on their own type: who owns it, and what runs
+ *  a workflow or a step on the server's say (a starter for every new worker,
+ *  a standing or round workflow, a group's workflow, a check). An admin
+ *  sets them, on `task/set-type`'s card or in the Workers app. */
+export const ADMIN_TYPE_FIELDS = ["owner", "starter", "standing", "round", "onGroupSubmit", "check"] as const;
+/** What a customer's own save takes: a type's fields, an admin's left out. */
+export const ownTypeInput = typeChangeInput.omit({ owner: true, starter: true, standing: true, round: true, onGroupSubmit: true, check: true });
+export type OwnTypeFields = Omit<z.infer<typeof ownTypeInput>, "name">;
+
 /** Every field a type takes (`TaskTypeInput`, what `PUT /tasks/types/:name`
  *  saves) is one this step takes too: a field added there and not here
  *  fails to compile, so the assistant is never a field behind the Workers
@@ -286,6 +299,7 @@ export type TaskTypeRow = Omit<TaskType, "changedBy" | "open"> & { open?: boolea
 
 /** `ctx.services.taskTypes` (plans/human-steps.md §9.2, §9.8). */
 export interface TaskTypesCapability {
+  /** Every type; on a CUSTOMER's view (`forPrincipal`), their own alone. */
   list(): Promise<TaskTypeRow[]>;
   /** What is wrong with the app a type names (`taskAppProblem`), or undefined. */
   appProblem(app: string): Promise<string | undefined>;
@@ -303,6 +317,20 @@ export interface TaskTypesCapability {
    *  `task/grant` proposal for that very input, an admin's. No worker named:
    *  the person who asked for it. */
   grant(input: { type: string; worker?: string }, o: { proposal: string }): Promise<{ worker: string; type: string; status: string; notice?: string }>;
+  /** Saves a CUSTOMER's own type — only as the apply of an ACCEPTED
+   *  `task/set-own-type` proposal for that very name and input, made by the
+   *  customer: owned by them, never a name another customer or the house
+   *  has, none of an admin's fields (`ADMIN_TYPE_FIELDS`), and no change of
+   *  pay or copies while its tasks are open (their pay was set aside at the
+   *  old one, and the house would pay the rest). */
+  saveOwn(name: string, change: OwnTypeFields, o: { proposal: string }): Promise<TaskType>;
+  /** The customer's own account: its balance and entries, newest first —
+   *  on a customer's view (`forPrincipal`) alone. */
+  account(o?: { before?: number; limit?: number }): Promise<{ owner: OwnerView; entries: AccountEntry[] }>;
+  /** The door as `principal`'s run sees it (runner.ts `bindPrincipal`): a
+   *  CUSTOMER lists and reports their own types alone, and reads their own
+   *  account; anyone else sees every type, as before. */
+  forPrincipal(principal: string): TaskTypesCapability;
 }
 
 /** `task/grant`'s step type: the record `grant` checks. */
@@ -310,9 +338,14 @@ export const GRANT_STEP = "task/grant";
 
 export interface TaskTypesDeps {
   /** The store the staff routes hold: strut's own, or a host's. */
-  tasks: Pick<TasksCapability, "types" | "setType"> & Partial<Pick<TasksCapability, "stats" | "numbers" | "grant">>;
+  tasks: Pick<TasksCapability, "types" | "setType"> & Partial<Pick<TasksCapability, "stats" | "numbers" | "grant" | "list">>;
   /** A proposal's record on disk, or null. */
   proposal(id: string): Promise<Proposal | null>;
+  /** Whether `principal` is a CUSTOMER: a member whose account an admin
+   *  opened. Left out: nobody is. */
+  customer?(principal: string): Promise<boolean>;
+  /** A customer's account and its entries (`OwnersService.get`). */
+  account?(owner: string, o?: { before?: number; limit?: number }): Promise<{ owner: OwnerView; entries: AccountEntry[] }>;
   appProblem?(app: string): Promise<string | undefined>;
   usdPerBtc?(): Promise<number>;
 }
@@ -401,7 +434,8 @@ export function mergeType(
 
 export function createTaskTypes(deps: TaskTypesDeps): TaskTypesCapability {
   const { tasks } = deps;
-  return {
+  const isCustomer = async (p: string) => (deps.customer ? deps.customer(p).catch(() => false) : false);
+  const door: TaskTypesCapability = {
     async list() {
       const types = await tasks.types();
       const stats = typeof tasks.stats === "function" ? await tasks.stats().catch(() => undefined) : undefined;
@@ -462,7 +496,68 @@ export function createTaskTypes(deps: TaskTypesDeps): TaskTypesCapability {
       const w = await tasks.grant(worker, input.type, rec.decision?.by);
       return { worker, type: input.type, status: w.status, ...(w.notice ? { notice: w.notice } : {}) };
     },
+
+    async saveOwn(name, change, o) {
+      // The door: an ACCEPTED proposal of this very step, for this name and
+      // input, made by the customer whose type it is.
+      const rec = typeof o?.proposal === "string" ? await deps.proposal(o.proposal) : null;
+      const asked = rec ? { ...(isRecord(rec.input) ? rec.input : {}), ...(isRecord(rec.decision?.input) ? rec.decision.input : {}) } : {};
+      const parsed = ownTypeInput.safeParse(asked);
+      const customer = rec?.by.principal ?? rec?.by.actor;
+      if (!rec || rec.step !== SET_OWN_TYPE_STEP || rec.status !== "accepted" || !parsed.success || !sameJson(parsed.data, { ...change, name }) || !customer) {
+        throw new Error(`set_own_type_needs_yes: saving ${name} runs only as the apply of a task/set-own-type proposal its customer accepted`);
+      }
+      if (!(await isCustomer(customer))) {
+        throw new Error(`not_a_customer: only a customer saves a task type of their own, and an admin opens a customer's account; the house's types are an admin's (task/set-type)`);
+      }
+      for (const k of ADMIN_TYPE_FIELDS) {
+        if ((change as Record<string, unknown>)[k] != null) throw new Error(`admin_field: ${k} on a task type is an admin's to set`);
+      }
+      // A step grader or comparator runs on the server's say: an admin sets one.
+      const grade = (change.tests as { grade?: unknown } | null | undefined)?.grade;
+      const compare = (change.copies as { compare?: unknown } | null | undefined)?.compare;
+      if ((grade !== undefined && grade !== "equal") || (compare !== undefined && compare !== "equal")) {
+        throw new Error("admin_field: a customer's task type grades and compares answers by equal; a step grader is an admin's to set");
+      }
+      const existing = (await tasks.types()).find((t) => t.name === name);
+      if (existing && existing.owner !== customer) throw new Error(`name_taken: there is a task type named ${name} already; pick another name`);
+      const merged = mergeType(name, existing, { ...change, owner: customer });
+      // An open task's pay was set aside at the pay it was made with; a
+      // change past that would be the house's to pay.
+      if (existing && (merged.paySats !== existing.paySats || merged.payPer !== existing.payPer || !sameJson(merged.copies ?? null, existing.copies ?? null))) {
+        const open = typeof tasks.list === "function" ? (await tasks.list({ type: name, status: "open", limit: 1 })).length > 0 : true;
+        if (open) throw new Error(`open_tasks: ${name} has tasks out at its pay now; its pay and copies change once they are answered, expired or cancelled`);
+      }
+      return tasks.setType(name, merged, customer, { holders: [customer] });
+    },
+
+    async account() {
+      throw new Error("not_a_customer: a customer's own run reads their account (task/account)");
+    },
+
+    forPrincipal(principal) {
+      const own = () => isCustomer(principal);
+      const view: TaskTypesCapability = {
+        ...door,
+        async list() {
+          const all = await door.list();
+          return (await own()) ? all.filter((t) => t.owner === principal) : all;
+        },
+        async report(q = {}) {
+          if (!(await own())) return door.report(q);
+          const mine = new Set((await tasks.types()).filter((t) => t.owner === principal).map((t) => t.name));
+          if (q.type !== undefined && !mine.has(q.type)) return [];
+          return (await door.report(q)).filter((r) => mine.has(r.type));
+        },
+        async account(o) {
+          if (!(await own()) || !deps.account) throw new Error("not_a_customer: only a customer has an account of their own here (an admin opens it)");
+          return deps.account(principal, o);
+        },
+      };
+      return Object.freeze(view);
+    },
   };
+  return door;
 }
 
 // ── the card ────────────────────────────────────────────────────────────────

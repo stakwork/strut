@@ -823,6 +823,46 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   history with both files, which open through the answered lease; staff read
   it on the task; the pay is held. Then the model refuses (a 400, never
   retried) and the worker's history gets the plain line instead.
+- **Customers** (plans/task-owners.md). A customer is a Stadeum MEMBER
+  whose account an admin opened under the member's own id
+  (`staff/open-owner`; `OWNER_PATTERN` takes up to 128 characters, since
+  Stadeum's ids are `<email name>-<cuid>`). Each task type belongs to one
+  customer (`TaskType.owner`) or to the house (null). The account is part
+  1's: pay set aside when a task is made, charged when an answer is booked.
+  Workers are nobody's: any worker does any type they hold or that is open.
+  - **Whose runs make whose tasks** (`customerGate` in `ensure`, tasks.ts):
+    a customer's type is asked only by a run whose principal is that
+    customer (`EnsureOptions.principal`, the `human` step's
+    `ctx.principal`), or an admin's run (`TasksDeps.adminRun`, createStrut's
+    `personIsAdmin`: a launch with the key, the console or an automation
+    counts; a member's page, a peer's, a host's or a public run does not). A
+    customer's runs ask only their own types, never the house's. A member
+    who is no customer asks the house's as before. A run its launcher paid
+    for pays its own way (`payerFor`).
+  - **What a customer sees**: `ctx.services.taskTypes` is bound to the
+    run's principal (runner.ts `bindPrincipal`, `forPrincipal`), so on a
+    customer's run `task/types` and `task/report` read their own types alone
+    and `task/account` their own account; anyone else's view is every type,
+    as before. Pages, Jamie's turns and jobs all run through `runWorkflow`,
+    so one binding covers them.
+  - **A customer's own types**: `task/set-own-type` (src/steps/lib/task/
+    set-own-type.ts), `task/set-type`'s twin without an admin. Its input is
+    `ownTypeInput` (`typeChangeInput` without `ADMIN_TYPE_FIELDS`: owner,
+    starter, standing, round, onGroupSubmit, check); the call is a proposal
+    the customer accepts on `typeCard`'s card, with "Paid by: Your account".
+    The door, `TaskTypesCapability.saveOwn`, reads the accepted record on
+    disk (this step, this input, `by.principal` the customer) and saves the
+    type owned by them: a name another customer or the house has is
+    `name_taken`, a step grader or comparator `admin_field` (`equal` only),
+    and a change of pay, `payPer` or copies while any of the type's tasks is
+    open `open_tasks` (their pay was set aside at the old pay, and booking
+    pays the type's pay now: the house would pay the rest). What an admin
+    set on the type is kept. Granted in `job`, `builder` (both in
+    `approve:`) and, `task/account` alone, `orchestrator`.
+  - Tests: src/tasks/customers.test.ts (the service and the door),
+    src/tasks/customer-door.test.ts (a member's session on a server: an app
+    page's reads, and run/launch of their own, another customer's and the
+    house's).
 
 ## Files
 

@@ -141,6 +141,8 @@ export default defineStep({
       },
       {
         ...(ctx.control ? { control: ctx.control } : {}),
+        // A customer's task types are asked by that customer's own runs (plans/task-owners.md).
+        ...(ctx.principal ? { principal: ctx.principal } : {}),
         resolveFiles: async (entries) => {
           if (!entries.length) return entries;
           const root = await taskFilesRoot({ runId: ctx.runId, ...(job ? { job } : {}), dataDir: ctx.services.dataDir, artifacts: ctx.services.artifacts });

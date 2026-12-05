@@ -43,7 +43,7 @@ export default defineStep({
     "The call becomes a proposal an ADMIN of this strut server approves on a card that shows the type, what changes, its workers and its pay; strut saves it when they accept, and tells you the result on a later turn. " +
     "Read task/types first: an existing name is CHANGED, the fields you leave out kept as they are — and so is a name whose card is still waiting for approval in this conversation: ask for the change alone, and the new card is built on the waiting one and replaces it; a new name with no `answer` takes an empty one (a files-only task: photos and nothing else). The app must grant task/next and task/submit. " +
     "A type is OPEN by default: any signed-in worker of the app takes its tasks with no grant. A PAID open type needs at least tests.qualify ready tests (task/types' readyTests), so ask for a new paid type with open: false (invite-only: an admin grants workers in the Workers app) and say so in your reply. Put the reason in `rationale`, in the person's terms. " +
-    "Never saves on its own: a direct call is refused. When the person is not an admin, the call is refused (admin_required:) — tell them an admin makes task types, and to ask one.",
+    "Never saves on its own: a direct call is refused. When the person is not an admin, the call is refused (admin_required:) — tell them an admin makes task types, and to ask one; a CUSTOMER makes their own with task/set-own-type.",
   input: typeChangeInput,
   output: z.any(),
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
