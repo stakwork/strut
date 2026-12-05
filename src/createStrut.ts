@@ -3076,6 +3076,19 @@ export async function createStrut<TServices = unknown>(
       reconcile: (apps) => claimsAuthoring.reconcileAppClaims(apps),
       verify: (app, o) => verifier.verifyApp(app, o),
       ledger: (app) => verifier.appLedger(app),
+      // A web play of a node a package keeps (plans/workspace-journey-claims.md):
+      // its journeys recorded as its claims, then each play as their
+      // evidence. Awaited by the step that played them; `close` waits too.
+      recordNode: (node, o) => {
+        const recording = (async () => {
+          const outcome = await claimsAuthoring.reconcileNodeClaims(node, o.journeys);
+          const played = await verifier.recordNodePlay(node, o.play);
+          return { claims: played.claims, ...(outcome.error ? { error: outcome.error } : {}) };
+        })();
+        recordingJourneys(recording);
+        return recording;
+      },
+      nodeLedger: (node) => verifier.nodeLedger(node),
     };
     const journeys = (services as Record<string, unknown>)["journeys"] as JourneysCapability | undefined;
     recordingJourneys(

@@ -28,8 +28,11 @@ export type ArtifactPlace =
   | { show: "sheet"; spreadsheet: string }
   /** A captcha a person answers (src/browser/captcha.ts's manifest). */
   | { show: "captcha"; job: string; path: string; run?: FileRun }
-  /** An app's claims, its journeys (plans/journey-claims.md): drawn by AppClaims. */
+  /** An app's claims, its journeys (plans/journey-claims.md), or a node's
+   *  that a package keeps, a workspace's (`<Type>/<name>`,
+   *  plans/workspace-journey-claims.md): drawn by AppClaims. */
   | { show: "claims"; app: string }
+  | { show: "claims"; node: string }
   /** The host opens it: a strut deep link, or a link out. */
   | { show: "link"; href: string; external: boolean; what: string }
   | { show: "missing"; text: string };
@@ -86,11 +89,12 @@ export function appKey(ref: ArtifactRef): string | null {
   return app.version && !ref.peer ? `${name}@${app.version}` : name;
 }
 
-/** A deliverable that opens something: a link, words, an app, or another
- *  workspace's file. One with none of them — a copy that kept only a title,
- *  a file that is not there — is no card among a reply's own. */
+/** A deliverable that opens something: a link, words, an app, a node's
+ *  claims, or another workspace's file. One with none of them — a copy that
+ *  kept only a title, a file that is not there — is no card among a reply's
+ *  own. */
 export function openable(ref: ArtifactRef): boolean {
-  return !!ref.url || ref.content !== undefined || !!ref.app || !!(ref.peer && ref.path);
+  return !!ref.url || ref.content !== undefined || !!ref.app || !!ref.node || !!(ref.peer && ref.path);
 }
 
 /** A JOB's deliverable has a card even when strut could not resolve it: it
@@ -155,6 +159,7 @@ export function placeArtifact(
   runs: { byJob: ReadonlyMap<string, FileRun>; byRun: ReadonlyMap<string, FileRun> },
 ): ArtifactPlace {
   if (ref.kind === "claims" && ref.app?.name) return { show: "claims", app: ref.app.name };
+  if (ref.kind === "claims" && ref.node) return { show: "claims", node: ref.node };
   if (ref.kind === "app" || ref.app) {
     const key = appKey(ref);
     return key ? { show: "link", href: appLink(key), external: false, what: "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };

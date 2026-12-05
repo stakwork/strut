@@ -65,8 +65,12 @@ import { validateWorkflowYaml } from "./validate.js";
 import type { StepRegistry } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
 import {
+  CLAIM_EDGES,
+  CLAIM_TYPE,
   ClaimsReader,
+  EVIDENCE_TYPE,
   isExternalCheck,
+  nodeOfSubject,
   subjectName,
   subjectOf,
   type CheckPolicy,
@@ -190,7 +194,8 @@ export interface ClaimsReconcileOutcome {
 /** The step that plays a journey: an app claim's one check (plans/journey-claims.md). */
 export const JOURNEY_CHECK_STEP = "app/journey";
 
-/** One journey of an app, as its claim is recorded from it. */
+/** One journey of an app (or of a node a package keeps), as its claim is
+ *  recorded from it. */
 export interface AppJourneyClaim {
   /** The file's name, `journeys/<journey>.yaml`. */
   journey: string;
@@ -198,9 +203,12 @@ export interface AppJourneyClaim {
   claim: string;
 }
 
-/** The journey an app claim's check plays (its config's `journey`), or
- *  undefined for a check that plays none. */
-export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config">): string | undefined {
+/** The journey an app claim's check plays (its config's `journey`), or a
+ *  node claim's external check (its name); undefined for a check that plays
+ *  none. */
+export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config" | "name">): string | undefined {
+  // A node's journey check is external, named by its journey (`nodeJourneyCheckSpec`).
+  if (!check.step_type) return check.name || undefined;
   if (check.step_type !== JOURNEY_CHECK_STEP || !check.step_config) return undefined;
   try {
     const journey = (JSON.parse(check.step_config) as Record<string, unknown>)["journey"];
@@ -218,6 +226,19 @@ export function journeyCheckSpec(app: string, journey: string): CheckSpecInput {
     name: journey,
     type: JOURNEY_CHECK_STEP,
     config: { app, journey, version: "{{ input.version }}", mode: "{{ input.mode }}" },
+    policy: "manual",
+  };
+}
+
+/** The check of one journey of a NODE a package keeps
+ *  (plans/workspace-journey-claims.md): external, since no step here plays
+ *  one journey of it alone — the package plays them all where the node's
+ *  app runs, and strut records each play (`journeys.web` with `node`).
+ *  Named by the journey's file; `manual`, as an app's. */
+export function nodeJourneyCheckSpec(journey: string): CheckSpecInput {
+  return {
+    name: journey,
+    description: `The journey ${journey}, played with the others where the app runs. Each play is recorded as it ends; strut cannot play one alone.`,
     policy: "manual",
   };
 }
@@ -306,6 +327,58 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       if (!(await ensureJobNode(deps.graph, deps.jobs, s.id))) {
         throw new ClaimsError("NOT_FOUND", `job "${s.id}" is not on file — a job exists once a run was launched under it (POST …/run { job })`);
       }
+    }
+  }
+
+  /**
+   * Record a subject's journeys as its claims, EXACTLY: one claim per
+   * journey, its text the journey's `claim:` line, its one check `specOf`
+   * the journey. A claim about the subject that no journey carries any more
+   * — its file gone, its `claim:` or its name changed — is retired (its
+   * evidence stays with it), and the journey's is recorded new. No door
+   * writes a claim about an app or a node, so every one is a journey's. The
+   * speaker is the `publisher`, else `yaml`. An outcome, never a throw; the
+   * registry is built (`ctx`, shared across subjects) only when one has
+   * something to record.
+   */
+  async function reconcileJourneys(
+    ref: SubjectRef,
+    journeys: readonly AppJourneyClaim[],
+    publisher: string | undefined,
+    specOf: (journey: string) => CheckSpecInput,
+    ctx: { normalize?: NormalizeCtx },
+  ): Promise<ClaimsReconcileOutcome> {
+    const name = subjectName(ref);
+    try {
+      const keyOf = (journey: string, text: string) => `${journey}\n${text.trim()}`;
+      const want = new Map(journeys.filter((j) => j.claim.trim()).map((j) => [keyOf(j.journey, j.claim), j]));
+      let existing = 0;
+      let retired = 0;
+      for (const claim of await reader.claimsFor(ref)) {
+        const named = (await reader.checksFor(claim.id)).map(journeyOfCheck).filter((j): j is string => !!j);
+        const key = named.length === 1 ? keyOf(named[0]!, claim.claim_text) : undefined;
+        if (key && want.has(key)) {
+          want.delete(key);
+          existing++;
+        } else {
+          await writer.retireClaim(claim.id);
+          retired++;
+        }
+      }
+      let added = 0;
+      if (want.size) {
+        if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `${ref.kind} "${name}" is not in the graph`);
+        ctx.normalize ??= await normalizeCtx();
+        const actor: ClaimActor = { publisher: publisher || YAML_STAMP, scoped: false };
+        const specs = [...want.values()].map((j) => ({ text: j.claim.trim(), checks: [specOf(j.journey)] }));
+        for (const c of await normalizeClaims(specs, actor, ctx.normalize)) {
+          await writer.addClaim({ subjects: [ref], text: c.text, speaker: actor.publisher, checks: c.checks });
+          added++;
+        }
+      }
+      return { name, added, existing, retired };
+    } catch (e) {
+      return { name, added: 0, existing: 0, error: fail(e).error };
     }
   }
 
@@ -479,8 +552,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     // Nobody published a Concept: the meta surface owns none (and its door
     // is refused before this).
     if (subject.kind === "concept") return false;
-    // An app's claims are its journeys: no door writes one (reconcileAppClaims).
-    if (subject.kind === "app") return false;
+    // An app's claims are its journeys, and so are a package node's: no door
+    // writes one (reconcileAppClaims, reconcileNodeClaims).
+    if (subject.kind === "app" || subject.kind === "node") return false;
     if (subject.kind === "step") return (await deps.workspace.listSteps({ publisher: actor.publisher })).some((s) => s.type === subject.type);
     return (await deps.workspace.getWorkflowMetadata(subject.name))?.publisher === actor.publisher;
   }
@@ -606,42 +680,31 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
      */
     async reconcileAppClaims(apps: ReadonlyArray<{ app: string; journeys: readonly AppJourneyClaim[]; publisher?: string }>): Promise<ClaimsReconcileOutcome[]> {
       const out: ClaimsReconcileOutcome[] = [];
-      let ctx: NormalizeCtx | undefined;
-      const keyOf = (journey: string, text: string) => `${journey}\n${text.trim()}`;
-      for (const a of apps) {
-        try {
-          const ref: SubjectRef = { kind: "app", name: a.app };
-          const want = new Map(a.journeys.filter((j) => j.claim.trim()).map((j) => [keyOf(j.journey, j.claim), j]));
-          let existing = 0;
-          let retired = 0;
-          for (const claim of await reader.claimsFor(ref)) {
-            const journeys = (await reader.checksFor(claim.id)).map(journeyOfCheck).filter((j): j is string => !!j);
-            const key = journeys.length === 1 ? keyOf(journeys[0]!, claim.claim_text) : undefined;
-            if (key && want.has(key)) {
-              want.delete(key);
-              existing++;
-            } else {
-              await writer.retireClaim(claim.id);
-              retired++;
-            }
-          }
-          let added = 0;
-          if (want.size) {
-            if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `app "${a.app}" is not in the graph`);
-            ctx ??= await normalizeCtx();
-            const actor: ClaimActor = { publisher: a.publisher || YAML_STAMP, scoped: false };
-            const specs = [...want.values()].map((j) => ({ text: j.claim.trim(), checks: [journeyCheckSpec(a.app, j.journey)] }));
-            for (const c of await normalizeClaims(specs, actor, ctx)) {
-              await writer.addClaim({ subjects: [ref], text: c.text, speaker: actor.publisher, checks: c.checks });
-              added++;
-            }
-          }
-          out.push({ name: a.app, added, existing, retired });
-        } catch (e) {
-          out.push({ name: a.app, added: 0, existing: 0, error: fail(e).error });
-        }
-      }
+      const ctx: { normalize?: NormalizeCtx } = {};
+      for (const a of apps) out.push(await reconcileJourneys({ kind: "app", name: a.app }, a.journeys, a.publisher, (j) => journeyCheckSpec(a.app, j), ctx));
       return out;
+    },
+
+    /**
+     * A NODE a package keeps (plans/workspace-journey-claims.md): its claims
+     * are the journeys strut played against what the package runs — one
+     * claim per journey (its `claim:` line), its one check external and named
+     * by the file (`nodeJourneyCheckSpec`). Exact, as an app's. The node is
+     * `<Type>/<name>`, the live node of that type with that `name`; its type
+     * gets the two claim edge rules (`Claim —ABOUT→`, `Evidence —ABOUT→`) the
+     * first time, so strut names no package's type. An outcome, never a throw.
+     */
+    async reconcileNodeClaims(node: string, journeys: readonly AppJourneyClaim[], publisher?: string): Promise<ClaimsReconcileOutcome> {
+      const at = nodeOfSubject(node);
+      if (!at) return { name: node, added: 0, existing: 0, error: `a node is named <Type>/<name>, not "${node}"` };
+      try {
+        for (const source of [CLAIM_TYPE, EVIDENCE_TYPE]) {
+          if (!(await deps.graph.schemas.edgeSchema(CLAIM_EDGES.ABOUT, source, at.type))) await deps.graph.schemas.createEdgeSchema(source, CLAIM_EDGES.ABOUT, at.type);
+        }
+      } catch (e) {
+        return { name: node, added: 0, existing: 0, error: fail(e).error };
+      }
+      return reconcileJourneys({ kind: "node", name: node }, journeys, publisher, nodeJourneyCheckSpec, {});
     },
 
     /** Door one, part 1 — validate a publish tool's `claims` arg BEFORE the
@@ -782,7 +845,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         // A job on file with nothing claimed yet has no node, and an empty contract.
         if (ref.kind === "job") {
           if (!(await jobOnFile(ref.id))) throw new ClaimsError("NOT_FOUND", `job "${ref.id}" is not on file`);
-        } else if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `${subject.kind} "${subject.name}" is not ${ref.kind === "concept" ? "in the graph" : "on this server"}`);
+        } else if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `${subject.kind} "${subject.name}" is not ${ref.kind === "concept" || ref.kind === "node" ? "in the graph" : "on this server"}`);
         const rows = await reader.statusFor(ref, branch ? { branch } : {});
         return {
           ok: true,

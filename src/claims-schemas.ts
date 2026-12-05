@@ -4,6 +4,7 @@
  * describe a check the same way. The descriptions are the model-facing docs.
  */
 import { z } from "zod";
+import { nodeOfSubject } from "./graph/claims.js";
 
 export const subjectSchema = z
   .object({
@@ -36,16 +37,21 @@ export const personSubjectSchema = z.object({
 });
 
 /**
- * A subject to READ the claims of (`GET /claims`): the kinds above and an
- * APP, whose claims are its journeys (plans/journey-claims.md). No door
- * writes a claim about an app: it is recorded from the app's
- * `journeys/*.yaml` when the app is published, at boot, and before its
- * journeys are played (`reconcileAppClaims`).
+ * A subject to READ the claims of (`GET /claims`): the kinds above, an
+ * APP, whose claims are its journeys (plans/journey-claims.md), and a NODE
+ * a package keeps, named `<Type>/<name>` (a workspace: `Workspace/stadeum`),
+ * whose claims are the journeys strut played for it
+ * (plans/workspace-journey-claims.md). No door writes a claim about either:
+ * an app's is recorded from its `journeys/*.yaml` when it is published, at
+ * boot, and before its journeys are played (`reconcileAppClaims`); a node's
+ * when its journeys are played (`reconcileNodeClaims`).
  */
-export const readSubjectSchema = z.object({
-  kind: z.enum(["step", "workflow", "job", "concept", "app"]),
-  name: z.string(),
-});
+export const readSubjectSchema = z
+  .object({
+    kind: z.enum(["step", "workflow", "job", "concept", "app", "node"]),
+    name: z.string(),
+  })
+  .refine((s) => s.kind !== "node" || nodeOfSubject(s.name) !== null, { message: "a node's name is <Type>/<name>", path: ["name"] });
 
 export const checkSpecSchema = z
   .object({

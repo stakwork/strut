@@ -66,9 +66,12 @@
  * journeys (plans/journey-claims.md), what Jamie hands over after running
  * the tests. Resolved as an app is (its live document is the `url` a host
  * that does not know the kind opens), with the kind kept: strut's own app
- * draws each journey's claim, its status and its walkthrough.
+ * draws each journey's claim, its status and its walkthrough. Or `node:
+ * "<Type>/<name>"` — the claims of a node a package keeps, a workspace's
+ * journeys (plans/workspace-journey-claims.md): kept as named, no link.
  */
 import { DOCUMENT_FILE } from "./apps/build.js";
+import { nodeOfSubject } from "./graph/claims.js";
 
 export interface ArtifactEntry {
   /** Stable across turns: the same id later is a newer version of the same
@@ -93,6 +96,8 @@ export interface ArtifactEntry {
   /** A published app, by name (`kind: "app"`): its active version, or `version`. */
   app?: string;
   version?: string;
+  /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
+  node?: string;
   /** Another strut's deliverable: the peer's id, as this strut names it. */
   peer?: string;
   /** With `peer`, two hops away: the strut that holds it, as `peer` names
@@ -136,6 +141,9 @@ export interface ArtifactRef {
    *  and version. On a peer's entry the name and version as given, nothing
    *  resolved. */
   app?: WorkspaceAppRef;
+  /** The claims of a node a package keeps (`kind: "claims"`), as named:
+   *  `<Type>/<name>`. */
+  node?: string;
 }
 
 /** A published app at a version (`version` is unresolved, so absent when
@@ -323,6 +331,12 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
     const appName = text(raw["app"]);
     const appVersion = text(raw["version"]);
     const hasContent = raw["content"] !== undefined && raw["content"] !== null;
+    // A node's claims: named, nothing to resolve — strut's own app reads them.
+    const node = text(raw["node"]);
+    if (node !== undefined && path === undefined && url === undefined && appName === undefined && text(raw["peer"]) === undefined) {
+      out.push(nodeOfSubject(node) ? { ...ref, kind: CLAIMS_KIND, node } : { ...ref, error: `a node is named <Type>/<name>, not "${node}"` });
+      continue;
+    }
     if (path === undefined && url === undefined && appName === undefined && !hasContent) {
       out.push({ ...ref, error: "one of path, url, app or content is required" });
       continue;

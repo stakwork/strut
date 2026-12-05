@@ -170,6 +170,8 @@ export interface ArtifactRef {
   job?: string;
   path?: string;
   app?: { name: string; version?: string; hash?: string };
+  /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
+  node?: string;
 }
 
 /** A job run a wake woke on, and what it delivered. */

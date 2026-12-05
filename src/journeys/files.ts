@@ -86,7 +86,11 @@ export async function journeyFiles(dir: string): Promise<string[]> {
  *  whose YAML does not load, or that has no `claim:`, is left out — its
  *  steps are app/build's to judge. */
 export async function journeyClaimLines(dir: string): Promise<Array<{ journey: string; claim: string }>> {
-  const folder = dirFolder(join(dir, "journeys"));
+  return folderClaimLines(dirFolder(join(dir, "journeys")));
+}
+
+/** The same of a journeys folder itself: a web run's, handed over as files. */
+export async function folderClaimLines(folder: JourneyFolder): Promise<Array<{ journey: string; claim: string }>> {
   const out: Array<{ journey: string; claim: string }> = [];
   for (const [journey, file] of await journeysIn(folder)) {
     try {

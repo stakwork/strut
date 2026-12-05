@@ -9,10 +9,10 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { journeyCheckResult, journeyRows, playedRows } from "./claims.js";
+import { journeyCheckResult, journeyRows, nodeVersion, playedRows } from "./claims.js";
 import { journeyClaimLines } from "./files.js";
 import type { JourneyResult } from "./result.js";
-import { journeyCheckSpec, journeyOfCheck } from "../claims-authoring.js";
+import { journeyCheckSpec, journeyOfCheck, nodeJourneyCheckSpec } from "../claims-authoring.js";
 
 const played = (over: Partial<JourneyResult> = {}): JourneyResult => ({
   journey: "tabs",
@@ -106,7 +106,17 @@ describe("an app's claims, recorded from its journeys", () => {
   it("the claim's one check plays its journey on the version under check, when someone asks", () => {
     const spec = journeyCheckSpec("glimmer", "tabs");
     assert.deepEqual(spec, { name: "tabs", type: "app/journey", config: { app: "glimmer", journey: "tabs", version: "{{ input.version }}", mode: "{{ input.mode }}" }, policy: "manual" });
-    assert.equal(journeyOfCheck({ step_type: "app/journey", step_config: JSON.stringify(spec.config) }), "tabs");
-    assert.equal(journeyOfCheck({ step_type: "exec", step_config: JSON.stringify(spec.config) }), undefined);
+    assert.equal(journeyOfCheck({ name: "tabs", step_type: "app/journey", step_config: JSON.stringify(spec.config) }), "tabs");
+    assert.equal(journeyOfCheck({ name: "tabs", step_type: "exec", step_config: JSON.stringify(spec.config) }), undefined);
+  });
+
+  it("a node's journey check is external, named by its journey, played when the package plays them; its version is the commits in any order", () => {
+    const spec = nodeJourneyCheckSpec("sign-in");
+    assert.deepEqual([spec.name, spec.type, spec.config, spec.policy], ["sign-in", undefined, undefined, "manual"]);
+    assert.match(spec.description!, /sign-in/);
+    assert.equal(journeyOfCheck({ name: "sign-in" }), "sign-in");
+    assert.equal(nodeVersion({ app: "a1", api: "b2" }), nodeVersion({ api: "b2", app: "a1" }));
+    assert.notEqual(nodeVersion({ app: "a1", api: "b2" }), nodeVersion({ app: "a2", api: "b2" }));
+    assert.match(nodeVersion(undefined), /^[0-9a-f]{16}$/);
   });
 });
