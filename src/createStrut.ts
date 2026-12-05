@@ -56,7 +56,7 @@ import { taskRoutes } from "./tasks/routes.js";
 import { sphinxCapability, type SphinxDaemon } from "./payments/sphinx-dm.js";
 import { payoutLine, welcomeWorker } from "./steps/lib/support/_shared.js";
 import { dirTestFiles, memoryTestFiles, testFilesRoot } from "./tasks/test-files.js";
-import { saveAnswerAttachments } from "./tasks/answer-files.js";
+import { removeAnswerFiles, saveAnswerAttachments } from "./tasks/answer-files.js";
 import { standingTask } from "./tasks/standing.js";
 import { roundItems, roundProblem } from "./tasks/round.js";
 import { graderProblem, stepGrader } from "./tasks/grade-step.js";
@@ -2119,6 +2119,23 @@ export async function createStrut<TServices = unknown>(
     saveAttachments: async (t, files) => {
       if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
       return saveAnswerAttachments(artifacts, t.runId, t.id, files);
+    },
+    // Kept tasks (docs/tasks.md "Kept tasks"): a file a worker took off, or
+    // one written and then not listed, leaves the task's folder; a task
+    // started from a handed-in one gets copies of its files, in order.
+    removeAttachments: async (t, paths) => {
+      if (!artifacts) return;
+      await removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths);
+    },
+    copyAttachments: async (from, to, files) => {
+      if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
+      const out: RunAttachment[] = [];
+      // One at a time: a book's pages never all in memory at once.
+      for (const f of files) {
+        const bytes = await artifacts.read(from.runId, f.path);
+        out.push(...(await saveAnswerAttachments(artifacts, to.runId, to.id, [{ name: f.name, mediaType: f.mediaType, bytes: Buffer.from(bytes) }])));
+      }
+      return out;
     },
     graderProblem: graderProblem(() => registry),
     grade: stepGrader({ registry: () => registry, services: () => services as Record<string, unknown> }),

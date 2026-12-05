@@ -139,7 +139,27 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   task types saved `pick: true` — each with what it asks, `OpenTask`; a type
   not saved `pick` lists nothing) and `useTask(type, { task })`, which takes
   the one they picked and no other (`empty` when it cannot be theirs, and
-  once they answered or passed on it), `useWorker()`
+  once they answered or passed on it), `useKept(type)` for a KEPT task type
+  (saved `keep: true`: work done over hours or days, a document scanned a
+  page at a time — one task is the whole of it, with no time limit, and the
+  viewer holds any number beside any other task) → `{ items, loading, error,
+  start({ from? }), save(lease, { answer?, add?, remove? }), submit(lease,
+  answer?), discard(lease), refetch }`: `items` are the viewer's kept tasks
+  of the type, in progress (`status: "open"`) and handed in, each with
+  `kept: { count, first?, answer?, from? }` and, once handed in, `earned`,
+  `pending`, `reply` and `review` (a `rejected` one was sent back: `start({
+  from: item.lease })` starts its fix, holding its answer and files);
+  `start()` makes one (the one opened and left empty comes back); `save`
+  puts files on it (`add`: a `File`, or `{ file, at }` to place it, at most
+  10 a call), takes files off by `path` and keeps the answer so far — each
+  save is on the server at once, and sending one again adds nothing —
+  answering `{ answer?, files }`; `submit` hands it in once, with the saved
+  answer or the one given; `discard` deletes one in progress.
+  `useKeptTask(lease)` is one kept task with every file in order (`{
+  answer?, files }`, shown anew after each `save` with no second read), each
+  file drawn with `useTaskFileUrl({ lease }, file.path)`. Grant `task/next`,
+  `task/save`, `task/submit`, `task/skip`, `task/file` and `task/history`.
+  `useWorker()`
   (`task/me`: `status`, the `types` held in this app, each with its
   `payMsat`, `standing` and `waiting` — how many wait that they could take —
   `holding`, the task in their hand, and `balance` — `{ heldMsat,

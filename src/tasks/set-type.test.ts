@@ -88,7 +88,7 @@ describe("task/set-type: its input, the merge and the card", () => {
     const gated = gatedSchema(typeChangeInput);
     assert.ok(gated instanceof z.ZodObject);
     const json = zodSchema(gated).jsonSchema as { properties: Record<string, unknown>; required: string[] };
-    assert.deepEqual(Object.keys(json.properties), ["name", "title", "intro", "app", "answer", "leaseSeconds", "withinHours", "enabled", "open", "starter", "retake", "pick", "paySats", "payUnit", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "owner", "rationale"]);
+    assert.deepEqual(Object.keys(json.properties), ["name", "title", "intro", "app", "answer", "leaseSeconds", "withinHours", "enabled", "open", "starter", "retake", "pick", "keep", "payPer", "paySats", "payUnit", "holdHours", "payOn", "limits", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "owner", "rationale"]);
     assert.deepEqual(json.required, ["name", "app"]);
     // The answer is said to be an object, so the model sends one; the rules too.
     for (const k of ["answer", "tests", "copies", "attachments", "standing", "round", "onGroupSubmit", "check"]) assert.match(JSON.stringify(json.properties[k]), /"object"/, k);
@@ -205,7 +205,22 @@ describe("task/set-type: its input, the merge and the card", () => {
     const photo = typeCard({ name: "court-paper", app: "workers", answer: MATCH, attachments: { max: 4, min: 1, types: ["image/*"] } });
     assert.equal(field(photo, "A worker hands in")!.value, "1 to 4 photos, and answers:\n• The same pet? — yes or no\n• Note — a few words (optional)");
     assert.match(field(typeCard({ name: "court-paper", app: "workers", answer: MATCH, attachments: {} }), "A worker hands in")!.value, /^up to 1 file, and answers:/);
-    assert.equal(typeChangeInput.safeParse({ name: "court-paper", attachments: { max: 11 } }).success, false, "max past 10 is the model's error");
+    // Past 10 files is a kept type's alone: any other's is refused on the card, and past 5000 is the model's error.
+    assert.equal(field(typeCard({ name: "court-paper", app: "workers", answer: MATCH, attachments: { max: 11 } }), "A worker hands in")!.value, "refused: attachments.max is a whole number from 1 to 10");
+    assert.equal(typeChangeInput.safeParse({ name: "court-paper", app: "workers", attachments: { max: 5001 } }).success, false, "max past 5000 is the model's error");
+    // A KEPT type (docs/tasks.md "Kept tasks"): a book's pages on one task, paid by the file; a new open paid one
+    // is paid on ok as any, but gets no default tests, which a kept type cannot have.
+    const thesis = { app: "scanner", answer: MATCH, keep: true, standing: { workflow: "thesis" }, attachments: { max: 500, min: 1, types: ["image/*"] }, paySats: 50, payPer: "file" as const, payUnit: "page" };
+    assert.equal(typeChangeInput.safeParse({ name: "thesis", ...thesis }).success, true);
+    const mergedThesis = mergeType("thesis", undefined, thesis);
+    assert.deepEqual([mergedThesis.keep, mergedThesis.payPer, mergedThesis.payOn, mergedThesis.tests], [true, "file", "ok", undefined]);
+    assert.deepEqual(mergeType("thesis", { ...mergedThesis, answer: MATCH, leaseSeconds: 600, withinHours: 72, enabled: true, holdHours: 0, keep: true, payPer: "file" } as never, { paySats: 60 }).keep, true, "left out, it stays");
+    const kept = typeCard({ name: "thesis", ...thesis });
+    assert.equal(field(kept, "A worker hands in")!.value.split("\n")[0], "1 to 500 photos, and answers:");
+    assert.match(field(kept, "When")!.value, /keeps it open with no time limit and adds to it as they go, any number at once\. Handing one in starts the workflow thesis\./);
+    assert.match(field(kept, "Pay")!.value, /^50 sats per page marked OK/);
+    assert.equal(field(kept, "Time limits")!.value, "None: a worker keeps one open as long as they like.");
+    assert.match(field(typeCard({ name: "thesis", ...thesis, payUnit: null }), "Pay")!.value, /^50 sats for each file handed in marked OK/);
     assert.deepEqual(mergeType("court-paper", { app: "workers", answer: MATCH, leaseSeconds: 600, withinHours: 72, enabled: true, holdHours: 72, attachments: { max: 4, min: 1, types: ["image/*"] } }, { attachments: { max: 2 } }).attachments, { max: 2, min: 1, types: ["image/*"] });
     // Only people you invite: the admin gives it to each.
     const invite = typeCard({ name: "pet-match", app: "workers", answer: MATCH, open: false });
