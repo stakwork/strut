@@ -14,7 +14,7 @@ function SignInExpired() {
   useEffect(reportReady, []);
   return (
     <div class="app-solo">
-      <div class="empty">This sign-in link has expired. Reload the page from the app you opened it in to sign in again.</div>
+      <div class="empty">Refresh this page to see the content.</div>
     </div>
   );
 }
