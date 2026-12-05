@@ -109,6 +109,62 @@ for (const impl of ["SQLite", "memory"] as const) {
       await assert.rejects(tasks().next("bob", { app: "scanner", type: "page" }), (e: unknown) => e instanceof TaskError && e.code === "limit_reached");
       await assert.rejects(svc.adjust({ worker: "nobody", type: "page", sats: 1 }), (e: unknown) => e instanceof TaskError && e.code === "unknown_worker");
     });
+
+    describe("a run's own (task/adjust)", () => {
+      const code = (c: string, re?: RegExp) => (e: unknown) => e instanceof TaskError && e.code === c && (!re || re.test(e.message));
+      /** A task of `page` that ann took and passed on, and bob answered. */
+      const handedOver = async () => {
+        await tasks().setType("page", { app: "scanner", answer: NONE, open: false, paySats: 4, limits: { adjustSats: 10 } }, "staff");
+        const t = (await tasks().ensure({ type: "page", workflow: "scan", runId: "r1", path: `scan/ask#${n++}` })).task;
+        const a = (await tasks().next("ann", { app: "scanner", type: "page" })) as WorkerTask;
+        clock += 60_000;
+        await tasks().skip("ann", { lease: a.lease, reason: "stuck on the curb, over to you" });
+        const b = (await tasks().next("bob", { app: "scanner", type: "page" })) as WorkerTask;
+        await tasks().submit("bob", { lease: b.lease, answer: {} });
+        return t.id;
+      };
+
+      it("pays a worker who held the task, answered or not, at once, each kind once, under the type's adjustSats", async () => {
+        const task = await handedOver();
+        const pay = (worker: string, sats: number, kind?: string) => tasks().runAdjust!({ task, worker, sats, ...(kind ? { kind } : {}) }, { control: here });
+        const { adjustment } = await pay("ann", 3, "time");
+        assert.deepEqual(adjustment, { key: `task:${task}:ann:time`, worker: "ann", kind: "time", type: "page", msat: 3 * SAT, at: clock, by: "workflow:scan", ref: `task:${task}` });
+        assert.equal((await balance("ann")).withdrawableMsat, 3 * SAT, "the one who passed it on is paid for her time, at once");
+        await pay("bob", 2, "start");
+        await pay("bob", 5, "time");
+        await assert.rejects(pay("bob", 4), code("limit_reached", /bob was given 7 sats on task:.* already; 4 more passes the cap of 10/));
+        await pay("bob", 3);
+        assert.equal((await pay("bob", 1, "time")).adjustment.msat, 5 * SAT, "the same kind again answers the first");
+        assert.equal((await balance("bob")).totalMsat, 4 * SAT + 10 * SAT);
+        const [nums] = await tasks().numbers!({ type: "page" });
+        assert.equal(nums!.adjustmentSats, 13);
+      });
+
+      it("refuses another run's task, a worker who never held it, a type without adjustSats and a bad kind", async () => {
+        const task = await handedOver();
+        await assert.rejects(tasks().runAdjust!({ task, worker: "ann", sats: 1 }, { control: new RunController("r2", "scan").forUnit() }), code("unknown_task"));
+        await assert.rejects(tasks().runAdjust!({ task, worker: "ann", sats: 1 }, {}), code("unknown_task"), "no run at all: an app page's call");
+        await assert.rejects(tasks().runAdjust!({ task, worker: "cy", sats: 1 }, { control: here }), code("unknown_worker"));
+        await assert.rejects(tasks().runAdjust!({ task, worker: "ann", sats: 1, kind: "Time!" }, { control: here }), code("bad_request", /kind/));
+        await assert.rejects(tasks().runAdjust!({ task, worker: "ann", sats: 0 }, { control: here }), code("bad_request"));
+        // A page that does not know adjustSats keeps it; null clears it.
+        await tasks().setType("page", { app: "scanner", answer: NONE, open: false, paySats: 4, limits: { budgetSats: 900 } }, "staff");
+        assert.deepEqual((await tasks().types()).find((t) => t.name === "page")?.limits, { budgetSats: 900, adjustSats: 10 });
+        await tasks().setType("page", { app: "scanner", answer: NONE, open: false, paySats: 4 }, "staff");
+        assert.deepEqual((await tasks().types()).find((t) => t.name === "page")?.limits, { adjustSats: 10 });
+        await tasks().setType("page", { app: "scanner", answer: NONE, open: false, paySats: 4, limits: { adjustSats: null } as never }, "staff");
+        assert.equal((await tasks().types()).find((t) => t.name === "page")?.limits, undefined);
+        await assert.rejects(tasks().runAdjust!({ task, worker: "ann", sats: 1 }, { control: here }), code("refused", /no limits.adjustSats/));
+        await assert.rejects(tasks().setType("page", { app: "scanner", answer: NONE, limits: { adjustSats: 0 } }, "staff"), refused(/adjustSats/));
+      });
+
+      it("two kinds paid at once never pass the cap together", async () => {
+        const task = await handedOver();
+        const out = await Promise.allSettled(["start", "time", "bonus"].map((kind) => tasks().runAdjust!({ task, worker: "bob", sats: 6, kind }, { control: here })));
+        assert.equal(out.filter((r) => r.status === "fulfilled").length, 1);
+        assert.equal((await balance("bob")).totalMsat, 4 * SAT + 6 * SAT);
+      });
+    });
   });
 }
 

@@ -172,6 +172,9 @@ export interface CheckRule {
 export interface LimitRule {
   budgetSats?: number;
   perWorkerDay?: number;
+  /** The most a run pays one worker of one task in adjustments
+   *  (`task/adjust`), in sats; absent, a run pays none. */
+  adjustSats?: number;
 }
 
 /** What leases of one type and one worker came to since a time: tasks

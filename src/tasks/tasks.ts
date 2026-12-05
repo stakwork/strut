@@ -433,7 +433,8 @@ export interface TaskTypeInput {
    *  answered. */
   payOn?: PayOn | null;
   /** Its budget and per-worker daily cap (`LimitRule`), checked whenever a
-   *  task of it is handed out; absent or null: none. */
+   *  task of it is handed out; absent or null: none. Its `adjustSats` (a
+   *  run's adjustments) is kept when a save leaves it out; null clears it. */
   limits?: LimitRule | null;
   /** Its test rules (§7.2, §7.5): §7.8's defaults with these over them;
    *  absent or null: off. */
@@ -957,6 +958,14 @@ export interface TasksCapability {
    *  part of (at most `GROUP_MAX` characters); one of them at least. Replaces
    *  the reply before; a group stays until another is named. */
   reply(input: ReplyInput, o: { control?: RunControl }): Promise<{ task: string; at: number }>;
+  /** The `task/adjust` step's: a run pays a worker who held a task IT asked
+   *  (answered, skipped or run out) an adjustment beside the task's pay — a
+   *  start fee, time, a bonus. Each `kind` once per worker and task (the same
+   *  again answers the first); in all at most the type's `limits.adjustSats`
+   *  per worker and task (`limit_reached`), and refused without it. Charged
+   *  where the task's pay is (its owner's account, else the house); never on
+   *  a run a visitor paid for. By `workflow:<name>`. */
+  runAdjust?(input: RunAdjustInput, o: { control?: RunControl }): Promise<{ adjustment: Adjustment }>;
   /** The `task/group-status` step's: a workflow run moves an existing group
    *  of `(type, group)` between `open` and `submitted` (never to or from
    *  `done`: `group_done`). Records `by: "workflow:<name>"`. */
@@ -1097,9 +1106,9 @@ export interface TasksService {
   /** Frozen: the whole store — the staff routes' (`src/tasks/routes.ts`),
    *  which hold it. Never on a services bag (plans/human-steps.md §9.2). */
   capability: TasksCapability;
-  /** Frozen: `ensure` and `reply` alone, the `human` step's and
-   *  `task/reply`'s — what every step's `ctx.services.tasks` is on the
-   *  shared bag (§9.2). */
+  /** Frozen: the `human` step's call and the run's own (`task/reply`,
+   *  `task/group-status`, `task/adjust`) — what every step's
+   *  `ctx.services.tasks` is on the shared bag (§9.2). */
   human: HumanTasksCapability;
   /** Frozen: the worker's calls alone — what a `worker: true` step's own
    *  call bag carries on an app door (`step_run` on `POST /mcp` and `POST
@@ -1195,13 +1204,26 @@ export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "s
 };
 
 /** What the shared services bag carries (§9.2): the `human` step's call,
- *  `task/reply`'s, and `task/group-status`'s, each held to the run that calls it. */
+ *  `task/reply`'s, `task/group-status`'s and `task/adjust`'s, each held to
+ *  the run that calls it. */
 export type HumanTasksCapability = Pick<TasksCapability, "ensure"> & {
   /** Strut's own store's; a host's may have none (`task/reply` refuses). */
   reply?: TasksCapability["reply"];
   /** Strut's own store's; a host's may have none (`task/group-status` refuses). */
   groupStatus?: TasksCapability["groupStatus"];
+  /** Strut's own store's; a host's may have none (`task/adjust` refuses). */
+  runAdjust?: TasksCapability["runAdjust"];
 };
+
+/** What `task/adjust` hands the store: who, how much and for what. */
+export interface RunAdjustInput {
+  task: string;
+  worker: string;
+  sats: number;
+  /** "bonus" by default; a short lowercase word ("start", "time"). */
+  kind?: string;
+  why?: string;
+}
 
 /** What `task/reply` hands the store: the task, and what its workers see. */
 export interface ReplyInput {
@@ -2396,6 +2418,33 @@ export function createTasks(deps: TasksDeps): TasksService {
       return { task: id, at };
     },
 
+    async runAdjust(input, o) {
+      if (!input || typeof input !== "object") throw new TaskError("bad_request", "an adjustment is { task, worker, sats, kind?, why? }");
+      const id = need("task", input.task);
+      actorOk(input.worker);
+      const { sats } = adjustmentRuleOf({ sats: input.sats }) as { sats: number };
+      const kind = kindOf(input.kind);
+      const why = input.why === undefined ? undefined : text("why", input.why).trim();
+      // The task's run is the CALLING run, as `reply`'s.
+      const run = runLineage(o?.control)[0];
+      const s = await storesIfAny();
+      const t = s && run ? await s.tasks.task(id) : undefined;
+      if (!t || t.test !== undefined || t.runId !== run!.runId || t.workflow !== run!.workflow) throw new TaskError("unknown_task", `no task ${id} asked by this run`);
+      // A visitor's run set aside the task's pay and nothing more (plans/visitor-tasks.md).
+      if (deps.funds?.paid(o?.control)) throw new TaskError("refused", "a run a visitor paid for pays its workers the task's pay alone");
+      const cap = (await s!.tasks.type(t.type))?.limits?.adjustSats;
+      if (cap === undefined) throw new TaskError("refused", `task type ${t.type} has no limits.adjustSats, so a run pays its workers the task's pay alone`);
+      if (!(await s!.tasks.leasesOf([id])).some((l) => l.worker === input.worker)) throw new TaskError("unknown_worker", `${input.worker} never held task ${id}`);
+      if (!deps.ledger) throw new TaskError("bad_request", "an adjustment is paid from this server's ledger, and it has none");
+      const adjustment = await writeAdjustment(
+        s!,
+        { key: `task:${id}:${input.worker}:${kind}`, worker: input.worker, kind, type: t.type, msat: Math.round(sats * 1000), ref: `task:${id}`, by: `${RUN_REVIEWER_PREFIX}${t.workflow}`, ...(why ? { why } : {}) },
+        // Where the task's pay is: its owner's account when it was made, else the house.
+        { owner: t.payer ?? null, capMsat: Math.round(cap * 1000) },
+      );
+      return { adjustment };
+    },
+
     async groupStatus(input, o) {
       if (!input || typeof input !== "object") throw new TaskError("bad_request", "a group's status is { type, group, status, why? }");
       const type = need("type", input.type);
@@ -2936,7 +2985,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const payUnit = payUnitOk(input.payUnit);
       const holdHours = holdOk(input.holdHours);
       const payOn = payOnOk(input.payOn);
-      const limits = limitsOk(input.limits);
+      const given = limitsOk(input.limits);
       const title = titleOk(input.title);
       const intro = introOk(input.intro);
       const tests = ruled(() => testRulesOf(input.tests, graderProblem));
@@ -2968,6 +3017,12 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (starter && open) throw new TaskError("bad_request", "a starter type is given with every invite, so it is invite-only: save it with open false");
       const retake = input.retake ?? existed?.retake ?? false;
       const pick = input.pick ?? existed?.pick ?? false;
+      // `limits.adjustSats` is kept by a save that leaves it out, as `retake`
+      // is, so a page that does not know it never clears it; `limits: null`
+      // or `adjustSats: null` clears it.
+      const named = input.limits === null || (typeof input.limits === "object" && "adjustSats" in input.limits);
+      const keptAdjust = named ? undefined : existed?.limits?.adjustSats;
+      const limits = keptAdjust === undefined || given?.adjustSats !== undefined ? given : { ...given, adjustSats: keptAdjust };
       if (pick && tests) throw new TaskError("bad_request", "a task type whose workers pick their task (pick) has no tests: a test is served in place of a task, and a list would show which tasks are not tests");
       const changedBy = by ?? existed?.changedBy;
       const owner = await ownerOk(input.owner, existed?.owner);
@@ -3388,13 +3443,16 @@ export function createTasks(deps: TasksDeps): TasksService {
   };
 
   /** Writes an adjustment in the ledger, paid now — by the type's owner,
-   *  from what is free, when it has one (plans/task-owners.md). */
-  const writeAdjustment = async (s: TaskStores, x: Omit<Adjustment, "at" | "owner">) => {
-    const owner = (await s.tasks.type(x.type))?.owner;
+   *  from what is free, when it has one (plans/task-owners.md); `o.owner`
+   *  names the payer instead (null: the house). `o.capMsat`: the most the
+   *  worker is given on `x.ref` in all (`limit_reached`). */
+  const writeAdjustment = async (s: TaskStores, x: Omit<Adjustment, "at" | "owner">, o: { owner?: string | null; capMsat?: number } = {}) => {
+    const owner = o.owner === undefined ? (await s.tasks.type(x.type))?.owner : o.owner;
     try {
-      return (await (await deps.ledger!()).adjust({ ...x, ...(owner ? { owner } : {}), at: now() })).row;
+      return (await (await deps.ledger!()).adjust({ ...x, ...(owner ? { owner } : {}), at: now() }, o.capMsat === undefined ? {} : { capMsat: o.capMsat })).row;
     } catch (err) {
       if (err instanceof LedgerError && err.code === "insufficient_funds") throw new TaskError("insufficient_funds", err.message.replace(/^insufficient_funds: /, ""));
+      if (err instanceof LedgerError && err.code === "over_cap") throw new TaskError("limit_reached", err.message.replace(/^over_cap: /, ""));
       throw err;
     }
   };
@@ -3404,8 +3462,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     actorOk(o.worker);
     const type = need("type", o.type);
     const { sats } = adjustmentRuleOf({ sats: o.sats }) as { sats: number };
-    const kind = o.kind === undefined ? "bonus" : need("kind", o.kind);
-    if (!/^[a-z][a-z0-9-]{0,31}$/.test(kind)) throw new TaskError("bad_request", "kind is a short lowercase word");
+    const kind = kindOf(o.kind);
     const why = o.why === undefined ? undefined : text("why", o.why).trim();
     const s = await storesIfAny();
     if (!s || !(await s.tasks.type(type))) throw new TaskError("unknown_type", `no task type ${type} here`);
@@ -3982,7 +4039,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       return types.map((t) => t.name);
     },
     capability: frozen,
-    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus }),
+    human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, runAdjust: frozen.runAdjust }),
     worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
@@ -4055,6 +4112,13 @@ export function createTasks(deps: TasksDeps): TasksService {
 /** A worker's live grants, by type. */
 function grantsOf(w: WorkerRecord): Map<string, Grant> {
   return new Map(w.grants.filter((g) => g.revokedAt === undefined).map((g) => [g.type, g]));
+}
+
+/** An adjustment's kind: a short lowercase word, "bonus" when absent. */
+function kindOf(v: unknown): string {
+  if (v === undefined) return "bonus";
+  if (typeof v !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(v)) throw new TaskError("bad_request", "kind is a short lowercase word");
+  return v;
 }
 
 /** An adjustment's rule checked: a whole percentage from 1 to 1000, or sats
@@ -4221,14 +4285,15 @@ function holdOk(v: unknown): number {
 }
 
 /** A type's limits: `budgetSats` 0 to `BUDGET_SATS_MAX` (sats to the
- *  msat), `perWorkerDay` a whole number from 1; neither: none. */
+ *  msat), `perWorkerDay` a whole number from 1, `adjustSats` above 0 to
+ *  `PAY_SATS_MAX` (sats to the msat); none of them: none. */
 export const BUDGET_SATS_MAX = 1_000_000_000;
 export const PER_WORKER_DAY_MAX = 100_000;
 function limitsOk(v: unknown): LimitRule | undefined {
   if (v === undefined || v === null) return undefined;
-  if (typeof v !== "object" || Array.isArray(v)) throw new TaskError("bad_request", "limits is { budgetSats?, perWorkerDay? }, or null for none");
+  if (typeof v !== "object" || Array.isArray(v)) throw new TaskError("bad_request", "limits is { budgetSats?, perWorkerDay?, adjustSats? }, or null for none");
   const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (k !== "budgetSats" && k !== "perWorkerDay") throw new TaskError("bad_request", `limits has budgetSats and perWorkerDay, not ${k}`);
+  for (const k of Object.keys(o)) if (k !== "budgetSats" && k !== "perWorkerDay" && k !== "adjustSats") throw new TaskError("bad_request", `limits has budgetSats, perWorkerDay and adjustSats, not ${k}`);
   const out: LimitRule = {};
   if (o["budgetSats"] !== undefined && o["budgetSats"] !== null) {
     const b = o["budgetSats"];
@@ -4243,6 +4308,13 @@ function limitsOk(v: unknown): LimitRule | undefined {
       throw new TaskError("bad_request", `limits.perWorkerDay is a whole number from 1 to ${PER_WORKER_DAY_MAX}: the most tasks of the type one worker takes in a UTC day`);
     }
     out.perWorkerDay = d as number;
+  }
+  if (o["adjustSats"] !== undefined && o["adjustSats"] !== null) {
+    const a = o["adjustSats"];
+    if (typeof a !== "number" || !Number.isFinite(a) || a <= 0 || a > PAY_SATS_MAX || Math.abs(a * 1000 - Math.round(a * 1000)) > 1e-6) {
+      throw new TaskError("bad_request", `limits.adjustSats is sats to the msat, above 0 and at most ${PAY_SATS_MAX}: the most a run pays one worker of one task in adjustments`);
+    }
+    out.adjustSats = a;
   }
   return Object.keys(out).length ? out : undefined;
 }

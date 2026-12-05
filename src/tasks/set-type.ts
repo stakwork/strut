@@ -186,12 +186,13 @@ export const typeChangeInput = z.object({
         .object({
           budgetSats: z.number().min(0).optional().describe("The most the type pays in all, in sats: once its answers' pay (and the pay of the tasks being worked) would pass it, no more of it is handed out. The person's budget in dollars: say it in sats and that the card shows dollars."),
           perWorkerDay: z.number().int().min(1).optional().describe("The most tasks of the type one worker takes in a UTC day. A cap in hours is this many at the pace the person expects (3 hours at ~20 s a task: 540)."),
+          adjustSats: z.number().positive().optional().describe("The most the workflow pays one worker of one task beside the task's pay, in sats (task/adjust: a start fee, time, a bonus). Absent: the workflow pays no more than the task's pay."),
         })
         .strict()
         .nullable()
         .optional(),
     )
-    .describe("The type's LIMITS, enforced by the server whenever it hands out a task: { budgetSats?, perWorkerDay? }. Use these for a budget or a daily cap: never build them into an app or a workflow. null: none."),
+    .describe("The type's LIMITS, enforced by the server: { budgetSats?, perWorkerDay?, adjustSats? }. Use these for a budget, a daily cap or what a workflow may pay beside the task's pay: never build them into an app or a workflow. null: none."),
   tests: z
     .preprocess(
       fromJsonText,
@@ -579,7 +580,7 @@ function plan(name: string, existing: TaskTypeRow | undefined, change: TypeField
       ...(merged.payUnit ? { payUnit: typeof merged.payUnit === "string" ? merged.payUnit.trim() : merged.payUnit } : {}),
       holdHours: merged.holdHours ?? DEFAULT_HOLD_HOURS,
       ...(merged.payOn === "ok" ? { payOn: "ok" as const } : {}),
-      ...(merged.limits && (merged.limits.budgetSats !== undefined || merged.limits.perWorkerDay !== undefined) ? { limits: merged.limits } : {}),
+      ...(merged.limits && (merged.limits.budgetSats !== undefined || merged.limits.perWorkerDay !== undefined || merged.limits.adjustSats !== undefined) ? { limits: merged.limits } : {}),
       ...(tests ? { tests } : {}),
       ...(copies ? { copies } : {}),
       ...(attachments ? { attachments } : {}),
@@ -707,6 +708,7 @@ function limitsText(l: LimitRule | undefined, money: (sats: number) => string): 
   const parts: string[] = [];
   if (l?.budgetSats !== undefined) parts.push(`stops at ${money(l.budgetSats)} paid in all`);
   if (l?.perWorkerDay !== undefined) parts.push(`at most ${l.perWorkerDay.toLocaleString("en-US")} a worker a day`);
+  if (l?.adjustSats !== undefined) parts.push(`the workflow may pay a worker up to ${money(l.adjustSats)} more a task`);
   return parts.join("; ") || "none";
 }
 
