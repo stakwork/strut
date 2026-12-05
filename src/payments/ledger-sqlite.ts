@@ -192,18 +192,9 @@ create table if not exists pay (
   path text not null,
   taken_back integer,
   taken_back_why text,
-  taken_back_by text
+  taken_back_by text,
+  unique (task, worker)
 ) strict;
-create unique index if not exists pay_task_worker_part on pay(
-  task,
-  worker,
-  case
-    when lease like '%:start' then 'start'
-    when lease like '%:time' then 'time'
-    when lease like '%:bonus' then 'bonus'
-    else ''
-  end
-);
 create index if not exists pay_held_worker on pay(worker, releases) where taken_back is null;
 create index if not exists pay_held on pay(releases) where taken_back is null;
 create index if not exists pay_run on pay(run_id);
@@ -415,39 +406,6 @@ export class SqliteLedgerStore implements LedgerStore {
     if (version > SCHEMA_VERSION) {
       db.close();
       throw new Error(`${file}: ledger schema ${version} is newer than this strut's (${SCHEMA_VERSION})`);
-    }
-    // 3-part paySchedule stores up to 3 component rows per lease (`<lease>:start|time|bonus`)
-    // for the same (task, worker); rebuild legacy `pay` tables that enforced `unique (task, worker)`.
-    const paySql = (db.prepare("select sql from sqlite_master where type = 'table' and name = 'pay'").get() as Row | undefined)?.sql as string | undefined;
-    if (paySql !== undefined && /unique\s*\(\s*task\s*,\s*worker\s*\)/i.test(paySql)) {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        db.exec("drop trigger if exists pay_take_back_once");
-        db.exec("drop trigger if exists pay_take_back_or_restore");
-        db.exec("drop trigger if exists pay_kept");
-        db.exec(`create table pay_v2 (
-          lease text primary key,
-          task text not null,
-          worker text not null,
-          type text not null,
-          msat integer not null check (msat > 0),
-          at integer not null,
-          releases integer not null,
-          workflow text not null,
-          run_id text not null,
-          path text not null,
-          taken_back integer,
-          taken_back_why text,
-          taken_back_by text
-        ) strict;`);
-        db.exec("insert into pay_v2 (lease, task, worker, type, msat, at, releases, workflow, run_id, path, taken_back, taken_back_why, taken_back_by) select lease, task, worker, type, msat, at, releases, workflow, run_id, path, taken_back, taken_back_why, taken_back_by from pay");
-        db.exec("drop table pay");
-        db.exec("alter table pay_v2 rename to pay");
-        db.exec("COMMIT");
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
     }
     // Adjustments were first kept as `extra_pay`: a file that has it keeps
     // its rows under the new name (its own index and triggers go with it).

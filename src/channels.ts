@@ -180,8 +180,6 @@ export interface Channels {
   /** A step or workflow reads: what came after `since` (everything kept
    *  without one), waiting up to `wait` ms while there is nothing new. */
   read(app: ChannelApp, channel: string, opts?: { since?: string; wait?: number; limit?: number; signal?: AbortSignal }): Promise<ChannelRead>;
-  /** Subscribe to accepted messages across channels (server-side observers, e.g. task activity accounting). Returns an unsubscribe function. */
-  onMessage?(fn: (ev: { app: string; channel: string; message: ChannelMessage }) => void): () => void;
   /** Pending leaves, pings and idle channels. Runs every `CHANNEL_TICK_MS` unless `timers: false`. */
   tick(): void;
   /** Stop the timers and let every waiting read answer. */
@@ -279,7 +277,6 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
   let lastPing = now();
   /** Makes each event's feed key its own: no later message replaces it. */
   let events = 0;
-  const messageListeners = new Set<(ev: { app: string; channel: string; message: ChannelMessage }) => void>();
 
   const member = (m: Member): ChannelMember => ({
     ...(m.actor !== undefined ? { actor: m.actor } : {}),
@@ -389,13 +386,6 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
     for (const entry of ready) {
       ch.feed.push(entry);
       broadcast(ch, { op: "message", channel: ch.name, cursor: ch.feed.cursor(), message: entry.message });
-      for (const fn of messageListeners) {
-        try {
-          fn({ app: ch.app, channel: ch.name, message: entry.message });
-        } catch {
-          // Observer errors never break message delivery.
-        }
-      }
     }
     ch.touchedAt = at;
     return ch.feed.cursor();
@@ -642,13 +632,6 @@ export function createChannels(opts: ChannelsOptions = {}): Channels {
         ...(read.more ? { more: true as const } : {}),
         messages: read.items.map((e) => e.message),
         members: membersOf(ch),
-      };
-    },
-
-    onMessage(fn) {
-      messageListeners.add(fn);
-      return () => {
-        messageListeners.delete(fn);
       };
     },
 

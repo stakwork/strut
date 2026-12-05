@@ -12,7 +12,6 @@ import { AccountWidget } from "./AccountWidget";
 import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
-import { LiveVideoLayer, type LiveVideoSlot } from "./LiveVideoLayer";
 import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
 import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
@@ -156,8 +155,6 @@ export function AppHost(props: {
   const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; waiting?: boolean; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
-  /** Host-managed LiveKit video viewports (`@strut/kit/live-video`). */
-  const [liveVideos, setLiveVideos] = useState<Record<string, LiveVideoSlot>>({});
   const cameraAsks = useRef(0);
   /** Closes the sheet left up when the page's next ask does not come. */
   const cameraLinger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -302,24 +299,6 @@ export function AppHost(props: {
                   },
                 });
               }),
-            onLiveVideoMount: (params) =>
-              setLiveVideos((prev) => ({
-                ...prev,
-                [params.id]: { ...params, visible: params.visible ?? true },
-              })),
-            onLiveVideoRect: ({ id, rect, visible }) =>
-              setLiveVideos((prev) => {
-                const cur = prev[id];
-                if (!cur) return prev;
-                return { ...prev, [id]: { ...cur, rect, ...(visible !== undefined ? { visible } : {}) } };
-              }),
-            onLiveVideoUnmount: ({ id }) =>
-              setLiveVideos((prev) => {
-                if (!(id in prev)) return prev;
-                const next = { ...prev };
-                delete next[id];
-                return next;
-              }),
             ...(visitor
               ? {
                   // The visitor signs in (plans/app-repos.md §5.3): through
@@ -447,7 +426,6 @@ export function AppHost(props: {
       cancelled = true;
       disposePlacement();
       setAccount(null);
-      setLiveVideos({});
       // A sheet still open answers its call: the page is going away.
       paymentRef.current?.done(null);
       signInRef.current?.done(null);
@@ -484,7 +462,6 @@ export function AppHost(props: {
     <div class={`app-host${theme === "light" ? " light" : ""}`}>
       {/* Every app's attributes; the effect sets the version's before the srcdoc. */}
       <iframe ref={frameRef} class="app-frame" sandbox={BASE_FRAME.sandbox} allow={BASE_FRAME.allow} title={app.name} />
-      <LiveVideoLayer slots={liveVideos} onStatus={(s) => connRef.current?.notifyLiveVideoStatus(s)} />
       {account && visitor && (
         <AccountWidget
           placement={account.placement}

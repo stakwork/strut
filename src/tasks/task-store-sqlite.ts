@@ -51,10 +51,6 @@ import type { AnswerSchema } from "./answer-schema.js";
 import type { AttachmentRule } from "./answer-files.js";
 import type { RunAttachment } from "../core.js";
 import {
-  accumulateActivity,
-  type PaySchedule,
-} from "./pay-schedule.js";
-import {
   DEFAULT_HOLD_HOURS,
   DEFAULT_TEST_RULES,
   DUE_SOON_MS,
@@ -139,9 +135,6 @@ create table if not exists ${name} (
   launched_at integer,
   reply text,
   group_key text,
-  epoch integer,
-  attempts integer,
-  handoff_note text,
   payer text,
   unique (workflow, run_id, path)
 ) strict;`;
@@ -192,7 +185,6 @@ create table if not exists task_types (
   starter integer,
   retake integer,
   pick integer,
-  pay_schedule text,
   owner text,
   keep integer,
   pay_per text
@@ -214,12 +206,6 @@ create table if not exists leases (
   answer text,
   agrees integer,
   attachments text,
-  pay_schedule text,
-  active_ms integer,
-  last_activity_at integer,
-  settled_pay_msat integer,
-  handoff_note text,
-  epoch integer,
   kept integer,
   from_lease text,
   unique (task, worker)
@@ -289,16 +275,6 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "starter", "integer"],
   ["task_types", "retake", "integer"],
   ["task_types", "pick", "integer"],
-  ["task_types", "pay_schedule", "text"],
-  ["tasks", "epoch", "integer"],
-  ["tasks", "attempts", "integer"],
-  ["tasks", "handoff_note", "text"],
-  ["leases", "pay_schedule", "text"],
-  ["leases", "active_ms", "integer"],
-  ["leases", "last_activity_at", "integer"],
-  ["leases", "settled_pay_msat", "integer"],
-  ["leases", "handoff_note", "text"],
-  ["leases", "epoch", "integer"],
   ["task_types", "pay_unit", "text"],
   ["task_types", "owner", "text"],
   ["tasks", "payer", "text"],
@@ -401,13 +377,13 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, pay_schedule, owner, keep, pay_per)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, owner, keep, pay_per)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, pay_unit = excluded.pay_unit, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
-           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, pay_schedule = excluded.pay_schedule, owner = excluded.owner,
+           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, owner = excluded.owner,
            keep = excluded.keep, pay_per = excluded.pay_per`,
       ),
       deleteType: p("delete from task_types where name = ?"),
@@ -432,11 +408,8 @@ export class SqliteTaskStore implements TaskStore {
       // task and worker). The guard lets no other conflict through.
       // ?5: the one task a worker picked, or null for the next.
       take: p(
-        `insert or replace into leases (id, task, worker, type, taken, expires, status, pay_msat, pay_schedule, epoch)
-         select ?1, t.id, ?2, t.type, ?3, ?3 + ty.lease_seconds * 1000, 'open',
-                case when ty.pay_msat > 0 then ty.pay_msat end,
-                ty.pay_schedule,
-                t.epoch
+        `insert or replace into leases (id, task, worker, type, taken, expires, status, pay_msat)
+         select ?1, t.id, ?2, t.type, ?3, ?3 + ty.lease_seconds * 1000, 'open', case when ty.pay_msat > 0 then ty.pay_msat end
            from tasks t join task_types ty on ty.name = t.type
           where ${TAKEABLE} and (?5 is null or t.id = ?5)
           order by ${HAND_OUT}
@@ -469,15 +442,7 @@ export class SqliteTaskStore implements TaskStore {
            and (select count(*) from leases l where l.task = t.id and l.status = 'submitted') >= t.copies
          order by t.seq limit ?`,
       ),
-      skip: p("update leases set status = 'skipped', closed = ?1, reason = ?2, handoff_note = ?5 where id = ?3 and worker = ?4 and status = 'open' and expires > ?1"),
-      bumpTaskHandoff: p(
-        `update tasks set epoch = coalesce(epoch, 1) + 1, attempts = coalesce(attempts, 0) + 1,
-                          handoff_note = case when ?2 is not null then ?2 else handoff_note end
-          where id = ?1 and status = 'open' and test is null and standing is null`,
-      ),
-      recordActivity: p("update leases set active_ms = ?1, last_activity_at = ?2 where id = ?3 and status = 'open'"),
-      setSettledPay: p("update leases set settled_pay_msat = ?1 where id = ?2"),
-      staleOpenLeases: p("select * from leases where status = 'open' and expires <= ?1"),
+      skip: p("update leases set status = 'skipped', closed = ?1, reason = ?2 where id = ?3 and worker = ?4 and status = 'open' and expires > ?1"),
       release: p(
         `update leases set status = 'expired', closed = ?1, reason = ?2
           where worker = ?3 and status = 'open' and (?4 is null or type in (select value from json_each(?4)))`,
@@ -492,27 +457,15 @@ export class SqliteTaskStore implements TaskStore {
       // §9.4's reads: a worker's leases, and each type's queue.
       byIds: p("select * from tasks where id in (select value from json_each(?))"),
       recentLeases: p("select * from leases where worker = ? order by taken desc, rowid desc limit ?"),
-      recentWorked: p("select * from leases where worker = ? and (status in ('open', 'submitted') or (pay_schedule is not null and coalesce(settled_pay_msat, 0) > 0)) order by taken desc, rowid desc limit ?"),
+      recentWorked: p("select * from leases where worker = ? and status in ('open', 'submitted') order by taken desc, rowid desc limit ?"),
       submittedCount: p("select count(*) as n from leases where worker = ? and status = 'submitted'"),
       answeredSince: p("select worker, count(*) n from leases where status = 'submitted' and closed >= ? group by worker"),
       holdingNow: p("select worker, type from leases where status = 'open' and expires > ? and kept is null"),
       totals: p(
         `select l.type, l.worker, sum(l.status = 'submitted') answered, sum(l.status = 'open' and l.expires > ?3) open,
                 coalesce(sum(case when l.status = 'submitted' then max(0, coalesce(l.closed, l.taken) - l.taken) end), 0) work_ms,
-                coalesce(sum(
-                  case
-                    when l.pay_schedule is not null and l.status in ('submitted', 'skipped', 'expired') then coalesce(l.settled_pay_msat, 0)
-                    when l.pay_schedule is null and l.status = 'submitted' then l.pay_msat
-                  end
-                ), 0) pay_msat,
-                coalesce(sum(
-                  case
-                    when l.status = 'open' and l.expires > ?3 then l.pay_msat
-                    when l.pay_schedule is not null and l.status = 'submitted'
-                         and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker)
-                         then cast(round(coalesce(json_extract(l.pay_schedule, '$.bonusSats'), 0) * 1000) as integer)
-                  end
-                ), 0) open_pay_msat
+                coalesce(sum(case when l.status = 'submitted' then l.pay_msat end), 0) pay_msat,
+                coalesce(sum(case when l.status = 'open' and l.expires > ?3 then l.pay_msat end), 0) open_pay_msat
            from leases l
            left join tasks t on t.id = l.task
            left join tests te on te.id = t.test
@@ -578,36 +531,19 @@ export class SqliteTaskStore implements TaskStore {
       // a test's graded pass or error.
       unbooked: p(
         `select l.* from leases l
-          where l.booked_at is null
-            and (
-              (l.pay_schedule is not null and l.status in ('submitted', 'skipped', 'expired'))
-              or (
-                l.pay_schedule is null and l.status = 'submitted' and l.pay_msat is not null
-                and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker and r.verdict = 'rejected')
-                and (not exists (select 1 from task_types k where k.name = l.type and k.pay_on = 'ok')
-                  or exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker and r.verdict = 'ok')
-                  or exists (select 1 from tasks t where t.id = l.task and t.grade in ('pass', 'error')))
-              )
-            )
+          where l.status = 'submitted' and l.pay_msat is not null and l.booked_at is null
+            and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker and r.verdict = 'rejected')
+            and (not exists (select 1 from task_types k where k.name = l.type and k.pay_on = 'ok')
+              or exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker and r.verdict = 'ok')
+              or exists (select 1 from tasks t where t.id = l.task and t.grade in ('pass', 'error')))
           order by l.closed limit ?`,
       ),
       pendingPay: p(
-        `select coalesce(sum(
-           case
-             when l.pay_schedule is not null then cast(round(coalesce(json_extract(l.pay_schedule, '$.bonusSats'), 0) * 1000) as integer)
-             else l.pay_msat
-           end
-         ), 0) msat from leases l
-          left join task_types k on k.name = l.type
-          where l.worker = ? and l.status = 'submitted'
-            and (
-              (l.pay_schedule is not null and coalesce(json_extract(l.pay_schedule, '$.bonusSats'), 0) > 0
-               and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker)
-               and not exists (select 1 from tasks t where t.id = l.task and t.grade = 'fail'))
-              or (l.pay_schedule is null and k.pay_on = 'ok' and l.pay_msat is not null and l.booked_at is null
-                  and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker and r.verdict = 'rejected')
-                  and not exists (select 1 from tasks t where t.id = l.task and t.grade = 'fail'))
-            )`,
+        `select coalesce(sum(l.pay_msat), 0) msat from leases l
+          join task_types k on k.name = l.type and k.pay_on = 'ok'
+          where l.worker = ? and l.status = 'submitted' and l.pay_msat is not null and l.booked_at is null
+            and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker and r.verdict = 'rejected')
+            and not exists (select 1 from tasks t where t.id = l.task and t.grade = 'fail')`,
       ),
       // An open instance (§7.1) or standing task (§5.7) whose lease is no
       // longer live closes.
@@ -792,7 +728,6 @@ export class SqliteTaskStore implements TaskStore {
         t.starter ? 1 : null,
         t.retake ? 1 : null,
         t.pick ? 1 : null,
-        t.paySchedule ? JSON.stringify(t.paySchedule) : null,
         t.owner ?? null,
         t.keep ? 1 : null,
         t.payPer ?? null,
@@ -1062,33 +997,12 @@ export class SqliteTaskStore implements TaskStore {
     return true;
   }
 
-  async skip(o: { lease: string; worker: string; reason?: string; handoffNote?: string; now: number }): Promise<boolean> {
+  async skip(o: { lease: string; worker: string; reason?: string; now: number }): Promise<boolean> {
     return this.db.tx(() => {
-      const ok = Number(this.s.skip.run(o.now, o.reason ?? null, o.lease, o.worker, o.handoffNote ?? null).changes) === 1;
-      if (ok) {
-        const l = this.s.lease.get(o.lease) as Row | undefined;
-        if (l) this.s.bumpTaskHandoff.run(l.task as string, o.handoffNote ?? null);
-        this.closeInstances(o.now);
-      }
+      const ok = Number(this.s.skip.run(o.now, o.reason ?? null, o.lease, o.worker).changes) === 1;
+      if (ok) this.closeInstances(o.now);
       return ok;
     });
-  }
-
-  async recordActivity(lease: string, at: number, gapMaxMs?: number): Promise<{ activeMs: number; lastActivityAt: number } | undefined> {
-    return this.db.tx(() => {
-      const r = this.s.lease.get(lease) as Row | undefined;
-      if (!r || r.status !== "open") return undefined;
-      const taken = r.taken as number;
-      const expires = r.expires as number;
-      const clamped = Math.max(taken, Math.min(at, expires));
-      const next = accumulateActivity(opt<number>(r.active_ms) ?? 0, opt<number>(r.last_activity_at), clamped, gapMaxMs);
-      this.s.recordActivity.run(next.activeMs, next.lastActivityAt, lease);
-      return next;
-    });
-  }
-
-  async setSettledPay(lease: string, settledPayMsat: number): Promise<void> {
-    this.db.tx(() => this.s.setSettledPay.run(Math.max(0, Math.round(settledPayMsat)), lease));
   }
 
   async release(o: { worker: string; types?: string[]; reason: string; now: number }): Promise<number> {
@@ -1106,15 +1020,12 @@ export class SqliteTaskStore implements TaskStore {
     });
   }
 
-  async sweep(now: number): Promise<{ leases: number; expired: TaskSettled[]; expiredLeases?: Lease[] }> {
+  async sweep(now: number): Promise<{ leases: number; expired: TaskSettled[] }> {
     return this.db.tx(() => {
       const expired = (this.s.due.all(now) as Row[]).map((r) => this.close(r, "expired", now));
-      const stale = this.s.staleOpenLeases.all(now) as Row[];
       const leases = Number(this.s.staleLeases.run(now).changes);
-      for (const r of stale) this.s.bumpTaskHandoff.run(r.task as string, null);
       this.closeInstances(now);
-      const expiredLeases = stale.map((r) => leaseOf(this.s.lease.get(r.id as string) as Row));
-      return { leases, expired, ...(expiredLeases.length ? { expiredLeases } : {}) };
+      return { leases, expired };
     });
   }
 
@@ -1514,13 +1425,8 @@ function typeOf(r: Row): TaskType {
     holdHours: opt<number>(r.hold_hours) ?? DEFAULT_HOLD_HOURS,
     changedAt: r.changed_at as number,
   };
-  const paySchedule = opt<string>(r.pay_schedule);
-  if (paySchedule !== undefined) {
-    t.paySchedule = JSON.parse(paySchedule) as PaySchedule;
-  } else {
-    const pay = opt<number>(r.pay_msat);
-    if (pay !== undefined && pay > 0) t.paySats = pay / 1000;
-  }
+  const pay = opt<number>(r.pay_msat);
+  if (pay !== undefined && pay > 0) t.paySats = pay / 1000;
   const payUnit = localTextOf(r.pay_unit);
   if (payUnit !== undefined) t.payUnit = payUnit;
   const tests = opt<string>(r.tests);
@@ -1597,12 +1503,6 @@ function taskOf(r: Row): TaskRecord {
   if (reply !== undefined) t.reply = JSON.parse(reply) as TaskReply;
   const group = opt<string>(r.group_key);
   if (group !== undefined) t.group = group;
-  const epoch = opt<number>(r.epoch);
-  if (epoch !== undefined) t.epoch = epoch;
-  const attempts = opt<number>(r.attempts);
-  if (attempts !== undefined) t.attempts = attempts;
-  const handoffNote = opt<string>(r.handoff_note);
-  if (handoffNote !== undefined) t.handoffNote = handoffNote;
   return t;
 }
 
@@ -1669,18 +1569,6 @@ function leaseOf(r: Row): Lease {
   if (agrees !== undefined) l.agrees = agrees === 1;
   const attachments = opt<string>(r.attachments);
   if (attachments !== undefined) l.attachments = JSON.parse(attachments) as RunAttachment[];
-  const paySchedule = opt<string>(r.pay_schedule);
-  if (paySchedule !== undefined) l.paySchedule = JSON.parse(paySchedule) as PaySchedule;
-  const activeMs = opt<number>(r.active_ms);
-  if (activeMs !== undefined) l.activeMs = activeMs;
-  const lastActivityAt = opt<number>(r.last_activity_at);
-  if (lastActivityAt !== undefined) l.lastActivityAt = lastActivityAt;
-  const settledPayMsat = opt<number>(r.settled_pay_msat);
-  if (settledPayMsat !== undefined) l.settledPayMsat = settledPayMsat;
-  const handoffNote = opt<string>(r.handoff_note);
-  if (handoffNote !== undefined) l.handoffNote = handoffNote;
-  const epoch = opt<number>(r.epoch);
-  if (epoch !== undefined) l.epoch = epoch;
   if (opt<number>(r.kept)) l.kept = true;
   const from = opt<string>(r.from_lease);
   if (from !== undefined) l.from = from;

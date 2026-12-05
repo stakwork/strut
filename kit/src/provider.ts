@@ -10,7 +10,6 @@ import { NO_CAMERA, type CameraClient } from "./camera/client.js";
 import { NO_HAPTICS, type HapticsClient } from "./haptics/client.js";
 import { NO_LOCATION, type LocationClient } from "./location/client.js";
 import { NO_IMAGES, type ImageClient } from "./image/client.js";
-import { NO_LIVE_VIDEO, type LiveVideoClient } from "./live-video/client.js";
 
 const ClientContext = createContext<StrutClient | null>(null);
 const HostContext = createContext<StrutHost | null>(null);
@@ -22,7 +21,6 @@ const CameraContext = createContext<CameraClient>(NO_CAMERA);
 const HapticsContext = createContext<HapticsClient>(NO_HAPTICS);
 const LocationContext = createContext<LocationClient>(NO_LOCATION);
 const ImagesContext = createContext<ImageClient>(NO_IMAGES);
-const LiveVideoContext = createContext<LiveVideoClient>(NO_LIVE_VIDEO);
 
 /** The query defaults every hook runs under: a step result is deterministic
  *  (no retry, but a network failure is retried quietly: see network-error.ts), an iframe gets focus events it should not refetch on, and a
@@ -58,8 +56,6 @@ export interface StrutProviderProps {
   location?: LocationClient;
   /** The host's pictures; a page with none gets `NO_IMAGES`. */
   images?: ImageClient;
-  /** The host's live video; a page with none gets `NO_LIVE_VIDEO`. */
-  liveVideo?: LiveVideoClient;
   queryClient?: QueryClient;
   children?: ReactNode;
 }
@@ -67,7 +63,7 @@ export interface StrutProviderProps {
 /** What an app is mounted under (§2.4): the client, the host and a
  *  react-query client. A host's own page wraps kit components in it with its
  *  own client. */
-export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, queryClient, children }: StrutProviderProps) {
+export function StrutProvider({ client, host, wallet, channels, visitor, account, camera, haptics, location, images, queryClient, children }: StrutProviderProps) {
   const qc = useMemo(() => queryClient ?? createKitQueryClient(), [queryClient]);
   const h = useMemo(() => host ?? createStaticHost(), [host]);
   return createElement(
@@ -82,7 +78,7 @@ export function StrutProvider({ client, host, wallet, channels, visitor, account
         createElement(
           ChannelsContext.Provider,
           { value: channels ?? NO_CHANNELS },
-          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(ImagesContext.Provider, { value: images ?? NO_IMAGES }, createElement(LiveVideoContext.Provider, { value: liveVideo ?? NO_LIVE_VIDEO }, createElement(QueryClientProvider, { client: qc }, children)))))))),
+          createElement(VisitorContext.Provider, { value: visitor ?? NO_VISITOR }, createElement(AccountContext.Provider, { value: account ?? NO_ACCOUNT }, createElement(CameraContext.Provider, { value: camera ?? NO_CAMERA }, createElement(HapticsContext.Provider, { value: haptics ?? NO_HAPTICS }, createElement(LocationContext.Provider, { value: location ?? NO_LOCATION }, createElement(ImagesContext.Provider, { value: images ?? NO_IMAGES }, createElement(QueryClientProvider, { client: qc }, children))))))),
         ),
       ),
     ),
@@ -146,7 +142,3 @@ export function useStrutImages(): ImageClient {
   return useContext(ImagesContext);
 }
 
-/** The live video client of the nearest `StrutProvider` — what `<HostLiveVideo />` is over. */
-export function useStrutLiveVideo(): LiveVideoClient {
-  return useContext(LiveVideoContext);
-}
