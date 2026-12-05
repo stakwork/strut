@@ -1485,8 +1485,9 @@ export interface UseKept {
    *  so far. One call may do all three: a page retaken is
    *  `{ remove: [old.path], add: [{ file, at }] }`. At most 10 files a call, 5
    *  MB an image, 15 MB together. Safe to send again when the answer was lost
-   *  on the way: bytes the task holds are not added twice. Answers the task
-   *  as it now stands. */
+   *  on the way: a file the task holds, by its name and bytes, is not added
+   *  twice — so send the SAME `File` again, and give each photo a name of
+   *  its own. Answers the task as it now stands. */
   save(lease: string, change: KeptChange): Promise<KeptSaved>;
   /** Hand it in, once: the saved files, and the saved answer (or `answer`,
    *  given now) in the task type's answer schema. Its workflow gets every

@@ -454,15 +454,16 @@ export interface Lease {
 export const KEPT_UNTIL = 8_640_000_000_000_000;
 
 /** One file of a kept lease: what an answer's file records, and `sha`, the
- *  start of its bytes' SHA-256, by which the same bytes sent again (a save
- *  retried) are known. */
+ *  start of its bytes' SHA-256: a file of the same `name` and `sha` is the
+ *  same file sent again (a save retried). The same bytes under another name
+ *  are another file. */
 export type KeptFile = RunAttachment & { sha?: string };
 /** One file a kept lease is handed (`keep`): what was written, and where
  *  in the list it goes (0 first); left out, at the end. */
 export type KeptAdd = KeptFile & { at?: number };
 
 /** What `keep` did: the lease as it now stands, and of the files handed in
- *  the ones it did not list — bytes the lease already had (a retry), or
+ *  the ones it did not list — a file the lease already had (a retry), or
  *  everything when the list would pass `max` (`full`) — which the caller
  *  takes off the disk again. */
 export interface KeepResult {
@@ -872,8 +873,9 @@ export interface TaskStore {
    *  saved so far changes. `answer` replaces the saved answer (left out, it
    *  stays); `remove` takes those paths off the list; `add` puts files on
    *  it, each at its `at` or at the end, in the order given — but a file
-   *  whose bytes (`sha`) the list already has is not listed again (a retry
-   *  of a save that landed). Past `max` files nothing is written (`full`).
+   *  the list already has, by its name and bytes (`sha`), is not listed
+   *  again (a retry of a save that landed). Past `max` files nothing is
+   *  written (`full`).
    *  Undefined when the guard failed. */
   keep(o: { lease: string; worker: string; now: number; answer?: unknown; remove?: string[]; add?: KeptAdd[]; max: number }): Promise<KeepResult | undefined>;
   /** The worker's kept leases, in progress and handed in (never one let go
@@ -955,15 +957,17 @@ export function payMsatOf(t: Pick<TaskType, "paySats"> | undefined): number | un
 
 /** A kept lease's list after one `keep` (both stores' one rule): `remove`
  *  taken off, then each of `add` put at its `at` (the end without one) in
- *  the order given — but never bytes the list has (`sha`), which are
- *  `unlisted` with nothing listed twice. `full` when the list would pass
- *  `max`: nothing changes. */
+ *  the order given — but never a file the list has, by its name and its
+ *  bytes (`sha`), which is `unlisted` with nothing listed twice: the same
+ *  bytes under another name are another file, so a page retaken with a
+ *  photo that happens to match one already there is never lost. `full`
+ *  when the list would pass `max`: nothing changes. */
 export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly string[]; add?: readonly KeptAdd[]; max: number }): { files: KeptFile[]; unlisted: KeptFile[]; full?: true } {
   const gone = new Set(o.remove ?? []);
   const files = had.filter((f) => !gone.has(f.path));
   const unlisted: KeptFile[] = [];
   for (const { at, ...f } of o.add ?? []) {
-    if (f.sha !== undefined && files.some((x) => x.sha === f.sha)) {
+    if (f.sha !== undefined && files.some((x) => x.sha === f.sha && x.name === f.name)) {
       unlisted.push(f);
       continue;
     }

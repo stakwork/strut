@@ -987,8 +987,9 @@ export interface TasksCapability {
    *  (any JSON object: the schema is held to at `submit`), `remove` takes
    *  files off by path, `add` puts files on — `[{ name, mediaType?, data,
    *  at? }]`, the chat's shape and caps for one call, each at `at` (0 first)
-   *  or at the end; bytes the task already holds are not added twice, so a
-   *  save sent again does nothing. Answers the task as it now stands. */
+   *  or at the end; a file the task already holds, by its name and bytes,
+   *  is not added twice, so a save sent again does nothing. Answers the
+   *  task as it now stands. */
   save(actor: string, o: { lease: string; answer?: unknown; add?: unknown; remove?: unknown; app?: string }): Promise<{ ok: true } & KeptSaved>;
   /** The tasks the worker may pick from: every open task they could take
    *  (whatever they hold now) of the types `app` draws that are saved
@@ -2218,8 +2219,9 @@ export function createTasks(deps: TasksDeps): TasksService {
   };
   /** One save to kept lease `l` (`save`, and `submit`'s last files): the
    *  files written to its task's run, then the lease changed in one guarded
-   *  write. Bytes it already holds are not written again; a file that then
-   *  was not listed, and each one removed, is taken off the disk. */
+   *  write. A file it already holds (the same name and bytes) is not
+   *  written again; a file that then was not listed, and each one removed,
+   *  is taken off the disk. */
   const keepFiles = async (
     s: TaskStores,
     w: WorkerRecord,
@@ -2229,8 +2231,13 @@ export function createTasks(deps: TasksDeps): TasksService {
   ): Promise<KeptSaved> => {
     const had = l.attachments ?? [];
     const gone = new Set((o.remove ?? []).filter((p) => had.some((f) => f.path === p)));
-    const held = new Set(had.filter((f) => !gone.has(f.path)).map(shaOf));
-    const fresh = o.add.map((a, i) => ({ a, sha: shaOfBytes(a.bytes), at: o.at?.[i] })).filter((x, i, all) => !held.has(x.sha) && all.findIndex((y) => y.sha === x.sha) === i);
+    // The same file sent again is known by its name AND its bytes: the same
+    // bytes under another name are another file (two shots can match).
+    const same = (name: string, sha: string | undefined) => `${sha}\0${name}`;
+    const held = new Set(had.filter((f) => !gone.has(f.path)).map((f) => same(f.name, shaOf(f))));
+    const fresh = o.add
+      .map((a, i) => ({ a, sha: shaOfBytes(a.bytes), at: o.at?.[i] }))
+      .filter((x, i, all) => !held.has(same(x.a.name, x.sha)) && all.findIndex((y) => y.sha === x.sha && y.a.name === x.a.name) === i);
     const max = kind.attachments?.max ?? 0;
     const full = () => new TaskError("bad_answer", `task type ${l.type} takes at most ${max === 1 ? "one file" : `${max} files`} with an answer`);
     if (had.length - gone.size + fresh.length > max && fresh.length) throw full();
@@ -4061,8 +4068,8 @@ function adjustmentRuleOf(v: unknown): AdjustmentRule {
   throw new TaskError("bad_request", `an adjustment is { percent } (a whole number from 1 to 1000) or { sats } (above 0, at most ${PAY_SATS_MAX}, to the msat)`);
 }
 
-/** The start of a file's bytes' SHA-256: how a kept task knows bytes it
- *  already holds. */
+/** The start of a file's bytes' SHA-256: with its name, how a kept task
+ *  knows a file it already holds. */
 function shaOfBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex").slice(0, 32);
 }
