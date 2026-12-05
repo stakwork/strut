@@ -850,7 +850,8 @@ export function useGraphChanges(types: readonly string[] | undefined, opts: UseG
 // never from the page. Grant `task/next`, `task/submit`, `task/skip`,
 // `task/file` and `task/me` in app.yaml's `grants.steps` (`task/history` for
 // a list of what they did, `task/withdraw` to take their earnings out,
-// `task/list` for a list of tasks they pick from).
+// `task/list` for a list of tasks they pick from, `task/save` for a KEPT type's
+// task, saved to as they go: `useKept`).
 
 /** The worker's steps. */
 export const TASK_STEPS = {
@@ -862,6 +863,7 @@ export const TASK_STEPS = {
   history: "task/history",
   withdraw: "task/withdraw",
   list: "task/list",
+  save: "task/save",
 } as const;
 
 /** The token a worker's invite link opened the app with (its tool input's
@@ -878,6 +880,8 @@ const WORKER_QUERY_KEY = ["strut", "task", "me"] as const;
 const HISTORY_QUERY_KEY = ["strut", "task", "history"] as const;
 /** `useOpenTasks()`'s: read again with it. */
 const OPEN_QUERY_KEY = ["strut", "task", "list"] as const;
+/** `useKeptTask()`'s, by lease: what a save answers is written to it. */
+const KEPT_QUERY_KEY = ["strut", "task", "kept"] as const;
 
 /** How long `useTask` holds one `task/next`: the server's most. */
 export const TASK_WAIT_S = 25;
@@ -919,6 +923,24 @@ export interface WorkerTask {
   /** True when this task is an unpaid, repeatable practice test. Never set
    *  for hidden check tests or real tasks. */
   practice?: true;
+  /** A KEPT type's task (`useKept`): no time limit (`expires` is the end of
+   *  time: draw no countdown), saved to as the viewer goes and handed in
+   *  once. */
+  kept?: true;
+  /** `file`: `payMsat` is for each file the answer carries (a page). */
+  payPer?: "file";
+  /** A kept task as it stands: the answer saved so far, its files in order. */
+  saved?: KeptSaved;
+  /** The handed-in task a kept one was started from: its fix. */
+  from?: string;
+}
+
+/** A kept task's saved state (`useKeptTask`, `useKept().save`): the answer
+ *  so far (absent with none), and its files in order — each read with
+ *  `useTaskFileUrl({ lease }, file.path)`. */
+export interface KeptSaved {
+  answer?: unknown;
+  files: TaskReplyFile[];
 }
 
 /** One task the viewer may pick (`task/list`, `useOpenTasks`). */
@@ -1055,6 +1077,11 @@ export interface WorkerType {
   /** There is work of it whenever they ask: their ask makes the task.
    *  Absent from a server before the dashboard. */
   standing?: boolean;
+  /** A KEPT type: its task stays open, with no time limit, and is saved to
+   *  as they go (`useKept`). */
+  keep?: true;
+  /** `file`: `payMsat` is for each file an answer carries (a page). */
+  payPer?: "file";
   /** How many of its tasks wait that they could take. Absent from a server
    *  before the dashboard. */
   waiting?: number;
@@ -1094,6 +1121,12 @@ export interface WorkerHistoryItem {
   /** Practice result (with expected answer & explain) or missed hidden check
    *  feedback (explain/note only, never expected). */
   feedback?: WorkerHistoryFeedback;
+  /** A KEPT task (`useKept`), in progress (`status: "open"`) or handed in:
+   *  how many files it holds and the first of them (its cover), the answer
+   *  saved so far or given, and the handed-in task it was started from
+   *  (`from`: this one is its fix). `files`, every file in order, only when
+   *  the task was asked for by its lease (`useKeptTask`). */
+  kept?: { count: number; first?: TaskReplyFile; answer?: unknown; from?: string; files?: TaskReplyFile[] };
 }
 
 /** One of the viewer's groups (`useTaskHistory({ groups: true })`): their
@@ -1320,7 +1353,8 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   // A lease that ran out is someone else's task: let it go and ask again
   // (a clock ahead of the server's just gets the same lease back).
   useEffect(() => {
-    if (!task) return;
+    // A kept task has no time limit (and a timer cannot hold its `expires`).
+    if (!task || task.kept) return;
     const timer = setTimeout(() => {
       if (taskRef.current?.lease === task.lease) drop();
     }, Math.max(0, task.expires - Date.now()) + 1_000);
@@ -1410,20 +1444,158 @@ export function useOpenTasks(
  *  workflow replied (`reply`), the group it put the task in (`group`) and
  *  staff's verdict (`review`, a rejection's `why` is what to fix). With
  *  `group`, every answer of theirs in that group instead; with `groups`,
- *  also their groups and each one's verdicts. Grant `task/history`. An answer or a skip in
+ *  also their groups and each one's verdicts; with `kept`, their kept tasks
+ *  instead, in progress and handed in (`useKept` reads it for one type). Grant `task/history`. An answer or a skip in
  *  `useTask` reads it again; `refetchInterval` (ms) reads it again while the
  *  page is shown, to wait for a reply after an answer. */
 export function useTaskHistory(
-  opts: { enabled?: boolean; all?: boolean; group?: string; groups?: boolean; refetchInterval?: number | false } = {},
+  opts: { enabled?: boolean; all?: boolean; group?: string; groups?: boolean; kept?: boolean; refetchInterval?: number | false } = {},
 ): UseQueryResult<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }> {
   const client = useStrutClient();
-  const input = { ...(opts.all ? { all: true } : {}), ...(opts.group ? { group: opts.group } : {}), ...(opts.groups ? { groups: true } : {}) };
+  const input = { ...(opts.all ? { all: true } : {}), ...(opts.group ? { group: opts.group } : {}), ...(opts.groups ? { groups: true } : {}), ...(opts.kept ? { kept: true } : {}) };
   return useQuery({
     // Under the history's key, so an answer's refresh reaches every read of it.
     queryKey: Object.keys(input).length ? [...HISTORY_QUERY_KEY, input] : HISTORY_QUERY_KEY,
     queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(TASK_STEPS.history, input),
     enabled: opts.enabled ?? true,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
+  });
+}
+
+export interface UseKept {
+  /** The viewer's kept tasks of the type, newest first: in progress
+   *  (`status: "open"`) and handed in (`submitted`), each with `kept` — how
+   *  many files, the first of them, the answer — and, once handed in, what it
+   *  earned (`earned`, `pending`), the workflow's `reply` and the verdict
+   *  (`review`: a `rejected` one was sent back, its `why` what to fix). One
+   *  whose fix was started (another item's `kept.from` names it) is the fix's
+   *  to show. */
+  items: WorkerHistoryItem[];
+  /** True until the list was read once. */
+  loading: boolean;
+  error: Error | null;
+  /** Start one — or get back the one opened and left empty, so calling it
+   *  twice makes one. `from`, the lease of a handed-in task that was sent
+   *  back, starts its fix: a new task holding its answer and files (the fix
+   *  already started comes back). Holding other tasks never stands in the way. */
+  start(opts?: { from?: string }): Promise<WorkerTask>;
+  /** Save to one as the viewer goes: `add` files (a photo from
+   *  `useCamera().capture()`; `{ file, at }` puts it at that place, 0 first,
+   *  else it goes last), `remove` files by `path`, `answer` what is filled in
+   *  so far. One call may do all three: a page retaken is
+   *  `{ remove: [old.path], add: [{ file, at }] }`. At most 10 files a call, 5
+   *  MB an image, 15 MB together. Safe to send again when the answer was lost
+   *  on the way: bytes the task holds are not added twice. Answers the task
+   *  as it now stands. */
+  save(lease: string, change: KeptChange): Promise<KeptSaved>;
+  /** Hand it in, once: the saved files, and the saved answer (or `answer`,
+   *  given now) in the task type's answer schema. Its workflow gets every
+   *  file in order. */
+  submit(lease: string, answer?: unknown): Promise<void>;
+  /** Let one in progress go: it is deleted, with its files. */
+  discard(lease: string): Promise<void>;
+  /** Read the list again. */
+  refetch(): void;
+}
+
+/** One save to a kept task (`useKept().save`). */
+export interface KeptChange {
+  answer?: Record<string, unknown>;
+  add?: ReadonlyArray<File | { file: File; at?: number }>;
+  remove?: readonly string[];
+}
+
+/**
+ * The viewer's KEPT tasks of `type` (a task type saved `keep: true`): work
+ * done over hours or days — a document scanned a page at a time. A kept task
+ * has no time limit and the viewer holds any number of them, beside any
+ * other task: `start()` one, `save()` to it as they go (each save is on the
+ * server at once, so they can leave and come back on any device), read it
+ * with `useKeptTask(lease)`, and `submit()` it once. Grant `task/next`,
+ * `task/save`, `task/submit`, `task/skip`, `task/file` and `task/history`.
+ * A save is shown on the list with no second read; starting, handing in and
+ * letting go read it again, and a hand-in `useWorker()` too;
+ * `refetchInterval` (ms) reads it again while the page is shown, to wait for
+ * a verdict.
+ */
+export function useKept(type: string, opts: { enabled?: boolean; refetchInterval?: number | false } = {}): UseKept {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  const invite = useInvite();
+  const list = useTaskHistory({ kept: true, ...(opts.enabled === undefined ? {} : { enabled: opts.enabled }), ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}) });
+  const items = useMemo(() => (list.data?.items ?? []).filter((i) => i.type === type && i.kept), [list.data, type]);
+  const changed = useCallback(() => void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY }), [qc]);
+  const start = useCallback(
+    async (o: { from?: string } = {}): Promise<WorkerTask> => {
+      const got = await client.run<WorkerTask | { none: true }>(TASK_STEPS.next, compact({ type, from: o.from, invite }));
+      if ("none" in got) throw new Error(`type_disabled: no task of ${type} can be started now`);
+      if (got.saved) qc.setQueryData<KeptSaved>([...KEPT_QUERY_KEY, got.lease], got.saved);
+      changed();
+      return got;
+    },
+    [client, qc, type, invite, changed],
+  );
+  const save = useCallback(
+    async (lease: string, change: KeptChange): Promise<KeptSaved> => {
+      const add = change.add?.length
+        ? await Promise.all(change.add.map(async (x) => ("file" in x ? { ...(await fileData(x.file)), ...(x.at === undefined ? {} : { at: x.at }) } : fileData(x))))
+        : undefined;
+      const r = await client.run<{ ok: true } & KeptSaved>(TASK_STEPS.save, compact({ lease, answer: change.answer, add, remove: change.remove?.length ? [...change.remove] : undefined }));
+      const saved: KeptSaved = { ...(r.answer !== undefined ? { answer: r.answer } : {}), files: r.files };
+      qc.setQueryData<KeptSaved>([...KEPT_QUERY_KEY, lease], saved);
+      // The list shows it too, with no read of its own: a page a second
+      // is a save a second, never two calls.
+      qc.setQueriesData<{ items: WorkerHistoryItem[] }>({ queryKey: HISTORY_QUERY_KEY }, (was) =>
+        was?.items.some((i) => i.lease === lease && i.kept)
+          ? {
+              ...was,
+              items: was.items.map((i) => {
+                if (i.lease !== lease || !i.kept) return i;
+                const { first: _first, answer: _answer, ...rest } = i.kept;
+                return { ...i, kept: { ...rest, count: saved.files.length, ...(saved.files[0] ? { first: saved.files[0] } : {}), ...(saved.answer !== undefined ? { answer: saved.answer } : {}), ...(rest.files ? { files: saved.files } : {}) } };
+              }),
+            }
+          : was,
+      );
+      return saved;
+    },
+    [client, qc],
+  );
+  const submit = useCallback(
+    async (lease: string, answer?: unknown): Promise<void> => {
+      await client.run(TASK_STEPS.submit, compact({ lease, answer }));
+      changed();
+      void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
+    },
+    [client, qc, changed],
+  );
+  const discard = useCallback(
+    async (lease: string): Promise<void> => {
+      await client.run(TASK_STEPS.skip, { lease });
+      qc.removeQueries({ queryKey: [...KEPT_QUERY_KEY, lease] });
+      changed();
+    },
+    [client, qc, changed],
+  );
+  return { items, loading: list.isLoading, error: (list.error as Error | null) ?? null, start, save, submit, discard, refetch: changed };
+}
+
+/** One KEPT task with every file (`task/history { lease }`): `{ answer?,
+ *  files }`, the files in order, for the viewer's own task in progress or
+ *  handed in — draw each with `useTaskFileUrl({ lease }, file.path)`. What
+ *  `useKept().save` answers is written here, so the page shows a new file
+ *  with no second read. Nothing is read without a lease. */
+export function useKeptTask(lease: string | null | undefined, opts: { enabled?: boolean } = {}): UseQueryResult<KeptSaved> {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: [...KEPT_QUERY_KEY, lease ?? ""],
+    queryFn: async (): Promise<KeptSaved> => {
+      const r = await client.run<{ items: WorkerHistoryItem[] }>(TASK_STEPS.history, { lease });
+      const kept = r.items[0]?.kept;
+      if (!kept) throw new Error("no_lease: no kept task of yours has this lease");
+      return { ...(kept.answer !== undefined ? { answer: kept.answer } : {}), files: kept.files ?? [] };
+    },
+    enabled: (opts.enabled ?? true) && !!lease,
   });
 }
 

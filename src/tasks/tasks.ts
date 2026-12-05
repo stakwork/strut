@@ -75,10 +75,19 @@
  * more worker (`more`, up to `max`), or is `disputed`, which fails the step.
  * `onAgreed` hears each decision; nothing is taken back on disagreement.
  *
+ * KEPT TASKS (docs/tasks.md "Kept tasks"): a standing type saved `keep` is
+ * work a person does over days — a document scanned a page at a time. Its
+ * task has no timer and is not the one task in the worker's hand: a worker
+ * holds any number of them beside whatever else they hold, SAVES an answer
+ * and files to each as they go (`save`), reads them back, and hands it in
+ * once (`submit`) — one task, one run, every file in order. An answer that
+ * was sent back is fixed in a new task started from it (`next`'s `from`),
+ * its files copied; a handed-in answer never changes.
+ *
  * Nothing is made until something is asked of it: no file on a strut that
  * never runs a `human` step, and a staff READ on such a strut answers empty.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { runLineage, type RunControl } from "../run-control.js";
 import type { TaskDb } from "./db.js";
@@ -139,11 +148,12 @@ import {
   type TestRecord,
   type TestRules,
   type LimitRule,
+  type KeptFile,
 } from "./task-store.js";
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
-import { answerAttachments, attachmentRuleOf, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
+import { answerAttachments, attachmentRuleOf, keptAttachments, KEPT_FILES_MAX, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
 import { levelOf, type Level } from "./levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
 import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant, type WorkerRecord, type WorkerStatus, type WorkerStore } from "./worker-store.js";
@@ -455,6 +465,15 @@ export interface TaskTypeInput {
    *  account is open here, which pays for its tasks. Left out, it keeps
    *  what the type had, as `starter` does; null: the house's. */
   owner?: string | null;
+  /** A KEPT type (`TaskType.keep`): a worker keeps its task open and fills
+   *  it in over time. Only with `standing`; never with `tests`, `copies`,
+   *  `check` or `pick`. Left out, it keeps what the type had, as `starter`
+   *  does. */
+  keep?: boolean;
+  /** What `paySats` is for (`TaskType.payPer`): `"file"`, each file of the
+   *  answer, on a kept type that takes files; `"answer"` or null, the
+   *  answer. Left out, it keeps what the type had. */
+  payPer?: "file" | "answer" | null;
 }
 
 /** An owner as staff read it: its account, and the task types it owns. */
@@ -537,6 +556,22 @@ export interface WorkerTask {
   /** True when this task is an unpaid, repeatable practice test. Never set
    *  for hidden check tests or real tasks. */
   practice?: true;
+  /** A KEPT type's task (`TaskType.keep`): no timer (`expires` is the end
+   *  of time), saved to as they go (`save`) and handed in once. */
+  kept?: true;
+  /** `file`: `payMsat` is for each file the answer carries (`TaskType.payPer`). */
+  payPer?: "file";
+  /** A kept task as it stands: the answer saved so far, and its files in order. */
+  saved?: KeptSaved;
+  /** The handed-in lease a kept task was started from (`next`'s `from`). */
+  from?: string;
+}
+
+/** A kept task's saved state: the answer so far (absent with none), and its
+ *  files in order. */
+export interface KeptSaved {
+  answer?: unknown;
+  files: RunAttachment[];
 }
 
 /** One task a worker may pick (`task/list`): what it asks, as `task/next`
@@ -635,6 +670,10 @@ export interface WorkerTypeView {
   /** Given with every invite (`TaskType.starter`): the first-time run. */
   starter?: true;
   standing: boolean;
+  /** A kept type (`TaskType.keep`): its task stays open and is saved to. */
+  keep?: true;
+  /** `file`: `payMsat` is for each file an answer carries. */
+  payPer?: "file";
   waiting: number;
 }
 
@@ -668,6 +707,12 @@ export interface WorkerHistoryItem {
    *  gave it; `byRun` when the task's own run gave it (`task/reply`'s
    *  `verdict`), whose reply is then what it told the worker. */
   review?: { verdict: Verdict; why?: string; at: number; byRun?: true };
+  /** A KEPT task (`TaskType.keep`), in progress (`status: "open"`) or handed
+   *  in: how many files it holds and the first of them, the answer saved so
+   *  far or given, the handed-in lease it was started from — and, asked for
+   *  by its `lease`, every file in order. Its files are read through
+   *  `task/file` with this lease. */
+  kept?: { count: number; first?: RunAttachment; answer?: unknown; from?: string; files?: RunAttachment[] };
 }
 
 /** An answer's earning as staff read it (§8.1): booked in the ledger. */
@@ -859,6 +904,8 @@ export interface WorkerActivity {
 
 /** How many of a worker's leases `recent` lists. */
 export const RECENT_LEASES = 50;
+/** The most kept tasks `history { kept }` lists, newest first. */
+export const KEPT_LIST_MAX = 200;
 /** The most tasks `task/list` answers. */
 export const OPEN_TASKS_MAX = 100;
 
@@ -929,8 +976,20 @@ export interface TasksCapability {
    *  `task`: the one task they picked from `openFor`, of a type saved `pick` —
    *  leased to them under every check above, or `{ none: true }` at once
    *  when it is no longer theirs to take (answered, taken, gone); holding
-   *  another task is `lease_held`. */
-  next(actor: string, o?: { type?: string; app?: string; wait?: number; invite?: string; address?: string; practice?: boolean; task?: string }): Promise<WorkerTask | { none: true }>;
+   *  another task is `lease_held`.
+   *  A KEPT type (`TaskType.keep`), named by `type`: a new task of it,
+   *  whatever they hold — or the one they opened and put nothing in yet, so
+   *  a page that asks twice makes one. `from`: a kept lease of theirs that
+   *  was handed in and sent back — a new task with its answer and copies of
+   *  its files (the one already started from it, while that is open). */
+  next(actor: string, o?: { type?: string; app?: string; wait?: number; invite?: string; address?: string; practice?: boolean; task?: string; from?: string }): Promise<WorkerTask | { none: true }>;
+  /** A KEPT task saved as the worker goes: `answer` replaces what was saved
+   *  (any JSON object: the schema is held to at `submit`), `remove` takes
+   *  files off by path, `add` puts files on — `[{ name, mediaType?, data,
+   *  at? }]`, the chat's shape and caps for one call, each at `at` (0 first)
+   *  or at the end; bytes the task already holds are not added twice, so a
+   *  save sent again does nothing. Answers the task as it now stands. */
+  save(actor: string, o: { lease: string; answer?: unknown; add?: unknown; remove?: unknown; app?: string }): Promise<{ ok: true } & KeptSaved>;
   /** The tasks the worker may pick from: every open task they could take
    *  (whatever they hold now) of the types `app` draws that are saved
    *  `pick` — or of the one `type` — in the order `next` hands them out, at
@@ -964,8 +1023,11 @@ export interface TasksCapability {
    *  `apps`' types, when given), newest first, at most `RECENT_LEASES`:
    *  their dashboard's history. With `group`, every answer of theirs in
    *  that group instead (at most `TASK_LIST_MAX`); with `groups`, also
-   *  their groups (`TaskGroup`, their own answers counted, no `workers`). */
-  history(actor: string, o?: { app?: string; apps?: string[]; group?: string; groups?: boolean }): Promise<{ items: WorkerHistoryItem[]; groups?: TaskGroup[] }>;
+   *  their groups (`TaskGroup`, their own answers counted, no `workers`).
+   *  With `kept`, their kept tasks instead, in progress and handed in (at
+   *  most `KEPT_LIST_MAX`); with `lease`, that one task of theirs, a kept
+   *  one with every file. */
+  history(actor: string, o?: { app?: string; apps?: string[]; group?: string; groups?: boolean; kept?: boolean; lease?: string }): Promise<{ items: WorkerHistoryItem[]; groups?: TaskGroup[] }>;
   /** A worker's page moves one of their own groups (`type`, `group` where
    *  they have ≥1 submitted lease, drawn by `app`) between `open` and
    *  `submitted` (never to or from `done`: `group_done`). Answers the
@@ -1127,6 +1189,8 @@ export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "s
   openFor?: TasksCapability["openFor"];
   /** Strut's own store's; a host's may have none (`task/group-submit` refuses). */
   groupSubmit?: TasksCapability["groupSubmit"];
+  /** Strut's own store's; a host's may have none (`task/save` refuses). */
+  save?: TasksCapability["save"];
 };
 
 /** What the shared services bag carries (§9.2): the `human` step's call,
@@ -1228,6 +1292,14 @@ export interface TasksDeps {
   /** §5.6.3: an answer's files written into the task's run's artifacts
    *  (`saveAnswerAttachments`). Left out: no answer carries files here. */
   saveAttachments?(task: TaskRecord, files: Attachment[]): Promise<RunAttachment[]>;
+  /** A kept task's files taken off the disk again: ones the worker removed,
+   *  ones written and then not listed, a task let go of. Never waited on
+   *  for an answer; a failure is logged. Left out: they stay where they are. */
+  removeAttachments?(task: TaskRecord, paths: string[]): Promise<void>;
+  /** A kept task started from another (`next`'s `from`): `files` of `from`
+   *  copied into `to`'s run, in order, as `saveAttachments` records them.
+   *  Throws when one is no longer there. Left out: none starts from another. */
+  copyAttachments?(from: TaskRecord, to: Pick<TaskRecord, "id" | "runId">, files: RunAttachment[]): Promise<RunAttachment[]>;
   /** §7.4: why a step may not grade (not sealed, not here), else
    *  undefined. Asked when a type or test is saved and at each grading.
    *  Left out: only `equal` grades. */
@@ -1397,7 +1469,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
   };
   /** One try at a task: the lease, or the types the worker may take now. */
-  const attempt = async (actor: string, ask: { type?: string; app?: string; invite?: string; address?: string; practice?: boolean; task?: string }): Promise<{ got?: WorkerTask; types: string[] }> => {
+  const attempt = async (actor: string, ask: { type?: string; app?: string; invite?: string; address?: string; practice?: boolean; task?: string; from?: string }): Promise<{ got?: WorkerTask; types: string[] }> => {
     const seen = await worker(actor, ask.address);
     const s = seen.s;
     if (seen.w.status === "suspended" || seen.w.status === "banned") mayWork(seen.w);
@@ -1410,7 +1482,12 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (ask.task !== undefined && (!picked || !kinds.get(picked.type)?.pick || (ask.type !== undefined && ask.type !== picked.type))) {
       throw new TaskError("unknown_task", `no task ${ask.task} to pick here: a worker picks only a task of a type saved pick`);
     }
-    const o = picked ? { ...ask, type: picked.type } : ask;
+    // A kept task started from one they handed in: of that lease's type.
+    const from = ask.from === undefined ? undefined : typeof ask.from === "string" && ask.from ? await s.tasks.lease(ask.from) : undefined;
+    if (ask.from !== undefined && (!from || from.worker !== actor || !from.kept || from.status !== "submitted" || picked || (ask.type !== undefined && ask.type !== from.type))) {
+      throw new TaskError("no_lease", "from is a kept task of yours that you handed in");
+    }
+    const o = picked ? { ...ask, type: picked.type } : from ? { ...ask, type: from.type } : ask;
     // Ruling 9: the open types this ask reaches, never held, are entered now.
     const reach = [...kinds.values()].filter((k) => (o.app === undefined || k.app === o.app) && (o.type === undefined || k.name === o.type));
     const { w, closed } = await enter(s, invited, reach);
@@ -1427,6 +1504,15 @@ export function createTasks(deps: TasksDeps): TasksService {
       return kind && kind.enabled && (o.type === undefined || name === o.type) && (o.app === undefined || kind.app === o.app);
     });
     const at = now();
+    // A kept type, asked for by name: a task of it beside whatever they
+    // hold. An ask for "the next of anything" never makes one.
+    const keep = o.type === undefined ? undefined : kinds.get(o.type);
+    if (keep?.keep) {
+      if (!types.includes(keep.name)) return { types };
+      const got = await startKept(s, actor, keep, from, at);
+      return got ? { got: await workerTask(s, got), types } : { types };
+    }
+    if (from) throw new TaskError("bad_request", `task type ${from.type} is no longer kept: nothing starts from a task of it`);
     const live = await s.tasks.heldBy(actor, at);
     if (live) {
       if (picked ? live.task === picked.id : types.includes(live.type)) return { got: await workerTask(s, live), types };
@@ -1486,7 +1572,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       // type's rate, as for any task.
       for (const name of openFree) {
         const kind = kinds.get(name)!;
-        if (!kind.standing) continue;
+        // A kept type's task is started on purpose, by the type's name.
+        if (!kind.standing || kind.keep) continue;
         if (kind.tests) {
           const answered = rows.get(kind.name)?.real ?? 0;
           if (random() < (answered < kind.tests.newTasks ? kind.tests.newRate : kind.tests.rate)) {
@@ -1698,7 +1785,17 @@ export function createTasks(deps: TasksDeps): TasksService {
       ...(l.payMsat && kind?.payOn === "ok" ? { payOn: "ok" as const } : {}),
       ...(kind?.attachments ? { attachments: kind.attachments } : {}),
       ...(test?.kind === "practice" ? { practice: true as const } : {}),
+      ...(l.kept ? { kept: true as const, saved: savedOf(l) } : {}),
+      ...(l.kept && l.payMsat && kind?.payPer === "file" ? { payPer: "file" as const } : {}),
+      ...(l.from !== undefined ? { from: l.from } : {}),
     };
+  };
+  /** A kept lease's saved state, as its worker reads it. */
+  const savedOf = (l: Lease): KeptSaved => ({ ...(l.answer !== undefined ? { answer: l.answer } : {}), files: l.attachments ?? [] });
+  /** Files taken off the disk, never waited on for an answer. */
+  const unlink = (t: TaskRecord | undefined, paths: string[]) => {
+    if (!t || !paths.length || !deps.removeAttachments) return;
+    void deps.removeAttachments(t, paths).catch((err) => console.warn(`[tasks] task ${t.id}: removing ${paths.length} file(s) failed:`, err instanceof Error ? err.message : err));
   };
 
   const views = async (s: TaskStores, tasks: TaskRecord[]): Promise<TaskView[]> => {
@@ -1984,7 +2081,7 @@ export function createTasks(deps: TasksDeps): TasksService {
   /** §5.7: a pick-up of standing type `kind` for `actor` — the task and
    *  their lease, one write — or undefined (they hold one, or its workflow
    *  cannot be one now: logged once). */
-  const pickUp = async (s: TaskStores, actor: string, kind: TaskType, at: number): Promise<Lease | undefined> => {
+  const pickUp = async (s: TaskStores, actor: string, kind: TaskType, at: number, kept?: { from?: { lease: Lease; task: TaskRecord } }): Promise<Lease | undefined> => {
     if (!kind.standing || !deps.standing) return undefined;
     let made: StandingTask | { problem: string };
     try {
@@ -2001,7 +2098,48 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
     pickUpFailing.delete(kind.name);
     const runId = deps.runId?.() ?? generateRunId();
-    return s.tasks.takeStanding({ worker: actor, type: kind.name, lease: randomId(), task: randomId(), workflow: kind.standing.workflow, runId, path: made.path, show: made.show, now: at });
+    const base = { worker: actor, type: kind.name, lease: randomId(), task: randomId(), workflow: kind.standing.workflow, runId, path: made.path, show: made.show, now: at };
+    if (!kept) return s.tasks.takeStanding(base);
+    // Started from a handed-in one: its files copied into the new task's
+    // run first, so the lease is made holding them.
+    const from = kept.from;
+    const had = from?.lease.attachments ?? [];
+    let files: RunAttachment[] = [];
+    if (had.length) {
+      if (!deps.copyAttachments) throw new TaskError("bad_request", "this server keeps no files from workers");
+      try {
+        files = (await deps.copyAttachments(from!.task, { id: base.task, runId }, had)).map((f, i) => ({ ...f, ...(shaOf(had[i]) ? { sha: shaOf(had[i]) } : {}) }));
+      } catch (err) {
+        throw new TaskError("no_file", `its files are no longer here to start from: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const answer = from ? from.task.answer : undefined;
+    const got = await s.tasks.takeStanding({ ...base, kept: true, ...(from ? { from: from.lease.id } : {}), ...(answer !== undefined && answer !== null ? { answer } : {}), ...(files.length ? { attachments: files } : {}) });
+    if (!got) unlink({ id: base.task, runId } as TaskRecord, files.map((f) => f.path));
+    return got;
+  };
+  /** §"Kept tasks": a task of kept type `kind` for `actor` — the fix of
+   *  `from`, a lease of theirs that was sent back (the one already started
+   *  from it, while that is open); else the one they opened and put nothing
+   *  in, else a new one. Its limits hold as for any task handed out. */
+  const startKept = async (s: TaskStores, actor: string, kind: TaskType, from: Lease | undefined, at: number): Promise<Lease | undefined> => {
+    let source: { lease: Lease; task: TaskRecord } | undefined;
+    if (from) {
+      const fix = await s.tasks.keptFrom(from.id);
+      if (fix?.status === "open") return fix;
+      if (fix) throw new TaskError("lease_closed", "you already handed in a fix of this one");
+      const verdict = (await s.tasks.reviewsOf([from.task])).find((r) => r.worker === actor)?.verdict;
+      if (verdict !== "rejected") throw new TaskError("bad_request", "only an answer that was sent back is started again");
+      const task = await s.tasks.task(from.task);
+      if (!task) throw new TaskError("task_closed", "this task was removed");
+      source = { lease: from, task };
+    } else {
+      const [empty] = await s.tasks.keptBy(actor, { types: [kind.name], limit: 1, empty: true });
+      if (empty) return empty;
+    }
+    const limited = await limitsReached(s, actor, [kind], at);
+    if (limited.size) throw new TaskError("limit_reached", [...limited.values()][0]!);
+    return pickUp(s, actor, kind, at, source ? { from: source } : {});
   };
   /** Standing tasks whose launch is in flight, and those whose launch
    *  failed (logged once each). */
@@ -2070,6 +2208,47 @@ export function createTasks(deps: TasksDeps): TasksService {
     const row = { type: g.type, group: g.group, status: o.status, ...(o.why ? { why: o.why } : {}), ...(o.by !== undefined ? { by: o.by } : {}), at: now() };
     const id = await s.tasks.setGroupStatus({ ...row, ...(o.status === "submitted" && !hook ? { launchedAt: row.at } : {}) });
     if (hook) await launchGroupSubmit(s, { ...row, id });
+  };
+
+  /** A kept lease on its worker's list: what it holds, and with `all` every file. */
+  const keptView = (l: Lease, t: TaskRecord | undefined, all: boolean): NonNullable<WorkerHistoryItem["kept"]> => {
+    const files = l.attachments ?? [];
+    const answer = l.status === "open" ? l.answer : t?.answer;
+    return { count: files.length, ...(files[0] ? { first: files[0] } : {}), ...(answer !== undefined && answer !== null ? { answer } : {}), ...(l.from !== undefined ? { from: l.from } : {}), ...(all ? { files } : {}) };
+  };
+  /** One save to kept lease `l` (`save`, and `submit`'s last files): the
+   *  files written to its task's run, then the lease changed in one guarded
+   *  write. Bytes it already holds are not written again; a file that then
+   *  was not listed, and each one removed, is taken off the disk. */
+  const keepFiles = async (
+    s: TaskStores,
+    w: WorkerRecord,
+    l: Lease,
+    kind: TaskType,
+    o: { answer?: unknown; remove?: string[]; add: Attachment[]; at?: Array<number | undefined> },
+  ): Promise<KeptSaved> => {
+    const had = l.attachments ?? [];
+    const gone = new Set((o.remove ?? []).filter((p) => had.some((f) => f.path === p)));
+    const held = new Set(had.filter((f) => !gone.has(f.path)).map(shaOf));
+    const fresh = o.add.map((a, i) => ({ a, sha: shaOfBytes(a.bytes), at: o.at?.[i] })).filter((x, i, all) => !held.has(x.sha) && all.findIndex((y) => y.sha === x.sha) === i);
+    const max = kind.attachments?.max ?? 0;
+    const full = () => new TaskError("bad_answer", `task type ${l.type} takes at most ${max === 1 ? "one file" : `${max} files`} with an answer`);
+    if (had.length - gone.size + fresh.length > max && fresh.length) throw full();
+    const t = (await s.tasks.task(l.task))!;
+    let written: RunAttachment[] = [];
+    if (fresh.length) {
+      if (!deps.saveAttachments) throw new TaskError("bad_request", "this server keeps no files from workers");
+      written = await deps.saveAttachments(t, fresh.map((x) => x.a));
+    }
+    const add = written.map((f, i) => ({ ...f, sha: fresh[i]!.sha, ...(fresh[i]!.at !== undefined ? { at: fresh[i]!.at } : {}) }));
+    const r = await s.tasks.keep({ lease: l.id, worker: w.actor, now: now(), ...(o.answer !== undefined ? { answer: o.answer } : {}), remove: [...gone], add, max: Math.max(max, had.length) });
+    if (!r) {
+      unlink(t, written.map((f) => f.path));
+      return whyNot(s, w, l.id);
+    }
+    unlink(t, [...r.unlisted.map((f) => f.path), ...(r.full ? [] : [...gone])]);
+    if (r.full) throw full();
+    return savedOf(r.lease);
   };
 
   const capability: TasksCapability = {
@@ -2281,7 +2460,9 @@ export function createTasks(deps: TasksDeps): TasksService {
       const kind = await s.tasks.type(l.type);
       if (!kind) throw new TaskError("unknown_type", `task type ${l.type} is gone`);
       await appOk(s, l, o.app, kind);
-      const problem = answerProblem(kind.answer, o.answer);
+      // A kept task's answer is the one given now, else the one saved.
+      const answer = l.kept && o.answer === undefined ? l.answer : o.answer;
+      const problem = answerProblem(kind.answer, answer);
       if (problem) throw new TaskError("bad_answer", problem);
       // §5.6: the files the type takes, checked before anything is written,
       // then saved BEFORE the task settles: a real task's in its run's
@@ -2289,16 +2470,24 @@ export function createTasks(deps: TasksDeps): TasksService {
       // id (isolated from real run directories) so step graders can see them.
       let files: Attachment[];
       try {
-        files = answerAttachments(l.type, kind.attachments, o.attachments);
+        files = l.kept ? keptAttachments(l.type, kind.attachments, o.attachments) : answerAttachments(l.type, kind.attachments, o.attachments);
       } catch (err) {
         throw new TaskError("bad_answer", err instanceof Error ? err.message : String(err));
+      }
+      // A kept task is handed in with the files saved to it — any sent now
+      // are saved first, as `save` would — and its rule counts them all.
+      if (l.kept) {
+        const held = files.length ? (await keepFiles(s, w, l, kind, { add: files })).files.length : (l.attachments?.length ?? 0);
+        const rule = kind.attachments;
+        if (rule && held < rule.min) throw new TaskError("bad_answer", `task type ${l.type} needs ${rule.min === 1 ? "a file" : `at least ${rule.min} files`} with each answer; this one has ${held}`);
+        files = [];
       }
       // §5.6.7 c: the type's check, on the answer and its files, before
       // anything is written — a test instance's too, which a page cannot
       // tell from a task. A fail refuses the answer: the task is still the
       // worker's, and nothing is saved or earned.
       const t = kind.check || files.length ? (await s.tasks.task(l.task))! : undefined;
-      if (kind.check) await checked(kind, kind.check, t!, o.answer, files);
+      if (kind.check) await checked(kind, kind.check, t!, answer, files);
       let attachments: RunAttachment[] | undefined;
       if (files.length) {
         if (t!.root === "test") {
@@ -2309,7 +2498,7 @@ export function createTasks(deps: TasksDeps): TasksService {
           attachments = await deps.saveAttachments(t!, files);
         }
       }
-      const r = await s.tasks.settle({ lease: l.id, worker: actor, answer: o.answer, ...(attachments ? { attachments } : {}), now: now(), decide: inlineDecider(kind) });
+      const r = await s.tasks.settle({ lease: l.id, worker: actor, answer, ...(attachments ? { attachments } : {}), ...(l.kept && kind.payPer === "file" ? { perFile: true } : {}), now: now(), decide: inlineDecider(kind) });
       if (!r) return whyNot(s, w, l.id);
       const settled = r.task;
       // The answer is accepted: what it earns is owed (§8.1), a test's as a
@@ -2380,10 +2569,42 @@ export function createTasks(deps: TasksDeps): TasksService {
         if (!k || !drawnBy(k, o)) throw new TaskError("wrong_app", `task type ${l.type} is drawn by an app you can't open here`);
       } else await appOk(s, l, o.app);
       const reason = o.reason === undefined ? undefined : text("reason", o.reason);
+      const kept = l.kept && l.attachments?.length ? await s.tasks.task(l.task) : undefined;
       if (!(await s.tasks.skip({ lease: l.id, worker: actor, ...(reason === undefined ? {} : { reason }), now: now() }))) return whyNot(s, w, l.id);
+      // A kept task let go of is gone, and its files with it.
+      if (kept) unlink(kept, l.attachments!.map((f) => f.path));
       // The task is open for someone else.
       wakeFor(l.type);
       return { ok: true };
+    },
+
+    async save(actor, o) {
+      count(actor);
+      const { s, w } = await worker(actor);
+      mayWork(w);
+      const l = await ownLease(s, w, o?.lease);
+      const kind = await s.tasks.type(l.type);
+      if (!kind) throw new TaskError("unknown_type", `task type ${l.type} is gone`);
+      await appOk(s, l, o.app, kind);
+      if (!l.kept) throw new TaskError("bad_request", `a task of ${l.type} is answered in one go (task/submit): only a kept type's task is saved as you go`);
+      if (o.answer !== undefined) {
+        const bytes = o.answer && typeof o.answer === "object" && !Array.isArray(o.answer) ? jsonBytes(o.answer) : undefined;
+        if (bytes === undefined || bytes > SHOW_MAX_BYTES) throw new TaskError("bad_answer", `answer is a JSON object of at most ${SHOW_MAX_BYTES} bytes: what is filled in so far`);
+      }
+      if (o.remove !== undefined && (!Array.isArray(o.remove) || o.remove.length > KEPT_FILES_MAX || o.remove.some((p) => typeof p !== "string" || !p))) {
+        throw new TaskError("bad_request", "remove is a list of the paths of files to take off");
+      }
+      let add: Attachment[];
+      try {
+        add = keptAttachments(l.type, kind.attachments, o.add);
+      } catch (err) {
+        throw new TaskError("bad_answer", err instanceof Error ? err.message : String(err));
+      }
+      const raw = Array.isArray(o.add) ? (o.add as Array<{ at?: unknown } | null>) : [];
+      const at = add.map((_, i) => raw[i]?.at);
+      if (at.some((n) => n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0))) throw new TaskError("bad_request", "at is where a file goes in the list: a whole number, 0 for first");
+      const saved = await keepFiles(s, w, l, kind, { ...(o.answer !== undefined ? { answer: o.answer } : {}), remove: (o.remove as string[] | undefined) ?? [], add, at: at as Array<number | undefined> });
+      return { ok: true, ...saved };
     },
 
     async file(actor, o) {
@@ -2396,6 +2617,18 @@ export function createTasks(deps: TasksDeps): TasksService {
       // shows it — and nothing else of the run.
       const answered = typeof o.lease === "string" && o.lease ? await s.tasks.lease(o.lease) : undefined;
       const replied = answered?.worker === w.actor && answered.status === "submitted" ? await s.tasks.task(answered.task) : undefined;
+      // A KEPT lease, in progress or handed in, reads the files its worker
+      // saved to it: their own, whatever their status now.
+      if (answered?.worker === w.actor && answered.kept && (answered.status === "open" || answered.status === "submitted") && answered.attachments?.some((f) => f.path === path)) {
+        if (o.all) {
+          const k = await s.tasks.type(answered.type);
+          if (!k || !drawnBy(k, o.apps ? { apps: o.apps } : {})) throw new TaskError("wrong_app", `task type ${answered.type} is drawn by an app you can't open here`);
+        } else await appOk(s, answered, o.app);
+        const t = replied ?? (await s.tasks.task(answered.task));
+        const f = t && deps.file ? await deps.file({ ...t, root: "run" }, path) : null;
+        if (!f) throw new TaskError("no_file", `${JSON.stringify(path)} is no longer there`);
+        return f;
+      }
       if (replied?.reply) {
         // Their own answered lease alone (checked above), so a call that lists
         // across apps (the dashboard) may read a reply of any app it lists:
@@ -2458,6 +2691,8 @@ export function createTasks(deps: TasksDeps): TasksService {
           ...(k.payOn === "ok" ? { payOn: "ok" as const } : {}),
           ...(k.starter ? { starter: true as const } : {}),
           standing: !!k.standing,
+          ...(k.keep ? { keep: true as const } : {}),
+          ...(k.payPer === "file" && k.paySats ? { payPer: "file" as const } : {}),
           waiting: 0,
         };
       };
@@ -2534,6 +2769,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     async history(actor, o = {}) {
       count(actor);
       if (o.group !== undefined && typeof o.group !== "string") throw new TaskError("bad_request", "group is a group's name");
+      if (o.lease !== undefined && (typeof o.lease !== "string" || !o.lease)) throw new TaskError("bad_request", "lease is one of your tasks' leases");
       const { s, w } = await worker(actor);
       const kinds = new Map((await s.tasks.types()).map((t) => [t.name, t]));
       // A type gone, or drawn by another app, is not this app's to show.
@@ -2545,10 +2781,17 @@ export function createTasks(deps: TasksDeps): TasksService {
       // in hand or handed in: a skip or a run-out did nothing and earned
       // nothing, so it is not theirs to read, nor to crowd the newest out.
       const grouped = o.group ? await s.tasks.list({ group: o.group, by: w.actor, test: false, limit: TASK_LIST_MAX }) : undefined;
+      // One task of theirs by its lease; else their kept tasks, in progress
+      // and handed in.
+      const one = o.lease === undefined ? undefined : await s.tasks.lease(o.lease);
+      const picked = o.lease === undefined ? undefined : one && one.worker === w.actor && (one.status === "open" || one.status === "submitted") ? [one] : [];
       const leases = (
-        grouped
+        picked ??
+        (grouped
           ? (await s.tasks.leasesOf(grouped.map((t) => t.id))).filter((l) => l.worker === w.actor && (l.status === "open" || l.status === "submitted")).sort((a, b) => b.taken - a.taken)
-          : await s.tasks.recentLeases(w.actor, RECENT_LEASES, { worked: true })
+          : o.kept
+            ? await s.tasks.keptBy(w.actor, { limit: KEPT_LIST_MAX })
+            : await s.tasks.recentLeases(w.actor, RECENT_LEASES, { worked: true }))
       ).filter((l) => mine(l.type));
       const byId = new Map((grouped ?? (await s.tasks.byIds([...new Set(leases.map((l) => l.task))]))).map((t) => [t.id, t]));
       const paid = leases.filter((l) => l.status === "submitted" && l.payMsat);
@@ -2627,6 +2870,7 @@ export function createTasks(deps: TasksDeps): TasksService {
             ...(t?.group !== undefined && l.status === "submitted" ? { group: t.group } : {}),
             ...(review ? { review } : {}),
             ...(feedback ? { feedback } : {}),
+            ...(l.kept ? { kept: keptView(l, t, o.lease !== undefined) } : {}),
           };
         }),
         ...(groups ? { groups } : {}),
@@ -2679,6 +2923,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (input.starter !== undefined && typeof input.starter !== "boolean") throw new TaskError("bad_request", "starter is true or false");
       if (input.retake !== undefined && typeof input.retake !== "boolean") throw new TaskError("bad_request", "retake is true or false");
       if (input.pick !== undefined && typeof input.pick !== "boolean") throw new TaskError("bad_request", "pick is true or false");
+      if (input.keep !== undefined && typeof input.keep !== "boolean") throw new TaskError("bad_request", "keep is true or false");
+      if (input.payPer !== undefined && input.payPer !== null && input.payPer !== "file" && input.payPer !== "answer") throw new TaskError("bad_request", 'payPer is "file" (each file of the answer earns paySats) or "answer"');
       const paySats = payOk(input.paySats);
       const payUnit = payUnitOk(input.payUnit);
       const holdHours = holdOk(input.holdHours);
@@ -2688,7 +2934,8 @@ export function createTasks(deps: TasksDeps): TasksService {
       const intro = introOk(input.intro);
       const tests = ruled(() => testRulesOf(input.tests, graderProblem));
       const copies = ruled(() => copiesRuleOf(input.copies, graderProblem));
-      const attachments = ruled(() => attachmentRuleOf(input.attachments));
+      // Held to the most a kept type takes; any other type's, below.
+      const attachments = ruled(() => attachmentRuleOf(input.attachments, KEPT_FILES_MAX));
       const standing = await standingRuleOf(name, input.standing);
       const round = await roundRuleOf(name, input.round);
       const onGroupSubmit = await onGroupSubmitRuleOf(name, input.onGroupSubmit);
@@ -2696,6 +2943,20 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (standing && round) throw new TaskError("bad_request", "a task type is standing (a worker's ask makes its task) or sent in rounds (a workflow makes one for each item), never both");
       const s = await stores();
       const existed = await s.tasks.type(name);
+      // What a save leaves out, it keeps (`starter`, `keep`, …).
+      const keep = input.keep ?? existed?.keep ?? false;
+      const payPer = input.payPer === undefined ? existed?.payPer : input.payPer === "file" ? ("file" as const) : undefined;
+      if (!keep && attachments && attachments.max > MAX_ATTACHMENTS) throw new TaskError("bad_request", `attachments.max is a whole number from 1 to ${MAX_ATTACHMENTS}`);
+      // A kept type: work its worker starts and comes back to, so standing;
+      // one answer, read by its run, so no tests, copies, check or pick.
+      if (keep) {
+        const off = !standing ? "it has no standing workflow: a kept task is one a worker starts, and its answer starts that workflow" : tests ? "it has tests" : copies ? "it has copies" : check ? "it has a check: a kept task's files are read by its workflow, which replies with a verdict" : (input.pick ?? existed?.pick) ? "its workers pick their task" : undefined;
+        if (off) throw new TaskError("bad_request", `a task type is kept (keep: a worker keeps its task open and saves to it) only as a standing type of one answer, and ${off}`);
+      }
+      if (payPer === "file") {
+        if (!keep || !attachments) throw new TaskError("bad_request", 'payPer "file" pays for each file of a kept type\'s answer: save it with keep true and an attachments rule');
+        if (paySats && paySats * attachments.max > PAY_SATS_MAX) throw new TaskError("bad_request", `paySats for each of up to ${attachments.max} files comes to more than an answer may earn (${PAY_SATS_MAX} sats): lower paySats or attachments.max`);
+      }
       const starter = input.starter ?? existed?.starter ?? false;
       if (starter && open) throw new TaskError("bad_request", "a starter type is given with every invite, so it is invite-only: save it with open false");
       const retake = input.retake ?? existed?.retake ?? false;
@@ -2731,6 +2992,8 @@ export function createTasks(deps: TasksDeps): TasksService {
         ...(onGroupSubmit ? { onGroupSubmit } : {}),
         ...(check ? { check } : {}),
         ...(owner ? { owner } : {}),
+        ...(keep ? { keep } : {}),
+        ...(payPer === "file" ? { payPer } : {}),
         changedAt: now(),
         // A save that names nobody (a script's, on the API key alone) keeps
         // the last person who saved it: they still pay for its graders.
@@ -3713,7 +3976,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     },
     capability: frozen,
     human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus }),
-    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, withdraw }),
+    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
       listeners.add(listener);
@@ -3796,6 +4059,17 @@ function adjustmentRuleOf(v: unknown): AdjustmentRule {
   const n = o.sats as number;
   if (keys === "sats" && typeof n === "number" && n > 0 && n <= PAY_SATS_MAX && Math.abs(n * 1000 - Math.round(n * 1000)) < 1e-6) return { sats: n };
   throw new TaskError("bad_request", `an adjustment is { percent } (a whole number from 1 to 1000) or { sats } (above 0, at most ${PAY_SATS_MAX}, to the msat)`);
+}
+
+/** The start of a file's bytes' SHA-256: how a kept task knows bytes it
+ *  already holds. */
+function shaOfBytes(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex").slice(0, 32);
+}
+
+/** A kept file's `sha`, when it carries one. */
+function shaOf(f: RunAttachment | undefined): string | undefined {
+  return (f as KeptFile | undefined)?.sha;
 }
 
 function randomId(): string {

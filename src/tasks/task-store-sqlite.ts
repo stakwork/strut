@@ -40,6 +40,10 @@
  * A group's status adds the table `task_group_status`, one row a change
  * (`create table if not exists`): a file from before has none, so every
  * group in it is open.
+ * Kept tasks (docs/tasks.md "Kept tasks") add `task_types.keep` and
+ * `.pay_per`, and `leases.kept` (1 on a kept lease) and `.from_lease` (the
+ * handed-in lease it was started from), the same way; a kept lease still
+ * open keeps what was saved so far in `leases.answer` and `.attachments`.
  */
 import type { StatementSync } from "node:sqlite";
 import { opt, type Row, type TaskDb } from "./db.js";
@@ -50,6 +54,9 @@ import {
   DEFAULT_HOLD_HOURS,
   DEFAULT_TEST_RULES,
   DUE_SOON_MS,
+  KEPT_UNTIL,
+  keptFiles,
+  type KeepResult,
   GRADE_NOTE_MAX,
   STATS_SAMPLE,
   STATS_WINDOWS,
@@ -178,7 +185,9 @@ create table if not exists task_types (
   starter integer,
   retake integer,
   pick integer,
-  owner text
+  owner text,
+  keep integer,
+  pay_per text
 ) strict;
 ${TASKS_TABLE("tasks")}
 
@@ -197,6 +206,8 @@ create table if not exists leases (
   answer text,
   agrees integer,
   attachments text,
+  kept integer,
+  from_lease text,
   unique (task, worker)
 ) strict;
 
@@ -267,6 +278,10 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "pay_unit", "text"],
   ["task_types", "owner", "text"],
   ["tasks", "payer", "text"],
+  ["task_types", "keep", "integer"],
+  ["task_types", "pay_per", "text"],
+  ["leases", "kept", "integer"],
+  ["leases", "from_lease", "text"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -297,6 +312,8 @@ create index if not exists tasks_group on tasks(group_key, type) where group_key
 create index if not exists task_types_owner on task_types(owner) where owner is not null;
 create index if not exists task_group_status_key on task_group_status(type, group_key);
 create index if not exists task_group_status_unlaunched on task_group_status(at) where status = 'submitted' and launched_at is null;
+create index if not exists leases_kept on leases(worker, taken) where kept = 1;
+create index if not exists leases_from on leases(from_lease) where from_lease is not null;
 `;
 
 /** The task side's tables brought to version 2, inside the file's one
@@ -343,7 +360,7 @@ const OPEN_TO = `t.status = 'open' and t.due > ?3 and ty.enabled = 1 and t.test 
             and (select count(*) from leases l where l.task = t.id
                   and (l.status = 'submitted' or (l.status = 'open' and l.expires > ?3))) < t.copies`;
 const TAKEABLE = `${OPEN_TO}
-            and not exists (select 1 from leases l where l.worker = ?2 and l.status = 'open' and l.expires > ?3)`;
+            and not exists (select 1 from leases l where l.worker = ?2 and l.status = 'open' and l.expires > ?3 and l.kept is null)`;
 /** The order tasks are handed out in: the ones worker ?2 never had first,
  *  oldest first; then, of a `retake` type, the ones they let go, the one
  *  let go longest ago first — so passing on a task brings the next one,
@@ -360,13 +377,14 @@ export class SqliteTaskStore implements TaskStore {
       types: p("select * from task_types order by name"),
       type: p("select * from task_types where name = ?"),
       putType: p(
-        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, owner)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `insert into task_types (name, app, answer, lease_seconds, within_hours, enabled, changed_at, changed_by, pay_msat, pay_unit, hold_hours, tests, copies, invite_only, attachments, standing, round_rule, on_group_submit, title, intro, limits, check_rule, pay_on, starter, retake, pick, owner, keep, pay_per)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict (name) do update set app = excluded.app, answer = excluded.answer, lease_seconds = excluded.lease_seconds,
            within_hours = excluded.within_hours, enabled = excluded.enabled, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
            pay_msat = excluded.pay_msat, pay_unit = excluded.pay_unit, hold_hours = excluded.hold_hours, tests = excluded.tests, copies = excluded.copies,
            invite_only = excluded.invite_only, attachments = excluded.attachments, standing = excluded.standing, round_rule = excluded.round_rule, on_group_submit = excluded.on_group_submit, title = excluded.title, intro = excluded.intro, limits = excluded.limits, check_rule = excluded.check_rule,
-           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, owner = excluded.owner`,
+           pay_on = excluded.pay_on, starter = excluded.starter, retake = excluded.retake, pick = excluded.pick, owner = excluded.owner,
+           keep = excluded.keep, pay_per = excluded.pay_per`,
       ),
       deleteType: p("delete from task_types where name = ?"),
       openOfType: p("select 1 from tasks where type = ? and status = 'open' limit 1"),
@@ -378,7 +396,8 @@ export class SqliteTaskStore implements TaskStore {
       byKey: p("select * from tasks where workflow = ? and run_id = ? and path = ?"),
       task: p("select * from tasks where id = ?"),
       lease: p("select * from leases where id = ?"),
-      heldBy: p("select * from leases where worker = ? and status = 'open' and expires > ? order by taken limit 1"),
+      // The one task in a worker's hand: never a kept lease, which is beside it.
+      heldBy: p("select * from leases where worker = ? and status = 'open' and expires > ? and kept is null order by taken limit 1"),
       // Rule 2 in one statement: the oldest open task not past due, of a
       // type asked for and enabled, that this worker never held and nobody
       // holds now — while this worker holds nothing live — and never a test
@@ -401,7 +420,15 @@ export class SqliteTaskStore implements TaskStore {
       waitingFor: p(`select t.type, count(*) n from tasks t join task_types ty on ty.name = t.type where ${OPEN_TO} group by t.type`),
       // The same tasks, in the order `take` hands them out: what a worker picks from.
       openFor: p(`select t.* from tasks t join task_types ty on ty.name = t.type where ${OPEN_TO} order by ${HAND_OUT} limit ?5`),
-      submit: p("update leases set status = 'submitted', closed = ?1, answer = ?4, attachments = ?5 where id = ?2 and worker = ?3 and status = 'open' and expires > ?1"),
+      // A kept lease keeps the files saved to it (?5 is a one-go answer's).
+      // ?6: its stamp is for each file (`TaskType.payPer`), so what it earns
+      // is the stamp times the files it holds: none, nothing.
+      submit: p(
+        `update leases set status = 'submitted', closed = ?1, answer = ?4,
+                attachments = case when kept = 1 then attachments else ?5 end,
+                pay_msat = case when ?6 is null then pay_msat else nullif(pay_msat * json_array_length(coalesce(attachments, '[]')), 0) end
+          where id = ?2 and worker = ?3 and status = 'open' and expires > ?1`,
+      ),
       settle: p("update tasks set status = 'settled', settled_at = ?1, answer = ?2, by = ?3 where id = ?4 and status = 'open' and due > ?1"),
       // Copies (§7.6): the answers in the order given; a decision, each
       // guarded by the task still open and wanting the answers decided on.
@@ -433,7 +460,7 @@ export class SqliteTaskStore implements TaskStore {
       recentWorked: p("select * from leases where worker = ? and status in ('open', 'submitted') order by taken desc, rowid desc limit ?"),
       submittedCount: p("select count(*) as n from leases where worker = ? and status = 'submitted'"),
       answeredSince: p("select worker, count(*) n from leases where status = 'submitted' and closed >= ? group by worker"),
-      holdingNow: p("select worker, type from leases where status = 'open' and expires > ?"),
+      holdingNow: p("select worker, type from leases where status = 'open' and expires > ? and kept is null"),
       totals: p(
         `select l.type, l.worker, sum(l.status = 'submitted') answered, sum(l.status = 'open' and l.expires > ?3) open,
                 coalesce(sum(case when l.status = 'submitted' then max(0, coalesce(l.closed, l.taken) - l.taken) end), 0) work_ms,
@@ -465,7 +492,7 @@ export class SqliteTaskStore implements TaskStore {
           where l.type = ?1 and l.status = 'submitted' and t.test is null
             and not exists (select 1 from reviews r where r.task = l.task and r.worker = l.worker)`,
       ),
-      holdingAll: p("select count(*) n from leases where status = 'open' and expires > ?"),
+      holdingAll: p("select count(*) n from leases where status = 'open' and expires > ? and kept is null"),
       // Each window as a sum over the week's rows: ?2 the hour's start, ?3
       // the day's, ?4 the week's, ?5 now.
       queueLeft: p(
@@ -570,6 +597,21 @@ export class SqliteTaskStore implements TaskStore {
         `insert into leases (id, task, worker, type, taken, expires, status, pay_msat)
          values (?, ?, ?, ?, ?, ?, 'open', ?)`,
       ),
+      // A kept lease (docs/tasks.md "Kept tasks"): no timer, and what a fix
+      // starts with.
+      insertKept: p(
+        `insert into leases (id, task, worker, type, taken, expires, status, pay_msat, kept, from_lease, answer, attachments)
+         values (?, ?, ?, ?, ?, ?, 'open', ?, 1, ?, ?, ?)`,
+      ),
+      keep: p("update leases set answer = ?1, attachments = ?2 where id = ?3 and worker = ?4 and status = 'open' and kept = 1 and expires > ?5"),
+      // ?4: only ones in progress that hold nothing yet.
+      keptBy: p(
+        `select * from leases where worker = ?1 and kept = 1 and status in ('open', 'submitted')
+            and (?2 is null or type in (select value from json_each(?2)))
+            and (?4 is null or (status = 'open' and attachments is null and answer is null and from_lease is null))
+          order by taken desc, rowid desc limit ?3`,
+      ),
+      keptFrom: p("select * from leases where from_lease = ? and status in ('open', 'submitted') order by taken desc, rowid desc limit 1"),
       served: p("update tests set served = served + 1 where id = ?"),
       insertTest: p(
         `insert into tests (id, type, kind, show, files, expected, explain, grade, from_task, from_worker, ready, created, created_by)
@@ -687,6 +729,8 @@ export class SqliteTaskStore implements TaskStore {
         t.retake ? 1 : null,
         t.pick ? 1 : null,
         t.owner ?? null,
+        t.keep ? 1 : null,
+        t.payPer ?? null,
       );
       return typeOf(this.s.type.get(t.name) as Row);
     });
@@ -905,7 +949,7 @@ export class SqliteTaskStore implements TaskStore {
         const many = !!t && (t.copies as number) > 1 && t.test === null;
         // A copies task's answer stays on its lease (§7.6); one copy's is the task's.
         const files = o.attachments?.length ? JSON.stringify(o.attachments) : null;
-        if (Number(this.s.submit.run(o.now, o.lease, o.worker, many ? JSON.stringify(o.answer) : null, files).changes) !== 1) return undefined;
+        if (Number(this.s.submit.run(o.now, o.lease, o.worker, many ? JSON.stringify(o.answer) : null, files, o.perFile ? 1 : null).changes) !== 1) return undefined;
         if (!many) {
           // The task left `open` (or ran past due) while the lease was live:
           // nothing is written, the lease included.
@@ -1037,17 +1081,43 @@ export class SqliteTaskStore implements TaskStore {
 
   async takeStanding(o: Parameters<TaskStore["takeStanding"]>[0]): Promise<Lease | undefined> {
     return this.db.tx(() => {
-      if (this.s.heldBy.get(o.worker, o.now)) return undefined;
+      if (!o.kept && this.s.heldBy.get(o.worker, o.now)) return undefined;
       const kind = this.s.type.get(o.type) as Row | undefined;
-      if (!kind || kind.enabled !== 1 || opt<string>(kind.standing) === undefined) return undefined;
-      // It lives as long as its one lease.
-      const expires = o.now + (kind.lease_seconds as number) * 1000;
+      if (!kind || kind.enabled !== 1 || opt<string>(kind.standing) === undefined || (o.kept && !opt<number>(kind.keep))) return undefined;
+      // It lives as long as its one lease: a kept one, until it is handed in or let go.
+      const expires = o.kept ? KEPT_UNTIL : o.now + (kind.lease_seconds as number) * 1000;
       const made = this.s.insertStanding.run(o.task, o.type, o.workflow, o.runId, o.path, JSON.stringify(o.show ?? null), o.now, expires).changes;
       if (Number(made) !== 1) return undefined;
       const pay = opt<number>(kind.pay_msat);
-      this.s.insertLease.run(o.lease, o.task, o.worker, o.type, o.now, expires, pay !== undefined && pay > 0 ? pay : null);
+      const stamp = pay !== undefined && pay > 0 ? pay : null;
+      if (o.kept) {
+        this.s.insertKept.run(o.lease, o.task, o.worker, o.type, o.now, expires, stamp, o.from ?? null, o.answer === undefined ? null : JSON.stringify(o.answer), o.attachments?.length ? JSON.stringify(o.attachments) : null);
+      } else this.s.insertLease.run(o.lease, o.task, o.worker, o.type, o.now, expires, stamp);
       return leaseOf(this.s.lease.get(o.lease) as Row);
     });
+  }
+
+  async keep(o: Parameters<TaskStore["keep"]>[0]): Promise<KeepResult | undefined> {
+    return this.db.tx(() => {
+      const row = this.s.lease.get(o.lease) as Row | undefined;
+      const l = row && leaseOf(row);
+      if (!l || l.worker !== o.worker || !l.kept || l.status !== "open" || l.expires <= o.now) return undefined;
+      const kept = keptFiles(l.attachments ?? [], o);
+      if (kept.full) return { lease: l, unlisted: (o.add ?? []).map(({ at: _at, ...f }) => f), full: true as const };
+      const answer = o.answer !== undefined ? o.answer : l.answer;
+      const changed = this.s.keep.run(answer === undefined ? null : JSON.stringify(answer), kept.files.length ? JSON.stringify(kept.files) : null, o.lease, o.worker, o.now).changes;
+      if (Number(changed) !== 1) return undefined;
+      return { lease: leaseOf(this.s.lease.get(o.lease) as Row), unlisted: kept.unlisted };
+    }, true);
+  }
+
+  async keptBy(worker: string, o: { types?: string[]; limit: number; empty?: boolean }): Promise<Lease[]> {
+    return (this.s.keptBy.all(worker, o.types ? JSON.stringify(o.types) : null, Math.max(0, Math.floor(o.limit)), o.empty ? 1 : null) as Row[]).map(leaseOf);
+  }
+
+  async keptFrom(from: string): Promise<Lease | undefined> {
+    const row = this.s.keptFrom.get(from) as Row | undefined;
+    return row ? leaseOf(row) : undefined;
   }
 
   async launched(task: string, at: number): Promise<void> {
@@ -1377,6 +1447,8 @@ function typeOf(r: Row): TaskType {
   if (opt<number>(r.starter)) t.starter = true;
   if (opt<number>(r.retake)) t.retake = true;
   if (opt<number>(r.pick)) t.pick = true;
+  if (opt<number>(r.keep)) t.keep = true;
+  if (opt<string>(r.pay_per) === "file") t.payPer = "file";
   const title = localTextOf(r.title);
   if (title !== undefined) t.title = title;
   const intro = localTextOf(r.intro);
@@ -1497,5 +1569,8 @@ function leaseOf(r: Row): Lease {
   if (agrees !== undefined) l.agrees = agrees === 1;
   const attachments = opt<string>(r.attachments);
   if (attachments !== undefined) l.attachments = JSON.parse(attachments) as RunAttachment[];
+  if (opt<number>(r.kept)) l.kept = true;
+  const from = opt<string>(r.from_lease);
+  if (from !== undefined) l.from = from;
   return l;
 }

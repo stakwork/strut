@@ -807,6 +807,19 @@ every server has one, `strut/tasks`. How to build another, and what the
 person decides first, is on the `Worker Tasks` page under `Workflow
 Builder`, where this server has one.
 
+Work a person does over hours or days and comes back to (a document scanned
+a page at a time, a long form) is ONE task of a KEPT type, never a task a
+page or a ledger of your own: save the type with `keep: true` and a
+`standing` workflow (`task/set-type`), and build the page on
+`useKept(type)`. `start()` makes the task, `save(lease, { add, remove,
+answer })` keeps each file and the answer on the server as they go, with no
+time limit and any number of tasks at once, `useKeptTask(lease)` reads one
+back with every file, and `submit(lease)` hands it in once: the workflow's
+`human` step then returns the answer and every file in order
+(`attachments`). The workflow says what is wrong with `task/reply {
+verdict: "rejected", why }`, and the page starts the fix with `start({
+from: item.lease })`. `payPer: "file"` on the type pays for each file.
+
 ## Tasks a visitor pays for
 
 A person with no account can post work for this server's workers and pay
