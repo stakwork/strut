@@ -29,6 +29,9 @@ export interface ConversationListItem {
   /** Its effort (`params.reasoning`), chosen by its first message: absent
    *  on one from before efforts, which runs at medium. */
   reasoning?: string;
+  /** Its coding agent (`input.agent`), chosen by its first message: every
+   *  turn of it runs on that one. Absent: strut's own agent. */
+  agent?: string;
 }
 
 /** An account on another medium linked to the viewer (`account/links`). */
@@ -288,6 +291,11 @@ export interface RunSummary {
   artifacts?: ArtifactRef[];
   job?: string;
   title?: string;
+}
+
+/** `acp/agents`: the coding agents a turn can run on here. */
+export interface AgentList {
+  agents: Array<{ name: string; title: string; available: boolean }>;
 }
 
 /** `llm/models`. */

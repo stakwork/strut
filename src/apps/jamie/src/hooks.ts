@@ -1,6 +1,7 @@
 // The app's reads and writes, each one step through the kit's client: the
 // conversation index (`conversation/*`), a conversation followed live
-// (`conversation/get { wait, since }`), the model catalog (`llm/models`),
+// (`conversation/get { wait, since }`), the model catalog (`llm/models`)
+// and the coding agents beside it (`acp/agents`),
 // the Concepts a "/" offers (`graph/find`), and a turn sent
 // (`run/launch` of `orchestrator`) or stopped (`run/cancel`); a tribe's
 // conversation forked (`conversation/fork`); the viewer's linked accounts
@@ -10,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, fileData, useAppState, useStrutClient } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
-import type { AccountLink, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
+import type { AccountLink, AgentList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -141,6 +142,17 @@ export function useModels() {
   });
 }
 
+/** The coding agents a turn can run on here (`acp/agents`). */
+export function useAgents() {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "agents"],
+    queryFn: () => client.run<AgentList>("acp/agents", {}),
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
 /** The viewer's model pick, remembered across their conversations
  *  (`useAppState`), and the model a turn sends with it now (`sentModel`).
  *  The composer's picker sets it; every turn the page launches — a message,
@@ -262,11 +274,11 @@ export function useConceptPage(name: string | undefined) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; effort?: string; files?: readonly File[] }) => {
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; effort?: string; files?: readonly File[] }) => {
       const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
-        input: { prompt: v.prompt, session: v.session, context: v.context },
+        input: { prompt: v.prompt, session: v.session, context: v.context, ...(v.agent ? { agent: v.agent } : {}) },
         ...modelParams(v.model ?? "", v.effort ?? ""),
         ...(attachments ? { attachments } : {}),
       });

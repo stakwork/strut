@@ -26,10 +26,10 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
-import type { LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
+import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
@@ -190,6 +190,23 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(insertSlash("see /car please", t, "Cardiology"), { text: "see /Cardiology  please", caret: 16 });
   });
 
+  it("a turn's pick: the remembered one while listed; Default only when its model can run, else the first agent; a started conversation keeps its agent", () => {
+    const agents: AgentList = { agents: [{ name: "claude", title: "Claude Code", available: true }, { name: "codex", title: "Codex", available: false }] };
+    const keyed: ModelCatalog = { default: "anthropic/claude-opus-5-5", models: [{ name: "anthropic/claude-opus-5-5", provider: "anthropic", modelId: "claude-opus-5-5", default: true, available: true }] };
+    const keyless: ModelCatalog = { default: "anthropic/claude-opus-5-5", models: [{ name: "anthropic/claude-opus-5-5", provider: "anthropic", modelId: "claude-opus-5-5", default: true, available: false }] };
+    assert.equal(turnPick("", null, keyed, agents), "", "Default runs on the server's model");
+    assert.equal(turnPick("", null, keyless, agents), "agent:claude", "no key: the person's own agent");
+    assert.equal(turnPick("agent:claude", null, keyed, agents), "agent:claude");
+    assert.equal(turnPick("agent:codex", null, keyed, agents), "", "an agent that cannot start here is Default");
+    assert.equal(turnPick("agent:codex", null, keyless, agents), "agent:claude");
+    assert.equal(turnPick("anthropic/claude-opus-5-5", null, keyed, agents), "anthropic/claude-opus-5-5");
+    assert.equal(turnPick("agent:claude", null, undefined, agents), "agent:claude", "until the lists are read, the pick stands");
+    // Started: strut holds a conversation on an agent to it; one on strut's own takes a model, never an agent.
+    assert.equal(turnPick("anthropic/claude-opus-5-5", { agent: "claude" }, keyed, agents), "");
+    assert.equal(turnPick("agent:claude", {}, keyed, agents), "");
+    assert.equal(turnPick("anthropic/claude-opus-5-5", {}, keyed, agents), "anthropic/claude-opus-5-5");
+  });
+
   it("the model picker: Default, then what llm/models lists; a remembered pick no longer listed is Default and sends no model", () => {
     const catalog: ModelCatalog = {
       default: "anthropic/claude-opus-5-5",
@@ -213,6 +230,16 @@ describe("strut/jamie — the pure parts", () => {
     // What a message and a card's job turn carry: the pick, or nothing.
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5"), { params: { model: "anthropic/claude-opus-5-5" } });
     assert.deepEqual(modelParams(""), {}, "Default: the workflow's own model");
+    // The coding agents that can start here, between Default and the models.
+    const agents: AgentList = { agents: [{ name: "claude", title: "Claude Code", available: true }, { name: "goose", title: "Goose", available: false }] };
+    assert.deepEqual(modelChoices(catalog, agents).slice(0, 3), [
+      { value: "agent:claude", name: "Claude Code" },
+      { value: "", name: "Default" },
+      { value: "anthropic/claude-opus-5-5", name: "opus · anthropic" },
+    ]);
+    assert.ok(!modelChoices(catalog, agents, true).some((c) => c.value.startsWith("agent:")), "a started conversation on strut's own: models alone");
+    assert.equal(pickedAgent("agent:claude"), "claude");
+    assert.equal(pickedAgent("anthropic/claude-opus-5-5"), "");
     // A conversation's first message carries its effort; later ones none (locked).
     assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
