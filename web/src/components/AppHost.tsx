@@ -12,6 +12,8 @@ import { AccountWidget } from "./AccountWidget";
 import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
+import { LiveVideoLayer } from "./LiveVideoLayer";
+import type { LiveVideoSpots } from "../live-video";
 import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
 import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
@@ -158,6 +160,8 @@ export function AppHost(props: {
   const cameraAsks = useRef(0);
   /** Closes the sheet left up when the page's next ask does not come. */
   const cameraLinger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The live video camera publishing spots the page reserved (@strut/kit/live-video), drawn over the frame. */
+  const [liveVideo, setLiveVideo] = useState<LiveVideoSpots>({});
   const connRef = useRef<AppHostConnection | null>(null);
   /** A visitor's account widget (../account-widget): its placement, and what
    *  it reads and does through the connection. */
@@ -276,6 +280,9 @@ export function AppHost(props: {
           handlers: {
             onInitialized: markReady,
             onSession: () => setSessionTick((t) => t + 1),
+            // Host-side live video camera publishing: strut captures the camera,
+            // publishes to LiveKit, and draws the local preview over the frame.
+            onLiveVideo: setLiveVideo,
             // The page's photo: strut's camera sheet, the frame having none.
             // One tap a photo (`review: false`): the sheet stays up a moment
             // after each photo, the next ask taking it over, so the camera
@@ -431,6 +438,8 @@ export function AppHost(props: {
       signInRef.current?.done(null);
       withdrawalRef.current?.done(null);
       cameraRef.current?.done(null);
+      // Publishing rooms and camera tracks are stopped with the page.
+      setLiveVideo({});
       clearTimeout(cameraLinger.current);
       clearTimeout(readyTimer);
       frame.removeEventListener("load", onLoad);
@@ -462,6 +471,7 @@ export function AppHost(props: {
     <div class={`app-host${theme === "light" ? " light" : ""}`}>
       {/* Every app's attributes; the effect sets the version's before the srcdoc. */}
       <iframe ref={frameRef} class="app-frame" sandbox={BASE_FRAME.sandbox} allow={BASE_FRAME.allow} title={app.name} />
+      <LiveVideoLayer spots={liveVideo} onStatus={(s) => connRef.current?.liveVideoStatus(s)} />
       {account && visitor && (
         <AccountWidget
           placement={account.placement}

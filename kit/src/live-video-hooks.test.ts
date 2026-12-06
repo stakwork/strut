@@ -7,6 +7,10 @@ import {
   LIVE_VIDEO_URL_ERROR, LiveVideo, connectHostsOf, liveVideoAvailable, liveVideoUrlAllowed, stateOfConnection, useLiveVideo,
   type LiveVideoStatus, type UseLiveVideo,
 } from "./live-video-hooks.js";
+import { NO_LIVE_VIDEO_PUBLISH_ERROR, type LiveVideoClient } from "./live-video/client.js";
+import type { LiveVideoMountParams, LiveVideoSpotStatus } from "./live-video/protocol.js";
+import { StrutProvider } from "./provider.js";
+import type { StrutClient } from "./client.js";
 
 after(teardownDom);
 useActEnvironment();
@@ -101,5 +105,128 @@ describe("live video in the page", () => {
     assert.equal(stateOfConnection("reconnecting"), "reconnecting");
     assert.equal(stateOfConnection("signalReconnecting"), "reconnecting");
     assert.equal(stateOfConnection("disconnected"), "disconnected");
+  });
+});
+
+describe("live video camera publishing via host bridge", () => {
+  const dummyClient: StrutClient = {
+    async stepRun() {
+      return {};
+    },
+  };
+
+  function makeLiveVideoClient(hosts: string[]) {
+    const mounts: LiveVideoMountParams[] = [];
+    const unmounts: string[] = [];
+    const listeners = new Map<string, Set<(s: LiveVideoSpotStatus) => void>>();
+    const liveVideo: LiveVideoClient = {
+      available: () => true,
+      hosts: () => hosts,
+      async mount(params) {
+        mounts.push(params);
+      },
+      async move() {},
+      async unmount(id) {
+        unmounts.push(id);
+      },
+      watch(id, fn) {
+        const set = listeners.get(id) ?? new Set();
+        listeners.set(id, set);
+        set.add(fn);
+        return () => set.delete(fn);
+      },
+    };
+    const emit = (s: LiveVideoSpotStatus) => {
+      for (const fn of listeners.get(s.id) ?? []) fn(s);
+    };
+    return { liveVideo, mounts, unmounts, emit };
+  }
+
+  it("reports error and keeps placeholder when host does not allow publishing", async () => {
+    const statuses: LiveVideoStatus[] = [];
+    let seen: UseLiveVideo | undefined;
+    const Probe = () => {
+      seen = useLiveVideo();
+      return createElement(LiveVideo, {
+        url: "wss://rooms.example",
+        token: "tok",
+        publish: true,
+        placeholder: createElement("span", { id: "ph" }, "Camera off"),
+        onStatus: (s) => statuses.push(s),
+      });
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(StrutProvider, { client: dummyClient }, createElement(Probe))));
+    assert.equal(seen?.canPublish, false);
+    assert.deepEqual(statuses, [{ state: "error", hasVideo: false, error: NO_LIVE_VIDEO_PUBLISH_ERROR }]);
+    assert.ok(host.querySelector("#ph"));
+    assert.equal(host.querySelector("video"), null, "publish mode draws preview in host overlay, not inside iframe");
+    await act(async () => root.unmount());
+  });
+
+  it("refuses undeclared host in publish mode without calling mount", async () => {
+    const { liveVideo, mounts } = makeLiveVideoClient(["https://rooms.example"]);
+    const statuses: LiveVideoStatus[] = [];
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        createElement(
+          StrutProvider,
+          { client: dummyClient, liveVideo },
+          createElement(LiveVideo, { url: "wss://evil.example", token: "tok", publish: true, onStatus: (s) => statuses.push(s) }),
+        ),
+      ),
+    );
+    assert.equal(mounts.length, 0);
+    assert.deepEqual(statuses, [{ state: "error", hasVideo: false, error: LIVE_VIDEO_URL_ERROR }]);
+    await act(async () => root.unmount());
+  });
+
+  it("mounts with default environment facing, switches facing in place, relays status, and unmounts cleanly", async () => {
+    const { liveVideo, mounts, unmounts, emit } = makeLiveVideoClient(["https://rooms.example"]);
+    const statuses: LiveVideoStatus[] = [];
+    let seen: UseLiveVideo | undefined;
+    const Probe = ({ facing }: { facing?: "environment" | "user" }) => {
+      seen = useLiveVideo();
+      return createElement(LiveVideo, {
+        url: "wss://rooms.example",
+        token: "tok",
+        publish: true,
+        ...(facing ? { facing } : {}),
+        placeholder: createElement("span", { id: "ph" }, "Starting…"),
+        onStatus: (s) => statuses.push(s),
+      });
+    };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(StrutProvider, { client: dummyClient, liveVideo }, createElement(Probe))));
+
+    assert.equal(seen?.canPublish, true);
+    assert.equal(mounts.length, 1);
+    assert.equal(mounts[0]!.facing, "environment");
+    assert.equal(mounts[0]!.fit, "cover");
+    assert.equal(statuses[0]?.state, "connecting");
+    assert.ok(host.querySelector("#ph"), "placeholder shows before video arrives");
+
+    const spotId = mounts[0]!.id;
+    await act(async () => emit({ id: spotId, state: "connected", hasVideo: true, width: 1280, height: 720 }));
+    assert.equal(statuses.at(-1)?.state, "connected");
+    assert.equal(statuses.at(-1)?.hasVideo, true);
+    assert.equal(statuses.at(-1)?.width, 1280);
+    assert.equal(host.querySelector("#ph"), null, "placeholder hides once video is active");
+
+    // Switching facing updates the spot in place without unmounting.
+    await act(async () => root.render(createElement(StrutProvider, { client: dummyClient, liveVideo }, createElement(Probe, { facing: "user" }))));
+    assert.equal(unmounts.length, 0);
+    assert.equal(mounts.length, 2);
+    assert.equal(mounts[1]!.id, spotId);
+    assert.equal(mounts[1]!.facing, "user");
+
+    await act(async () => root.unmount());
+    assert.deepEqual(unmounts, [spotId]);
+    host.remove();
   });
 });

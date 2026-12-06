@@ -4836,6 +4836,27 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   background: var(--surface);
 }
 .app-host-overlay.is-error { color: var(--danger); }
+/* Live video camera preview strut draws over the frame where the page
+   reserved a publishing spot (components/LiveVideoLayer.tsx): clipped to the
+   frame, under the host's sheets and widget, and never in the way of the
+   page's clicks. */
+.app-live-video-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+/* Transparent until the camera preview draws: the page's placeholder shows through. */
+.app-live-video {
+  position: absolute;
+  overflow: hidden;
+}
+.app-live-video video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 /* An app handed the light theme: what shows behind it while it loads. */
 .app-host.light,
 .app-host.light .app-host-overlay { background: #ffffff; }
