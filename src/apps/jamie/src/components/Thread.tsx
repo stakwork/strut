@@ -23,10 +23,10 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
-import { useConversation, useFork, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useClock, useConversation, useFork, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { Deliverables } from "./Deliverables";
 import { ThreadPrs } from "./PullRequestCard";
@@ -91,14 +91,9 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
     stop.reset();
     rename.reset();
   }, [session]);
-  // The conversation's effort: picked before its first message, then its own.
-  // Until the view loads, the pick stands (a chat just sent from a draft).
-  const [effortPick, setEffortPick] = useState(DEFAULT_EFFORT);
-  useEffect(() => setEffortPick(DEFAULT_EFFORT), [session]);
-  const effortFixed = effortLocked(draft, conv.view?.conversation.turns);
-  const effort = effortFixed && conv.view ? (conv.view.conversation.reasoning ?? DEFAULT_EFFORT) : effortPick;
-  // Its coding agent, likewise: chosen by its first message, then its own.
-  const startedAgent = effortFixed && conv.view ? (conv.view.conversation.agent ?? "") : null;
+  // Its coding agent: chosen by its first message, then its own.
+  const begun = effortLocked(draft, conv.view?.conversation.turns);
+  const startedAgent = begun && conv.view ? (conv.view.conversation.agent ?? "") : null;
   const started = useMemo(() => (startedAgent === null ? null : startedAgent ? { agent: startedAgent } : {}), [startedAgent]);
 
   // Oldest first, as a thread reads.
@@ -121,6 +116,17 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const running = newest && inFlight(newest.status) ? newest : undefined;
   const stopping = !!running && (stop.isPending || running.status === "cancelling" || stoppingRunId === running.runId);
   const unread = conv.view?.conversation.unread;
+  // The conversation's effort: picked before its first message, then its own
+  // while its prompt cache is warm, and open to a new pick once that ran out
+  // (never while a turn of it runs). Until the view loads, the pick stands
+  // (a chat just sent from a draft); unpicked, it is the conversation's.
+  const cacheExpiresAt = conv.view?.conversation.cacheExpiresAt;
+  const cacheOut = useReached(cacheExpiresAt);
+  const [effortPick, setEffortPick] = useState<string | null>(null);
+  useEffect(() => setEffortPick(null), [session]);
+  const effortFixed = effortLocked(draft, conv.view?.conversation.turns, cacheOut && !running);
+  const held = conv.view?.conversation.reasoning ?? DEFAULT_EFFORT;
+  const effort = effortFixed && conv.view ? held : (effortPick ?? (conv.view ? held : DEFAULT_EFFORT));
 
   // Clear local stopping state once the run settles, and restore the prompt
   // into the composer when a user-stopped turn finishes cancelling.
@@ -305,6 +311,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
                   carded={carded}
                   newest={t.runId === newest?.runId}
                   details={details}
+                  cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
                   stopping={stopping && t.runId === running?.runId}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
@@ -395,6 +402,7 @@ function Turn({
   carded,
   newest,
   details,
+  cacheExpiresAt,
   stopping,
   onSecretStored,
   onEditPrompt,
@@ -405,6 +413,9 @@ function Turn({
   newest: boolean;
   /** Show the turn's details line. */
   details?: boolean;
+  /** When the conversation's prompt cache runs out: its countdown, on the
+   *  newest turn's details line. */
+  cacheExpiresAt?: string;
   stopping?: boolean;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
@@ -494,28 +505,47 @@ function Turn({
           <ProposalCard key={p.id} brief={p} />
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
-      {details && turn.details && <DetailsLine details={turn.details} />}
+      {details && turn.details && <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} />}
     </div>
   );
 }
 
 /** A turn's details, one muted line: time · model · effort · duration ·
- *  tokens · cost · tool calls (by tool on hover). */
-function DetailsLine({ details }: { details: TurnDetails }) {
+ *  tokens · cost · tool calls (by tool on hover), and on the right, given
+ *  `cacheExpiresAt`, what is left of the conversation's prompt cache. */
+function DetailsLine({ details, cacheExpiresAt }: { details: TurnDetails; cacheExpiresAt?: string }) {
   const { timeZone } = useHost();
   const tools = toolCalls(details.tools);
   return (
-    <p className="px-1 text-[11px] tabular-nums text-muted-foreground" data-testid="turn-details" title={details.startedAt}>
-      {detailParts(details, timeZone).join(" · ")}
-      {tools && (
-        <>
-          {" · "}
-          <span title={tools.byTool} className="cursor-help underline decoration-dotted underline-offset-2">
-            {tools.label}
-          </span>
-        </>
-      )}
-    </p>
+    <div className="flex items-baseline gap-2 px-1 text-[11px] tabular-nums text-muted-foreground">
+      <p className="min-w-0" data-testid="turn-details" title={details.startedAt}>
+        {detailParts(details, timeZone).join(" · ")}
+        {tools && (
+          <>
+            {" · "}
+            <span title={tools.byTool} className="cursor-help underline decoration-dotted underline-offset-2">
+              {tools.label}
+            </span>
+          </>
+        )}
+      </p>
+      {cacheExpiresAt && <CacheCountdown expiresAt={cacheExpiresAt} />}
+    </div>
+  );
+}
+
+/** What is left of the conversation's prompt cache, counting down to
+ *  "Cache expired", from when its effort may be chosen again. */
+function CacheCountdown({ expiresAt }: { expiresAt: string }) {
+  const now = useClock(expiresAt);
+  return (
+    <span
+      className="ml-auto shrink-0 opacity-70"
+      data-testid="cache-countdown"
+      title={`The prompt cache runs out at ${new Date(expiresAt).toLocaleTimeString()}; after that the effort can be changed.`}
+    >
+      {cacheCountdown(expiresAt, now)}
+    </span>
   );
 }
 

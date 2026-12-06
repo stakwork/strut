@@ -109,6 +109,13 @@ export function titleOf(prompt: unknown, max = TITLE_MAX): string {
 export const CONVERSATION_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type ConversationEffort = (typeof CONVERSATION_EFFORTS)[number];
 
+/** When a conversation's prompt cache runs out: its `cacheTtlMs` after its
+ *  last write (a turn's launch or end). Undefined when it keeps none. */
+export function cacheExpiresAt(rec: Pick<ConversationRecord, "updatedAt" | "cacheTtlMs">): string | undefined {
+  const at = Date.parse(rec.updatedAt);
+  return rec.cacheTtlMs && !Number.isNaN(at) ? new Date(at + rec.cacheTtlMs).toISOString() : undefined;
+}
+
 /** `v` when it is an effort a conversation may be held at, else undefined. */
 export function conversationEffort(v: unknown): ConversationEffort | undefined {
   return (CONVERSATION_EFFORTS as readonly unknown[]).includes(v) ? (v as ConversationEffort) : undefined;
@@ -211,11 +218,16 @@ export interface ConversationRecord {
    *  shown as "from <package>". */
   from?: string;
   /** Its EFFORT: the `params.reasoning` its first turn launched with, when
-   *  that is one of `CONVERSATION_EFFORTS`. Fixed from then on — every
-   *  later turn, wake and job of it runs at this level, whatever its launch
-   *  sends (createStrut's launcher), so the prompt cache holds. Absent: its
-   *  first turn chose none, and each launch's own knob stands. */
+   *  that is one of `CONVERSATION_EFFORTS`. Held while its prompt cache is
+   *  warm — every later turn, wake and job of it runs at this level,
+   *  whatever its launch sends (createStrut's launcher), so the cache holds —
+   *  and a person's turn after the cache ran out (`cacheExpiresAt`) may
+   *  choose again. Absent: no turn chose one, and each launch's own knob
+   *  stands. */
   reasoning?: ConversationEffort;
+  /** How long its turns keep the prompt cache warm, in ms: the latest
+   *  launch's (its workflow's agent `cacheTtl`). */
+  cacheTtlMs?: number;
   /** Its CODING AGENT: the `input.agent` its first turn launched with
    *  (plans/agent-containers.md §9.1). Fixed from then on: every later turn
    *  and wake of it runs on this agent, whatever its launch sends
@@ -249,6 +261,9 @@ export interface ConversationEntry {
   from?: string;
   reasoning?: ConversationEffort;
   agent?: string;
+  /** When its prompt cache runs out (`cacheExpiresAt`): its effort may be
+   *  chosen again from then. */
+  cacheExpiresAt?: string;
 }
 
 /** A row of `conversation/list`. */
@@ -530,8 +545,12 @@ export interface Conversations extends ConversationsCapability {
        *  a record. */
       opens?: { title?: string; about?: string; from?: string };
       /** The launch's `params.reasoning`: the conversation's effort when
-       *  this is its first turn (`ConversationRecord.reasoning`). */
+       *  this is its first turn, or a person's turn after its prompt cache
+       *  ran out (`ConversationRecord.reasoning`). */
       reasoning?: unknown;
+      /** How long the launch's workflow keeps the prompt cache warm, in ms
+       *  (`ConversationRecord.cacheTtlMs`). */
+      cacheTtlMs?: number;
       /** The launch's `input.agent`: the conversation's agent when this is
        *  its first turn (`ConversationRecord.agent`). */
       agent?: unknown;
@@ -612,6 +631,7 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.from ? { from: rec.from } : {}),
     ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
     ...(rec.agent ? { agent: rec.agent } : {}),
+    ...(cacheExpiresAt(rec) ? { cacheExpiresAt: cacheExpiresAt(rec)! } : {}),
   };
 }
 
@@ -1030,9 +1050,13 @@ export function createConversations(deps: ConversationsDeps): Conversations {
             ...(opens?.about ? { about: opens.about } : {}),
             ...(opens?.from ? { from: opens.from } : {}),
           };
-          // Chosen by its first turn, never after.
-          const effort = next.turns.length ? undefined : conversationEffort(t.reasoning);
+          // Chosen by its first turn, and again by a person's turn once the
+          // prompt cache it was held for has run out (a wake keeps it).
+          const expires = next.turns.length ? cacheExpiresAt({ updatedAt: next.updatedAt, cacheTtlMs: next.cacheTtlMs ?? t.cacheTtlMs }) : undefined;
+          const open = !next.turns.length || (!t.wake && !!expires && expires <= now);
+          const effort = open ? conversationEffort(t.reasoning) : undefined;
           if (effort) next.reasoning = effort;
+          if (t.cacheTtlMs) next.cacheTtlMs = t.cacheTtlMs;
           const agent = !next.turns.length && typeof t.agent === "string" ? t.agent.trim() : "";
           if (agent) next.agent = agent;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
@@ -1261,6 +1285,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           turns: src.turns.filter((t) => t.status),
           ...(src.jobs ? { jobs: src.jobs } : {}),
           ...(src.reasoning ? { reasoning: src.reasoning } : {}),
+          ...(src.cacheTtlMs ? { cacheTtlMs: src.cacheTtlMs } : {}),
         }),
         () => [key],
       );

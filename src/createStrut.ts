@@ -33,6 +33,7 @@ import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
 import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, readClaimsBlock, versionLabelOrder, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
+import { flowCacheTtlMs } from "./steps/core/agent.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
 import { resolveModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
@@ -9489,6 +9490,7 @@ export async function createStrut<TServices = unknown>(
             prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
             reasoning: body.params?.["reasoning"],
+            ...(flowCacheTtlMs(flow) ? { cacheTtlMs: flowCacheTtlMs(flow)! } : {}),
             agent: (body.input as Record<string, unknown> | undefined)?.["agent"],
           })
           .catch((err): { reasoning?: string; agent?: string } => {
@@ -9502,8 +9504,9 @@ export async function createStrut<TServices = unknown>(
         if (of && !outsideConversations(of) && !idProblem(of)) effort = (await conversations.record(of).catch(() => null))?.reasoning;
       }
       // The conversation's EFFORT (`ConversationRecord.reasoning`), chosen by
-      // its first turn: every run of it with a `reasoning` knob runs at it,
-      // whatever its launch sends — the lock is the server's, not the page's.
+      // its first turn (and again once its prompt cache ran out): every run
+      // of it with a `reasoning` knob runs at it, whatever its launch sends —
+      // the lock is the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
       // Its CODING AGENT (`ConversationRecord.agent`), chosen by its first
       // turn: every later turn and wake runs on it, since another agent

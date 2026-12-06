@@ -32,6 +32,8 @@ export interface ConversationListItem {
   /** Its coding agent (`input.agent`), chosen by its first message: every
    *  turn of it runs on that one. Absent: strut's own agent. */
   agent?: string;
+  /** When its prompt cache runs out: its effort may be chosen again from then. */
+  cacheExpiresAt?: string;
 }
 
 /** An account on another medium linked to the viewer (`account/links`). */

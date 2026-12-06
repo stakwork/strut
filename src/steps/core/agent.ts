@@ -1133,6 +1133,20 @@ export function bashResult(res: ProcessResult, timeoutMs: number, cancelled: boo
   return `Command execution failed: Error: Command failed (${how}): ${res.stderr || res.stdout || "Unknown error"}`;
 }
 
+/** The prompt-cache lifetimes an agent step takes (`cacheTtl`), in ms. */
+const CACHE_TTL_MS = { "5m": 5 * 60_000, "1h": 60 * 60_000 } as const;
+const CACHE_TTLS = Object.keys(CACHE_TTL_MS) as [keyof typeof CACHE_TTL_MS, ...(keyof typeof CACHE_TTL_MS)[]];
+
+/** How long a turn of `flow` keeps its agents' prompt cache warm, in ms: the
+ *  longest `cacheTtl` among its agent steps (one written as a template, or
+ *  not at all, has the default). Undefined for a flow with no agent step. */
+export function flowCacheTtlMs(flow: { steps: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> }): number | undefined {
+  const ttls = flow.steps
+    .filter((s) => s.type === "agent")
+    .map((s) => CACHE_TTL_MS[s.config?.["cacheTtl"] as keyof typeof CACHE_TTL_MS] ?? CACHE_TTL_MS["5m"]);
+  return ttls.length ? Math.max(...ttls) : undefined;
+}
+
 /** What only strut's own loop reads: a turn on an ACP agent ignores it. */
 const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
 /** What strut does not hand an agent it doesn't run: a secret, which it
@@ -1349,7 +1363,7 @@ const agentStep = defineStep({
         "cap on ONE `bash` command, in ms (default 5 minutes): at it the command's whole process group is killed and the tool reports the timeout. Raise it for a workflow whose commands run real builds or test suites.",
       ),
     cacheTtl: z
-      .enum(["5m", "1h"])
+      .enum(CACHE_TTLS)
       .default("5m")
       .describe(
         "anthropic prompt-cache lifetime. 1h costs 2x per cache write (vs 1.25x) but survives gaps over 5 minutes between turns — use it when a tool call can run long (a sub-agent granted via agentTools, a slow build or test run), or the session re-writes its whole context after the wait",

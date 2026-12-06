@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -249,6 +249,20 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(effortLocked(false, 0), false, "a conversation with no turn yet picks");
     assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
     assert.equal(effortLocked(false, undefined), true, "locked while it is read");
+    assert.equal(effortLocked(false, 2, true), false, "open again once the prompt cache ran out");
+  });
+
+  it("the prompt cache: expired once its time came, and a countdown to it", () => {
+    const at = Date.parse("2026-12-06T14:00:00.000Z");
+    const expires = new Date(at).toISOString();
+    assert.equal(cacheExpired(undefined, at), false, "a conversation that keeps none never expires");
+    assert.equal(cacheExpired(expires, at - 1), false);
+    assert.equal(cacheExpired(expires, at), true);
+    assert.equal(cacheCountdown(expires, at - 3_600_000), "Cache 1:00:00");
+    assert.equal(cacheCountdown(expires, at - 2_527_000), "Cache 42:07");
+    assert.equal(cacheCountdown(expires, at - 9_400), "Cache 0:10", "a part second counts as left");
+    assert.equal(cacheCountdown(expires, at), "Cache expired");
+    assert.equal(cacheCountdown(expires, at + 60_000), "Cache expired");
   });
 
   it("where a deliverable shows: what strut/views draws inline, the rest handed to the host", () => {

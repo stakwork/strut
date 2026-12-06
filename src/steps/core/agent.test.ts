@@ -12,6 +12,7 @@ import { runWorkflow } from "../../runner.js";
 import { MemoryRunStore } from "../../store.js";
 import { withAccessedNodes, withMessages, withMedia, withUsage, usageOf, messagesOf, accessedNodesOf, mediaOf, defineStep, flow, step, type StepContext, type StepRegistry } from "../../core.js";
 import agent, {
+  flowCacheTtlMs,
   listedParts,
   repoTree,
   textEdit,
@@ -2192,5 +2193,15 @@ describe("agent: attachments as a list of the run's files (plans/human-steps.md 
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("flowCacheTtlMs", () => {
+  it("the longest cacheTtl of a flow's agent steps, the default for one that names none or a template", () => {
+    const agentStep = (cacheTtl?: unknown) => ({ type: "agent", config: cacheTtl === undefined ? {} : { cacheTtl } });
+    assert.equal(flowCacheTtlMs({ steps: [agentStep("1h"), agentStep("5m")] }), 3_600_000);
+    assert.equal(flowCacheTtlMs({ steps: [agentStep()] }), 300_000);
+    assert.equal(flowCacheTtlMs({ steps: [agentStep("{{ params.ttl }}")] }), 300_000);
+    assert.equal(flowCacheTtlMs({ steps: [{ type: "exec", config: { cacheTtl: "1h" } }] }), undefined, "no agent, no cache");
   });
 });
