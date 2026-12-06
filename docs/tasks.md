@@ -335,11 +335,12 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   counts, in `HAND_OUT`'s order, at most `OPEN_TASKS_MAX` (100; `more`
   past it). Only `pick` types the calling app draws, held or open to enter;
   it takes nothing and enters nothing; a suspended or banned worker is
-  refused. `task/next { task }` takes that one: `attempt` reads the task,
-  refuses one of a type not saved `pick` (`unknown_task`), then goes on as
-  an ask for that task's type, so the grant, the app, the limits and one
-  task in hand all hold; `take` gets the id (`and t.id = ?5`), and when it
-  takes nothing the answer is `{ none: true }` at once: never another
+  refused. `task/next { task }` takes one specific task by id (for any type
+  the worker has access to, whether or not saved `pick`): `attempt` reads the
+  task, refuses a missing, test or standing task (`unknown_task`), then goes
+  on as an ask for that task's type, so the grant, the app, the limits and
+  one task in hand all hold; `take` gets the id (`and t.id = ?5`), and when
+  it takes nothing the answer is `{ none: true }` at once: never another
   task, never a standing type's, never a wait. Never with `tests`
   (`setType` refuses the pair): a test is served in place of a task, and a
   list would show which tasks are not tests. Kept by a save that leaves it

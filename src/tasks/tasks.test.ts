@@ -459,11 +459,22 @@ for (const impl of impls) {
       assert.deepEqual(((await tasks().next("ann", { task: a.id })) as WorkerTask).show, { i: 0 }, "and hers to pick again");
     });
 
-    it("pick: kept by a save that leaves it out, turned off by false, never with tests; without it nothing is listed or picked", async () => {
-      const [a] = await setup({ workers: ["ann"] });
-      const TYPE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false };
+    it("pick: kept by a save that leaves it out, turned off by false, never with tests; without it nothing is listed, but a worker with access can still claim a task by id", async () => {
+      const [a, b] = await setup({ n: 2, workers: ["ann", "bob"] });
+      const TYPE = { app: "workers", answer: BOX, leaseSeconds: 600, withinHours: 48, open: false, paySats: 5 };
+      await tasks().setType("pet-match", TYPE, "staff");
       assert.deepEqual(await tasks().openFor("ann"), { tasks: [] }, "a type not saved pick lists nothing");
-      await assert.rejects(tasks().next("ann", { task: a.id }), refused("unknown_task", /saved pick/));
+      // Claiming a specific task by ID works without `pick: true` when the worker has access, and stamps the type's pay.
+      const got = await tasks().next("ann", { task: b.id });
+      assert.ok(!("none" in got));
+      assert.deepEqual([got.show, got.payMsat], [{ i: 1 }, 5000]);
+      // Access control still holds without `pick: true`: ungranted worker, wrong app, suspended worker, holding another task.
+      await assert.rejects(tasks().next("carl", { task: a.id }), refused("not_active", /no task types yet/));
+      await assert.rejects(tasks().next("bob", { task: a.id, app: "another" }), refused("wrong_app"));
+      await assert.rejects(tasks().next("ann", { task: a.id }), refused("lease_held"));
+      assert.equal(((await tasks().next("ann", { task: b.id })) as WorkerTask).lease, got.lease);
+      assert.deepEqual(await tasks().next("bob", { task: b.id }), { none: true });
+      await tasks().submit("ann", { lease: got.lease, answer: [1, 2, 3, 4] });
       assert.equal((await tasks().setType("pet-match", { ...TYPE, pick: true }, "staff")).pick, true);
       assert.equal((await tasks().setType("pet-match", TYPE, "staff")).pick, true, "a page that does not know the setting never clears it");
       await assert.rejects(tasks().setType("pet-match", { ...TYPE, pick: "yes" as unknown as boolean }, "staff"), refused("bad_request", /pick is true or false/));
@@ -471,6 +482,29 @@ for (const impl of impls) {
       assert.equal((await tasks().openFor("ann")).tasks.length, 1);
       assert.equal((await tasks().setType("pet-match", { ...TYPE, pick: false }, "staff")).pick, undefined);
       assert.deepEqual(await tasks().openFor("ann"), { tasks: [] });
+    });
+
+    it("claiming a specific task by id on an open type without pick: enters a newcomer, refuses ungranted invite-only and unknown tasks", async () => {
+      await tasks().setType("open-job", { app: "workers", answer: BOX, paySats: 7 }, "staff");
+      const [first, second] = [
+        (await tasks().ensure({ type: "open-job", workflow: "w", runId: "r1", path: "w/ask", show: { n: 1 }, files: [] })).task,
+        (await tasks().ensure({ type: "open-job", workflow: "w", runId: "r2", path: "w/ask", show: { n: 2 }, files: [] })).task,
+      ];
+      const got = await tasks().next("newcomer", { task: second.id });
+      assert.ok(!("none" in got));
+      assert.deepEqual([got.show, got.payMsat], [{ n: 2 }, 7000]);
+      assert.equal((await tasks().me("newcomer")).status, "active");
+      // Suspended worker cannot claim by id even on an open type.
+      await tasks().setWorker("newcomer", { status: "suspended" }, "staff");
+      await assert.rejects(tasks().next("newcomer", { task: first.id }), refused("not_active"));
+      // Active worker without grant on an invite-only type is refused `not_granted`.
+      await tasks().setType("private-job", { app: "workers", answer: BOX, open: false, paySats: 11 }, "staff");
+      const priv = (await tasks().ensure({ type: "private-job", workflow: "w", runId: "r3", path: "w/ask", show: { n: 3 }, files: [] })).task;
+      await tasks().grant("alice", "open-job", "staff");
+      await assert.rejects(tasks().next("alice", { task: priv.id }), refused("not_granted"));
+      // Wrong type filter or unknown id is refused `unknown_task`.
+      await assert.rejects(tasks().next("alice", { task: first.id, type: "private-job" }), refused("unknown_task"));
+      await assert.rejects(tasks().next("alice", { task: "missing-id" }), refused("unknown_task"));
     });
 
     it("an open pick type: a newcomer reads its tasks before entering, and their first pick enters them", async () => {

@@ -33,7 +33,7 @@ export default defineStep({
     wait: z.number().min(0).max(NEXT_WAIT_MAX_S).optional().describe(`Seconds to hold for a task to appear, at most ${NEXT_WAIT_MAX_S}; 0 (the default) answers at once.`),
     invite: z.string().min(1).max(2000).optional().describe("The token the worker's invite link opened this app with (its tool input's `invite`): first, it gives them the app's invite-only task types. The kit's useTask sends it."),
     practice: z.boolean().optional().describe("When true, serve an unpaid, repeatable practice test if one is ready (even if tests.practice is 0 or already qualified)."),
-    task: z.string().min(1).max(200).optional().describe("One task to take, by the id task/list gave: the task the worker picked, of a type saved pick. Never waits."),
+    task: z.string().min(1).max(200).optional().describe("One specific task to take, by id (e.g. from task/list or an app's own list), under the same access checks. Never waits."),
     from: z.string().min(1).max(200).optional().describe("A kept task of the worker's that was handed in and sent back, by its lease: a new kept task is started from it, its answer and files copied."),
   }),
   output: z.any(),

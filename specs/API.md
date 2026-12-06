@@ -7033,14 +7033,15 @@ should choose (a board of errands):
   listing takes nothing and enters nothing. A type not saved `pick` lists
   nothing. A suspended or banned worker is refused (`not_active`). A host's
   own task store may list none.
-- **`task/next { task }`** takes that one task, by the id `task/list` gave,
-  under every check of a take: the grant (an open type is entered), the
-  app, the type's limits, one task in hand (`lease_held` while they hold
-  another; their own lease on it comes back as it is). `{ none: true }` at
-  once when it is no longer theirs to take — someone has it, or it is
-  answered, cancelled or past due, or they had it before (unless the type
-  is `retake`) — and `wait` is not used. Refused `unknown_task` for an id
-  that is no task, or a task of a type not saved `pick`.
+- **`task/next { task }`** takes one specific task by id (from `task/list` or
+  an app's own list), whether or not its type is saved `pick`, under every
+  check of a take: the grant (an open type is entered), the app, the type's
+  limits, one task in hand (`lease_held` while they hold another; their own
+  lease on it comes back as it is). `{ none: true }` at once when it is no
+  longer theirs to take — someone has it, or it is answered, cancelled or
+  past due, or they had it before (unless the type is `retake`) — and `wait`
+  is not used. Refused `unknown_task` for an id that is no real task (missing,
+  a test instance, or a standing task) or does not match `type`.
 - A type is never `pick` with `tests`: a test is served in place of a task,
   and a list would show which tasks are not tests. `400 bad_request` when
   saved so.

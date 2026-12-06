@@ -1560,11 +1560,11 @@ export function createTasks(deps: TasksDeps): TasksService {
     // §5.8: an invite's link gives its worker the app's invite-only types.
     const invited = await enterInvite(s, seen.w, ask.app, ask.invite);
     const kinds = new Map((await s.tasks.types()).map((t) => [t.name, t]));
-    // A task picked from `openFor`: of a type whose workers pick, and from here
-    // on an ask for that type, so every check below holds for it.
+    // A specific task by ID: any real (non-test, non-standing) task, and from
+    // here on an ask for that type, so every access check below holds for it.
     const picked = ask.task === undefined ? undefined : await s.tasks.task(ask.task);
-    if (ask.task !== undefined && (!picked || !kinds.get(picked.type)?.pick || (ask.type !== undefined && ask.type !== picked.type))) {
-      throw new TaskError("unknown_task", `no task ${ask.task} to pick here: a worker picks only a task of a type saved pick`);
+    if (ask.task !== undefined && (!picked || picked.test !== undefined || picked.standing || (ask.type !== undefined && ask.type !== picked.type))) {
+      throw new TaskError("unknown_task", `no task ${ask.task} here`);
     }
     // A kept task started from one they handed in: of that lease's type.
     const from = ask.from === undefined ? undefined : typeof ask.from === "string" && ask.from ? await s.tasks.lease(ask.from) : undefined;

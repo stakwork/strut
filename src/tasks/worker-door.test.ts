@@ -826,6 +826,24 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.deepEqual(await call(w.token, "task/list", {}, otherIdentity), { result: { tasks: [] } });
   });
 
+  it("claiming a specific task by ID through the door works without pick: true when signed in with access", async () => {
+    const put = await staff("PUT", "/tasks/types/direct-claim", { app: "other", answer: MATCH, open: false, paySats: 8 });
+    assert.equal(put.status, 200, await put.clone().text());
+    assert.equal(((await put.json()) as { type: { pick?: boolean } }).type.pick, undefined);
+    const id = (await strut.tasks.capability.ensure({ type: "direct-claim", workflow: "direct", runId: "d1", path: "direct/ask", show: { session: "mower-1" } })).task.id;
+    const w = await signIn();
+    // Anonymous visitor is refused.
+    assert.match((await call(undefined, "task/next", { task: id }, otherIdentity)).error ?? "", /sign in first/);
+    // Signed-in worker without access to the invite-only type is refused.
+    assert.match((await call(w.token, "task/next", { task: id }, otherIdentity)).error ?? "", /^not_active: /);
+    // Granting access lets the logged-in worker claim the specific task by ID with the type's pay.
+    const grant = await staff("PUT", `/tasks/workers/${encodeURIComponent(w.actor)}/grants/direct-claim`, {});
+    assert.equal(grant.status, 200);
+    const got = (await call(w.token, "task/next", { task: id }, otherIdentity)).result as { lease: string; type: string; show: unknown; payMsat: number };
+    assert.deepEqual([got.type, got.show, got.payMsat], ["direct-claim", { session: "mower-1" }, 8000]);
+    assert.deepEqual(await call(w.token, "task/submit", { lease: got.lease, answer: { same: true } }, otherIdentity), { result: { ok: true } });
+  });
+
   it("a kept type through the door (docs/tasks.md \"Kept tasks\"): a browser's page starts one, saves pages to it, hands it in, and fixes it when it is sent back", async () => {
     await strut.workspace.publishWorkflowByContent("thesis", THESIS);
     const put = await staff("PUT", "/tasks/types/thesis-scan", {
