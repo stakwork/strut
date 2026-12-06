@@ -33,7 +33,7 @@ describe("knowledge/add-page adds a page and nothing else", () => {
     for (const [cfg, why] of cases) {
       const a = await answer(cfg, ctx);
       assert.equal(a?.status, "refused", JSON.stringify(cfg));
-      assert.match(a!.note!, /^Nothing written: knowledge_add_page adds a page, a Concept under a Concept by PARENT_OF, and /);
+      assert.match(a!.note!, /^Nothing written: knowledge_add_page adds a Concept under a Concept by PARENT_OF, and /);
       assert.match(a!.note!, why);
       assert.match(a!.note!, /Other nodes and links go in through a workflow's graph\/\* steps\.$/);
       assert.deepEqual(await addPage.run(addPage.input.parse(cfg), ctx), a, "run answers the same, ungated");

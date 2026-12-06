@@ -6,7 +6,7 @@ parents:
   - Recent Work
 ---
 Every package here: the Packages tab (`GET /packages`). How a change to
-one is made is the `Packages` page's. `repo <address>, opened here`: its
+one is made is the `Packages` Concept's. `repo <address>, opened here`: its
 items are changed HERE, and a change reaches that repository with
 package/commit. `installed from …`: changed HERE; nothing carries an
 edit to git until it is moved to a repo (package/move-to-repo). Neither

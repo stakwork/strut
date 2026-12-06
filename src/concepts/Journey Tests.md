@@ -4,7 +4,7 @@ parent: Job
 ---
 A JOURNEY is a small YAML file kept with an app, `journeys/<name>.yaml`:
 a one-line `claim` (what a person can do) and the steps they take. The
-App page's Journeys section says how one is written. Each journey plays
+App Concept's Journeys section says how one is written. Each journey plays
 on a THROWAWAY copy of this strut — the apps it opens, their workflows,
 test people, a fake camera and wallet — so nothing live is touched, and
 pay, tasks and data are the copy's own.
@@ -18,7 +18,7 @@ tests again) or `unknown` (never played). Asked what an app's journeys
 are, or whether they pass, without a run: hand over its claims (`{ kind:
 "claims", app: "<name>", title }`), which show each one as it stands.
 
-Tests of something that is not an app here: a page under this one says how.
+Tests of something that is not an app here: a Concept under this one says how.
 
 ## Running them
 

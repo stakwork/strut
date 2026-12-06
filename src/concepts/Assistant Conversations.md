@@ -14,7 +14,7 @@ want something done, or confirmed it got something right. A turn whose
 status is `cancelled` was stopped by the person: look at what the
 assistant was doing.
 
-Each turn's header names its run, and OPENED lists the Concept pages that
+Each turn's header names its run, and OPENED lists the Concepts that
 run opened. A remark is about the run whose work it talks about: often the
 turn before it, and for a job's work, the job run in the report that
 followed it (its JOB line). When OPENED says "not known", that run cannot

@@ -86,16 +86,16 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       // it is built from its own page (measured 2026-11-25: the agent read
       // both pages whenever there was a workflow to write, 6 of 6, and
       // `App` alone for a front-end-only app, 9 of 10).
-      "Before you write a workflow or a step, open the `Workflow Language` page",
-      "An app with no workflow or step to write behind it needs its kind's page alone.",
-      'open the `Workflow Language` page — graph/graph-get { node_type: "Concept", name: "Workflow Language" } — and work as it says',
-      "What is built here is under the `Workflow Builder` Concept, a page under this one",
+      "Before you write a workflow or a step, open the `Workflow Language` Concept",
+      "An app with no workflow or step to write behind it needs its kind's Concept alone.",
+      'open the `Workflow Language` Concept — graph/graph-get { node_type: "Concept", name: "Workflow Language" } — and work as it says',
+      "What is built here is under the `Workflow Builder` Concept, a Concept under this one",
       "the claim is on the workflow, and meta/verify-run on its test run, not on the job",
-      "When this thread has been compacted, what a page said went with it: open the page again before you write more.",
+      "When this thread has been compacted, what a Concept said went with it: open it again before you write more.",
       // Where a change to an item goes: its line says (app/recent, app/list, meta/list-workflows).
       "An app's, workflow's or step's line in Recent Work, and in app/list and meta/list-workflows, says where it comes from when it was not made here: that is where a change to it goes.",
       // A package's is changed here, whoever's repository it is (the Packages page).
-      "is changed as the `Packages` page says: here, on this server, never in a checkout, even when the person names its repository.",
+      "is changed as the `Packages` Concept says: here, on this server, never in a checkout, even when the person names its repository.",
       // The line names strut's repository: a server that holds it changes
       // the code there, and any other changes a copy — strut's own alone.
       "Strut's own (`strut's own, from …`) comes back at the next boot: when that repository is one of the person's, a change to it is a code change there; otherwise change a copy of it, under a name of your own.",
@@ -216,9 +216,9 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     const page = flat(job.docs!);
     for (const moved of [
       // The kinds, and a kind's page at the head of a turn.
-      "A message that opens with a kind's page is that kind: follow the page.",
-      "say in `text` which page you followed",
-      "When no kind fits, the work is yours — a plan, a page, notes — as files in your directory.",
+      "A message that opens with a kind's Concept is that kind: follow it.",
+      "say in `text` which Concept you followed",
+      "When no kind fits, the work is yours — a plan, a web page, notes — as files in your directory.",
       // Running a workflow, here and on a peer.
       'Running a workflow (a person may call one a "strut")',
       "meta/run-workflow runs it as its own run under this job (same job id, same directory)",
@@ -227,7 +227,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       "also names THIS server (`self`) and its repositories — code there is here",
       // No browser of its own: the `Browser` page says how.
       "You have no browser to look around with",
-      "open the `Browser` page under this one and run browser-explore as it says",
+      "open the `Browser` Concept under this one and run browser-explore as it says",
       "Never install or launch a browser yourself (playwright, puppeteer, a headless chrome from bash)",
       // Earlier jobs.
       "look before starting over: `job/list { q }` finds earlier jobs by words",
@@ -255,7 +255,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     assert.deepEqual(concepts.config, { name: "{{ params.concept }}", max: 10000 });
     assert.ok(job.docs!.length < 10000, `the Job page fits its cap (${job.docs!.length} chars)`);
     // A page is added or changed with a tool of the job's own, on the person's yes.
-    assert.ok(flat(job.docs!).includes("knowledge/add-page adds a page and knowledge/edit-page changes one; each waits for the person's yes on a card, so say in `text` what you proposed."), "how a new kind is recorded");
+    assert.ok(flat(job.docs!).includes("knowledge/add-page adds a Concept and knowledge/edit-page changes one; each waits for the person's yes on a card, so say in `text` what you proposed."), "how a new kind is recorded");
 
     // Looking at a site is a kind under Job: the call, what it answers, the
     // screenshots, and the captcha a person solves.

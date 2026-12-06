@@ -26,7 +26,7 @@ export default defineStep({
   effect: "write",
   description:
     "The commit message for edits to a package this strut server works on as a git repository: what the person's Commit starts from. " +
-    "After you change its workflows, steps, apps or Concept pages, save what changed, in the person's terms. " +
+    "After you change its workflows, steps, apps or Concepts, save what changed, in the person's terms. " +
     "It covers every edit not yet committed and a call replaces it, so read it first (leave `message` out; the answer also lists what changed here) and keep what is still true. " +
     "A package installed here and not opened as a repo keeps the message too, for its first Commit once moved (package/move-to-repo); the answer's `next` says so. " +
     "A FOLLOWED one (a subscription keeps it up to date) is refused: a change to it is a code change in the repository it follows. " +

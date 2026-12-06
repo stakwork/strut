@@ -478,7 +478,7 @@ export function buildAssistantTools(deps: AssistantDeps): ToolSet {
 
     search_packages: tool({
       description:
-        "Search the package STORE — PACKAGES people published for strut servers (workflows, steps, apps and Concept pages), listed by the package indexes this strut server follows — before asking the builder to build an integration from scratch. Every word of `query` must match a package's name, description or publisher; empty lists everything (up to `limit`). " +
+        "Search the package STORE — PACKAGES people published for strut servers (workflows, steps, apps and Concepts), listed by the package indexes this strut server follows — before asking the builder to build an integration from scratch. Every word of `query` must match a package's name, description or publisher; empty lists everything (up to `limit`). " +
         "Each hit: { package, publisher, version, digest, description?, license?, requires?, index, detail? } — `detail` is what the release HOLDS, read off its archive: its `apps` (title, `can`), the counts of `workflows`, `steps` and `concepts`, the `secrets` it needs, `can: { spends, acts, code }` (whether running it reaches a model call, a step that acts on the world, or code — a reading of its files, not a check) and whether it has a `readme`. `peers` lists what the other struts on file have installed; `errors` an index or peer that could not be read. get_package reads one package's whole page. " +
         INSTALL_IS_A_PERSONS_ACT,
       inputSchema: z.object({

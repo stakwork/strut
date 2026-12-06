@@ -66,7 +66,7 @@ describe("the orchestrator workflow strut ships", () => {
     // Generic orchestrator prompts never assume a host renders items "under your reply" (Peel, tribes, voice do not).
     assert.doesNotMatch(promptOf(text), /under your reply|shown under `text`/);
     assert.match(promptOf(text), /Never refer to deliverables, cards, or links as "below"/);
-    assert.match(promptOf(text), /open its page in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
+    assert.match(promptOf(text), /open its Concept in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
     assert.equal(hosted.filter((t) => t === "graph/graph-get").length, 1);
@@ -146,14 +146,14 @@ describe("the orchestrator workflow strut ships", () => {
     // Anything of a package installed or opened here is changed here (§7;
     // the Packages page), even when the person names its repository.
     assert.ok(system.includes("The one exception is anything of a PACKAGE installed or opened here (Recent Packages, an item's line saying `package …` or `repo …, opened here`, `GET /packages`): it is changed on this server, in place, even when the person names its repository or says *fork*."), system);
-    assert.ok(system.includes("Start it as kind `Workflow Builder` with \"follow the Packages page\" in the brief, and never with that repository in `repos`."), system);
+    assert.ok(system.includes("Start it as kind `Workflow Builder` with \"follow the Packages Concept\" in the brief, and never with that repository in `repos`."), system);
     // Code in a repository is a code job's, whatever the person calls it
     // and whichever peer holds it: "an interface for peel" (a phone app)
     // once went to a builder on the peer that lists Peel's repositories.
     assert.ok(system.includes("Code in a repository is a code change, even when the person calls it an app"), system);
     // Changing a page of knowledge is the turn's own, a proposal like its others: never a job's.
     assert.ok(
-      system.includes("A page of this server's knowledge — a Concept: what you and the jobs here are told — is yours to change in the turn, when the person asks for the change: knowledge/edit-page for a page that exists, knowledge/add-page for a new one under its parent, each found with graph/graph-get. Each is a card the person accepts; say in a line what it will change."),
+      system.includes("A Concept — this server's knowledge: what you and the jobs here are told — is yours to change in the turn, when the person asks for the change: knowledge/edit-page for a Concept that exists, knowledge/add-page for a new one under its parent, each found with graph/graph-get. Each is a card the person accepts; say in a line what it will change."),
       system,
     );
     // How the tree is built, the dream's own rule (Dream.md, "Where a
@@ -161,21 +161,21 @@ describe("the orchestrator workflow strut ships", () => {
     // what applies on every turn is a page directly under the root, whose
     // description the job's list always shows.
     assert.ok(
-      system.includes("The tree grows under its roots: a root (`Job`, `Workflow Builder`) is a short page that stays as it is, so a new kind of work is a new page under it, never more text on it, and a rule for every job is a page directly under `Job` whose description says when it applies. On any other page, change the lines the request is about and leave the rest as it was."),
+      system.includes("The tree grows under its roots: a root (`Job`, `Workflow Builder`) is a short Concept that stays as it is, so a new kind of work is a new Concept under it, never more text on it, and a rule for every job is a Concept directly under `Job` whose description says when it applies. On any other Concept, change the lines the request is about and leave the rest as it was."),
       system,
     );
     // "Remember that…" is a change to the tree, not this conversation's
     // memory: told to remember a rule for every job, the assistant called
     // no tool and said it would pass it on (a real model, 2026-11-25).
     assert.ok(
-      system.includes('What the person tells you to remember for work to come ("from now on", "always", "every job should") is such a change: what this conversation remembers reaches no other conversation and no job, and a page does.'),
+      system.includes('What the person tells you to remember for work to come ("from now on", "always", "every job should") is such a change: what this conversation remembers reaches no other conversation and no job, and a Concept does.'),
       system,
     );
     // A page from git: asked to change `Plan`, the assistant offered a pull
     // request to strut's repository (a real model, 2026-11-25). The dream's
     // rule again: the change goes on a page under it.
     assert.ok(
-      system.includes("A page whose text comes from git (one this server ships, or a package's) is put back on every start, so a change to it is skipped: put the change on a new page under it, made for this server, with a description that says when to open it."),
+      system.includes("A Concept whose text comes from git (one this server ships, or a package's) is put back on every start, so a change to it is skipped: put the change on a new Concept under it, made for this server, with a description that says when to open it."),
       system,
     );
     for (const t of ["knowledge/edit-page", "knowledge/add-page"]) {

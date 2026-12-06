@@ -156,7 +156,7 @@ describe("concept files (pure)", () => {
     // (context/concept): what a `human` step needs moved to Worker Tasks,
     // which the package holding the Workers app ships (2026-12).
     assert.ok(wb.docs!.length < 6000, `Workflow Builder is read whole as a job's kind: ${wb.docs!.length}`);
-    assert.ok(wb.docs!.includes("Before you write one, open the `Worker Tasks` page under this one, where"), "and says where they went");
+    assert.ok(wb.docs!.includes("Before you write one, open the `Worker Tasks` Concept under this one, where"), "and says where they went");
     // `{{ input.urls.pod }}` is strut's own: the address a job's check
     // reaches what the job holds at (browser/verify's description has it).
     for (const c of [wb, job]) assert.doesNotMatch(c.docs!, /hive|@<slug>|(?<!input\.urls\.)\bpod\b|pull request/i, `${c.name} names nothing one deployment has`);
@@ -183,7 +183,7 @@ describe("concept files (pure)", () => {
     // package that holds it ships them, under Workflow Builder. App keeps a
     // pointer, true where no such package is installed too.
     assert.ok(!existsSync(join(STRUT_CONCEPTS.dir, "Worker Tasks.md")), "strut ships no Worker Tasks page");
-    assert.ok(app.docs!.includes("## Worker apps") && app.docs!.includes("`strut/tasks`") && app.docs!.includes("on the `Worker Tasks` page under `Workflow"), "App points to it");
+    assert.ok(app.docs!.includes("## Worker apps") && app.docs!.includes("`strut/tasks`") && app.docs!.includes("on the `Worker Tasks` Concept under `Workflow"), "App points to it");
     assert.ok(!app.docs!.includes("## Worker apps: people as a step of a workflow") && !app.docs!.includes("strut/workers"), "and no longer carries it");
     // No job side of an app (retired 2026-10-22, with the `Job App` page):
     // an app is the builder's, handed over by NAME — the job agent passes
@@ -269,21 +269,21 @@ describe("concept files (pure)", () => {
     assert.deepEqual(dream.parents, [], "a root: the dream's own tree");
     assert.ok(dream.description && dream.docs?.includes("PARENT_OF"), "says its children are the sources");
     // What holds for any source: the posture, what a lesson is, the three things, where a lesson goes.
-    for (const must of ["You tend a tree of Concepts", "## What is a lesson", "THE CLAIM.", "WHAT WAS SAID.", "THE CHANGE.", "## Where a lesson goes", "stuck", "Never\nrewrite a page"]) assert.ok(dream.docs!.includes(must), must);
+    for (const must of ["You tend a tree of Concepts", "## What is a lesson", "THE CLAIM.", "WHAT WAS SAID.", "THE CHANGE.", "## Where a lesson goes", "stuck", "Never\nrewrite a Concept"]) assert.ok(dream.docs!.includes(must), must);
     // A root is never edited, only the pages under it (ruled 2026-11-13): a lesson for almost every turn is a page
     // directly under the root, whose description the assistant always sees in the root's list.
-    assert.ok(dream.docs!.includes("never the root itself") && dream.docs!.includes("a page directly under the\n  root"), dream.docs);
+    assert.ok(dream.docs!.includes("never the root itself") && dream.docs!.includes("a Concept directly under the\n  root"), dream.docs);
     assert.doesNotMatch(dream.docs!, /docs of the tree's\s+root/);
     // The dream changes the tree itself; review is the tree's switch, said by the tool's answer (ruled 2026-11-13).
     assert.match(dream.docs!, /Make the smallest change[^]*make it now/);
     assert.doesNotMatch(dream.docs!, /nothing changes until|A person decides each one/);
     // The page such a lesson goes on may not exist yet (made later in the run, or waiting on a person): its claim is
     // written now, on the page the new one will sit under (a real model held it back otherwise).
-    assert.match(dream.docs!, /does not exist yet, write the claim on the page the new one\s+will sit under/);
+    assert.match(dream.docs!, /does not exist yet, write the claim on the Concept the new one\s+will sit under/);
     // A page from git is put back on every start, so where a change to one is skipped (a deployed strut), the
     // lesson goes on a page under it, the workspace's own (2026-11-22): otherwise a box never learns about a page
     // strut ships, such as Plan.
-    assert.match(dream.docs!, /comes from git, and a change to it is skipped[^]*Make the change on a page under it instead/);
+    assert.match(dream.docs!, /comes from git, and a change to it is skipped[^]*Make the change on a Concept under it instead/);
     // The first source: the conversations dream/turns hands over.
     const convs = await read("Assistant Conversations.md");
     assert.deepEqual(convs.parents, ["Dream"]);
@@ -386,17 +386,17 @@ describe("concept files (pure)", () => {
     assert.match(kinds, /^Knowledge on this server — the "Job" Concept/);
     assert.ok(kinds.includes("- Explore — Finding out."));
     assert.ok(!kinds.includes("The job agent's instructions.") && !kinds.includes("(no docs)"), "the page's docs are not for this reader");
-    assert.ok(!kinds.includes("OPEN ITS PAGE") && !kinds.includes("node_type"), "no way to open a page is named");
+    assert.ok(!kinds.includes("OPEN ITS CONCEPT") && !kinds.includes("node_type"), "no way to open a page is named");
     const opener = renderConceptSection(page, "graph_graph_get", { docs: false });
-    assert.ok(opener.includes('A kind\'s page — graph_graph_get({ node_type: "Concept", name: "<name>", children: "PARENT_OF" })'), "with a tool, how to open one — never 'follow its convention'");
-    assert.ok(!opener.includes("OPEN ITS PAGE FIRST"));
+    assert.ok(opener.includes('A kind\'s Concept — graph_graph_get({ node_type: "Concept", name: "<name>", children: "PARENT_OF" })'), "with a tool, how to open one — never 'follow its convention'");
+    assert.ok(!opener.includes("OPEN ITS CONCEPT FIRST"));
     assert.equal(renderConceptSection({ name: "Job", docs: "x", children: [] }, "", { docs: false }), "", "no kinds, nothing to route by");
     // A page that IS an agent's rules (`frame: false`): its docs alone, as they are, up to `max`.
     assert.equal(renderConceptSection({ name: "Orchestrator", docs: "  You are an assistant.\n", children: [{ name: "A kind" }] }, "graph_graph_get", { frame: false }), "You are an assistant.");
     assert.equal(renderConceptSection({ name: "Orchestrator", children: [] }, "graph_graph_get", { frame: false }), "", "no docs: nothing, so a prompt falls back to its own");
     assert.equal(renderConceptSection({ name: "O", docs: "x".repeat(7000), children: [] }, "", { frame: false, max: 20000 }).length, 7000, "the cap is the step's to raise");
     assert.equal(renderConceptSection({ name: "O", docs: "x".repeat(7000), children: [] }, "", { frame: false }), `${"x".repeat(6000)}…`);
-    assert.ok(!renderConceptSection(page, "", { docs: true }).includes("OPEN ITS PAGE"), "with docs and no tool, the docs and the kinds, no opener");
+    assert.ok(!renderConceptSection(page, "", { docs: true }).includes("OPEN ITS CONCEPT"), "with docs and no tool, the docs and the kinds, no opener");
   });
 });
 
@@ -777,7 +777,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     assert.equal(await page(), false, "a proposal: nothing is written by the call");
 
     const listed = (await (await strut.app.request("/proposals?status=pending")).json()) as { proposals: Array<{ id: string; step: string; title: string; by: { job?: string; actor?: string } }> };
-    assert.equal(listed.proposals[0]?.title, "Add page: Release Notes", "the card names the page, in the person's words");
+    assert.equal(listed.proposals[0]?.title, "Add Concept: Release Notes", "the card names the page, in the person's words");
     assert.deepEqual(listed.proposals.map((p) => [p.step, p.by.job, p.by.actor]), [["knowledge/add-page", "job-pages", "ann"]], "the card is the job's and the person's, so their conversation shows it");
 
     const decided = await strut.app.request(`/proposals/${listed.proposals[0]!.id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) });

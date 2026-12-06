@@ -515,7 +515,7 @@ call carries: `ctx.services.http`, `secrets`, the graph, `runs` and
 for a member and fails for every visitor, each worker who signs in through
 Peel included, and `app/build` warns naming it. So keep a list the page
 shows in rows of a type the app declares (a worker's page: what the run
-replied, see the `Worker Tasks` page), and put work on files, a shell or the app's
+replied, see the `Worker Tasks` Concept), and put work on files, a shell or the app's
 tables in a workflow the app grants and launches — not one launched on
 every load: launches count against the visitor's daily budget.
 
@@ -840,7 +840,7 @@ its `src` to the `<img>`.
 
 A WORKER APP is the page people answer a workflow's `human` steps in;
 every server has one, `strut/tasks`. How to build another, and what the
-person decides first, is on the `Worker Tasks` page under `Workflow
+person decides first, is on the `Worker Tasks` Concept under `Workflow
 Builder`, where this server has one.
 
 Work a person does over hours or days and comes back to (a document scanned
@@ -1209,7 +1209,7 @@ main path and one way it can go wrong. Play them before publishing:
 templates start with `journeys/home.yaml`; `app/build` fails on a journey
 that does not read, names a fixture that is not in `journeys/`, or opens
 an app this server lacks, and warns when there are none. A person runs
-them with the `journeys` workflow (the `Journey Tests` page under Job).
+them with the `journeys` workflow (the `Journey Tests` Concept under Job).
 Each journey is a CLAIM about the app: its `claim` is recorded as one when
 the app is published, and each play is evidence about the version it
 played, so a new version's journeys read `stale` until they are run

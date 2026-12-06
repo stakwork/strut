@@ -220,7 +220,7 @@ async function read(lookup: Record<string, unknown>, ctx: StepContext<StrutCapab
 export default defineStep({
   type: "context/recent",
   description:
-    "Render the person's Recent Work for an agent's turn: the pages under a root Concept (\"Recent Work\"), each with its docs and the items its `step` lists as this run's person (theirs first, then what else the server has). " +
+    "Render the person's Recent Work for an agent's turn: the Concepts under a root Concept (\"Recent Work\"), each with its docs and the items its `step` lists as this run's person (theirs first, then what else the server has). " +
     "`{ text, hash }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` on the turn (the agent step's `tags: { recent }`). With `session`, `text` is \"\" while that thread already has this section. Never fails the run.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Recent Work"). None renders nothing.'),

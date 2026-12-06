@@ -122,7 +122,7 @@ describe("wakePrompt on the template strut ships", () => {
       artifacts: [],
       proposal: { id, status: "applied", line },
     });
-    const own = '[proposal-result] VVyKHh4HQIqp applied · knowledge/add-page "Add page: Speakers"';
+    const own = '[proposal-result] VVyKHh4HQIqp applied · knowledge/add-page "Add Concept: Speakers"';
     const jobs = '[proposal-result] Q2 rejected · graph/create-schema "Add node type: EventSpeaker" · "wrong name" · job j-7';
     assert.equal(wakePrompt(TEMPLATE, [pe("VVyKHh4HQIqp", own)]), own);
     assert.equal(wakePrompt(TEMPLATE, [pe("VVyKHh4HQIqp", own), pe("Q2", jobs, "j-7")]), `${own}\n${jobs}`);
@@ -387,7 +387,7 @@ describe("the wake through a whole strut", () => {
     await idle();
 
     // The turn's own card: its line is the prompt, and the preamble does not say it again.
-    const own = await proposals.propose({ step: "dev/page", input: {}, title: "Add page: Speakers", by: { workflow: ORCHESTRATOR_WORKFLOW, runId: turn.body.runId, path: "orchestrator/turn", session: "c-1", actor: "alice" } });
+    const own = await proposals.propose({ step: "dev/page", input: {}, title: "Add Concept: Speakers", by: { workflow: ORCHESTRATOR_WORKFLOW, runId: turn.body.runId, path: "orchestrator/turn", session: "c-1", actor: "alice" } });
     const b = await decidedWake(own);
     assert.deepEqual(b.wake.wake, { runId: turn.body.runId, proposal: own.id });
     assert.equal(b.prompt.split(`[proposal-result] ${own.id} `).length, 2, b.prompt);

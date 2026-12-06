@@ -36,7 +36,7 @@ export interface DreamTurn extends DreamRun {
 }
 
 const openedLine = (label: string, opened: string[] | null | undefined) =>
-  `${label}: ${opened === null || opened === undefined ? "not known" : opened.length ? opened.join(", ") : "no Concept page"}`;
+  `${label}: ${opened === null || opened === undefined ? "not known" : opened.length ? opened.join(", ") : "no Concept"}`;
 
 /** The turns as a transcript: each header names the run a remark can be
  *  recorded against. */
@@ -67,8 +67,8 @@ export default defineStep({
   sealed: true,
   description:
     "The turns of the conversations with the assistant that no dream has read yet, oldest first: { count, turns: [{ session, turn, at, status, workflow, run, opened, said, reply, said_by?, jobs? }], cursor, since, more, text }. " +
-    "`workflow` + `run` name the turn's own run and `opened` the Concept pages it opened (null: its log does not say). A turn with no `said` is a WAKE, the assistant reporting on a job that ended: " +
-    "it is kept so that what a person then corrects is in the transcript, with `jobs`, the job run(s) it reports on and the pages each opened. " +
+    "`workflow` + `run` name the turn's own run and `opened` the Concepts it opened (null: its log does not say). A turn with no `said` is a WAKE, the assistant reporting on a job that ended: " +
+    "it is kept so that what a person then corrects is in the transcript, with `jobs`, the job run(s) it reports on and the Concepts each opened. " +
     "`text` is the same turns as a transcript. `cursor` and `since` are what dream/done takes once they are dealt with; `more` says turns were left for the next run. " +
     "A turn the person stopped has status `cancelled`. The first dream reads the last `days` only. It refuses when the tree's root Concept does not exist.",
   input: z.object({

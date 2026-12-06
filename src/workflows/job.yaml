@@ -22,7 +22,7 @@ name: job
 input:
   prompt: { type: string, description: "What to do this turn" }
   workspace: { type: string, required: false, description: "This server's slug, the one this job runs on. Another server is a peer, @<slug>" }
-  kind: { type: string, required: false, description: "The kind of work, by the name of its page under the Job Concept (\"Code Change\"): the turn opens with that page. job/continue carries the last turn's" }
+  kind: { type: string, required: false, description: "The kind of work, by the name of its Concept under the Job Concept (\"Code Change\"): the turn opens with that Concept. job/continue carries the last turn's" }
   session: { type: string, required: false, description: "The agent's thread (a session id). Defaults to the job id — one thread across every turn of the job. Pass one to work on the job's files with a different thread (a fresh one, or a second beside the first)" }
   repos: { type: json, required: false, description: "Repository URLs to check out into the job's directory, one subdirectory each, kept there turn to turn (a private one needs the launching person's GITHUB_TOKEN here)" }
   agent: { type: string, required: false, description: "A local coding agent to do the turn over ACP instead of strut's own: claude, codex, goose, gemini, opencode, or an ACP command line. It uses its own login, model and tools" }
@@ -177,7 +177,7 @@ params:
   recentConcept: Recent Work
   # Around the page of the job's KIND (`input.kind`) at the head of a turn's
   # prompt. Text, so the framing evolves like `system`.
-  kindLead: "\n\nThis job is the kind of work below, and its page is how that work is done here:\n\n"
+  kindLead: "\n\nThis job is the kind of work below, and its Concept is how that work is done here:\n\n"
   kindEnd: "\n\nThe message:\n\n"
   # THE evolvable surface: registry steps granted to the agent as tools
   # (agentTools), on top of its built-ins — repo_overview, fulltext_search,
