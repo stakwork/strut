@@ -78,7 +78,7 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
               onKeyDown={(e) => e.key === "Escape" && closeSearch()}
               placeholder="Search chats"
               aria-label="Search chats"
-              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+              className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground md:text-sm"
             />
             <IconButton label="Clear search" onClick={closeSearch}>
               <X />

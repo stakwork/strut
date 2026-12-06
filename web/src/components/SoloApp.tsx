@@ -3,6 +3,7 @@ import { nativeWalletOf } from "@strut/kit/wallet";
 import * as api from "../api";
 import { appPageAddress, appToolInput, namesApp, pageOpen, publicAppHop, soloPageAddress } from "../app-links";
 import { embedPage, openInHost, replaceUrl, reportReady } from "../embed";
+import { followVisualViewport } from "../visual-viewport";
 import { useListedApp } from "../use-listed-app";
 import { AppWithPanel } from "./AppWithPanel";
 import { words } from "../words";
@@ -169,6 +170,8 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
       on = false;
     };
   }, [visitor, from, brandApp, props.theme]);
+  // Sized to what the on-screen keyboard leaves, the window held still.
+  useEffect(() => followVisualViewport(), []);
   const goBack = () => {
     if (history.length > 1) history.back();
     else if (back) location.replace(publicAppHop({ app: back }, shown?.name ?? props.app, location.href, { back: false }) ?? location.href);

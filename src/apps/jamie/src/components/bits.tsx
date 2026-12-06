@@ -1,10 +1,23 @@
 // Small pieces every card shares: a status pill, an icon button with its
 // label as a tooltip, a quiet notice line, a copy button, a chat title
-// edited in place.
+// edited in place, and what a tap opened brought into view on a phone.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
+
+/** Narrower than this (a phone, or a host's side panel open beside the
+ *  page), the chat list is a drawer and what a tap opens is brought into view. */
+export const NARROW = 768;
+
+/** Bring what a tap just opened (a screenshot, a card's content) to the top
+ *  of the thread on a narrow screen, where it would land below the fold.
+ *  Wide, the thread stays where the person left it. Usable as a `ref`. */
+export function reveal(el: Element | null) {
+  if (el && typeof window !== "undefined" && window.matchMedia?.(`(max-width: ${NARROW - 1}px)`).matches) {
+    el.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+}
 
 export const TONE: Record<Tone, string> = {
   running: "bg-sky-500/10 text-sky-700 ring-sky-500/20 dark:text-sky-300",
@@ -165,7 +178,7 @@ export function RenameInput({ initial, onDone }: { initial: string; onDone: (tit
         }
         e.stopPropagation();
       }}
-      className="relative z-10 min-w-0 flex-1 rounded border bg-background px-1 text-sm outline-none focus:ring-1 focus:ring-ring"
+      className="relative z-10 min-w-0 flex-1 rounded border bg-background px-1 text-base outline-none focus:ring-1 md:text-sm focus:ring-ring"
     />
   );
 }

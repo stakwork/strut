@@ -268,9 +268,9 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
             void send();
           }
         }}
-        className="block max-h-52 min-h-10 w-full resize-none bg-transparent px-3 py-2.5 text-sm outline-none [field-sizing:content] placeholder:text-muted-foreground/70"
+        className="block max-h-52 min-h-10 w-full resize-none bg-transparent px-3 py-2.5 text-base outline-none md:text-sm [field-sizing:content] placeholder:text-muted-foreground/70"
       />
-      <div className="flex items-center gap-1 px-2 pb-2">
+      <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
         <input ref={picker} type="file" multiple hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ""))} />
         <IconButton label="Attach files" onClick={() => picker.current?.click()} disabled={disabled}>
           <Paperclip />
@@ -278,7 +278,7 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         <ModelPicker value={model} onChange={setModel} started={started} />
         {effort && <EffortPicker value={effort.value} onChange={effort.onChange} />}
         {fileError && <span className="truncate text-xs text-rose-600">{fileError}</span>}
-        <div className="ml-auto">
+        <div className="ml-auto shrink-0">
           {running ? (
             <button
               type="button"
@@ -344,7 +344,7 @@ function ModelPicker({ value, onChange, started }: { value: string; onChange: (v
           aria-label="Model"
           title="Model"
           data-testid="model-chip"
-          className="flex max-w-48 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex min-w-0 max-w-48 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <span className="truncate">{value ? (current?.name ?? (pickedAgent(value) || value)) : "Default"}</span>
           <ChevronDown className="size-3 shrink-0" />

@@ -282,7 +282,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
           const el = e.currentTarget;
           setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4"
         data-testid="thread"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
@@ -314,7 +314,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
           </ReadOnlyContext.Provider>
         </div>
       </div>
-      <div className="shrink-0 px-4 pb-4">
+      <div className="shrink-0 px-3 pb-3 md:px-4 md:pb-4">
         <div className="mx-auto w-full max-w-3xl space-y-2">
           {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
           {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}

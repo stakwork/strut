@@ -5,7 +5,7 @@
 // which opens it beside the app, or in its own page. The whole card is the
 // click: open (or fold) in place, or hand over. An inline served file also
 // opens beside the chat from under it, for a page whose scripts should run.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
@@ -17,7 +17,7 @@ import { CaptchaCard } from "./CaptchaCard";
 import { AppClaims } from "./AppClaims";
 import { PullRequestCard } from "./PullRequestCard";
 import { prOf } from "../lib/pr";
-import { Notice } from "./bits";
+import { Notice, reveal } from "./bits";
 
 export interface TurnRuns {
   byJob: ReadonlyMap<string, FileRun>;
@@ -48,6 +48,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const host = useHost();
   const served = artifact.url && servedFile(artifact.url) ? artifact.url.split(/[?#]/, 1)[0]! : undefined;
   const [open, setOpen] = useState(defaultOpen || place.show === "captcha");
+  const box = useRef<HTMLDivElement>(null);
   const pr = prOf(artifact);
   if (pr) return <PullRequestCard pr={pr} title={artifact.title} {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show === "captcha") return <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
@@ -57,7 +58,12 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const word = place.show === "link" ? place.what : place.show === "missing" ? "" : cardWord(artifact, place.show === "file" ? place.path : "");
   // A served file drawn inline also opens beside the chat, where its scripts run.
   const beside = inline && served ? artifactLink(served) : undefined;
-  const toggle = inline ? () => setOpen((o) => !o) : place.show === "link" ? () => void host.openLink(place.href) : undefined;
+  const toggle = inline
+    ? () => {
+        if (!open) requestAnimationFrame(() => reveal(box.current));
+        setOpen(!open);
+      }
+    : place.show === "link" ? () => void host.openLink(place.href) : undefined;
   const head = (
     <>
       <span className="flex items-center gap-2">
@@ -72,7 +78,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
     </>
   );
   return (
-    <div className="rounded-lg border bg-card text-card-foreground" data-testid="artifact-card" data-show={place.show}>
+    <div ref={box} className="rounded-lg border bg-card text-card-foreground" data-testid="artifact-card" data-show={place.show}>
       {toggle ? (
         <button
           type="button"
