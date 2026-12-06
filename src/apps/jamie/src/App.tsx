@@ -29,10 +29,7 @@ import { ViewerContext } from "./viewer";
 import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
 import { Connect, type Offer } from "./components/Connect";
-import { Notice, errorText } from "./components/bits";
-
-/** Narrower than this, the list is a drawer over the thread. */
-const NARROW = 768;
+import { NARROW, Notice, errorText } from "./components/bits";
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
@@ -123,7 +120,7 @@ export default function App() {
 
   return (
     <ViewerContext.Provider value={viewer}>
-      <div className="relative flex h-screen w-full overflow-hidden bg-background text-foreground" data-testid="assistant">
+      <div className="relative flex h-dvh w-full overflow-hidden bg-background text-foreground" data-testid="assistant">
         {showList && narrow && (
           <button type="button" aria-label="Hide chats" onClick={hideList} className="absolute inset-0 z-10 bg-black/40" data-testid="chats-scrim" />
         )}

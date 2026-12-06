@@ -1,7 +1,7 @@
 // What a job or a turn delivered, laid out (Hive's ChatArtifacts and
 // FoldedArtifacts; lib/artifacts.ts `placementOf`): pictures — screenshots,
 // recordings, videos — in a strip of thumbnails, a click opening one in full
-// under the strip (a video beside the chat); things to read or act on as
+// under the strip (a video beside the chat), brought into view on a phone; things to read or act on as
 // cards; reference material (a log, JSON, code, a diff) folded into one
 // line, each name opening its card under it.
 import { Fragment, useState, type ReactNode } from "react";
@@ -11,6 +11,7 @@ import { WalkthroughPlayer } from "strut/views";
 import { cn } from "@/lib/utils";
 import { placeArtifact, placementOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
 import { useJobRun, type TurnRuns } from "./ArtifactCard";
+import { reveal } from "./bits";
 
 interface Laid {
   key: string;
@@ -40,7 +41,11 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
           ))}
         </div>
       )}
-      {openThumb && card(openThumb.shown, true)}
+      {openThumb && (
+        <div key={openThumb.key} ref={reveal}>
+          {card(openThumb.shown, true)}
+        </div>
+      )}
       {laid.filter((l) => l.at === "row").map((l) => <Fragment key={l.key}>{card(l.shown)}</Fragment>)}
       {folded.length > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="deliverables-folded">
@@ -55,7 +60,11 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
           ))}
         </p>
       )}
-      {openFolded && card(openFolded.shown, true)}
+      {openFolded && (
+        <div key={openFolded.key} ref={reveal}>
+          {card(openFolded.shown, true)}
+        </div>
+      )}
     </>
   );
 }

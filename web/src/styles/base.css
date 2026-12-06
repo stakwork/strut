@@ -72,6 +72,13 @@ body {
 /* `?app=…&solo=1`: index.html sets the class before anything paints, so a
    page alone shows the kit's neutral surface (an app's own look), never
    strut's navy; `&theme=light`, a light host's frame, never a dark page. */
+/* The page alone never scrolls as a whole: the app's own scroller is the
+   only one (`.app-solo` is the window's height, ../visual-viewport.ts). */
+html.solo,
+html.solo-light {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
 html.solo body {
   background: #0a0a0a;
   color: #a1a1a1;
