@@ -403,7 +403,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
 | `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review? }), captureOrAction({ …, actions?, scan?, pile?, haptics? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
-| `<LiveVideo url token fit? placeholder? onStatus?>…</LiveVideo>`, `useLiveVideo()` → `{ available }` | a live video room in a box the page lays out, joined by the page with a server URL and token the app's workflow hands it; needs `live-video` in `permissions:` and the server under `csp.resourceDomains` — see "Live video" |
+| `<LiveVideo url token publish? facing? fit? placeholder? onStatus?>…</LiveVideo>`, `useLiveVideo()` → `{ available, canPublish }` | a live video room in a box the page lays out: subscribe-only by default (joined in the page; needs `live-video` in `permissions:` and the server under `csp.resourceDomains`), or `publish` to stream the device's camera from the host (`facing`: `"environment"` | `"user"`, needs both `camera` and `live-video` in `permissions:`) — see "Live video" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
 | `useImages()` → `{ available, covers(url), load(url) }`, `useHostImage(url)` → `{ src, pending }`, `hostTileLayer(TileLayer, images)` | a picture from another site, loaded by strut's own page — name its host under `csp.resourceDomains`; a map's tiles go this way, see "Maps" |
@@ -696,6 +696,38 @@ refuses `live-video` with none declared.
 `permissions:`, an app hosted from another server, a browser without
 WebRTC); the box then shows its placeholder. A server not declared is an
 `error` status naming `csp.resourceDomains`.
+
+To publish the device's camera to a room (an app running in Peel on iPhone or
+on the web), pass `publish` and optionally `facing` (`"environment"`, the
+default rear camera, or `"user"`, the front camera), and declare BOTH
+`camera` and `live-video` in `permissions:`:
+
+```yaml
+permissions: [camera, live-video]
+csp:
+  resourceDomains: ["https://rooms.example.com"]
+```
+
+```tsx
+const { canPublish } = useLiveVideo();
+room && canPublish && <LiveVideo
+  url={room.url}
+  token={room.token}                                    // minted with publish permission
+  publish
+  facing={facing}                                       // "environment" (default) | "user"; switches live
+  fit="cover"
+  className="w-full aspect-video rounded-lg"
+  placeholder={<span>Starting camera…</span>}
+  onStatus={(s) => setStatus(s)}
+/>
+```
+
+Because an app's sandboxed iframe cannot call `getUserMedia`, the host
+captures the local camera, publishes the video track to LiveKit (single layer,
+no simulcast, mobile bitrate/fps), and draws the local camera preview lined up
+with the `<LiveVideo>` box. Changing `facing` switches the camera track in
+place without reconnecting the room; unmounting stops the camera and leaves
+the room. Video only: no audio is captured or published.
 
 ### Haptics
 

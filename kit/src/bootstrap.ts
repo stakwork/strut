@@ -24,6 +24,7 @@ import { createBridgeCamera, type CameraBridgeApp, type CameraClient } from "./c
 import { createBridgeHaptics, type HapticsBridgeApp, type HapticsClient } from "./haptics/client.js";
 import { createBridgeLocation, type LocationBridgeApp, type LocationClient } from "./location/client.js";
 import { createBridgeImages, type ImageBridgeApp, type ImageClient } from "./image/client.js";
+import { createBridgeLiveVideo, type LiveVideoBridgeApp, type LiveVideoClient } from "./live-video/client.js";
 import { installWebLN } from "./wallet/webln.js";
 
 // The app's `public/` by path: the build's table module calls this before the
@@ -130,6 +131,8 @@ export interface Mounted {
   location: LocationClient;
   /** The host's pictures (`experimental["strut/image"]`). */
   images: ImageClient;
+  /** The host's live video publisher (`experimental["strut/live-video"]`). */
+  liveVideo: LiveVideoClient;
   reactRoot: Root;
   /** Whether the host answered `ui/initialize`; a page opened with no host
    *  mounts anyway, and its calls fail. */
@@ -154,6 +157,7 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
   const haptics = createBridgeHaptics(app as unknown as HapticsBridgeApp);
   const location = createBridgeLocation(app as unknown as LocationBridgeApp);
   const images = createBridgeImages(app as unknown as ImageBridgeApp);
+  const liveVideo = createBridgeLiveVideo(app as unknown as LiveVideoBridgeApp);
   const report = createErrorReporter(client);
   const reporter: ErrorReporter = (error, componentStack) => {
     report(error, componentStack);
@@ -181,13 +185,13 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
   reactRoot.render(
     createElement(
       StrutProvider,
-      { client, host, wallet, channels, visitor, account, camera, haptics, location, images, queryClient: options.queryClient },
+      { client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, queryClient: options.queryClient },
       createElement(ErrorBoundary, { onError: reporter }, createElement(AppComponent)),
     ),
   );
 
   return {
-    app, client, host, wallet, channels, visitor, account, camera, haptics, location, images, reactRoot, connected,
+    app, client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, reactRoot, connected,
     async unmount() {
       stopSizeReports();
       uninstall();
