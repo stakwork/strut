@@ -332,3 +332,35 @@ export function useUnlink() {
     onSettled: () => qc.invalidateQueries({ queryKey: ["assistant", "links"] }),
   });
 }
+
+/** The time now, ticking each second until `until` (an ISO time) has come,
+ *  then still: what a countdown draws. */
+export function useClock(until: string | undefined): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const end = until ? Date.parse(until) : NaN;
+    setNow(Date.now());
+    if (Number.isNaN(end) || end <= Date.now()) return;
+    const t = setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      if (at >= end) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [until]);
+  return now;
+}
+
+/** Has `at` (an ISO time) come? Re-renders once, when it does. */
+export function useReached(at: string | undefined): boolean {
+  const [, bump] = useState(0);
+  const end = at ? Date.parse(at) : NaN;
+  const reached = !Number.isNaN(end) && end <= Date.now();
+  useEffect(() => {
+    if (Number.isNaN(end) || reached) return;
+    // A timer longer than setTimeout's 32-bit cap fires at once: re-check then.
+    const t = setTimeout(() => bump((n) => n + 1), Math.min(end - Date.now() + 50, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [end, reached]);
+  return reached;
+}

@@ -303,11 +303,30 @@ export const EFFORTS: ReadonlyArray<{ value: string; name: string }> = [
 /** A new conversation's, and the one a conversation from before efforts runs at. */
 export const DEFAULT_EFFORT = "medium";
 
-/** The effort is a conversation's, chosen with its first message and fixed
- *  after (strut holds it to that too): locked once it has a turn, and while
- *  an open conversation is still being read. */
-export function effortLocked(draft: boolean, turns: number | undefined): boolean {
-  return !draft && turns !== 0;
+/** The effort is a conversation's, chosen with its first message and held
+ *  while its prompt cache is warm (strut holds it to that too): locked once
+ *  it has a turn, and while an open conversation is still being read, until
+ *  the cache ran out (`cacheExpired`). */
+export function effortLocked(draft: boolean, turns: number | undefined, cacheExpired = false): boolean {
+  return !draft && turns !== 0 && !cacheExpired;
+}
+
+/** Has the conversation's prompt cache run out (its `cacheExpiresAt`) by
+ *  `now`? Never for one that keeps none. */
+export function cacheExpired(expiresAt: string | undefined, now: number): boolean {
+  const at = expiresAt ? Date.parse(expiresAt) : NaN;
+  return !Number.isNaN(at) && at <= now;
+}
+
+/** What is left of the prompt cache, as the details show it: "Cache 42:07",
+ *  "Cache 1:00:00", or "Cache expired". */
+export function cacheCountdown(expiresAt: string, now: number): string {
+  const left = Math.ceil((Date.parse(expiresAt) - now) / 1000);
+  if (!(left > 0)) return "Cache expired";
+  const h = Math.floor(left / 3600);
+  const m = Math.floor((left % 3600) / 60);
+  const s = String(left % 60).padStart(2, "0");
+  return `Cache ${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${s}`;
 }
 
 /** Where a host's conversation is continued, as a person reads it: a Sphinx

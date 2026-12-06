@@ -11,7 +11,7 @@ import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { Scope } from "./auth.js";
 import type { RunEvent, RunSummary } from "./core.js";
-import { createConversations, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
+import { cacheExpiresAt, createConversations, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
 import { countReads } from "./test-util/count-reads.js";
 import { encodeId } from "./session-store.js";
 import listStep from "./steps/lib/conversation/list.js";
@@ -185,6 +185,31 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.deepEqual(await turn(c, "alice/e3"), {});
     const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/e1");
     assert.equal(row?.reasoning, "high", "the list row says it");
+  });
+
+  it("a person's turn may choose the effort again once the prompt cache ran out, never before, never a wake", async () => {
+    const c = index();
+    const hour = 3_600_000;
+    const launch = async (id: string, reasoning: unknown, wake = false) =>
+      (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning, cacheTtlMs: hour, ...(wake ? { wake: true } : {}) })).reasoning;
+    assert.equal(await launch("alice/t1", "high"), "high");
+    assert.equal(await launch("alice/t1", "low"), "high", "held while the cache is warm");
+    const rec = await c.record("alice/t1");
+    assert.equal(rec?.cacheTtlMs, hour, "the launch's cache lifetime is kept");
+    assert.equal(Date.parse(cacheExpiresAt(rec!) ?? "") - Date.parse(rec!.updatedAt), hour);
+    const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/t1");
+    assert.equal(row?.cacheExpiresAt, new Date(Date.parse(rec!.updatedAt) + hour).toISOString(), "the list row says when it runs out");
+    // Last written over an hour ago: its cache is gone.
+    await older("alice/t2", 0.05, { reasoning: "high", cacheTtlMs: hour });
+    assert.equal(await launch("alice/t2", "low", true), "high", "a wake keeps it");
+    await older("alice/t3", 0.05, { reasoning: "high", cacheTtlMs: hour });
+    assert.equal(await launch("alice/t3", "low"), "low", "a person's turn chooses again");
+    assert.equal(await launch("alice/t3", "xhigh"), "low", "and it is held again");
+    // A record from before the lifetime was kept: the launch's says.
+    await older("alice/t4", 0.05, { reasoning: "high" });
+    assert.equal(await launch("alice/t4", "low"), "low");
+    await older("alice/t5", 0.05, { reasoning: "high" });
+    assert.equal((await c.launched("alice/t5", { runId: "r-t5", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low" })).reasoning, "high", "no lifetime known: held");
   });
 
   it("a conversation's coding agent is its first turn's, never a later one's", async () => {

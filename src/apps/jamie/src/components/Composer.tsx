@@ -47,7 +47,7 @@ export interface ComposerProps {
   restore?: { id: string; text: string; force?: boolean } | null;
   disabled?: boolean;
   sending?: boolean;
-  /** The conversation's effort; no `onChange` once it is fixed. */
+  /** The conversation's effort; no `onChange` while it is held. */
   effort?: { value: string; onChange?: (v: string) => void };
   /** The conversation has started: its coding agent, when it has one. */
   started?: { agent?: string } | null;
@@ -381,15 +381,15 @@ function ModelPicker({ value, onChange, started }: { value: string; onChange: (v
 }
 
 /** The effort picker: how hard the model thinks, chosen per conversation
- *  before its first message. Without `onChange` the conversation has one
- *  already: shown, locked. */
+ *  before its first message, and again once its prompt cache ran out.
+ *  Without `onChange` the conversation holds one: shown, locked. */
 function EffortPicker({ value, onChange }: { value: string; onChange?: (v: string) => void }) {
   const [open, setOpen] = useState(false);
   const name = EFFORTS.find((e) => e.value === value)?.name ?? value;
   const chip = "flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground";
   if (!onChange) {
     return (
-      <span data-testid="effort-chip" data-locked="" title="Effort is set when a conversation starts" className={chip}>
+      <span data-testid="effort-chip" data-locked="" title="Effort is held while the conversation's prompt cache is warm" className={chip}>
         <Lock className="size-3 shrink-0" />
         <span>{name}</span>
       </span>
@@ -398,7 +398,7 @@ function EffortPicker({ value, onChange }: { value: string; onChange?: (v: strin
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" aria-label="Effort" title="Effort: how hard Jamie thinks. Fixed once the conversation starts." data-testid="effort-chip" className={cn(chip, "transition-colors hover:bg-muted hover:text-foreground")}>
+        <button type="button" aria-label="Effort" title="Effort: how hard Jamie thinks. Held while the prompt cache is warm." data-testid="effort-chip" className={cn(chip, "transition-colors hover:bg-muted hover:text-foreground")}>
           <span>{name}</span>
           <ChevronDown className="size-3 shrink-0" />
         </button>
