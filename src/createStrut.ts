@@ -6164,7 +6164,7 @@ export async function createStrut<TServices = unknown>(
     const plain = format === "tar";
     const etag = plain ? `"${digest}.tar"` : `"${digest}"`;
     const headers = {
-      "content-type": plain ? "application/zip" : "application/gzip",
+      "content-type": plain ? "application/x-tar" : "application/gzip",
       "content-disposition": `attachment; filename="${pkg.replace("/", "-")}-${digest.slice(7, 19)}${plain ? ".tar" : ".tar.gz"}"`,
       "x-content-type-options": "nosniff",
       "cache-control": "private, max-age=31536000, immutable",
