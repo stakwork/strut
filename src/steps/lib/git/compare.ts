@@ -203,10 +203,12 @@ export default defineStep({
 });
 
 /** Make the cache when it is not there, then fetch the remote's commits,
- *  with no trees or files, from `url` as asked (`origin`, set on every call):
- *  its branches into `origin/*` and its tags, with `--prune`. A remote that cannot filter sends everything, with a warning,
- *  and the answer is the same. A failure is `remoteFailure`'s. Run it under
- *  the cache's lock.
+ *  with no trees or files, from `url` as asked (`origin`, set on every
+ *  call): its branches into `origin/*` and its tags, with `--prune`. A
+ *  remote that cannot filter sends everything, with a warning, and the
+ *  answer is the same. The cache's own HEAD is never born, so git finds no
+ *  `.mailmap` or `.gitmodules` to read a tree for. A failure is
+ *  `remoteFailure`'s. Run it under the cache's lock.
  *
  *  `sandboxRoot`: container mode, where the run's sandbox writes that
  *  folder, so strut opens nothing there itself: git makes the cache, and

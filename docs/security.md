@@ -743,7 +743,7 @@ instead of baked into env at deploy time.
   deployment's (`secrets.git(url)`, on every capability strut builds and on
   a host's once createStrut wraps it). A host no secret serves, a `file:`
   repository and plain http to another machine get none. Every git caller
-  uses it: `git/checkout`, `git/push`, `git/remote-head`, `git/remote-refs`, `git+` installs,
+  uses it: `git/checkout`, `git/push`, `git/remote-head`, `git/remote-refs`, `git/compare`, `git+` installs,
   subscriptions (a person's: their OWN value of that secret alone), serve
   mode, `STRUT_PACKAGES` and the repo door. Nobody names the secret any
   more: `tokenSecret` is gone (2026-11-20) — a door refuses it, and an old
