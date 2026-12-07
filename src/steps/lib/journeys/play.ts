@@ -20,7 +20,7 @@ export default defineStep({
     "PLAY web journeys against a URL: a folder of journey YAML files (`<name>.yaml` — a one-line `claim` and the steps a person takes — `personas.yaml`, `fixtures/`) kept with a web app that is not an app on this server, each played in fresh sessions of the server's browser, a walkthrough (a frame per step) each. " +
     "`open: /path` opens a path on `url`. A journey that fails is played once more from the start: passing then, it is `flaky`. " +
     "`mode`: `full` (default) — `judge` steps ask a model (a few cents a journey); `free` — they are not judged. A plain URL has no shell: a journey with `check.run`, `seed.run` or `{{ env.* }}` fails at step 0. " +
-    "Returns { app, target: web, results: [{ journey, claim, layer, pass, flaky?, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], notJudged, walkthrough, cost }] } — what app/journey-report writes a report of.",
+    "Returns { app, target: web, results: [{ journey, claim, layer, pass, flaky?, failed?: { step, verb, expected, seen }, choices?: [fix-app, update-test], notJudged, walkthrough, cost }] }: each walkthrough is a recording to hand over. Nothing is recorded as a claim: a package that runs the app names its node to `ctx.services.journeys.web` for that.",
   input: z.object({
     url: z.string().url().describe("The web app's address: `open: /path` opens a path on it."),
     dir: z.string().describe("The journeys folder, relative to the job's (or run's) directory."),
