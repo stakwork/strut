@@ -300,6 +300,9 @@ params:
     # person's key, made the first time — the private half stays in strut
     # and signs through the agent's `sshKeys`, so bash's ssh just works.
     - ssh/keygen
+    # OpenDesign HTML design boards (src/concepts/Design Board.md): validate
+    # board.json and render a self-contained interactive board.html.
+    - opendesign/render
   # Tools among the grants that need the PERSON's approval
   # (plans/proposals.md): a call records a proposal instead of running the
   # step, and strut runs it when they accept. Strut's own: package/install

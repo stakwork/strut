@@ -45,7 +45,7 @@ export default function App() {
   const list = useConversationList({});
   useDraftSweep();
   const viewer = list.data?.viewer;
-  const input = useToolInput<{ session?: string }>();
+  const input = useToolInput<{ session?: string; prefill?: string; prefillId?: string }>();
   const host = useHost();
   const link = useAppLink();
   /** The conversation whose link the page last opened itself: when the host
@@ -96,6 +96,17 @@ export default function App() {
   /** Connect's waiting link challenge, kept here so it outlives Connect
    *  closing: reopened, Connect shows it again and sees Peel's link. */
   const [linkOffer, setLinkOffer] = useState<Offer>(null);
+  /** Composer prefill pushed from the host (e.g. OpenDesign board feedback). */
+  const [prefill, setPrefill] = useState<{ id: string; text: string } | null>(null);
+  const appliedPrefill = useRef<string | null>(null);
+  useEffect(() => {
+    if (!input?.prefill) return;
+    const id = input.prefillId || input.prefill;
+    if (appliedPrefill.current === id) return;
+    appliedPrefill.current = id;
+    setPrefill({ id, text: input.prefill });
+    setConnect(false);
+  }, [input?.prefillId, input?.prefill]);
   const open = (id: string, job?: string, asReader = false) => {
     setDraft(null);
     setActive(id);
@@ -152,6 +163,7 @@ export default function App() {
               everyone={!draft && everyone}
               {...(list.data?.admin ? { onReadAsAdmin: () => setEveryone(true) } : {})}
               {...(focusJob ? { focusJob } : {})}
+              {...(prefill ? { prefill } : {})}
               onStarted={(id) => {
                 setDraft(null);
                 setActive(id);
