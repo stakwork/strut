@@ -44,7 +44,7 @@ async function notAPage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<
   const what = wrong ? `the ${wrong[0]}'s type is ${wrong[1]}` : `the link is ${edge || "missing"}`;
   return {
     status: "refused",
-    note: `Nothing written: knowledge_add_page adds a page, a Concept under a Concept by PARENT_OF, and ${what}. Other nodes and links go in through a workflow's graph/* steps.`,
+    note: `Nothing written: knowledge_add_page adds a Concept under a Concept by PARENT_OF, and ${what}. Other nodes and links go in through a workflow's graph/* steps.`,
   };
 }
 
@@ -60,7 +60,7 @@ async function touchesGit(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promis
   return {
     status: "refused",
     page: hit.name,
-    note: `Nothing written: the text of ${hit.name} comes from git (${hit.set}${hit.file}), and this call would change it. Add a page under a NEW name, or change ${hit.name} with knowledge_edit_page, which says what happens to the change.`,
+    note: `Nothing written: the text of ${hit.name} comes from git (${hit.set}${hit.file}), and this call would change it. Add a Concept under a NEW name, or change ${hit.name} with knowledge_edit_page, which says what happens to the change.`,
   };
 }
 
@@ -78,7 +78,7 @@ async function describePage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Prom
   if (typeof parent === "string" && parent) fields.push({ label: "Under", value: parent });
   if (text("description")) fields.push({ label: "Description", value: text("description")! });
   if (text("docs")) fields.push({ label: "Text", value: text("docs")! });
-  return { title: `Add page: ${name}`, fields };
+  return { title: `Add Concept: ${name}`, fields };
 }
 
 export default defineStep({
@@ -86,9 +86,9 @@ export default defineStep({
   effect: "write",
   sealed: true,
   description:
-    "Add ONE new page to the Concept tree, under its parent: source_ref_id the parent's (as knowledge_page or graph_graph_get gave it), edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
-    "A new page is yours whatever its parent. A call that would change a page whose text comes from git (naming it, or moving it under another parent) is refused: change such a page with knowledge_edit_page. " +
-    "Pages only: a node of another type, or another link, is refused.",
+    "Add ONE new Concept to the tree, under its parent: source_ref_id the parent's (as knowledge_page or graph_graph_get gave it), edge_type PARENT_OF, target_type Concept, target_data { name, description, docs }. " +
+    "A new Concept is yours whatever its parent. A call that would change a Concept whose text comes from git (naming it, or moving it under another parent) is refused: change such a Concept with knowledge_edit_page. " +
+    "Concepts only: a node of another type, or another link, is refused.",
   input: createTriplet.input,
   output: createTriplet.output,
   describe: describePage,

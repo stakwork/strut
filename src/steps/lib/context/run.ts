@@ -23,14 +23,14 @@ export default defineStep({
   type: "context/run",
   effect: "read",
   description:
-    "Render a run as one bounded block of text for a model that judges it: what it was asked (`input`), what it returned (`output`) or the error it ended in, and the Concept pages it opened (`concepts`). " +
+    "Render a run as one bounded block of text for a model that judges it: what it was asked (`input`), what it returned (`output`) or the error it ended in, and the Concepts it opened (`concepts`). " +
     "Inside a check the verify pass runs over a whole piece of work, it renders that work instead: each run in the order it started, how it came about, and the folders of files it made. " +
     "Each part is cut to its head and tail (`max` characters in all, default 12000), so a large output never reaches a prompt whole. Output: { text }.",
   input: z.object({
     input: z.any().optional().describe("The run's input: what it was asked."),
     output: z.any().optional().describe("The run's output."),
     error: z.any().optional().describe("The error the run ended in, when it failed."),
-    concepts: z.any().optional().describe("The Concept pages the run opened, by name."),
+    concepts: z.any().optional().describe("The Concepts the run opened, by name."),
     max: z.number().int().positive().max(100_000).optional().default(12_000).describe("Most characters in all (default 12000)."),
   }),
   output: z.object({ text: z.string() }),

@@ -44,7 +44,7 @@ const PINNED_NAMES = [
   "linear_create_issue",
   "linear_list_issues",
 ];
-const PINNED_HASH = "31dc916b608b4f6da64e421e96ad02509e37ef47b7b3701cdc1f3e8b6da11d9b";
+const PINNED_HASH = "fb4f961d50d18c5d21cf51eac01840f421d43e5a49e293dd1b6aa8e4e37699fd";
 
 describe("the agent step's tools, pinned", () => {
   let dir = "";

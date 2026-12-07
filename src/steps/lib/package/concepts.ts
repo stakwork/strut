@@ -14,14 +14,14 @@ export default defineStep({
   type: "package/concepts",
   effect: "read",
   description:
-    "Browse the CONCEPT TREE of the package store — the knowledge pages packages carry (`concepts/*.md`: a name, a description, the parents, docs), folded across every package the followed indexes list into one tree. " +
+    "Browse the CONCEPT TREE of the package store — the Concepts packages carry (`concepts/*.md`: a name, a description, the parents, docs), folded across every package the followed indexes list into one tree. " +
     "With no `name`: the entries, each { name, description?, parents?, packages: [{ package, version }], index } — every word of `query` must match a name or description; empty lists the whole tree. " +
-    "With `name`: that page — the entry plus `docs` (the first package's text), `children` (the pages naming it among their parents) and `parents` (its ancestors, nearest first, through each one's first parent) — or { error } when no listed package carries it. " +
-    "Use it to find which package teaches a subject, and to read a page before using the package that carries it (package/get reads the package). " +
+    "With `name`: that Concept — the entry plus `docs` (the first package's text), `children` (the Concepts naming it among their parents) and `parents` (its ancestors, nearest first, through each one's first parent) — or { error } when no listed package carries it. " +
+    "Use it to find which package teaches a subject, and to read a Concept before using the package that carries it (package/get reads the package). " +
     INSTALL_IS_A_PERSONS_ACT,
   input: z.object({
-    query: z.string().optional().describe("Words to match in a page's name or description; omit (or empty) for the whole tree."),
-    name: z.string().optional().describe("A Concept page's exact name, for its docs, children and parents."),
+    query: z.string().optional().describe("Words to match in a Concept's name or description; omit (or empty) for the whole tree."),
+    name: z.string().optional().describe("A Concept's exact name, for its docs, children and parents."),
     index: z.string().optional().describe("One followed index alone (its id)."),
   }),
   output: z.any(),
@@ -31,7 +31,7 @@ export default defineStep({
     const opts = cfg.index ? { index: cfg.index } : {};
     if (cfg.name) {
       const page = await cap.concept(cfg.name, opts);
-      return page ?? { error: `concept_not_found: no listed package carries a Concept page named "${cfg.name}"` };
+      return page ?? { error: `concept_not_found: no listed package carries a Concept named "${cfg.name}"` };
     }
     return cap.concepts(cfg.query ?? "", opts);
   },

@@ -105,7 +105,7 @@ describe("dream/turns", () => {
         `[session c-1 · turn 2 · ${at(98)} · success · run orchestrator 172 · said by evan]\nOPENED: Personal\nPERSON: no, a plan needs a rollout section\nASSISTANT: reply 2`,
       ].join("\n\n"),
     );
-    assert.equal(renderTurns([{ session: "s", turn: 0, at: "t", status: "success", workflow: "w", run: "1", opened: [], said: "hi", reply: "" }]), "[session s · turn 0 · t · success · run w 1]\nOPENED: no Concept page\nPERSON: hi\nASSISTANT: (no reply)");
+    assert.equal(renderTurns([{ session: "s", turn: 0, at: "t", status: "success", workflow: "w", run: "1", opened: [], said: "hi", reply: "" }]), "[session s · turn 0 · t · success · run w 1]\nOPENED: no Concept\nPERSON: hi\nASSISTANT: (no reply)");
   });
 
   it("marks only move when dream/done is called, and only forward: a dream that failed reads the same turns again", async () => {

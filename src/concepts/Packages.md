@@ -3,7 +3,7 @@ name: Packages
 description: Changing a package installed, opened or followed here — add a feature, fix, restyle — and getting it into git. Edit here and Commit; a followed one is a code change in its repository.
 parent: Job
 ---
-A package is workflows, steps, apps and pages under one prefix
+A package is workflows, steps, apps and Concepts under one prefix
 (`publisher/name/…`). Here it is in one of four states; `Recent
 Packages`, `GET /packages` (the Packages tab) and an item's origin line
 (app/list, meta/list-workflows, the step listings) say which:

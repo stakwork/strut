@@ -2,9 +2,9 @@
 description: A GAME — an app whose view is a canvas, 2D or 3D; the game starter, the loop, input on keys and touch, sound, models and other assets, physics, scores, multiplayer, and how to look at one you are building.
 parent: App
 ---
-A GAME is an app (the `App` page: layout, kit, grants, build, look,
+A GAME is an app (the `App` Concept: layout, kit, grants, build, look,
 publish) whose view is a canvas instead of a page of components. Everything
-on the App page holds; this page is what is different.
+on the App Concept holds; this Concept is what is different.
 
 ## Start from the starter
 
@@ -142,7 +142,7 @@ from the rest.
   grant `graph/create-node` and `graph/find`, write one node per finished
   round and read the top ten: `graph/find { node_type: "Score", orderBy:
   "points", desc: true, limit: 10 }`.
-- **Playing together**: `useChannel` (the App page's "Live between the
+- **Playing together**: `useChannel` (the App Concept's "Live between the
   people on an app"). Send your own position as a keyed state 10–20 times a
   second (a sender may send 30 a second) and draw the others between their
   last two states; a move the others must trust (a hit, a win) goes through

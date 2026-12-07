@@ -539,7 +539,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual([style!.parents, style!.docs, style!.claims.map((c) => [c.text, c.status, c.speaker])], [["Personal"], "No greeting.", [["Messages have no greeting", "unknown", "ai"]]]);
     assert.equal(await knowledge.page("Nope"), null);
     const asStep = (await pageStep.run(pageStep.input.parse({ name: "Communication Style", text: true }), { services: strut!.services } as never)) as { text: string };
-    assert.match(asStep.text, /^CONCEPT "Communication Style" \(ref_id [0-9a-f-]+\) — under "Personal"\ndescription: tone\ndocs:\n  \| No greeting\.\npages under it: none\nclaims on it:\n  - [0-9a-z]{32} \[unknown\] "Messages have no greeting"$/);
+    assert.match(asStep.text, /^CONCEPT "Communication Style" \(ref_id [0-9a-f-]+\) — under "Personal"\ndescription: tone\ndocs:\n  \| No greeting\.\nConcepts under it: none\nclaims on it:\n  - [0-9a-z]{32} \[unknown\] "Messages have no greeting"$/);
     assert.match(String(await pageStep.run(pageStep.input.parse({ name: "Nope" }), { services: strut!.services } as never)), /no Concept named "Nope"/);
 
     // What a person said is evidence only about a run that opened the claim's page.

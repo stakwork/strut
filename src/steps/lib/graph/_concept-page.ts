@@ -62,9 +62,9 @@ export async function fromGit(cfg: EditCfg, ctx: StepContext<StrutCapabilities>)
     status: "skipped",
     page: source.name,
     source: at,
-    note: `Nothing changed: the text of ${source.name} comes from git (${at}), and ${why}. Say so (in the lesson's change, when you are writing one), and do not change this page another way. A change meant for this server goes on a NEW page under ${source.name}, made here, with a description that says when to open it.`,
+    note: `Nothing changed: the text of ${source.name} comes from git (${at}), and ${why}. Say so (in the lesson's change, when you are writing one), and do not change this Concept another way. A change meant for this server goes on a NEW Concept under ${source.name}, made here, with a description that says when to open it.`,
   });
-  if (typeof cfg.node_data?.["name"] === "string" && cfg.node_data["name"] !== source.name) return skipped("a page from git keeps its name");
+  if (typeof cfg.node_data?.["name"] === "string" && cfg.node_data["name"] !== source.name) return skipped("a Concept from git keeps its name");
   // The page as it would read with the edit: what its file is to hold.
   const attributes: Record<string, unknown> = { ...now.page.attributes };
   let docs = now.page.docs;
@@ -85,7 +85,7 @@ export async function fromGit(cfg: EditCfg, ctx: StepContext<StrutCapabilities>)
     else delete attributes[k];
   }
   const text = renderConceptPage({ name: source.name, attributes, parents: now.page.parents, ...(docs ? { docs } : {}) });
-  if (text === now.text) return { status: "unchanged", page: source.name, note: "The page already reads so: nothing to change." };
+  if (text === now.text) return { status: "unchanged", page: source.name, note: "The Concept already reads so: nothing to change." };
   const made = await sources.propose([{ source, text }], { by: proposerOf(ctx), cause: `${workflowOf(ctx) || "a"} run ${ctx.proposal?.by.runId ?? ctx.runId}` });
   const proposed = made.proposed[0];
   if (proposed) {
@@ -95,7 +95,7 @@ export async function fromGit(cfg: EditCfg, ctx: StepContext<StrutCapabilities>)
       url: proposed.url,
       checkout: proposed.checkout,
       page: source.name,
-      note: `The text of ${source.name} comes from git (${at}): the change was not made in the graph. It waits for a person's yes as a proposal that writes the page's file into ${proposed.checkout === "strut" ? "strut's checkout" : `the repo of ${proposed.checkout}`}. Say so in the lesson's change; do not make the same call again.`,
+      note: `The text of ${source.name} comes from git (${at}): the change was not made in the graph. It waits for a person's yes as a proposal that writes the Concept's file into ${proposed.checkout === "strut" ? "strut's checkout" : `the repo of ${proposed.checkout}`}. Say so in the lesson's change; do not make the same call again.`,
     };
   }
   return skipped(made.skipped[0]?.why ?? "this strut has no checkout to write it to");

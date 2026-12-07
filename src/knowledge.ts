@@ -348,7 +348,7 @@ export function renderKnowledgePage(p: KnowledgePage): string {
     "docs:",
     ...(p.docs || "(empty)").split("\n").map((l) => `  | ${l}`),
     ...(p.docs_truncated ? ["  | […cut]"] : []),
-    p.children.length ? "pages under it:" : "pages under it: none",
+    p.children.length ? "Concepts under it:" : "Concepts under it: none",
     ...p.children.map((c) => `  - ${c.name}${c.description ? ` — ${c.description}` : ""}${c.has_claims ? " [has claims]" : ""}`),
     p.claims.length ? "claims on it:" : "claims on it: none",
     ...p.claims.map((c) => `  - ${c.id} [${c.status}] "${c.text}"${c.latest?.content ? ` — latest: ${c.latest.content}` : ""}`),
@@ -491,7 +491,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       // whichever side wrote it. A page made on the branch has none yet.
       if (!("ok" in have)) {
         return on.branch && !(await claims.reader.subjectRefId(subject))
-          ? { error: `"${input.concept}" is a page of Concept branch "${on.branch}" alone: a claim is about main's page of a name, and main has none of this one — put the rule on a page main has too` }
+          ? { error: `"${input.concept}" is a Concept of branch "${on.branch}" alone: a claim is about main's Concept of a name, and main has none of this one — put the rule on a Concept main has too` }
           : have;
       }
       const same = have.claims.find((c) => c.text.trim() === sentence);
@@ -569,7 +569,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
         mode: "asserted",
       });
       if (!("ok" in r)) {
-        return { error: `${r.error}. What a person said is evidence only about a run that OPENED "${about.name}": when the run never opened the page, record nothing and let the claim stand` };
+        return { error: `${r.error}. What a person said is evidence only about a run that OPENED "${about.name}": when the run never opened the Concept, record nothing and let the claim stand` };
       }
       return { ok: true, evidence: r.evidence, concept: about.name };
     },

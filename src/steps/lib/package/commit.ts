@@ -45,7 +45,7 @@ export default defineStep({
   type: "package/commit",
   effect: "write",
   description:
-    "Commit a package this strut server works on as a git repository: write this server's edits of its workflows, steps, apps and Concept pages into the repository's " +
+    "Commit a package this strut server works on as a git repository: write this server's edits of its workflows, steps, apps and Concepts into the repository's " +
     "working copy and push them — a new branch with a pull request by default, or straight to the followed branch when the person says so. " +
     "The call becomes a proposal the person approves on a card that says where it goes and what changed; strut commits it when they accept and tells you the result on a later turn. " +
     "Put what changed in `message` and why in `rationale`, in the person's terms. Never pushes on its own: a direct call is refused. " +

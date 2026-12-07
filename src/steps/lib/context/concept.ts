@@ -73,13 +73,13 @@ export function renderConceptSection(page: ConceptPage, tool: string, opts: { do
       lines.push(`- ${c.name}${c.description ? ` — ${c.description}` : ""}`);
       if (c.children?.length) lines.push(`  under it: ${c.children.join(", ")}${c.more ? ", …" : ""}`);
     }
-    if (page.more) lines.push("- … and more: open the page itself for the full list.");
+    if (page.more) lines.push("- … and more: open the Concept itself for the full list.");
     if (tool) {
       lines.push(
         "",
         withDocs
-          ? `When a request is for one of these kinds, OPEN ITS PAGE FIRST and follow its convention: ${open("<name>")} returns the Concept's docs (properties.docs), its ref_id, and its own children (name + description, and the names under each), which open the same way.`
-          : `A kind's page — ${open("<name>")} — returns its docs (properties.docs), its ref_id, and its own children (name + description, and the names under each), which open the same way.`,
+          ? `When a request is for one of these kinds, OPEN ITS CONCEPT FIRST and follow its convention: ${open("<name>")} returns the Concept's docs (properties.docs), its ref_id, and its own children (name + description, and the names under each), which open the same way.`
+          : `A kind's Concept — ${open("<name>")} — returns its docs (properties.docs), its ref_id, and its own children (name + description, and the names under each), which open the same way.`,
       );
     }
   }
@@ -90,27 +90,27 @@ export default defineStep({
   type: "context/concept",
   description:
     "Render a Concept of this server's knowledge graph as a section of an agent's system prompt: where it sits, its docs (capped), the name + description of each Concept under it (PARENT_OF) and the names under each of those, with how to open one. " +
-    'For a workflow that puts the page in front of its agent — `system: "{{ params.system }}…{{ concepts.text }}"`. ' +
-    "`docs: false` renders the kinds under the page alone (the page's docs are another agent's instructions): what the orchestrator routes a request by. " +
-    "A page this server ships is read from its file where no graph holds it. `{ text: \"\" }` without a name or the page: never fails the run.",
+    'For a workflow that puts the Concept in front of its agent — `system: "{{ params.system }}…{{ concepts.text }}"`. ' +
+    "`docs: false` renders the kinds under the Concept alone (its docs are another agent's instructions): what the orchestrator routes a request by. " +
+    "A Concept this server ships is read from its file where no graph holds it. `{ text: \"\" }` without a name or the Concept: never fails the run.",
   input: z.object({
     name: z
       .string()
       .optional()
-      .describe('The Concept to render, by name ("Job"). None renders nothing: a template that names no page (the job\'s `{{ input.kind }}` on a launch without one) is no section.'),
+      .describe('The Concept to render, by name ("Job"). None renders nothing: a template that names no Concept (the job\'s `{{ input.kind }}` on a launch without one) is no section.'),
     tool: z
       .string()
       .default("graph_graph_get")
-      .describe('The tool the agent opens a page with, as the agent sees it: graph_graph_get when it is granted graph/graph-get (the default). "" for an agent with none: the kinds are listed with no way to open one.'),
+      .describe('The tool the agent opens a Concept with, as the agent sees it: graph_graph_get when it is granted graph/graph-get (the default). "" for an agent with none: the kinds are listed with no way to open one.'),
     docs: z
       .boolean()
       .default(true)
-      .describe("false: the kinds under the page only, never its docs — for an agent that routes BY the kinds (the orchestrator names one in a job's brief) rather than follows a page's convention (the job agent). Nothing under the page renders as \"\"."),
+      .describe("false: the kinds under the Concept only, never its docs — for an agent that routes BY the kinds (the orchestrator names one in a job's brief) rather than follows a Concept's convention (the job agent). Nothing under the Concept renders as \"\"."),
     frame: z
       .boolean()
       .default(true)
-      .describe("false: the page's docs alone, as they are — no frame saying they are this server's notes, no kinds under it. For a page that IS the agent's rules and that strut ships (the orchestrator's `Orchestrator`); any other page keeps the frame."),
-    max: z.number().int().min(1).max(40_000).default(DOCS_MAX).describe("The most of the page's docs, in characters; the rest is cut."),
+      .describe("false: the Concept's docs alone, as they are — no frame saying they are this server's notes, no kinds under it. For a Concept that IS the agent's rules and that strut ships (the orchestrator's `Orchestrator`); any other Concept keeps the frame."),
+    max: z.number().int().min(1).max(40_000).default(DOCS_MAX).describe("The most of the Concept's docs, in characters; the rest is cut."),
   }),
   output: z.object({ text: z.string() }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

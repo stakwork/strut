@@ -62,7 +62,7 @@ export default defineStep({
   type: "package/install",
   effect: "write",
   description:
-    "Install a package — the workflows, steps, apps and Concept pages someone published — on this strut server, on the person's yes. " +
+    "Install a package — the workflows, steps, apps and Concepts someone published — on this strut server, on the person's yes. " +
     "The call becomes a proposal the person approves on a card that says what the package brings, what it can spend or act on, and which secrets it needs; " +
     "strut installs it when they accept, and tells you the result on a later turn. Find the name with package/search first (its `detail` says what a package holds) " +
     "and put the reason in `rationale`, in the person's terms. Never installs on its own: a direct call is refused. " +

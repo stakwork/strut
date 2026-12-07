@@ -91,7 +91,7 @@ export const CHAT_RETAIN =
  *  again (plans/one-job-agent.md §2). */
 export const AGENT_RETAIN =
   "the working directory and the files read, created or changed, by path; the commands run and what they returned that still matters; " +
-  "the Concept pages opened, by name, and which of them the work still follows (their text goes with this conversation, so they are opened again); " +
+  "the Concepts opened, by name, and which of them the work still follows (their text goes with this conversation, so they are opened again); " +
   "what was verified and what was not";
 
 /** The one instruction appended to the conversation for the summarizer. The

@@ -440,7 +440,7 @@ for (const tb of testBackends()) describe(`Concept branches, on ${tb.name}`, { s
     assert.deepEqual((await knowledge.page("Guide"))!.claims.map((c) => c.text), ["Answers are short", "Answers are long"]);
     // A page made on the branch alone has no claim yet: a claim is about main's page of a name.
     await step(strut, "graph/create-node", { node_type: "Concept", node_data: { name: "Branch Only", description: "new here" } }, "try");
-    assert.match(String((await step(strut, "knowledge/add-claim", { concept: "Branch Only", text: "Something holds" }, "try")).error), /a page of Concept branch "try" alone/);
+    assert.match(String((await step(strut, "knowledge/add-claim", { concept: "Branch Only", text: "Something holds" }, "try")).error), /a Concept of branch "try" alone/);
 
     // The workspace's snapshot (the history's, an everything package) is main's.
     const { files } = await packageFiles({ workspace: strut.workspace, cache: packageCache(dir), graph: backend }, EVERYTHING);
