@@ -2061,6 +2061,15 @@ export function useLocale(): string {
   return s.locale || (typeof navigator !== "undefined" && navigator.language) || "en-US";
 }
 
+/** Ask the host to change the page's locale (`strut/locale/set`, plans/i18n.md).
+ *  Returns `undefined` on older hosts that do not advertise `strut/locale`. */
+export function useSetLocale(): ((locale: string) => Promise<void>) | undefined {
+  const host = useStrutHost();
+  const s = useHostState();
+  const supported = Boolean(s.connected && host.canSetLocale?.() && host.setLocale);
+  return useMemo(() => (supported ? (locale: string) => host.setLocale!(locale) : undefined), [host, supported]);
+}
+
 /** A screen's words in the page's language (`{ en, es }`: the folds'
  *  `Words`), English when it has none there. */
 export function useWords<W>(words: Words<W>): W {

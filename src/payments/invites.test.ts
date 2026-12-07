@@ -24,7 +24,8 @@ import { INVITE_PREVIEW } from "../invite-preview.js";
 import inviteStep from "../steps/lib/staff/invite.js";
 import invitesStep from "../steps/lib/staff/invites.js";
 import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
-import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_PAGE, JOIN_SCRIPT, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
+import { LANGS, LANG_LABELS, langOf } from "@strut/kit/folds";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_LANGS, JOIN_LANG_LABELS, JOIN_PAGE, JOIN_SCRIPT, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
 import { LightningError } from "./lightning.js";
 import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
@@ -493,16 +494,24 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal(await (await req("/public/join?lang=en", { headers: { "accept-language": "es-ES" } })).text(), JOIN_PAGE);
     // No language, or one the page does not speak: English.
     assert.equal(await (await req("/public/join", { headers: { "accept-language": "pt-BR,es;q=0.5" } })).text(), JOIN_PAGE);
-    for (const [lang, accept, want] of [[undefined, undefined, "en"], ["", "es", "es"], ["es_MX", undefined, "es"], [" ES ", "en", "es"], ["fr", "es", "en"], [undefined, "*", "en"], [undefined, "es;q=0.8", "es"], ["constructor", undefined, "en"]] as const) {
+    for (const [lang, accept, want] of [[undefined, undefined, "en"], ["", "es", "es"], ["es_MX", undefined, "es"], [" ES ", "en", "es"], ["zh-CN", undefined, "zh-Hans"], ["zh-TW", undefined, "zh-Hant"], [undefined, "zh-HK,en;q=0.5", "zh-Hant"], [undefined, "zh;q=0.9", "zh-Hans"], ["fr", "es", "en"], [undefined, "*", "en"], [undefined, "es;q=0.8", "es"], ["constructor", undefined, "en"]] as const) {
       assert.equal(joinLang(lang, accept), want, `${lang} / ${accept}`);
     }
     // A name, escaped, in Spanish's word order.
     assert.match(joinPage("Acme & <Co>", "es"), /<h1>Acme &amp; &lt;Co&gt; te invita<\/h1>/);
+    assert.match(joinPage("Acme", "zh-Hans"), /<h1>Acme 邀请你<\/h1>/);
+    assert.match(joinPage("Acme", "zh-Hant"), /<h1>Acme 邀請你<\/h1>/);
   });
 
   it("joinLang's order: ?lang=, then the join_lang cookie, then Accept-Language, then English", () => {
+    assert.deepEqual(JOIN_LANGS, LANGS);
+    assert.deepEqual(JOIN_LANG_LABELS, LANG_LABELS);
+    for (const tag of ["en", "es-MX", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
+      assert.equal(joinLang(tag), langOf(tag), tag);
+    }
     assert.equal(joinLang("en", "es", "join_lang=es"), "en", "query beats cookie");
     assert.equal(joinLang(undefined, "en-US", "a=b; join_lang=es"), "es", "cookie beats Accept-Language");
+    assert.equal(joinLang(undefined, "en-US", "join_lang=zh-Hant"), "zh-Hant", "cookie supports zh-Hant");
     assert.equal(joinLang(undefined, "es-MX", "join_lang=xx"), "es", "a bad cookie is ignored");
     assert.equal(joinLang(undefined, undefined, "join_lang=constructor"), "en");
     assert.equal(joinLang(undefined, "es-MX,en;q=0.5", null), "es");
@@ -514,10 +523,10 @@ describe("worker invites on a server (§5.8)", () => {
     assert.match(r.headers.get("vary")!, /cookie/);
   });
 
-  it("the CSP hash pins the script in both languages; the script holds none of the words", () => {
+  it("the CSP hash pins the script in every language; the script holds none of the words", () => {
     const hash = createHash("sha256").update(JOIN_SCRIPT).digest("base64");
     assert.ok(JOIN_HEADERS["content-security-policy"]!.includes(`'sha256-${hash}'`));
-    for (const lang of ["en", "es"] as const) {
+    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
       const page = joinPage("Acme", lang);
       assert.equal(/<script>([\s\S]*)<\/script>/.exec(page)![1], JOIN_SCRIPT);
       const [, , ...words] = [0, 0, ...JOIN_WORD_VALUES(lang)];
@@ -525,15 +534,18 @@ describe("worker invites on a server (§5.8)", () => {
     }
   });
 
-  it("each language's page has the open and qr ids (no again) and the switcher marking the current one", () => {
-    for (const lang of ["en", "es"] as const) {
+  it("each language's page has the open and qr ids (no again) and the select switcher marking the current one", () => {
+    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
       const page = joinPage("Acme", lang);
-      for (const id of ["open", "qr", "card", "bad"]) assert.match(page, new RegExp(`id="${id}"`));
+      for (const id of ["open", "qr", "card", "bad", "lang-select"]) assert.match(page, new RegExp(`id="${id}"`));
       assert.ok(!page.includes('id="again"'), "one button only");
-      assert.match(page, new RegExp(`data-lang="${lang}" aria-pressed="true"`));
-      assert.match(page, new RegExp(`data-lang="${lang === "en" ? "es" : "en"}" aria-pressed="false"`));
+      assert.match(page, new RegExp(`<option value="${lang}" selected>`));
     }
     assert.match(joinPage("Acme", "es"), />Español</);
+    assert.match(joinPage("Acme", "zh-Hans"), />简体中文</);
+    assert.match(joinPage("Acme", "zh-Hant"), />繁體中文</);
+    assert.match(joinExpiredPage("Acme", "zh-Hans"), /邀请链接已过期/);
+    assert.match(joinExpiredPage("Acme", "zh-Hant"), /邀請連結已過期/);
   });
 
   it("the name is escaped in the heading, the avatar and the meta row; no name: a neutral avatar", () => {
@@ -548,7 +560,7 @@ describe("worker invites on a server (§5.8)", () => {
 
 /** Every string value of a language's words, as the page puts them in (the
  *  name-taking one by calling it). */
-const JOIN_WORD_VALUES = (lang: "en" | "es"): string[] => {
+const JOIN_WORD_VALUES = (lang: "en" | "es" | "zh-Hans" | "zh-Hant"): string[] => {
   const page = joinPage("Zq", lang);
   const heading = /<h1>(.*)<\/h1>/.exec(page)![1]!;
   return [heading.replace("Zq", "").trim(), ...[...page.matchAll(/>([^<>]{4,})</g)].map((m) => m[1]!).filter((t) => !t.includes("{") && !t.includes("var "))];
@@ -560,6 +572,8 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   const els = Object.fromEntries(["android", "ios", "elsewhere", "bad", "open", "testflight", "open-ios", "qr", "card"].map((id) => [id, el(id)]));
   const copyBtn = { id: "copy", textContent: "Copy invite", onclick: undefined as undefined | (() => void), getAttribute: (n: string) => (n === "data-copied" ? "Copied" : null) };
   (els as Record<string, unknown>)["copy"] = copyBtn;
+  const langSelect = { id: "lang-select", value: o.lang ?? "en", onchange: undefined as undefined | (() => void) };
+  (els as Record<string, unknown>)["lang-select"] = langSelect;
   const execed: string[] = [];
   const timers: Array<() => void> = [];
   const appended: Array<Record<string, unknown>> = [];
@@ -569,7 +583,6 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   const href = `https://s.example/public/join${o.hash}`;
   const doc: { cookie: string } = { cookie: "" };
   const replaced: string[] = [];
-  const switchers = ["en", "es"].map((l) => ({ getAttribute: () => l, onclick: undefined as undefined | (() => void) }));
   runInNewContext(JOIN_SCRIPT, {
     // What /public/join/qrcode.js defines, once the page has loaded it.
     qrcode: () => ({ addData: (t: string) => drawn.push(t), make: () => {}, createSvgTag: () => "<svg>qr</svg>" }),
@@ -580,7 +593,7 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
     document: {
       documentElement: { lang: o.lang ?? "en" },
       body: { appendChild: () => {}, removeChild: () => {} },
-      execCommand: (c: string) => { execed.push(c); return o.execOk ?? true; }, get cookie() { return doc.cookie; }, set cookie(v: string) { doc.cookie = v; }, querySelectorAll: () => switchers, getElementById: (id: string) => els[id], createElement: () => ({ style: {}, select() { execed.push("select"); } }), head: { appendChild: (s: Record<string, unknown>) => appended.push(s) } },
+      execCommand: (c: string) => { execed.push(c); return o.execOk ?? true; }, get cookie() { return doc.cookie; }, set cookie(v: string) { doc.cookie = v; }, getElementById: (id: string) => els[id], createElement: () => ({ style: {}, select() { execed.push("select"); } }), head: { appendChild: (s: Record<string, unknown>) => appended.push(s) } },
     fetch: async (url: string) => {
       fetched.push(url);
       return { ok: o.release !== undefined, json: async () => o.release };
@@ -589,7 +602,7 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  return { els, appended, fetched, drawn, copied, href, doc, replaced, switchers, copyBtn, execed, timers };
+  return { els, appended, fetched, drawn, copied, href, doc, replaced, langSelect, copyBtn, execed, timers };
 }
 
 describe("the join page's script (§5.8)", () => {
@@ -667,22 +680,27 @@ describe("the join page's script (§5.8)", () => {
     assert.equal((await runJoin({ hash: none, userAgent: IPHONE, lang: "es" })).els["open-ios"]!.href, `peel://join?${none.slice(1)}`);
     const junk = `#action=i&d=${D}&a=%E0%A4%A`;
     assert.equal((await runJoin({ hash: junk, userAgent: IPHONE, lang: "es" })).els["open-ios"]!.href, `peel://join?${junk.slice(1)}`);
+    const zhApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=zh-Hant");
+    const zhIos = await runJoin({ hash, userAgent: IPHONE, lang: "zh-Hant" });
+    assert.equal(zhIos.els["open-ios"]!.href, `peel://join?action=i&d=${D}&c=BBBB&a=${zhApp}`);
   });
 
-  it("the switcher: sets the cookie, then replaces the page with ?lang= (others kept, an old lang replaced) and the same hash; only en or es", async () => {
+  it("the switcher: sets the cookie, then replaces the page with ?lang= (others kept, an old lang replaced) and the same hash; only supported LANGS", async () => {
     const r = await runJoin({ hash, userAgent: IPHONE, search: "?x=1&lang=en&y=2" });
-    r.switchers[1]!.onclick!();
-    assert.equal(r.doc.cookie, "join_lang=es; Path=/public/join; Max-Age=31536000; SameSite=Lax");
-    assert.deepEqual(r.replaced, [`/public/join?x=1&y=2&lang=es${hash}`]);
+    r.langSelect.value = "zh-Hans";
+    r.langSelect.onchange!();
+    assert.equal(r.doc.cookie, "join_lang=zh-Hans; Path=/public/join; Max-Age=31536000; SameSite=Lax");
+    assert.deepEqual(r.replaced, [`/public/join?x=1&y=2&lang=zh-Hans${hash}`]);
     const bad = await runJoin({ hash, userAgent: IPHONE });
-    bad.switchers[0]!.getAttribute = () => "fr";
-    bad.switchers[0]!.onclick!();
+    bad.langSelect.value = "fr";
+    bad.langSelect.onchange!();
     assert.equal(bad.doc.cookie, "");
     assert.deepEqual(bad.replaced, []);
     // Wired even when the invite is bad.
     const b = await runJoin({ hash: "", userAgent: IPHONE });
     assert.equal(b.els["card"]!.hidden, true);
-    b.switchers[0]!.onclick!();
+    b.langSelect.value = "en";
+    b.langSelect.onchange!();
     assert.deepEqual(b.replaced, ["/public/join?lang=en"]);
   });
 

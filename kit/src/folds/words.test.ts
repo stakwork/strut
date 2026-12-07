@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { formats, langOf, wordsFor, localText, LANGS } from "./words.js";
+import { formats, langOf, wordsFor, localText, LANGS, LANG_LABELS, LOCALE_CAPABILITY, localeCapabilityOf, parseSetLocaleParams } from "./words.js";
 
 // The languages strut's worker-facing screens speak (plans/i18n.md), and
 // numbers, sats and times as a locale writes them.
@@ -11,17 +11,55 @@ const NOW = Date.parse("2026-11-18T12:00:00Z");
 
 describe("words: the page's language", () => {
   it("a locale's language when strut speaks it, else English", () => {
-    assert.deepEqual(LANGS, ["en", "es"]);
-    for (const [tag, lang] of [["es", "es"], ["es-MX", "es"], ["ES_es", "es"], ["en-GB", "en"], ["pt-BR", "en"], ["", "en"], [undefined, "en"], [null, "en"]] as const) {
+    assert.deepEqual(LANGS, ["en", "es", "zh-Hans", "zh-Hant"]);
+    assert.deepEqual(LANG_LABELS, { en: "English", es: "Español", "zh-Hans": "简体中文", "zh-Hant": "繁體中文" });
+    for (const [tag, lang] of [
+      ["es", "es"],
+      ["es-MX", "es"],
+      ["ES_es", "es"],
+      ["en-GB", "en"],
+      ["zh", "zh-Hans"],
+      ["zh-CN", "zh-Hans"],
+      ["zh_SG", "zh-Hans"],
+      ["zh-MY", "zh-Hans"],
+      ["zh-Hans", "zh-Hans"],
+      ["zh-Hans-CN", "zh-Hans"],
+      ["zh-Hans-HK", "zh-Hans"],
+      ["zh-CHS", "zh-Hans"],
+      ["zh-Hant", "zh-Hant"],
+      ["zh-Hant-TW", "zh-Hant"],
+      ["zh-Hant-CN", "zh-Hant"],
+      ["zh-CHT", "zh-Hant"],
+      ["zh-TW", "zh-Hant"],
+      ["zh_HK", "zh-Hant"],
+      ["zh-MO", "zh-Hant"],
+      ["pt-BR", "en"],
+      ["", "en"],
+      [undefined, "en"],
+      [null, "en"],
+    ] as const) {
       assert.equal(langOf(tag), lang, String(tag));
     }
   });
 
   it("a screen's words in that language, English when it has none there", () => {
-    const words = { en: { hi: "Hi" }, es: { hi: "Hola" } };
+    const words = { en: { hi: "Hi" }, es: { hi: "Hola" }, "zh-Hans": { hi: "你好" }, "zh-Hant": { hi: "您好" } };
     assert.equal(wordsFor(words, "es-419").hi, "Hola");
+    assert.equal(wordsFor(words, "zh-CN").hi, "你好");
+    assert.equal(wordsFor(words, "zh-TW").hi, "您好");
     assert.equal(wordsFor(words, "fr").hi, "Hi");
-    assert.equal(wordsFor({ en: { hi: "Hi" } }, "es").hi, "Hi", "a screen with English alone");
+    assert.equal(wordsFor({ en: { hi: "Hi" } }, "zh-Hans").hi, "Hi", "a screen with English alone");
+  });
+
+  it("locale capability and strut/locale/set param validation", () => {
+    assert.equal(localeCapabilityOf(undefined), false);
+    assert.equal(localeCapabilityOf({ experimental: {} }), false);
+    assert.equal(localeCapabilityOf({ experimental: { [LOCALE_CAPABILITY]: { v: 1 } } }), true);
+    assert.deepEqual(parseSetLocaleParams({ locale: "zh-hans" }), { ok: true, locale: "zh-Hans" });
+    assert.deepEqual(parseSetLocaleParams({ locale: "zh_TW" }), { ok: true, locale: "zh-TW" });
+    assert.equal(parseSetLocaleParams({ locale: "not a tag!" }).ok, false);
+    assert.equal(parseSetLocaleParams({ locale: "" }).ok, false);
+    assert.equal(parseSetLocaleParams(null).ok, false);
   });
 });
 
@@ -68,6 +106,15 @@ describe("localText", () => {
     assert.equal(localText({ es: "Escanear libro" }, "en"), "Escanear libro");
     assert.equal(localText({ en: " " }, "en"), undefined);
     assert.equal(localText(undefined), undefined);
+  });
+  it("resolves Chinese map keys by canonical match, matching script/region, then bare zh", () => {
+    assert.equal(localText({ en: "Scan", "zh-Hans": "扫描", "zh-Hant": "掃描" }, "zh-CN"), "扫描");
+    assert.equal(localText({ en: "Scan", "zh-Hans": "扫描", "zh-Hant": "掃描" }, "zh-TW"), "掃描");
+    assert.equal(localText({ en: "Scan", "zh-CN": "扫描" }, "zh-Hans"), "扫描");
+    assert.equal(localText({ en: "Scan", "zh-TW": "掃描" }, "zh-HK"), "掃描");
+    assert.equal(localText({ en: "Scan", zh: "扫描" }, "zh-TW"), "扫描");
+    assert.equal(localText({ en: "Scan", zh: "通用", "zh-CN": "简体" }, "zh-SG"), "简体");
+    assert.equal(localText({ en: "Scan", "zh-CN": "简体" }, "zh-TW"), "Scan");
   });
   it("keeps plain strings, trimmed", () => {
     assert.equal(localText("  Scan book ", "es"), "Scan book");

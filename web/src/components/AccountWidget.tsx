@@ -3,7 +3,7 @@ import { workerOf, type CreditView, type PlacementController, type WorkerView } 
 import { hostWallet, type AccountApi } from "../app-host";
 import { signOutVisitor, visitorInfo } from "../visitor-signin";
 import { satsWithFiat } from "@strut/kit/folds";
-import { fmt, words } from "../words";
+import { useHostFormats, useHostWords } from "../use-host-words";
 
 // ── The visitor's account widget ───────────────────────────────────────────
 //
@@ -27,6 +27,8 @@ export function AccountWidget(props: {
   /** The widget signed the visitor in or out: the page starts again as the new viewer. */
   onSession: () => void;
 }) {
+  const words = useHostWords();
+  const fmt = useHostFormats();
   const { placement, api, from } = props;
   const [state, setState] = useState(placement.state());
   useEffect(() => placement.subscribe(() => setState(placement.state())), [placement]);
