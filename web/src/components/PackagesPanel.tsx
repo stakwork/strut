@@ -343,9 +343,11 @@ function PackagePage(props: {
     else next.add(name);
     put(next);
   };
+  const [waited, setWaited] = useState<number | null>(null);
   const exportIt = async () => {
     setBusy(true);
     setError(null);
+    setWaited(0);
     try {
       await api.exportPackage({
         package: props.pkg,
@@ -356,11 +358,12 @@ function PackagePage(props: {
         ...(picks.conceptsAlone.length ? { conceptsAlone: picks.conceptsAlone } : {}),
         ...(picks.types.length ? { types: picks.types } : {}),
         ...(description.trim() ? { description: description.trim() } : {}),
-      });
+      }, setWaited);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+      setWaited(null);
     }
   };
   const publish = async () => {
@@ -544,7 +547,7 @@ function PackagePage(props: {
           {busy ? "Publishing…" : "Publish"}
         </button>
         <button class="btn" disabled={busy || !version.trim() || empty} title="Download what is picked as a package file, without publishing it" onClick={() => void exportIt()}>
-          Export
+          {waited !== null ? `Exporting… ${waited}s` : "Export"}
         </button>
         <CreateRepo pkg={props.pkg} disabled={busy || !version.trim() || empty} onCreated={props.onChanged}
           request={() => ({
@@ -665,6 +668,7 @@ function ImportPackage(props: { onInstalled: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
   const pick = async (f: File | null) => {
     setFile(f);
     setPreview(null);
@@ -685,8 +689,15 @@ function ImportPackage(props: { onInstalled: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.installImport(file);
-      setDone(`Imported ${r.package} ${r.version}.`);
+      let st = await api.installImport(file);
+      while (!st.finishedAt) {
+        setProgress(installProgressText(st).text);
+        await new Promise((r) => setTimeout(r, 1500));
+        // A poll that fails is one request lost, not the install: ask again.
+        st = await api.getPackageInstall(st.id).catch((err) => (err instanceof TypeError ? st : Promise.reject(err)));
+      }
+      if (st.status === "failed") throw new Error(st.error ?? "the import failed");
+      setDone(`Imported ${preview?.package ?? "the package"} ${preview?.version ?? ""}.`);
       setPreview(null);
       setFile(null);
       props.onInstalled();
@@ -694,6 +705,7 @@ function ImportPackage(props: { onInstalled: () => void }) {
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   };
   const kinds = ["workflow", "step", "app", "concept", "type"] as const;
@@ -712,7 +724,7 @@ function ImportPackage(props: { onInstalled: () => void }) {
             return names.length ? <div class="auto-hint" key={k}>{names.length} {k}{names.length === 1 ? "" : "s"}: {names.join(", ")}</div> : null;
           })}
           {preview.requires.secrets?.length ? <div class="auto-hint">Needs the secret{preview.requires.secrets.length === 1 ? "" : "s"} {preview.requires.secrets.join(", ")}.</div> : null}
-          <button class="btn btn-primary" disabled={busy} onClick={() => void confirm()}>{busy ? "Importing…" : "Import"}</button>
+          <button class="btn btn-primary" disabled={busy} onClick={() => void confirm()}>{busy ? progress ?? "Importing…" : "Import"}</button>
         </div>
       )}
       {error && <div class="auto-error package-refusal">{error}</div>}
