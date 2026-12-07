@@ -233,6 +233,8 @@ export interface GitOpts {
   timeoutMs?: number;
   signal?: AbortSignal;
   maxOutputChars?: number;
+  /** More of the child env, over `gitEnv`'s (git/compare's `GIT_NO_LAZY_FETCH`). */
+  env?: Record<string, string>;
 }
 
 /** Run one git command. Never throws on a non-zero exit (read `code`).
@@ -242,7 +244,7 @@ export function git(shell: ShellCapability, args: string[], o: GitOpts): Promise
     cmd: "git",
     args: [...credentialArgs(o.auth, o.machine), ...args],
     cwd: o.cwd,
-    env: gitEnv(o.auth, o.machine),
+    env: { ...gitEnv(o.auth, o.machine), ...o.env },
     timeoutMs: o.timeoutMs ?? 600_000,
     ...(o.signal ? { signal: o.signal } : {}),
     ...(o.maxOutputChars ? { maxOutputChars: o.maxOutputChars } : {}),
@@ -338,16 +340,35 @@ const DENIED_RE = /terminal prompts disabled|could not read (username|password)|
 const NOT_FOUND_RE = /repository .*not found|not found|returned error: 404|\b404\b|does not appear to be a git repository|does not exist/i;
 
 /**
+ * Why a git command that asked the remote at `url` failed: `remote_denied:`
+ * (a credential wanted, or the token refused), `remote_not_found:` or
+ * `remote_unreachable:`. The token is masked out of what git said, though
+ * git never says it. `lsRemote` and git/compare's fetch throw it.
+ */
+export function remoteFailure(url: string, res: ShellResult, auth: GitAuth | undefined, timeoutMs: number, what: string): Error {
+  const masked = (s: string) => (auth ? s.split(auth.token).join("***") : s);
+  const detail = masked((res.stderr || res.stdout).trim()).slice(-500);
+  if (res.timedOut) return new Error(`remote_unreachable: ${url} did not answer in ${Math.round(timeoutMs / 1000)} s`);
+  if (DENIED_RE.test(detail)) {
+    return new Error(
+      auth
+        ? `remote_denied: ${url} refused the run's token for ${auth.host}: it cannot read this repository, or there is none there`
+        : `remote_denied: ${url} asks for a credential — it is private, or there is no repository there — and this run has no token for its host`,
+    );
+  }
+  if (NOT_FOUND_RE.test(detail)) return new Error(`remote_not_found: no repository at ${url}`);
+  return new Error(`remote_unreachable: ${url}: ${detail || `git ${what} exit ${res.code ?? res.signal}`}`);
+}
+
+/**
  * Ask a remote what `git ls-remote <before…> <url> <after…>` prints: one
  * request, no clone, nothing written. The token is the run's for the URL's
  * host, handed to git as every git step hands it; neither the output nor an
- * error holds it. A failure is `remote_denied:` (a credential wanted, or the
- * token refused), `remote_not_found:` or `remote_unreachable:`.
- * `git/remote-head` and `git/remote-refs` ask through it.
+ * error holds it. A failure is `remoteFailure`'s. `git/remote-head` and
+ * `git/remote-refs` ask through it.
  */
 export async function lsRemote(ctx: GitCtx, url: string, before: readonly string[], after: readonly string[], timeoutMs: number): Promise<string> {
   const access = await gitAccessOf(ctx, url);
-  const { auth } = access;
   const cancel = cancelSignal(ctx);
   try {
     const res = await git(shellOf(ctx), ["ls-remote", ...before, url, ...after], {
@@ -358,18 +379,7 @@ export async function lsRemote(ctx: GitCtx, url: string, before: readonly string
       ...access,
     });
     if (res.code === 0) return res.stdout;
-    const masked = (s: string) => (auth ? s.split(auth.token).join("***") : s);
-    const detail = masked((res.stderr || res.stdout).trim()).slice(-500);
-    if (res.timedOut) throw new Error(`remote_unreachable: ${url} did not answer in ${Math.round(timeoutMs / 1000)} s`);
-    if (DENIED_RE.test(detail)) {
-      throw new Error(
-        auth
-          ? `remote_denied: ${url} refused the run's token for ${auth.host}: it cannot read this repository, or there is none there`
-          : `remote_denied: ${url} asks for a credential — it is private, or there is no repository there — and this run has no token for its host`,
-      );
-    }
-    if (NOT_FOUND_RE.test(detail)) throw new Error(`remote_not_found: no repository at ${url}`);
-    throw new Error(`remote_unreachable: ${url}: ${detail || `git ls-remote exit ${res.code ?? res.signal}`}`);
+    throw remoteFailure(url, res, access.auth, timeoutMs, "ls-remote");
   } finally {
     cancel.stop();
   }

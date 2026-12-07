@@ -38,7 +38,7 @@ up yet and the host points them itself (Peel does at every bridge start).
 `secrets`: set (a string) or delete (`null`) deployment secrets through the
 secret store. Rebuilt or machine-bound parts are dropped (`DROP` in
 moved.ts: `steps/_graph*`, graph and memory snapshots and backups,
-`audio/tmp`, `audio/dictation.json`, `repos`, `worktrees`,
+`audio/tmp`, `audio/dictation.json`, `repos`, `commits`, `worktrees`,
 `privacy/vault`, `acp/sessions`, temp and corrupt files,
 `fs-workspace.imported-*`), and so are each job's checkouts — worktrees of
 the dropped `repos/`, found by the job record's `repos` — which the record

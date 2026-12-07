@@ -4286,7 +4286,7 @@ is that secret's value read as the run reads any secret — its person's
 own, then the deployment's — for `https://<host>/…`, or `http://` to this
 machine (`localhost`, `127.0.0.1`, `[::1]`). A host no secret serves, a
 `file:` repository and plain http to another machine get none. Strut's git
-steps (`git/checkout`, `git/push`, `git/remote-head`, `git/remote-refs`), `git+` installs,
+steps (`git/checkout`, `git/push`, `git/remote-head`, `git/remote-refs`, `git/compare`), `git+` installs,
 subscriptions (a person's: their own value alone), serve mode,
 `STRUT_PACKAGES` and the repo door all read it, and hand git the token for
 that host alone: git's credential helper answers no other host, so a
@@ -4325,6 +4325,22 @@ and the commit it points at, an annotated tag as its commit — in one request,
 with no clone. `patterns` are git's globs over the end of a ref's name; at
 most 5,000 refs come back, `truncated` past that. Its errors are
 `git/remote-head`'s but `remote_empty:`: an empty remote has no refs.
+
+`git/compare` `{ repo, pairs: [{ base, head }], limit?, timeoutMs? }` →
+`{ pairs: [{ base, head, baseCommit?, headCommit?, ahead?, aheadCount?,
+behindCount?, truncated?, problem? }] }`: for 1 to 20 pairs of one repository,
+what `head` has that `base` lacks — `git log --first-parent base..head`, newest
+first, at most `limit` (1–200, default 200), each `{ commit, subject, body?,
+date, merge }` (`body`: the first line of the message after the subject, where
+GitHub and GitLab write a merge's pull request title; `date`: the committer
+date, ISO 8601; `merge`: more than one parent) — and how many each way in all.
+`base` and `head` are each the remote's branch of that name, a tag, or a
+commit, in that order. One fetch of the remote's commits, without their files,
+serves every pair, as the run's person with the token for the URL's host, into
+a cache of the step's own (never `git/checkout`'s). A name or commit the remote
+does not have is that pair's `problem`; the call fails with `git/remote-refs`'s
+errors. A commit is in another when `{ base: <the other>, head: <the commit> }`
+has `aheadCount` 0.
 
 ```jsonc
 // InstalledPackage

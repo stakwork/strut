@@ -71,6 +71,7 @@ const DROP = [
   "audio/tmp",
   "audio/dictation.json",
   "repos",
+  "commits",
   "worktrees",
   "privacy/vault",
   "acp/sessions",
