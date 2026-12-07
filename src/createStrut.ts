@@ -6143,7 +6143,7 @@ export async function createStrut<TServices = unknown>(
     // every strut that holds the package and what its torrent hashes; with no
     // format, the .tar.gz a strut from before it reads.
     const format = c.req.query("format");
-    if (format !== undefined && format !== "tar") return c.json({ error: "format is tar, or left out for the .tar.gz" }, 400);
+    if (format !== undefined && format !== "tar" && format !== "zip") return c.json({ error: "format is tar or zip, or left out for the .tar.gz" }, 400);
     // A PUBLIC read (§13): `?public=1` opens a digest the public catalog
     // lists, with no credential — and nothing else, whatever the gate's
     // mode, since a host's gate hands such a read through (mcp's labAuth).
@@ -6162,16 +6162,17 @@ export async function createStrut<TServices = unknown>(
     const info = await packageStore.get(digest);
     if (!info || info.manifest.package !== pkg) return c.json({ error: `no package ${pkg} at ${digest} here` }, 404);
     const plain = format === "tar";
-    const etag = plain ? `"${digest}.tar"` : `"${digest}"`;
+    const zip = format === "zip";
+    const etag = plain ? `"${digest}.tar"` : zip ? `"${digest}.zip"` : `"${digest}"`;
     const headers = {
-      "content-type": plain ? "application/x-tar" : "application/gzip",
-      "content-disposition": `attachment; filename="${pkg.replace("/", "-")}-${digest.slice(7, 19)}${plain ? ".tar" : ".tar.gz"}"`,
+      "content-type": plain ? "application/x-tar" : zip ? "application/zip" : "application/gzip",
+      "content-disposition": `attachment; filename="${pkg.replace("/", "-")}-${digest.slice(7, 19)}${plain ? ".tar" : zip ? ".zip" : ".tar.gz"}"`,
       "x-content-type-options": "nosniff",
       "cache-control": "private, max-age=31536000, immutable",
       etag,
     };
     if (c.req.header("if-none-match") === etag) return c.body(null, 304, headers);
-    const bytes = plain ? await packTar(info.dir, info.files) : await packArchive(info.dir, info.files);
+    const bytes = plain ? await packTar(info.dir, info.files) : zip ? await packZip(info.dir, info.files) : await packArchive(info.dir, info.files);
     return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, headers);
   });
   // What a package in the cache holds, by each item's name INSIDE it — a
@@ -6502,29 +6503,33 @@ export async function createStrut<TServices = unknown>(
     }
   });
 
-  // EXPORT: the same build, answered as the package's ZIP instead of a digest
-  // to fetch — what a person picked (workflows, apps, Concepts, graph types,
-  // and whatever the closure brings along) as one portable file, which IMPORT
-  // below takes back. No catalog, no publisher key, no channel: a build
-  // written into the cache (so the archive route serves it too) and its
-  // bytes sent. `version` defaults to a label of the day.
+  // EXPORT: the same build, kept in the cache and handed over as the
+  // package's ZIP, which IMPORT below takes back. A big app's build outlasts
+  // what a browser, a proxy or a socket holds one request open for, so it
+  // runs DETACHED: the POST answers 202 `{ id }` at once, `GET
+  // /packages/export/:id` says how it is going, and the file is the archive
+  // route's `?digest=…&format=zip` once it is done. No catalog, publisher
+  // key or channel. `version` defaults to a label of the day. Records are
+  // kept in memory, as an install's are: a restart forgets them.
+  const exports = new Map<string, { id: string; status: "running" | "done" | "failed"; package?: string; version?: string; digest?: string; warnings?: number; error?: string; startedAt: number; finishedAt?: number }>();
+  const EXPORTS_KEPT = 20;
   app.post("/packages/export", async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
     const req = buildRequestOf({ version: `export-${new Date().toISOString().slice(0, 10)}`, ...body });
     if (typeof req === "string") return c.json({ error: req }, 400);
-    try {
-      const built = await oneAtATime(() => buildPackage(buildDeps, req));
-      const bytes = await packZip(built.dir, built.files);
-      return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, {
-        "content-type": "application/zip",
-        "content-disposition": `attachment; filename="${built.package.replace("/", "-")}-${built.version}.zip"`,
-        "x-content-type-options": "nosniff",
-        "x-package-digest": built.digest,
-        "x-package-warnings": String(built.warnings.length),
-      });
-    } catch (err) {
-      return packageError(c, err);
-    }
+    const id = `exp_${randomBytes(8).toString("hex")}`;
+    const rec: NonNullable<ReturnType<typeof exports.get>> = { id, status: "running", package: req.package, version: req.version, startedAt: Date.now() };
+    exports.set(id, rec);
+    for (const old of [...exports.values()].filter((r) => r.finishedAt !== undefined).sort((a, b) => b.finishedAt! - a.finishedAt!).slice(EXPORTS_KEPT)) exports.delete(old.id);
+    void oneAtATime(() => buildPackage(buildDeps, req)).then(
+      (built) => Object.assign(rec, { status: "done", digest: built.digest, warnings: built.warnings.length, finishedAt: Date.now() }),
+      (err: unknown) => Object.assign(rec, { status: "failed", error: err instanceof Error ? err.message : String(err), finishedAt: Date.now() }),
+    );
+    return c.json({ export: rec }, 202);
+  });
+  app.get("/packages/export/:id", (c) => {
+    const rec = exports.get(c.req.param("id"));
+    return rec ? c.json({ export: rec }) : c.json({ error: `no export ${c.req.param("id")} here: a record is kept for the last ${EXPORTS_KEPT}, and a restart forgets them` }, 404);
   });
   // IMPORT: the body is an exported zip. By default a PREVIEW — the zip read
   // as a package (the format's own checks refuse what no strut could install)
@@ -6543,8 +6548,12 @@ export async function createStrut<TServices = unknown>(
       const info = await packageStore.putDir(scratch);
       const pkg = info.manifest.package;
       if (install === "true") {
+        // Detached like `POST /packages/install { wait: false }`: follow it at
+        // `GET /packages/installs/:id`.
         const actor = await resolveActor(c);
-        return c.json(await startInstall(`file:${info.dir}`, { digest: info.digest, ...(actor ? { actor } : {}) }).done, 201);
+        const started = startInstall(`file:${info.dir}`, { digest: info.digest, ...(actor ? { actor } : {}) });
+        started.done.catch(() => undefined);
+        return c.json({ install: installs.get(started.id) }, 202);
       }
       return c.json({
         package: pkg,
