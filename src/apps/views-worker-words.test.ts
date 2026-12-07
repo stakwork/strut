@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { LANGS } from "@strut/kit/folds";
 import { WORKER_WORDS } from "./views/src/lib/worker-words.js";
 
 describe("worker words", () => {
-  it("Spanish has every message English has", () => {
-    assert.deepEqual(Object.keys(WORKER_WORDS.es).sort(), Object.keys(WORKER_WORDS.en).sort());
+  it("every supported language has every message English has", () => {
+    const enKeys = Object.keys(WORKER_WORDS.en).sort();
+    for (const lang of LANGS) {
+      assert.deepEqual(Object.keys(WORKER_WORDS[lang]).sort(), enKeys, lang);
+    }
   });
 
   it("withdraw confirmation and status copy parameterize destination by host wallet name, defaulting to Peel (EN + ES)", () => {
@@ -56,10 +60,16 @@ describe("worker words", () => {
     );
   });
 
-  it("levels mention reputation and pay info explains earnings per unit (EN + ES)", () => {
+  it("levels mention reputation and pay info explains earnings per unit (EN, ES, zh-Hans, zh-Hant)", () => {
     assert.equal(WORKER_WORDS.en.level(2), "Reputation Level 2");
     assert.equal(WORKER_WORDS.es.level(2), "Nivel de reputación 2");
+    assert.equal(WORKER_WORDS["zh-Hans"].level(2), "信誉等级 2");
+    assert.equal(WORKER_WORDS["zh-Hant"].level(2), "信譽等級 2");
     assert.equal(WORKER_WORDS.en.payPerUnit("50 sats (≈ $0.03)", "page"), "Pays 50 sats (≈ $0.03) per page.");
     assert.equal(WORKER_WORDS.es.payPerUnit("50 sats (≈ US$0.03)", "página"), "Paga 50 sats (≈ US$0.03) por página.");
+    assert.equal(WORKER_WORDS["zh-Hans"].payPerUnit("50 sats", "页"), "每页奖励 50 sats。");
+    assert.equal(WORKER_WORDS["zh-Hant"].payPerUnit("50 sats", "頁"), "每頁獎勵 50 sats。");
+    assert.ok(WORKER_WORDS["zh-Hans"].refusal("lease_expired"));
+    assert.ok(WORKER_WORDS["zh-Hant"].refusal("lease_expired"));
   });
 });

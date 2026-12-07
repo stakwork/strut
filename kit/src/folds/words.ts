@@ -7,17 +7,71 @@
  *  page `words[langOf(locale)]`. Pure: `Intl` alone. */
 
 /** The languages strut writes its worker-facing screens in. */
-export const LANGS = ["en", "es"] as const;
+export const LANGS = ["en", "es", "zh-Hans", "zh-Hant"] as const;
 export type Lang = (typeof LANGS)[number];
+
+/** Native display label for each supported language (single source of truth). */
+export const LANG_LABELS: Readonly<Record<Lang, string>> = {
+  en: "English",
+  es: "Español",
+  "zh-Hans": "简体中文",
+  "zh-Hant": "繁體中文",
+};
 
 /** A screen's words: English always, the other languages it has. */
 export type Words<W> = { en: W } & Partial<Record<Lang, W>>;
 
 /** The language of a locale (BCP 47) when strut speaks it, else English:
- *  `es-MX` → `es`, `pt-BR` → `en`. */
+ *  `es-MX` → `es`, `zh-TW` / `zh-Hant` → `zh-Hant`, `zh` / `zh-CN` / `zh-Hans` → `zh-Hans`,
+ *  `pt-BR` → `en`. */
 export function langOf(locale?: string | null): Lang {
-  const lang = (locale ?? "").trim().toLowerCase().split(/[-_]/)[0] ?? "";
-  return (LANGS as readonly string[]).includes(lang) ? (lang as Lang) : "en";
+  const parts = (locale ?? "").trim().replace(/_/g, "-").toLowerCase().split("-").filter(Boolean);
+  const primary = parts[0] ?? "";
+  if (primary === "es") return "es";
+  if (primary === "en") return "en";
+  if (primary === "zh") {
+    const rest = parts.slice(1);
+    if (rest.includes("hant") || rest.includes("cht")) return "zh-Hant";
+    if (rest.includes("hans") || rest.includes("chs")) return "zh-Hans";
+    if (rest.includes("tw") || rest.includes("hk") || rest.includes("mo")) return "zh-Hant";
+    return "zh-Hans";
+  }
+  return "en";
+}
+
+/** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
+ *  when framed apps may ask it to switch the active locale: `{ v: 1 }`. */
+export const LOCALE_CAPABILITY = "strut/locale";
+/** Page → host: switch locale. `{ locale: string }` → `{ locale: string }`. */
+export const LOCALE_SET_METHOD = "strut/locale/set";
+/** Bridge schema stand-in: params pass through, checked by each side. */
+export const LOCALE_PASS_THROUGH = {
+  "~standard": { version: 1 as const, vendor: "strut", validate: (value: unknown) => ({ value }) },
+};
+
+/** Whether the host supports `strut/locale/set`. */
+export function localeCapabilityOf(hostCapabilities: unknown): boolean {
+  const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[LOCALE_CAPABILITY];
+  return typeof c === "object" && c !== null && (c as { v?: unknown }).v === 1;
+}
+
+/** Validate `strut/locale/set` params: `{ locale: string }` with a valid BCP 47 tag. */
+export function parseSetLocaleParams(params: unknown): { ok: true; locale: string } | { ok: false; error: string } {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    return { ok: false, error: "locale: params must be an object { locale }" };
+  }
+  const raw = (params as Record<string, unknown>)["locale"];
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { ok: false, error: "locale: expected a non-empty BCP 47 locale string" };
+  }
+  const tag = raw.trim().replace(/_/g, "-");
+  try {
+    const canonical = Intl.getCanonicalLocales(tag)[0];
+    if (!canonical) return { ok: false, error: `locale: invalid BCP 47 tag "${raw}"` };
+    return { ok: true, locale: canonical };
+  } catch {
+    return { ok: false, error: `locale: invalid BCP 47 tag "${raw}"` };
+  }
 }
 
 /** A screen's words in a locale's language, English when it has none there. */
@@ -59,10 +113,25 @@ export function localText(text: LocalText | null | undefined, locale?: string | 
     const t = text.trim();
     if (!t) return undefined;
     const pair = splitBilingual(t);
-    return pair ? pair[lang] ?? pair.en : t;
+    return pair ? (lang === "es" ? pair.es : pair.en) : t;
   }
   const pick = (v: string | undefined) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-  return pick(text[lang]) ?? pick(text["en"]) ?? Object.values(text).map(pick).find((v) => v !== undefined);
+  const direct = pick(text[lang]);
+  if (direct !== undefined) return direct;
+  if (lang === "zh-Hans" || lang === "zh-Hant") {
+    let bareZh: string | undefined;
+    for (const [k, v] of Object.entries(text)) {
+      const val = pick(v);
+      if (val === undefined) continue;
+      if (k.trim().toLowerCase() === "zh") {
+        bareZh ??= val;
+        continue;
+      }
+      if (langOf(k) === lang) return val;
+    }
+    if (bareZh !== undefined) return bareZh;
+  }
+  return pick(text["en"]) ?? Object.values(text).map(pick).find((v) => v !== undefined);
 }
 
 /** Numbers, sats and times as one locale writes them. */

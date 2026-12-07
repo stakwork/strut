@@ -1,24 +1,63 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { HOST_WORDS, pageLocale } from "./words";
+import { LANGS } from "@strut/kit/folds";
+import { getHostLocale, HOST_WORDS, LOCALE_STORAGE_KEY, pageLocale, setHostLocale, subscribeHostLocale } from "./words";
 import { signInNote } from "./native-pay";
 
 // The words strut draws around a visitor's app (plans/i18n.md).
 
+function memStorage(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+    dump: () => Object.fromEntries(map),
+  };
+}
+
 describe("the page's locale", () => {
-  it("the link's lang= when it is a tag, else the browser's, else English", () => {
-    assert.equal(pageLocale("https://s.example/?app=strut/tasks&solo=1&lang=es", "en-US"), "es");
+  it("precedence: ?lang= (and persists), then localStorage[strut:locale], then browser, then en-US", () => {
+    const s1 = memStorage({ [LOCALE_STORAGE_KEY]: "es" });
+    assert.equal(pageLocale("https://s.example/?app=strut/tasks&solo=1&lang=zh-Hans", "en-US", s1), "zh-Hans");
+    assert.equal(s1.getItem(LOCALE_STORAGE_KEY), "zh-Hans", "?lang= persists to storage");
+
+    const s2 = memStorage({ [LOCALE_STORAGE_KEY]: "zh-Hant" });
+    assert.equal(pageLocale("https://s.example/?app=strut/tasks", "en-US", s2), "zh-Hant", "storage beats browser");
+
     assert.equal(pageLocale("https://s.example/?app=strut/tasks&lang=es-MX", "en-US"), "es-MX");
     assert.equal(pageLocale("https://s.example/?app=strut/tasks", "es-AR"), "es-AR");
     assert.equal(pageLocale("https://s.example/?lang=not%20a%20tag!", "es-AR"), "es-AR");
     assert.equal(pageLocale("https://s.example/?lang=", "es-AR"), "es-AR");
     assert.equal(pageLocale(undefined, undefined), "en-US");
   });
+
+  it("reactive host locale store persists and notifies subscribers", () => {
+    const store = memStorage();
+    const seen: string[] = [];
+    const off = subscribeHostLocale(() => seen.push(getHostLocale()));
+    try {
+      setHostLocale("zh-hant", store);
+      assert.equal(getHostLocale(), "zh-Hant");
+      assert.equal(store.getItem(LOCALE_STORAGE_KEY), "zh-Hant");
+      setHostLocale("zh-Hant", store);
+      assert.deepEqual(seen, ["zh-Hant"], "unchanged locale does not re-notify");
+      setHostLocale("en-US", store);
+      assert.deepEqual(seen, ["zh-Hant", "en-US"]);
+      assert.throws(() => setHostLocale("not a tag!", store));
+    } finally {
+      off();
+    }
+  });
 });
 
 describe("the host's words", () => {
-  it("Spanish has every message English has", () => {
-    assert.deepEqual(Object.keys(HOST_WORDS.es).sort(), Object.keys(HOST_WORDS.en).sort());
+  it("every supported language has every message English has", () => {
+    const enKeys = Object.keys(HOST_WORDS.en).sort();
+    for (const lang of LANGS) {
+      assert.deepEqual(Object.keys(HOST_WORDS[lang]).sort(), enKeys, lang);
+    }
   });
 
   it("the sign-in sheet's note after a wallet did not sign them in, in either language", () => {

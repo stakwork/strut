@@ -6,7 +6,7 @@ import { embedPage, openInHost, replaceUrl, reportReady } from "../embed";
 import { followVisualViewport } from "../visual-viewport";
 import { useListedApp } from "../use-listed-app";
 import { AppWithPanel } from "./AppWithPanel";
-import { words } from "../words";
+import { useHostWords } from "../use-host-words";
 
 // ── An app's page alone (plans/apps.md §7.4) ───────────────────────────────
 //
@@ -68,6 +68,7 @@ import { words } from "../words";
 // (`from`) is not this server's to brand.
 
 export function SoloApp(props: { app: string; input?: string | null; visitor?: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }) {
+  const words = useHostWords();
   const from = props.from;
   const visitor = !!props.visitor || !!from;
   const listed = useListedApp(visitor ? null : props.app);

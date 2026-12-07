@@ -28,7 +28,8 @@
 // its pictures (`csp.resourceDomains`) may ask this page to load one
 // (`strut/image/load`, @strut/kit/image, ./host-images): the frame's own
 // request carries no Referer, which a map's tile server asks for.
-import { LOCALE } from "./words";
+import { getHostLocale, setHostLocale, subscribeHostLocale } from "./words";
+import { LOCALE_CAPABILITY, LOCALE_PASS_THROUGH, LOCALE_SET_METHOD, parseSetLocaleParams } from "@strut/kit/folds";
 import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiHostContext, McpUiTheme } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -356,7 +357,7 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
  *  address when it has one (`strut/page`, @strut/kit `PAGE_CONTEXT`), and
  *  the native host wallet's name when present (`strut/hostWallet`,
  *  @strut/kit `HOST_WALLET_CONTEXT`). */
-export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string): McpUiHostContext {
+export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string, locale?: string): McpUiHostContext {
   const theme = brand?.scheme ?? asked;
   // The spec types the variables as every standard name; the brand sets a
   // few, and the page reads a missing one as unset.
@@ -366,9 +367,9 @@ export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, pa
     ...(variables ? { styles: { variables } } : {}),
     displayMode: "fullscreen",
     availableDisplayModes: ["fullscreen"],
-    // The link's `lang=`, else the browser's (./words): the app and the
-    // sheets strut draws over it speak one language.
-    locale: LOCALE,
+    // The link's `lang=`, stored choice, or browser's (./words): the app and
+    // the sheets strut draws over it speak one language.
+    locale: locale ?? getHostLocale(),
     timeZone: typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined,
     userAgent: "strut-ui",
     platform: "web",
@@ -436,24 +437,31 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       openLinks: {},
       sandbox: { permissions: from ? strangerMcpPermissions() : mcpPermissions(opts.permissions) },
       ...(opts.handlers.onMessage ? { message: { text: {} } } : {}),
-      ...(capability || channels || visitorCap || accountOn || cameraOn || haptics || geolocation || loadImage || liveVideoPublishOn
-        ? {
-            experimental: {
-              ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
-              ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
-              ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
-              ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-              ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true } } : {}),
-              ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
-              ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
-              ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
-              ...(liveVideoPublishOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, publish: true, hosts: declaredHosts } } : {}),
-            },
-          }
-        : {}),
+      experimental: {
+        [LOCALE_CAPABILITY]: { v: 1 },
+        ...(capability ? { [WALLET_CAPABILITY]: capability } : {}),
+        ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
+        ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
+        ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
+        ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true } } : {}),
+        ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
+        ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
+        ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),
+        ...(liveVideoPublishOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, publish: true, hosts: declaredHosts } } : {}),
+      },
     },
     { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName) },
   );
+  let currentTheme = opts.theme;
+  const stopLocale = subscribeHostLocale(() => {
+    void bridge.setHostContext(hostContextFor(currentTheme, opts.brand, opts.page, walletName, getHostLocale()));
+  });
+  bridge.setRequestHandler(LOCALE_SET_METHOD as never, { params: LOCALE_PASS_THROUGH } as never, (async (params: unknown) => {
+    const parsed = parseSetLocaleParams(params);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const locale = setHostLocale(parsed.locale);
+    return { locale };
+  }) as never);
   let stopWallet = () => {};
   if (native && capability && opts.wallet) {
     const relay = relayNativeWallet({ bridge: bridge as unknown as RelayBridge, native, app: opts.wallet, capability });
@@ -693,7 +701,10 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   return {
     bridge,
     ...(accountApi ? { accountApi } : {}),
-    setTheme: (theme) => bridge.setHostContext(hostContextFor(theme, opts.brand, opts.page, walletName)),
+    setTheme: (theme) => {
+      currentTheme = theme;
+      return bridge.setHostContext(hostContextFor(currentTheme, opts.brand, opts.page, walletName, getHostLocale()));
+    },
     setToolInput(args) {
       toolInput = args;
       if (initialized) void bridge.sendToolInput({ arguments: args ?? {} });
@@ -702,6 +713,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       if (liveVideoPublishOn) void bridge.notification({ method: LIVE_VIDEO_STATUS_METHOD, params: status as unknown as Record<string, unknown> }).catch(() => {});
     },
     async close() {
+      stopLocale();
       stopWallet();
       channelRelay?.close();
       await bridge.close().catch(() => undefined);
