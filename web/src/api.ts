@@ -2591,6 +2591,22 @@ export interface BuildPreview {
 export const previewPackage = (req: Omit<PublishRequest, "channel">) =>
   fetchJSON<BuildPreview>("/packages/build", { method: "POST", body: JSON.stringify({ ...req, dryRun: true }) });
 
+/** `POST /packages/export`: the picks built and handed back as a plain tar,
+ *  saved by the browser as a file: a portable copy, no release made. */
+export async function exportPackage(req: Omit<PublishRequest, "channel" | "public">): Promise<void> {
+  const res = await apiFetch("/packages/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `${res.status} ${res.statusText}`);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${req.package.replace("/", "-")}-${req.version}.tar`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 /** `GET /packages/:publisher/:name/items?digest=`: what a release holds,
  *  each item by its name inside the package. */
 export interface PackageItems {

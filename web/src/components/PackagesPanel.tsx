@@ -343,6 +343,26 @@ function PackagePage(props: {
     else next.add(name);
     put(next);
   };
+  const exportIt = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.exportPackage({
+        package: props.pkg,
+        version: version.trim(),
+        workflows: picks.workflows,
+        ...(picks.apps.length ? { apps: picks.apps } : {}),
+        ...(picks.concepts.length ? { concepts: picks.concepts } : {}),
+        ...(picks.conceptsAlone.length ? { conceptsAlone: picks.conceptsAlone } : {}),
+        ...(picks.types.length ? { types: picks.types } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
   const publish = async () => {
     setBusy(true);
     setError(null);
@@ -522,6 +542,9 @@ function PackagePage(props: {
       <div class="package-publish-actions">
         <button class="btn btn-primary" disabled={busy || !version.trim() || empty} onClick={() => void publish()}>
           {busy ? "Publishing…" : "Publish"}
+        </button>
+        <button class="btn" disabled={busy || !version.trim() || empty} title="Download what is picked as a package file, without publishing it" onClick={() => void exportIt()}>
+          Export
         </button>
         <CreateRepo pkg={props.pkg} disabled={busy || !version.trim() || empty} onCreated={props.onChanged}
           request={() => ({

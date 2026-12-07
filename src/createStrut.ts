@@ -6502,6 +6502,31 @@ export async function createStrut<TServices = unknown>(
     }
   });
 
+  // EXPORT: the same build, answered as the package's plain tar instead of a
+  // digest to fetch — what a person picked (workflows, apps, Concepts, graph
+  // types, and whatever the closure brings along) as one portable file another
+  // strut installs from `file:` or a git repo. No catalog, no publisher key, no
+  // channel: a build written into the cache (so the archive route serves it
+  // too) and its bytes sent. `version` defaults to a label of the day.
+  app.post("/packages/export", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    const req = buildRequestOf({ version: `export-${new Date().toISOString().slice(0, 10)}`, ...body });
+    if (typeof req === "string") return c.json({ error: req }, 400);
+    try {
+      const built = await oneAtATime(() => buildPackage(buildDeps, req));
+      const bytes = await packTar(built.dir, built.files);
+      return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, {
+        "content-type": "application/x-tar",
+        "content-disposition": `attachment; filename="${built.package.replace("/", "-")}-${built.version}.tar"`,
+        "x-content-type-options": "nosniff",
+        "x-package-digest": built.digest,
+        "x-package-warnings": String(built.warnings.length),
+      });
+    } catch (err) {
+      return packageError(c, err);
+    }
+  });
+
   // ── Repos (plans/app-repos.md §3; src/packages/repos.ts) ────────────────
   // A package this strut works ON as a git checkout: Open repo installs a
   // branch through the `repo` door and keeps a working copy; Commit writes

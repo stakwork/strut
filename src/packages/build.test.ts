@@ -22,6 +22,7 @@ import { testBackends } from "../graph/test-util.js";
 import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
+import { untar } from "../tar.js";
 import { hashTree } from "../version.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
@@ -412,6 +413,20 @@ describe("building a package from bare names (plans/packages-ux.md §3)", () => 
     for (const s of struts.splice(0)) await s.close?.();
   });
   const tools = (req: Partial<BuildRequest>) => buildPackage(depsOf(src), { package: "acme/tools", version: "1.0.0", ...req });
+
+  it("exports the picks as a plain tar a strut reads back, with no release made", async () => {
+    const res = await src.app.request("/packages/export", json({ package: "acme/tools", version: "1.0.0", workflows: ["summarize"] }));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/x-tar");
+    assert.match(res.headers.get("content-disposition") ?? "", /acme-tools-1\.0\.0\.tar/);
+    const files = untar(Buffer.from(await res.arrayBuffer()));
+    const built = await tools({ workflows: ["summarize"] });
+    assert.equal(res.headers.get("x-package-digest"), built.digest, "the bytes of the build");
+    assert.deepEqual([...files.keys()].sort(), built.files);
+    assert.equal(files.get("workflows/summarize.yaml")!.toString(), await readFile(join(built.dir, "workflows/summarize.yaml"), "utf-8"));
+    assert.equal((await src.app.request("/packages/export", json({ package: "acme/tools", workflows: ["nope"] }))).status, 400, "a refusal is the build's");
+    assert.equal((await src.app.request("/packages/export", json({ version: "1" }))).status, 400);
+  });
 
   it("carries local items at the paths of their names, writes only their own names under the prefix, and keeps references as written", async () => {
     // A dry run answers what a build would, and keeps nothing.
