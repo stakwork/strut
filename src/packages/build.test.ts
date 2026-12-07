@@ -22,6 +22,7 @@ import { testBackends } from "../graph/test-util.js";
 import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
+import { readZip, writeZip } from "../steps/lib/docx/_zip.js";
 import { hashTree } from "../version.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
@@ -412,6 +413,45 @@ describe("building a package from bare names (plans/packages-ux.md §3)", () => 
     for (const s of struts.splice(0)) await s.close?.();
   });
   const tools = (req: Partial<BuildRequest>) => buildPackage(depsOf(src), { package: "acme/tools", version: "1.0.0", ...req });
+
+  it("exports the picks as a zip, and an import previews it and then installs it", async () => {
+    const res = await src.app.request("/packages/export", json({ package: "acme/tools", version: "1.0.0", workflows: ["summarize"] }));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/zip");
+    assert.match(res.headers.get("content-disposition") ?? "", /acme-tools-1\.0\.0\.zip/);
+    const zip = Buffer.from(await res.arrayBuffer());
+    const files = new Map(readZip(zip).map((e) => [e.name, e.data]));
+    const built = await tools({ workflows: ["summarize"] });
+    assert.equal(res.headers.get("x-package-digest"), built.digest, "the bytes of the build");
+    assert.deepEqual([...files.keys()].sort(), built.files);
+    assert.equal((await src.app.request("/packages/export", json({ package: "acme/tools", workflows: ["nope"] }))).status, 400, "a refusal is the build's");
+    assert.equal((await src.app.request("/packages/export", json({ version: "1" }))).status, 400);
+
+    // Import: a preview first, with nothing installed.
+    const post = (path: string, body: Buffer) => src.app.request(path, { method: "POST", headers: { "content-type": "application/zip" }, body });
+    const preview = await post("/packages/import", zip);
+    assert.equal(preview.status, 200);
+    const seen = (await preview.json()) as { package: string; digest: string; items: Array<{ kind: string; name: string }> };
+    assert.equal(seen.package, "acme/tools");
+    assert.equal(seen.digest, built.digest, "the zip reads back as the package that was built");
+    assert.ok(seen.items.some((i) => i.kind === "workflow" && i.name === "summarize"));
+    assert.equal((await post("/packages/import", Buffer.from("not a zip"))).status, 400);
+    assert.equal((await post("/packages/import", writeZip([{ name: "../x", data: Buffer.from("x") }]))).status, 400, "a path out of the directory");
+    assert.equal((await post("/packages/import", writeZip([{ name: "readme.txt", data: Buffer.from("x") }]))).status, 400, "no package in it");
+
+    // Confirm: another strut installs the same file, and has the package.
+    const buyer = await boot(new WorkspaceManager(join(root, "importer")));
+    struts.push(buyer);
+    const buy = (path: string, body: Buffer) => buyer.app.request(path, { method: "POST", headers: { "content-type": "application/zip" }, body });
+    assert.equal(((await (await buyer.app.request("/packages")).json()) as { packages: unknown[] }).packages.length, 0);
+    assert.equal((await buy("/packages/import", zip)).status, 200, "a preview installs nothing");
+    assert.equal(((await (await buyer.app.request("/packages")).json()) as { packages: unknown[] }).packages.length, 0);
+    const installed = await buy("/packages/import?install=true", zip);
+    assert.equal(installed.status, 201);
+    const listed = (await (await buyer.app.request("/packages")).json()) as { packages: Array<{ package: string; items: Array<{ kind: string; name: string }> }> };
+    assert.deepEqual(listed.packages.map((p) => p.package), ["acme/tools"]);
+    assert.ok(listed.packages[0]!.items.some((i) => i.kind === "workflow" && i.name.endsWith("summarize")));
+  });
 
   it("carries local items at the paths of their names, writes only their own names under the prefix, and keeps references as written", async () => {
     // A dry run answers what a build would, and keeps nothing.

@@ -156,7 +156,7 @@ import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
-import { packArchive, packTar } from "./packages/archive.js";
+import { packArchive, packTar, packZip, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
@@ -6499,6 +6499,65 @@ export async function createStrut<TServices = unknown>(
       return c.json(builtBody(await oneAtATime(() => buildPackage(buildDeps, req))), 201);
     } catch (err) {
       return packageError(c, err);
+    }
+  });
+
+  // EXPORT: the same build, answered as the package's ZIP instead of a digest
+  // to fetch — what a person picked (workflows, apps, Concepts, graph types,
+  // and whatever the closure brings along) as one portable file, which IMPORT
+  // below takes back. No catalog, no publisher key, no channel: a build
+  // written into the cache (so the archive route serves it too) and its
+  // bytes sent. `version` defaults to a label of the day.
+  app.post("/packages/export", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    const req = buildRequestOf({ version: `export-${new Date().toISOString().slice(0, 10)}`, ...body });
+    if (typeof req === "string") return c.json({ error: req }, 400);
+    try {
+      const built = await oneAtATime(() => buildPackage(buildDeps, req));
+      const bytes = await packZip(built.dir, built.files);
+      return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, {
+        "content-type": "application/zip",
+        "content-disposition": `attachment; filename="${built.package.replace("/", "-")}-${built.version}.zip"`,
+        "x-content-type-options": "nosniff",
+        "x-package-digest": built.digest,
+        "x-package-warnings": String(built.warnings.length),
+      });
+    } catch (err) {
+      return packageError(c, err);
+    }
+  });
+  // IMPORT: the body is an exported zip. By default a PREVIEW — the zip read
+  // as a package (the format's own checks refuse what no strut could install)
+  // and what it holds said back, nothing installed. With `?install=true`, the
+  // same file installed through the ordinary person's door (`file:` of the
+  // cached package: all-or-nothing, secrets reported, never refused).
+  app.post("/packages/import", async (c) => {
+    if (registryWasInjected) return c.json({ error: "Installing is disabled when the registry is provided at construction time" }, 409);
+    const install = c.req.query("install");
+    if (install !== undefined && install !== "true" && install !== "false") return c.json({ error: "install is true or false" }, 400);
+    const zip = Buffer.from(await c.req.arrayBuffer());
+    if (!zip.length) return c.json({ error: "the body is the exported .zip" }, 400);
+    const scratch = await mkdtemp(join(tmpdir(), "strut-import-"));
+    try {
+      await unpackZip(zip, scratch);
+      const info = await packageStore.putDir(scratch);
+      const pkg = info.manifest.package;
+      if (install === "true") {
+        const actor = await resolveActor(c);
+        return c.json(await startInstall(`file:${info.dir}`, { digest: info.digest, ...(actor ? { actor } : {}) }).done, 201);
+      }
+      return c.json({
+        package: pkg,
+        version: info.manifest.version,
+        digest: info.digest,
+        description: info.manifest.description ?? null,
+        items: info.items.filter((i) => !i.helper).map((i) => ({ kind: i.kind, name: i.kind === "concept" || i.kind === "type" ? i.name : i.name.slice(pkg.length + 1) })),
+        requires: info.manifest.requires ?? {},
+      });
+    } catch (err) {
+      return packageError(c, err);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
     }
   });
 

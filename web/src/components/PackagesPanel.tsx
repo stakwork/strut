@@ -343,6 +343,26 @@ function PackagePage(props: {
     else next.add(name);
     put(next);
   };
+  const exportIt = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.exportPackage({
+        package: props.pkg,
+        version: version.trim(),
+        workflows: picks.workflows,
+        ...(picks.apps.length ? { apps: picks.apps } : {}),
+        ...(picks.concepts.length ? { concepts: picks.concepts } : {}),
+        ...(picks.conceptsAlone.length ? { conceptsAlone: picks.conceptsAlone } : {}),
+        ...(picks.types.length ? { types: picks.types } : {}),
+        ...(description.trim() ? { description: description.trim() } : {}),
+      });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
   const publish = async () => {
     setBusy(true);
     setError(null);
@@ -523,6 +543,9 @@ function PackagePage(props: {
         <button class="btn btn-primary" disabled={busy || !version.trim() || empty} onClick={() => void publish()}>
           {busy ? "Publishing…" : "Publish"}
         </button>
+        <button class="btn" disabled={busy || !version.trim() || empty} title="Download what is picked as a package file, without publishing it" onClick={() => void exportIt()}>
+          Export
+        </button>
         <CreateRepo pkg={props.pkg} disabled={busy || !version.trim() || empty} onCreated={props.onChanged}
           request={() => ({
             package: props.pkg,
@@ -629,6 +652,71 @@ function NewPackage(props: { publisher: string; first?: boolean; onOpen: (pkg: s
       {row}
       {bad}
       <div class="publish-step-next">Next: tick what goes in it, then publish.</div>
+    </div>
+  );
+}
+
+/** Import an exported package (.zip): the file is read first and what it
+ *  brings listed, and only a confirm installs it, through the ordinary
+ *  install. */
+function ImportPackage(props: { onInstalled: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<api.ImportPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const pick = async (f: File | null) => {
+    setFile(f);
+    setPreview(null);
+    setError(null);
+    setDone(null);
+    if (!f) return;
+    setBusy(true);
+    try {
+      setPreview(await api.previewImport(f));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const confirm = async () => {
+    if (!file) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.installImport(file);
+      setDone(`Imported ${r.package} ${r.version}.`);
+      setPreview(null);
+      setFile(null);
+      props.onInstalled();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const kinds = ["workflow", "step", "app", "concept", "type"] as const;
+  return (
+    <div class="flyout-section">
+      <div class="flyout-section-title">Import</div>
+      <input type="file" accept=".zip,application/zip" aria-label="Exported package (.zip)" disabled={busy}
+        onChange={(e) => void pick((e.target as HTMLInputElement).files?.[0] ?? null)} />
+      <div class="auto-hint">An exported package (.zip). You see what it brings before anything is installed.</div>
+      {preview && (
+        <div class="auto-card">
+          <div class="package-name">{preview.package} {preview.version}</div>
+          {preview.description && <div class="auto-hint">{preview.description}</div>}
+          {kinds.map((k) => {
+            const names = preview.items.filter((i) => i.kind === k).map((i) => i.name);
+            return names.length ? <div class="auto-hint" key={k}>{names.length} {k}{names.length === 1 ? "" : "s"}: {names.join(", ")}</div> : null;
+          })}
+          {preview.requires.secrets?.length ? <div class="auto-hint">Needs the secret{preview.requires.secrets.length === 1 ? "" : "s"} {preview.requires.secrets.join(", ")}.</div> : null}
+          <button class="btn btn-primary" disabled={busy} onClick={() => void confirm()}>{busy ? "Importing…" : "Import"}</button>
+        </div>
+      )}
+      {error && <div class="auto-error package-refusal">{error}</div>}
+      {done && <div class="auto-hint">{done}</div>}
     </div>
   );
 }
@@ -935,6 +1023,7 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
             )}
           </div>}
 
+          {!share && <ImportPackage onInstalled={() => api.listInstalledPackages().then(setInstalled, failed("installed"))} />}
           {!share && <FindPackages installed={installedNames} initial={props.install} onInstalled={() => api.listInstalledPackages().then(setInstalled, failed("installed"))} />}
 
           {share && <PackageRepos onChanged={() => api.listInstalledPackages().then(setInstalled, failed("installed"))} />}

@@ -2591,6 +2591,42 @@ export interface BuildPreview {
 export const previewPackage = (req: Omit<PublishRequest, "channel">) =>
   fetchJSON<BuildPreview>("/packages/build", { method: "POST", body: JSON.stringify({ ...req, dryRun: true }) });
 
+/** `POST /packages/export`: the picks built and handed back as a .zip,
+ *  saved by the browser as a file: a portable copy, no release made. */
+export async function exportPackage(req: Omit<PublishRequest, "channel" | "public">): Promise<void> {
+  const res = await apiFetch("/packages/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `${res.status} ${res.statusText}`);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${req.package.replace("/", "-")}-${req.version}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** `POST /packages/import`: an exported .zip read as a package, and what it
+ *  holds said back — nothing installed. */
+export interface ImportPreview {
+  package: string;
+  version: string;
+  digest: string;
+  description: string | null;
+  items: Array<{ kind: "workflow" | "step" | "app" | "concept" | "type"; name: string }>;
+  requires: PackageRequires;
+}
+const importZip = async (file: Blob, query: string) => {
+  const res = await apiFetch(`/packages/import${query}`, { method: "POST", headers: { "Content-Type": "application/zip" }, body: file });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((body as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`);
+  return body;
+};
+export const previewImport = (file: Blob) => importZip(file, "") as Promise<ImportPreview>;
+/** The same file installed (`?install=true`) through the ordinary install. */
+export const installImport = (file: Blob) => importZip(file, "?install=true") as Promise<{ package: string; version: string }>;
+
 /** `GET /packages/:publisher/:name/items?digest=`: what a release holds,
  *  each item by its name inside the package. */
 export interface PackageItems {

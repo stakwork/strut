@@ -18,6 +18,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
+import { readZip, writeZip, type ZipEntry } from "../steps/lib/docx/_zip.js";
 import { tar, untar } from "../tar.js";
 import type { PackageCache, CachedPackage } from "./cache.js";
 import { PACKAGE_DIGEST, packageExcluded } from "./format.js";
@@ -125,6 +126,32 @@ export async function unpackArchive(archive: Buffer, into: string): Promise<void
   } catch (err) {
     throw new Error(`bad_package: not a package archive (.tar or .tar.gz): ${err instanceof Error ? err.message : String(err)}`);
   }
+  await writeEntries(entries, into);
+}
+
+/** The package as a ZIP — the file a person downloads (`POST
+ *  /packages/export`) and uploads again (`POST /packages/import`): the same
+ *  files as the tar, so a package read back from it has the same digest. */
+export async function packZip(dir: string, files: string[]): Promise<Buffer> {
+  const entries: ZipEntry[] = [];
+  for (const rel of [...files].sort()) entries.push({ name: rel, data: await readFile(join(dir, rel)) });
+  return writeZip(entries);
+}
+
+/** A package's ZIP unpacked into `into`, held to `unpackArchive`'s rules:
+ *  `bad_package: …` on a file that is not a zip, a path that leaves the
+ *  directory, or too many or too big a file. */
+export async function unpackZip(archive: Buffer, into: string): Promise<void> {
+  let entries: Map<string, Buffer>;
+  try {
+    entries = new Map(readZip(archive, MAX_UNPACKED_BYTES).filter((e) => !e.name.endsWith("/")).map((e) => [e.name, e.data]));
+  } catch (err) {
+    throw new Error(`bad_package: not a package zip: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  await writeEntries(entries, into);
+}
+
+async function writeEntries(entries: Map<string, Buffer>, into: string): Promise<void> {
   if (entries.size > MAX_ARCHIVE_FILES) throw new Error(`bad_package: the archive holds ${entries.size} files, more than ${MAX_ARCHIVE_FILES}`);
   for (const name of entries.keys()) {
     const problem = entryProblem(name);
