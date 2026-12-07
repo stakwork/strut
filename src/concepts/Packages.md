@@ -1,5 +1,4 @@
 ---
-name: Packages
 description: Changing a package installed, opened or followed here — add a feature, fix, restyle — and getting it into git. Edit here and Commit; a followed one is a code change in its repository.
 parent: Job
 ---
