@@ -81,6 +81,14 @@ export interface StepDef<
    *  leaves the description's first sentence as the title — except the
    *  package fence's refusal, which fails the call (src/packages/fence.ts). */
   describe?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<ProposalDescription | undefined>;
+  /** For a gated step: one line saying what its apply DID, read from its
+   *  output (markdown, a link allowed): kept on the applied proposal as
+   *  `result.outcome`, shown on the card and in the agent's
+   *  `[proposal-result]` line. For an outcome the card did not already say:
+   *  `package/commit` names the pull request a person must still merge. A
+   *  throw or nothing: no line. A step's own process only: a custom step run
+   *  in a sandbox (src/step-runner.ts) has none. */
+  outcome?: (output: z.infer<TOutput>) => string | undefined;
   /** For a call an agent's `approve:` gates: the step's OWN answer in place
    *  of the proposal, or undefined to propose it as usual. For a call there
    *  is nothing for a person to decide on here: `knowledge/edit-page` answers
@@ -1289,6 +1297,8 @@ export interface AnyStepDef {
   after?: { step: string; when: (cfg: any, input: unknown) => boolean };
   /** The person's card's title and summary (see `StepDef.describe`). */
   describe?: (cfg: any, ctx: StepContext<any>) => Promise<ProposalDescription | undefined>;
+  /** What an applied proposal of it did, in a line (see `StepDef.outcome`). */
+  outcome?: (output: any) => string | undefined;
   /** Its own answer to a gated call (see `StepDef.answerGated`). */
   answerGated?: (cfg: any, ctx: StepContext<any>) => Promise<unknown>;
   /** Who may accept a proposal of it (see `StepDef.approver`). */

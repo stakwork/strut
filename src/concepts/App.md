@@ -111,9 +111,9 @@ message with `package/commit-message`, in the person's terms: their
 Commit starts from it, and it covers every edit not yet committed, so
 read the saved one first and keep what is still true. Say that the change
 is here and not yet in the repository, and stop there. A commit is the person's to ask for:
-`package/commit` when you hold it (they approve it on a card: a new
-branch with a pull request, or straight to the followed branch when they
-say so), else theirs from Packages → Repos. Never check the repository
+`package/commit` when you hold it (they approve it on a card; it pushes
+straight to the branch the repo follows, a pull request only when they
+ask for one), else theirs from Packages → Repos. Never check the repository
 out to change the app there and open a pull request of your own: this
 server's copy would not have the change, and the next commit from here
 would be cut from a tree without it.

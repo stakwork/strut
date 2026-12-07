@@ -150,7 +150,8 @@ export interface ProposalBrief {
 export interface Proposal extends Omit<ProposalBrief, "url" | "decidedAt"> {
   input: unknown;
   decision?: { action: "accept" | "reject"; by?: string; at: string; reason?: string };
-  result?: { output?: unknown; error?: string; at: string };
+  /** `outcome`: what the apply did, in a line of markdown (the step's `outcome`). */
+  result?: { output?: unknown; outcome?: string; error?: string; at: string };
   /** Whose ask made it (`by.actor`): who decides it, unless only an admin accepts it. */
   by?: { actor?: string };
   /** Whether the page's viewer is an admin here, and whether they decide this

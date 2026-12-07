@@ -22,6 +22,11 @@ import { WorkspaceManager } from "../workspace.js";
 import type { InstalledPackage } from "./installed.js";
 import type { CommitResult, PullResult, RepoView } from "./repos.js";
 import moveToRepo from "../steps/lib/package/move-to-repo.js";
+import commitStep from "../steps/lib/package/commit.js";
+import { commitBranch } from "../steps/lib/package/_shared.js";
+import { buildRegistryTools } from "../steps/core/agent.js";
+import { proposalResultLines, type Proposal } from "../proposals.js";
+import type { StepContext } from "../core.js";
 
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
 const TOKEN = "ghp_SENTINELtoken0123456789abcdefSENTINEL";
@@ -86,6 +91,12 @@ async function pushElsewhere(remote: string, files: Record<string, string>, mess
   git(work, "push", "--quiet", "origin", "HEAD:refs/heads/main");
 }
 const remoteFile = (dir: string, rev: string, path: string) => git(dir, "show", `${rev}:${path}`);
+/** The bare remote refuses a push to `branch` as GitHub's branch protection does. */
+async function protect(dir: string, branch: string): Promise<void> {
+  const hook = join(dir, "hooks", "pre-receive");
+  await writeFile(hook, `#!/bin/sh\nwhile read old new ref; do\n  if [ "$ref" = "refs/heads/${branch}" ]; then echo "GH006: Protected branch update failed for refs/heads/${branch}." >&2; exit 1; fi\ndone\nexit 0\n`);
+  await chmod(hook, 0o755);
+}
 
 const boot = (dir: string, extra: Record<string, unknown> = {}): Promise<Strut> =>
   createStrut({
@@ -542,6 +553,62 @@ describe("a repo", () => {
     const refused = (await (await req("/steps/package%2Fcommit-message/run", json({ config: { package: "acme/sun", message: "x" } }))).json()) as { status: string; error?: { message?: string } };
     assert.equal(refused.status, "error");
     assert.match(refused.error?.message ?? "", /acme\/sun is neither installed nor opened here as a repo/);
+  });
+
+  it("an agent's commit goes straight to the followed branch once a person accepts it; a protected branch falls back to a new branch, and the applied card says it is not merged", async () => {
+    const remote = await moonRemote();
+    await req("/packages/repos", json({ url: remote.url }));
+    const ctx: StepContext = { runId: "r1", path: "orchestrator/turn", scope: {}, input: undefined, emit: async () => {}, services: strut.services, registry: strut.getRegistry(), actor: "ann", principal: "ann" };
+    type Tool = { execute: (input: unknown, o?: { strutToolPath?: string }) => Promise<unknown> };
+    let calls = 0;
+    const propose = async (input: Record<string, unknown>) => {
+      const tool = buildRegistryTools(["package/commit"], strut.getRegistry(), ctx, (d: unknown) => d, { approve: new Set(["package/commit"]), session: "s1" })["package_commit"] as Tool;
+      const out = (await tool.execute(input, { strutToolPath: `orchestrator/turn/00${++calls}-package_commit` })) as Record<string, unknown>;
+      assert.equal(out["status"], "pending", JSON.stringify(out));
+      return (await (strut.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(out["proposal"] as string))!;
+    };
+    const accept = async (id: string) => {
+      const res = await req(`/proposals/${id}/decide`, json({ action: "accept" }));
+      const body = (await res.json()) as Proposal;
+      assert.equal(res.status, 200, JSON.stringify(body));
+      assert.equal(body.status, "applied", JSON.stringify(body.result));
+      return { p: body, out: body.result!.output as CommitResult };
+    };
+
+    // No branch named: straight to main, as the card says.
+    await editScore('"one"', '"two"');
+    const first = await propose({ package: "acme/moon", message: "Say two" });
+    assert.match(first.card?.summary ?? "", /^Pushes straight to main on .* \(if main is protected, to a new branch with a pull request instead\)\./);
+    const one = await accept(first.id);
+    assert.deepEqual([one.out.branch, one.out.pushed, one.out.pr, one.out.protectedBranch], ["main", true, undefined, undefined]);
+    assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"two"/);
+    assert.equal(one.p.result?.outcome, `Pushed to main (${one.out.commit.slice(0, 7)}).`);
+    assert.match(proposalResultLines([one.p])[0]!, /applied · package\/commit "Commit acme\/moon to its repository" · Pushed to main \(/, "the session is told where it went");
+
+    // main protected: the same yes lands on a new branch, and says it is not merged.
+    await protect(remote.dir, "main");
+    await editScore('"two"', '"three"');
+    const two = await accept((await propose({ package: "acme/moon", message: "Say three" })).id);
+    assert.equal(two.out.protectedBranch, "main");
+    assert.match(two.out.branch ?? "", /^strut\/moon-[0-9a-f]{8}$/);
+    assert.match(two.out.prSkipped ?? "", /is not on GitHub/, "a file:// remote has no pull request to open");
+    assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"two"/, "main is untouched");
+    assert.match(remoteFile(remote.dir, two.out.branch!, "workflows/score.yaml"), /"three"/);
+    assert.match(two.p.result?.outcome ?? "", /^main is protected\. Pushed to the branch strut\/moon-[0-9a-f]{8}, not merged yet\. No pull request: .*is not on GitHub/);
+
+    // On GitHub the line is the pull request to merge.
+    assert.equal(
+      commitStep.outcome!({ committed: true, commit: "2b98dd7cfebd", branch: "strut/teleop-ecf506be", pushed: true, pr: { url: "https://github.com/acme/moon/pull/1", number: 1, created: true } }),
+      "Not merged yet: [pull request #1](https://github.com/acme/moon/pull/1).",
+    );
+  });
+
+  it("an agent's commit names its target: straight by default, a new branch when it asks for a pull request or the repo is a fork", () => {
+    assert.equal(commitBranch({}, { branch: "main" }), "main");
+    assert.equal(commitBranch({ pr: false }, { branch: "main" }), "main");
+    assert.equal(commitBranch({ pr: true }, { branch: "main" }), undefined);
+    assert.equal(commitBranch({}, { branch: "main", forkOf: "acme/moon" }), undefined, "a fork's goes to its parent as a pull request");
+    assert.equal(commitBranch({ branch: "say-four" }, { branch: "main" }), "say-four");
   });
 
   it("refuses package/commit outside an accepted proposal", async () => {

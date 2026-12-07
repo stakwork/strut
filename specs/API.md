@@ -1667,8 +1667,11 @@ than run, and the person's accept runs it in code. The record (`Proposal`,
 `src/proposals.ts`): `{ id, step, input, rationale?, title, status: pending
 | accepted | rejected | applied | failed, createdAt, by: { workflow, runId,
 path, job?, session?, conversation?, actor?, principal? }, decision?: { action, by?, at,
-input?, reason? }, result?: { output?, error?, cost?, nodes?, at },
-reportedAt? }`. `by.conversation` is the thread the work belongs to: the
+input?, reason? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
+reportedAt? }`. `result.outcome` is the step's line on what the apply did
+(`StepDef.outcome`, markdown, cut to 500 characters), when it has one: a
+host shows it on the applied card, and the agent's `[proposal-result]` line
+ends with it (`package/commit`: the pull request still to merge). `by.conversation` is the thread the work belongs to: the
 session the root run's launch named, or, for a job's run, the session of
 the turn that started it (`startedBy`). `input` is what the step's schema parsed at proposal time;
 on accept it runs with `decision.input` merged over it. `reportedAt` is
@@ -4700,7 +4703,7 @@ proposal only an admin accepts (below).
 | POST   | `/packages/repos/adopt` | **Move to a repo**: `{ package, url, ref?, path? }` → 201 `RepoView` + `install` + `seeded`. A package installed here by a person's door, opened in place over its install with no uninstall: the repository at `url` must hold it as installed — its followed branch's tip at the installed digest, or the commit it was installed from in that branch's history (a GitHub fork of its repository) — and the working copy starts at that commit. An EMPTY repository first gets the release as installed as its first commit (`seeded: true`). What is as the commit has it is stamped with it; an item edited here stays active, the commit's version recorded beside it, so each edit is the repo's pending edit (`forked`) and the first Commit pushes it. A commit message saved for the package before the move (`package/commit-message`) goes onto the record. 409 `package_repo_unrelated` when the repository does not hold the package as installed, `package_repo_open` when it is opened already, `package_distro_owned` for a subscription's package; 404 `package_not_installed`. The agent's door is `package/move-to-repo`, a proposal an admin accepts |
 | GET    | `/packages/repos/:publisher/:name` | One `RepoView`; 404 when the package is not a repo here |
 | GET    | `/packages/repos/:publisher/:name/diff` | What a Commit would push: the workspace's edits written into a scratch worktree at the working copy's HEAD and staged there, the working copy and its index untouched → `RepoDiff`: `{ files: [{ path, status: added \| modified \| deleted }], stat, patch, truncated? }` (the patch cut at 200,000 characters). 409 `package_repo_merging` while a pull's merge waits |
-| POST   | `/packages/repos/:publisher/:name/commit` | **Commit**: `{ message, branch?, pr? }` → 201 `CommitResult` `{ package, committed: true, commit, branch, pushed, pr?, prSkipped?, diff, stamped, install }`, or 200 `{ committed: false, … }` when nothing changed here and nothing waits to be pushed. Below. 409 `package_repo_merging` while a pull's merge waits, `push_rejected` when the remote refused the push (a straight push to a branch that moved: Pull, then Commit again); 403 `no_push_permission` |
+| POST   | `/packages/repos/:publisher/:name/commit` | **Commit**: `{ message, branch?, pr? }` → 201 `CommitResult` `{ package, committed: true, commit, branch, pushed, pr?, prSkipped?, protectedBranch?, diff, stamped, install }`, or 200 `{ committed: false, … }` when nothing changed here and nothing waits to be pushed. Below. 409 `package_repo_merging` while a pull's merge waits, `push_rejected` when the remote refused the push (a straight push to a branch that moved: Pull, then Commit again); 403 `no_push_permission` |
 | POST   | `/packages/repos/:publisher/:name/pull` | **Pull** → 200 `{ package, commit, local?, install }`, or 409 `{ error: "package_repo_conflict: …", package, commit, local?, conflict: [files] }` with nothing installed. Below |
 | POST   | `/packages/repos/:publisher/:name/retire` | `{ items: [{ kind: workflow \| step \| app, name }] }` → `{ retired, failed }`: Create repo's bare originals deleted, on the person's word — only those Create named (any other is `failed`); a workflow with a run in flight is `failed` |
 | DELETE | `/packages/repos/:publisher/:name` | Close the repo → `{ ok: true }`: the record and the working copy go (anything committed there and not pushed goes with it); the installed items stay, uninstalled with `DELETE /packages/:publisher/:name` |
@@ -4743,7 +4746,10 @@ proposal only an admin accepts (below).
   (`branch`, default `strut/<name>-<commit>`) with a pull request into the
   followed branch when the repository is on GitHub and `pr` is not false
   (`prSkipped` says why there is none), or STRAIGHT to the followed branch
-  when `branch` names it — never forced. A FORK's pull request (`forkOf`)
+  when `branch` names it — never forced. A straight push the remote refuses
+  because the branch is PROTECTED (GitHub's GH006 or GH013, a "protected
+  branch" message) goes to the new branch instead, with the pull request,
+  and `protectedBranch` names the branch that refused it. A FORK's pull request (`forkOf`)
   goes to the repository it was forked from, into its branch of the
   followed branch's name: the new branch is pushed to the fork, so a
   person who cannot push to a repository forks it on GitHub, opens the
@@ -4786,7 +4792,13 @@ proposal only an admin accepts (below).
 - **`package/commit`** (`src/steps/lib/package/commit.ts`): `{ package,
   message, branch?, pr? }`, run ONLY as a proposal an ADMIN accepted
   (`approver: "admin"`; a direct call is refused), its card saying where it
-  pushes and what changed. The door behind it checks the accepted record
+  pushes and what changed. With no `branch` it pushes STRAIGHT to the
+  followed branch (unlike the HTTP Commit, whose default is a new branch):
+  this server runs the edits already, so the branch others follow should
+  hold them too. `pr: true`, or a fork, goes to a new branch with a pull
+  request; a protected branch falls back to one (above). The applied card's
+  `result.outcome` says where it went, and names a pull request still to
+  merge. The door behind it checks the accepted record
   on disk for that very package, message, branch and `pr`. The `job`,
   `builder` and `orchestrator` seeds grant it and list it in `approve:`.
 - **`package/commit-message`** (`src/steps/lib/package/commit-message.ts`):

@@ -44,9 +44,11 @@ How, for one opened or installed here:
    edit not yet committed, in the person's terms. It works for an
    installed package too: the message waits for its first Commit.
 4. Opened as a repo: say the change is on this server and not yet in the
-   repository. Propose `package/commit` only when the person asks for it
-   (a branch and a pull request — to the parent repository for a fork —
-   or the followed branch when they say so).
+   repository. Propose `package/commit` only when the person asks for it.
+   It pushes straight to the branch the repo follows; ask for a pull
+   request (`pr: true`) only when they want one (a fork's always goes to
+   its parent). When the result is a pull request, give them its link:
+   the change is not in the repository until it is merged.
 5. Installed, not opened: the edit is this server's own copy until the
    package is moved to a repo. Say so plainly. When the person wants it
    in git, propose `package/move-to-repo { package, url }` — the
