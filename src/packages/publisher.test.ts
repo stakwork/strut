@@ -113,7 +113,8 @@ describe("publishing packages from this strut", () => {
     assert.equal(plain.headers.get("content-type"), "application/x-tar");
     assert.equal(plain.headers.get("etag"), `"${first.body.digest}.tar"`);
     assert.equal(createHash("sha256").update(Buffer.from(await plain.arrayBuffer())).digest("hex"), tarRelease.sha256);
-    assert.equal((await req(`/packages/acme/linear/archive?digest=${first.body.digest}&format=zip`)).status, 400);
+    assert.equal((await req(`/packages/acme/linear/archive?digest=${first.body.digest}&format=zip`)).status, 200);
+    assert.equal((await req(`/packages/acme/linear/archive?digest=${first.body.digest}&format=rar`)).status, 400);
 
     // The key is in its own encrypted file, never in plain text.
     const file = await readFile(join(root, "workspace", PUBLISHER_FILE), "utf8");
