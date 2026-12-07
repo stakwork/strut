@@ -333,6 +333,48 @@ export async function fetchCache(shell: ShellCapability, cacheDir: string, url: 
   await gitOk(shell, ["fetch", "--quiet", "--prune", "origin", TRACKING, "+refs/tags/*:refs/tags/*"], { cwd: cacheDir, ...o });
 }
 
+/** git's stderr when a remote wants a credential it did not get, or refused one. */
+const DENIED_RE = /terminal prompts disabled|could not read (username|password)|authentication failed|access denied|invalid username or (password|token)|returned error: 40[13]|\b40[13]\b/i;
+const NOT_FOUND_RE = /repository .*not found|not found|returned error: 404|\b404\b|does not appear to be a git repository|does not exist/i;
+
+/**
+ * Ask a remote what `git ls-remote <before…> <url> <after…>` prints: one
+ * request, no clone, nothing written. The token is the run's for the URL's
+ * host, handed to git as every git step hands it; neither the output nor an
+ * error holds it. A failure is `remote_denied:` (a credential wanted, or the
+ * token refused), `remote_not_found:` or `remote_unreachable:`.
+ * `git/remote-head` and `git/remote-refs` ask through it.
+ */
+export async function lsRemote(ctx: GitCtx, url: string, before: readonly string[], after: readonly string[], timeoutMs: number): Promise<string> {
+  const access = await gitAccessOf(ctx, url);
+  const { auth } = access;
+  const cancel = cancelSignal(ctx);
+  try {
+    const res = await git(shellOf(ctx), ["ls-remote", ...before, url, ...after], {
+      // In container mode git runs in the run's sandbox: in its folder.
+      cwd: ctx.sandbox?.folders[0] ?? tmpdir(),
+      timeoutMs,
+      signal: cancel.signal,
+      ...access,
+    });
+    if (res.code === 0) return res.stdout;
+    const masked = (s: string) => (auth ? s.split(auth.token).join("***") : s);
+    const detail = masked((res.stderr || res.stdout).trim()).slice(-500);
+    if (res.timedOut) throw new Error(`remote_unreachable: ${url} did not answer in ${Math.round(timeoutMs / 1000)} s`);
+    if (DENIED_RE.test(detail)) {
+      throw new Error(
+        auth
+          ? `remote_denied: ${url} refused the run's token for ${auth.host}: it cannot read this repository, or there is none there`
+          : `remote_denied: ${url} asks for a credential — it is private, or there is no repository there — and this run has no token for its host`,
+      );
+    }
+    if (NOT_FOUND_RE.test(detail)) throw new Error(`remote_not_found: no repository at ${url}`);
+    throw new Error(`remote_unreachable: ${url}: ${detail || `git ls-remote exit ${res.code ?? res.signal}`}`);
+  } finally {
+    cancel.stop();
+  }
+}
+
 /** What `git ls-remote --symref <remote> HEAD` printed: the branch HEAD
  *  names and the commit it points at, each when there. */
 export function parseSymref(out: string): { branch?: string; head?: string } {
