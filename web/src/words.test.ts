@@ -18,13 +18,17 @@ function memStorage(initial: Record<string, string> = {}) {
 }
 
 describe("the page's locale", () => {
-  it("precedence: ?lang= (and persists), then localStorage[strut:locale], then browser, then en-US", () => {
-    const s1 = memStorage({ [LOCALE_STORAGE_KEY]: "es" });
-    assert.equal(pageLocale("https://s.example/?app=strut/tasks&solo=1&lang=zh-Hans", "en-US", s1), "zh-Hans");
-    assert.equal(s1.getItem(LOCALE_STORAGE_KEY), "zh-Hans", "?lang= persists to storage");
+  it("the language picked here, then the link's lang=, then the browser's, then en-US", () => {
+    const picked = memStorage({ [LOCALE_STORAGE_KEY]: "zh-Hant" });
+    assert.equal(pageLocale("https://s.example/?app=strut/tasks&solo=1&lang=es", "en-US", picked), "zh-Hant", "a pick beats the link's lang= (an invite's link Peel reopens)");
+    assert.equal(pageLocale("https://s.example/?app=strut/tasks", "en-US", picked), "zh-Hant", "and the browser's");
 
-    const s2 = memStorage({ [LOCALE_STORAGE_KEY]: "zh-Hant" });
-    assert.equal(pageLocale("https://s.example/?app=strut/tasks", "en-US", s2), "zh-Hant", "storage beats browser");
+    const none = memStorage();
+    assert.equal(pageLocale("https://s.example/?app=strut/tasks&solo=1&lang=zh-Hans", "en-US", none), "zh-Hans");
+    assert.deepEqual(none.dump(), {}, "a link's lang= is not kept");
+
+    const bad = memStorage({ [LOCALE_STORAGE_KEY]: "not a tag!" });
+    assert.equal(pageLocale("https://s.example/?lang=es", "en-US", bad), "es", "a bad kept value is ignored");
 
     assert.equal(pageLocale("https://s.example/?app=strut/tasks&lang=es-MX", "en-US"), "es-MX");
     assert.equal(pageLocale("https://s.example/?app=strut/tasks", "es-AR"), "es-AR");

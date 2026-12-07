@@ -1,7 +1,9 @@
 // ── The words strut draws around a visitor's app (plans/i18n.md) ───────────
 //
-// The page's LOCALE is the link's `lang=` (an invite's link, Peel's web
-// view, a screenshot), else the browser's. strut hands it to every app it
+// The page's locale is the language the person picked (a page's picker asks
+// with `strut/locale/set`; this browser keeps it), else the link's `lang=` (an
+// invite's link, Peel's web view, a screenshot), else the browser's. strut
+// hands it to every app it
 // frames as the host context's `locale`, so an app and the sheets strut draws
 // over it — sign in, the camera, the account widget, the Back bar — speak one
 // language. Only those are here: the rest of strut's UI is an admin's, in
@@ -34,30 +36,25 @@ function browserStorage(): LocaleStorage | undefined {
   }
 }
 
-/** A page's locale: its link's `?lang=` (also persisted to storage when given),
- *  else `localStorage["strut:locale"]`, else the browser's, else `"en-US"`. */
+/** A page's locale: the language the person picked here (`setHostLocale`,
+ *  kept in `localStorage["strut:locale"]`), else its link's `lang=`, else the
+ *  browser's, else `"en-US"`. A link's `lang=` is never kept: Peel opens a
+ *  worker's app by the link its invite gave, `lang=` and all, and a pick has
+ *  to outlast it. */
 export function pageLocale(href?: string, browser?: string, storage?: LocaleStorage): string {
+  let picked: string | null | undefined;
   try {
-    const raw = href ? new URL(href).searchParams.get("lang") : undefined;
-    const fromUrl = canonicalTag(raw);
-    if (fromUrl) {
-      try {
-        storage?.setItem(LOCALE_STORAGE_KEY, fromUrl);
-      } catch {
-        // Storage unavailable.
-      }
-      return fromUrl;
-    }
-  } catch {
-    // Bad URL: fall through.
-  }
-  try {
-    const fromStorage = canonicalTag(storage?.getItem(LOCALE_STORAGE_KEY));
-    if (fromStorage) return fromStorage;
+    picked = storage?.getItem(LOCALE_STORAGE_KEY);
   } catch {
     // Storage unavailable.
   }
-  return browser || "en-US";
+  let fromLink: string | null | undefined;
+  try {
+    fromLink = href ? new URL(href).searchParams.get("lang") : undefined;
+  } catch {
+    // Not a URL.
+  }
+  return canonicalTag(picked) ?? canonicalTag(fromLink) ?? (browser || "en-US");
 }
 
 let currentLocale = pageLocale(

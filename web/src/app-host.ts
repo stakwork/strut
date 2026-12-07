@@ -367,7 +367,7 @@ export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, pa
     ...(variables ? { styles: { variables } } : {}),
     displayMode: "fullscreen",
     availableDisplayModes: ["fullscreen"],
-    // The link's `lang=`, stored choice, or browser's (./words): the app and
+    // The language picked, else the link's `lang=`, else the browser's (./words): the app and
     // the sheets strut draws over it speak one language.
     locale: locale ?? getHostLocale(),
     timeZone: typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined,
