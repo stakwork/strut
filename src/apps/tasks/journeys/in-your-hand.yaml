@@ -1,4 +1,4 @@
-claim: A worker who leaves a task they took sees it "In your hand" and picks it up again with Continue
+claim: A worker who leaves a task they took sees it "In progress" and picks it up again with Continue
 as: worker
 seed:
   workflows: { label-photos: fixtures/label-photos.yaml }
@@ -16,6 +16,6 @@ steps:
   - tap: Label photo
   - expect: { text: ["Photograph a nutrition label"] }
   - tap: Back to your work
-  - expect: { text: [In your hand, Continue] }
+  - expect: { text: [In progress, Continue] }
   - tap: Continue
   - expect: { text: ["Photograph a nutrition label", Take a photo] }

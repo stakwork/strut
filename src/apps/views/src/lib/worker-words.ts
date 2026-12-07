@@ -68,7 +68,6 @@ const en = {
   nSentBack: (n: number) => `${n} sent back`,
   /** Open a group in the app that draws its tasks. */
   openIn: "Open",
-  inYourHand: "In your hand",
   letGo: "Let go",
   continue: "Continue",
   letGoAsk: "Let go of this task? Someone else can take it, and you can pick other work.",
@@ -257,7 +256,6 @@ const es: WorkerWords = {
   nUnderReview: (n) => `${n} en revisión`,
   nSentBack: (n) => `${n} devueltas`,
   openIn: "Abrir",
-  inYourHand: "En tus manos",
   letGo: "Soltar",
   continue: "Continuar",
   letGoAsk: "¿Soltar esta tarea? Otra persona podrá tomarla y tú podrás elegir otro trabajo.",

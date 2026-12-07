@@ -1203,7 +1203,7 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
     <div className={cn("rounded-2xl border p-4", ACCENT_EDGE, ACCENT_TINT)} data-testid="in-hand">
       <div className="flex items-center gap-2">
         <button type="button" onClick={onContinue} className="min-w-0 flex-1 text-left">
-          <div className="text-xs font-semibold tracking-wide text-brand uppercase">{w.inYourHand}</div>
+          <div className="text-xs font-semibold tracking-wide text-brand uppercase">{w.inProgress}</div>
           <div className="truncate text-base font-semibold">{typeLabel(holding.type, title, locale)}</div>
         </button>
         {holding.lease && !asking && (
@@ -1339,7 +1339,7 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
   const e = item.earned;
   const fb = item.feedback;
   let badge: ReactNode;
-  if (item.status === "open") badge = <Badge tone="accent">{w.inYourHand}</Badge>;
+  if (item.status === "open") badge = <Badge tone="accent">{w.inProgress}</Badge>;
   else if (fb?.kind === "practice") badge = <Badge tone={fb.passed ? "done" : "warn"}>{fb.passed ? `✓ ${w.practicePassedBadge}` : `✗ ${w.practiceFailedBadge}`}</Badge>;
   else if (item.review?.verdict === "rejected") badge = <Badge tone="warn">{w.sentBack}</Badge>;
   else if (fb?.kind === "check") badge = <Badge tone="warn">✗ {w.missedCheckBadge}</Badge>;
