@@ -772,9 +772,12 @@ export class AgentStreamError extends Error {
  * passes through untouched — run control reads it by identity. Anything else
  * is said in full: a run log records an error's `message` only, and the SDK
  * keeps a refused request's status and body on properties of the error (or
- * of the one it wraps: `cause`, a RetryError's `lastError`).
+ * of the one it wraps: `cause`, a RetryError's `lastError`). `model` names
+ * the model and its route (`google/gemini-4-neon through the gateway`): the
+ * SDK's own words name its client, and a gateway reaches Gemini and Grok on
+ * its OpenAI-compatible route, so their errors said "OpenAI".
  */
-export function streamError(err: unknown, stepsDone: number): unknown {
+export function streamError(err: unknown, stepsDone: number, model?: string): unknown {
   if (isCancelledError(err)) return err;
   let http = "";
   const seen = new Set<unknown>();
@@ -787,7 +790,7 @@ export function streamError(err: unknown, stepsDone: number): unknown {
     break;
   }
   const said = err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err);
-  return new AgentStreamError(`agent failed after ${stepsDone} step(s): ${said}${http}`, err);
+  return new AgentStreamError(`agent failed after ${stepsDone} step(s)${model ? ` on ${model}` : ""}: ${said}${http}`, err);
 }
 
 /** Sent as a user turn when resuming after a severed stream. The model cannot
@@ -1737,6 +1740,9 @@ const agentStep = defineStep({
       ...stepAuth(ctx, cfg.session),
     });
     const model: any = resolved.model;
+    // What a failure names (`streamError`): the model, and the gateway when
+    // the call went through one.
+    const modelLabel = `${resolved.name}${resolved.routed ? " through the gateway" : ""}`;
     const maxOutputTokens = resolved.maxOutputTokens;
     // Compaction (plans/compaction.md): the mark, and the result cap that
     // keeps one step's results inside the room above it.
@@ -2203,7 +2209,7 @@ const agentStep = defineStep({
             streamErrorContinuations >= MAX_STREAM_ERROR_CONTINUATIONS ||
             bankedSteps.length >= cfg.maxSteps
           ) {
-            throw streamError(failure, bankedSteps.length);
+            throw streamError(failure, bankedSteps.length, modelLabel);
           }
           streamErrorContinuations++;
           // v7 wraps the socket fault ("Failed to process successful response");
@@ -2246,7 +2252,7 @@ const agentStep = defineStep({
         const failure = await streamFailure(continuation, replyTap);
         if (ctx?.control?.state === "cancelling") await ctx.control.checkpoint();
         if (failure === undefined) return;
-        throw isTransientStreamError(failure) ? failure : streamError(failure, bankedSteps.length);
+        throw isTransientStreamError(failure) ? failure : streamError(failure, bankedSteps.length, modelLabel);
       };
       const giveUp = (what: string, e: unknown) => {
         if (e instanceof AgentStreamError || isCancelledError(e)) throw e;

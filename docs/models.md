@@ -116,6 +116,18 @@ deployment's key (`LlmAuthResult.direct`, `directWhenGatewayLacks` in
 src/llm.ts; one warn line per provider), unbilled by the gateway; under
 `STRUT_MOTHERSHIP_REQUIRED=1` it is an error naming the provider to add
 (`explainUnrouted`).
+A routed call the gateway ended for silence — Bifrost closes an upstream
+stream that sends no bytes for its idle window
+(`network_config.stream_idle_timeout_in_seconds` on the provider, 120 s by
+default; no request header changes it) — fails once, as
+`GATEWAY_IDLE_TIMEOUT` (`idleTimeoutOnce` in src/llm.ts, the gateway's error
+as its `cause`), instead of the SDK sending it twice more: a retry is the
+same request, which goes as quiet the same way. Gemini sends a tool call's
+arguments only once they are whole, so a big file written in one call is
+minutes of silence; on peel 2026-12-07 neon's prototype jobs failed after
+three tries of ~2.5 min each, labelled "OpenAI stream failed" because
+Gemini and Grok ride the gateway's OpenAI-compatible route. The window
+itself is the gateway's to raise.
 A routed call (`ResolvedModel.routed`: the grant carried a `baseUrl`) never
 uses Anthropic's server-executed web tools — `createWebTools` hands out
 aieo's Exa + HTTP shims instead, because Bifrost drops `server_tool_use.input`
