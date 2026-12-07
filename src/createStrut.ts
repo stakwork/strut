@@ -7193,6 +7193,9 @@ export async function createStrut<TServices = unknown>(
     gitSecret,
     gitLocal,
     ...(packageDeps.shell ? { shell: packageDeps.shell } : {}),
+    // A `peer` subscription's address and token: its person's own link to
+    // the peer, else the box's (plans/private-registry.md §1).
+    peers: peersCap,
   });
 
   // ── Serve mode (src/packages/serve.ts; plans/app-repos.md §4) ──────────
@@ -7290,7 +7293,16 @@ export async function createStrut<TServices = unknown>(
     const sub = { ...body, id: c.req.param("id"), ...(actor ? { actor } : {}) } as Subscription;
     const problem = subscriptionProblem(sub);
     if (problem) return c.json({ error: `subscription_invalid: ${problem}` }, 400);
-    const info = await subscriptions.set(sub);
+    let info: Awaited<ReturnType<typeof subscriptions.set>>;
+    try {
+      // Through a peer, the key is read off it first.
+      info = await subscriptions.set(sub);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
+      const status = ({ subscription_invalid: 400, peer_unknown: 404, subscription_refused: 502, subscription_unreachable: 502 } as Record<string, 400 | 404 | 502>)[code] ?? 500;
+      return c.json({ error: message }, status);
+    }
     // The first read now; its outcome is on GET /packages/subscriptions.
     void subscriptions.sync(sub.id);
     return c.json(info);

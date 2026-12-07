@@ -2913,10 +2913,14 @@ export const searchPackages = (q: string, limit = 30) =>
  *  follows. Never a token. */
 export interface SubscriptionInfo {
   id: string;
-  /** A catalog's: the publisher's key, the strut serving it, the channel. */
+  /** A catalog's: the publisher's key, the strut serving it (`url`, or the
+   *  peer on file here whose record says where), the channel, and the one
+   *  package it follows when it names one. */
   key?: string;
   url?: string;
+  peer?: string;
   channel?: string;
+  package?: string;
   token?: boolean;
   /** A git branch's: the `git+` ref and the NAME of the secret that serves
    *  its host, which it is read with (none: read with no token). */

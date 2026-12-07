@@ -1,6 +1,7 @@
 # A box as a private package registry
 
-> **Status (2026-12-07): proposed. Nothing is built.**
+> **Status (2026-12-07): proposed. Step 1 (the pull, §1) is built on
+> `feature/private-registry-plan`, not merged. The push (§2, §3) is not.**
 >
 > - **Written against:** strut `main` @bbc74126.
 > - **Builds on:** `marketplace.md` §12.1 (subscriptions to a catalog),
@@ -213,6 +214,11 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 1. **Pull** (§1): the subscription's third form, its sync through the peers
    capability, and tests over two real servers. Cover the person's own token,
    the box's fallback, a peer whose `baseUrl` moved, and a wrong key refused.
+   **Built 2026-12-07** (`src/packages/subscriptions.ts`; tests in
+   `subscriptions.test.ts`, "a desktop following its box through a peer").
+   `package` works on a `url` subscription too. A package the channel
+   doesn't hold installs nothing for it and is named in `warnings`. The
+   Packages page shows such a subscription as `@<peer> · <package>`.
 2. **Push, the box's half** (§2.1, §2.2): the route, the gate, pushable
    channels, and the refusals.
 3. **Push, the desktop's half** (§2.3, §3): the route, the stamping after a

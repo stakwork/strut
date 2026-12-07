@@ -1052,7 +1052,7 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
                   <span class="badge">{s.parts ? "bundle" : s.ref ? "git branch" : (s.channel ?? "newest releases")}</span>
                 </div>
                 <div class="auto-meta">
-                  <span class="package-url">{s.ref ?? s.url}</span>
+                  <span class="package-url">{s.ref ?? (s.peer ? `@${s.peer}` : s.url)}{s.package ? ` · ${s.package}` : ""}</span>
                   {s.checkedAt && <span title={new Date(s.checkedAt).toLocaleString()}>checked {ago(secs(s.checkedAt))}</span>}
                   {s.applied && <span title={new Date(s.applied.at).toLocaleString()}>applied {ago(secs(s.applied.at))}</span>}
                 </div>
