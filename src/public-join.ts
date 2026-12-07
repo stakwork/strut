@@ -39,7 +39,7 @@
  *   year) and reloads the page with `?lang=`, the invite's `#…` kept. The
  *   words are the page's HTML alone; the script holds none, so one hash pins
  *   it in every language.
- * - **An invitation card**: the employer's initial (the server name's), "Invite",
+ * - **An invitation card**: the employer's initial (the server name's),
  *   "‹name› invites you", and on Android a dock pinned to the bottom with
  *   "Open in Peel" (on an iPhone, "Get Peel" and "Open in Peel"); elsewhere the QR code in
  *   the card.
@@ -196,19 +196,24 @@ main { max-width: 24rem; min-height: 100vh; margin: 0 auto; padding: 3.5rem 1rem
 .lang button[aria-pressed="true"], .lang a[aria-current="true"] { color: var(--fg); font-weight: 700; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08); text-align: center; padding: 28px 22px 22px; overflow: hidden; }
 .avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; line-height: 64px; }
-.eyebrow { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 h1 { font-size: 1.6rem; line-height: 1.2; margin: 0.25rem 0; }
 p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 2px; }
 .muted { color: var(--muted); font-size: 0.9rem; }
 #elsewhere { margin-top: 1.25rem; }
+#elsewhere .muted { margin-top: 0.35rem; font-size: 0.85rem; }
 #qr { width: 170px; margin: 0 auto 0.75rem; }
 #qr svg { width: 100%; height: auto; background: #fff; border-radius: 0.5rem; }
 .perf { border-top: 2px dashed var(--line); margin: 1.25rem -22px 1rem; }
-.meta { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.8rem; color: var(--muted); }
+.meta { font-size: 0.8rem; color: var(--muted); }
+.fallback { display: flex; flex-direction: column; align-items: center; gap: 0.45rem; }
+.fallback .muted { font-size: 0.8rem; }
+.desktop-only { display: none; }
+#elsewhere:not([hidden]) ~ .fallback .desktop-only { display: block; }
 #bad { text-align: center; }
 #android, #ios { position: sticky; bottom: 0; margin-top: auto; padding: 2rem 0 1.25rem; text-align: center; background: linear-gradient(to bottom, transparent, var(--bg) 40%); display: flex; flex-direction: column; gap: 0.6rem; }
-.copy { display: block; width: 100%; margin-top: 1rem; padding: 12px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
-.copy + .muted { margin-top: 0.4rem; font-size: 0.8rem; }
+.copy { display: inline-block; margin: 0.15rem 0; padding: 0.45rem 1.1rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; }
+.copy:hover { border-color: var(--muted); }
 .button { display: block; padding: 17px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 700; text-decoration: none; }
 [hidden] { display: none !important; }
 `;
@@ -219,13 +224,11 @@ const IOS_TESTFLIGHT_APP = "https://apps.apple.com/app/testflight/id899247664";
 /** The page's words, per language: English the type, so a missing or
  *  misshaped Spanish message fails tsc. Plain text, put in as it is. */
 const en = {
-  invite: "Invite",
   invited: "You're invited",
   invites: (name: string) => `${name} invites you`,
   withThem: "to join their team on Peel.",
   generic: "to join a team on Peel.",
   from: "From",
-  app: "Peel",
   open: "Open in Peel",
   installs: "No Peel yet? This button downloads it and keeps your invite.",
   getPeel: "Get Peel",
@@ -233,25 +236,28 @@ const en = {
   tfApp: "get TestFlight",
   haveIt: "Already have Peel? Open it with your invite.",
   scan: "Scan with your phone",
+  openOnPhone: "Open this page on your phone to download Peel and join.",
   qr: "A QR code of this invite's link",
   bad: "This link has no invite in it. Ask whoever sent it for a new one.",
   expired: "Invite link expired",
   expiredHint: "This invite link is no longer valid. Ask whoever sent it for a new one.",
   language: "Language",
+  noCamera: "Don't have a camera? Copy the invite to use on your phone.",
   copyInvite: "Copy invite",
   pasteHint: "Then open Peel and paste it at Join with an invite.",
+  needPeel: "Don't have Peel yet?",
+  getAndroid: "Download for Android",
+  getIphone: "iPhone (TestFlight)",
   copied: "Copied",
 };
 type JoinWords = typeof en;
 /** Neutral Latin American Spanish, `tú` (plans/i18n.md). */
 const es: JoinWords = {
-  invite: "Invitación",
   invited: "Tienes una invitación",
   invites: (name) => `${name} te invita`,
   withThem: "a unirte a su equipo en Peel.",
   generic: "para unirte a un equipo en Peel.",
   from: "De",
-  app: "Peel",
   open: "Abrir en Peel",
   installs: "¿Aún no tienes Peel? Este botón lo descarga y guarda tu invitación.",
   getPeel: "Obtener Peel",
@@ -259,13 +265,18 @@ const es: JoinWords = {
   tfApp: "obtener TestFlight",
   haveIt: "¿Ya tienes Peel? Ábrelo con tu invitación.",
   scan: "Escanea el código con tu teléfono",
+  openOnPhone: "Abre esta página en tu teléfono para descargar Peel y unirte.",
   qr: "Un código QR del enlace de esta invitación",
   bad: "Este enlace no tiene ninguna invitación. Pídele uno nuevo a quien te lo envió.",
   expired: "Enlace de invitación vencido",
   expiredHint: "Este enlace de invitación ya no es válido. Pídele uno nuevo a quien te lo envió.",
   language: "Idioma",
+  noCamera: "¿No tienes cámara? Copia la invitación para usarla en tu teléfono.",
   copyInvite: "Copiar invitación",
   pasteHint: "Luego abre Peel y pégala en Unirme con una invitación.",
+  needPeel: "¿Aún no tienes Peel?",
+  getAndroid: "Descargar para Android",
+  getIphone: "iPhone (TestFlight)",
   copied: "Copiada",
 };
 const JOIN_WORDS = { en, es };
@@ -312,17 +323,20 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <main>
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
-<div class="eyebrow">${w.invite}</div>
 <h1>${heading}</h1>
 <p class="muted">${n ? w.withThem : w.generic}</p>
 <div id="elsewhere" hidden>
 <div id="qr" role="img" aria-label="${w.qr}"></div>
 <p><b>${w.scan}</b></p>
+<p class="muted">${w.openOnPhone}</p>
 </div>
 <div class="perf"></div>
-<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>
+<div class="fallback">
+<p class="muted desktop-only">${w.noCamera}</p>
 <button type="button" id="copy" class="copy" data-copied="${w.copied}">${w.copyInvite}</button>
 <p class="muted">${w.pasteHint}</p>
+<p class="muted desktop-only">${w.needPeel} <a href="${PEEL_ANDROID_RELEASES}" target="_blank" rel="noopener">${w.getAndroid}</a> · <a href="${PEEL_IOS_TESTFLIGHT}" target="_blank" rel="noopener">${w.getIphone}</a></p>
+</div>
 </div>
 <p id="bad" hidden>${w.bad}</p>
 <div id="android" hidden>
@@ -367,11 +381,8 @@ export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
 <main>
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
-<div class="eyebrow">${w.invite}</div>
 <h1>${w.expired}</h1>
-<p class="muted">${w.expiredHint}</p>
-<div class="perf"></div>
-<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>
+<p class="muted">${w.expiredHint}</p>${n ? `\n<div class="perf"></div>\n<div class="meta">${w.from} <b>${escape(n)}</b></div>` : ""}
 </div>
 </main>
 </body>

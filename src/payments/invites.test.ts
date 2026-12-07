@@ -536,13 +536,27 @@ describe("worker invites on a server (§5.8)", () => {
     assert.match(joinPage("Acme", "es"), />Español</);
   });
 
-  it("the name is escaped in the heading, the avatar and the meta row; no name: a neutral avatar", () => {
+  it("the name is escaped in the heading and the avatar; no name: a neutral avatar", () => {
     const page = joinPage("<b>x & Co", "en");
     assert.match(page, /<h1>&lt;b&gt;x &amp; Co invites you<\/h1>/);
     assert.match(page, /class="avatar"[^>]*>&lt;<\/div>/);
     assert.ok(!page.includes("<b>x"));
     assert.match(joinPage("acme", "en"), /class="avatar"[^>]*>A<\/div>/);
     assert.match(joinPage(undefined, "en"), /class="avatar"[^>]*>✉<\/div>/);
+  });
+
+  it("the card omits the redundant Invite eyebrow and Peel meta label, and includes desktop phone guidance and Peel download links", () => {
+    for (const lang of ["en", "es"] as const) {
+      const page = joinPage(undefined, lang);
+      assert.ok(!page.includes('class="eyebrow"'));
+      assert.ok(!page.includes('class="meta"'));
+      assert.ok(page.includes(PEEL_ANDROID_RELEASES));
+      assert.ok(page.includes(PEEL_IOS_TESTFLIGHT));
+      const expired = joinExpiredPage(undefined, lang);
+      assert.ok(!expired.includes('class="eyebrow"'));
+      assert.ok(!expired.includes('class="meta"'));
+    }
+    assert.match(joinExpiredPage("Acme", "en"), /class="meta">From <b>Acme<\/b><\/div>/);
   });
 });
 
