@@ -414,18 +414,39 @@ describe("building a package from bare names (plans/packages-ux.md §3)", () => 
   });
   const tools = (req: Partial<BuildRequest>) => buildPackage(depsOf(src), { package: "acme/tools", version: "1.0.0", ...req });
 
-  it("exports the picks as a zip, and an import previews it and then installs it", async () => {
-    const res = await src.app.request("/packages/export", json({ package: "acme/tools", version: "1.0.0", workflows: ["summarize"] }));
+  it("exports the picks as a zip in the background, and an import previews it and then installs it", async () => {
+    // Export runs in the background: 202 at once, a record to poll, the zip from the archive route.
+    const started = await src.app.request("/packages/export", json({ package: "acme/tools", version: "1.0.0", workflows: ["summarize"] }));
+    assert.equal(started.status, 202);
+    const { export: first } = (await started.json()) as { export: { id: string; status: string } };
+    assert.match(first.id, /^exp_/);
+    type Rec = { status: string; digest?: string; error?: string };
+    const settled = async (id: string): Promise<Rec> => {
+      for (let i = 0; i < 100; i++) {
+        const rec = ((await (await src.app.request(`/packages/export/${id}`)).json()) as { export: Rec }).export;
+        if (rec.status !== "running") return rec;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error("the export never ended");
+    };
+    const done = await settled(first.id);
+    assert.equal(done.status, "done");
+    const built = await tools({ workflows: ["summarize"] });
+    assert.equal(done.digest, built.digest, "the digest of the build");
+    const res = await src.app.request(`/packages/acme/tools/archive?digest=${built.digest}&format=zip`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("content-type"), "application/zip");
-    assert.match(res.headers.get("content-disposition") ?? "", /acme-tools-1\.0\.0\.zip/);
+    assert.match(res.headers.get("content-disposition") ?? "", /\.zip"/);
     const zip = Buffer.from(await res.arrayBuffer());
     const files = new Map(readZip(zip).map((e) => [e.name, e.data]));
-    const built = await tools({ workflows: ["summarize"] });
-    assert.equal(res.headers.get("x-package-digest"), built.digest, "the bytes of the build");
     assert.deepEqual([...files.keys()].sort(), built.files);
-    assert.equal((await src.app.request("/packages/export", json({ package: "acme/tools", workflows: ["nope"] }))).status, 400, "a refusal is the build's");
+    const bad = await src.app.request("/packages/export", json({ package: "acme/tools", version: "1.0.0", workflows: ["nope"] }));
+    assert.equal(bad.status, 202, "a refusal is the record's, not the request's");
+    const refused = await settled(((await bad.json()) as { export: { id: string } }).export.id);
+    assert.equal(refused.status, "failed");
+    assert.match(refused.error ?? "", /package_build_refused/);
     assert.equal((await src.app.request("/packages/export", json({ version: "1" }))).status, 400);
+    assert.equal((await src.app.request("/packages/export/exp_nope")).status, 404);
 
     // Import: a preview first, with nothing installed.
     const post = (path: string, body: Buffer) => src.app.request(path, { method: "POST", headers: { "content-type": "application/zip" }, body });
@@ -447,7 +468,14 @@ describe("building a package from bare names (plans/packages-ux.md §3)", () => 
     assert.equal((await buy("/packages/import", zip)).status, 200, "a preview installs nothing");
     assert.equal(((await (await buyer.app.request("/packages")).json()) as { packages: unknown[] }).packages.length, 0);
     const installed = await buy("/packages/import?install=true", zip);
-    assert.equal(installed.status, 201);
+    assert.equal(installed.status, 202, "the install runs in the background");
+    const { install } = (await installed.json()) as { install: { id: string } };
+    for (let i = 0; i < 200; i++) {
+      const st = (await (await buyer.app.request(`/packages/installs/${install.id}`)).json()) as { status: string; error?: string };
+      if (st.status === "failed") assert.fail(st.error);
+      if (st.status === "done") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     const listed = (await (await buyer.app.request("/packages")).json()) as { packages: Array<{ package: string; items: Array<{ kind: string; name: string }> }> };
     assert.deepEqual(listed.packages.map((p) => p.package), ["acme/tools"]);
     assert.ok(listed.packages[0]!.items.some((i) => i.kind === "workflow" && i.name.endsWith("summarize")));

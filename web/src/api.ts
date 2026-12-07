@@ -2591,14 +2591,44 @@ export interface BuildPreview {
 export const previewPackage = (req: Omit<PublishRequest, "channel">) =>
   fetchJSON<BuildPreview>("/packages/build", { method: "POST", body: JSON.stringify({ ...req, dryRun: true }) });
 
-/** `POST /packages/export`: the picks built and handed back as a .zip,
- *  saved by the browser as a file: a portable copy, no release made. */
-export async function exportPackage(req: Omit<PublishRequest, "channel" | "public">): Promise<void> {
-  const res = await apiFetch("/packages/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? `${res.status} ${res.statusText}`);
+/** A request that never got an answer — the connection dropped, a proxy cut
+ *  it — says so, in place of the browser's bare "Failed to fetch". */
+const reachable = async <T>(what: string, call: () => Promise<T>): Promise<T> => {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof TypeError) throw new Error(`${what}: the server did not answer (${err.message}). A long build keeps going on the server; try again in a moment.`);
+    throw err;
   }
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** `POST /packages/export` answers at once with a record, `GET
+ *  /packages/export/:id` follows the build, and the file is the archive
+ *  route's `format=zip`: a big app's build takes minutes, and no request
+ *  waits that long. The browser saves the zip. `onWait` hears the seconds
+ *  gone by. */
+export interface PackageExport {
+  id: string;
+  status: "running" | "done" | "failed";
+  package?: string;
+  version?: string;
+  digest?: string;
+  warnings?: number;
+  error?: string;
+}
+export async function exportPackage(req: Omit<PublishRequest, "channel" | "public">, onWait?: (seconds: number) => void): Promise<void> {
+  const started = Date.now();
+  let rec = await reachable("export", () => fetchJSON<{ export: PackageExport }>("/packages/export", { method: "POST", body: JSON.stringify(req) })).then((r) => r.export);
+  while (rec.status === "running") {
+    await sleep(1500);
+    onWait?.(Math.round((Date.now() - started) / 1000));
+    // A poll that fails is one request lost, not the build: ask again.
+    rec = await fetchJSON<{ export: PackageExport }>(`/packages/export/${encodeURIComponent(rec.id)}`).then((r) => r.export, (err) => (err instanceof TypeError ? rec : Promise.reject(err)));
+  }
+  if (rec.status === "failed" || !rec.digest) throw new Error(rec.error ?? "the export failed");
+  const res = await reachable("download", () => apiFetch(`/packages/${req.package}/archive?digest=${encodeURIComponent(rec.digest!)}&format=zip`));
+  if (!res.ok) throw new Error(`download: ${res.status} ${res.statusText}`);
   const url = URL.createObjectURL(await res.blob());
   const a = document.createElement("a");
   a.href = url;
@@ -2618,14 +2648,15 @@ export interface ImportPreview {
   requires: PackageRequires;
 }
 const importZip = async (file: Blob, query: string) => {
-  const res = await apiFetch(`/packages/import${query}`, { method: "POST", headers: { "Content-Type": "application/zip" }, body: file });
+  const res = await reachable("import", () => apiFetch(`/packages/import${query}`, { method: "POST", headers: { "Content-Type": "application/zip" }, body: file }));
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error((body as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`);
   return body;
 };
 export const previewImport = (file: Blob) => importZip(file, "") as Promise<ImportPreview>;
-/** The same file installed (`?install=true`) through the ordinary install. */
-export const installImport = (file: Blob) => importZip(file, "?install=true") as Promise<{ package: string; version: string }>;
+/** The same file installed (`?install=true`): the install's record at once,
+ *  to follow with `getPackageInstall`. */
+export const installImport = (file: Blob) => importZip(file, "?install=true").then((r: { install: PackageInstallState }) => r.install);
 
 /** `GET /packages/:publisher/:name/items?digest=`: what a release holds,
  *  each item by its name inside the package. */
