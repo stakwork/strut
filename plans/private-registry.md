@@ -47,6 +47,7 @@ way:
 | --- | --- | --- |
 | 1 | Where private packages live | **On the person's online box.** Their desktops and their teammates' pull from it and push to it through their link (Evan, 2026-12-07: asked for this plan, push included) |
 | 2 | What an admin sets | **Nothing about channels.** Two fixed channels, `main` (pushes land there) and `stable` (what an admin released), and one box setting, "Members can push packages". Releasing and rolling back are buttons on Stadeum's Publishing page (§2.1, §2.3, §2.4). Replaces a push flag per channel (Evan, 2026-12-07) |
+| 3 | "Members can push packages" at first | **Off.** A box takes nothing from a link until an admin turns it on (Evan, 2026-12-07) |
 
 ## 1. Pull: a subscription through a peer
 
@@ -237,14 +238,13 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 | --- | --- | --- |
 | 1 | **A subscription names the peer, not a URL** | The record says where the box is now, so a move needs nothing from its subscribers. The token is found by id, as every other reach to a peer finds it (`strut/run-workflow`, `job/start`) |
 | 2 | **The key is read from the box at the `PUT`** | The link already vouches for the box. Typing a key is what makes today's form hand-wired. The record pins it, so a different box under the same id is refused |
-| 3 | **"Members can push" is off by default** | A box that never shared packages takes nothing from a link until an admin says so. Turning it on is one click |
-| 4 | **The box never installs a pushed release** | It holds and serves it. An admin who wants it running on the box subscribes the box, or installs it |
-| 5 | **A first push subscribes the pusher** | Otherwise the pusher's copy follows nothing, and the next teammate's push never reaches them |
-| 6 | **Only the pushed release's forks are stamped** | It's the one case where the person's edit IS upstream. Which forks converge in general is `managed-packages.md`'s question |
-| 7 | **One automatic retry when nothing overlaps** | Two people on different items of one package is the common case, and it needs no person |
-| 8 | **The body is the plain tar** | It is the bytes the catalog's `tar` names and a subscriber fetches. Import takes the zip, which a browser downloads |
-| 9 | **Who pushed is the box's own file, not the catalog** | Stadeum's row needs it ("ana, 2 hours ago"). The catalog's seal says the box released it; putting teammates' ids in it would carry them into a public catalog once a release is made public |
-| 10 | **A push always lands on `main`** | With fixed channels there is nothing to choose, so the route takes no channel. A fleet that wants another channel still publishes on the box |
+| 3 | **The box never installs a pushed release** | It holds and serves it. An admin who wants it running on the box subscribes the box, or installs it |
+| 4 | **A first push subscribes the pusher** | Otherwise the pusher's copy follows nothing, and the next teammate's push never reaches them |
+| 5 | **Only the pushed release's forks are stamped** | It's the one case where the person's edit IS upstream. Which forks converge in general is `managed-packages.md`'s question |
+| 6 | **One automatic retry when nothing overlaps** | Two people on different items of one package is the common case, and it needs no person |
+| 7 | **The body is the plain tar** | It is the bytes the catalog's `tar` names and a subscriber fetches. Import takes the zip, which a browser downloads |
+| 8 | **Who pushed is the box's own file, not the catalog** | Stadeum's row needs it ("ana, 2 hours ago"). The catalog's seal says the box released it; putting teammates' ids in it would carry them into a public catalog once a release is made public |
+| 9 | **A push always lands on `main`** | With fixed channels there is nothing to choose, so the route takes no channel. A fleet that wants another channel still publishes on the box |
 
 ### Questions
 
