@@ -6489,7 +6489,7 @@ export async function createStrut<TServices = unknown>(
     suggested: built.suggested,
   });
   /** A build reads the runs too, for what the workflows wrote and read (`suggested`). */
-  const buildDeps = { ...packageDeps, runs: localStore };
+  const buildDeps = { ...packageDeps, runs: localStore, appDb };
   app.post("/packages/build", async (c) => {
     const { dryRun, ...body } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
     if (dryRun !== undefined && typeof dryRun !== "boolean") return c.json({ error: "dryRun is true or false" }, 400);
