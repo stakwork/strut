@@ -210,6 +210,7 @@ p { margin: 0; }
 .copy { display: block; width: 100%; margin-top: 1rem; padding: 12px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
 .copy + .muted { margin-top: 0.4rem; font-size: 0.8rem; }
 .button { display: block; padding: 17px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 700; text-decoration: none; }
+.cta { margin-top: 1.25rem; }
 [hidden] { display: none !important; }
 `;
 
@@ -237,6 +238,9 @@ const en = {
   bad: "This link has no invite in it. Ask whoever sent it for a new one.",
   expired: "Invite link expired",
   expiredHint: "This invite link is no longer valid. Ask whoever sent it for a new one.",
+  claimed: "Invite already claimed",
+  claimedHint: "This invite has already been used. If you already accepted it, open Peel to continue. Otherwise, ask whoever sent it for a new invite.",
+  openPeel: "Open Peel",
   language: "Language",
   copyInvite: "Copy invite",
   pasteHint: "Then open Peel and paste it at Join with an invite.",
@@ -263,6 +267,9 @@ const es: JoinWords = {
   bad: "Este enlace no tiene ninguna invitación. Pídele uno nuevo a quien te lo envió.",
   expired: "Enlace de invitación vencido",
   expiredHint: "Este enlace de invitación ya no es válido. Pídele uno nuevo a quien te lo envió.",
+  claimed: "Invitación ya reclamada",
+  claimedHint: "Esta invitación ya fue usada. Si ya la aceptaste, abre Peel para continuar. Si no, pídele una nueva invitación a quien te la envió.",
+  openPeel: "Abrir Peel",
   language: "Idioma",
   copyInvite: "Copiar invitación",
   pasteHint: "Luego abre Peel y pégala en Unirme con una invitación.",
@@ -345,21 +352,22 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 /** The page in English, for a server with no name. */
 export const JOIN_PAGE = joinPage();
 
-/** The page for an expired, cancelled or unknown invite link (`GET /public/i/:code`):
+/** Shared static card shell for `joinExpiredPage` and `joinClaimedPage`:
  *  matches `joinPage`'s invitation card, with no script (language switches by link). */
-export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
-  const w = JOIN_WORDS[lang];
-  const n = name?.trim();
+function joinStatusPage(o: { name?: string | undefined; lang: JoinLang; title: string; hint: string; cta?: { href: string; label: string } }): string {
+  const w = JOIN_WORDS[o.lang];
+  const n = o.name?.trim();
   const initial = n ? escape([...n][0]!.toUpperCase()) : "✉";
   const link = (l: JoinLang, label: string) =>
-    `<a href="?lang=${l}"${l === lang ? ' aria-current="true"' : ""}>${label}</a>`;
+    `<a href="?lang=${l}"${l === o.lang ? ' aria-current="true"' : ""}>${label}</a>`;
+  const cta = o.cta ? `\n<a class="button cta" href="${escape(o.cta.href)}">${o.cta.label}</a>` : "";
   return `<!doctype html>
-<html lang="${lang}">
+<html lang="${o.lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>${w.expired}</title>
+<title>${o.title}</title>
 <style>${STYLE}</style>
 </head>
 <body>
@@ -368,15 +376,29 @@ export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
 <div class="eyebrow">${w.invite}</div>
-<h1>${w.expired}</h1>
-<p class="muted">${w.expiredHint}</p>
+<h1>${o.title}</h1>
+<p class="muted">${o.hint}</p>
 <div class="perf"></div>
-<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>
+<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>${cta}
 </div>
 </main>
 </body>
 </html>
 `;
+}
+
+/** The page for an expired, cancelled or unknown invite link (`GET /public/i/:code`):
+ *  matches `joinPage`'s invitation card, with no script (language switches by link). */
+export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
+  const w = JOIN_WORDS[lang];
+  return joinStatusPage({ name, lang, title: w.expired, hint: w.expiredHint });
+}
+
+/** The page for an already-claimed invite link (`GET /public/i/:code`):
+ *  tells the worker the invite was used and links to Peel to continue. */
+export function joinClaimedPage(name?: string, lang: JoinLang = "en", peelLink = "peel://"): string {
+  const w = JOIN_WORDS[lang];
+  return joinStatusPage({ name, lang, title: w.claimed, hint: w.claimedHint, cta: { href: peelLink, label: w.openPeel } });
 }
 
 /** Headers for `joinExpiredPage`: never cached, no script, language varies on Accept-Language and cookie. */

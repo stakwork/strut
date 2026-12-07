@@ -24,7 +24,7 @@ import { INVITE_PREVIEW } from "../invite-preview.js";
 import inviteStep from "../steps/lib/staff/invite.js";
 import invitesStep from "../steps/lib/staff/invites.js";
 import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
-import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_PAGE, JOIN_SCRIPT, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_PAGE, JOIN_SCRIPT, joinClaimedPage, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
 import { LightningError } from "./lightning.js";
 import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
@@ -200,6 +200,44 @@ describe("createInvites (§5.8)", () => {
     assert.deepEqual(by["s".repeat(64)], ["used", "secp:si"]);
     assert.deepEqual(by["u".repeat(64)], ["used", undefined], "the daemon's used is left alone");
     assert.deepEqual(by["f".repeat(64)], ["failed", undefined]);
+  });
+
+  it("resolveShort: distinguishes active, claimed (daemon used or takenBy), and expired/cancelled/failed/unknown", async () => {
+    const { payer, made } = invitePayer();
+    const taken: Record<string, string> = {};
+    const invites = createInvites({ ...deps(), payer: async () => payer, takenBy: async (code) => taken[code] });
+    const peelLink = publicAppLinks(BASE, TASKS_APP).peelLink;
+
+    const active = await invites.create({ base: BASE });
+    const usedByDaemon = await invites.create({ base: BASE });
+    const takenExisting = await invites.create({ base: BASE });
+    const cancelled = await invites.create({ base: BASE });
+    const failed = await invites.create({ base: BASE });
+    const old = await invites.create({ base: BASE });
+
+    const shortOf = (v: { shortLink?: string }) => v.shortLink!.split("/").pop()!;
+    // Active while open and unexpired.
+    made.find((i) => i.code === active.code)!.createdAt = new Date().toISOString();
+    const activeExpected = (await invites.list({ base: BASE })).invites.find((i) => i.code === active.code)!.link!;
+    assert.deepEqual(await invites.resolveShort(shortOf(active), BASE), { status: "active", link: activeExpected });
+
+    // Daemon-used invite → claimed.
+    made.find((i) => i.code === usedByDaemon.code)!.status = "used";
+    assert.deepEqual(await invites.resolveShort(shortOf(usedByDaemon), BASE), { status: "claimed", peelLink });
+
+    // Taken by an existing Peel account (via takenBy) → claimed, even if daemon still says ready or cancelled.
+    taken[takenExisting.code] = "secp:existing";
+    assert.deepEqual(await invites.resolveShort(shortOf(takenExisting), BASE), { status: "claimed", peelLink });
+
+    // Cancelled (untaken), failed, expired, unknown, and malformed → expired.
+    await invites.cancel(cancelled.code);
+    assert.deepEqual(await invites.resolveShort(shortOf(cancelled), BASE), { status: "expired" });
+    made.find((i) => i.code === failed.code)!.status = "failed";
+    assert.deepEqual(await invites.resolveShort(shortOf(failed), BASE), { status: "expired" });
+    made.find((i) => i.code === old.code)!.createdAt = new Date(Date.now() - (INVITE_TOKEN_DAYS + 1) * 86_400_000).toISOString();
+    assert.deepEqual(await invites.resolveShort(shortOf(old), BASE), { status: "expired" });
+    assert.deepEqual(await invites.resolveShort("AAAAAAAAAAA", BASE), { status: "expired" });
+    assert.deepEqual(await invites.resolveShort("bad", BASE), { status: "expired" });
   });
 
   it("who made an invite and when its link stops: noted at create, listed; older invites show nothing", async () => {
@@ -456,6 +494,46 @@ describe("worker invites on a server (§5.8)", () => {
     const expiredEs = await req(`/public/i/${code}?lang=es`, { redirect: "manual" });
     assert.equal(expiredEs.status, 404);
     assert.equal(await expiredEs.text(), joinExpiredPage(undefined, "es"));
+  });
+
+  it("a claimed short link: /public/i/<code> answers 410 with the localized 'Invite already claimed' page and an Open Peel button (both daemon-used and takenBy)", async () => {
+    const ctx = staffCtx();
+    const peelLink = publicAppLinks("http://strut.test", TASKS_APP).peelLink;
+
+    // 1) Claimed by a new Peel account (daemon marks it used).
+    const used = (await inviteStep.run({ sats: 21 }, ctx as never)) as { code: string; shortLink: string };
+    const usedShort = used.shortLink.split("/").pop()!;
+    const markUsed = await fetch(`${daemon.url}/use-invite/${used.code}`, { method: "POST" });
+    assert.equal(markUsed.status, 200);
+
+    const claimed = await req(`/public/i/${usedShort}`, { redirect: "manual" });
+    assert.equal(claimed.status, 410);
+    assert.equal(claimed.headers.get("content-type"), JOIN_EXPIRED_HEADERS["content-type"]);
+    assert.equal(claimed.headers.get("cache-control"), "no-store");
+    assert.equal(claimed.headers.get("content-security-policy"), JOIN_EXPIRED_HEADERS["content-security-policy"]);
+    const claimedHtml = await claimed.text();
+    assert.equal(claimedHtml, joinClaimedPage(undefined, "en", peelLink));
+    assert.ok(!/<script/i.test(claimedHtml));
+    assert.match(claimedHtml, /<h1>Invite already claimed<\/h1>/);
+    assert.match(claimedHtml, />Open Peel<\/a>/);
+    assert.ok(claimedHtml.includes(`href="${peelLink.replace(/&/g, "&amp;")}"`));
+
+    const claimedEs = await req(`/public/i/${usedShort}?lang=es`, { redirect: "manual" });
+    assert.equal(claimedEs.status, 410);
+    const claimedEsHtml = await claimedEs.text();
+    assert.equal(claimedEsHtml, joinClaimedPage(undefined, "es", peelLink));
+    assert.match(claimedEsHtml, /<h1>Invitación ya reclamada<\/h1>/);
+    assert.match(claimedEsHtml, />Abrir Peel<\/a>/);
+
+    // 2) Claimed by an existing Peel account (Tasks grants invite-only work via takenBy).
+    const existing = (await inviteStep.run({ type: "court-work" }, ctx as never)) as { code: string; link: string; shortLink: string };
+    const existingShort = existing.shortLink.split("/").pop()!;
+    const token = new URLSearchParams(decodeURIComponent(decodeURIComponent(existing.link.slice(existing.link.indexOf("&a=") + 3)).split("&input=")[1]!)).get("invite")!;
+    await strut.tasks.worker.me("zoe", { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: token });
+
+    const claimedExisting = await req(`/public/i/${existingShort}`, { redirect: "manual" });
+    assert.equal(claimedExisting.status, 410);
+    assert.equal(await claimedExisting.text(), joinClaimedPage(undefined, "en", peelLink));
   });
 
   it("GET /public/join answers without the key: the static page, its script pinned by hash; the QR library beside it", async () => {

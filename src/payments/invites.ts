@@ -205,14 +205,20 @@ export interface InvitesDeps {
   takenBy?(code: string): Promise<string | undefined>;
 }
 
+/** What resolving a short invite code (`/public/i/:code`) yields. */
+export type ShortInviteResolution =
+  | { status: "active"; link: string }
+  | { status: "claimed"; peelLink: string }
+  | { status: "expired" };
+
 export interface Invites {
   /** A new invite, its link opening Tasks on `type` when given. */
   create(o: { sats?: number; type?: string; label?: string; base: string; by?: string }): Promise<InviteView>;
   /** Every invite the daemon keeps, newest first. */
   list(o: { base: string }): Promise<InvitesList>;
   cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
-  /** The full join link a short code stands for, only while its invite is still open and its link valid; undefined otherwise. Reads the daemon, so a cancelled or used invite stops at once. */
-  resolveShort(short: string, base: string): Promise<string | undefined>;
+  /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
+  resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
 
 /** A grant link's code begins so: strut's own, live without the daemon.
@@ -332,14 +338,19 @@ export function createInvites(deps: InvitesDeps): Invites {
     },
 
     async resolveShort(short, base) {
-      if (!SHORT_CODE.test(short)) return undefined;
+      if (!SHORT_CODE.test(short)) return { status: "expired" };
       const noted = await notes.all();
       const code = Object.keys(noted).find((k) => noted[k]?.short === short);
-      if (!code) return undefined;
+      if (!code) return { status: "expired" };
       const { invites } = await this.list({ base });
       const inv = invites.find((i) => i.code === code);
-      const open = inv && (inv.status === "ready" || inv.status === "sending");
-      return open && inv.link && (!inv.expiresAt || Date.parse(inv.expiresAt) > Date.now()) ? inv.link : undefined;
+      if (!inv) return { status: "expired" };
+      if (inv.status === "used") return { status: "claimed", peelLink: publicAppLinks(base, TASKS_APP).peelLink };
+      const open = inv.status === "ready" || inv.status === "sending";
+      if (open && inv.link && (!inv.expiresAt || Date.parse(inv.expiresAt) > Date.now())) {
+        return { status: "active", link: inv.link };
+      }
+      return { status: "expired" };
     },
 
     async cancel(code) {
