@@ -1,7 +1,13 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Recording } from "../browser/walkthrough.js";
+import type { ShotSink } from "../browser/shot.js";
 import { PERSONAS, parseJourney } from "./journey.js";
 import { playJourney, type JourneyDriver, type JourneyModel, type PlayDeps } from "./play.js";
+import { playInto } from "./result.js";
 
 /** A driver over a pretend app: a page of words, buttons that change it. */
 function fakeDriver(screens: Record<string, { text: string; taps?: Record<string, string> }>, start: string) {
@@ -110,5 +116,140 @@ describe("playing a journey", () => {
     const f = fakeDriver(SCREENS, "home");
     await playJourney(journey("  - as: reviewer\n  - as: worker@2\n"), deps(f.driver));
     assert.deepEqual(f.did, ["as worker (journey-worker)", "as reviewer (journey-reviewer)", "as worker@2 (journey-worker)"]);
+  });
+
+  it("switching to a fresh persona before its first `open` skips frame capture; switching back to an open persona captures a frame", async () => {
+    const sessions = new Map<string, { at?: string }>();
+    let current = "";
+    const did: string[] = [];
+    const png = await (await import("sharp")).default({ create: { width: 4, height: 4, channels: 3, background: "#fff" } }).png().toBuffer();
+    const requirePage = () => {
+      const at = sessions.get(current)?.at;
+      if (!at) throw new Error("browser: no page for this run — call browser/open first");
+      return at;
+    };
+    const driver: JourneyDriver = {
+      as: async (p) => {
+        current = p.name;
+        if (!sessions.has(p.name)) sessions.set(p.name, {});
+        did.push(`as ${p.name}`);
+      },
+      open: async (arg) => {
+        const app = typeof arg === "string" ? arg : arg.app;
+        sessions.get(current)!.at = app;
+        did.push(`open ${current}:${app}`);
+      },
+      tap: async () => void requirePage(),
+      fill: async () => void requirePage(),
+      press: async () => void requirePage(),
+      wait: async (w) => {
+        if (typeof w !== "number" && !(typeof w === "object" && w.ms !== undefined && !w.text && !w.selector)) requirePage();
+        did.push(`wait ${current}`);
+      },
+      scroll: async () => void requirePage(),
+      back: async () => void requirePage(),
+      reload: async () => void requirePage(),
+      network: async (m) => void did.push(`network ${current}:${m}`),
+      expect: async (e) => {
+        const at = requirePage();
+        return (e.text ?? []).filter((t) => !SCREENS[at as keyof typeof SCREENS]!.text.includes(t)).map((t) => `"${t}" on screen`);
+      },
+      hasPage: () => Boolean(sessions.get(current)?.at),
+      look: async () => {
+        const at = requirePage();
+        return { png, text: SCREENS[at as keyof typeof SCREENS]!.text, url: `x?persona=${current}&app=${at}`, app: at };
+      },
+    };
+
+    const j = journey(
+      [
+        "  - open: home",
+        "  - as: reviewer",
+        "  - network: slow",
+        "  - wait: 1",
+        "  - check: { step: task/report, expect: { total: 3 } }",
+        "  - open: done",
+        "  - expect: { text: [Sent] }",
+        "  - as: worker",
+        "  - expect: { text: [Welcome] }",
+      ].join("\n") + "\n",
+    );
+
+    const root = await mkdtemp(join(tmpdir(), "strut-play-test-"));
+    try {
+      const sink: ShotSink = { artifacts: undefined as unknown as ShotSink["artifacts"], runId: "r1", job: { name: "j1", root } };
+      const rec = await Recording.start(sink, { title: "multi-persona", url: "app/test" });
+      const res = await playInto(rec, j, {
+        driver,
+        mode: "free",
+        check: async () => ({ total: 3 }),
+        persona: (n) => (PERSONAS as Record<string, { actor: string; invited: boolean }>)[n],
+      });
+      assert.equal(res.pass, true, JSON.stringify(res.failed));
+      assert.deepEqual(did, ["as worker", "open worker:home", "as reviewer", "network reviewer:slow", "wait reviewer", "open reviewer:done", "as worker"]);
+      assert.deepEqual(
+        rec.manifest.frames.map((f) => [f.caption, f.pageUrl]),
+        [
+          ["open: home", "x?persona=worker&app=home"],
+          ["open: done", "x?persona=reviewer&app=done"],
+          ['expect: {"text":["Sent"]}', "x?persona=reviewer&app=done"],
+          ["as: worker", "x?persona=worker&app=home"],
+          ['expect: {"text":["Welcome"]}', "x?persona=worker&app=home"],
+        ],
+      );
+      assert.equal(rec.manifest.status, "done");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a journey with no open page (check-only, or failing before open) finishes cleanly without crashing on frame capture", async () => {
+    const noPageDriver = (): JourneyDriver => ({
+      as: async () => undefined,
+      open: async () => undefined,
+      tap: async () => {
+        throw new Error("browser: no page for this run — call browser/open first");
+      },
+      fill: async () => undefined,
+      press: async () => undefined,
+      wait: async () => undefined,
+      scroll: async () => undefined,
+      back: async () => undefined,
+      reload: async () => undefined,
+      network: async () => undefined,
+      expect: async () => [],
+      hasPage: () => false,
+      look: async () => {
+        throw new Error("browser: no page for this run — call browser/open first");
+      },
+    });
+    const root = await mkdtemp(join(tmpdir(), "strut-play-nopage-"));
+    try {
+      const sink: ShotSink = { artifacts: undefined as unknown as ShotSink["artifacts"], runId: "r2", job: { name: "j2", root } };
+      const rec1 = await Recording.start(sink, { title: "check-only", url: "app/test" });
+      const ok = await playInto(rec1, journey("  - check: { step: task/report, expect: { total: 3 } }\n"), {
+        driver: noPageDriver(),
+        mode: "free",
+        check: async () => ({ total: 3 }),
+        persona: (n) => (PERSONAS as Record<string, { actor: string; invited: boolean }>)[n],
+      });
+      assert.equal(ok.pass, true, JSON.stringify(ok.failed));
+      assert.deepEqual(rec1.manifest.frames, []);
+      assert.equal(rec1.manifest.status, "done");
+
+      const rec2 = await Recording.start(sink, { title: "tap-before-open", url: "app/test" });
+      const bad = await playInto(rec2, journey("  - tap: Start\n"), {
+        driver: noPageDriver(),
+        mode: "free",
+        check: async () => ({}),
+        persona: (n) => (PERSONAS as Record<string, { actor: string; invited: boolean }>)[n],
+      });
+      assert.equal(bad.pass, false);
+      assert.deepEqual(bad.failed, { step: 1, verb: "tap", expected: "tap: Start", seen: "browser: no page for this run — call browser/open first" });
+      assert.deepEqual(rec2.manifest.frames, []);
+      assert.equal(rec2.manifest.status, "stopped");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -233,6 +233,7 @@ export function webDriver(o: WebDriverOptions): WebDriver {
       }
       return missing;
     },
+    hasPage: () => Boolean(current && current.bases.size > 0),
     async look(): Promise<Looked> {
       return inPage("look", async (page, wait) => {
         const png = await page.screenshot({ type: "png", scale: "css", timeout: wait });
