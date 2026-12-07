@@ -189,7 +189,10 @@ describe("a repo", () => {
     assert.equal(Object.keys(meta.versions).length, 2, "the edit's version, stamped: no third version");
     assert.equal(meta.versions[meta.active]?.upstream?.commit, done.commit);
     assert.equal(meta.versions[meta.active]?.source, "repo");
-    assert.equal(((await (await req("/packages/repos/acme/moon")).json()) as RepoView).commit, done.commit);
+    const after = (await (await req("/packages/repos/acme/moon")).json()) as RepoView;
+    assert.equal(after.commit, done.commit);
+    assert.equal(after.onBranch, true, "a straight commit is on the branch it follows");
+    assert.equal(after.pushedTo, undefined);
     // Nothing more to commit.
     const again = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Nothing", branch: "main" }))).json()) as CommitResult;
     assert.equal(again.committed, false);
@@ -310,6 +313,18 @@ describe("a repo", () => {
     assert.match(done.prSkipped ?? "", /not on GitHub/);
     assert.equal(git(remote.dir, "ls-tree", "--name-only", "drop-gone", "workflows/").includes("gone.yaml"), false);
     assert.match(git(remote.dir, "ls-tree", "--name-only", "main", "workflows/"), /gone\.yaml/, "main is untouched");
+    // The box runs a commit main does not hold yet, and says on which branch it is.
+    let view = (await (await req("/packages/repos/acme/moon")).json()) as RepoView;
+    assert.equal(view.commit, done.commit);
+    assert.equal(view.onBranch, false);
+    assert.equal(view.pushedTo, "drop-gone");
+    // Merged on the remote: told once this strut fetches it (a Pull).
+    git(remote.dir, "update-ref", "refs/heads/main", done.commit);
+    assert.equal(((await (await req("/packages/repos/acme/moon")).json()) as RepoView).onBranch, false, "no fetch on a read");
+    assert.equal((await req("/packages/repos/acme/moon/pull", json({}))).status, 200);
+    view = (await (await req("/packages/repos/acme/moon")).json()) as RepoView;
+    assert.equal(view.onBranch, true);
+    assert.equal(view.pushedTo, undefined);
   });
 
   it("creates a repo from bare items in an EMPTY remote, opens it, and retires the originals only when asked", async () => {
