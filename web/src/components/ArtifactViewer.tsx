@@ -6,6 +6,7 @@ import { ArrowLeftIcon, CloseIcon, PauseIcon, PlayIcon } from "../icons";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
 import { AppHost, type HostedApp } from "./AppHost";
+import { handleOpenDesignFeedbackMessage } from "../opendesign-feedback";
 
 // ── Artifact viewer ────────────────────────────────────────────────────────
 //
@@ -48,6 +49,10 @@ export function ArtifactViewer(props: {
   app?: HostedApp;
   /** A strut link the app opened (`ui/open-link`). */
   onNavigate?: (params: Record<string, string>) => void;
+  /** Structured markdown feedback from an OpenDesign board artifact. When
+   *  provided, ArtifactViewer acknowledges `strut:opendesign:feedback` from
+   *  its own HTML iframe and invokes this callback. */
+  onFeedback?: (markdown: string) => void;
 }) {
   const [path, setPath] = useState(props.path);
   const [trail, setTrail] = useState<string[]>([]);
@@ -66,6 +71,20 @@ export function ArtifactViewer(props: {
   const url = !scope ? undefined : peer ? blob.url ?? undefined : artifactUrl(file, scope.token);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const htmlFrameRef = useRef<HTMLIFrameElement>(null);
+  const onFeedbackRef = useRef(props.onFeedback);
+  onFeedbackRef.current = props.onFeedback;
+
+  useEffect(() => {
+    if (!props.onFeedback || peer || kind !== "html") return;
+    const onMessage = (e: MessageEvent) => {
+      const cb = onFeedbackRef.current;
+      if (!cb) return;
+      handleOpenDesignFeedbackMessage(e, htmlFrameRef.current?.contentWindow ?? null, cb);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [Boolean(props.onFeedback), peer, kind]);
 
   useEffect(() => {
     const close = props.onClose;
@@ -122,7 +141,7 @@ export function ArtifactViewer(props: {
       case "pdf": return <iframe class="artifact-frame" src={url} title={path} />;
       case "html": return peer
         ? <iframe class="artifact-frame" srcdoc={text ?? ""} title={path} sandbox="" />
-        : <iframe class="artifact-frame" src={url} title={path} sandbox="allow-scripts" />;
+        : <iframe ref={htmlFrameRef} class="artifact-frame" src={url} title={path} sandbox="allow-scripts" />;
       case "directory": return <Directory files={scope.files} path={path} token={scope.token} onOpen={go} />;
       case "walkthrough": return <WalkthroughView key={file} text={text ?? ""} manifest={file} token={scope.token} />;
       default: return <div class="artifact-status">No inline viewer for this file type.</div>;

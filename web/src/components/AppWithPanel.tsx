@@ -8,6 +8,8 @@ import { useListedApp } from "../use-listed-app";
 import { AppHost, type HostedApp } from "./AppHost";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { WidthResizer } from "./FlyoutResizer";
+import { withPrefillToolInput, type PrefillState } from "../opendesign-feedback";
+import { ASSISTANT_APP } from "../page";
 
 // ── An app's page with a side panel beside it (plans/jamie-app.md §4) ──────
 //
@@ -47,7 +49,12 @@ const MAIN_MIN = 360;
 
 export function AppWithPanel(props: AppHostProps) {
   const [panel, setPanel] = useState<PanelTarget | null>(null);
+  const [prefill, setPrefill] = useState<PrefillState | null>(null);
+  const prefillSeq = useRef(0);
   const splitRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setPrefill(null);
+  }, [props.app.name, props.app.version, props.app.peer]);
   if (props.visitor) return <AppHost {...props} />;
   const outer = props.onNavigate;
   const onNavigate = (params: Record<string, string>) => {
@@ -58,10 +65,16 @@ export function AppWithPanel(props: AppHostProps) {
     }
     return outer ? outer(params) : false;
   };
+  const onFeedback = props.app.name === ASSISTANT_APP
+    ? (markdown: string) => {
+        setPrefill({ id: `od-${++prefillSeq.current}`, text: markdown });
+      }
+    : undefined;
+  const toolInput = withPrefillToolInput(props.toolInput, prefill);
   return (
     <div class={`app-split${panel ? " has-panel" : ""}`} ref={splitRef}>
       <div class="app-split-main">
-        <AppHost {...props} onNavigate={onNavigate} />
+        <AppHost {...props} {...(toolInput ? { toolInput } : {})} onNavigate={onNavigate} />
       </div>
       {panel && (
         <aside class="app-panel" aria-label="Beside the app">
@@ -75,7 +88,7 @@ export function AppWithPanel(props: AppHostProps) {
             maxWidth={() => (splitRef.current?.clientWidth ?? window.innerWidth) - MAIN_MIN}
           />
           {"artifact" in panel
-            ? <ArtifactViewer path={panel.artifact} solo onClose={() => setPanel(null)} />
+            ? <ArtifactViewer path={panel.artifact} solo onClose={() => setPanel(null)} {...(onFeedback ? { onFeedback } : {})} />
             : "hold" in panel
             ? <PanelHold key={`${panel.job}/${panel.hold}`} job={panel.job} hold={panel.hold} onClose={() => setPanel(null)} />
             : <PanelApp

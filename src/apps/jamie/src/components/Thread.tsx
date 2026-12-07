@@ -57,9 +57,11 @@ export interface ThreadProps {
   onShowList?: () => void;
   /** Show this job's newest card (a click on it in the list). */
   focusJob?: { job: string; at: number };
+  /** Prefill the composer without sending (e.g. OpenDesign board feedback). */
+  prefill?: { id: string; text: string };
 }
 
-export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStarted, onOpen, onShowList, focusJob, prefill }: ThreadProps) {
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
@@ -91,6 +93,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
     stop.reset();
     rename.reset();
   }, [session]);
+
+  const appliedPrefill = useRef<string | null>(null);
+  useEffect(() => {
+    if (!prefill || appliedPrefill.current === prefill.id) return;
+    appliedPrefill.current = prefill.id;
+    setRestore({ id: prefill.id, text: prefill.text, force: true });
+  }, [prefill?.id]);
   // Its coding agent: chosen by its first message, then its own.
   const begun = effortLocked(draft, conv.view?.conversation.turns);
   const startedAgent = begun && conv.view ? (conv.view.conversation.agent ?? "") : null;
