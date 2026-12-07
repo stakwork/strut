@@ -69,6 +69,7 @@ import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceM
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
+import { commitBranch } from "./steps/lib/package/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
@@ -6829,7 +6830,9 @@ export async function createStrut<TServices = unknown>(
   // the proof, as for package/install.
   packagesBag["repo"] ??= async (pkg: string) => {
     const r = await repos.get(pkg);
-    return r ? { url: r.url, branch: r.branch, ...(r.path ? { path: r.path } : {}), commit: r.commit, forked: [...r.added, ...r.forked, ...r.deleted], ...(r.message ? { message: r.message } : {}) } : undefined;
+    return r
+      ? { url: r.url, branch: r.branch, ...(r.path ? { path: r.path } : {}), commit: r.commit, ...(r.forkOf ? { forkOf: r.forkOf } : {}), forked: [...r.added, ...r.forked, ...r.deleted], ...(r.message ? { message: r.message } : {}) }
+      : undefined;
   };
   // A package installed here and not opened as a repo: what package/commit,
   // package/commit-message and package/move-to-repo say of it.
@@ -6893,8 +6896,12 @@ export async function createStrut<TServices = unknown>(
       );
     }
     if (registryWasInjected) throw new Error("package_unsupported: committing is disabled when the registry is provided at construction time");
+    // No branch named: straight to the followed one, as the card said
+    // (`commitBranch`) — the HTTP door's own default stays a new branch.
+    const opened = await repos.get(pkg);
+    const branch = opened ? commitBranch(o, opened) : o.branch;
     return oneAtATime(() =>
-      repos.commit(pkg, { message: o.message, ...(o.branch ? { branch: o.branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
+      repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
     );
   };
 

@@ -75,6 +75,10 @@ import { widenTypeFiles } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
 import { listInstalledPackages, packageConcepts, type InstalledPackage } from "./installed.js";
 
+/** A remote refusing a push to a protected branch: GitHub's branch
+ *  protection (GH006) and rulesets (GH013), GitLab's protected branches. */
+const PROTECTED_PUSH = /protected branch|\bGH006\b|\bGH013\b|repository rule violations/i;
+
 /** The repos on file, beside the package cache: `<dataDir>/packages/repos.json`. */
 export const REPOS_FILE = "repos.json";
 /** Commit messages saved for packages installed here and not yet opened as a repo. */
@@ -242,6 +246,10 @@ export interface CommitResult {
   pr?: { url: string; number: number; created: boolean };
   /** Why no pull request was opened for a new branch. */
   prSkipped?: string;
+  /** The followed branch, when the remote refused a push straight to it as
+   *  protected: the commit went to a new branch (`branch`), with a pull
+   *  request into it, instead. */
+  protectedBranch?: string;
   diff: RepoDiff;
   /** The items added or edited here that are now the package's. */
   stamped: RepoItem[];
@@ -917,9 +925,18 @@ export function createRepos(deps: ReposDeps): Repos {
           const ahead = (await run(["merge-base", "--is-ancestor", "HEAD", base], work)).code !== 0;
           const diff = await diffOf(work, [`${base}...HEAD`], pathspec(rec));
           if (!ahead) return { head, diff, found, pushed: false as const };
-          const target = straight ? rec.branch : (input.branch ?? `strut/${pkg.split("/")[1]}-${head.slice(0, 8)}`);
+          const fresh = `strut/${pkg.split("/")[1]}-${head.slice(0, 8)}`;
+          let target = straight ? rec.branch : (input.branch ?? fresh);
           if ((await run(["check-ref-format", "--branch", target], work)).code !== 0) throw refusal("package_repo_branch", `"${target}" is not a valid branch name`);
-          const push = await run(["push", "--quiet", "origin", `HEAD:refs/heads/${target}`], work, auth);
+          let push = await run(["push", "--quiet", "origin", `HEAD:refs/heads/${target}`], work, auth);
+          // The followed branch is protected: the commit goes to a new
+          // branch with a pull request into it, as a person would push it.
+          let refusedBy: string | undefined;
+          if (push.code !== 0 && straight && PROTECTED_PUSH.test(push.stderr || push.stdout)) {
+            refusedBy = rec.branch;
+            target = fresh;
+            push = await run(["push", "--quiet", "origin", `HEAD:refs/heads/${target}`], work, auth);
+          }
           if (push.code !== 0) {
             const detail = (push.stderr || push.stdout).trim().slice(-1000);
             if (/\b(401|403)\b|authentication failed|permission .*denied|could not read username/i.test(detail)) throw refusal("no_push_permission", `the push to ${rec.url} was refused — ${detail}`);
@@ -929,14 +946,14 @@ export function createRepos(deps: ReposDeps): Repos {
             );
           }
           // (git moves origin/<target> with the push: the cache tracks refs/heads/*.)
-          return { head, diff, found, pushed: true as const, target };
+          return { head, diff, found, pushed: true as const, target, ...(refusedBy ? { protectedBranch: refusedBy } : {}) };
         });
         if (!done.pushed && done.head === rec.commit) {
           return { package: pkg, committed: false, commit: done.head, diff: done.diff, stamped: [] };
         }
         let pr: CommitResult["pr"];
         let prSkipped: string | undefined;
-        if (done.pushed && !straight && input.pr !== false) {
+        if (done.pushed && (!straight || done.protectedBranch) && input.pr !== false) {
           if (parsed.repo.host !== "github.com") prSkipped = `${rec.url} is not on GitHub: open the pull request there`;
           else if (!auth) prSkipped = `no token in ${secret ?? "a secret that serves github.com"} to open a pull request with`;
           else {
@@ -966,6 +983,7 @@ export function createRepos(deps: ReposDeps): Repos {
           committed: true,
           commit: done.head,
           ...(done.pushed ? { branch: done.target, pushed: true } : { pushed: false }),
+          ...(done.pushed && done.protectedBranch ? { protectedBranch: done.protectedBranch } : {}),
           ...(pr ? { pr } : {}),
           ...(prSkipped ? { prSkipped } : {}),
           diff: done.diff,

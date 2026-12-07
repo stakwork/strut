@@ -21,3 +21,13 @@ export function notOpened(pkg: string, here: { door?: string; version?: string; 
     `The edits made here are kept as the repo's pending edits, and a Commit then pushes them.${edits}`
   );
 }
+
+/** Where `package/commit` pushes: the branch it names, else straight to the
+ *  branch the repo follows — this server already runs the edits, so that
+ *  branch should hold them too. `pr: true`, or a fork (its pull request goes
+ *  to the parent), goes to a new branch with a pull request: undefined.
+ *  The card (`describe`) and the door (createStrut) both read it here. */
+export function commitBranch(cfg: { branch?: string; pr?: boolean }, repo: { branch: string; forkOf?: string }): string | undefined {
+  if (cfg.branch) return cfg.branch;
+  return cfg.pr === true || repo.forkOf ? undefined : repo.branch;
+}
