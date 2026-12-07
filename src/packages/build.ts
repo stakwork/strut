@@ -58,6 +58,8 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AppsCapability } from "../apps/apps.js";
 import { readBuildInfo } from "../apps/build.js";
+import type { AppDatabases } from "../apps/data.js";
+import { appIndexMigration } from "./app-indexes.js";
 import { isFirstPartyName } from "../apps/files.js";
 import type { ClaimsAuthoring } from "../claims-authoring.js";
 import { claimSpecSchema, type ClaimsBlock } from "../claims-schemas.js";
@@ -103,6 +105,9 @@ export interface BuildDeps {
   /** The runs, read for what the package's workflows wrote and read
    *  (`suggested`); without them only the workflows' text is read. */
   runs?: SuggestDeps["runs"];
+  /** The apps' databases, read for the indexes an app has beyond its
+   *  migrations (./app-indexes.ts); without them only its sources go. */
+  appDb?: Pick<AppDatabases, "has" | "open">;
 }
 
 export interface BuildRequest {
@@ -529,7 +534,7 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
       problems.push(read.problem);
       continue;
     }
-    apps.set(name, read.files);
+    apps.set(name, await withLiveIndexes(deps, name, read.files, warnings));
     const dir = read.dir;
     const built = await readBuildInfo(dir);
     if (!built || built.hash !== rec.hash) problems.push(`${at} has no build of its sources, so the apps it imports cannot be read — build and publish it again`);
@@ -1222,6 +1227,17 @@ async function appSources(
   const files = new Map<string, Buffer>();
   for (const f of list) files.set(f, await readFile(join(dir, f)));
   return { dir, files };
+}
+
+/** An app's sources with the indexes its live database has beyond its
+ *  migrations added as one more migration (./app-indexes.ts). */
+export async function withLiveIndexes(deps: Pick<BuildDeps, "appDb">, name: string, files: Map<string, Buffer>, warnings: { add(w: string): unknown }): Promise<Map<string, Buffer>> {
+  if (!deps.appDb?.has(name)) return files;
+  const { DatabaseSync } = await import("node:sqlite");
+  const { migration, warnings: said } = appIndexMigration(await deps.appDb.open(name), files, () => new DatabaseSync(":memory:"));
+  for (const w of said) warnings.add(`the app ${name}: ${w}`);
+  if (!migration) return files;
+  return new Map([...files, [migration.file, Buffer.from(migration.sql)]]);
 }
 
 /** How a carried page speaks of workflows and steps: `rename` writes each
