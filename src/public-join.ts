@@ -228,8 +228,7 @@ const en = {
   invites: (name: string) => `${name} invites you`,
   withThem: "to join their team on Peel.",
   generic: "to join a team on Peel.",
-  withThemDesktop: "Join their team on Peel — open this invite on your phone.",
-  genericDesktop: "Join a team on Peel — open this invite on your phone.",
+  desktopHint: "Open this invite on your phone to get started with Peel.",
   from: "From",
   open: "Open in Peel",
   installs: "No Peel yet? This button downloads it and keeps your invite.",
@@ -256,8 +255,7 @@ const es: JoinWords = {
   invites: (name) => `${name} te invita`,
   withThem: "a unirte a su equipo en Peel.",
   generic: "para unirte a un equipo en Peel.",
-  withThemDesktop: "Únete a su equipo en Peel — abre esta invitación en tu teléfono.",
-  genericDesktop: "Únete a un equipo en Peel — abre esta invitación en tu teléfono.",
+  desktopHint: "Abre esta invitación en tu teléfono para comenzar con Peel.",
   from: "De",
   open: "Abrir en Peel",
   installs: "¿Aún no tienes Peel? Este botón lo descarga y guarda tu invitación.",
@@ -328,7 +326,7 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <div class="avatar" aria-hidden="true">${initial}</div>
 <h1>${heading}</h1>
 <div id="elsewhere" hidden>
-<p class="muted">${n ? w.withThemDesktop : w.genericDesktop}</p>
+<p class="muted">${w.desktopHint}</p>
 <div id="qr" role="img" aria-label="${w.qr}"></div>
 <p><b>${w.scan}</b></p>
 <div class="link-fallback"><span>${w.noCamera}</span><button type="button" id="copy-link" class="copy-link" data-copied="${w.copiedLink}">${COPY_ICON_SVG}<span>${w.copyLink}</span></button></div>

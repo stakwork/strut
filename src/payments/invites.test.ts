@@ -546,15 +546,15 @@ describe("worker invites on a server (§5.8)", () => {
   });
 
   it("the card omits the redundant Invite eyebrow and Peel meta label, uses a phone-first desktop subtitle, and offers a quiet Copy link fallback", () => {
-    for (const [lang, linkLabel, copiedLabel, deskGeneric, deskNamed] of [
-      ["en", "Copy link", "Copied", "Join a team on Peel — open this invite on your phone.", "Join their team on Peel — open this invite on your phone."],
-      ["es", "Copiar enlace", "Copiado", "Únete a un equipo en Peel — abre esta invitación en tu teléfono.", "Únete a su equipo en Peel — abre esta invitación en tu teléfono."],
+    for (const [lang, linkLabel, copiedLabel, deskHint] of [
+      ["en", "Copy link", "Copied", "Open this invite on your phone to get started with Peel."],
+      ["es", "Copiar enlace", "Copiado", "Abre esta invitación en tu teléfono para comenzar con Peel."],
     ] as const) {
       const page = joinPage(undefined, lang);
       assert.ok(!page.includes('class="eyebrow"'));
       assert.ok(!page.includes('class="meta"'));
-      assert.ok(page.includes(deskGeneric));
-      assert.ok(joinPage("Acme", lang).includes(deskNamed));
+      assert.ok(page.includes(deskHint));
+      assert.ok(joinPage("Acme", lang).includes(deskHint));
       assert.match(page, new RegExp(`id="copy-link" class="copy-link" data-copied="${copiedLabel}"[^>]*>.*<span>${linkLabel}<\\/span><\\/button><\\/div>`));
       const expired = joinExpiredPage(undefined, lang);
       assert.ok(!expired.includes('class="eyebrow"'));
