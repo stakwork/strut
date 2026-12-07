@@ -46,8 +46,9 @@ way:
 | # | Question | Ruled |
 | --- | --- | --- |
 | 1 | Where private packages live | **On the person's online box.** Their desktops and their teammates' pull from it and push to it through their link (Evan, 2026-12-07: asked for this plan, push included) |
-| 2 | What an admin sets | **Nothing about channels.** Two fixed channels, `main` (pushes land there) and `stable` (what an admin released), and one box setting, "Members can push packages". Releasing and rolling back are buttons on Stadeum's Publishing page (§2.1, §2.3, §2.4). Replaces a push flag per channel (Evan, 2026-12-07) |
+| 2 | What an admin sets | **Nothing about channels.** Two fixed channels, `main` (pushes land there) and `stable` (what an admin released), and one box setting, "Members can push packages". Releasing and rolling back are buttons on Stadeum's Publishing page (§2.1, §2.4, §2.5). Replaces a push flag per channel (Evan, 2026-12-07) |
 | 3 | "Members can push packages" at first | **Off.** A box takes nothing from a link until an admin turns it on (Evan, 2026-12-07) |
+| 4 | A review before a push reaches the team | **Yes, a third value of the setting: "Review first".** A member's push waits as a release on no channel; an admin sees its diff and merges or declines it (§2.3). Built with the push, not later. No comments on a push: a team that wants discussion uses the git route (Evan, 2026-12-07) |
 
 ## 1. Pull: a subscription through a peer
 
@@ -88,7 +89,7 @@ whose operator wires it (hive's strut-peers cron).
 `GET /packages/:publisher/:name/archive`.
 
 **Updates** arrive by the poll. A push also syncs the pusher's own
-subscription at once (§2.5).
+subscription at once (§2.6).
 
 ## 2. Push: a release sent to the box
 
@@ -96,7 +97,8 @@ subscription at once (§2.5).
 
 A box that takes pushes has two channels, by these names:
 
-- **`main`**: where every push lands. Teammates' desktops follow it.
+- **`main`**: where a push lands once it is in. Teammates' desktops follow
+  it.
 - **`stable`**: what an admin released. A desktop that wants only released
   packages follows it.
 
@@ -104,21 +106,29 @@ Nobody creates, names or configures them. `POST /packages/publish` and
 `PUT /packages/channels/:channel` still take any channel, as today, for a
 fleet's own use.
 
-One setting on the box decides whether a link may push:
-`PUT /publisher { membersPush: true | false }`, full scope, kept on the
-publisher record and shown on `GET /publisher`. Off by default. It can't
-be "admins only": a person token never says its role on the box
-(`member-rights.md`). So off means nobody pushes through a link, and an
-admin publishes on the box itself, as today.
+One setting on the box decides what a member's push does:
+`PUT /publisher { membersPush: "off" | "review" | "on" }`, full scope, kept
+on the publisher record and shown on `GET /publisher`.
+
+| Setting | A member's push |
+| --- | --- |
+| `off`, the default | Refused |
+| `review` | Waits for an admin to merge it (§2.3) |
+| `on` | Goes straight to `main` |
+
+It can't tell admins from members: a person token never says its role on
+the box (`member-rights.md`). So every push through a link is a member's,
+and an admin who wants theirs on `main` at once merges it.
 
 ### 2.2 On the box: `POST /packages/releases`
 
 `?base=<digest>`, optional. The body is the package's plain tar, the bytes
 `GET …/archive?format=tar` serves.
 
-1. **Who.** Full scope. A person token (`peer:person`) when `membersPush` is
-   on; else 403 `release_push_off:`. A shared peer key (a strut, not a
-   person), a member's session and a visitor: 403.
+1. **Who.** A person token (`peer:person`) when `membersPush` is `review`
+   or `on`, else 403 `release_push_off:`. Full scope always, as `on`. A
+   shared peer key (a strut, not a person), a member's session and a
+   visitor: 403.
 2. **Read.** Unpacked under the archive's rules (`unpackArchive`) and read
    into the cache (`packageStore.putDir`). The box computes the digest
    itself. Nothing is installed on the box.
@@ -131,50 +141,83 @@ admin publishes on the box itself, as today.
    catalog, or has a `git+` or `pk:` source a subscriber can read. Otherwise
    `409 release_requirement:`. A subscriber reads required packages from the
    same catalog (`subscriptions.ts`, `fetchAll`).
-6. **Release.** `publishRelease` onto `main`, with the tar's sha256 and
-   infohash, one write at a time with the rest. Subscribers are pinged as
-   after a publish. `201 { package, version, digest, catalog }`.
-7. **Who pushed.** The box records `{ package, version, digest, actor, at }`
-   in `<dataDir>/packages/pushes.json`, its own file, never the signed
-   catalog: a catalog's seal says the box released it, and a reader of a
-   public catalog never learns a teammate's id. `GET /packages/releases`
-   lists them, newest first.
+6. **Release.** `publishRelease` with the tar's sha256 and infohash, one
+   write at a time with the rest:
+   - `on`: onto `main`. Subscribers are pinged as after a publish.
+     `201 { package, version, digest, catalog }`.
+   - `review`: into the catalog on no channel, so nothing installs it.
+     `202 { package, version, digest, waiting: true }`.
+7. **The record.** The box keeps every push in `<dataDir>/packages/pushes.json`,
+   its own file, never the signed catalog: `{ package, version, digest,
+   base?, actor, at, state }`, `state` one of `main` (it went straight in),
+   `waiting`, `merged` or `declined` (with `by` and `decidedAt`). A
+   catalog's seal says the box released it, and a reader of a public
+   catalog never learns a teammate's id. `GET /packages/releases` lists
+   them, waiting ones first, then newest first.
 
 The gate adds `POST /packages/releases` to what a person token may POST.
 
-### 2.3 Releasing
+### 2.3 Review
+
+A waiting push is a release on no channel, plus its line in the record.
+
+- **The diff.** `GET /packages/releases/:digest/diff` → each item that
+  differs between the push and the release it was built on (`base`; none:
+  every item is new), as `{ kind, name, change: "added" | "changed" |
+  "removed", diff? }`. `diff` is a unified diff for an item kept as text: a
+  workflow's YAML, a step's code, a Concept page, a type. An app lists the
+  files that changed. Both releases are in the box's cache by digest.
+- **Merge.** `POST /packages/releases/:digest/merge`, full scope (an
+  admin): the same fast-forward check as a push (§2.2 step 4), then `main`
+  moves to it, subscribers are pinged, and the record says `merged`. When
+  `main` moved since its `base`, `409 release_behind:` and it stays
+  waiting: the pusher pulls and pushes again (§3), and the admin declines
+  the old one.
+- **Decline.** `POST /packages/releases/:digest/decline`, full scope: the
+  record says `declined`. The release stays in the catalog on no channel,
+  and nothing installs it.
+
+The pusher's desktop reads the box's `GET /packages/releases` through the
+peer (a person token may read), so it can show "waiting for review".
+
+### 2.4 Releasing
 
 **Release** points `stable` at what `main` holds, and **Roll back** points
 it at an earlier release. Both are `PUT /packages/channels/stable
 { package, digest }`, which exists. No new route.
 
-For an agent: a `package/release { package, digest? }` step (no `digest`:
-what `main` holds), whose call is a proposal only an admin accepts
-(`approver: "admin"`, as `package/install`). Its card says which release
-goes out and which one it replaces. So an admin can tell the box's Jamie
-"release acme/tool".
+For an agent: `package/release { package, digest? }` (no `digest`: what
+`main` holds) and `package/merge { digest }`, whose calls are proposals only
+an admin accepts (`approver: "admin"`, as `package/install`). Each card
+says which release goes where, and what it replaces. So an admin can tell
+the box's Jamie "merge bo's push" or "release acme/tool".
 
-### 2.4 What Stadeum draws
+### 2.5 What Stadeum draws
 
 The admin's screen is Stadeum's, not strut's (strut's own UI is for
 developing strut). On the Publishing page, beside the packages kept in git:
 
 ```text
-Team packages                          [x] Members can push packages
+Team packages                Members can push  [ Off | Review first | On ]
 
-acme/tool     Latest  1.3 · ana, 2 hours ago      [Release 1.3]
-              Released 1.2                        Roll back ▾
-acme/notes    Latest  0.4 · bo, yesterday         Released
+acme/tool     Latest   1.3 · ana, 2 hours ago        [Release 1.3]
+              Released 1.2                           Roll back ▾
+              Waiting  1.4 · bo, 10 minutes ago      [Review]
+acme/notes    Latest   0.4 · bo, yesterday           Released
 ```
 
-- **Reads:** `GET /publisher` (the setting), `GET /packages/catalog` (what
-  each channel holds, every release), `GET /packages/releases` (who pushed
-  and when).
-- **Writes:** `PUT /publisher { membersPush }`, `PUT /packages/channels/stable`.
-- **Words:** "Latest" and "Released". The screen never says "channel",
-  `main` or `stable`.
+**Review** opens the diff, item by item, with **Merge** and **Decline**. A
+waiting push that `main` moved past says "Out of date" and can't be merged.
 
-### 2.5 On the desktop: `POST /packages/push`
+- **Reads:** `GET /publisher` (the setting), `GET /packages/catalog` (what
+  each channel holds, every release), `GET /packages/releases` (who pushed,
+  when, and what waits), `GET /packages/releases/:digest/diff`.
+- **Writes:** `PUT /publisher { membersPush }`, `PUT /packages/channels/stable`,
+  `POST /packages/releases/:digest/merge` and `…/decline`.
+- **Words:** "Latest", "Released", "Waiting", "Review", "Merge", "Decline".
+  The screen never says "channel", `main` or `stable`.
+
+### 2.6 On the desktop: `POST /packages/push`
 
 `{ peer, …the build request }`: the body of `POST /packages/build` plus the
 peer it goes to. Full scope here, one write at a time.
@@ -184,22 +227,24 @@ peer it goes to. Full scope here, one write at a time.
 2. **`base`**: the digest the package is installed at here, when a
    subscription to that peer installed it. None for a package made here.
 3. **Send** it through `peers.forPrincipal(actor)` to `POST /packages/releases`.
-4. **On 201**, sync the subscription that follows the package, or make one
-   (`{ peer, channel: "main", package }`) when none does. From then on the
-   pusher's copy follows the box, as Open repo keeps the branch it follows.
+4. **On 201 or 202**, the desktop keeps the pushed digest, and makes a
+   subscription (`{ peer, channel: "main", package }`) when none follows the
+   package. From then on the pusher's copy follows the box, as Open repo
+   keeps the branch it follows. On 201 it syncs at once.
 5. **On `release_behind`**, see §3.
 
 **The pushed items stop being forks.** Today the distro door leaves a fork
 whose content equals the release a fork (`planItem`, `src/packages/install.ts`).
 The pusher's edited items would then stay forks, and every later release from
-a teammate would wait beside them as `diverged`. So the sync after a push
-stamps each fork whose content is the pushed release's, as the repo door
-stamps a commit's. It stamps only that release's items; any other fork stays a
-fork.
+a teammate would wait beside them as `diverged`. So the sync that first
+applies a digest this desktop pushed (at once on `on`, after the merge on
+`review`) stamps each fork whose content is that release's, as the repo door
+stamps a commit's. It stamps only that release's items; any other fork stays
+a fork. A declined push stamps nothing: the edits stay this desktop's.
 
 **For an agent:** a `package/push` step in the pattern of `package/commit`.
-The agent asks and the person accepts. Its card says which box it pushes to
-and what changed.
+The agent asks and the person accepts. Its card says which box it pushes to,
+what changed, and whether it goes in at once or waits for review.
 
 ## 3. Behind: two people on one package
 
@@ -220,13 +265,14 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 
 ## What this does not do
 
-- **History, diffs between releases, review.** A team that needs them keeps
-  the package in a private git repo, which works today.
+- **Discussion and history.** No comments on a push, and no history beyond
+  the releases and the record of pushes. A team that needs them keeps the
+  package in a private git repo, which works today.
 - **Access per package.** Anyone linked to the box reads every package in its
   catalog, private channels included.
 - **The index.** Unchanged. A channel made public and listed is crawled as
   today, and nothing private reaches an index.
-- **Other hosts.** Stadeum draws the admin's section (§2.4). Nothing else
+- **Other hosts.** Stadeum draws the admin's section (§2.5). Nothing else
   changes: a desktop shell that links to a box and puts it on its local strut
   as a peer (Peel does) gets the pull and the push.
 
@@ -245,6 +291,10 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 | 7 | **The body is the plain tar** | It is the bytes the catalog's `tar` names and a subscriber fetches. Import takes the zip, which a browser downloads |
 | 8 | **Who pushed is the box's own file, not the catalog** | Stadeum's row needs it ("ana, 2 hours ago"). The catalog's seal says the box released it; putting teammates' ids in it would carry them into a public catalog once a release is made public |
 | 9 | **A push always lands on `main`** | With fixed channels there is nothing to choose, so the route takes no channel. A fleet that wants another channel still publishes on the box |
+| 10 | **A waiting push is a release on no channel** | No new store: the catalog already holds releases no channel points at, and nothing installs one. Merge is a channel move behind the fast-forward check |
+| 11 | **The diff is against the release the push was built on** | It shows the pusher's change alone. Whether it still fits is the fast-forward check's question, not the diff's |
+| 12 | **A waiting push that `main` moved past can't be merged** | Merging it would drop the other change. The pusher pulls and pushes again (§3), as a git PR is rebased; the admin declines the old one |
+| 13 | **Merge and Decline are full scope only** | Only an admin decides, and a person token never says its role on the box. An admin reaches them through Stadeum, or through `package/merge` on the box's Jamie |
 
 ### Questions
 
@@ -266,13 +316,14 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
    `package` works on a `url` subscription too. A package the channel
    doesn't hold installs nothing for it and is named in `warnings`. The
    Packages page shows such a subscription as `@<peer> · <package>`.
-2. **Push, the box's half** (§2.1–§2.3): the `membersPush` setting,
-   `POST /packages/releases` and its refusals, the gate, the record of who
-   pushed and `GET /packages/releases`, and `package/release`.
-3. **Push, the desktop's half** (§2.5, §3): the route, the stamping after a
-   push, the behind path, and `package/push`. Tested over two real servers:
-   two desktops and one box.
+2. **Push, the box's half** (§2.1–§2.4): the `membersPush` setting,
+   `POST /packages/releases` and its refusals, the gate, the record of
+   pushes and `GET /packages/releases`, the review routes (diff, merge,
+   decline), `package/release` and `package/merge`.
+3. **Push, the desktop's half** (§2.6, §3): the route, the stamping when a
+   pushed release arrives, the behind path, and `package/push`. Tested over
+   two real servers: two desktops and one box, under `on` and `review`.
 4. **Docs**: `docs/packages.md`, `docs/security.md` (the gate),
    `specs/API.md`.
 5. **Stadeum** (its own repo, after step 2 is released): the Team packages
-   section and the setting on the Publishing page (§2.4).
+   section, the setting and Review on the Publishing page (§2.5).
