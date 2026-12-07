@@ -1,9 +1,12 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { HttpCapability, StrutCapabilities } from "../../../capabilities.js";
-import { API, type Query } from "./api.js";
 import { parseGithubRepo } from "./create-pr.js";
 import { githubError } from "./pr-status.js";
+
+const API = "https://api.github.com";
+
+type Query = Record<string, string | number | boolean>;
 
 /** The API version whose dispatch answers with the run it started (200:
  *  `workflow_run_id`, `html_url`); an older one answers 204 and no run. */
@@ -61,7 +64,7 @@ export default defineStep({
   description:
     `Start a GitHub Actions workflow that runs on workflow_dispatch, on a branch or tag, with its inputs, as the person whose GitHub token it is. ` +
     `A person's act: it runs only as a proposal the person accepted. Propose it; never start one on your own. ` +
-    `Output: { repo, workflow, ref, runId, url }: the run it started and its page. Follow the run with github/api ("/repos/owner/repo/actions/runs/<runId>", then its "/jobs"). ` +
+    `Output: { repo, workflow, ref, runId, url }: the run it started and its page. ` +
     `Fails with "github_unauthorized: …", "github_not_found: …" (no such workflow, or the token cannot start it: a GitHub App's token needs "Actions: write") or "github_error: …" (HTTP 422: the workflow has no workflow_dispatch trigger, or the ref or an input is wrong).`,
   input: z.object({
     repo: z.string().min(1).describe('"owner/repo" or https://github.com/owner/repo'),
