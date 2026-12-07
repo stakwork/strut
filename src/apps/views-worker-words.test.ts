@@ -62,4 +62,9 @@ describe("worker words", () => {
     assert.equal(WORKER_WORDS.en.payPerUnit("50 sats (≈ $0.03)", "page"), "Pays 50 sats (≈ $0.03) per page.");
     assert.equal(WORKER_WORDS.es.payPerUnit("50 sats (≈ US$0.03)", "página"), "Paga 50 sats (≈ US$0.03) por página.");
   });
+
+  it("active task label reads In progress (EN + ES)", () => {
+    assert.equal(WORKER_WORDS.en.inProgress, "In progress");
+    assert.equal(WORKER_WORDS.es.inProgress, "En curso");
+  });
 });
