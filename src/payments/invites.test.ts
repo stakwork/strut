@@ -545,13 +545,12 @@ describe("worker invites on a server (§5.8)", () => {
     assert.match(joinPage(undefined, "en"), /class="avatar"[^>]*><svg /);
   });
 
-  it("the card omits the redundant Invite eyebrow and Peel meta label, shows a centered OR divider, and ends cleanly at Copy invite", () => {
-    for (const [lang, orLabel] of [["en", "OR"], ["es", "O"]] as const) {
+  it("the card omits the redundant Invite eyebrow and Peel meta label, and offers a subtle Copy link fallback on desktop", () => {
+    for (const [lang, linkLabel, copiedLabel] of [["en", "Copy link", "Copied"], ["es", "Copiar enlace", "Copiado"]] as const) {
       const page = joinPage(undefined, lang);
       assert.ok(!page.includes('class="eyebrow"'));
       assert.ok(!page.includes('class="meta"'));
-      assert.match(page, new RegExp(`class="perf"><span>${orLabel}<\\/span><\\/div>`));
-      assert.match(page, /<button type="button" id="copy"[^>]*>[^<]+<\/button>\n<\/div>/);
+      assert.match(page, new RegExp(`id="copy-link" class="copy-link" data-copied="${copiedLabel}"[^>]*>.*<span>${linkLabel}<\\/span><\\/button>`));
       const expired = joinExpiredPage(undefined, lang);
       assert.ok(!expired.includes('class="eyebrow"'));
       assert.ok(!expired.includes('class="meta"'));
@@ -573,7 +572,10 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   const el = (id: string) => ({ id, hidden: true, href: "#", innerHTML: "" });
   const els = Object.fromEntries(["android", "ios", "elsewhere", "bad", "open", "testflight", "open-ios", "qr", "card"].map((id) => [id, el(id)]));
   const copyBtn = { id: "copy", textContent: "Copy invite", onclick: undefined as undefined | (() => void), getAttribute: (n: string) => (n === "data-copied" ? "Copied" : null) };
+  const copyLinkSpan = { textContent: "Copy link" };
+  const copyLinkBtn = { id: "copy-link", textContent: "Copy link", querySelector: (s: string) => (s === "span" ? copyLinkSpan : null), onclick: undefined as undefined | (() => void), getAttribute: (n: string) => (n === "data-copied" ? "Copied" : null) };
   (els as Record<string, unknown>)["copy"] = copyBtn;
+  (els as Record<string, unknown>)["copy-link"] = copyLinkBtn;
   const execed: string[] = [];
   const timers: Array<() => void> = [];
   const appended: Array<Record<string, unknown>> = [];
@@ -603,7 +605,7 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  return { els, appended, fetched, drawn, copied, href, doc, replaced, switchers, copyBtn, execed, timers };
+  return { els, appended, fetched, drawn, copied, href, doc, replaced, switchers, copyBtn, copyLinkBtn, copyLinkSpan, execed, timers };
 }
 
 describe("the join page's script (§5.8)", () => {
@@ -660,6 +662,16 @@ describe("the join page's script (§5.8)", () => {
     assert.deepEqual(no.execed, ["select", "copy"]);
     await assert.doesNotReject(runJoin({ hash: "#nope", userAgent: ANDROID }));
     assert.match(joinPage("Acme", "es"), /id="copy" class="copy" data-copied="Copiada">Copiar invitación</);
+  });
+
+  it("the desktop Copy link button: writes location.href (the web URL), says Copied for a moment, and reverts", async () => {
+    const r = await runJoin({ hash, userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0" });
+    r.copyLinkBtn.onclick!();
+    await new Promise((x) => setImmediate(x));
+    assert.deepEqual(r.copied, [r.href]);
+    assert.equal(r.copyLinkSpan.textContent, "Copied");
+    r.timers[0]!();
+    assert.equal(r.copyLinkSpan.textContent, "Copy link");
   });
 
   it("a Spanish page puts lang=es into the worker app's URL (Android, iPhone, copied text); English, a lang already there, no or two a= leave it alone", async () => {

@@ -114,16 +114,16 @@ export const JOIN_SCRIPT = `(function () {
   var copy = function () {
     try { navigator.clipboard.writeText("sphinx.chat://?" + q).catch(function () {}); } catch (e) {}
   };
-  // The visible fallback: a button that copies the same text, with execCommand when the
-  // clipboard API is missing or refuses. Its labels come in data attributes (this script is
-  // the same in every language, its hash is the CSP's).
-  var btn = document.getElementById("copy");
-  if (btn) {
-    var text = "sphinx.chat://?" + q;
-    var label = btn.textContent;
+  // Visible fallbacks: buttons that copy text, with execCommand when the clipboard API
+  // is missing or refuses. Labels come in data attributes (this script is the same in
+  // every language, its hash is the CSP's).
+  var wireCopy = function (btn, text) {
+    if (!btn) return;
+    var labelEl = btn.querySelector ? (btn.querySelector("span") || btn) : btn;
+    var label = labelEl.textContent;
     var done = function () {
-      btn.textContent = btn.getAttribute("data-copied") || label;
-      setTimeout(function () { btn.textContent = label; }, 2000);
+      labelEl.textContent = btn.getAttribute("data-copied") || label;
+      setTimeout(function () { labelEl.textContent = label; }, 2000);
     };
     var old = function () {
       try {
@@ -145,7 +145,9 @@ export const JOIN_SCRIPT = `(function () {
         else old();
       } catch (e) { old(); }
     };
-  }
+  };
+  wireCopy(document.getElementById("copy"), "sphinx.chat://?" + q);
+  wireCopy(document.getElementById("copy-link"), location.href);
   if (/Android/i.test(navigator.userAgent)) {
     var point = function (fallback) {
       var href = "intent://?" + q + "#Intent;scheme=sphinx.chat;package=" + PKG + ";S.browser_fallback_url=" + encodeURIComponent(fallback) + ";end";
@@ -203,14 +205,12 @@ a { color: var(--accent); text-underline-offset: 2px; }
 #elsewhere { margin-top: 1.25rem; }
 #qr { width: 170px; margin: 0 auto 0.75rem; }
 #qr svg { width: 100%; height: auto; background: #fff; border-radius: 0.5rem; }
-.perf { display: flex; align-items: center; gap: 0.75rem; margin: 1.25rem -22px 1rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
-.perf:empty { gap: 0; }
-.perf::before, .perf::after { content: ""; flex: 1; border-top: 2px dashed var(--line); }
+.perf { border-top: 2px dashed var(--line); margin: 1.25rem -22px 1rem; }
 .meta { font-size: 0.8rem; color: var(--muted); }
-.fallback { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
-.fallback .muted { font-size: 0.8rem; }
-.desktop-only { display: none; }
-#elsewhere:not([hidden]) ~ .fallback .desktop-only { display: block; }
+.link-fallback { margin-top: 1.35rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.84rem; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 0.35rem; flex-wrap: wrap; }
+.copy-link { appearance: none; background: none; border: 0; padding: 0.15rem 0.3rem; margin: -0.15rem -0.15rem; border-radius: 6px; font: inherit; font-weight: 500; color: var(--fg); cursor: pointer; display: inline-flex; align-items: center; gap: 0.3rem; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.copy-link:hover { color: var(--accent); text-decoration-color: var(--accent); }
+#elsewhere:not([hidden]) ~ .mobile-only { display: none; }
 #bad { text-align: center; }
 #android, #ios { position: sticky; bottom: 0; margin-top: auto; padding: 2rem 0 1.25rem; text-align: center; background: linear-gradient(to bottom, transparent, var(--bg) 40%); display: flex; flex-direction: column; gap: 0.6rem; }
 .copy { display: inline-block; padding: 0.45rem 1.1rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; }
@@ -237,13 +237,15 @@ const en = {
   tfApp: "get TestFlight",
   haveIt: "Already have Peel? Open it with your invite.",
   scan: "Scan with your phone",
-  or: "OR",
   qr: "A QR code of this invite's link",
   bad: "This link has no invite in it. Ask whoever sent it for a new one.",
   expired: "Invite link expired",
   expiredHint: "This invite link is no longer valid. Ask whoever sent it for a new one.",
   language: "Language",
-  noCamera: "Don't have a camera? Copy the invite to use on your phone.",
+  noCamera: "No camera?",
+  copyLink: "Copy link",
+  openOnPhone: "to open on your phone.",
+  copiedLink: "Copied",
   copyInvite: "Copy invite",
   copied: "Copied",
 };
@@ -262,13 +264,15 @@ const es: JoinWords = {
   tfApp: "obtener TestFlight",
   haveIt: "¿Ya tienes Peel? Ábrelo con tu invitación.",
   scan: "Escanea el código con tu teléfono",
-  or: "O",
   qr: "Un código QR del enlace de esta invitación",
   bad: "Este enlace no tiene ninguna invitación. Pídele uno nuevo a quien te lo envió.",
   expired: "Enlace de invitación vencido",
   expiredHint: "Este enlace de invitación ya no es válido. Pídele uno nuevo a quien te lo envió.",
   language: "Idioma",
-  noCamera: "¿No tienes cámara? Copia la invitación para usarla en tu teléfono.",
+  noCamera: "¿Sin cámara?",
+  copyLink: "Copiar enlace",
+  openOnPhone: "para abrirlo en tu teléfono.",
+  copiedLink: "Copiado",
   copyInvite: "Copiar invitación",
   copied: "Copiada",
 };
@@ -294,6 +298,8 @@ const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").rep
 
 /** Crisp envelope icon for the neutral avatar (consistent sizing across fonts/OSes). */
 const ENVELOPE_SVG = `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`;
+/** Subtle copy icon for the desktop link fallback. */
+const COPY_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
 
 /** The page for a server with a name (its brand's, src/brand.ts): "Acme
  *  invites you", HTML-escaped, in its title and heading; without one,
@@ -324,10 +330,10 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <div id="elsewhere" hidden>
 <div id="qr" role="img" aria-label="${w.qr}"></div>
 <p><b>${w.scan}</b></p>
+<div class="link-fallback"><span>${w.noCamera}</span><button type="button" id="copy-link" class="copy-link" data-copied="${w.copiedLink}">${COPY_ICON_SVG}<span>${w.copyLink}</span></button><span>${w.openOnPhone}</span></div>
 </div>
-<div class="perf"><span>${w.or}</span></div>
-<div class="fallback">
-<p class="muted desktop-only">${w.noCamera}</p>
+<div class="mobile-only">
+<div class="perf"></div>
 <button type="button" id="copy" class="copy" data-copied="${w.copied}">${w.copyInvite}</button>
 </div>
 </div>
