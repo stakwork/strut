@@ -330,7 +330,7 @@ describe("concept files (pure)", () => {
     assert.ok(text.includes("- Game — A game.\n  under it: Chess, Snake, …\n- Form\n"), text);
     assert.ok(text.includes("its own children (name + description, and the names under each)"), "says what opening one returns");
     assert.ok(renderConceptSection(page, "", { docs: false }).includes("under Job › Workflow Builder"), "the kinds alone say where they sit too");
-    assert.equal(renderConceptSection(page, "", { frame: false }), "The notes.", "an agent's rules: the docs alone");
+    assert.equal(renderConceptSection(page, "", { frame: false }), `The notes.\n\n${renderConceptSection(page, "", { docs: false })}`, "an agent's rules: the docs unframed, then the pages under it as the kinds list");
   });
 
   it("a page strut ships is read from its file where there is no graph: by name through graph/graph-get, so context/concept renders it and the pages under it open the same way", async () => {
