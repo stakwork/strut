@@ -15,6 +15,7 @@ import { createStrut, type Strut } from "../createStrut.js";
 import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import { readCard, type Catalog } from "./card.js";
+import { readZip } from "../steps/lib/docx/_zip.js";
 import { MemorySecretStore } from "../secret-store.js";
 import { CatalogStore, PUBLISHER_FILE, ensurePublicCatalog, publishRelease, publisherStore } from "./publisher.js";
 
@@ -113,7 +114,13 @@ describe("publishing packages from this strut", () => {
     assert.equal(plain.headers.get("content-type"), "application/x-tar");
     assert.equal(plain.headers.get("etag"), `"${first.body.digest}.tar"`);
     assert.equal(createHash("sha256").update(Buffer.from(await plain.arrayBuffer())).digest("hex"), tarRelease.sha256);
-    assert.equal((await req(`/packages/acme/linear/archive?digest=${first.body.digest}&format=zip`)).status, 400);
+    // `format=zip`: the same files as a zip, what an export downloads.
+    const zip = await req(`/packages/acme/linear/archive?digest=${first.body.digest}&format=zip`);
+    assert.equal(zip.status, 200);
+    assert.equal(zip.headers.get("content-type"), "application/zip");
+    assert.equal(zip.headers.get("etag"), `"${first.body.digest}.zip"`);
+    assert.ok(readZip(Buffer.from(await zip.arrayBuffer())).some((e) => e.name === "strut.yaml"), "the package's own files");
+    assert.equal((await req(`/packages/acme/linear/archive?digest=${first.body.digest}&format=rar`)).status, 400);
 
     // The key is in its own encrypted file, never in plain text.
     const file = await readFile(join(root, "workspace", PUBLISHER_FILE), "utf8");
