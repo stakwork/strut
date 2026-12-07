@@ -1,7 +1,9 @@
 // A change the assistant proposed (Hive's `StrutProposalCard`): what step
 // it would run and with what — the card's fields, computed at proposal time
 // (src/proposal-card.ts) — and the person's decision on it
-// (`proposal/decide`): accept runs it, reject records why. Read live
+// (`proposal/decide`): accept runs it, reject records why, and an applied
+// one says what it did when its step has a line for it (`result.outcome`:
+// a commit's pull request still to merge). Read live
 // (`proposal/get`), since a decision made elsewhere moves it too. One only
 // an admin accepts (installing a package) says so to anyone else, in place
 // of an Accept the decision would refuse (lib/proposals.ts). Someone else's
@@ -123,6 +125,7 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
           {(p?.rationale ?? brief.rationale) && <p className="text-xs italic text-muted-foreground">{p?.rationale ?? brief.rationale}</p>}
           {p?.decision?.reason && status === "rejected" && <p className="text-xs text-muted-foreground">Reason: {p.decision.reason}</p>}
           {p?.result?.error && <p className="text-xs text-rose-700 dark:text-rose-300">{p.result.error}</p>}
+          {status === "applied" && p?.result?.outcome && <Markdown text={p.result.outcome} className="text-xs" />}
           {note && <Notice tone="error">{note}</Notice>}
           {others && !readOnly && status === "pending" && (
             <p className="flex items-center gap-1 pt-1 text-xs text-muted-foreground" data-testid="proposal-not-yours">

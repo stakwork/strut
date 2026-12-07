@@ -744,6 +744,35 @@ id?, status, verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }`.
 A deliverable `{ kind: "claims", app }` hands an app's claims over (strut's
 own app draws them).
 
+### 5.9 A node's claims (`src/journeys/claims.ts`; `plans/workspace-journey-claims.md`)
+
+A NODE a package keeps (a workspace: the `Workspace` node of the package
+that keeps repositories) is a subject too, `{ kind: "node", name:
+"<Type>/<name>" }` — the live node of that graph type with that `name`;
+strut names no such type and never takes one of its own (`StrutApp`,
+`Concept`, `Claim`, …): `GET /claims` answers 400, and `journeys.web`
+refuses it before anything is played. Its claims are the journeys strut played for
+it: a package's step calls `ctx.services.journeys.web({ …, node: { type,
+name } })`, and the folder's journeys are recorded as its claims (one per
+file, its `claim:` the text, its one check external and named by the
+file, policy `manual`, the speaker `yaml`; exact, as an app's), then each
+result as its evidence. The answer is the run (`{ app, target: "web",
+commits?, results }`) with `node`, `claims` (the rows below) and, when
+they were not recorded, `notRecorded`. No door writes one: `GET
+/claims?kind=node&name=Workspace/stadeum` reads them (`ClaimListing`).
+
+A play is evidence ABOUT the node itself, sourced to the run that played
+it (`StrutRun`), with `source.context: { path: "node:<Type>/<name>/<journey>",
+version, commits?, mode, job? }`: `version` is a hash of `commits`, the
+commit each repository was at. The node's active version is the newest
+any of its evidence recorded, so status is `supported` or `refuted` on
+it, `stale` once a later play saw other commits without the claim, or
+`unknown`. A result that never reached the app (step 0) writes nothing.
+
+Read by `journeys/claims { type, name }` → `{ node, journeys: rows }`,
+the rows of §5.8. A deliverable `{ kind: "claims", node: "<Type>/<name>" }`
+hands them over (strut's own app draws them).
+
 ## 6. Control a run
 
 ### 6.1 Live: cancel, pause, resume
@@ -1638,8 +1667,11 @@ than run, and the person's accept runs it in code. The record (`Proposal`,
 `src/proposals.ts`): `{ id, step, input, rationale?, title, status: pending
 | accepted | rejected | applied | failed, createdAt, by: { workflow, runId,
 path, job?, session?, conversation?, actor?, principal? }, decision?: { action, by?, at,
-input?, reason? }, result?: { output?, error?, cost?, nodes?, at },
-reportedAt? }`. `by.conversation` is the thread the work belongs to: the
+input?, reason? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
+reportedAt? }`. `result.outcome` is the step's line on what the apply did
+(`StepDef.outcome`, markdown, cut to 500 characters), when it has one: a
+host shows it on the applied card, and the agent's `[proposal-result]` line
+ends with it (`package/commit`: the pull request still to merge). `by.conversation` is the thread the work belongs to: the
 session the root run's launch named, or, for a job's run, the session of
 the turn that started it (`startedBy`). `input` is what the step's schema parsed at proposal time;
 on accept it runs with `decision.input` merged over it. `reportedAt` is
@@ -4664,14 +4696,14 @@ proposal only an admin accepts (below).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages/repos` | `{ repos: RepoView[] }`: each repo on file (`<dataDir>/packages/repos.json`) — `{ package, url, branch, path?, ref, commit, digest, openedAt, by?, forkOf?, originals?, merge?, message?, workdir, added, forked, deleted, conflict? }`. `forkOf` is the repository a GitHub fork was forked from (`owner/name`), read off GitHub when the repo was opened: where a Commit's pull request goes (below). `commit` is the commit last installed, `message` the commit message the agents who made the edits saved (`package/commit-message`, below) — what the Commit panel starts from, gone once those edits are committed (a Commit, or a Pull's commit of them, which uses it), `ref` the `git+<url>@<branch>[#<path>]` each version's `upstream.source.ref` records, `added` / `forked` / `deleted` the workflows, steps and apps added, edited or deleted here since `commit` (`{ kind, name }`; an edited Concept is in `forked`, a new page only in the diff), `conflict` the files a pull's merge left unmerged |
+| GET    | `/packages/repos` | `{ repos: RepoView[] }`: each repo on file (`<dataDir>/packages/repos.json`) — `{ package, url, branch, path?, ref, commit, digest, openedAt, by?, forkOf?, originals?, merge?, message?, workdir, onBranch?, pushedTo?, added, forked, deleted, conflict? }`. `onBranch` says whether `commit` is on `origin/<branch>` as this strut last fetched it (Open, Pull, its own push; a read never fetches): false when a Commit pushed it to a new branch not merged yet, or a Pull's merge is here alone; absent when git cannot tell. `pushedTo`, when it is not, is a branch of the remote that holds it (a Commit's new branch). `forkOf` is the repository a GitHub fork was forked from (`owner/name`), read off GitHub when the repo was opened: where a Commit's pull request goes (below). `commit` is the commit last installed, `message` the commit message the agents who made the edits saved (`package/commit-message`, below) — what the Commit panel starts from, gone once those edits are committed (a Commit, or a Pull's commit of them, which uses it), `ref` the `git+<url>@<branch>[#<path>]` each version's `upstream.source.ref` records, `added` / `forked` / `deleted` the workflows, steps and apps added, edited or deleted here since `commit` (`{ kind, name }`; an edited Concept is in `forked`, a new page only in the diff), `conflict` the files a pull's merge left unmerged |
 | GET    | `/packages/repos/forks?url=` | `{ forks: [{ name, url, path? }] }`: the GitHub forks of a repository that the caller's own token can push to (`x-strut-actor`, or the box's), newest first. `url` is the repository's address or the `git+` ref a package is installed from (an index hit's `source`), whose folder comes back as each fork's `path`. What an install offers beside the package to a person who means to change it: Open takes a fork's `url` and `path` as they are, and its Commit sends the pull request to the repository it was forked from. `[]` with no token, off github.com, or when GitHub does not answer; 400 with no `url` or one that is no repository |
 | POST   | `/packages/repos` | **Open repo**: `{ url, ref?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` (an `InstallResult`). The repository fetched into `git/checkout`'s bare cache; `ref` a BRANCH (default the remote's default branch), followed from then on; `path` the folder that holds `strut.yaml` (left out: the root, or the one folder in the tree that holds it, recorded as the repo's `path`); a KEPT working copy at `<dataDir>/packages/work/<publisher>/<name>/`, a worktree of the cache on a branch of its own (`repo/<publisher>/<name>`) tracking the remote's; the package at the branch's commit installed through the `repo` door — every item checked before the first write, missing secrets reported, each version stamped `source: "repo"` with `upstream: { …, source: { ref }, commit }`. 409 `package_repo_open` when the package is a repo here already; `package_conflict` when it is installed by another door (uninstall it first), when workflows, steps or apps made here are already under its name, or when a Concept page made here has the name of one of its pages — a first Open takes nothing it did not bring, as an ordinary install; 400 `package_repo_branch` for a ref that is no branch; 502 `package_repo_unreachable` |
 | POST   | `/packages/repos/create` | **Create repo**: a `BuildRequest` (`package`, `version`, the picks — as `POST /packages/build`) + `{ url, branch?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` + `originals`. The picks built, written as the first commit of the EMPTY remote at `url` on `branch` (default `main`), in the folder `path` when given, with the person's identity, pushed, then opened as above. `originals` are the bare workflows, steps and apps the package was built from: they stay until the person retires them (below). 409 `package_repo_not_empty` when the remote has any branch or tag, `package_conflict` when the package is installed here already — refused before anything is pushed; 400 a build's refusal. Items made here already under the package's name are picked by that name and taken as the package's in place (no copy, no rename, not in `originals`): a package started here as itself. Its open takes the Concept pages the package was built from as the package's (the same nodes) |
 | POST   | `/packages/repos/adopt` | **Move to a repo**: `{ package, url, ref?, path? }` → 201 `RepoView` + `install` + `seeded`. A package installed here by a person's door, opened in place over its install with no uninstall: the repository at `url` must hold it as installed — its followed branch's tip at the installed digest, or the commit it was installed from in that branch's history (a GitHub fork of its repository) — and the working copy starts at that commit. An EMPTY repository first gets the release as installed as its first commit (`seeded: true`). What is as the commit has it is stamped with it; an item edited here stays active, the commit's version recorded beside it, so each edit is the repo's pending edit (`forked`) and the first Commit pushes it. A commit message saved for the package before the move (`package/commit-message`) goes onto the record. 409 `package_repo_unrelated` when the repository does not hold the package as installed, `package_repo_open` when it is opened already, `package_distro_owned` for a subscription's package; 404 `package_not_installed`. The agent's door is `package/move-to-repo`, a proposal an admin accepts |
 | GET    | `/packages/repos/:publisher/:name` | One `RepoView`; 404 when the package is not a repo here |
 | GET    | `/packages/repos/:publisher/:name/diff` | What a Commit would push: the workspace's edits written into a scratch worktree at the working copy's HEAD and staged there, the working copy and its index untouched → `RepoDiff`: `{ files: [{ path, status: added \| modified \| deleted }], stat, patch, truncated? }` (the patch cut at 200,000 characters). 409 `package_repo_merging` while a pull's merge waits |
-| POST   | `/packages/repos/:publisher/:name/commit` | **Commit**: `{ message, branch?, pr? }` → 201 `CommitResult` `{ package, committed: true, commit, branch, pushed, pr?, prSkipped?, diff, stamped, install }`, or 200 `{ committed: false, … }` when nothing changed here and nothing waits to be pushed. Below. 409 `package_repo_merging` while a pull's merge waits, `push_rejected` when the remote refused the push (a straight push to a branch that moved: Pull, then Commit again); 403 `no_push_permission` |
+| POST   | `/packages/repos/:publisher/:name/commit` | **Commit**: `{ message, branch?, pr? }` → 201 `CommitResult` `{ package, committed: true, commit, branch, pushed, pr?, prSkipped?, protectedBranch?, diff, stamped, install }`, or 200 `{ committed: false, … }` when nothing changed here and nothing waits to be pushed. Below. 409 `package_repo_merging` while a pull's merge waits, `push_rejected` when the remote refused the push (a straight push to a branch that moved: Pull, then Commit again); 403 `no_push_permission` |
 | POST   | `/packages/repos/:publisher/:name/pull` | **Pull** → 200 `{ package, commit, local?, install }`, or 409 `{ error: "package_repo_conflict: …", package, commit, local?, conflict: [files] }` with nothing installed. Below |
 | POST   | `/packages/repos/:publisher/:name/retire` | `{ items: [{ kind: workflow \| step \| app, name }] }` → `{ retired, failed }`: Create repo's bare originals deleted, on the person's word — only those Create named (any other is `failed`); a workflow with a run in flight is `failed` |
 | DELETE | `/packages/repos/:publisher/:name` | Close the repo → `{ ok: true }`: the record and the working copy go (anything committed there and not pushed goes with it); the installed items stay, uninstalled with `DELETE /packages/:publisher/:name` |
@@ -4714,7 +4746,10 @@ proposal only an admin accepts (below).
   (`branch`, default `strut/<name>-<commit>`) with a pull request into the
   followed branch when the repository is on GitHub and `pr` is not false
   (`prSkipped` says why there is none), or STRAIGHT to the followed branch
-  when `branch` names it — never forced. A FORK's pull request (`forkOf`)
+  when `branch` names it — never forced. A straight push the remote refuses
+  because the branch is PROTECTED (GitHub's GH006 or GH013, a "protected
+  branch" message) goes to the new branch instead, with the pull request,
+  and `protectedBranch` names the branch that refused it. A FORK's pull request (`forkOf`)
   goes to the repository it was forked from, into its branch of the
   followed branch's name: the new branch is pushed to the fork, so a
   person who cannot push to a repository forks it on GitHub, opens the
@@ -4757,7 +4792,13 @@ proposal only an admin accepts (below).
 - **`package/commit`** (`src/steps/lib/package/commit.ts`): `{ package,
   message, branch?, pr? }`, run ONLY as a proposal an ADMIN accepted
   (`approver: "admin"`; a direct call is refused), its card saying where it
-  pushes and what changed. The door behind it checks the accepted record
+  pushes and what changed. With no `branch` it pushes STRAIGHT to the
+  followed branch (unlike the HTTP Commit, whose default is a new branch):
+  this server runs the edits already, so the branch others follow should
+  hold them too. `pr: true`, or a fork, goes to a new branch with a pull
+  request; a protected branch falls back to one (above). The applied card's
+  `result.outcome` says where it went, and names a pull request still to
+  merge. The door behind it checks the accepted record
   on disk for that very package, message, branch and `pr`. The `job`,
   `builder` and `orchestrator` seeds grant it and list it in `approve:`.
 - **`package/commit-message`** (`src/steps/lib/package/commit-message.ts`):

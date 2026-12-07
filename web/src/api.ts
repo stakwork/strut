@@ -2717,6 +2717,10 @@ export interface RepoInfo {
   /** The commit message the agents who made the edits saved: Commit starts from it. */
   message?: string;
   workdir: string;
+  /** `commit` is on the followed branch, as this strut last fetched it; absent when git cannot tell. */
+  onBranch?: boolean;
+  /** When not: a branch of the remote that holds it (a Commit's new branch). */
+  pushedTo?: string;
   /** New here: added under the package's prefix, not in the commit yet. */
   added: RepoItem[];
   /** Edited here since the commit installed. */
