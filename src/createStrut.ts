@@ -246,7 +246,7 @@ import { createPrChecks, type Reporter } from "./pr-checks.js";
 import { createFollowUps } from "./follow-ups.js";
 import { createJobIndex, holdUrls } from "./job-index.js";
 import { transcriptUrl } from "./job-threads.js";
-import { ARCHIVE_LOCAL_WINDOW, createRetention, fleetRetentionFromEnv, formatRetention, type Retainer } from "./retention.js";
+import { createRetention, fleetRetentionFromEnv, formatRetention, type Retainer } from "./retention.js";
 import { resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
@@ -4778,9 +4778,7 @@ export async function createStrut<TServices = unknown>(
         ...(flow.retain ? { retain: formatRetention(flow.retain) } : {}),
         ...(fleetRetention
           ? { fleetRetention: formatRetention(fleetRetention.retention), fleetRetentionEnv: fleetRetention.env }
-          : archive
-            ? { fleetRetention: formatRetention(ARCHIVE_LOCAL_WINDOW), fleetRetentionEnv: "archived first" }
-            : {}),
+          : {}),
       });
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
@@ -10573,13 +10571,13 @@ export async function createStrut<TServices = unknown>(
   let settleResume: () => void = () => {};
   const resumeSettled = new Promise<void>((resolve) => (settleResume = resolve));
   // With an archive a log is uploaded before it goes, and a workflow with
-  // no policy keeps its logs here for `ARCHIVE_LOCAL_WINDOW`.
+  // no policy keeps its logs here for the default (7d, `STRUT_RETENTION=off` disables).
   const retention = createRetention({
     store,
     isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
     resumeSettled,
     workspace,
-    ...(fleetRetention ? { fallback: fleetRetention.retention } : archive ? { fallback: ARCHIVE_LOCAL_WINDOW } : {}),
+    ...(fleetRetention ? { fallback: fleetRetention.retention } : {}),
     ...(archive ? { archive: { check: () => checkArchive(archive) } } : {}),
   });
   if (archive) {

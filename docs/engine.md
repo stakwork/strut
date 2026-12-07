@@ -320,7 +320,7 @@ edited and run again in real sandboxes, as uid 1000).
   `STRUT_RETENTION` is the fleet default for workflows with no `retain:`
   (`1h`, `20` or `runs:20`; `STRUT_RUN_RETENTION`, its first name, is read
   when it is unset: `fleetRetentionFromEnv`; invalid: warned at boot,
-  ignored; unset: nothing is evicted). The sweep
+  replaced by the default; unset: `7d`; `off`/`0`/`never`/`none`: nothing is evicted by default). Precedence: `retain:` > env > `DEFAULT_RETENTION` (7d). The sweep
   (`createRetention`, started beside the automations scheduler, at boot then
   hourly, unref'd, stopped on `close()`) walks workflow keys only and NEVER
   touches: a run with no summary (in flight), a `waiting` (parked) run, a run
@@ -380,7 +380,7 @@ edited and run again in real sandboxes, as uid 1000).
     `[archive] archived N run log(s), 12.3 MB (… bytes); M more wait for the next sweep`.
     A kept or artifact-referenced run is uploaded and stays local.
   - **Evict.** The policy is `retain:`, else `STRUT_RETENTION`, else
-    `ARCHIVE_LOCAL_WINDOW` (7 days). A log goes only when the bucket holds
+    `DEFAULT_RETENTION` (7 days). A log goes only when the bucket holds
     it: `FileRunStore.evictRun` itself refuses unless `parts.log.archive.bytes` is at
     least the local log's size (a log only grows, so the bucket's copy
     holds a local log no longer than it; a SHORTER local log, a file a

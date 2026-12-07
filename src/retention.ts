@@ -37,9 +37,13 @@ import type { RunStore } from "./store.js";
 export const CRASHED_STALE_MS = 3_600_000;
 /** How much of a log's end is read to find a human's pause. */
 const TAIL_BYTES = 64 * 1024;
-/** With an archive and no `retain:` or `STRUT_RETENTION`: how long a
- *  finished run's log stays on this disk. */
-export const ARCHIVE_LOCAL_WINDOW: Retention = { windowMs: 7 * 86_400_000 };
+/** With no `retain:` and no `STRUT_RETENTION`: how long a finished run's log
+ *  stays on this disk (with an archive: before it is evicted, uploaded). */
+export const DEFAULT_RETENTION: Retention = { windowMs: 7 * 86_400_000 };
+/** @deprecated the default no longer depends on an archive. */
+export const ARCHIVE_LOCAL_WINDOW = DEFAULT_RETENTION;
+/** Values of `STRUT_RETENTION` that turn the fleet default off (keep everything). */
+const RETENTION_OFF = new Set(["off", "0", "never", "none", "false", "disabled"]);
 /** How much log one sweep uploads. A backlog drains over many sweeps, the
  *  logs due for eviction first; one log bigger than this still goes. */
 export const ARCHIVE_BYTES_PER_SWEEP = 4 * 1024 ** 3;
@@ -95,17 +99,19 @@ export function formatRetention(r: Retention): string {
 export const RETENTION_ENV = "STRUT_RETENTION";
 const RETENTION_ENV_FIRST = "STRUT_RUN_RETENTION";
 
-/** The fleet default from the env, and the variable it came from: the
- *  first of `STRUT_RETENTION`, `STRUT_RUN_RETENTION` that is set. An invalid
- *  value is warned about and ignored. */
+/** The fleet default, and where it came from: the first of `STRUT_RETENTION`,
+ *  `STRUT_RUN_RETENTION` that is set, else `DEFAULT_RETENTION` (`env: "default"`).
+ *  `off` / `0` / `never` turns it off: `undefined`, nothing is evicted by default.
+ *  An invalid value is warned about and the default applies. */
 export function fleetRetentionFromEnv(env: Record<string, string | undefined>): { retention: Retention; env: string } | undefined {
-  const name = [RETENTION_ENV, RETENTION_ENV_FIRST].find((n) => env[n]);
-  if (!name) return undefined;
+  const name = [RETENTION_ENV, RETENTION_ENV_FIRST].find((n) => env[n]?.trim());
+  if (!name) return { retention: DEFAULT_RETENTION, env: "default" };
   const raw = env[name]!;
+  if (RETENTION_OFF.has(raw.trim().toLowerCase())) return undefined;
   const r = parseRetention(raw, { allowBare: true });
   if ("error" in r) {
-    console.warn(`[retention] ignoring ${name}="${raw}": ${r.error}`);
-    return undefined;
+    console.warn(`[retention] ignoring ${name}="${raw}" (using the default ${formatRetention(DEFAULT_RETENTION)}): ${r.error}`);
+    return { retention: DEFAULT_RETENTION, env: "default" };
   }
   return { retention: r, env: name };
 }
@@ -113,7 +119,7 @@ export function fleetRetentionFromEnv(env: Record<string, string | undefined>): 
 export interface RetentionDeps {
   store: RunStore;
   workspace: { listWorkflows(): Promise<Array<{ name: string }>>; getWorkflow(name: string): Promise<{ retain?: Retention }> };
-  /** The fleet default (`STRUT_RETENTION`), for workflows with no `retain`. */
+  /** The fleet default (`STRUT_RETENTION`, default 7d; absent: off), for workflows with no `retain`. */
   fallback?: Retention;
   /** True while the run is in this process's active set. Absent: nothing is live. */
   isLive?: (workflow: string, runId: string) => boolean;

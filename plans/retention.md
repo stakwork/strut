@@ -93,7 +93,7 @@ records can leave:
 | Setting | Default | Meaning |
 |---|---|---|
 | `retain:` on a workflow | (none) | How long that workflow's finished runs keep their parts on this disk: a window (`7d`) or a count (`{ runs: 20 }`). With no bucket, their logs only |
-| `STRUT_RETENTION` | `7d` with a bucket; with none, keep everything | The window for every record nothing else names: runs of workflows with no `retain:`, `step:` and `check:` runs, idle jobs, chats. With no bucket, workflow runs' logs only |
+| `STRUT_RETENTION` | `7d`, with or without a bucket; `off` (`0`, `never`) keeps everything | The window for every record nothing else names: runs of workflows with no `retain:`, `step:` and `check:` runs, idle jobs, chats. With no bucket, workflow runs' logs only |
 | `STRUT_COPY_TTL` | `7d` | How long a copy unused stays: working copies, repository caches |
 | `STRUT_ARCHIVE_S3_*` | off | Where parts go (plans/run-archive.md §1.1, unchanged). Set: eviction loses nothing. Unset: eviction deletes |
 
@@ -103,9 +103,13 @@ The first names stay readable: `STRUT_RUN_RETENTION` when
 A part a read restored stays one day, whatever the window (built,
 `RESTORED_KEEP_MS`); that is not a setting.
 
-The default differs with and without a bucket, and one sentence says why:
-strut picks a window for you only when leaving loses nothing. A window
-set with no bucket deletes a workflow run's log and nothing else.
+The default is `7d` with or without a bucket (built: `DEFAULT_RETENTION`).
+With no bucket eviction deletes a workflow run's log and nothing else, so a
+deployment that relies on no pruning sets `STRUT_RETENTION=off`. Precedence:
+workflow `retain:` > `STRUT_RETENTION` (`STRUT_RUN_RETENTION`) > `7d`. The
+safeguards are unchanged: running and waiting runs, kept runs and runs whose
+artifacts are referenced are never evicted, and with a bucket a log is
+uploaded first.
 
 ## 4. The copies
 

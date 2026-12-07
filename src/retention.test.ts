@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseRetention, formatRetention, createRetention, fleetRetentionFromEnv } from "./retention.js";
+import { parseRetention, formatRetention, createRetention, fleetRetentionFromEnv, DEFAULT_RETENTION } from "./retention.js";
 import { FileRunStore, MemoryRunStore, type RunStore } from "./store.js";
 import { flowFromYaml, renderWorkflowYaml, assertValidWorkflowYaml } from "./workspace.js";
 import { validateWorkflowYaml } from "./validate.js";
@@ -231,14 +231,21 @@ test("a summary retention's first build wrote (`logEvicted` + `evictedAt`) reads
 });
 
 test("STRUT_RETENTION is the fleet default, STRUT_RUN_RETENTION its first name", () => {
-  assert.equal(fleetRetentionFromEnv({}), undefined);
+  // Neither set: the 7d default.
+  assert.deepEqual(fleetRetentionFromEnv({}), { retention: { windowMs: 7 * 24 * HOUR }, env: "default" });
+  assert.deepEqual(fleetRetentionFromEnv({ STRUT_RETENTION: "" }), { retention: DEFAULT_RETENTION, env: "default" });
+  // Explicitly off.
+  for (const v of ["off", "OFF", "0", "never", "none"]) assert.equal(fleetRetentionFromEnv({ STRUT_RETENTION: v }), undefined);
+  assert.equal(fleetRetentionFromEnv({ STRUT_RUN_RETENTION: "off" }), undefined);
+  // STRUT_RETENTION=off wins over the old name.
+  assert.equal(fleetRetentionFromEnv({ STRUT_RETENTION: "off", STRUT_RUN_RETENTION: "1h" }), undefined);
   assert.deepEqual(fleetRetentionFromEnv({ STRUT_RETENTION: "7d" }), { retention: { windowMs: 7 * 24 * HOUR }, env: "STRUT_RETENTION" });
   assert.deepEqual(fleetRetentionFromEnv({ STRUT_RUN_RETENTION: "20" }), { retention: { runs: 20 }, env: "STRUT_RUN_RETENTION" });
   // Both set: the new name wins.
   assert.deepEqual(fleetRetentionFromEnv({ STRUT_RETENTION: "1h", STRUT_RUN_RETENTION: "20" }), { retention: { windowMs: HOUR }, env: "STRUT_RETENTION" });
   const warn = mock.method(console, "warn", () => {});
   try {
-    assert.equal(fleetRetentionFromEnv({ STRUT_RETENTION: "soon" }), undefined);
+    assert.deepEqual(fleetRetentionFromEnv({ STRUT_RETENTION: "soon" }), { retention: DEFAULT_RETENTION, env: "default" });
   } finally {
     warn.mock.restore();
   }
