@@ -21,10 +21,13 @@ import graphGet from "../graph/graph-get.js";
  * capped and framed as the workspace's notes.
  *
  * `frame: false` is for a page that IS the agent's rules, one strut ships
- * (the orchestrator's `Orchestrator`, src/concepts/): its docs alone, as
- * they are, with no frame and no kinds, up to `max`. The step still reads
- * the page with graph/graph-get, so the run opened it at a version, and a
- * claim on the page judges the run's work.
+ * (the orchestrator's `Orchestrator`, src/concepts/): its docs as they are,
+ * with no frame, up to `max`. The pages under it are the server's own (a
+ * shipped page's text is put back from git on every start, so a server's
+ * change goes on a page under it): they follow the rules as the `docs:
+ * false` list, framed as the server's notes. The step still reads the page
+ * with graph/graph-get, so the run opened it at a version, and a claim on
+ * the page judges the run's work.
  *
  * A page strut SHIPS (`Job`, `Orchestrator`, the pages under them) is always
  * there: where no graph holds it (a server with none, a graph without the
@@ -58,8 +61,12 @@ export function renderConceptSection(page: ConceptPage, tool: string, opts: { do
   const withDocs = opts.docs ?? true;
   const max = opts.max ?? DOCS_MAX;
   const docs = (page.docs ?? "").trim();
-  // The page's own words alone: an agent's rules, not notes beside them.
-  if (opts.frame === false) return docs.length > max ? `${docs.slice(0, max)}…` : docs;
+  // The page's own words, unframed: an agent's rules, not notes beside them.
+  // The pages under it are the server's notes, listed after them.
+  if (opts.frame === false) {
+    const rules = docs.length > max ? `${docs.slice(0, max)}…` : docs;
+    return [rules, renderConceptSection(page, tool, { docs: false })].filter(Boolean).join("\n\n");
+  }
   if (!withDocs && !page.children.length) return "";
   const open = (name: string) => `${tool}({ node_type: "Concept", name: ${JSON.stringify(name)}, children: "PARENT_OF" })`;
   const under = page.paths?.length ? `, under ${page.paths.map((p) => p.join(" › ")).join(" and under ")}` : "";
@@ -109,7 +116,7 @@ export default defineStep({
     frame: z
       .boolean()
       .default(true)
-      .describe("false: the Concept's docs alone, as they are — no frame saying they are this server's notes, no kinds under it. For a Concept that IS the agent's rules and that strut ships (the orchestrator's `Orchestrator`); any other Concept keeps the frame."),
+      .describe("false: the Concept's docs as they are — no frame saying they are this server's notes — then the Concepts under it, listed and framed as this server's notes. For a Concept that IS the agent's rules and that strut ships (the orchestrator's `Orchestrator`); any other Concept keeps the frame."),
     max: z.number().int().min(1).max(40_000).default(DOCS_MAX).describe("The most of the Concept's docs, in characters; the rest is cut."),
   }),
   output: z.object({ text: z.string() }),

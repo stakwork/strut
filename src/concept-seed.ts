@@ -26,7 +26,8 @@ import { readPageClaims, type PageClaim } from "./claims-schemas.js";
  *   - the NEW form, any file name (a build writes `<key>.md`, the node key
  *     `composeNodeKey` makes of the name): front matter `name` — the
  *     Concept's identity, `/` and all — then every attribute the page sets,
- *     then `parents`, the names of every parent. Strut's stamps and what the
+ *     then `parents`, the names of every parent (an old-form `parent` counts
+ *     as one more, never as an attribute). Strut's stamps and what the
  *     graph derives (`ref_id`, the key, search text, vectors, times) are
  *     never attributes (`NOT_ATTRIBUTES`).
  * Either way the body is `docs`, and a parent is another Concept's name — a
@@ -273,7 +274,7 @@ export function stampOf(file: string, text: string, prefix: string): string {
  *  seeder stamps or derives (`GENERIC_NODE_PROPERTIES`: the ref_id, the key,
  *  the namespace, search text, vectors, times; the title; the source stamp;
  *  the delete markers). */
-export const NOT_ATTRIBUTES: ReadonlySet<string> = new Set(["name", "parents", "docs", "title", "claims", "unique_source_id", "deleted_at", "node_type", ...GENERIC_NODE_PROPERTIES]);
+export const NOT_ATTRIBUTES: ReadonlySet<string> = new Set(["name", "parents", "parent", "docs", "title", "claims", "unique_source_id", "deleted_at", "node_type", ...GENERIC_NODE_PROPERTIES]);
 
 /** Pure: one page, in either form (optional YAML front matter, body =
  *  docs) → its Concept. Throws on a new-form page whose `name` or `parents`
@@ -313,7 +314,10 @@ export function parseConceptFile(file: string, text: string, prefix: string): Co
   }
   const name = meta["name"];
   if (typeof name !== "string" || !name.trim()) throw new Error(`a page's name is a string (quote one that YAML would read as a number or a date)`);
-  const listed = meta["parents"] === undefined || meta["parents"] === null ? [] : Array.isArray(meta["parents"]) ? meta["parents"] : [meta["parents"]];
+  // `parent`, the old form's one, counts here too: a page that named itself
+  // and kept `parent: Job` (Packages, 2026-12-04) was otherwise in no tree.
+  const asList = (v: unknown): unknown[] => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+  const listed = [...asList(meta["parents"]), ...asList(meta["parent"])];
   if (listed.some((p) => typeof p !== "string" || !p.trim())) throw new Error("parents is a list of Concept names");
   const attributes: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(meta)) if (!NOT_ATTRIBUTES.has(k) && v !== null && v !== undefined && v !== "") attributes[k] = v;

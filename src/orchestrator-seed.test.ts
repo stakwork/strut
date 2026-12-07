@@ -178,6 +178,18 @@ describe("the orchestrator workflow strut ships", () => {
       system.includes("A Concept whose text comes from git (one this server ships, or a package's) is put back on every start, so a change to it is skipped: put the change on a new Concept under it, made for this server, with a description that says when to open it."),
       system,
     );
+    // Every reply matches the person's tone: technical only with a technical person, and brief.
+    assert.ok(
+      system.includes("Match the person's tone. With someone who talks in technical terms you can be technical; with someone who doesn't, leave the technical terms out. Either way, keep replies as brief and simple as still sounds natural."),
+      system,
+    );
+    // Its own rules come from git too, so a rule for the assistant on this
+    // server is a page under `Orchestrator`, which context/concept lists
+    // right after them (`frame: false`).
+    assert.ok(
+      system.includes("These rules are such a Concept, `Orchestrator`: a rule for how you work in every conversation here is a Concept directly under it, whose description says when it applies. Those are listed right after these rules; when one applies, open it and follow it."),
+      system,
+    );
     for (const t of ["knowledge/edit-page", "knowledge/add-page"]) {
       assert.ok(tools.includes(t), `the assistant holds ${t}`);
       assert.ok((yaml.load(text) as { params: { approve: string[] } }).params.approve.includes(t), `and asks before ${t}`);
