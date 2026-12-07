@@ -1,16 +1,11 @@
-import { tmpdir } from "node:os";
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import { cancelSignal, git, gitAccessOf, parseRepo, parseSymref, shellOf, type GitCtx } from "./_shared.js";
+import { lsRemote, parseRepo, parseSymref, type GitCtx } from "./_shared.js";
 
 const EXAMPLE = `- id: head
   type: git/remote-head
   config:
     repo: "{{ input.url }}"`;
-
-/** git's stderr when a remote wants a credential it did not get, or refused one. */
-const DENIED_RE = /terminal prompts disabled|could not read (username|password)|authentication failed|access denied|invalid username or (password|token)|returned error: 40[13]|\b40[13]\b/i;
-const NOT_FOUND_RE = /repository .*not found|not found|returned error: 404|\b404\b|does not appear to be a git repository|does not exist/i;
 
 /**
  * Ask a remote for its default branch and the commit it points at, the way
@@ -22,7 +17,7 @@ const NOT_FOUND_RE = /repository .*not found|not found|returned error: 404|\b404
  * — its person's), handed to git as `git/checkout` hands it: the child env
  * and an inline credential helper that answers for that host alone. A host
  * no secret serves is asked with none, so a public repository anywhere
- * works. Neither the output nor an error ever holds the token.
+ * works. Neither the output nor an error ever holds the token (`lsRemote`).
  */
 export default defineStep({
   type: "git/remote-head",
@@ -42,37 +37,9 @@ export default defineStep({
   }),
   async run(cfg, ctx: GitCtx) {
     const r = parseRepo(cfg.repo);
-    const access = await gitAccessOf(ctx, r.url);
-    const { auth } = access;
-    const cancel = cancelSignal(ctx);
-    try {
-      const res = await git(shellOf(ctx), ["ls-remote", "--symref", r.url, "HEAD"], {
-        // In container mode git runs in the run's sandbox: in its folder.
-        cwd: ctx.sandbox?.folders[0] ?? tmpdir(),
-        timeoutMs: cfg.timeoutMs,
-        signal: cancel.signal,
-        ...access,
-      });
-      const masked = (s: string) => (auth ? s.split(auth.token).join("***") : s);
-      if (res.code !== 0) {
-        const detail = masked((res.stderr || res.stdout).trim()).slice(-500);
-        if (res.timedOut) throw new Error(`remote_unreachable: ${r.url} did not answer in ${Math.round(cfg.timeoutMs / 1000)} s`);
-        if (DENIED_RE.test(detail)) {
-          throw new Error(
-            auth
-              ? `remote_denied: ${r.url} refused the run's token for ${auth.host}: it cannot read this repository, or there is none there`
-              : `remote_denied: ${r.url} asks for a credential — it is private, or there is no repository there — and this run has no token for its host`,
-          );
-        }
-        if (NOT_FOUND_RE.test(detail)) throw new Error(`remote_not_found: no repository at ${r.url}`);
-        throw new Error(`remote_unreachable: ${r.url}: ${detail || `git ls-remote exit ${res.code ?? res.signal}`}`);
-      }
-      const { branch, head } = parseSymref(res.stdout);
-      if (!head) throw new Error(`remote_empty: ${r.url} has no commits yet: its remote names no head`);
-      if (!branch) throw new Error(`remote_empty: ${r.url} does not say which branch is its default`);
-      return { branch, head };
-    } finally {
-      cancel.stop();
-    }
+    const { branch, head } = parseSymref(await lsRemote(ctx, r.url, ["--symref"], ["HEAD"], cfg.timeoutMs));
+    if (!head) throw new Error(`remote_empty: ${r.url} has no commits yet: its remote names no head`);
+    if (!branch) throw new Error(`remote_empty: ${r.url} does not say which branch is its default`);
+    return { branch, head };
   },
 });

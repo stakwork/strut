@@ -4286,7 +4286,7 @@ is that secret's value read as the run reads any secret — its person's
 own, then the deployment's — for `https://<host>/…`, or `http://` to this
 machine (`localhost`, `127.0.0.1`, `[::1]`). A host no secret serves, a
 `file:` repository and plain http to another machine get none. Strut's git
-steps (`git/checkout`, `git/push`, `git/remote-head`), `git+` installs,
+steps (`git/checkout`, `git/push`, `git/remote-head`, `git/remote-refs`), `git+` installs,
 subscriptions (a person's: their own value alone), serve mode,
 `STRUT_PACKAGES` and the repo door all read it, and hand git the token for
 that host alone: git's credential helper answers no other host, so a
@@ -4317,6 +4317,14 @@ full commit it points at — in one request, with no clone and nothing
 written. It fails with `remote_denied:` (a credential wanted, or the token
 refused), `remote_not_found:`, `remote_unreachable:` or `remote_empty:`
 (no commit yet), and never prints or returns the token.
+
+`git/remote-refs` `{ repo, patterns?, timeoutMs? }` → `{ refs: [{ name, commit }],
+truncated? }`: what `git ls-remote --heads --tags <repo> [patterns…]` says —
+each branch and tag by its full name (`refs/heads/stable`, `refs/tags/v1.4.0`)
+and the commit it points at, an annotated tag as its commit — in one request,
+with no clone. `patterns` are git's globs over the end of a ref's name; at
+most 5,000 refs come back, `truncated` past that. Its errors are
+`git/remote-head`'s but `remote_empty:`: an empty remote has no refs.
 
 ```jsonc
 // InstalledPackage
