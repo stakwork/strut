@@ -123,6 +123,13 @@ export interface RepoItem {
  *  the workspace changed since the commit installed, and a merge waiting. */
 export interface RepoView extends RepoRecord {
   workdir: string;
+  /** Is `commit` on the followed branch, as this strut last fetched it
+   *  (Open, Pull, or its own push)? False: a Commit pushed it to a new
+   *  branch, not merged yet, or a Pull's merge is here alone. Absent when
+   *  git cannot tell. */
+  onBranch?: boolean;
+  /** When not: a branch of the remote that holds it (a Commit's new branch). */
+  pushedTo?: string;
   /** New here: an item under the prefix the commit does not hold. */
   added: RepoItem[];
   /** Edited here since the commit installed. */
@@ -654,7 +661,20 @@ export function createRepos(deps: ReposDeps): Repos {
     const work = workdirOf(rec.package);
     const { added, forked, deleted } = await edits(rec);
     const waiting = existsSync(join(work, ".git")) && (await merging(work)) ? await unmerged(work) : undefined;
-    return { ...rec, workdir: work, added, forked, deleted, ...(waiting?.length ? { conflict: waiting } : {}) };
+    return { ...rec, workdir: work, ...(await placeOf(rec)), added, forked, deleted, ...(waiting?.length ? { conflict: waiting } : {}) };
+  };
+
+  /** Where the commit installed is, from the cache's refs (no fetch): on
+   *  the followed branch — Commit's own test of nothing to push — or else
+   *  on which branch of the remote. */
+  const placeOf = async (rec: RepoRecord): Promise<Pick<RepoView, "onBranch" | "pushedTo">> => {
+    const cacheDir = cachePath(deps.dataDir, parsedOf(rec).repo);
+    const on = await run(["merge-base", "--is-ancestor", rec.commit, `refs/remotes/origin/${rec.branch}`], cacheDir);
+    if (on.code === 0) return { onBranch: true };
+    if (on.code !== 1) return {};
+    const held = await run(["for-each-ref", "--contains", rec.commit, "--format=%(refname:lstrip=3)", "refs/remotes/origin/"], cacheDir);
+    const branch = held.stdout.split("\n").find((b) => b && b !== "HEAD");
+    return { onBranch: false, ...(branch ? { pushedTo: branch } : {}) };
   };
 
   /** Apply the working copy's HEAD through the repo door and put it on file. */
