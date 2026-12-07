@@ -202,8 +202,7 @@ h1 { font-size: 1.6rem; line-height: 1.2; margin: 0.25rem 0; }
 p { margin: 0; }
 a { color: var(--accent); text-underline-offset: 2px; }
 .muted { color: var(--muted); font-size: 0.9rem; }
-#elsewhere { margin-top: 1.25rem; }
-#qr { width: 170px; margin: 0 auto 0.75rem; }
+#qr { width: 170px; margin: 1.25rem auto 0.75rem; }
 #qr svg { width: 100%; height: auto; background: #fff; border-radius: 0.5rem; }
 .perf { border-top: 2px dashed var(--line); margin: 1.25rem -22px 1rem; }
 .meta { font-size: 0.8rem; color: var(--muted); }
@@ -229,6 +228,8 @@ const en = {
   invites: (name: string) => `${name} invites you`,
   withThem: "to join their team on Peel.",
   generic: "to join a team on Peel.",
+  withThemDesktop: "Join their team on Peel — open this invite on your phone.",
+  genericDesktop: "Join a team on Peel — open this invite on your phone.",
   from: "From",
   open: "Open in Peel",
   installs: "No Peel yet? This button downloads it and keeps your invite.",
@@ -244,7 +245,6 @@ const en = {
   language: "Language",
   noCamera: "No camera?",
   copyLink: "Copy link",
-  openOnPhone: "to open on your phone.",
   copiedLink: "Copied",
   copyInvite: "Copy invite",
   copied: "Copied",
@@ -256,6 +256,8 @@ const es: JoinWords = {
   invites: (name) => `${name} te invita`,
   withThem: "a unirte a su equipo en Peel.",
   generic: "para unirte a un equipo en Peel.",
+  withThemDesktop: "Únete a su equipo en Peel — abre esta invitación en tu teléfono.",
+  genericDesktop: "Únete a un equipo en Peel — abre esta invitación en tu teléfono.",
   from: "De",
   open: "Abrir en Peel",
   installs: "¿Aún no tienes Peel? Este botón lo descarga y guarda tu invitación.",
@@ -271,7 +273,6 @@ const es: JoinWords = {
   language: "Idioma",
   noCamera: "¿Sin cámara?",
   copyLink: "Copiar enlace",
-  openOnPhone: "para abrirlo en tu teléfono.",
   copiedLink: "Copiado",
   copyInvite: "Copiar invitación",
   copied: "Copiada",
@@ -326,13 +327,14 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
 <h1>${heading}</h1>
-<p class="muted">${n ? w.withThem : w.generic}</p>
 <div id="elsewhere" hidden>
+<p class="muted">${n ? w.withThemDesktop : w.genericDesktop}</p>
 <div id="qr" role="img" aria-label="${w.qr}"></div>
 <p><b>${w.scan}</b></p>
-<div class="link-fallback"><span>${w.noCamera}</span><button type="button" id="copy-link" class="copy-link" data-copied="${w.copiedLink}">${COPY_ICON_SVG}<span>${w.copyLink}</span></button><span>${w.openOnPhone}</span></div>
+<div class="link-fallback"><span>${w.noCamera}</span><button type="button" id="copy-link" class="copy-link" data-copied="${w.copiedLink}">${COPY_ICON_SVG}<span>${w.copyLink}</span></button></div>
 </div>
 <div class="mobile-only">
+<p class="muted">${n ? w.withThem : w.generic}</p>
 <div class="perf"></div>
 <button type="button" id="copy" class="copy" data-copied="${w.copied}">${w.copyInvite}</button>
 </div>
