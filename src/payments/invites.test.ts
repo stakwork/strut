@@ -542,16 +542,16 @@ describe("worker invites on a server (§5.8)", () => {
     assert.match(page, /class="avatar"[^>]*>&lt;<\/div>/);
     assert.ok(!page.includes("<b>x"));
     assert.match(joinPage("acme", "en"), /class="avatar"[^>]*>A<\/div>/);
-    assert.match(joinPage(undefined, "en"), /class="avatar"[^>]*>✉<\/div>/);
+    assert.match(joinPage(undefined, "en"), /class="avatar"[^>]*><svg /);
   });
 
-  it("the card omits the redundant Invite eyebrow and Peel meta label, and includes desktop phone guidance and Peel download links", () => {
-    for (const lang of ["en", "es"] as const) {
+  it("the card omits the redundant Invite eyebrow and Peel meta label, shows a centered OR divider, and ends cleanly at Copy invite", () => {
+    for (const [lang, orLabel] of [["en", "OR"], ["es", "O"]] as const) {
       const page = joinPage(undefined, lang);
       assert.ok(!page.includes('class="eyebrow"'));
       assert.ok(!page.includes('class="meta"'));
-      assert.ok(page.includes(PEEL_ANDROID_RELEASES));
-      assert.ok(page.includes(PEEL_IOS_TESTFLIGHT));
+      assert.match(page, new RegExp(`class="perf"><span>${orLabel}<\\/span><\\/div>`));
+      assert.match(page, /<button type="button" id="copy"[^>]*>[^<]+<\/button>\n<\/div>/);
       const expired = joinExpiredPage(undefined, lang);
       assert.ok(!expired.includes('class="eyebrow"'));
       assert.ok(!expired.includes('class="meta"'));

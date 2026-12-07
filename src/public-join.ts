@@ -195,24 +195,25 @@ main { max-width: 24rem; min-height: 100vh; margin: 0 auto; padding: 3.5rem 1rem
 .lang button, .lang a { font: inherit; color: var(--muted); background: none; border: 0; padding: 0.2rem 0.4rem; border-radius: 0.4rem; cursor: pointer; text-decoration: none; }
 .lang button[aria-pressed="true"], .lang a[aria-current="true"] { color: var(--fg); font-weight: 700; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08); text-align: center; padding: 28px 22px 22px; overflow: hidden; }
-.avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; line-height: 64px; }
+.avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 h1 { font-size: 1.6rem; line-height: 1.2; margin: 0.25rem 0; }
 p { margin: 0; }
 a { color: var(--accent); text-underline-offset: 2px; }
 .muted { color: var(--muted); font-size: 0.9rem; }
 #elsewhere { margin-top: 1.25rem; }
-#elsewhere .muted { margin-top: 0.35rem; font-size: 0.85rem; }
 #qr { width: 170px; margin: 0 auto 0.75rem; }
 #qr svg { width: 100%; height: auto; background: #fff; border-radius: 0.5rem; }
-.perf { border-top: 2px dashed var(--line); margin: 1.25rem -22px 1rem; }
+.perf { display: flex; align-items: center; gap: 0.75rem; margin: 1.25rem -22px 1rem; color: var(--muted); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.perf:empty { gap: 0; }
+.perf::before, .perf::after { content: ""; flex: 1; border-top: 2px dashed var(--line); }
 .meta { font-size: 0.8rem; color: var(--muted); }
-.fallback { display: flex; flex-direction: column; align-items: center; gap: 0.45rem; }
+.fallback { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
 .fallback .muted { font-size: 0.8rem; }
 .desktop-only { display: none; }
 #elsewhere:not([hidden]) ~ .fallback .desktop-only { display: block; }
 #bad { text-align: center; }
 #android, #ios { position: sticky; bottom: 0; margin-top: auto; padding: 2rem 0 1.25rem; text-align: center; background: linear-gradient(to bottom, transparent, var(--bg) 40%); display: flex; flex-direction: column; gap: 0.6rem; }
-.copy { display: inline-block; margin: 0.15rem 0; padding: 0.45rem 1.1rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; }
+.copy { display: inline-block; padding: 0.45rem 1.1rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; }
 .copy:hover { border-color: var(--muted); }
 .button { display: block; padding: 17px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 700; text-decoration: none; }
 [hidden] { display: none !important; }
@@ -236,7 +237,7 @@ const en = {
   tfApp: "get TestFlight",
   haveIt: "Already have Peel? Open it with your invite.",
   scan: "Scan with your phone",
-  openOnPhone: "Open this page on your phone to download Peel and join.",
+  or: "OR",
   qr: "A QR code of this invite's link",
   bad: "This link has no invite in it. Ask whoever sent it for a new one.",
   expired: "Invite link expired",
@@ -244,10 +245,6 @@ const en = {
   language: "Language",
   noCamera: "Don't have a camera? Copy the invite to use on your phone.",
   copyInvite: "Copy invite",
-  pasteHint: "Then open Peel and paste it at Join with an invite.",
-  needPeel: "Don't have Peel yet?",
-  getAndroid: "Download for Android",
-  getIphone: "iPhone (TestFlight)",
   copied: "Copied",
 };
 type JoinWords = typeof en;
@@ -265,7 +262,7 @@ const es: JoinWords = {
   tfApp: "obtener TestFlight",
   haveIt: "¿Ya tienes Peel? Ábrelo con tu invitación.",
   scan: "Escanea el código con tu teléfono",
-  openOnPhone: "Abre esta página en tu teléfono para descargar Peel y unirte.",
+  or: "O",
   qr: "Un código QR del enlace de esta invitación",
   bad: "Este enlace no tiene ninguna invitación. Pídele uno nuevo a quien te lo envió.",
   expired: "Enlace de invitación vencido",
@@ -273,10 +270,6 @@ const es: JoinWords = {
   language: "Idioma",
   noCamera: "¿No tienes cámara? Copia la invitación para usarla en tu teléfono.",
   copyInvite: "Copiar invitación",
-  pasteHint: "Luego abre Peel y pégala en Unirme con una invitación.",
-  needPeel: "¿Aún no tienes Peel?",
-  getAndroid: "Descargar para Android",
-  getIphone: "iPhone (TestFlight)",
   copied: "Copiada",
 };
 const JOIN_WORDS = { en, es };
@@ -299,6 +292,9 @@ export function joinLang(lang?: string | null, acceptLanguage?: string | null, c
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** Crisp envelope icon for the neutral avatar (consistent sizing across fonts/OSes). */
+const ENVELOPE_SVG = `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`;
+
 /** The page for a server with a name (its brand's, src/brand.ts): "Acme
  *  invites you", HTML-escaped, in its title and heading; without one,
  *  "You're invited". In `lang`'s words, its three faces hidden until the
@@ -307,7 +303,7 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
   const w = JOIN_WORDS[lang];
   const n = name?.trim();
   const heading = n ? w.invites(escape(n)) : w.invited;
-  const initial = n ? escape([...n][0]!.toUpperCase()) : "✉";
+  const initial = n ? escape([...n][0]!.toUpperCase()) : ENVELOPE_SVG;
   const btn = (l: JoinLang, label: string) => `<button type="button" data-lang="${l}" aria-pressed="${l === lang}">${label}</button>`;
   return `<!doctype html>
 <html lang="${lang}">
@@ -328,14 +324,11 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <div id="elsewhere" hidden>
 <div id="qr" role="img" aria-label="${w.qr}"></div>
 <p><b>${w.scan}</b></p>
-<p class="muted">${w.openOnPhone}</p>
 </div>
-<div class="perf"></div>
+<div class="perf"><span>${w.or}</span></div>
 <div class="fallback">
 <p class="muted desktop-only">${w.noCamera}</p>
 <button type="button" id="copy" class="copy" data-copied="${w.copied}">${w.copyInvite}</button>
-<p class="muted">${w.pasteHint}</p>
-<p class="muted desktop-only">${w.needPeel} <a href="${PEEL_ANDROID_RELEASES}" target="_blank" rel="noopener">${w.getAndroid}</a> · <a href="${PEEL_IOS_TESTFLIGHT}" target="_blank" rel="noopener">${w.getIphone}</a></p>
 </div>
 </div>
 <p id="bad" hidden>${w.bad}</p>
@@ -364,7 +357,7 @@ export const JOIN_PAGE = joinPage();
 export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
   const w = JOIN_WORDS[lang];
   const n = name?.trim();
-  const initial = n ? escape([...n][0]!.toUpperCase()) : "✉";
+  const initial = n ? escape([...n][0]!.toUpperCase()) : ENVELOPE_SVG;
   const link = (l: JoinLang, label: string) =>
     `<a href="?lang=${l}"${l === lang ? ' aria-current="true"' : ""}>${label}</a>`;
   return `<!doctype html>
