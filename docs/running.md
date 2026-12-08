@@ -143,7 +143,9 @@ yarn build                  # vendor/ and dist/ (the library), ~2 s
 
 # Docker — the standalone image (Dockerfile), media tools baked in (ffmpeg,
 # yt-dlp, tesseract, poppler, pandoc, agent python venv, uv; yt-dlp solves
-# YouTube's JS challenges with node, set in /etc/yt-dlp.conf), on the GRAPH
+# YouTube's JS challenges with node, set in /etc/yt-dlp.conf, and each image
+# built after a yt-dlp release carries it: its layer is keyed on PyPI's
+# release feed), on the GRAPH
 # backend beside its own Neo4j 5.26 LTS, pinned (jarvis ontology seeded, MiniLM embeddings on).
 # Data lives in named volumes: neo4j, workspace, models, uv cache. Neo4j's host
 # ports are offset (Browser :7475, bolt :7689; STRUT_NEO4J_HTTP_PORT /

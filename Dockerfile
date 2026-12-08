@@ -79,22 +79,15 @@ RUN apt-get update && apt-get install -y \
 # Agent python venv — the python that agent bash / exec `cmd: python3` see.
 # Same contents as mcp's: PDF text (pypdf, pdfplumber; pdftotext from poppler),
 # spreadsheets (openpyxl, pandas), numerics (numpy), images (pillow), scraping
-# (requests, bs4), media (yt-dlp; ffmpeg from apt), video frame OCR
-# (opencv-python-headless + pytesseract over the tesseract binary). certifi is
-# requests' CA bundle, pinned past the compromised emSign intermediates
-# (GHSA-6q48-6c7w-9gw2).
-#
-# yt-dlp needs a JavaScript runtime and its challenge-solver scripts to read
-# YouTube; without them every video warns "n challenge solving failed: Some
-# formats may be missing". `[default]` brings the scripts (yt-dlp-ejs), and
-# /etc/yt-dlp.conf turns on node, the image's own runtime (yt-dlp enables only
-# deno by default).
+# (requests, bs4), video frame OCR (opencv-python-headless + pytesseract over
+# the tesseract binary). certifi is requests' CA bundle, pinned past the
+# compromised emSign intermediates (GHSA-6q48-6c7w-9gw2). yt-dlp goes into this
+# venv near the end of the file, in a layer of its own.
 RUN python3 -m venv /usr/src/agent-venv && \
     /usr/src/agent-venv/bin/pip install --no-cache-dir \
       numpy pandas openpyxl pypdf pdfplumber pillow requests "certifi>=2026.10.19" \
-      beautifulsoup4 "yt-dlp[default]" opencv-python-headless pytesseract && \
-    /usr/src/agent-venv/bin/python -c "import numpy, pandas, openpyxl, pypdf, pdfplumber, PIL, requests, bs4, cv2, pytesseract, yt_dlp_ejs" && \
-    echo "--js-runtimes node" > /etc/yt-dlp.conf
+      beautifulsoup4 opencv-python-headless pytesseract && \
+    /usr/src/agent-venv/bin/python -c "import numpy, pandas, openpyxl, pypdf, pdfplumber, PIL, requests, bs4, cv2, pytesseract"
 ENV PATH="/usr/src/agent-venv/bin:$PATH"
 
 # uv — `cmd: uv, args: [run]` + a `# /// script` header lets an exec step use a
@@ -103,10 +96,8 @@ ENV PATH="/usr/src/agent-venv/bin:$PATH"
 # image so it touches neither python env.
 COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
 
-# Fail the build, not a workflow, if a media binary is missing, or if yt-dlp
-# can't find node (`-v` with no URL prints its JS runtimes and exits).
-RUN ffmpeg -version | head -1 && yt-dlp --version && tesseract --version 2>&1 | head -1 && uv --version && \
-    yt-dlp -v 2>&1 | grep "JS runtimes:.*node"
+# Fail the build, not a workflow, if a media binary is missing.
+RUN ffmpeg -version | head -1 && tesseract --version 2>&1 | head -1 && uv --version
 
 # Engine deps. yarn.lock is the lockfile (package-lock.json is gitignored).
 # --ignore-scripts skips the root `prepare`, so the build is explicit below and
@@ -151,6 +142,27 @@ COPY --from=kit /usr/src/strut/kit/vendor ./kit/vendor
 COPY kit/src/styles/base.css ./kit/src/styles/base.css
 COPY scripts/check-app-build.mjs ./scripts/
 RUN node scripts/check-app-build.mjs
+
+# yt-dlp, last of the tools, so it follows yt-dlp's releases: YouTube changes
+# often, and an old yt-dlp stops reading it. Installed with the venv, the build
+# cache kept the version it first got (2026-12-07: peel ran 2026.11.23 a day
+# after 2026.12.6 came out). ADD reads PyPI's feed of yt-dlp's releases on
+# every build and reuses this layer only while the feed is unchanged, so an
+# image built after a release has it, and no layer above rebuilds. The feed
+# lists the nightlies too, so this layer rebuilds about once a day; pip still
+# takes the newest stable release.
+#
+# `[default]` brings the scripts that solve YouTube's JS challenges
+# (yt-dlp-ejs), and /etc/yt-dlp.conf turns on node, the image's own runtime
+# (yt-dlp enables only deno by default). Without them every video warns "n
+# challenge solving failed: Some formats may be missing". The build fails if
+# yt-dlp can't find node (`-v` with no URL prints its JS runtimes and exits).
+ADD https://pypi.org/rss/project/yt-dlp/releases.xml /tmp/yt-dlp-releases.xml
+RUN /usr/src/agent-venv/bin/pip install --no-cache-dir "yt-dlp[default]" && \
+    rm /tmp/yt-dlp-releases.xml && \
+    echo "--js-runtimes node" > /etc/yt-dlp.conf && \
+    yt-dlp --version && \
+    yt-dlp -v 2>&1 | grep "JS runtimes:.*node"
 
 ENV STRUT_WORKSPACE_BACKEND=fs \
     STRUT_WORKSPACE=/data/workspace \
