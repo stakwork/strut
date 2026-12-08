@@ -52,6 +52,8 @@ import {
   asOfTime,
   cmp,
   envelope,
+  EXCLUDE_FIELDS,
+  excludeClause,
   excludeRegex,
   fetchLimit,
   fuseHits,
@@ -552,8 +554,12 @@ export class LadybugReader implements GraphReader {
       base["node_types"] = types;
     }
     const excludeRe = excludeRegex(p.exclude ?? []);
-    if (excludeRe) {
-      clauses.push("(node.file IS NULL OR NOT node.file =~ $exclude_re)");
+    // Only the path columns the file has: one no type declares is not a
+    // column at all, and naming it fails the statement.
+    const fileColumns = excludeRe ? (await this.engine.catalog.get()).columns : {};
+    const excluding = excludeRe ? excludeClause("node", EXCLUDE_FIELDS.filter((f) => f in fileColumns)) : null;
+    if (excludeRe && excluding) {
+      clauses.push(excluding);
       base["exclude_re"] = excludeRe;
     }
     const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges);
