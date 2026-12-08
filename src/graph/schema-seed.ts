@@ -63,6 +63,13 @@ export const GLOBAL_VECTOR_INDEX = "text_embeddings_vector_index";
  *  Ladybug file's one FTS index (plans/ontology.md item 4). A graph jarvis
  *  shares keeps jarvis's per-domain attribute indexes instead. */
 export const SEARCH_TEXT_INDEX = "strut_search_text_index";
+/** The same search text, one domain's nodes: what an untyped search reads
+ *  on such a graph around a type that says `untyped_search: false`
+ *  (search.ts `untypedOut`), as it reads `domain_<d>_vector_index`. */
+export const domainSearchTextIndex = (domain: string): string => `domain_${domain.toLowerCase()}_search_text_index`;
+export const domainSearchTextIndexDdl = (domain: string): string =>
+  `CREATE FULLTEXT INDEX \`${domainSearchTextIndex(domain)}\` IF NOT EXISTS FOR (n:\`Domain_${domain.toLowerCase()}\`) ON EACH [n.Data_Bank]
+   OPTIONS { indexConfig: { \`fulltext.analyzer\`: 'english' } }`;
 
 const VECTOR_OPTIONS =
   "OPTIONS { indexConfig: { `vector.dimensions`: 384, `vector.similarity_function`: 'cosine' } }";
@@ -321,6 +328,14 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
      FOR (n:\`${STRUT_DOMAIN_LABEL}\`) ON EACH [${props}]
      OPTIONS { indexConfig: { \`fulltext.analyzer\`: 'english' } }`,
   );
+
+  // 8a. On a graph strut holds alone, each domain's search text as well
+  //     (`domainSearchTextIndex`): made here for every domain the graph has,
+  //     and by `createNodeSchema` for a domain a new type brings.
+  if (alone) {
+    const rows = await engine.query(`MATCH (s:Schema) WHERE s.domain IS NOT NULL RETURN DISTINCT toLower(s.domain) AS d`);
+    for (const r of rows) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(r["d"]))) await ddl(domainSearchTextIndexDdl(String(r["d"])));
+  }
 
   // 9. Migration ledger stamp so jarvis's runner sees done work, not conflict.
   await ddl(

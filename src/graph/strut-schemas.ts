@@ -207,6 +207,9 @@ export const SCHEMA_CORE_PROPERTIES = new Set([
   "key",
   "temporal",
   "cardinality",
+  // `untyped_search: false`: a search that names no type and no domain
+  // leaves the type's nodes out (search.ts `untypedOut`).
+  "untyped_search",
 ]);
 
 /** Attribute names a schema may not declare (jarvis reserved keys, plus the

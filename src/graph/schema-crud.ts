@@ -27,7 +27,9 @@
  * writers: `role` (`NODE_ROLES`: an entity or concept needs a title, a
  * source is keyword-only by default), `embed`, `identifiers` (attributes
  * whose value names one node in a namespace) and `key` (the plan's name for
- * the key spec; `ref_id` makes every write a new node). An edge type's
+ * the key spec; `ref_id` makes every write a new node). One rule is read by
+ * search instead: `untyped_search: false` leaves the type's nodes out of a
+ * search that names no type and no domain (search.ts `untypedOut`). An edge type's
  * `temporal` and `cardinality` are rules on its edge rules
  * (`SchemaResolver.createEdgeSchema`), never on a node type.
  *
@@ -36,8 +38,8 @@
  * added, nothing existing is changed, identity keys (`type`, `parent`,
  * `key_spec`, `index`) are never touched. That is what lets a workflow add
  * `verdict` to a jarvis-seeded `Claim` without editing the ontology by hand.
- * The rules are the exception: a `role`, `embed` or `identifiers` given is
- * set, and a `key` given re-keys every node of the type. Both check the
+ * The rules are the exception: a `role`, `embed`, `identifiers` or
+ * `untyped_search` given is set, and a `key` given re-keys every node of the type. Both check the
  * stored nodes first — two live nodes sharing an identifier value, or two
  * nodes the new key would give one key, refuse the change, and nothing is
  * written.
@@ -58,7 +60,7 @@ import type { EngineLike, GraphEngine, GraphKind } from "./engine.js";
 import { asEngine } from "./neo4j-engine.js";
 import { GraphValidationError, composeNodeKey, keyedByRef, refNodeKey } from "./node-writer.js";
 import { NODE_ROLES, isNodeRole, type NodeSchema, type SchemaResolver } from "./schema-resolver.js";
-import { SEARCH_TEXT_INDEX, schemaStatement } from "./schema-seed.js";
+import { SEARCH_TEXT_INDEX, domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
 import { RESERVED_ATTRIBUTE_NAMES, SCHEMA_CORE_PROPERTIES, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
 import { titleFields } from "./title.js";
 
@@ -126,6 +128,9 @@ export interface NodeSchemaInput {
   /** `false`: keyword search only, never an embedding. Default false for a
    *  `source`, else inherited (true). */
   embed?: boolean;
+  /** `false`: a search that names no type and no domain leaves its nodes
+   *  out; one that names it or its domain finds them. Inherited (true). */
+  untyped_search?: boolean;
   /** The type's key: `-`-joined attribute tokens like `key_spec`, or
    *  `ref_id` (every write a new node). Unlike `key_spec`, on an existing
    *  type a different key re-keys its nodes. */
@@ -159,7 +164,7 @@ export interface NodeSchemaResult {
   /** Full effective attribute map after the write (inherited included). */
   attributes: Record<string, string>;
   /** The rules an existing schema had changed (`role`, `embed`,
-   *  `identifiers`, `key_spec`); empty on create. */
+   *  `untyped_search`, `identifiers`, `key_spec`); empty on create. */
   changed: string[];
   /** Nodes given a new key by a change of `key`. */
   rekeyed: number;
@@ -276,8 +281,8 @@ export function planNodeSchema(input: NodeSchemaInput, kind?: GraphKind, known: 
 /** A type keyed by its nodes' ref_ids (`keyedByRef`, node-writer.ts). */
 const REF_KEY = "ref_id";
 
-/** The node rules an input sets, checked: a known role, a boolean embed,
- *  identifiers that are scalar attributes of the type. */
+/** The node rules an input sets, checked: a known role, a boolean embed
+ *  and untyped_search, identifiers that are scalar attributes of the type. */
 function planRules(type: string, input: NodeSchemaInput, typeOf: (attr: string) => string | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (input.role !== undefined) {
@@ -287,6 +292,10 @@ function planRules(type: string, input: NodeSchemaInput, typeOf: (attr: string) 
   if (input.embed !== undefined) {
     if (typeof input.embed !== "boolean") throw new GraphValidationError("WRONG_TYPE", type, "embed is true or false", "embed");
     out["embed"] = input.embed;
+  }
+  if (input.untyped_search !== undefined) {
+    if (typeof input.untyped_search !== "boolean") throw new GraphValidationError("WRONG_TYPE", type, "untyped_search is true or false", "untyped_search");
+    out["untyped_search"] = input.untyped_search;
   }
   if (input.identifiers !== undefined) {
     if (!Array.isArray(input.identifiers)) throw new GraphValidationError("WRONG_TYPE", type, "identifiers is a list of attribute names", "identifiers");
@@ -377,9 +386,12 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
     await schemaStatement(bolt, `CREATE INDEX IF NOT EXISTS FOR (n:\`${t}\`) ON (n.node_key)`);
     const d = plan.domain.toLowerCase();
     // A graph with the search-text index keyword-searches every type through
-    // it; only a graph jarvis shares keeps an index per domain, as jarvis does.
+    // it, and keeps the same text per domain for an untyped search to read
+    // around a type that says `untyped_search: false`; a graph jarvis shares
+    // keeps an attribute index per domain, as jarvis does.
     const searchText = await bolt.run(`SHOW INDEXES YIELD name WHERE name = $name RETURN count(*) AS c`, { name: SEARCH_TEXT_INDEX });
-    if (Number(searchText[0]?.["c"] ?? 0) === 0) {
+    if (Number(searchText[0]?.["c"] ?? 0) > 0) await schemaStatement(bolt, domainSearchTextIndexDdl(d));
+    else {
       const props = [...new Set([...searchableAttributesOf(plan.flat), "node_key"])].sort().map((p) => `n.\`${p}\``).join(", ");
       await schemaStatement(
         bolt,
@@ -406,7 +418,7 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
 }
 
 /** The rules an extend may change (`key_spec` through `key`, `planRekey`). */
-const RULE_KEYS = ["role", "embed", "identifiers"] as const;
+const RULE_KEYS = ["role", "embed", "untyped_search", "identifiers"] as const;
 
 /** Refuse identifiers two live nodes of the type share in one namespace. */
 function refuseSharedIdentifiers(engine: GraphEngine, schema: NodeSchema, ids: string[], nodes: Array<{ ref_id: string; props: Record<string, unknown> }>): void {

@@ -34,9 +34,9 @@ import { fromNeo4j } from "./neo4j-engine.js";
 import { nodeTitle } from "./title.js";
 import { worldTime } from "./world-time.js";
 import type { SchemaResolver } from "./schema-resolver.js";
-import { GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX } from "./schema-seed.js";
+import { GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX, domainSearchTextIndex } from "./schema-seed.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
-import { OWN_CREATED_AT, SCHEMA_CORE_PROPERTIES, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
+import { OWN_CREATED_AT, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
 
 // ── Constants (jarvis) ──────────────────────────────────────────────────────
 
@@ -347,6 +347,70 @@ export function routeIndexes(r: RouteInput): string[] {
     for (const d of r.typeDomains.values()) out.push(...(d && r.existing.has(domain(d)) ? [domain(d)] : fallback()));
   } else out = fallback();
   return [...new Set(out)].filter((i) => r.existing.has(i));
+}
+
+/** One Schema as `untypedOut` reads it. */
+export interface UntypedRow {
+  type: string;
+  parent?: unknown;
+  domain?: unknown;
+  untyped_search?: unknown;
+}
+
+/** What an untyped search (no `type`, no `domains`) leaves out. */
+export interface UntypedOut {
+  /** The types that say `untyped_search: false`, or inherit it. */
+  types: string[];
+  /** Lowercased domains all of whose types are left out: not read at all. */
+  closed: string[];
+  /** Lowercased domains holding a type left out beside one that is not:
+   *  read, and those types dropped after the read. */
+  mixed: string[];
+  /** A type that stays has no domain, so only the global indexes hold its
+   *  nodes. */
+  undomained: boolean;
+}
+
+/**
+ * The types an untyped search leaves out: each type's own
+ * `untyped_search`, else its nearest ancestor's, else true (searched). Null
+ * when no type is left out, so a graph with none searches as it always did.
+ * The root and the wildcard hold no nodes and say nothing of the domains.
+ */
+export function untypedOut(rows: UntypedRow[]): UntypedOut | null {
+  const byType = new Map(rows.map((r) => [r.type.toLowerCase(), r]));
+  const searched = (r: UntypedRow): boolean => {
+    let at: UntypedRow | undefined = r;
+    for (let i = 0; at && i < 20; i++) {
+      if (typeof at.untyped_search === "boolean") return at.untyped_search;
+      at = typeof at.parent === "string" ? byType.get(at.parent.toLowerCase()) : undefined;
+    }
+    return true;
+  };
+  const types: string[] = [];
+  const inDomain = new Map<string, { out: number; kept: number }>();
+  let undomained = false;
+  for (const r of rows) {
+    if (r.type === THING_TYPE || r.type === "*") continue;
+    const out = !searched(r);
+    if (out) types.push(r.type);
+    const d = typeof r.domain === "string" && r.domain ? r.domain.toLowerCase() : null;
+    if (!d) {
+      if (!out) undomained = true;
+      continue;
+    }
+    const c = inDomain.get(d) ?? { out: 0, kept: 0 };
+    c[out ? "out" : "kept"]++;
+    inDomain.set(d, c);
+  }
+  if (!types.length) return null;
+  const domains = [...inDomain].sort(([a], [b]) => cmp(a, b));
+  return {
+    types: types.sort(cmp),
+    closed: domains.filter(([, c]) => c.out && !c.kept).map(([d]) => d),
+    mixed: domains.filter(([, c]) => c.out && c.kept).map(([d]) => d),
+    undomained,
+  };
 }
 
 /** Widen `k` until `cap` hits survive the caller's filter or the ceiling
@@ -1165,7 +1229,9 @@ export class Neo4jReader implements GraphReader {
       // Index existence is read once, up front. A graph strut alone holds has
       // ONE keyword index, over every node's search text (`SEARCH_TEXT_INDEX`,
       // schema-seed.ts); a graph jarvis shares has one per domain.
-      const existing = new Set((await this.rows(tx, `SHOW INDEXES YIELD name RETURN name`)).map((r) => String(r["name"])));
+      const indexRows = await this.rows(tx, `SHOW INDEXES YIELD name, state RETURN name, state`);
+      const existing = new Set(indexRows.map((r) => String(r["name"])));
+      const online = new Set(indexRows.filter((r) => r["state"] === "ONLINE").map((r) => String(r["name"])));
       const searchText = existing.has(SEARCH_TEXT_INDEX);
 
       // Filter: namespace + visibility + optional type list; untyped search
@@ -1184,6 +1250,25 @@ export class Neo4jReader implements GraphReader {
           clauses.push(`NOT ANY(t IN $hidden_type_labels WHERE t IN labels(n))`);
           base["hidden_type_labels"] = labels;
         }
+      }
+      // An untyped search leaves out the types that say `untyped_search:
+      // false` (`untypedOut`). The global indexes hold their nodes too, so it
+      // reads each other domain's index instead, as when the global index is
+      // absent; a domain all of whose types are left out is not read. The
+      // WHERE drops them where they are read anyway: a domain that mixes
+      // them with types that stay, or the global index, read when a domain
+      // the search needs has no index online yet or a type that stays has no
+      // domain. Only then does the read widen.
+      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx)) : null;
+      const outRoute = (name: (d: string) => string): { indexes: string[]; dropped: boolean } | null => {
+        if (!out) return null;
+        const closed = new Set(out.closed);
+        const indexes = visibleDomains.filter((d) => !closed.has(d)).map(name);
+        return !out.undomained && indexes.every((i) => online.has(i)) ? { indexes, dropped: out.mixed.length > 0 } : null;
+      };
+      if (out) {
+        clauses.push(`NOT ANY(t IN $untyped_out WHERE t IN labels(n))`);
+        base["untyped_out"] = out.types;
       }
       // `exclude`: one regex over `file`, on the rows an index call
       // returned (never a scan); a node with no `file` stays.
@@ -1212,11 +1297,16 @@ export class Neo4jReader implements GraphReader {
       // index where it exists, its type and domain filters a WHERE after the
       // index's limit, like the vector half's.
       const typeDomains = types?.length ? await this.typeDomains(types) : undefined;
-      const ftIndexes = searchText
-        ? [SEARCH_TEXT_INDEX]
-        : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_attribute_index_v2", global: DATA_BANK_FULLTEXT_INDEX_V2 });
-      const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length));
-      const vecIndexes = routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_vector_index", global: GLOBAL_VECTOR_INDEX });
+      const ftOut = outRoute(searchText ? domainSearchTextIndex : (d) => `domain_${d}_attribute_index_v2`);
+      const ftIndexes = ftOut
+        ? ftOut.indexes
+        : searchText
+          ? [SEARCH_TEXT_INDEX]
+          : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_attribute_index_v2", global: DATA_BANK_FULLTEXT_INDEX_V2 });
+      const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length)) || Boolean(out && (!ftOut || ftOut.dropped));
+      const vecOut = outRoute((d) => `domain_${d}_vector_index`);
+      const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_vector_index", global: GLOBAL_VECTOR_INDEX });
+      const vecFiltered = postFilter || Boolean(out && (!vecOut || vecOut.dropped));
 
       let fulltext: Hit[] = [];
       let semantic: Hit[] = [];
@@ -1273,7 +1363,7 @@ export class Neo4jReader implements GraphReader {
           // cut (the database cannot filter a vector query), so a filtered
           // search asks for more and widens until `cap` survive — the
           // query embedded once.
-          if (!types?.length && !postFilter) return runVector(vecIndexes, cap, embedding!);
+          if (!types?.length && !vecFiltered) return runVector(vecIndexes, cap, embedding!);
           return overfetch(cap, (k) => runVector(vecIndexes, k, embedding!));
         }, []);
         if (semantic.length >= cap) semTruncated = true;
@@ -1430,6 +1520,15 @@ export class Neo4jReader implements GraphReader {
   /** Each canonical type → the lowercased domain its Schema's label names
    *  (the resolver's: null for a hidden type or domain, or no domain; null
    *  for every type without a resolver). */
+  /** Every live Schema's type, parent, domain and `untyped_search`. */
+  private async schemaRows(tx?: ManagedTransaction): Promise<UntypedRow[]> {
+    const rows = await this.rows(tx,
+      `MATCH (s:Schema) WHERE s.type IS NOT NULL AND (s.is_deleted IS NULL OR s.is_deleted = false)
+       RETURN s.type AS type, s.parent AS parent, s.domain AS domain, s.untyped_search AS untyped_search`,
+    );
+    return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"] }));
+  }
+
   private async typeDomains(types: string[]): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     for (const t of types) {

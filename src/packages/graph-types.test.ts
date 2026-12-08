@@ -57,6 +57,12 @@ describe("graph types in a package: the format", () => {
     assert.throws(() => parseTypeFile("X", "graph/X.yaml", "attributes: { n: number }\n"), /graph\/X\.yaml: attributes\.n: an attribute type is/);
     assert.throws(() => parseTypeFile("X", "graph/X.yaml", "edges: [[party_to, Y]]\n"), /an edge type is UPPER_SNAKE/);
     assert.throws(() => parseTypeFile("X", "graph/X.yaml", "colour: red\n"), /Unrecognized key/);
+
+    // A type only a search that names it, or its domain, finds.
+    const quiet = parseTypeFile("Snippet", "graph/Snippet.yaml", "domain: code\nuntyped_search: false\n");
+    assert.deepEqual(quiet.input, { type: "Snippet", domain: "code", attributes: {}, untyped_search: false });
+    assert.equal(typeFileText(quiet), "domain: code\nattributes: {}\nuntyped_search: false\n");
+    assert.throws(() => parseTypeFile("X", "graph/X.yaml", "untyped_search: no-thanks\n"), /untyped_search/);
   });
 });
 
@@ -147,7 +153,7 @@ for (const tb of testBackends()) {
       // The source's ontology: a domain anchor, two types under it, one beside.
       await createNodeSchema(source, source.schemas, { type: "Legal", attributes: {}, domain: "Legal", type_description: "The legal domain" });
       await createNodeSchema(source, source.schemas, { type: "LegalParty", parent: "Legal", attributes: { capacity: "?string", description: "?string" }, domain: "Legal" });
-      await createNodeSchema(source, source.schemas, { type: "Agreement", parent: "Legal", attributes: { effective: "?string", ref: "string" }, key_spec: "ref", domain: "Legal" });
+      await createNodeSchema(source, source.schemas, { type: "Agreement", parent: "Legal", attributes: { effective: "?string", ref: "string" }, key_spec: "ref", domain: "Legal", untyped_search: false });
       await createNodeSchema(source, source.schemas, { type: "Advocate", attributes: {} });
       // An edge rule of its own, and edges the graph holds under a wildcard
       // rule — as a Jarvis graph holds its allowlisted edges, with no rule
@@ -178,6 +184,7 @@ for (const tb of testBackends()) {
         domain: "Legal",
         attributes: { effective: "?string", ref: "string" },
         key_spec: "ref",
+        untyped_search: false,
         edges: [["AMENDS", "Agreement"]],
       });
       assert.deepEqual(loadYaml(await readFile(join(built.dir, "graph/Legal.yaml"), "utf-8")), { domain: "Legal", type_description: "The legal domain", attributes: {} });
@@ -199,6 +206,7 @@ for (const tb of testBackends()) {
         [["type", "Agreement", "installed"], ["type", "Legal", "installed"], ["type", "LegalParty", "installed"]],
       );
       assert.equal((await buyerGraph.schemas.schema("LegalParty"))?.parent, "Legal");
+      assert.equal((await buyerGraph.reader.listSchemas()).schemas.find((s) => s.type === "Agreement")?.["untyped_search"], false, "the setting travels");
       const p = (await buyerGraph.nodes.write({ type: "LegalParty", data: { name: "Acme" } }, "create")).ref_id;
       const a = (await buyerGraph.nodes.write({ type: "Agreement", data: { name: "MSA", ref: "msa-1" } }, "create")).ref_id;
       await buyerGraph.edges.write({ edge: "PARTY_TO", source_ref_id: p, target_ref_id: a });
