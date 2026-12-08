@@ -814,6 +814,38 @@ describe("job/start and job/continue on a resume", () => {
     assert.equal(named.launched.length, 0);
   });
 
+  it("a coding agent's turn on a picked model (ctx.acpModel) starts its jobs on it; with none picked, a model on strut's own agent or a build on a peer, none; a workflow's step passes `model` with its `agent`, a tool call can't", async () => {
+    const picked = ctxFor("orch/work/001-job_start", true);
+    picked.ctx.acpAgent = "claude";
+    picked.ctx.acpModel = "haiku";
+    await jobStart.run({ prompt: "p", title: "t" } as any, picked.ctx);
+    assert.deepEqual([picked.launched[0]!.input["agent"], picked.launched[0]!.input["model"]], ["claude", "haiku"]);
+    const unpicked = ctxFor("orch/work/001-job_start", true);
+    unpicked.ctx.acpAgent = "claude";
+    await jobStart.run({ prompt: "p", title: "t" } as any, unpicked.ctx);
+    assert.equal("model" in unpicked.launched[0]!.input, false, "the agent's own default, as the turn's");
+    const own = ctxFor("orch/work/001-job_start", true);
+    own.ctx.acpModel = "haiku";
+    await jobStart.run({ prompt: "p", title: "t" } as any, own.ctx);
+    assert.equal(own.launched[0]!.input["model"], undefined, "no agent, no model: strut's own runs on params.model");
+    const peer = ctxFor("orch/work/001-job_start", true);
+    peer.ctx.acpAgent = "claude";
+    peer.ctx.acpModel = "haiku";
+    await jobStart.run({ prompt: "p", title: "t", peer: "acme-web" } as any, peer.ctx);
+    assert.equal(peer.launched[0]!.input["model"], undefined, "a build on a peer gets neither");
+    // A workflow's own step passes its launch's, with the agent alone.
+    const step = ctxFor("orch/started", false);
+    await jobStart.run({ prompt: "p", title: "t", agent: "codex", model: "gpt-5" } as any, step.ctx);
+    assert.deepEqual([step.launched[0]!.input["agent"], step.launched[0]!.input["model"]], ["codex", "gpt-5"]);
+    const bare = ctxFor("orch/started", false);
+    await jobStart.run({ prompt: "p", title: "t", model: "gpt-5" } as any, bare.ctx);
+    assert.equal(bare.launched[0]!.input["model"], undefined, "strut's own turn's model is params.model, never passed");
+    const named = ctxFor("orch/work/001-job_start", true);
+    named.ctx.acpAgent = "claude";
+    await assert.rejects(jobStart.run({ prompt: "p", title: "t", model: "opus" } as any, named.ctx), /model: a tool call names no model/);
+    assert.equal(named.launched.length, 0);
+  });
+
   it("a turn an APP launched starts its jobs in the app's namespace and continues only those", async () => {
     const app = { name: "canvas", version: "v3" };
     const start = ctxFor("orch/work/001-job_start", true);

@@ -727,23 +727,27 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(second.blocks, ["text"], "not on the next prompt: the agent's thread has it");
     assert.equal(second.started, "ok", "job_start took the earlier turn's file by name");
     assert.deepEqual(job.blocks, ["text", "image", "resource_link"], "the job got the file");
+    assert.equal(job.model, "default", "no model picked for the conversation: the job runs on the agent's own, as its turns do");
   });
 
-  it("a job the reply of an ACP conversation starts (`start`) runs on its agent too: the workflow's own job/start step passes the launch's", async () => {
-    const turn = await launch("orchestrator", { prompt: "REPLY START for it", session: "fay/chat-1", agent: agent("reply.jsonl") });
+  it("a job the reply of an ACP conversation starts (`start`) runs on its agent and the model picked for it too: the workflow's own job/start step passes the launch's", async () => {
+    const turn = await launch("orchestrator", { prompt: "REPLY START for it", session: "fay/chat-1", agent: agent("reply.jsonl"), model: "big" });
     assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
     const got = await until("the job's turn", async () => {
       const all = await sent("reply.jsonl");
       return all.length === 2 ? all : undefined;
     });
-    assert.ok(got.some((g) => /Look into it/.test(g.prompt)), "the job's turn went to the conversation's agent");
+    const job = got.find((g) => /Look into it/.test(g.prompt));
+    assert.ok(job, "the job's turn went to the conversation's agent");
     const out = turn.events.find((e) => e.type === "step.end" && e.stepType === "job/start")?.output;
     const started = (typeof out === "string" ? JSON.parse(out) : out) as { runId: string };
     const jobStart = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "run.start");
     assert.equal(jobStart?.input?.["agent"], agent("reply.jsonl"));
+    assert.equal(jobStart?.input?.["model"], "big", "launched on the model the person picked");
+    assert.equal(job.model, "big", "and the agent ran the job on it");
   });
 
-  it("a job an ACP conversation starts runs on its agent, and the job's end wakes the conversation on it, its line counting toward the wake's cap", async () => {
+  it("a job an ACP conversation starts runs on its agent and the model picked for it, and the job's end wakes the conversation on it, its line counting toward the wake's cap", async () => {
     const turn = await launch("orchestrator", { prompt: "START A JOB to look into it", session: "dave/chat-1", agent: agent("wake.jsonl"), model: "small" }, undefined, { wake: true });
     assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
     // The person's turn, the job's turn and the wake's, all on the one agent.
@@ -758,6 +762,8 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     const started = JSON.parse(String(turn.events.find((e) => e.type === "step.end" && e.stepType === "tool:job_start")?.output)) as { runId: string };
     const jobStart = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "run.start");
     assert.equal(jobStart?.input?.["agent"], agent("wake.jsonl"), "launched with the conversation's agent");
+    assert.equal(jobStart?.input?.["model"], "small", "on the model the person picked for it");
+    assert.equal(job.model, "small", "and the agent ran the job on it");
     assert.equal(jobStart?.input?.["mode"], undefined, "not its mode: a job edits");
     assert.match(two.prompt, /Fixed it\./, "the job's reply reached the conversation's agent");
     const turns = await until("the wake's line", async () => {

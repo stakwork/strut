@@ -46,7 +46,8 @@ import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
  *   (src/turn-doors.ts): they run in strut, as the run's person; those in
  *   `approve` record a proposal. With `session`, they may hand on the files
  *   strut's thread of that name carried in earlier turns, as strut's own
- *   agent's tools do. A job they start runs on this agent (`ctx.acpAgent`).
+ *   agent's tools do. A job they start runs on this agent (`ctx.acpAgent`),
+ *   on the turn's `model` (`ctx.acpModel`).
  * - `schema`: the reply's shape, as the `final_answer` tool; `object` is
  *   what the agent last called it with.
  * - `system`: the thread's system prompt. An agent that takes one
@@ -488,8 +489,12 @@ export default defineStep({
       const sessions = cfg.session ? (ctx.services as { sessions?: SessionsCapability } | undefined)?.sessions : undefined;
       const earlier = sessions ? threadAttachments(await sessions.turns(cfg.session!)) : [];
       if (granted.toolCtx && earlier.length) granted.toolCtx.attachments = [...(granted.toolCtx.attachments ?? []), ...earlier];
-      // A job this turn starts runs on this agent too (job/start).
-      if (granted.toolCtx) granted.toolCtx.acpAgent = cfg.agent;
+      // A job this turn starts runs on this agent too, on the model picked
+      // for the turn (job/start).
+      if (granted.toolCtx) {
+        granted.toolCtx.acpAgent = cfg.agent;
+        if (cfg.model) granted.toolCtx.acpModel = cfg.model;
+      }
       const tools: Record<string, any> = { ...granted.tools };
       if (cfg.schema != null) {
         const { tool, jsonSchema } = await import("ai");
