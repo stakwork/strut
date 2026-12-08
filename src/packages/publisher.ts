@@ -50,6 +50,11 @@ export const PUBLIC_CHANNEL = "public";
  *  package built here. */
 export const PUBLISHER_NAME = /^[a-z][a-z0-9-]{0,63}$/;
 
+/** What a member's push does here (plans/private-registry.md §2.1):
+ *  refused, held for an admin's review, or straight onto `main`. */
+export const MEMBERS_PUSH = ["off", "review", "on"] as const;
+export type MembersPush = (typeof MEMBERS_PUSH)[number];
+
 export interface PublisherInfo {
   /** The FLEET key, z-base-32: what a subscribing strut follows (§12.1). */
   key: string;
@@ -70,6 +75,9 @@ export interface PublisherInfo {
   /** The channels marked public: in the public catalog, sealed by the
    *  public key. Every other channel is in the fleet catalog alone. */
   publicChannels: string[];
+  /** What a member's push through a link does (`POST /packages/releases`,
+   *  src/packages/pushes.ts). Absent: `off`. */
+  membersPush?: MembersPush;
 }
 
 interface PublisherRecord extends Omit<PublisherInfo, "publicChannels"> {
@@ -87,6 +95,8 @@ export interface Publisher {
   ensure(): Promise<{ info: PublisherInfo; minted: boolean }>;
   /** Set the publisher's name (the key minted first when there is none). */
   setName(name: string): Promise<PublisherInfo>;
+  /** Set what a member's push does (the key minted first when there is none). */
+  setMembersPush(value: MembersPush): Promise<PublisherInfo>;
   /** The PUBLIC key, minted when there is none, marking no channel: what a
    *  server whose only public thing is its public view lists itself with
    *  (plans/public-view-listing.md §1). */
@@ -150,6 +160,15 @@ export function publisherStore(secrets: SecretStore, opts: { unsafe?: () => stri
       if (!PUBLISHER_NAME.test(name)) throw new Error(`publisher_name: ${JSON.stringify(name)} is not a publisher name ([a-z][a-z0-9-]*, at most 64 characters)`);
       const { record } = await ensure();
       const next: PublisherRecord = { ...record, name };
+      await secrets.set(KEY_NAME, JSON.stringify(next));
+      return info(next);
+    },
+    async setMembersPush(value) {
+      if (!MEMBERS_PUSH.includes(value)) throw new Error(`publisher_members_push: ${JSON.stringify(value)} is not one of ${MEMBERS_PUSH.join(", ")}`);
+      const { record } = await ensure();
+      const { membersPush: _was, ...rest } = record;
+      // Off is the default: kept as no value.
+      const next: PublisherRecord = value === "off" ? rest : { ...rest, membersPush: value };
       await secrets.set(KEY_NAME, JSON.stringify(next));
       return info(next);
     },
@@ -377,7 +396,7 @@ async function commit(deps: CatalogDeps, fleet: Draft, touched?: { channel: stri
  *  `public`). */
 export async function publishRelease(
   deps: CatalogDeps,
-  rel: { manifest: PackageManifest; digest: string; channel?: string; public?: boolean; tar?: CatalogRelease["tar"] },
+  rel: { manifest: PackageManifest; digest: string; channel?: string; public?: boolean; tar?: CatalogRelease["tar"]; yanked?: string },
 ): Promise<CatalogFile> {
   if (rel.channel !== undefined && !CHANNEL_NAME.test(rel.channel)) throw new Error(`catalog_channel: ${JSON.stringify(rel.channel)} is not a channel name ([a-z0-9][a-z0-9._-]*)`);
   if (rel.channel !== undefined) await markChannel(deps, rel.channel, rel.public);
@@ -393,6 +412,9 @@ export async function publishRelease(
       ...(rel.manifest.license ? { license: rel.manifest.license } : {}),
       ...(rel.manifest.requires ? { requires: rel.manifest.requires } : {}),
       ...(rel.tar ? { tar: rel.tar } : {}),
+      // A push waiting for review (src/packages/pushes.ts): listed, and held
+      // out of "newest release not yanked" until it is merged.
+      ...(rel.yanked ? { yanked: rel.yanked } : {}),
     };
     entry.releases.unshift(release);
   }
@@ -426,6 +448,23 @@ export async function moveChannel(
   if (Object.keys(channels).length) card.channels = channels;
   else delete card.channels;
   return commit(deps, card, move.digest === null ? undefined : { channel: move.channel, package: move.package });
+}
+
+/** Set or clear a release's `yanked` and, with `channel`, point that channel
+ *  at it, as one catalog: a reviewed push merged (`yanked: null`, `main`)
+ *  or declined (`yanked: "declined"`), src/packages/pushes.ts. */
+export async function markRelease(
+  deps: CatalogDeps,
+  mark: { package: string; digest: string; yanked: string | null; channel?: string },
+): Promise<CatalogFile> {
+  if (mark.channel !== undefined && !CHANNEL_NAME.test(mark.channel)) throw new Error(`catalog_channel: ${JSON.stringify(mark.channel)} is not a channel name ([a-z0-9][a-z0-9._-]*)`);
+  const card = await base(deps.catalogs);
+  const release = card.packages[mark.package]?.releases.find((r) => r.digest === mark.digest);
+  if (!release) throw new Error(`catalog_no_release: ${mark.package} has no release at ${mark.digest} in this strut server's catalog`);
+  if (mark.yanked === null) delete release.yanked;
+  else release.yanked = mark.yanked;
+  if (mark.channel !== undefined) card.channels = { ...(card.channels ?? {}), [mark.channel]: { ...(card.channels?.[mark.channel] ?? {}), [mark.package]: mark.digest } };
+  return commit(deps, card, mark.channel !== undefined ? { channel: mark.channel, package: mark.package } : undefined);
 }
 
 /** The channel's audience: `true` marks it public (private → public, the

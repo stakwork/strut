@@ -301,6 +301,151 @@ describe("a fleet fed by its central strut", () => {
   });
 });
 
+/**
+ * A desktop following its box THROUGH A PEER (plans/private-registry.md §1):
+ * the box publishes to `main` and mints nothing for the desktop but a
+ * person's token, as a link does; the desktop names the peer, and the
+ * subscription reads the box's catalog and archives with that token.
+ */
+describe("a desktop following its box through a peer", () => {
+  let root: string;
+  let box: Strut;
+  let desktop: Strut;
+  let boxWs: WorkspaceManager;
+  let desktopWs: WorkspaceManager;
+  let boxUrl: string;
+  /** ana's person token on the box (`POST /peers/tokens`): what her link gives the desktop. */
+  let anaToken: string;
+
+  const as = (actor: string) => ({ ...auth, "content-type": "application/json", "x-strut-actor": actor });
+  const onDesktop = (path: string, body: unknown, actor = "ana") => desktop.app.request(path, { method: "PUT", headers: as(actor), body: JSON.stringify(body) });
+  const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+  const publish = async (pkg: string, version: string, workflows: string[]) => {
+    const res = await box.app.request("/packages/publish", json({ package: pkg, version, workflows, channel: "main" }));
+    const out = (await res.json()) as { digest: string };
+    assert.equal(res.status, 201, JSON.stringify(out));
+    return out;
+  };
+  const state = async (id = "box"): Promise<SubscriptionInfo> => {
+    const res = await desktop.app.request("/packages/subscriptions", { headers: auth });
+    return ((await res.json()) as { subscriptions: SubscriptionInfo[] }).subscriptions.find((s) => s.id === id)!;
+  };
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-peer-sub-"));
+    boxWs = new WorkspaceManager(join(root, "box"));
+    desktopWs = new WorkspaceManager(join(root, "desktop"));
+    box = await boot(boxWs);
+    boxUrl = `http://127.0.0.1:${await box.listen(0, "127.0.0.1")}`;
+    desktop = await boot(desktopWs);
+    await boxWs.publishStep("acme/linear/fetch", STEP("one"));
+    await boxWs.publishWorkflow("acme/linear/sync", "v1", FLOW("acme/linear/sync"));
+    await boxWs.publishWorkflow("acme/notes/daily", "v1", LOG("acme/notes/daily", "notes"));
+    const minted = await box.app.request("/peers/tokens", json({ actor: "ana" }));
+    assert.equal(minted.status, 200, await minted.clone().text());
+    anaToken = ((await minted.json()) as { token: string }).token;
+  });
+  afterEach(async () => {
+    await desktop.close();
+    await box.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("follows one package with the person's own token, the key read off the box, wherever the box's record points", async () => {
+    const linear = await publish("acme/linear", "1.0.0", ["acme/linear/sync"]);
+    await publish("acme/notes", "1.0.0", ["acme/notes/daily"]);
+    const boxKey = ((await (await box.app.request("/publisher", { headers: auth })).json()) as { key: string }).key;
+    assert.equal((await fetch(`${boxUrl}/packages/catalog`)).status, 401, "the box's catalog is not open");
+
+    // ana's link: a record with no box token, and her own token for it.
+    assert.equal((await onDesktop("/peers/box", { baseUrl: boxUrl })).status, 200);
+    assert.equal((await onDesktop("/peers/box/people/ana", { token: anaToken })).status, 200);
+
+    const put = await onDesktop("/packages/subscriptions/box", { peer: "box", channel: "main", package: "acme/linear" });
+    assert.equal(put.status, 200, await put.clone().text());
+    const made = (await put.json()) as SubscriptionInfo;
+    assert.deepEqual([made.peer, made.key, made.package, made.actor], ["box", boxKey, "acme/linear", "ana"]);
+    assert.equal(made.url, undefined);
+    assert.equal(made.token, undefined, "no token of its own: the link's");
+
+    const first = await desktop.subscriptions.sync("box");
+    assert.notEqual(first.status, "error", first.error);
+    assert.equal((await desktop.run("acme/linear/sync", {})).output, "one");
+    assert.equal(await desktopWs.getWorkflowMetadata("acme/notes/daily"), null, "one package, not the whole channel");
+    let s = await state();
+    assert.deepEqual(s.applied?.packages, [{ package: "acme/linear", version: "1.0.0", digest: linear.digest }]);
+    assert.deepEqual(s.warnings, []);
+
+    // A release on the box reaches the desktop at its next sync (the box cannot ping it).
+    await boxWs.publishStep("acme/linear/fetch", STEP("two"));
+    await publish("acme/linear", "1.1.0", ["acme/linear/sync"]);
+    assert.equal((await desktop.subscriptions.sync("box")).status, "applied");
+    assert.equal((await desktop.run("acme/linear/sync", {})).output, "two");
+
+    // The box moves (here: another address in front of it). The record
+    // changes; the subscription does not, and ana's token goes along.
+    const seen: string[] = [];
+    const front: Server = createServer((req, res) => {
+      seen.push(`${req.url!.split("?")[0]} ${req.headers.authorization === `Bearer ${anaToken}` ? "ana" : "other"}`);
+      const headers: Record<string, string> = {};
+      for (const h of ["authorization", "if-none-match"]) if (typeof req.headers[h] === "string") headers[h] = req.headers[h] as string;
+      void fetch(`${boxUrl}${req.url}`, { headers }).then(async (r) => {
+        res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/octet-stream", ...(r.headers.get("etag") ? { etag: r.headers.get("etag")! } : {}) });
+        res.end(Buffer.from(await r.arrayBuffer()));
+      });
+    });
+    await new Promise<void>((r) => front.listen(0, "127.0.0.1", r));
+    try {
+      assert.equal((await onDesktop("/peers/box", { baseUrl: `http://127.0.0.1:${(front.address() as AddressInfo).port}` })).status, 200);
+      await boxWs.publishStep("acme/linear/fetch", STEP("three"));
+      const v3 = await publish("acme/linear", "1.2.0", ["acme/linear/sync"]);
+      const moved = await desktop.subscriptions.sync("box");
+      assert.equal(moved.status, "applied", moved.error);
+      assert.equal((await desktop.run("acme/linear/sync", {})).output, "three");
+      assert.deepEqual(seen, ["/packages/catalog ana", "/packages/acme/linear/archive ana"]);
+      s = await state();
+      assert.equal(s.applied?.packages[0]?.digest, v3.digest);
+    } finally {
+      await new Promise<void>((r) => front.close(() => r()));
+    }
+  });
+
+  it("takes the box's link for a person with none, is not there with neither, and refuses another key", async () => {
+    await publish("acme/linear", "1.0.0", ["acme/linear/sync"]);
+
+    // A record no token reaches the box with: there is no box for bo.
+    assert.equal((await onDesktop("/peers/box", { baseUrl: boxUrl })).status, 200);
+    const none = await onDesktop("/packages/subscriptions/box", { peer: "box", channel: "main" }, "bo");
+    assert.equal(none.status, 404);
+    assert.match(await errorOf(none), /^peer_unknown: /);
+
+    // The box's link (a token the box minted for its owner) serves bo, who has no link of their own.
+    const owner = (await (await box.app.request("/peers/tokens", json({ actor: "owner" }))).json()) as { token: string };
+    assert.equal((await onDesktop("/peers/box", { baseUrl: boxUrl, token: owner.token })).status, 200);
+    const put = await onDesktop("/packages/subscriptions/box", { peer: "box", channel: "main" }, "bo");
+    assert.equal(put.status, 200, await put.clone().text());
+    const out = await desktop.subscriptions.sync("box");
+    assert.notEqual(out.status, "error", out.error);
+    assert.equal((await desktop.run("acme/linear/sync", {})).output, "one");
+
+    // A key the box does not hold is refused at the PUT, and the record stays as it was.
+    const wrong = await onDesktop("/packages/subscriptions/box", { peer: "box", key: "y".repeat(52) });
+    assert.equal(wrong.status, 400);
+    assert.match(await errorOf(wrong), /^subscription_invalid: the peer box's publisher key is \S+, not y+$/);
+    assert.equal((await state()).actor, "bo");
+
+    // A peer takes no url or token beside it.
+    const both = await onDesktop("/packages/subscriptions/box", { peer: "box", url: boxUrl });
+    assert.equal(both.status, 400);
+    assert.match(await errorOf(both), /^subscription_invalid: a subscription through a peer is /);
+
+    // A package the channel does not hold: said, and nothing installed for it.
+    assert.equal((await onDesktop("/packages/subscriptions/other", { peer: "box", channel: "main", package: "acme/nothing" }, "bo")).status, 200);
+    await desktop.subscriptions.sync("other");
+    assert.deepEqual((await state("other")).warnings, ["the channel main holds no acme/nothing"]);
+  });
+});
+
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"];
 const git = (cwd: string, ...args: string[]): string => {
   const r = spawnSync("git", [...GIT_ID, ...args], { cwd, encoding: "utf8" });
