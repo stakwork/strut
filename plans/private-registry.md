@@ -372,9 +372,11 @@ lock does not bring a set-aside edit back.
 4. **Telling a person at once that an edit was set aside.** Today they see
    it on the package, hear it from Jamie at their next turn, and read it on
    the next push's card. Should Jamie say it the moment it happens?
-5. **Where the lock's icon is drawn.** No screen on the desktop draws
-   packages yet. Until one does, the lock is `package/lock` through Jamie,
-   and the route.
+5. **Where a desktop host draws the lock.** strut's own Packages tab
+   draws it (Publish → Store → Installed here: a team's package's rows,
+   with one icon at the end of an edit's). Peel has no screen that lists
+   packages; one that does reads `GET /packages` and calls the lock's
+   route. Jamie has `package/lock`.
 
 ## Steps
 

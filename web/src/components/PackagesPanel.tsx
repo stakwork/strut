@@ -7,7 +7,7 @@ import { errorMessage } from "../helpers";
 import { PACKAGE_SEGMENT, byNamespace, comesAlong, installProgressText, isHostsStamp, isInstalledName, nextVersion, packageLabel, pickerGroups, picksFromRelease } from "../package-release";
 import { canWords, indexIdOf, type InstallLink } from "../store-links";
 import { ConfirmButton } from "./ConfirmButton";
-import { ChevronRightIcon, CloseIcon, FileIcon } from "../icons";
+import { ChevronRightIcon, CloseIcon, FileIcon, LockIcon, UnlockIcon } from "../icons";
 import { ListingLines } from "./ListingLines";
 import { CopyButton } from "./CopyButton";
 import { CreateRepo, MoveToRepo, PackageRepos } from "./PackageRepos";
@@ -1096,11 +1096,14 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
               <div class="auto-card" key={p.package}>
                 <div class="auto-card-head">
                   <span class="package-name">{p.package} {p.version && <span class="package-version">{p.version}</span>}</span>
-                  {p.door && (
-                    <span class="badge" title={p.door === "distro" ? "A subscription installed it: only the distro updates or removes it" : p.door === "repo" ? "Opened here as a git repo: Commit and Pull, under Repos" : "A person installed it"}>
-                      {p.door}
-                    </span>
-                  )}
+                  <span class="package-badges">
+                    {p.team && <span class="badge badge-accent" title={`Shared with @${p.team.peer}`}>team</span>}
+                    {p.door && (
+                      <span class="badge" title={p.door === "distro" ? "A subscription installed it: only the distro updates or removes it" : p.door === "repo" ? "Opened here as a git repo: Commit and Pull, under Repos" : "A person installed it"}>
+                        {p.door}
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <div class="auto-meta">
                   {p.source && <span class="package-url">{p.source.ref}</span>}
@@ -1108,22 +1111,80 @@ export function PackagesPanel(props: { part: "share" | "get"; install?: InstallL
                   {p.secrets?.length ? <span>reads {p.secrets.join(", ")}</span> : null}
                 </div>
                 {installedEarnings?.get(p.package) && <EarningsLine label="Sold here" row={installedEarnings.get(p.package)} />}
-                <ul class="package-items">
-                  {p.items.map((it) => (
-                    <li key={`${it.kind}:${it.name}`}>
-                      <span class="package-item-kind">{it.helper ? "helper" : it.kind}</span>
-                      <span class="package-item-name">{it.name}</span>
-                      {it.active && <span class="auto-meta">{it.active}</span>}
-                      {it.modified && <span class="badge badge-warning" title={`Edited here: installed ${it.installed ?? "?"}, active ${it.active ?? "?"}`}>edited here</span>}
-                    </li>
-                  ))}
-                </ul>
+                <InstalledItems pkg={p} onChanged={() => api.listInstalledPackages().then(setInstalled, failed("installed"))} />
                 {p.door === "install" && p.digest && <MoveToRepo pkg={p} onMoved={() => api.listInstalledPackages().then(setInstalled, failed("installed"))} />}
               </div>
             ))}
           </div>}
         </>
       )}
+    </>
+  );
+}
+
+/** An installed package's items. A team's package (`pkg.team`) also says
+ *  what was made here and what the team's change set aside, and an edit of
+ *  it has a lock: locked, it stays when the team changes the item. */
+function InstalledItems(props: { pkg: api.InstalledPackage; onChanged: () => void }) {
+  const p = props.pkg;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const changes = new Map((p.changes ?? []).map((c) => [`${c.kind}:${c.name}`, c]));
+  const lock = async (key: string, item: { kind: string; name: string }, locked: boolean) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await api.lockPackageItem(p.package, item, locked);
+      props.onChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <>
+      <ul class="package-items">
+        {p.items.map((it) => {
+          const key = `${it.kind}:${it.name}`;
+          const c = changes.get(key);
+          return (
+            <li key={key}>
+              <span class="package-item-kind">{it.helper ? "helper" : it.kind}</span>
+              <span class="package-item-name">{it.name}</span>
+              {it.active && <span class="auto-meta">{it.active}</span>}
+              {(it.modified || c?.change === "edited") && (
+                <span class="badge badge-warning" title={it.active ? `Edited here: installed ${it.installed ?? "?"}, active ${it.active}` : "Edited here"}>edited here</span>
+              )}
+              {c?.replaces && <span class="badge badge-danger" title="The team changed this since your edit. Sharing yours replaces theirs.">replaces the team's</span>}
+              {c?.change === "set-aside" && (
+                <span class="badge" title={c.version ? `The team changed this. Your edit is version ${c.version} in its history.` : "The team changed this. Your edit is in the history."}>yours set aside</span>
+              )}
+              {c?.change === "edited" && (
+                <button
+                  type="button"
+                  class={`package-item-lock${c.locked ? " is-locked" : ""}`}
+                  aria-label={c.locked ? "Unlock" : "Lock"}
+                  aria-pressed={!!c.locked}
+                  title={c.locked ? "My edit stays when the team changes this" : "Keep my edit when the team changes this"}
+                  disabled={busy === key}
+                  onClick={() => lock(key, { kind: it.kind, name: it.name }, !c.locked)}
+                >
+                  {c.locked ? <LockIcon size={12} /> : <UnlockIcon size={12} />}
+                </button>
+              )}
+            </li>
+          );
+        })}
+        {(p.changes ?? []).filter((c) => c.change === "new").map((c) => (
+          <li key={`${c.kind}:${c.name}`}>
+            <span class="package-item-kind">{c.kind}</span>
+            <span class="package-item-name">{c.name}</span>
+            <span class="badge badge-accent" title="Made here. The team does not have it yet.">new here</span>
+          </li>
+        ))}
+      </ul>
+      {error && <div class="auto-error">{error}</div>}
     </>
   );
 }
