@@ -656,7 +656,8 @@ export interface StrutOptions<TServices = unknown> {
    *  icon), because the host links Peel in its own settings through the
    *  `/people/accounts` routes (plans/people-and-hosts.md §2.1). `account/links`
    *  answers it as `jamieConnect`. From `STRUT_HOST_CONFIG`'s top-level
-   *  `"jamieConnect": false`. Absent: Jamie offers Connect. */
+   *  `"jamieConnect": false`; `STRUT_JAMIE_CONNECT=0` turns it off too.
+   *  Absent: Jamie offers Connect. */
   jamieConnect?: false;
   /** `strut/knowledge` (`src/apps/knowledge-seed.ts`, plans/knowledge-app.md):
    *  the organisation's Concept tree and graph, as a first-party app, seeded
@@ -1765,6 +1766,10 @@ export async function createStrut<TServices = unknown>(
   const localAgents = opts.localAgents ?? bootEnv()["STRUT_LOCAL_AGENTS"] === "1";
   // One person's strut: nobody else to share a conversation with.
   const solo = opts.solo ?? bootEnv()["STRUT_SOLO"] === "1";
+  // Jamie's Connect (linking Peel): off when the host links it in its own
+  // settings (`jamieConnect: false`), or where Peel cannot reach this strut
+  // to link (`STRUT_JAMIE_CONNECT=0`: the desktop's default, on loopback).
+  const jamieConnect = opts.jamieConnect !== false && bootEnv()["STRUT_JAMIE_CONNECT"] !== "0";
   /** Who ran one of a job's runs, and where its end went: its `run.start`
    *  — the conversation its end woke (`startedBy.session`, else the
    *  launch's `conversation`), its actor and principal, its `params.model`.
@@ -1947,7 +1952,7 @@ export async function createStrut<TServices = unknown>(
     // alone. A challenge names strut's address, so the app door hands each
     // request one bound to where it reached strut (`requestServices`); this
     // one has only `STRUT_PUBLIC_URL`.
-    accounts: accountsCapability(people, opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, ""), host: hostOfRequest({ url: opts.publicUrl }) } : undefined, { jamieConnect: opts.jamieConnect !== false }),
+    accounts: accountsCapability(people, opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, ""), host: hostOfRequest({ url: opts.publicUrl }) } : undefined, { jamieConnect }),
     // Posts in linked places (`place/*`, plans/place-posts.md): the places
     // here, and a post handed to its place's host on the hook it named
     // (`PUT /hosts/me`), as the run's person. `place/post` runs only as a
@@ -3645,7 +3650,7 @@ export async function createStrut<TServices = unknown>(
   /** The `accounts` capability for this request: a challenge names strut's
    *  address as the request reached it (`STRUT_PUBLIC_URL`, else its origin),
    *  for Peel to post to. The app door's bag carries the same. */
-  const requestAccounts = (c: Context) => accountsCapability(people, { base: baseOfRequest(c), host: boxHost(c) }, { jamieConnect: opts.jamieConnect !== false });
+  const requestAccounts = (c: Context) => accountsCapability(people, { base: baseOfRequest(c), host: boxHost(c) }, { jamieConnect });
   /** The person a `/people/accounts` route answers for, or the refusal. */
   const accountsActor = async (c: Context): Promise<string | Response> => {
     if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: a person's linked accounts are a host's call with the key, or an admin's own" }, 403);

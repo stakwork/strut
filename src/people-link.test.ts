@@ -350,3 +350,26 @@ describe("POST /people/accounts/challenge with nothing to sign it", () => {
     }
   });
 });
+
+describe("Jamie's Connect with STRUT_JAMIE_CONNECT=0", () => {
+  it("is off: account/links answers jamieConnect: false (the desktop's default)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-people-accounts-noconnect-"));
+    const restoreEnv = setEnv({ STRUT_API_KEY: undefined, STRUT_SECRET_KEY: undefined, STRUT_PUBLIC_URL: undefined, STRUT_JAMIE_CONNECT: "0" });
+    const strut = await createStrut({
+      workspace: new WorkspaceManager(join(dir, "ws")),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      scheduler: false,
+      autoResume: false,
+      views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
+      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+    });
+    try {
+      assert.equal((strut.services as { accounts: { jamieConnect: boolean } }).accounts.jamieConnect, false);
+    } finally {
+      await strut.close?.().catch(() => {});
+      restoreEnv();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

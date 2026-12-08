@@ -60,6 +60,8 @@ STRUT_STT_PARTIAL_MODEL, STRUT_GIT_LOCAL (1, this machine's own git
 credentials for a run with no token for the host; 0 turns it off),
 STRUT_LOCAL_AGENTS (1, the coding agents installed here are offered; 0 hides them),
 STRUT_SOLO (1, one person's strut: Jamie offers no Share and no Everyone; 0 shows them),
+STRUT_JAMIE_CONNECT (0, Jamie offers no Connect: Peel cannot reach a strut on
+loopback to link; unset it to show Connect),
 ESBUILD_BINARY_PATH (native/esbuild when the package carries it),
 ANTHROPIC_API_KEY.
 
@@ -119,6 +121,8 @@ dflt("STRUT_GIT_LOCAL", "1");
 dflt("STRUT_LOCAL_AGENTS", "1");
 // One person's strut: Jamie offers no sharing and no Everyone.
 dflt("STRUT_SOLO", "1");
+// No Connect (linking Peel) in Jamie: Peel cannot reach a strut on loopback.
+dflt("STRUT_JAMIE_CONNECT", "0");
 dflt("STRUT_PORT", "0");
 dflt("STRUT_WORKSPACE", join(appSupport, "strut", "workspace"));
 dflt("STRUT_CACHE_DIR", cacheRoot); // models land at <cacheRoot>/strut/models
