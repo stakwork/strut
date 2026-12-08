@@ -137,8 +137,42 @@ describe("createInvites (§5.8)", () => {
     for (const type of ["pets", "court-work"]) {
       const made = await invites.create({ base: BASE, type });
       assert.equal(made.type, type);
+      assert.deepEqual(made.types, [type]);
       assert.deepEqual(opened(made.link!, BASE), { invite: { code: made.code, app: TASKS_APP, types: [type] }, type });
     }
+  });
+
+  it("an invite for multiple kinds of work: token gives all of them, Tasks opens the dashboard (no single type=), deduplicates, and stays backwards compatible with single/empty types", async () => {
+    const { payer, asked } = invitePayer();
+    const notes = memoryInviteNotes();
+    const invites = createInvites({ ...deps(), payer: async () => payer, notes });
+
+    const multi = await invites.create({ base: BASE, types: ["pets", "court-work", "pets"] });
+    assert.equal(multi.type, undefined, "no single type when several are selected");
+    assert.deepEqual(multi.types, ["pets", "court-work"]);
+    assert.deepEqual(opened(multi.link!, BASE), { invite: { code: multi.code, app: TASKS_APP, types: ["pets", "court-work"] }, type: null });
+
+    const one = await invites.create({ base: BASE, types: ["court-work"] });
+    assert.equal(one.type, "court-work");
+    assert.deepEqual(one.types, ["court-work"]);
+    assert.deepEqual(opened(one.link!, BASE), { invite: { code: one.code, app: TASKS_APP, types: ["court-work"] }, type: "court-work" });
+
+    const empty = await invites.create({ base: BASE, types: [] });
+    assert.equal(empty.type, undefined);
+    assert.equal(empty.types, undefined);
+    assert.deepEqual(opened(empty.link!, BASE), { invite: { code: empty.code, app: TASKS_APP, types: [] }, type: null });
+
+    const listed = (await invites.list({ base: BASE })).invites;
+    assert.deepEqual(listed.find((i) => i.code === multi.code)?.types, ["pets", "court-work"]);
+    assert.equal(listed.find((i) => i.code === multi.code)?.type, undefined);
+    assert.equal(listed.find((i) => i.code === multi.code)?.link, multi.link);
+
+    const beforeBad = asked.length;
+    await assert.rejects(invites.create({ base: BASE, type: "pets", types: ["court-work"] }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, types: [""] }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, types: ["pets", "nope"] }), (err) => refused("bad_request", 400)(err) && /no task type nope/.test(String(err)));
+    await assert.rejects(invites.create({ base: BASE, types: ["pets", "drafts"] }), (err) => refused("not_online", 409)(err) && /drafts is answered in drafts/.test(String(err)));
+    assert.equal(asked.length, beforeBad, "nothing refused reached the wallet");
   });
 
   it("Tasks offline, no such type, the type's app offline — each refused before the wallet is asked", async () => {
@@ -437,6 +471,33 @@ describe("worker invites on a server (§5.8)", () => {
     const old = inviteToken(`${GRANT_LINK_PREFIX}0123456789abcdef01`, "court", Date.now() + 86_400_000)!;
     const sam = await worker.me("sam", { app: "court", invite: old });
     assert.deepEqual(sam.types.map((t) => t.name).sort(), ["court-other", "court-work"], "every invite-only type of its app, as then");
+
+    // Multi-type invite via POST /tasks/invites and staff/invite: grants all named invite-only types to the first worker and nobody after.
+    const multiRes = await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: ["court-work", "court-other"] }) });
+    assert.equal(multiRes.status, 200);
+    const multi = (await multiRes.json()) as { code: string; link: string; type?: string; types?: string[] };
+    assert.equal(multi.type, undefined);
+    assert.deepEqual(multi.types, ["court-work", "court-other"]);
+    const listedMulti = ((await (await req("/tasks/invites", { headers: keyed })).json()) as { invites: Array<{ code: string; type?: string; types?: string[] }> }).invites.find((i) => i.code === multi.code);
+    assert.equal(listedMulti?.type, undefined);
+    assert.deepEqual(listedMulti?.types, ["court-work", "court-other"]);
+    const tina = await tasksMe("tina", tokenOf(multi.link));
+    assert.deepEqual(tina.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
+    const uma = await tasksMe("uma", tokenOf(multi.link));
+    assert.deepEqual(uma.types.filter((t) => t.app === "court"), [], "one person per multi-type invite");
+
+    // staff/invite step with types
+    const ctx = staffCtx();
+    const stepMulti = (await inviteStep.run({ types: ["court-work", "court-other"] }, ctx as never)) as { code: string; link: string; type?: string; types?: string[]; qrSvg: string };
+    assert.equal(stepMulti.type, undefined);
+    assert.deepEqual(stepMulti.types, ["court-work", "court-other"]);
+    assert.match(stepMulti.qrSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" /);
+    assert.deepEqual(opened(stepMulti.link, "http://strut.test"), { invite: { code: stepMulti.code, app: TASKS_APP, types: ["court-work", "court-other"] }, type: null });
+
+    // Route rejects passing both type and types, or malformed types.
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "court-work", types: ["court-other"] }) })).status, 400);
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: [""] }) })).status, 400);
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: "court-work" }) })).status, 400);
   });
 
   it("POST /tasks/online refuses where there is no Tasks to put online", async () => {

@@ -64,10 +64,12 @@ export function invitedAppUrl(base: string, code: string, o: { createdAt?: strin
 /** A short link's code: 8 random bytes in base64url (11 characters), so unguessable. */
 const SHORT_CODE = /^[A-Za-z0-9_-]{8,32}$/;
 
-/** What strut keeps of an invite (the daemon keeps the rest): the kind of
+/** What strut keeps of an invite (the daemon keeps the rest): the kind(s) of
  *  work it is for, none for open work alone. */
 export interface InviteNote {
   type?: string;
+  /** The kinds of work it is for (one or more); takes precedence over legacy `type`. */
+  types?: string[];
   /** The admin who made it (an actor); invites made before this have none. */
   by?: string;
   /** A free label staff gave it (a batch name, "Class A"): invites sharing one are listed together. */
@@ -76,6 +78,16 @@ export interface InviteNote {
   short?: string;
   /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
   lang?: JoinLang;
+}
+
+/** The task types an invite note names: `undefined` when there is no note
+ *  (legacy invite before notes: all invite-only types of the app), `[]` when
+ *  open work alone, or the ordered list of type names. */
+function noteTypes(note: InviteNote | undefined): string[] | undefined {
+  if (!note) return undefined;
+  if (Array.isArray(note.types) && note.types.length > 0) return note.types;
+  if (note.type) return [note.type];
+  return [];
 }
 
 /** The invites' notes, by code. */
@@ -167,8 +179,10 @@ export interface InviteView {
   sats: number;
   status: InviteStatus;
   createdAt?: string;
-  /** The kind of work it opens (and gives, when invite-only); none: open work. */
+  /** The single kind of work it opens when there is one; kept for backwards compatibility. */
   type?: string;
+  /** The kinds of work it is for (and gives, when invite-only); absent when open work alone. */
+  types?: string[];
   /** When its link stops working: createdAt + INVITE_TOKEN_DAYS. */
   expiresAt?: string;
   /** Who made it (an actor), when known. */
@@ -217,8 +231,8 @@ export type ShortInviteResolution =
   | { status: "expired" };
 
 export interface Invites {
-  /** A new invite, its link opening Tasks on `type` when given. */
-  create(o: { sats?: number; type?: string; label?: string; lang?: JoinLang; base: string; by?: string }): Promise<InviteView>;
+  /** A new invite, its link opening Tasks on `type` (when a single type) and granting all invite-only types in `types`/`type`. */
+  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string }): Promise<InviteView>;
   /** Every invite the daemon keeps, newest first. */
   list(o: { base: string }): Promise<InvitesList>;
   cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
@@ -256,10 +270,12 @@ function fromWallet(err: unknown): never {
 export function createInvites(deps: InvitesDeps): Invites {
   const notes = deps.notes ?? memoryInviteNotes();
   const view = (inv: WalletInvite, base: string, online: boolean, note: InviteNote | undefined): InviteView => {
+    const types = noteTypes(note);
+    const singleType = types && types.length === 1 ? types[0] : undefined;
     // Tasks offline, no link: one that opened nothing after the sign-up would mislead.
     const link =
       inv.link && online
-        ? joinLink(base, inv.link, invitedAppUrl(base, inv.code, { createdAt: inv.createdAt, type: note?.type, types: note ? (note.type ? [note.type] : []) : undefined }))
+        ? joinLink(base, inv.link, invitedAppUrl(base, inv.code, { createdAt: inv.createdAt, type: singleType, types }))
         : undefined;
     return {
       code: inv.code,
@@ -267,7 +283,8 @@ export function createInvites(deps: InvitesDeps): Invites {
       sats: inv.sats,
       status: inv.status,
       ...(inv.createdAt ? { createdAt: inv.createdAt } : {}),
-      ...(note?.type ? { type: note.type } : {}),
+      ...(singleType ? { type: singleType } : {}),
+      ...(types && types.length > 0 ? { types } : {}),
       ...(Number.isFinite(Date.parse(inv.createdAt ?? "")) ? { expiresAt: new Date(Date.parse(inv.createdAt as string) + INVITE_TOKEN_DAYS * 86_400_000).toISOString() } : {}),
       ...(note?.by ? { by: note.by } : {}),
       ...(note?.label ? { label: note.label } : {}),
@@ -296,15 +313,37 @@ export function createInvites(deps: InvitesDeps): Invites {
       if (!apps.includes(TASKS_APP)) {
         throw new InviteError("no_worker_app", `the Tasks page (${TASKS_APP}) is not in the public view: put it online first, so the link has somewhere to open`);
       }
-      if (o.type !== undefined) {
-        const app = await deps.typeApp(o.type);
-        if (!app) throw new InviteError("bad_request", `no task type ${o.type}`);
-        if (!apps.includes(app)) throw new InviteError("not_online", `${o.type} is answered in ${app}, which is not in the public view: put it online first`);
+      if (o.type !== undefined && o.types !== undefined) {
+        throw new InviteError("bad_request", "pass type or types, not both");
+      }
+      let requestedTypes: string[] = [];
+      if (o.types !== undefined) {
+        if (!Array.isArray(o.types) || !o.types.every((t) => typeof t === "string" && t.length > 0)) {
+          throw new InviteError("bad_request", "types is a list of task type names");
+        }
+        requestedTypes = [...new Set(o.types)];
+      } else if (o.type !== undefined) {
+        if (typeof o.type !== "string" || !o.type) {
+          throw new InviteError("bad_request", "type is a task type's name");
+        }
+        requestedTypes = [o.type];
+      }
+      for (const t of requestedTypes) {
+        const app = await deps.typeApp(t);
+        if (!app) throw new InviteError("bad_request", `no task type ${t}`);
+        if (!apps.includes(app)) throw new InviteError("not_online", `${t} is answered in ${app}, which is not in the public view: put it online first`);
       }
       // Before anything is paid: the wallet that can.
       const payer = await payerOf();
       const inv = await payer.invite({ sats }).catch(fromWallet);
-      const note: InviteNote = { ...(o.type ? { type: o.type } : {}), ...(o.by ? { by: o.by } : {}), ...(o.label ? { label: o.label } : {}), ...(o.lang ? { lang: o.lang } : {}), short: randomBytes(8).toString("base64url") };
+      const note: InviteNote = {
+        ...(requestedTypes.length === 1 ? { type: requestedTypes[0] } : {}),
+        ...(requestedTypes.length > 0 ? { types: requestedTypes } : {}),
+        ...(o.by ? { by: o.by } : {}),
+        ...(o.label ? { label: o.label } : {}),
+        ...(o.lang ? { lang: o.lang } : {}),
+        short: randomBytes(8).toString("base64url"),
+      };
       await notes.set(inv.code, note);
       return view(inv, o.base, true, note);
     },

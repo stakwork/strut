@@ -106,15 +106,15 @@
  * through the payer (the daemon pays the mixer for an invite), opening
  * TASKS (`strut/tasks`), the server's one work page.
  *
- * - `POST /tasks/invites { sats?, type?, label?, lang? }` → `{ code, link, sats, status,
- *   type? }`: `link` is `https://<public view>/public/join#<the invite>&a=<
- *   Tasks' URL>`, which opens `type` when given (and gives it, when it is
- *   invite-only); `sats` the worker's starting balance (the payout
+ * - `POST /tasks/invites { sats?, type?, types?, label?, lang? }` → `{ code, link, sats, status,
+ *   type?, types? }`: `link` is `https://<public view>/public/join#<the invite>&a=<
+ *   Tasks' URL>`, which opens `type` when a single kind of work is given and
+ *   grants every invite-only type in `types` (or `type`); `sats` the worker's starting balance (the payout
  *   settings' `inviteSats` when left out). Tasks not in the public view:
- *   `409 no_worker_app`; the app that draws `type` not in it: `409
+ *   `409 no_worker_app`; any app that draws a requested type not in it: `409
  *   not_online`; no such type: `400`
  * - `GET /tasks/invites` → `{ invites, sats, why? }`: the daemon's invites
- *   newest first, each with the link it was sent with and its `type`;
+ *   newest first, each with the link it was sent with and its `type`/`types`;
  *   `why` says the server cannot invite (`no_pay_credential`, `no_invites`)
  * - `POST /tasks/invites/:code/cancel` → `{ code, status }`
  * - `POST /tasks/online` → `{ app, public: true }`: puts Tasks in the public
@@ -339,17 +339,31 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.post("/tasks/invites", (c) =>
     inviteAnswer(c, async (i, base) => {
       const b = await body(c);
-      const extra = Object.keys(b).filter((k) => k !== "sats" && k !== "type" && k !== "label" && k !== "lang");
-      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, label and lang; not ${extra.join(", ")}`);
+      const extra = Object.keys(b).filter((k) => k !== "sats" && k !== "type" && k !== "types" && k !== "label" && k !== "lang");
+      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, types, label and lang; not ${extra.join(", ")}`);
       if (b["sats"] !== undefined && typeof b["sats"] !== "number") throw new TaskError("bad_request", "sats is a whole number of sats");
+      if (b["type"] !== undefined && b["types"] !== undefined) throw new TaskError("bad_request", "pass type or types, not both");
       if (b["type"] !== undefined && (typeof b["type"] !== "string" || !b["type"])) throw new TaskError("bad_request", "type is a task type's name");
+      if (b["types"] !== undefined && (!Array.isArray(b["types"]) || !b["types"].every((t) => typeof t === "string" && t.length > 0))) {
+        throw new TaskError("bad_request", "types is a list of task type names");
+      }
       if (b["label"] !== undefined && (typeof b["label"] !== "string" || b["label"].length > 80)) throw new TaskError("bad_request", "label is a text of at most 80 characters");
       if (b["lang"] !== undefined && (typeof b["lang"] !== "string" || !(JOIN_LANGS as readonly string[]).includes(b["lang"]))) {
         throw new TaskError("bad_request", `lang must be one of ${JOIN_LANGS.join(", ")}`);
       }
       const label = typeof b["label"] === "string" ? b["label"].trim() : "";
       const maker = (await by(c)).by;
-      return { ...(await i.create({ base, ...(label ? { label } : {}), ...(maker ? { by: maker } : {}), ...(b["sats"] !== undefined ? { sats: b["sats"] as number } : {}), ...(b["type"] ? { type: b["type"] as string } : {}), ...(b["lang"] ? { lang: b["lang"] as JoinLang } : {}) })) };
+      return {
+        ...(await i.create({
+          base,
+          ...(label ? { label } : {}),
+          ...(maker ? { by: maker } : {}),
+          ...(b["sats"] !== undefined ? { sats: b["sats"] as number } : {}),
+          ...(b["type"] ? { type: b["type"] as string } : {}),
+          ...(b["types"] !== undefined ? { types: b["types"] as string[] } : {}),
+          ...(b["lang"] ? { lang: b["lang"] as JoinLang } : {}),
+        })),
+      };
     }),
   );
 

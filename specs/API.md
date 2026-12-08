@@ -3351,7 +3351,7 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/test-file { id, path, base64 }` | `PUT /tasks/tests/:id/files/<path>` (the bytes) | `{ test }` |
 | `staff/test-from-task { task, expected?, grade? }` | `POST /tasks/:id/test` | `{ test }` |
 | `staff/retire-test { id }` | `DELETE /tasks/tests/:id` | `{ test }` |
-| `staff/invite { sats?, type? }` | `POST /tasks/invites` | `{ code, link, sats, status, type?, qrSvg }` — `qrSvg` the link as a QR code (an SVG), the step's own, as staff/types' share |
+| `staff/invite { sats?, type?, types?, label?, lang? }` | `POST /tasks/invites` | `{ code, link, shortLink?, sats, status, type?, types?, qrSvg }` — `qrSvg` the link as a QR code (an SVG), the step's own, as staff/types' share |
 | `staff/invites {}` | `GET /tasks/invites` | `{ invites, sats, why? }` |
 | `staff/cancel-invite { code }` | `POST /tasks/invites/:code/cancel` | `{ code, status }` |
 | `staff/tasks-online {}` | `POST /tasks/online` | `{ app, public: true }` |
@@ -7540,8 +7540,8 @@ Full scope, beside the rest; the Workers app reaches them through
 
 | Route | Answers |
 | --- | --- |
-| `POST /tasks/invites { sats?, type? }` | `{ code, link, sats, status, type? }`: `sats` the worker's starting balance, the payout settings' `inviteSats` when left out (1 to 100,000); `type` the kind of work it is for (left out: open work alone). Tasks not in the public view is `409 no_worker_app`; the app that draws `type` not in it, `409 not_online`; no such type, `400`. Each refusal comes before the wallet is asked. `status` is the daemon's: `sending` until the mixer has it, then `ready` |
-| `GET /tasks/invites` | `{ invites: [{ code, link?, sats, status, createdAt?, type?, expiresAt?, by?, takenBy? }], sats, why? }`: the daemon's invites, newest first, each `link` the one it was sent with (none while Tasks is not in the public view) and `type` its work; one that made a grant is `used` with `takenBy` (the worker), whatever the daemon says, since an account Peel already had never makes the daemon say `used`; `sats` the default; `why` — `no_pay_credential` or `no_invites` — when this server cannot invite, with no invites |
+| `POST /tasks/invites { sats?, type?, types?, label?, lang? }` | `{ code, link, shortLink?, sats, status, type?, types? }`: `sats` the worker's starting balance, the payout settings' `inviteSats` when left out (1 to 100,000); `type` or `types` the kind(s) of work it is for (left out or empty: open work alone; passing both is `400`). Tasks not in the public view is `409 no_worker_app`; any app that draws a requested type not in it, `409 not_online`; no such type, `400`. Each refusal comes before the wallet is asked. `status` is the daemon's: `sending` until the mixer has it, then `ready` |
+| `GET /tasks/invites` | `{ invites: [{ code, link?, shortLink?, sats, status, createdAt?, type?, types?, expiresAt?, by?, label?, lang?, takenBy? }], sats, why? }`: the daemon's invites, newest first, each `link` the one it was sent with (none while Tasks is not in the public view) and `type`/`types` its work; one that made a grant is `used` with `takenBy` (the worker), whatever the daemon says, since an account Peel already had never makes the daemon say `used`; `sats` the default; `why` — `no_pay_credential` or `no_invites` — when this server cannot invite, with no invites |
 | `POST /tasks/invites/:code/cancel` | `{ code, status }`: one not used yet; `404 unknown_invite` |
 | `POST /tasks/online` | `{ app: "strut/tasks", public: true }`: Tasks put in the public view in the admin's name, as the Public view tab saves it with nothing unticked (§14.16: it calls only the worker's `task/*` steps). The one app a Workers page puts online itself; any other goes through the Public view or an `app/make-public` card |
 
