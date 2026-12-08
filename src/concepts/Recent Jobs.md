@@ -1,6 +1,6 @@
 ---
 name: Recent Jobs
-description: The person's recent jobs, with the repositories each one checked out.
+description: The person's recent jobs, with the repositories each one checked out and what each delivered.
 step: job/recent
 parents:
   - Recent Work

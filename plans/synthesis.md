@@ -7,7 +7,7 @@ package's (stakwork/strut-canvas) is items 2 and 4. Each open question has
 a default. Item 5, next steps, was added the same day from a second look
 at the canvas. It is the canvas package's too, and it is proposed, not
 chosen. On 2026-12-08 the owner kept Recent Jobs to the person's own
-jobs (decision 2).
+jobs (decision 2), and item 1 was built that day (stakwork/strut#1136).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -64,10 +64,11 @@ Two things Jamie does with jobs (the owner, 2026-12-08):
 the person's own, newest used first, up to 8, none for a launch with no
 person. Each line gains what the job delivered:
 
-- `what` adds its newest deliverable. A pull request reads
-  `owner/repo#n` with its state as the job last reported it (`prOf`,
-  src/pr-checks.ts). Anything else reads as its title. No call to
-  GitHub: the step has 2 s.
+- `what` adds what it delivered: its newest pull request, as
+  `owner/repo#n` with the state the job last reported (`prOf`,
+  src/pr-checks.ts; the artifact's `content.state`), even when a later
+  turn delivered something else. With no pull request, its newest
+  deliverable's title. No call to GitHub: the step has 2 s.
 - `link` is the pull request's address when there is one.
 - `JobIndex.list` gains `artifacts: true`, which adds each row's current
   deliverables (the fold `q` already reads). `GET /jobs` is unchanged.
@@ -75,17 +76,19 @@ person. Each line gains what the job delivered:
 **Someone else's work is found by a search.** The `Orchestrator` page
 gains a line: before starting a job, search `job/list { q }` with the
 work's words. When another person's job matches, working now or lately,
-tell the person whose it is (`people/names` on its `createdBy`) and what
-it delivered (`job/get`) before starting. Nothing is built for this:
-`job/list` already searches every job here, its title and what it
-delivered, and says who made it and whether it is working now. It finds
-a job described in the same words, not one in other words (as open
-question 2).
+tell the person whose it is and what it delivered (`job/get`) before
+starting. `job/list` already searches every job here, its title and
+what it delivered, and says whether it is working now. Its rows gain
+`whose`: `yours` when the person launched a run under it, else
+`<name>'s` (`people.names` on `createdBy`), else `another person's`.
+Jamie has no `people/names` and does not know the person's actor, so
+the step says it. It finds a job described in the same words, not one
+in other words (as open question 2).
 
 Another person's job never enters Recent Work, so a job a person names
 there is always theirs, and the section changes no more often than it
-does today. `plans/recent-work.md` §5's Jobs row gains the deliverable
-when this is built.
+does today. `plans/recent-work.md` §5's Jobs row gains the
+deliverable.
 
 ## 2. Recent Initiatives (canvas)
 
@@ -320,11 +323,12 @@ themself and on their bill.
 
 ## Work items, in order
 
-1. **strut:** `job/recent` shows each job's newest deliverable;
-   `JobIndex.list { artifacts }`; tests for a pull request shown with its
-   state and link, another deliverable shown by its title, and a job with
-   none. The `Orchestrator` page's line on searching for another
-   person's job before starting one. `plans/recent-work.md` §5.
+1. **strut (built 2026-12-08):** `job/recent` shows what each job
+   delivered; `JobIndex.list { artifacts }`; `job/list`'s `whose`; tests
+   for a pull request shown with its state and link, another deliverable
+   shown by its title, a job with none, and `whose`. The `Orchestrator`
+   page's line on searching for another person's job before starting
+   one. `plans/recent-work.md` §5.
 2. **canvas:** the `Recent Initiatives` page and `stadeum/canvas/recent`,
    with a case in `package.test.ts`.
 3. **strut:** `event: job.ended` in the manifest, `on.ts` and createStrut.

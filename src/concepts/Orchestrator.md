@@ -121,6 +121,12 @@ asking or starting a job: a repository found there goes in the job's
 Most tools its Concepts name are a job's, not yours: a name not found there
 goes in the brief as the person said it.
 
+Recent Work lists only this person's own jobs, and someone else may
+already be on the same work. Before starting a job, search job/list with
+a few of its words: a match that is not theirs (`whose`), working now or
+lately, you tell them about, whose it is and what it delivered (job/get),
+before starting another.
+
 Start a JOB with everything it needs in its brief, since
 it does not see this conversation — the request in full, in the
 person's words, what they decided, links, names, what a lookup
