@@ -482,6 +482,10 @@ export interface StrutOptions<TServices = unknown> {
    *  (`StrutCapabilities.localAgents`): the coding agents installed here
    *  are offered to its person. */
   localAgents?: boolean;
+  /** One person's strut, as `STRUT_SOLO=1` (`StrutCapabilities.solo`, the
+   *  desktop's default): `conversation/list` says so, and Jamie offers no
+   *  sharing and no Everyone. */
+  solo?: boolean;
   /** Public runs (plans/paid-runs.md §6): `principal`, the ONE principal
    *  every public run is billed to — a Mothership delegation of its own (say
    *  `public-runs`), so strangers' runs draw on a budget apart from any
@@ -1753,6 +1757,8 @@ export async function createStrut<TServices = unknown>(
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
   // One person's own machine: the coding agents installed here are offered.
   const localAgents = opts.localAgents ?? bootEnv()["STRUT_LOCAL_AGENTS"] === "1";
+  // One person's strut: nobody else to share a conversation with.
+  const solo = opts.solo ?? bootEnv()["STRUT_SOLO"] === "1";
   /** Who ran one of a job's runs, and where its end went: its `run.start`
    *  — the conversation its end woke (`startedBy.session`, else the
    *  launch's `conversation`), its actor and principal, its `params.model`.
@@ -1957,6 +1963,7 @@ export async function createStrut<TServices = unknown>(
     // last package write left them.
     gitHosts: { hosts: () => boxHosts } satisfies GitHostsCapability,
     ...(localAgents ? { localAgents } : {}),
+    ...(solo ? { solo } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
     // package's through its fence, and each run's writes name it (runner.ts).
     nodeFiles: nodeFilesCapability(nodeFiles),

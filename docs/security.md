@@ -199,8 +199,9 @@ container in the compose (strut and any service that registers steps).
   routes included; `createStrut.test.ts` ("a member's session") sweeps
   them and counts the allowed. The UI asks `GET /auth/session` before it
   renders (`api.pageSession`) and picks the page (`web/src/page.ts`
-  `pickPage`): a member gets their apps (`MemberApps.tsx`, Jamie first,
-  each `?app=<name>&solo=1`), never the shell. Not a sandbox: a member
+  `pickPage`): a member gets their apps beside a rail (`AppsPage.tsx`,
+  Jamie first, then the pinned; no pinning), or the app a link names
+  alone, never the shell. Not a sandbox: a member
   reaches the builder through Jamie. But installing a package is an
   ADMIN's act whatever the door: `package/install` is `approver: "admin"`
   (see "Proposals"), so a member's Jamie neither proposes nor accepts one.

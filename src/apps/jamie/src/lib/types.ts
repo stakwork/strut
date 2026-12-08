@@ -94,6 +94,9 @@ export interface ConversationList {
   /** The viewer is an admin here: they may list and read everyone's
    *  conversations (`everyone`, plans/jamie-app.md §2.3). */
   admin?: true;
+  /** This strut is one person's (`STRUT_SOLO`, the desktop's default):
+   *  nobody to share with, nobody else's to read — no Share, no Everyone. */
+  solo?: true;
 }
 
 export interface TurnJob {

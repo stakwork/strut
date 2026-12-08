@@ -143,6 +143,15 @@ describe("conversations: the pure parts", () => {
     const plain = await listStep.run({}, { services: { conversations }, actor: "root", app: jamie, path: "__run_step__/s" } as never);
     assert.deepEqual([plain, asked], [{ conversations: [], viewer: "root" }, [{ actor: "root", person: true }]], "a member's page: their own, and no `admin`");
   });
+
+  it("`solo`: the list says when this strut is one person's (STRUT_SOLO, services.solo), and says nothing otherwise", async () => {
+    const conversations = { list: async () => ({ conversations: [] }) };
+    const jamie = { name: "strut/jamie", version: "v1", firstParty: true, admin: true };
+    const list = (services: Record<string, unknown>) =>
+      listStep.run({}, { services: { conversations, ...services }, actor: "root", app: jamie, path: "__run_step__/s" } as never);
+    assert.deepEqual(await list({ solo: true }), { conversations: [], viewer: "root", admin: true, solo: true });
+    assert.deepEqual(await list({}), { conversations: [], viewer: "root", admin: true });
+  });
 });
 
 // A server holds 100k+ conversations after months: a call opens the records

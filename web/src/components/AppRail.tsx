@@ -12,7 +12,7 @@ export function appInitials(title: string): string {
 }
 
 /** A hue per app, from its key, so tiles with the same letters still differ. */
-function hueOf(key: string): number {
+export function hueOf(key: string): number {
   let h = 0;
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
   return h % 360;
