@@ -652,6 +652,12 @@ export interface StrutOptions<TServices = unknown> {
    *  seeded at boot after `strut/views` (it imports it; none without it).
    *  `false` seeds nothing. */
   jamie?: false;
+  /** `false`: Jamie offers no Connect (its "Connect your Sphinx account"
+   *  icon), because the host links Peel in its own settings through the
+   *  `/people/accounts` routes (plans/people-and-hosts.md §2.1). `account/links`
+   *  answers it as `jamieConnect`. From `STRUT_HOST_CONFIG`'s top-level
+   *  `"jamieConnect": false`. Absent: Jamie offers Connect. */
+  jamieConnect?: false;
   /** `strut/knowledge` (`src/apps/knowledge-seed.ts`, plans/knowledge-app.md):
    *  the organisation's Concept tree and graph, as a first-party app, seeded
    *  at boot after `strut/views` (it imports it; none without it). `false`
@@ -1935,7 +1941,7 @@ export async function createStrut<TServices = unknown>(
     // alone. A challenge names strut's address, so the app door hands each
     // request one bound to where it reached strut (`requestServices`); this
     // one has only `STRUT_PUBLIC_URL`.
-    accounts: accountsCapability(people, opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, ""), host: hostOfRequest({ url: opts.publicUrl }) } : undefined),
+    accounts: accountsCapability(people, opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, ""), host: hostOfRequest({ url: opts.publicUrl }) } : undefined, { jamieConnect: opts.jamieConnect !== false }),
     // Posts in linked places (`place/*`, plans/place-posts.md): the places
     // here, and a post handed to its place's host on the hook it named
     // (`PUT /hosts/me`), as the run's person. `place/post` runs only as a
@@ -3621,6 +3627,47 @@ export async function createStrut<TServices = unknown>(
     if (actors.length > PEOPLE_READ_MAX) return c.json({ error: `at most ${PEOPLE_READ_MAX} actors at a time (?actor=…&actor=…), not ${actors.length}` }, 400);
     if (actors.some((a) => !a || a.length > 512)) return c.json({ error: "each actor is 1 to 512 characters" }, 400);
     return c.json({ people: await people.names(actors) });
+  });
+
+  // A person's linked accounts (plans/people-and-hosts.md §2.1), for a host
+  // that links Peel in its own settings (Stadeum's Your settings): list,
+  // a challenge for Peel to sign, and unlink, over the capability Jamie's
+  // Connect reaches through `account/*`. For the request's actor:
+  // `x-strut-actor` beside the key, or an admin's own session. Full scope
+  // alone, as `GET /people`. No `:actor` segment: it would collide with
+  // `/people/places/:host/:key`.
+  /** The `accounts` capability for this request: a challenge names strut's
+   *  address as the request reached it (`STRUT_PUBLIC_URL`, else its origin),
+   *  for Peel to post to. The app door's bag carries the same. */
+  const requestAccounts = (c: Context) => accountsCapability(people, { base: baseOfRequest(c), host: boxHost(c) }, { jamieConnect: opts.jamieConnect !== false });
+  /** The person a `/people/accounts` route answers for, or the refusal. */
+  const accountsActor = async (c: Context): Promise<string | Response> => {
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: a person's linked accounts are a host's call with the key, or an admin's own" }, 403);
+    return (await resolveActor(c)) ?? c.json({ error: "no actor: name the person with x-strut-actor beside the key" }, 400);
+  };
+  app.get("/people/accounts", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    return c.json({ links: await requestAccounts(c).links(actor) });
+  });
+  app.post("/people/accounts/challenge", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    try {
+      const offer = await requestAccounts(c).challenge(actor);
+      c.header("cache-control", "no-store");
+      return c.json(offer);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("no_secret:")) return c.json({ error: err.message }, 503);
+      throw err;
+    }
+  });
+  app.delete("/people/accounts/:account", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    const account = c.req.param("account");
+    if (!parseAccount(account)) return c.json({ error: `"${account}" is not an account: <kind>:<key>, such as sphinx:<66 hex>` }, 400);
+    return c.json({ removed: await requestAccounts(c).unlink(actor, account) });
   });
 
   // ── Hosts: places (plans/jamie-in-tribes.md §5.4; src/people.ts) ───────
@@ -6070,12 +6117,12 @@ export async function createStrut<TServices = unknown>(
     const { claims, account } = signed;
     if (!claims.actor) {
       console.warn(`[people/link] 401 reason=links_nobody host=${boxHost(c)} nonce=${claims.nonce.slice(0, 8)}`);
-      return c.json({ error: "unauthorized: this challenge links nobody — it renews a token (POST /people/token); a link starts in the Jamie app's Connect" }, 401);
+      return c.json({ error: "unauthorized: this challenge links nobody — it renews a token (POST /people/token); a link starts from your settings (Jamie's Connect on a strut with no host settings)" }, 401);
     }
     const was = await people.linkOf(account);
     if (was && was.actor !== claims.actor) {
       console.log(`[people/link] 409 reason=linked_elsewhere host=${boxHost(c)} key=${account.key.slice(0, 8)}`);
-      return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it in Connect first` }, 409);
+      return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
     }
     await people.link(account, claims.actor, { name: body["name"], address: body["address"] });
     return peelToken(c, claims.actor, account);
@@ -6098,7 +6145,7 @@ export async function createStrut<TServices = unknown>(
     const signed = await peelSigned(c, body);
     if (signed instanceof Response) return signed;
     const link = await people.linkOf(signed.account);
-    if (!link) return c.json({ error: `not_linked: ${accountText(signed.account)} is not linked to a person here — link it from the Jamie app's Connect` }, 403);
+    if (!link) return c.json({ error: `not_linked: ${accountText(signed.account)} is not linked to a person here — link Peel from your settings (Jamie's Connect on a strut with no host settings)` }, 403);
     return peelToken(c, link.actor, signed.account);
   });
 
@@ -6110,7 +6157,7 @@ export async function createStrut<TServices = unknown>(
   const placeLinker = (c: Context): { actor: string; account: Account } | Response => {
     const person = personOf(c);
     const account = person?.account ? parseAccount(person.account) : undefined;
-    if (!person || !account) return c.json({ error: "forbidden: a place is linked with the token Peel holds for this box, which names your account — link Peel in the Jamie app's Connect" }, 403);
+    if (!person || !account) return c.json({ error: "forbidden: a place is linked with the token Peel holds for this box, which names your account — link Peel from your settings (Jamie's Connect on a strut with no host settings)" }, 403);
     return { actor: person.actor, account };
   };
   /** A host that may take a place: a key here, and it said who it is. */
@@ -12498,7 +12545,7 @@ export async function createStrut<TServices = unknown>(
     /** The shared bag, with the `account/*` steps' capability bound to
      *  strut's address as this request reached it: the link challenge a
      *  page shows names where Peel posts it (plans/people-and-hosts.md §2.1). */
-    const requestServices = (c: Context) => ({ ...services, accounts: accountsCapability(people, { base: baseOfRequest(c), host: boxHost(c) }) });
+    const requestServices = (c: Context) => ({ ...services, accounts: requestAccounts(c) });
     /** The app door (src/apps/tools.ts): `step_run`, app-only, on BOTH
      *  doors — hidden from a model, callable by a page whose host relays
      *  its tools/call here. The viewer is the connection's actor, an ADMIN

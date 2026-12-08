@@ -8,7 +8,7 @@
 // list ("Shared"): anyone can read it and reply, as themselves; opening it
 // makes it theirs. It copies the chat's link too, and a shared row's menu
 // copies it again (./Share). A tribe's conversation is marked with a #. Connect, in the
-// header, links the viewer's Sphinx account. An ADMIN also gets Everyone,
+// header, links the viewer's Sphinx account, where the page offers it. An ADMIN also gets Everyone,
 // folded at the end (plans/jamie-app.md §2.3): every conversation on this
 // server, whoever's, each with whose it is, searched with the rest; one
 // that is not theirs opens as a reader. On one person's strut (the list's
@@ -35,8 +35,10 @@ export interface ChatListProps {
   onOpen: (id: string, job?: string, asReader?: boolean) => void;
   onNewChat: () => void;
   onHide?: () => void;
-  /** Open Connect: the viewer's linked accounts. */
-  onConnect: () => void;
+  /** Open Connect: the viewer's linked accounts. None: no Connect icon (the
+   *  host links Peel in its own settings, or `account/links` has not
+   *  answered yet). */
+  onConnect?: () => void;
 }
 
 export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatListProps) {
@@ -95,9 +97,11 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
               <IconButton label="Search chats" onClick={() => setSearching(true)}>
                 <Search />
               </IconButton>
-              <IconButton label="Connect your Sphinx account" onClick={onConnect}>
-                <Link2 />
-              </IconButton>
+              {onConnect && (
+                <IconButton label="Connect your Sphinx account" onClick={onConnect}>
+                  <Link2 />
+                </IconButton>
+              )}
               <IconButton label="New chat" onClick={onNewChat}>
                 <SquarePen />
               </IconButton>

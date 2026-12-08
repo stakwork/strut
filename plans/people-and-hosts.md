@@ -280,6 +280,23 @@ its linker, and nothing calls `GET /hosts/links/:key`; `jamie-in-tribes.md`
   three routes share the visitors' budget per address and take at most
   8 KB (`413`).
 
+**Built differently (2026-12, `feature/sphinx-link-in-host-settings`):**
+- **A host may draw the linking in its own settings.** Stadeum's Your
+  settings lists, links and unlinks a person's Peel with three routes,
+  `GET /people/accounts`, `POST /people/accounts/challenge` and
+  `DELETE /people/accounts/:account`, for the request's actor (the key and
+  `x-strut-actor`, or an admin's own session), `full` scope only. They reach
+  the same `accountsCapability` as the `account/*` steps, so both places
+  behave alike, and the record stays in `people.db`. A host's challenge is
+  bound to `STRUT_PUBLIC_URL`, since the host calls strut on the box network.
+- **Jamie's Connect is the host's call.** `STRUT_HOST_CONFIG`'s top-level
+  `"jamieConnect": false` (a key of its own: an older strut takes `"jamie"`
+  only as `false`) makes `account/links` answer `jamieConnect: false`, and
+  Jamie then draws no Connect icon. Jamie reads it once at load and draws
+  the icon only once the answer says so. A strut with no host settings keeps
+  Connect as it was. The errors that send a person to link now name both
+  places.
+
 ## 3. A host calls an app's tools
 
 The tribes plan's host key launches workflows. It gains one more door:

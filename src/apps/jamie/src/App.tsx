@@ -8,7 +8,8 @@
 // beside it and folds away (remembered per viewer); narrow — a phone, or a
 // host's side panel open beside the page — it is a drawer over the thread.
 // Connect (the list's header) takes the thread's place until it is closed or
-// a conversation is opened.
+// a conversation is opened. The list offers it once `account/links` has
+// answered, unless the host links Peel in its own settings (`jamieConnect`).
 //
 // The host's address follows the open conversation: opening one (or a new
 // one) opens this page's own link to it, which a host takes in place — strut's
@@ -24,8 +25,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { newConversationId } from "./lib/chat";
-import { useConversationList, useDraftSweep } from "./hooks";
+import { newConversationId, offersConnect } from "./lib/chat";
+import { useConversationList, useDraftSweep, useLinks } from "./hooks";
 import { ViewerContext } from "./viewer";
 import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
@@ -45,6 +46,8 @@ function useNarrow() {
 export default function App() {
   const list = useConversationList({});
   useDraftSweep();
+  /** Read once at load, under Connect's own key: whether to offer it. */
+  const connectOffered = offersConnect(useLinks(false).data);
   const viewer = list.data?.viewer;
   const input = useToolInput<{ session?: string }>();
   const host = useHost();
@@ -132,10 +135,14 @@ export default function App() {
               onOpen={open}
               onNewChat={newChat}
               onHide={hideList}
-              onConnect={() => {
-                setConnect(true);
-                setDrawer(false);
-              }}
+              {...(connectOffered
+                ? {
+                    onConnect: () => {
+                      setConnect(true);
+                      setDrawer(false);
+                    },
+                  }
+                : {})}
             />
           </aside>
         )}

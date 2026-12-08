@@ -4,7 +4,7 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { AgentList, AgentModelList, ConversationListItem, ModelCatalog, TurnDetails } from "./types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ModelCatalog, TurnDetails } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
@@ -445,4 +445,12 @@ export function toolCalls(tools: Record<string, number> | undefined): { label: s
   const total = rows.reduce((sum, [, n]) => sum + n, 0);
   if (!total) return undefined;
   return { label: `${total} tool call${total === 1 ? "" : "s"}`, byTool: rows.map(([tool, n]) => `${tool} ×${n}`).join("\n") };
+}
+
+/** Whether the list offers Connect: once `account/links` has answered, and
+ *  unless it says the host links Peel in its own settings
+ *  (`"jamieConnect": false`). Nothing before the answer, so the icon never
+ *  shows and then goes. */
+export function offersConnect(answer: Pick<AccountLinks, "jamieConnect"> | undefined): boolean {
+  return answer !== undefined && answer.jamieConnect !== false;
 }
