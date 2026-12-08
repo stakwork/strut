@@ -428,6 +428,11 @@ export interface StepContext<TServices = unknown> {
    *  tools get, so a job its job/start launches runs on the same agent. The
    *  launch named it, never the model. Absent on strut's own agent's tools. */
   acpAgent?: string;
+  /** The model picked for that coding agent's turn (acp/prompt's `model`),
+   *  beside `acpAgent`, so a job its job/start launches runs on it too.
+   *  Absent when the turn named none: the job runs on the agent's own
+   *  default, as the turn did. */
+  acpModel?: string;
   /** The run's own cost cap in dollars, when it has one below its
    *  workflow's (a public run's, plans/paid-runs.md §7): `stepAuth` hands it
    *  to `llmAuth`, and the Mothership's run link carries the smaller of the
