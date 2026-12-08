@@ -7,11 +7,12 @@
 // conversation forked (`conversation/fork`); the viewer's linked accounts
 // (`account/*`); the composer's drafts (`app/state`). An admin's Everyone
 // (plans/jamie-app.md §2.3) is the same list, read and fork with `everyone`.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { APP_STATE_STEP, fileData, useAppState, useStrutClient } from "@strut/kit";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { APP_STATE_STEP, eventsSettled, fileData, useAppState, useStrutClient, type RunEvent } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
-import type { AccountLink, AgentList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
+import { conversationJobIds, conversationRuns, runKey } from "./lib/trace";
+import type { AccountLink, AgentList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -364,3 +365,90 @@ export function useReached(at: string | undefined): boolean {
   }, [end, reached]);
   return reached;
 }
+
+const LIVE_EVENTS_POLL_MS = 5_000;
+
+/** Read `run/events` for every orchestrator turn and child job run in the
+ *  conversation. Settled runs are cached forever; in-flight runs poll until
+ *  they settle. Shared by the per-turn Concept line and "Concepts read"
+ *  panel so nothing is fetched twice. */
+export function useConversationEvents(turns: readonly ConversationTurn[], enabled = true) {
+  const client = useStrutClient();
+  const runs = useMemo(() => (enabled ? conversationRuns(turns) : []), [turns, enabled]);
+  const results = useQueries({
+    queries: runs.map((r) => ({
+      queryKey: ["assistant", "run-events", r.workflow, r.runId] as const,
+      queryFn: () => client.run<RunEvent[]>("run/events", { workflow: r.workflow, runId: r.runId }),
+      staleTime: Infinity,
+      retry: false,
+      refetchInterval: (q: { state: { data?: RunEvent[]; status: string } }) => {
+        if (q.state.status === "error") return false;
+        const data = q.state.data;
+        if (!data) return r.turnLive ? LIVE_EVENTS_POLL_MS : false;
+        return eventsSettled(data) ? false : LIVE_EVENTS_POLL_MS;
+      },
+    })),
+  });
+
+  const eventsByRun = useMemo(() => {
+    const map = new Map<string, RunEvent[]>();
+    for (let i = 0; i < runs.length; i++) {
+      const data = results[i]?.data;
+      if (data) map.set(runKey(runs[i]!.workflow, runs[i]!.runId), data);
+    }
+    return map;
+  }, [runs, results]);
+
+  const anyLive = runs.some((r, i) => {
+    const data = results[i]?.data;
+    if (data) return !eventsSettled(data);
+    return r.turnLive;
+  });
+
+  const loading = results.some((r) => r.isLoading);
+  return { runs, eventsByRun, anyLive, loading };
+}
+
+/** Read `job/get` for every job in the conversation, sharing the exact same
+ *  cache key as `JobCard`'s `useJob` so nothing is fetched twice. Supplies
+ *  readable job titles (for "Concepts read") and every
+ *  job's outputted artifacts (for the Artifacts tab). */
+export function useConversationJobs(
+  turns: readonly ConversationTurn[],
+  knownJobs?: ReadonlyArray<{ job: string; title?: string }>,
+  enabled = true,
+) {
+  const client = useStrutClient();
+  const jobIds = useMemo(() => (enabled ? conversationJobIds(turns) : []), [turns, enabled]);
+  const results = useQueries({
+    queries: jobIds.map((job) => ({
+      queryKey: ["assistant", "job-view", job] as const,
+      queryFn: () => client.run<JobView>("job/get", { job }),
+      staleTime: 5_000,
+      retry: false,
+    })),
+  });
+
+  const jobsById = useMemo(() => {
+    const map = new Map<string, JobView>();
+    for (let i = 0; i < jobIds.length; i++) {
+      const data = results[i]?.data;
+      if (data) map.set(jobIds[i]!, data);
+    }
+    return map;
+  }, [jobIds, results]);
+
+  const jobTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const j of knownJobs ?? []) {
+      if (j.title?.trim()) map.set(j.job, j.title.trim());
+    }
+    for (const [id, view] of jobsById) {
+      if (view.title?.trim()) map.set(id, view.title.trim());
+    }
+    return map;
+  }, [knownJobs, jobsById]);
+
+  return { jobsById, jobTitles };
+}
+

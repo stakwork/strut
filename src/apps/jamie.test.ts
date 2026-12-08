@@ -33,6 +33,7 @@ import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow } from "./jamie/src/lib/attachments.js";
+import { conceptsRead, conceptTouchKind, conversationDeliverables, foldConversationConcepts, groupDeliverables, runKey } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -58,6 +59,159 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
     assert.equal(toolCalls(undefined), undefined);
     assert.equal(toolCalls({}), undefined);
+  });
+
+  it("conceptTouchKind classifies injected, opened, neighbors, searched, and proposed", () => {
+    assert.equal(conceptTouchKind("context/concept"), "injected");
+    assert.equal(conceptTouchKind("tool:graph_graph_get"), "opened");
+    assert.equal(conceptTouchKind("graph/graph-get-batched"), "opened");
+    assert.equal(conceptTouchKind("tool:graph_graph_neighbors"), "neighbors");
+    assert.equal(conceptTouchKind("graph/graph-edges"), "neighbors");
+    assert.equal(conceptTouchKind("tool:graph_graph_search"), "searched");
+    assert.equal(conceptTouchKind("graph/find"), "searched");
+    assert.equal(conceptTouchKind("tool:knowledge_edit_page"), "proposed");
+    assert.equal(conceptTouchKind("tool:knowledge_add_page"), "proposed");
+  });
+
+  it("foldConversationConcepts shows only NEW concepts per turn/job and aggregates all touches", () => {
+    const t1 = {
+      turn: 1,
+      runId: "r-t1",
+      workflow: "orchestrator",
+      at: "2026-12-07T10:00:00Z",
+      status: "success",
+      proposals: [],
+      jobs: [{ job: "j1", runId: "r-j1", workflow: "job" }],
+    };
+    const t2 = {
+      turn: 2,
+      runId: "r-t2",
+      workflow: "orchestrator",
+      at: "2026-12-07T10:02:00Z",
+      status: "success",
+      proposals: [],
+      jobs: [],
+    };
+    const eventsByRun = new Map([
+      [
+        runKey("orchestrator", "r-t1"),
+        [
+          { type: "step.end", path: "orchestrator/ctx", ts: "2026-12-07T10:00:01Z", stepType: "context/concept", nodes: [{ ref_id: "c-job", node_type: "Concept", name: "Job" }] },
+          { type: "step.end", path: "orchestrator/reply/001-graph_graph_search", ts: "2026-12-07T10:00:02Z", stepType: "tool:graph_graph_search", nodes: [{ ref_id: "c-code", node_type: "Concept", name: "Code Change" }, { ref_id: "c-other", node_type: "Concept", name: "Email" }] },
+          { type: "step.end", path: "orchestrator/reply/002-graph_graph_get", ts: "2026-12-07T10:00:03Z", stepType: "tool:graph_graph_get", nodes: [{ ref_id: "c-code", node_type: "Concept", name: "Code Change" }, { ref_id: "n-file", node_type: "File", name: "a.ts" }] },
+          { type: "run.end", path: "orchestrator", ts: "2026-12-07T10:00:04Z" },
+        ],
+      ],
+      [
+        runKey("job", "r-j1"),
+        [
+          // c-code was already shown on turn 1; c-pod is new on this job, and so is c-job: turn 1 was only handed it (injected).
+          { type: "step.end", path: "job/work/001-graph_graph_get", ts: "2026-12-07T10:00:10Z", stepType: "tool:graph_graph_get", nodes: [{ ref_id: "c-code", node_type: "Concept", name: "Code Change" }, { ref_id: "c-pod", node_type: "Concept", name: "Pod" }, { ref_id: "c-job", node_type: "Concept", name: "Job" }] },
+          { type: "run.end", path: "job", ts: "2026-12-07T10:00:15Z" },
+        ],
+      ],
+      [
+        runKey("orchestrator", "r-t2"),
+        [
+          // c-pod was already shown on job 1; c-arch is new on turn 2!
+          { type: "step.end", path: "orchestrator/reply/001-knowledge_edit_page", ts: "2026-12-07T10:02:01Z", stepType: "tool:knowledge_edit_page", nodes: [{ ref_id: "c-pod", node_type: "Concept", name: "Pod" }, { ref_id: "c-arch", node_type: "Concept", name: "Architecture Principles" }] },
+          { type: "run.end", path: "orchestrator", ts: "2026-12-07T10:02:02Z" },
+        ],
+      ],
+    ]);
+
+    const jobTitles = new Map([["j1", "Fix login bug"]]);
+    const res = foldConversationConcepts([t1, t2], eventsByRun, jobTitles);
+    // A turn's line names what it read: never what every run is handed (injected), nor a search hit it didn't open…
+    assert.deepEqual(res.byTurn.get("r-t1")?.map((c) => [c.name, c.kind]), [
+      ["Code Change", "opened"], // searched + opened → opened wins
+    ]);
+    // …and does not count as seen: the job that opens it is the first to name it.
+    assert.deepEqual(res.byJob.get("r-j1")?.map((c) => [c.name, c.kind]), [["Pod", "opened"], ["Job", "opened"]]);
+    assert.deepEqual(res.all.get("c-job")?.kinds, ["opened", "injected"], "the ledger keeps every touch");
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((c) => [c.name, c.kind]), [["Architecture Principles", "proposed"]]);
+    // Non-Concept nodes (File) are excluded from Concept strips.
+    assert.equal(res.all.has("n-file"), false);
+    // All touches across turns/jobs are preserved with human-readable actor names.
+    assert.equal(res.all.get("c-pod")?.runs.length, 2);
+    assert.equal(res.all.get("c-pod")?.runs[0]?.actor, "Fix login bug");
+    assert.deepEqual(res.all.get("c-pod")?.kinds, ["proposed", "opened"]);
+
+    // "Concepts read": in the order first read, with the turn; a search hit never opened is left out.
+    const split = conceptsRead(res.all.values());
+    assert.deepEqual(split.read.map((r) => [r.concept.name, r.turn]), [
+      ["Code Change", 2],
+      ["Job", 2], // read in the same step as Pod
+      ["Pod", 2],
+      ["Architecture Principles", 3],
+    ]);
+    assert.deepEqual(split.given.map((c) => c.name), []);
+  });
+
+  it("conversationDeliverables collects and deduplicates turn + child job artifacts newest first", () => {
+    const turns = [
+      {
+        turn: 0,
+        runId: "r-1",
+        workflow: "orchestrator",
+        at: "2026-12-07T10:00:00Z",
+        status: "success",
+        proposals: [],
+        jobs: [{ job: "j1", runId: "r-j1", workflow: "job" }],
+        artifacts: [{ id: "notes", kind: "markdown", title: "Notes v1", url: "/jobs/j1/files/notes.md" }],
+      },
+      {
+        turn: 1,
+        runId: "r-2",
+        workflow: "orchestrator",
+        at: "2026-12-07T10:05:00Z",
+        status: "success",
+        proposals: [],
+        jobs: [],
+        delivered: [{ job: "j1", runId: "r-j1", workflow: "job", artifacts: [{ id: "notes", kind: "markdown", title: "Notes v2", url: "/jobs/j1/files/notes.md" }, { id: "pr", kind: "pull_request", title: "Fix PR", url: "https://github.com/stakwork/strut/pull/99" }] }],
+      },
+    ];
+    const jobsById = new Map([
+      [
+        "j1",
+        {
+          job: "j1",
+          title: "Fix login bug",
+          runs: [{ workflow: "job", runId: "r-j1", status: "success" }],
+          artifacts: [
+            { id: "notes", kind: "markdown", title: "Notes v2", url: "/jobs/j1/files/notes.md", runId: "r-j1" },
+            { id: "shot", kind: "image", title: "Login screenshot", url: "/jobs/j1/files/shots/001.png", runId: "r-j1" },
+          ],
+        },
+      ],
+    ]);
+    const { items, runs: convRuns } = conversationDeliverables(turns, jobsById);
+    assert.deepEqual(items.map((x) => [x.item.artifact.title, x.turn]), [
+      ["Login screenshot", 2],
+      ["Fix PR", 2],
+      ["Notes v2", 2],
+    ]);
+    assert.deepEqual(convRuns.byJob.get("j1"), { workflow: "job", runId: "r-j1" });
+    assert.deepEqual(items.map((x) => x.jobTitle), ["Fix login bug", "Fix login bug", "Fix login bug"]);
+  });
+
+  it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
+    const d = (title: string, job?: string, jobTitle?: string) => ({
+      item: { artifact: { id: title, title }, ...(job ? { job } : {}) },
+      turn: 1,
+      runId: "r",
+      ...(jobTitle ? { jobTitle } : {}),
+    });
+    const groups = groupDeliverables([d("Page", "j2", "Landing page"), d("Summary"), d("Plan", "j1", "Onboarding plan"), d("Notes", "j2", "Landing page"), d("Old", "j3")]);
+    assert.deepEqual(
+      groups.map((g) => [g.label, g.items.map((x) => x.item.artifact.title)]),
+      [
+        ["Landing page", ["Page", "Notes"]],
+        ["From Jamie", ["Summary"]],
+        ["Onboarding plan", ["Plan"]],
+        ["Job j3", ["Old"]],
+      ],
+    );
   });
 
   it("with an ask, the reply drops its closing question and request sentences, so the question shows once, in its box", () => {

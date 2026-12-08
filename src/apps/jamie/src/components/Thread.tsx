@@ -18,16 +18,20 @@
 // that admins can read conversations here.
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, Hash, Info, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
+import { Eye, Hash, Info, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
+import { conversationDeliverables, foldConversationConcepts, type ConceptPill } from "../lib/trace";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
-import { useClock, useConversation, useFork, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useClock, useConversation, useConversationEvents, useConversationJobs, useFork, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
+import type { SelectedConcept } from "./ConceptReader";
+import { ConceptStrip } from "./ConceptStrip";
+import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
 import { ThreadPrs } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
@@ -82,11 +86,21 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const [pinned, setPinned] = useState(true);
   // Each turn's details (time, model, spend, tool calls): the viewer's, in every thread.
   const [details, setDetails] = useAppState<boolean>("turnDetails", false);
+  /** The artifacts panel beside the thread, and what it shows. */
+  const [panel, setPanel] = useState<PanelView | null>(null);
+  const [selectedConcept, setSelectedConcept] = useState<SelectedConcept | null>(null);
+  const [panelNarrow, setPanelNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 1024);
+  useEffect(() => {
+    const onResize = () => setPanelNarrow(window.innerWidth < 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     setRefusal(null);
     setStoppingRunId(null);
     setRestore(null);
+    setSelectedConcept(null);
     stoppedByUser.current = null;
     stop.reset();
     rename.reset();
@@ -98,6 +112,22 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
+  // Shared run/events & job-view feeds powering the Concept lines, "Concepts read" and Artifacts.
+  const convEvents = useConversationEvents(turns, !draft && turns.length > 0);
+  const convJobs = useConversationJobs(turns, conv.view?.conversation.jobs, !draft && turns.length > 0);
+  const concepts = useMemo(
+    () => foldConversationConcepts(turns, convEvents.eventsByRun, convJobs.jobTitles),
+    [turns, convEvents.eventsByRun, convJobs.jobTitles],
+  );
+  const allDeliverables = useMemo(
+    () => conversationDeliverables(turns, convJobs.jobsById),
+    [turns, convJobs.jobsById],
+  );
+  const openConcept = (next: SelectedConcept) => {
+    setSelectedConcept(next);
+    setPanel("concept");
+  };
+  const onSelectConcept = (ref_id: string, name: string, peer?: string) => openConcept({ ref_id, name, ...(peer ? { peer } : {}) });
   // One card per pull request: the newest turn that names it shows it.
   const threadPrs = useMemo(() => {
     const owner = new Map<string, string>();
@@ -276,12 +306,33 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
         {turns.length > 0 && (
-          <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
-            <Info />
-          </IconButton>
+          <>
+            <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
+              <Info />
+            </IconButton>
+            {/* Hive's ArtifactsToggle: what this chat made, and the Concepts it read, beside it. */}
+            <button
+              type="button"
+              onClick={() => setPanel((cur) => (cur ? null : "index"))}
+              aria-pressed={!!panel}
+              aria-label={panel ? "Hide artifacts" : "Show artifacts"}
+              title={panel ? "Hide artifacts" : "Show artifacts"}
+              data-testid="toggle-conversation-panel"
+              className={cn(
+                "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors",
+                panel ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <Layers className="size-3.5" />
+              <span className="tabular-nums">{allDeliverables.items.length + 1}</span>
+              {convEvents.anyLive && <span className="size-1.5 rounded-full bg-sky-500 motion-safe:animate-pulse" title="Live" />}
+              {panel ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
+            </button>
+          </>
         )}
-        <span className="shrink-0 text-xs text-muted-foreground">Jamie</span>
       </header>
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col">
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -313,6 +364,10 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
                   details={details}
                   cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
                   stopping={stopping && t.runId === running?.runId}
+                  concepts={concepts.byTurn.get(t.runId)}
+                  conceptsByJob={concepts.byJob}
+                  onSelectConcept={onSelectConcept}
+                  onOpenConcepts={() => setPanel("concepts")}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
                 />
@@ -366,6 +421,23 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
           )}
         </div>
       </div>
+        </div>
+        {panel && session && turns.length > 0 && (
+          <ConversationPanel
+            view={panel}
+            onViewChange={setPanel}
+            onClose={() => setPanel(null)}
+            narrow={panelNarrow}
+            conversation={session}
+            live={convEvents.anyLive}
+            concepts={concepts.all}
+            deliverables={allDeliverables.items}
+            runs={allDeliverables.runs}
+            selectedConcept={selectedConcept}
+            onSelectConcept={openConcept}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -404,6 +476,10 @@ function Turn({
   details,
   cacheExpiresAt,
   stopping,
+  concepts,
+  conceptsByJob,
+  onSelectConcept,
+  onOpenConcepts,
   onSecretStored,
   onEditPrompt,
 }: {
@@ -417,6 +493,11 @@ function Turn({
    *  newest turn's details line. */
   cacheExpiresAt?: string;
   stopping?: boolean;
+  concepts?: readonly ConceptPill[];
+  conceptsByJob?: ReadonlyMap<string, ConceptPill[]>;
+  onSelectConcept: (refId: string, name: string, peer?: string) => void;
+  /** Every Concept the conversation read, in the artifacts panel. */
+  onOpenConcepts: () => void;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
 }) {
@@ -495,8 +576,18 @@ function Turn({
         </div>
       )}
       {turn.status === "stale" && <Notice>This turn was cut off when the server restarted.</Notice>}
+      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} onSelect={onSelectConcept} onShowAll={onOpenConcepts} />}
       {turn.jobs.map((j) => (
-        <JobCard key={`${j.job}:${j.runId}`} job={j.job} runId={j.runId} {...(j.workflow ? { workflow: j.workflow } : {})} conversation={conversation} />
+        <JobCard
+          key={`${j.job}:${j.runId}`}
+          job={j.job}
+          runId={j.runId}
+          {...(j.workflow ? { workflow: j.workflow } : {})}
+          conversation={conversation}
+          {...(conceptsByJob?.get(j.runId) ? { concepts: conceptsByJob.get(j.runId) } : {})}
+          onSelectConcept={onSelectConcept}
+          onOpenConcepts={onOpenConcepts}
+        />
       ))}
       {/* A card a newer one replaced while it waited is gone: the newer one says it all. */}
       {turn.proposals
