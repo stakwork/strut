@@ -793,12 +793,20 @@ export class NodeWriter {
   /** `softDelete` for a node of ANY type in the namespace, on a caller's
    *  say-so (`graph/delete-node`, the twin of hive's graphNodeDelete):
    *  `deleted_at` stamped, its in-scope edges hard-deleted and counted (on
-   *  a Ladybug file kept, hidden, and none counted).
+   *  a Ladybug file kept, hidden, and none counted). A node whose type says
+   *  `erase_on_delete` is erased instead, on both engines
+   *  (`NodeEngine.erase`): gone with every edge, `erased` in the result.
    *  Null when there is no such node there. The `Domain_strut` guard stays
    *  on `softDelete` for strut's own rows. Takes `softDelete`'s options. */
   async deleteNode(ref_id: string, opts: SoftDeleteOptions & { namespace?: string } = {}): Promise<SoftDeleteResult | null> {
     const { namespace, ...how } = opts;
-    return this.engine.nodeEngine.softDelete(ref_id, namespace ?? this.engine.namespace, {}, how);
+    const ns = namespace ?? this.engine.namespace;
+    const go = async (tx: GraphTx): Promise<SoftDeleteResult | null> => {
+      const type = (await this.engine.nodeEngine.readRaw(tx, ref_id))?.type;
+      if (type && (await this.resolver.schema(type, tx))?.erase_on_delete) return this.engine.nodeEngine.erase(tx, ref_id, ns);
+      return this.engine.nodeEngine.softDelete(ref_id, ns, {}, { ...how, tx });
+    };
+    return how.tx ? go(how.tx) : this.engine.tx(go);
   }
 
   /** Undo `deleteNode` on a Ladybug file, where a delete hides: the node and

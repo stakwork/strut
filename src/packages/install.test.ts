@@ -194,7 +194,7 @@ describe("installing a package on a filesystem workspace", () => {
     assert.deepEqual(run.output, { greeting: "hello", LINEAR_API_KEY: "lin_123" });
 
     const [listed] = await api.list();
-    assert.deepEqual({ ...listed, items: undefined }, { package: "acme/linear", version: "1.4.0", digest, source: { ref: `file:${dir}` }, secrets: ["LINEAR_API_KEY"], missing: { secrets: [] }, door: "install", items: undefined });
+    assert.deepEqual({ ...listed, items: undefined }, { package: "acme/linear", version: "1.4.0", digest, source: { ref: `file:${dir}` }, secrets: ["LINEAR_API_KEY"], missing: { secrets: [], binaries: [], runtimes: [] }, door: "install", items: undefined });
     assert.deepEqual(listed!.items, [
       { kind: "workflow", name: "acme/linear/sync", installed: "v1", active: "v1", modified: false },
       { kind: "step", name: "acme/linear/_shared", helper: true, installed: "v1", active: "v1", modified: false },
@@ -266,15 +266,45 @@ describe("installing a package on a filesystem workspace", () => {
       assert.equal(r.status, 201, JSON.stringify(r.body));
       assert.deepEqual(r.body.missing.secrets, ["ACME_EMPTY", "ACME_UNSET"], "the install's missing reads them alike");
       const [listed] = await api.list();
-      assert.deepEqual(listed!.missing, { secrets: ["ACME_EMPTY", "ACME_UNSET"] }, "LINEAR_API_KEY is stored, ACME_FROM_ENV is in the environment, NOTION_KEY is optional");
+      assert.deepEqual(listed!.missing, { secrets: ["ACME_EMPTY", "ACME_UNSET"], binaries: [], runtimes: [] }, "LINEAR_API_KEY is stored, ACME_FROM_ENV is in the environment, NOTION_KEY is optional");
       assert.equal((await api.secret("ACME_UNSET", "now_set")).status, 200);
-      assert.deepEqual((await api.list())[0]!.missing, { secrets: ["ACME_EMPTY"] }, "stored now: no longer missing");
+      assert.deepEqual((await api.list())[0]!.missing, { secrets: ["ACME_EMPTY"], binaries: [], runtimes: [] }, "stored now: no longer missing");
     } finally {
       for (const [k, v] of [["ACME_FROM_ENV", saved.FROM_ENV], ["ACME_EMPTY", saved.EMPTY]] as const) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
     }
+  });
+
+  it("GET /packages names the required binaries not on PATH and the runtimes, as the install does", async () => {
+    const pkg = (name: string, requires: string) => ({
+      "strut.yaml": `package: acme/${name}\nversion: '1'\n${requires}`,
+      "workflows/w.yaml": `name: acme/${name}/w\nsteps:\n  - { id: a, type: log, config: { message: hi } }\n`,
+    });
+    const onPath = await api.install(`file:${await writeTree(pkg("on-path", "requires:\n  binaries: [sh]\n"))}`);
+    assert.deepEqual(onPath.body.missing, { secrets: [], binaries: [], runtimes: [] });
+    const lacking = await api.install(
+      `file:${await writeTree(pkg("lacking", "requires:\n  secrets: [LINEAR_API_KEY]\n  binaries: [sh, zz-no-such-binary-strut, no-such-binary-strut]\n  runtimes: [{ name: kali, image: 'kali@sha256:x' }]\n"))}`,
+    );
+    assert.deepEqual(lacking.body.missing, { secrets: [], binaries: ["no-such-binary-strut", "zz-no-such-binary-strut"], runtimes: ["kali"] });
+    const plain = await api.install(`file:${await writeTree(pkg("plain", ""))}`);
+    assert.equal(plain.status, 201, JSON.stringify(plain.body));
+    // Read off the package's strut.yaml in the cache: gone, its binaries and runtimes are not reported.
+    const gone = await api.install(`file:${await writeTree(pkg("gone", "requires:\n  binaries: [no-such-binary-strut]\n"))}`);
+    await rm(join(root, "workspace", "packages", gone.body.digest.replace(":", "-")), { recursive: true });
+
+    const missing = async () => Object.fromEntries((await api.list()).map((p) => [p.package, p.missing]));
+    const expected = {
+      "acme/gone": { secrets: [] },
+      "acme/lacking": { secrets: [], binaries: ["no-such-binary-strut", "zz-no-such-binary-strut"], runtimes: ["kali"] },
+      "acme/on-path": { secrets: [], binaries: [], runtimes: [] },
+      "acme/plain": { secrets: [], binaries: [], runtimes: [] },
+    };
+    assert.deepEqual(await missing(), expected, "the install's missing, package by package: sorted, empty when nothing is");
+    // A digest's strut.yaml is read once; what it requires never changes.
+    await rm(join(root, "workspace", "packages", lacking.body.digest.replace(":", "-")), { recursive: true });
+    assert.deepEqual(await missing(), expected);
   });
 
   it("refuses the whole install, writing nothing, over a local item under the prefix or a file it cannot install", async () => {

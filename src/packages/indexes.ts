@@ -254,11 +254,11 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  where it came from, the items edited here, and the commit message saved
    *  for those edits while it is not opened (`saveMessage`). `follows`: the
    *  `git+` ref a subscription keeps it up to date from (door `distro`). */
-  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; follows?: string; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; follows?: string; team?: string; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
   /** Every package installed or opened here (`GET /packages`' fold): its
    *  door, where it came from, what is edited here, and the repository it is
    *  opened from or the `git+` ref it is followed from (package/recent). */
-  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; edited: Array<{ kind: string; name: string }>; repo?: string }>>;
+  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; team?: string; edited: Array<{ kind: string; name: string }>; setAside?: Array<{ kind: string; name: string }>; repo?: string }>>;
   /** `package/move-to-repo`'s door (src/packages/repos.ts `adopt`): moves an
    *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
    *  of that step for this very package and repository. */
@@ -271,6 +271,45 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  ONLY as the apply of an ACCEPTED proposal of that step for this very
    *  package and message, checked against the record on disk. */
   commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }): Promise<unknown>;
+  /** A package in this box's catalog as its two channels hold it
+   *  (plans/private-registry.md §2): the latest (`main`), the released
+   *  (`stable`), every release newest first, and the pushes waiting for
+   *  review. None: the catalog has no such package. */
+  channels?(pkg: string): Promise<
+    | {
+        latest?: { version: string; digest: string };
+        released?: { version: string; digest: string };
+        releases: Array<{ version: string; digest: string; yanked?: string }>;
+        waiting: Array<{ version: string; digest: string; actor?: string; at: string }>;
+      }
+    | undefined
+  >;
+  /** `package/release`'s door: points `stable` at a release (none: what
+   *  `main` holds) ONLY as the apply of an ACCEPTED proposal of that step
+   *  for this very package and digest. */
+  release?(pkg: string, opts: { proposal: string; digest?: string; actor?: string }): Promise<unknown>;
+  /** A push this box took (src/packages/pushes.ts): its record and the
+   *  files it changed since the release it was built on. */
+  pushed?(digest: string): Promise<{ package: string; version: string; digest: string; base?: string; actor?: string; at: string; state: string; changed: string[] } | undefined>;
+  /** `package/merge`'s door: a waiting push onto `main` ONLY as the apply of
+   *  an ACCEPTED proposal of that step for this very digest. */
+  merge?(digest: string, opts: { proposal: string; actor?: string }): Promise<unknown>;
+  /** What a push of a package to a peer would send (src/packages/pushes.ts,
+   *  §2.6): the release it builds on (a subscription to a peer installed
+   *  it), what is edited, new, set aside and locked here, and what the box
+   *  does with a member's push (`membersPush`, read off its `GET
+   *  /publisher`; none when it did not answer). */
+  pushPlan?(
+    pkg: string,
+    peer: string,
+    actor?: string,
+  ): Promise<{ base?: { version?: string; digest: string }; changes: Array<{ kind: string; name: string; change: "edited" | "new" | "set-aside"; locked?: true; replaces?: true; version?: string }>; reachable: boolean; membersPush?: string }>;
+  /** `package/push`'s door: builds and sends ONLY as the apply of an
+   *  ACCEPTED proposal of that step for this very package, peer and version. */
+  push?(pkg: string, opts: { proposal: string; peer: string; version?: string; actor?: string }): Promise<unknown>;
+  /** `package/lock`'s door: lock an edit of a team's package here, or
+   *  unlock it. Nothing leaves this strut, so nothing asks. */
+  lock?(pkg: string, item: { kind?: string; name: string }, locked: boolean): Promise<unknown>;
 };
 
 /** Where an index strut serves search, from its card's URL; nothing for a card that is a static file. */

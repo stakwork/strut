@@ -24,6 +24,18 @@
  * one runs are answered by one more run after it. What it could not apply
  * leaves the strut on the release it last applied, and says why.
  *
+ * A subscription may name a PEER in place of `url` and `token`
+ * (plans/private-registry.md §1): `{ peer, channel?, package?, key? }`, a
+ * peer id on file here. The peer's record is the address, and the token
+ * is the subscription's person's own for that peer, else the box's
+ * (`peers.forPrincipal`), sent as a bearer to the peer's catalog and its
+ * archives alone and never kept on the subscription. The key is read off
+ * the peer's `GET /publisher` at the `PUT` and kept, so every later
+ * catalog must be sealed by it as any subscription's is; a `PUT` that
+ * names a key is refused when the peer's is another. `package`, on either
+ * kind of catalog subscription, narrows it to that one package (and what
+ * it requires that the catalog lists, as any release's requirements).
+ *
  * A subscription may follow a git BRANCH instead (plans/followed-repos.md
  * §1): `{ ref }`, a `git+https://host/org/repo[@<branch>][#<folder>]`
  * ref, read as serve mode reads one, with the token for its host (the
@@ -90,7 +102,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { normalizeBaseUrl, peerIdProblem } from "../peers.js";
+import { normalizeBaseUrl, peerIdProblem, type PeersCapability } from "../peers.js";
 import type { ShellCapability } from "../capabilities.js";
 import type { SecretStore } from "../secret-store.js";
 import { archiveUrl, fetchArchive } from "./archive.js";
@@ -98,8 +110,8 @@ import { resolvePackage, type PackageCache, type ResolvedPackage } from "./cache
 import { branchRefProblem, parseGitRef, refSource, TOKEN_SECRET_GONE } from "./git-source.js";
 import { strutGitSecret, type GitSecretOf } from "../git-hosts.js";
 import { readCard, releaseFor, z32Decode, type Catalog, type CatalogRelease } from "./card.js";
-import type { PackageManifest } from "./format.js";
-import type { InstallResult, PackageDoor } from "./install.js";
+import { PACKAGE_NAME, type PackageManifest } from "./format.js";
+import type { InstallResult, PackageDoor, TeamInstall } from "./install.js";
 import { hasValue, type InstalledPackage } from "./installed.js";
 import { CHANNEL_NAME } from "./publisher.js";
 
@@ -125,8 +137,9 @@ export function partIdOf(bundle: string, ref: string): string {
   return `${bundle}/${name}-${createHash("sha256").update(refSource(parsed)).digest("hex").slice(0, 8)}`;
 }
 
-/** A publisher's catalog (`key`, `url`, `channel?`, `token?`), or a git
- *  branch (`ref`): one or the other. */
+/** A publisher's catalog (`key`, `url`, `channel?`, `token?`), the same
+ *  through a peer (`peer`, `key` read off it), or a git branch (`ref`):
+ *  one of them. */
 export interface Subscription {
   /** The operator's name for what it follows (hive: the org's slug). */
   id: string;
@@ -134,8 +147,14 @@ export interface Subscription {
   key?: string;
   /** The base URL of the strut that serves the catalog. */
   url?: string;
+  /** A peer id on file here, in place of `url` and `token`: its record is
+   *  where the catalog is, and the person's token for it (else the box's)
+   *  reads it. */
+  peer?: string;
   /** A channel the catalog names (`stable`); none: each package's newest release not yanked. */
   channel?: string;
+  /** One package of the catalog (`publisher/name`); none: every package the channel holds. */
+  package?: string;
   /** The read token (`POST /publisher/tokens` there), sent as `?t=` to `url` alone. */
   token?: string;
   /** A git branch's package: `git+https://host/org/repo[@<branch>][#<folder>]`
@@ -176,10 +195,26 @@ export interface SubscriptionState {
   held?: Array<{ package: string; by: string }>;
   /** What the last apply said without failing (a removal it could not make, a claim that did not record). */
   warnings?: string[];
+  /** A team's subscription (`followsTeam`; src/packages/pushes.ts): releases
+   *  this strut pushed to the catalog it follows, not applied here yet. The
+   *  sync that applies one sets nothing aside (`TeamInstall.own`): the
+   *  edits here were made on top of it. The last 10. */
+  pushed?: string[];
+  /** A team's: the edits here a release replaced (`kind`, `name`, the
+   *  edit's `version` in the item's version list — a Concept page has none —
+   *  and when). Kept until the item is edited here again, or a push from
+   *  here goes in. */
+  setAside?: Array<{ kind: string; name: string; version?: string; at: string }>;
+  /** A team's: the items locked here, `kind:name`. A locked edit stays
+   *  active when a release changes the item. */
+  locked?: string[];
+  /** A team's: the edits here kept (locked) through a release that changed
+   *  the item, `kind:name`. A push of one replaces the team's change. */
+  behind?: string[];
 }
 
 export interface SubscriptionInfo extends Omit<Subscription, "token">, SubscriptionState {
-  /** A catalog's: whether it has a read token. */
+  /** A catalog's at a `url`: whether it has a read token. */
   token?: boolean;
   /** A branch's: the secret that serves its host, which it is read with
    *  (src/git-hosts.ts). Absent when none serves it: read with no token. */
@@ -216,6 +251,11 @@ export interface SyncOutcome {
   parts?: SyncOutcome[];
 }
 
+/** A TEAM's subscription: to a peer's `main`, the channel its members'
+ *  pushes land on (`PUSH_CHANNEL`, ./pushes.ts). What it installs follows
+ *  the team's rules (`InstallOptions.team`, ./install.ts). */
+export const followsTeam = (sub: Pick<Subscription, "peer" | "channel">): boolean => sub.peer !== undefined && sub.channel === "main";
+
 const STATUS_ORDER: Array<SyncOutcome["status"]> = ["current", "applied", "held", "waiting", "error"];
 /** The most pressing of several outcomes' statuses. */
 const pressing = (all: Array<SyncOutcome["status"]>): SyncOutcome["status"] => all.reduce((a, b) => (STATUS_ORDER.indexOf(b) > STATUS_ORDER.indexOf(a) ? b : a), "current");
@@ -229,7 +269,7 @@ export interface SubscriptionsDeps {
   cache: PackageCache;
   /** One install of the whole set, through the distro's door: `commit`, a
    *  `git+` ref's, goes on each version's upstream. */
-  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string }): Promise<InstallResult>;
+  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string; team?: TeamInstall }): Promise<InstallResult>;
   uninstall(pkg: string, opts: { door: PackageDoor }): Promise<unknown>;
   installed(): Promise<InstalledPackage[]>;
   fetch?: typeof fetch;
@@ -251,6 +291,9 @@ export interface SubscriptionsDeps {
    *  repository's host, git keeps this machine's own credentials. */
   gitLocal?: boolean;
   shell?: ShellCapability;
+  /** The peers on file (src/peers.ts): a `peer` subscription's address and
+   *  token. Without it, no subscription can name a peer. */
+  peers?: PeersCapability;
 }
 
 export interface Subscriptions {
@@ -262,6 +305,13 @@ export interface Subscriptions {
    *  package it brought goes through the distro's door (forks kept). */
   delete(id: string, opts?: { uninstall?: boolean }): Promise<{ removed: boolean; uninstalled: string[] }>;
   sync(id: string): Promise<SyncOutcome>;
+  /** Note a release this strut pushed to what `id` follows (`pushed`), and
+   *  that its person saw what was set aside (`setAside` cleared). */
+  markPushed(id: string, digest: string): Promise<void>;
+  /** Lock an item of a team's package here, or unlock it (`locked`). */
+  lock(id: string, item: string, locked: boolean): Promise<void>;
+  /** The team's subscription that installed `pkg` here, with its state. */
+  team(pkg: string): Promise<(SubscriptionState & { id: string; peer: string }) | undefined>;
   /** Every subscription — to one publisher key, when named; `git: false`
    *  leaves the `git+` ones out (a publisher's ping: they have none). */
   syncAll(filter?: { key?: string; git?: boolean }): Promise<SyncOutcome[]>;
@@ -274,21 +324,36 @@ export function subscriptionProblem(sub: Partial<Subscription>): string | undefi
   if (sub.id === "sync") return 'id "sync" is the sync route\'s';
   if ((sub as Record<string, unknown>)["tokenSecret"] !== undefined) return TOKEN_SECRET_GONE;
   if (sub.ref !== undefined) {
-    if (sub.key !== undefined || sub.url !== undefined || sub.channel !== undefined || sub.token !== undefined) {
-      return "a subscription is { key, url, channel?, token? } (a catalog) or { ref } (a git branch), not both";
+    if (sub.key !== undefined || sub.url !== undefined || sub.channel !== undefined || sub.token !== undefined || sub.peer !== undefined || sub.package !== undefined) {
+      return "a subscription is { key, url, channel?, package?, token? } (a catalog), { peer, channel?, package?, key? } (a catalog through a peer) or { ref } (a git branch), not both";
     }
     return branchRefProblem(sub.ref);
   }
-  try {
-    z32Decode(String(sub.key ?? ""));
-  } catch {
-    return "key is the publisher's key in z-base-32 (its GET /publisher)";
+  const keyProblem = () => {
+    try {
+      z32Decode(String(sub.key ?? ""));
+      return undefined;
+    } catch {
+      return "key is the publisher's key in z-base-32 (its GET /publisher)";
+    }
+  };
+  if (sub.peer !== undefined) {
+    if (sub.url !== undefined || sub.token !== undefined) {
+      return "a subscription through a peer is { peer, channel?, package?, key? }: the peer's record says where it is and which token reads it, so it takes no url or token";
+    }
+    const peerProblem = peerIdProblem(sub.peer);
+    if (peerProblem) return `peer ${peerProblem}`;
+    // Read off the peer at the PUT when left out.
+    if (sub.key !== undefined && keyProblem()) return keyProblem();
+  } else {
+    if (keyProblem()) return keyProblem();
+    try {
+      normalizeBaseUrl(sub.url);
+    } catch {
+      return "url is the http(s) base URL of the strut that serves the catalog";
+    }
   }
-  try {
-    normalizeBaseUrl(sub.url);
-  } catch {
-    return "url is the http(s) base URL of the strut that serves the catalog";
-  }
+  if (sub.package !== undefined && (typeof sub.package !== "string" || !PACKAGE_NAME.test(sub.package))) return "package is one package of the catalog (publisher/name)";
   if (sub.channel !== undefined && (typeof sub.channel !== "string" || !CHANNEL_NAME.test(sub.channel))) return "channel is a channel's name ([a-z0-9][a-z0-9._-]*)";
   if (sub.token !== undefined && (typeof sub.token !== "string" || !sub.token)) return "token is the read token the publisher minted";
   return undefined;
@@ -332,8 +397,9 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     const state = await readState(sub.id);
     const base = {
       ...rest,
-      // A branch shows the secret it is read with; a catalog, whether it has a token.
-      ...(sub.ref ? (secretOfRef(sub.ref) ? { tokenSecret: secretOfRef(sub.ref) } : {}) : { token: !!token }),
+      // A branch shows the secret it is read with; a catalog at a url,
+      // whether it has a token; one through a peer, nothing (the peer's).
+      ...(sub.ref ? (secretOfRef(sub.ref) ? { tokenSecret: secretOfRef(sub.ref) } : {}) : sub.peer ? {} : { token: !!token }),
       ...state,
     };
     const refs = state.applied?.bundle?.refs;
@@ -361,23 +427,66 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       .map(idOf)
       .sort();
 
+  /** The peers as a subscription's person reaches them: their own token for
+   *  a peer, else the box's (plans/peer-person-links.md); nobody's, the box's. */
+  const peersOf = (actor: string | undefined): PeersCapability => {
+    if (!deps.peers) throw new Error("subscription_invalid: this strut server reaches no peers, so a subscription cannot name one");
+    return actor && deps.peers.forPrincipal ? deps.peers.forPrincipal(actor) : deps.peers;
+  };
+  /** A request to a `peer` subscription's peer: `path` under its base URL,
+   *  the token put on inside. A peer it does not reach is `peer_unknown:`. */
+  const viaPeer = async (sub: Subscription, path: string, init: { headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<Response> => {
+    const peers = peersOf(sub.actor);
+    try {
+      return await peers.fetch(sub.peer!, path, init);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.startsWith("peer_unknown:")) throw err;
+      throw new Error(`subscription_unreachable: the peer ${sub.peer}: ${message}`);
+    }
+  };
+  /** What a refusal names: the peer, or the url. */
+  const whereOf = (sub: Subscription) => (sub.peer ? `the peer ${sub.peer}` : normalizeBaseUrl(sub.url!));
+
+  /** A `peer` subscription's key, read off the peer's `GET /publisher` at
+   *  the `PUT`; a key the `PUT` names must be the peer's. */
+  const peerKey = async (sub: Subscription): Promise<string> => {
+    const res = await viaPeer(sub, "/publisher", { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`subscription_refused: the peer ${sub.peer} answered ${res.status} for its publisher${text ? `: ${text.slice(0, 200)}` : ""}`);
+    }
+    const key = ((await res.json().catch(() => null)) as { key?: unknown } | null)?.key;
+    try {
+      z32Decode(typeof key === "string" ? key : "");
+    } catch {
+      throw new Error(`subscription_refused: the peer ${sub.peer} named no publisher key`);
+    }
+    if (sub.key !== undefined && sub.key !== key) throw new Error(`subscription_invalid: the peer ${sub.peer}'s publisher key is ${key as string}, not ${sub.key}`);
+    return key as string;
+  };
+
   /** The catalog: fetched, or the one accepted when it has not changed. */
   const catalogOf = async (sub: Subscription, state: SubscriptionState): Promise<{ card: Catalog; digest: string; bytes: Buffer }> => {
-    const base = normalizeBaseUrl(sub.url!);
-    const url = `${base}/packages/catalog${sub.token ? `?t=${encodeURIComponent(sub.token)}` : ""}`;
+    const where = whereOf(sub);
     const kept = state.accepted ? await readFile(fileOf(sub.id, "catalog.json")).catch(() => undefined) : undefined;
+    const headers: Record<string, string> = kept ? { "if-none-match": `"${state.accepted!.digest}"` } : {};
+    const init = { headers, signal: AbortSignal.timeout(30_000) };
     let res: Response;
-    try {
-      res = await doFetch(url, { headers: kept ? { "if-none-match": `"${state.accepted!.digest}"` } : {}, signal: AbortSignal.timeout(30_000) });
-    } catch (err) {
-      throw new Error(`subscription_unreachable: ${base}: ${err instanceof Error ? err.message : String(err)}`);
+    if (sub.peer) res = await viaPeer(sub, "/packages/catalog", init);
+    else {
+      try {
+        res = await doFetch(`${where}/packages/catalog${sub.token ? `?t=${encodeURIComponent(sub.token)}` : ""}`, init);
+      } catch (err) {
+        throw new Error(`subscription_unreachable: ${where}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     let bytes: Buffer;
     if (res.status === 304 && kept) bytes = kept;
     else if (res.ok) bytes = Buffer.from(await res.arrayBuffer());
     else {
       const text = await res.text().catch(() => "");
-      throw new Error(`subscription_refused: ${base} answered ${res.status} for its catalog${text ? `: ${text.slice(0, 200)}` : ""}`);
+      throw new Error(`subscription_refused: ${where} answered ${res.status} for its catalog${text ? `: ${text.slice(0, 200)}` : ""}`);
     }
     const last = state.accepted ? { seq: state.accepted.seq, digest: state.accepted.digest } : undefined;
     const { card, digest } = readCard(bytes, { key: sub.key!, ...(last ? { last } : {}) });
@@ -386,7 +495,9 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
 
   /** The releases to apply, requirements first, and every archive they need. */
   const targetsOf = (sub: Subscription, card: Catalog): Array<{ package: string; release: CatalogRelease }> => {
-    const names = sub.channel !== undefined ? Object.keys(card.channels?.[sub.channel] ?? {}) : Object.keys(card.packages);
+    const held = sub.channel !== undefined ? Object.keys(card.channels?.[sub.channel] ?? {}) : Object.keys(card.packages);
+    // One package: what it requires comes with it, from the same catalog (fetchAll).
+    const names = sub.package !== undefined ? held.filter((p) => p === sub.package) : held;
     const wanted = new Map<string, CatalogRelease>();
     for (const pkg of names.sort()) {
       const release = releaseFor(card, pkg, sub.channel);
@@ -407,15 +518,32 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
   };
 
   const fetchAll = async (sub: Subscription, card: Catalog, targets: Array<{ package: string; release: CatalogRelease }>) => {
-    const base = normalizeBaseUrl(sub.url!);
-    const self = (pkg: string, digest: string) => `${archiveUrl(base, pkg, digest)}${sub.token ? `&t=${encodeURIComponent(sub.token)}` : ""}`;
+    let base: string;
+    let fetchVia: typeof fetch = doFetch;
+    if (sub.peer) {
+      // The peer's own archive route goes through the peer, with the token;
+      // a release's other urls (a mirror) are fetched as they are, with none.
+      const peers = peersOf(sub.actor);
+      const at = (await peers.list()).find((p) => p.id === sub.peer);
+      if (!at) throw new Error(`peer_unknown: no peer "${sub.peer}" for this subscription's person`);
+      base = normalizeBaseUrl(at.baseUrl);
+      fetchVia = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!url.startsWith(`${base}/`)) return doFetch(input, init);
+        return peers.fetch(sub.peer!, url.slice(base.length), {
+          ...(init?.headers ? { headers: init.headers as Record<string, string> } : {}),
+          ...(init?.signal ? { signal: init.signal } : {}),
+        });
+      }) as typeof fetch;
+    } else base = normalizeBaseUrl(sub.url!);
+    const self = (pkg: string, digest: string) => `${archiveUrl(base, pkg, digest)}${!sub.peer && sub.token ? `&t=${encodeURIComponent(sub.token)}` : ""}`;
     const queue = targets.map((t) => ({ package: t.package, digest: t.release.digest, urls: t.release.urls ?? [], tar: t.release.tar }));
     const done = new Set<string>();
     while (queue.length) {
       const next = queue.shift()!;
       if (done.has(next.digest)) continue;
       done.add(next.digest);
-      const got = await fetchArchive({ urls: [self(next.package, next.digest), ...next.urls], digest: next.digest, cache: deps.cache, package: next.package, fetch: doFetch, ...(next.tar ? { tarSha256: next.tar.sha256 } : {}) });
+      const got = await fetchArchive({ urls: [self(next.package, next.digest), ...next.urls], digest: next.digest, cache: deps.cache, package: next.package, fetch: fetchVia, ...(next.tar ? { tarSha256: next.tar.sha256 } : {}) });
       // What it requires and the catalog lists comes from the same place;
       // anything else resolves from its own source hint at install.
       for (const r of got.manifest.requires?.packages ?? []) {
@@ -624,6 +752,29 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     };
   };
 
+  /** A team's subscription after an apply: what the release set aside is
+   *  added, and every mark of an item that is no longer an edit here goes. */
+  const marks = async (state: SubscriptionState, result: InstallResult | undefined, at: string): Promise<Pick<SubscriptionState, "setAside" | "locked" | "behind">> => {
+    const items = (result?.packages ?? []).flatMap((p) => p.items);
+    const keyOf = (i: { kind: string; name: string }) => `${i.kind}:${i.name}`;
+    const aside = items.filter((i) => i.setAside).map((i) => ({ kind: i.kind as string, name: i.name, ...(i.setAside!.version ? { version: i.setAside!.version } : {}), at }));
+    const kept = items.filter((i) => i.behind).map(keyOf);
+    if (!aside.length && !kept.length && !state.setAside?.length && !state.locked?.length && !state.behind?.length) return {};
+    // A Concept page whose edit cannot be told counts as one, as an install counts it.
+    const edits = new Set((await deps.installed()).flatMap((p) => p.items.filter((i) => i.modified !== false).map(keyOf)));
+    const setAside = [...(state.setAside ?? []).filter((a) => !edits.has(keyOf(a)) && !aside.some((b) => keyOf(b) === keyOf(a))), ...aside];
+    const locked = (state.locked ?? []).filter((k) => edits.has(k));
+    const behind = [...new Set([...(state.behind ?? []), ...kept])].filter((k) => edits.has(k));
+    return { setAside: setAside.length ? setAside : undefined, locked: locked.length ? locked : undefined, behind: behind.length ? behind : undefined };
+  };
+  /** One change to a subscription's state, in line with its syncs, so
+   *  neither write loses the other's. */
+  const amend = async (id: string, change: (state: SubscriptionState) => SubscriptionState): Promise<void> => {
+    const run = (tail.get(id) ?? Promise.resolve()).catch(() => undefined).then(async () => writeState(id, change(await readState(id))));
+    tail.set(id, run);
+    await run;
+  };
+
   const syncOnce = async (id: string): Promise<SyncOutcome> => {
     const sub = await read(id);
     if (!sub) return { id, status: "error", error: `subscription_unknown: no subscription "${id}"` };
@@ -646,15 +797,22 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         return { id, status: status(false), seq: card.seq, ...wait };
       }
       const warnings: string[] = [];
+      if (sub.package !== undefined && !targets.some((t) => t.package === sub.package)) {
+        warnings.push(`${sub.channel !== undefined ? `the channel ${sub.channel}` : "the catalog"} holds no ${sub.package}`);
+      }
       let result: InstallResult | undefined;
+      // A team's: its rules, the releases of the set this strut pushed, and what is locked.
+      const own = (state.pushed ?? []).filter((d) => go.some((t) => t.release.digest === d));
+      const team = followsTeam(sub) ? { own, locked: state.locked ?? [] } : undefined;
       if (go.length) {
         await fetchAll(sub, card, go);
         result = await deps.install(
           go.map((t) => ({ ref: subscriptionRef(id), digest: t.release.digest })),
-          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}) },
+          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}), ...(team ? { team } : {}) },
         );
         warnings.push(...result.warnings);
       }
+      const pushed = (state.pushed ?? []).filter((d) => !own.includes(d));
       // What it installed that the channel no longer holds, or that waits, goes the same way.
       await dropOthers(id, targets, go, warnings, "channel");
       await writeState(id, {
@@ -663,6 +821,8 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         applied: { seq: card.seq, digest, at, packages: go.map((t) => ({ package: t.package, version: t.release.version, digest: t.release.digest })) },
         checkedAt: at,
         ...(warnings.length ? { warnings } : { warnings: [] }),
+        ...(pushed.length ? { pushed } : { pushed: undefined }),
+        ...(team ? await marks(state, result, at) : {}),
       });
       return { id, status: status(true), seq: card.seq, ...wait, ...(result ? { result } : {}) };
     } catch (err) {
@@ -707,15 +867,25 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     async set(sub) {
       const problem = subscriptionProblem(sub);
       if (problem) throw new Error(`subscription_invalid: ${problem}`);
-      const { id, ...rest } =
+      const { id, ...rest }: Subscription =
         sub.ref !== undefined
           ? { id: sub.id, ref: sub.ref, ...(sub.actor ? { actor: sub.actor } : {}) }
-          : { ...sub, url: normalizeBaseUrl(sub.url!) };
+          : sub.peer !== undefined
+            ? {
+                id: sub.id,
+                peer: sub.peer,
+                // Read off the peer now, and kept: every catalog after is held to it.
+                key: await peerKey(sub),
+                ...(sub.channel !== undefined ? { channel: sub.channel } : {}),
+                ...(sub.package !== undefined ? { package: sub.package } : {}),
+                ...(sub.actor ? { actor: sub.actor } : {}),
+              }
+            : { ...sub, url: normalizeBaseUrl(sub.url!) };
       const before = await read(id);
       await deps.secrets.set(keyFor(id), JSON.stringify(rest));
       // Another publisher or ref under the same name starts over: its seq
       // (or its commit) is its own.
-      if (before && (before.key !== sub.key || before.ref !== sub.ref)) {
+      if (before && (before.key !== rest.key || before.ref !== rest.ref)) {
         await rm(fileOf(id, "json"), { force: true });
         await rm(fileOf(id, "catalog.json"), { force: true });
       }
@@ -743,6 +913,23 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       return { removed: true, uninstalled };
     },
     sync,
+    markPushed: (id, digest) => amend(id, ({ setAside: _seen, ...state }) => ({ ...state, pushed: [...(state.pushed ?? []).filter((d) => d !== digest), digest].slice(-10) })),
+    lock: (id, item, locked) =>
+      amend(id, (state) => {
+        const rest = (state.locked ?? []).filter((k) => k !== item);
+        const next = locked ? [...rest, item] : rest;
+        const { locked: _was, ...kept } = state;
+        return { ...kept, ...(next.length ? { locked: next } : {}) };
+      }),
+    async team(pkg) {
+      for (const id of await ids()) {
+        const sub = await read(id);
+        if (!sub || !followsTeam(sub)) continue;
+        const state = await readState(id);
+        if (state.applied?.packages.some((p) => p.package === pkg)) return { ...state, id, peer: sub.peer! };
+      }
+      return undefined;
+    },
     async syncAll(filter = {}) {
       const all = await ids();
       const subs = (await Promise.all(all.map(read))).filter((s): s is Subscription => !!s && (!filter.key || s.key === filter.key) && (filter.git !== false || !s.ref));

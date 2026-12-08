@@ -19,7 +19,7 @@ Builds on [graph-memory-plan.md](graph-memory-plan.md) (temporal edges, `assert`
 - **Every read** skips deleted nodes, deleted edges and edges with a deleted end: search (nodes and facts), get, neighbors, walk, edge counts, the word-match fact scan, cardinality checks and merge.
 - **`include_deleted`** (default false) on `graph/graph-search`, `graph/graph-get`, `graph/graph-neighbors` and `graph/walk` shows them, each marked `deleted_at`. A fact hidden by a deleted end is marked too, and the end carries its own `deleted_at`.
 
-A hard delete (erasing rows, for privacy or a user's request to forget) is a later option, separate from this.
+A hard delete (erasing rows, for privacy or a user's request to forget) is a later option, separate from this. One exception is built: a type that says `erase_on_delete` (nodes copied from elsewhere, such as an index of code) has its nodes erased by a delete, with their edges and their facts' search rows (docs/graph.md, "Types whose delete erases").
 
 ## Next: volatility, decay and confidence
 

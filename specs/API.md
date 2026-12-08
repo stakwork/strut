@@ -744,6 +744,35 @@ id?, status, verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }`.
 A deliverable `{ kind: "claims", app }` hands an app's claims over (strut's
 own app draws them).
 
+### 5.9 A node's claims (`src/journeys/claims.ts`; `plans/workspace-journey-claims.md`)
+
+A NODE a package keeps (a workspace: the `Workspace` node of the package
+that keeps repositories) is a subject too, `{ kind: "node", name:
+"<Type>/<name>" }` — the live node of that graph type with that `name`;
+strut names no such type and never takes one of its own (`StrutApp`,
+`Concept`, `Claim`, …): `GET /claims` answers 400, and `journeys.web`
+refuses it before anything is played. Its claims are the journeys strut played for
+it: a package's step calls `ctx.services.journeys.web({ …, node: { type,
+name } })`, and the folder's journeys are recorded as its claims (one per
+file, its `claim:` the text, its one check external and named by the
+file, policy `manual`, the speaker `yaml`; exact, as an app's), then each
+result as its evidence. The answer is the run (`{ app, target: "web",
+commits?, results }`) with `node`, `claims` (the rows below) and, when
+they were not recorded, `notRecorded`. No door writes one: `GET
+/claims?kind=node&name=Workspace/stadeum` reads them (`ClaimListing`).
+
+A play is evidence ABOUT the node itself, sourced to the run that played
+it (`StrutRun`), with `source.context: { path: "node:<Type>/<name>/<journey>",
+version, commits?, mode, job? }`: `version` is a hash of `commits`, the
+commit each repository was at. The node's active version is the newest
+any of its evidence recorded, so status is `supported` or `refuted` on
+it, `stale` once a later play saw other commits without the claim, or
+`unknown`. A result that never reached the app (step 0) writes nothing.
+
+Read by `journeys/claims { type, name }` → `{ node, journeys: rows }`,
+the rows of §5.8. A deliverable `{ kind: "claims", node: "<Type>/<name>" }`
+hands them over (strut's own app draws them).
+
 ## 6. Control a run
 
 ### 6.1 Live: cancel, pause, resume
@@ -1638,8 +1667,11 @@ than run, and the person's accept runs it in code. The record (`Proposal`,
 `src/proposals.ts`): `{ id, step, input, rationale?, title, status: pending
 | accepted | rejected | applied | failed, createdAt, by: { workflow, runId,
 path, job?, session?, conversation?, actor?, principal? }, decision?: { action, by?, at,
-input?, reason? }, result?: { output?, error?, cost?, nodes?, at },
-reportedAt? }`. `by.conversation` is the thread the work belongs to: the
+input?, reason? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
+reportedAt? }`. `result.outcome` is the step's line on what the apply did
+(`StepDef.outcome`, markdown, cut to 500 characters), when it has one: a
+host shows it on the applied card, and the agent's `[proposal-result]` line
+ends with it (`package/commit`: the pull request still to merge). `by.conversation` is the thread the work belongs to: the
 session the root run's launch named, or, for a job's run, the session of
 the turn that started it (`startedBy`). `input` is what the step's schema parsed at proposal time;
 on accept it runs with `decision.input` merged over it. `reportedAt` is
@@ -3793,7 +3825,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }` and `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |
@@ -3803,9 +3835,9 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | DELETE | `/packages/:publisher/:name` | Uninstall → `{ ok: true, package, removed, kept }` (`UninstallResult`) |
 | GET    | `/packages/:publisher/:name/archive?digest=sha256:<hex>[&format=tar]` | With `format=tar`, the package's PLAIN TAR (`content-type: application/x-tar`, `ETag: "<digest>.tar"`): the uncompressed tar of its files in one pinned layout (`packTar`, `src/packages/archive.ts`), the same bytes on every strut that holds the package and what its torrent hashes (`plans/marketplace.md` §13); a strut fetches this form. With no `format`, the package at that digest as a `.tar.gz` of its files, for a strut from before the plain tar — ustar, a path past what its header holds in a POSIX PAX extended header, which a strut from before 2026-11-09 cannot read (`content-type: application/gzip`, `ETag: "<digest>"`, `cache-control: private, max-age=31536000, immutable`; `If-None-Match` → 304). 400 without a well-formed `digest`; 404 when this strut holds no package `publisher/name` at that digest. Behind the key like every route; with `?t=` a subscriber's read of a digest the fleet catalog names; with `?public=1` anyone's read of a digest the PUBLIC catalog names (404 for any other, whatever the gate's mode) |
 | GET    | `/packages/:publisher/:name/items?digest=sha256:<hex>` | `{ package, version, digest, items: [{ kind: "workflow" \| "step" \| "app" \| "concept" \| "type", name, alone? }] }`: what the package at that digest holds, each by its name INSIDE the package (`summarize` for `acme/tools/summarize`; a Concept by its page name, a graph type by its type), helpers left out — what the package page ticks from a release (`plans/packages-ux.md` §3). `alone: true` on a Concept page that has pages under it in this graph none of which the release holds: it went alone (`conceptsAlone`), and the page picks it alone again. 400 without a well-formed `digest`; 404 when this strut's cache holds no package `publisher/name` at that digest |
-| GET    | `/publisher` | This strut's publisher → `{ key, name?, host: "self", createdAt, public?, publicChannels }` (`src/packages/publisher.ts`); 404 before a key is minted. `key` is the FLEET key, what a subscribing strut follows; `public` the PUBLIC key, once a channel was made public — the only key the world sees; `publicChannels` the channels in the public catalog ("One publisher, two keys" below). `name` is the publisher's prefix segment (`stakwork` in `stakwork/tools`), when set. Any credential may read it (a subscriber's, hive's) |
+| GET    | `/publisher` | This strut's publisher → `{ key, name?, host: "self", createdAt, public?, publicChannels, membersPush? }` (`src/packages/publisher.ts`); 404 before a key is minted. `key` is the FLEET key, what a subscribing strut follows; `public` the PUBLIC key, once a channel was made public — the only key the world sees; `publicChannels` the channels in the public catalog ("One publisher, two keys" below). `name` is the publisher's prefix segment (`stakwork` in `stakwork/tools`), when set. `membersPush` what a member's push does here ("Pushes" below), absent for `off`. Any credential may read it (a subscriber's, hive's) |
 | POST   | `/publisher` | Mint the key → 201 `PublisherInfo`, or 200 with the one already here. 409 `publisher_unsafe_key` on a file store with `STRUT_SECRET_KEY` unset |
-| PUT    | `/publisher` | `{ name }` → `PublisherInfo`: the publisher's NAME, `[a-z][a-z0-9-]*` — the first segment of every package published here (`plans/packages-ux.md`). The web UI composes package names from it, so nobody types the prefix. Mints the key first when there is none (409 `publisher_unsafe_key` as above); 400 `publisher_name` for a name that is not one |
+| PUT    | `/publisher` | `{ name?, membersPush? }`, at least one → `PublisherInfo`. `membersPush` is `off` (the default), `review` or `on`: what a member's push does here ("Pushes" below). `name`: the publisher's NAME, `[a-z][a-z0-9-]*` — the first segment of every package published here (`plans/packages-ux.md`). The web UI composes package names from it, so nobody types the prefix. Mints the key first when there is none (409 `publisher_unsafe_key` as above); 400 `publisher_name` for a name that is not one |
 | POST   | `/packages/publish` | `BuildRequest` + `channel?` + `public?` (with a channel: mark it public first) → 201 `{ package, version, digest, files, requires, warnings, channel?, catalog: { key, seq, digest } }`: build, then the release added to the catalog (and the channel moved to it). Mints the key on first use. With a publisher `name` set, a `package` whose first segment is another is 400 `package_build_refused` before any build. Full scope, one at a time |
 | GET    | `/packages/catalog[?digest=sha256:<hex>]` | The FLEET catalog CARD as served (`application/json`, its RFC 8785 bytes; `ETag: "<catalog digest>"`, `If-None-Match` → 304): the current one (`cache-control: private, no-cache`), or an earlier one by digest (immutable). 404 before the first publish |
 | GET    | `/packages/catalog?public=1[&digest=]` | The PUBLIC catalog the same way, sealed by the public key: the public channels and every release one holds or has held — EMPTY (`packages: {}`) on a server whose public key was minted by a listing ask with nothing public yet (`plans/public-view-listing.md` §1). Open to anyone — no credential; 404 before there is a public key (or for a fleet catalog's digest) |
@@ -3814,8 +3846,8 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | POST   | `/publisher/listings` | `{ index, base, description?, url?, live?, repos? }` → the index's answer + `record` (`repos`: the packages this publisher keeps in git, name → `git+https://…` branch ref — the whole list, `{}` drops it, absent keeps the row's; a server with nothing public lists by them alone, the ask minting the public key and an empty public catalog as with `live: true`; the index reads each repository as anyone would before it lists, `422 listing_repo_invalid` naming one it cannot read or that holds another package, and from a stranger reads only https repositories at public names): ask a followed index to LIST this strut's name, or change its row. Sealed by the PUBLIC key under `strut-listing\n` with the publisher's name as `prefix`, POSTed to the index strut beside the followed card (`…/index/catalog` → `…/index/requests`); the index key comes from the followed record. `base` is where this server is reached — an origin and at most one path segment (`https://<swarm>:3355/lab`); `live` also lists its public view (a live row at the base), `false` drops it. A server with NO package public (`plans/public-view-listing.md`) asks with `live: true`: the ask mints the public key when there is none and seals an EMPTY public catalog with it, which `GET /packages/catalog?public=1` then serves — the index's proof that this base holds the key — and the index lists the name for the public view alone. 200 `{ status: "listed" }`, 202 `{ status: "pending", reason }` (waiting for the index's operator); the index's 4xx passed on with its `error`, 502 when it cannot be reached. 409 `listing_nothing_public` (no package under the name is public and `live` is not `true`: nothing is minted), `publisher_no_name`, `publisher_unsafe_key` (a file store with `STRUT_SECRET_KEY` unset mints no key), `listing_no_route`; 400 `listing_invalid`; 404 `package_index_unknown`. Full scope. After every change to the public catalog, and every save of the public view (`PUT /public-view`, a served box's deploy), this strut also POSTs `{ key }` to `…/index/ping` on every index it asked and has not taken itself off |
 | DELETE | `/publisher/listings/:index` | Take this strut's row — or its waiting request — off that index (a request with `remove: true`) → `{ status: "removed" }`; the index's 404 `listing_not_listed` passed on |
 | POST   | `/publisher/tokens` | `{ subscriber, days? }` → 201 `{ key, subscriber, token, exp }`: a READ TOKEN for a strut that subscribes to this one's catalog (default 60 days, at most 366). Full scope; the key is minted first when there is none |
-| GET    | `/packages/subscriptions` | `{ subscriptions: SubscriptionInfo[] }` (`src/packages/subscriptions.ts`): what this strut follows, what it accepted and applied, the secrets a package of it waits for (`waiting`), the packages another subscription holds (`held`, "One package, one subscription" below), and each package it installed with the items edited here (`diverged`). A bundle's has `parts`, each a `SubscriptionInfo` of its own ("Bundles" below); its parts are never listed beside it. Never a token: a catalog's shows `token: boolean`, a `git+` one's the NAME of the secret that serves its host (`tokenSecret`; absent when none does, "Git credentials by host" below) |
-| PUT    | `/packages/subscriptions/:id` | `{ key, url, channel?, token? }` (a publisher's catalog) or `{ ref }` (a git branch, below) → the `SubscriptionInfo`; the first read starts at once, its outcome on the `GET`. A changed `key` or `ref` starts the state over. The request's actor, when it has one, is the subscription's PERSON (`actor` on the record; "Whose a subscription is", below); a later `PUT` records its own. The operator's act: full scope (a peer is 403). 400 `subscription_invalid`: both shapes at once, a `ref` that is not `git+…`, one naming a full commit sha, any `tokenSecret` (gone: a branch is read with the token for its host), an `actor` in the body |
+| GET    | `/packages/subscriptions` | `{ subscriptions: SubscriptionInfo[] }` (`src/packages/subscriptions.ts`): what this strut follows, what it accepted and applied, the secrets a package of it waits for (`waiting`), the packages another subscription holds (`held`, "One package, one subscription" below), and each package it installed with the items edited here (`diverged`). A bundle's has `parts`, each a `SubscriptionInfo` of its own ("Bundles" below); its parts are never listed beside it. Never a token: a catalog's at a `url` shows `token: boolean`, one through a peer `peer` alone, a `git+` one's the NAME of the secret that serves its host (`tokenSecret`; absent when none does, "Git credentials by host" below) |
+| PUT    | `/packages/subscriptions/:id` | `{ key, url, channel?, package?, token? }` (a publisher's catalog), `{ peer, channel?, package?, key? }` (the same through a peer, "Through a peer" below) or `{ ref }` (a git branch, below) → the `SubscriptionInfo`; the first read starts at once, its outcome on the `GET`. A changed `key` or `ref` starts the state over. The request's actor, when it has one, is the subscription's PERSON (`actor` on the record; "Whose a subscription is", below); a later `PUT` records its own. The operator's act: full scope (a peer is 403). 400 `subscription_invalid`: two shapes at once, a `peer` beside a `url` or `token`, a `package` that is not `publisher/name`, a `key` the peer does not hold, a `ref` that is not `git+…`, one naming a full commit sha, any `tokenSecret` (gone: a branch is read with the token for its host), an `actor` in the body. Through a peer: 404 `peer_unknown` when no token reaches it for this person, 502 `subscription_unreachable` / `subscription_refused` when its `GET /publisher` fails |
 | POST   | `/packages/subscriptions/:id/sync` | → 200 `SyncOutcome` `{ id, status: "applied" \| "current" \| "waiting" \| "held" \| "error", seq?, from?, to?, error?, waiting?, held?, result?, parts? }`: one sync now, answered when it is done — `waiting` (`{ secrets }`) when a package lacks a required secret and is not installed (the secrets gate, below), `held` (`[{ package, by }]`) when another subscription holds a package and it is left to it, `seq` a catalog's, `from`/`to` a `git+` ref's commits (the one applied before, the one the branch is at; `to` absent when the read failed), `result` the `InstallResult` when something went in, `parts` a bundle's: each part's outcome, the status then the most pressing of the bundle's and its parts' (`error`, `waiting`, `held`, `applied`, `current`). How a host moves a `git+` subscription in its own window. Full scope: a peer is 403 (it may send only the ping below). 404 when there is none |
 | DELETE | `/packages/subscriptions/:id[?uninstall=1]` | Stop following → `{ ok, removed, uninstalled }`, after a sync under way ends; a bundle's parts stop with it. With `uninstall=1` every package it brought (a bundle's: every part's) goes through the distro's door (forks kept); without, they stay as they are, followed by nothing. 404 when there is none |
 | GET    | `/packages/indexes` | `{ indexes: IndexSubscriptionInfo[] }` (`src/packages/indexes.ts`): the indexes this strut FOLLOWS, each `{ id, key, urls, label?, read?: { seq, digest, at, url, publishers }, error? }` — the last read of its card in this process |
@@ -3823,6 +3855,14 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | DELETE | `/packages/indexes/:id` | Stop following → `{ ok, id }`; 404 when there is none |
 | GET    | `/packages/search?q=&limit=&peers=0` | `PackageSearch`: `{ packages: [IndexHit & { index }], peers: [{ peer, package, version?, digest?, source? }], errors: [{ index? \| peer?, error }] }` — each followed index strut's `GET /index/packages` (unsigned: install a hit by its NAME, which goes through the index's signed card) and, unless `peers=0`, every peer's `GET /packages` matched against `q`. A peer asking gets the indexes alone. `limit` 50 (≤ 500) |
 | —      | `package/install` (step) | The agent's INSTALL door (`src/steps/lib/package/install.ts`, over `ctx.services.packages.install`; the READS — `package/search`, `package/get`, `package/concepts` — are the steps table below). `package/install { package, index?, digest?, url? }` — a name through the followed indexes, or a `pk:` ref with its `url` — runs ONLY as a proposal a person accepted (plans/marketplace.md §8, ruled 2026-10-29) — and only an ADMIN accepts it (`approver: "admin"`, §12): a member's or a person token's accept is `403 admin_required:`, and a turn whose person is known not to be an admin proposes nothing. The seeds that grant it (`orchestrator`, `builder`, `job`) list it in `approve:`, so the agent's call records a proposal and returns `{ proposal, status: "pending" }`; its card's `summary` is the step's `describe` at proposal time — the index's reading of the package: publisher and key, which index lists it, digest, license, what it brings, what it can spend or act on, the secrets it needs — or that no followed index lists it; `POST /proposals/:id/decide { action: "accept" }` then installs as `POST /packages/install` would, with the decider as actor, and the result reaches the session on its next turn. The door behind the step (`services.packages.install`) checks the ACCEPTED record on disk for that very ref, so no step reaches it any other way; a direct call, a DAG step or `meta/run-step` is refused |
+| GET    | `/packages/releases` | `{ releases: PushRecord[] }` (`src/packages/pushes.ts`): every push this box took, waiting ones first, then newest first — `{ package, version, digest, base?, actor?, at, state: "main" \| "waiting" \| "merged" \| "declined", by?, decidedAt? }` ("Pushes" below) |
+| POST   | `/packages/releases[?base=<digest>]` | The body a package's plain tar → 201 `{ package, version, digest, state: "main", catalog }` onto `main`, or 202 `{ …, state: "waiting", waiting: true }` held for review. A person token (`peer:person`) as the publisher's `membersPush` says (403 `release_push_off` while `off`); full scope always onto `main`; any other credential 403. 409 `release_behind` (with `current`, what `main` holds of it, or `null`) when `main` does not hold `base`, `release_present`, `release_requirement`; 400 `release_refused` (not under the publisher's name, a bundle), `release_invalid`, `bad_package`; 413 past the unpacked size limit |
+| GET    | `/packages/releases/:digest/diff` | What a push changed since the release it was built on, as a repo's diff is shown: `{ package, version, digest, base?, files: [{ path, status }], stat, patch, truncated? }`. 404 `release_unknown`; 409 `release_missing` when the cache lost either tree |
+| POST   | `/packages/releases/:digest/merge` | A waiting push onto `main`, behind the same check as a push → the `PushRecord` (`state: "merged"`, `by`) and `catalog`. Full scope alone. 409 `release_behind` (with `current`), `release_not_waiting` |
+| POST   | `/packages/releases/:digest/decline` | A waiting push left on no channel, its release yanked `declined` → the `PushRecord` and `catalog`. Full scope alone. 409 `release_not_waiting` |
+| POST   | `/packages/push` | `{ peer, package, version?, replace?, …picks }` (the picks as `POST /packages/build` takes them) → 201 `{ package, version, digest, state: "main", base?, caughtUp?, subscription, sync }`, or 202 `{ …, state: "waiting" }`: this strut, the person's own, taking the team's latest first, then building the package as its workspace has it and pushing it to the peer's `POST /packages/releases` with the request's person's token for it ("Pushing from your own strut" below). Full scope. 409 `release_present` (nothing changed), `release_conflict` (taking the team's latest set an edit here aside, or a locked edit the team changed is not named in `replace`; `current`), `release_behind` (the peer holds the package and nothing here follows it); 400 `release_refused` (opened as a repo, followed from elsewhere or on another channel, a `strut.yaml` key or a top-level file a build does not write), `release_invalid` (a version strut cannot count on from); 404 `peer_unknown`; 502 `release_unreachable` (the peer, or taking its latest first); a refusal of the peer's with the peer's status |
+| PUT    | `/packages/:publisher/:name/lock` | `{ name, kind?, locked? }` (`locked: false` unlocks; `kind` when two edited items share the name) → `{ package, subscription, peer, items: PackageChange[] }`: an edit of a team's package that stays active when a release changes the item. Full scope; nothing leaves this strut. 409 `lock_refused` (not a team's package here, or the item is not an edit: as the team has it, made here, or set aside) |
+| —      | `package/push`, `package/lock`, `package/release`, `package/merge` (steps) | The agent's doors for the team's packages (`src/steps/lib/package/push.ts`, `lock.ts`, `release.ts`, `merge.ts`, over `ctx.services.packages.push` / `.lock` / `.release` / `.merge`): `{ peer, package, version? }` pushes from this strut as `POST /packages/push`, `{ package, digest? }` points `stable` at a release (none: what `main` holds; an earlier one rolls back), `{ digest }` merges a waiting push. Each of those three runs ONLY as a proposal an ADMIN accepted, like `package/install`; the push's card names, in a field of its own, the locked edits it sends over the team's change, and the door sends only those. `{ package, name, kind?, locked? }` locks an edit as the route does, with no ask. The orchestrator grants all four and lists the three in `approve:` |
 | —      | `package/commit` (step) | The agent's COMMIT door for a package opened here as a git repository (`src/steps/lib/package/commit.ts`, over `ctx.services.packages.commit`): `{ package, message, branch?, pr? }`, run ONLY as a proposal an ADMIN accepted, like `package/install` — the card says where it pushes and which items changed here; the accept commits and pushes as `POST /packages/repos/:publisher/:name/commit` would ("Working on a repository" below). The same seeds grant it and list it in `approve:` |
 | POST   | `/packages/subscriptions/sync` | `{ key? }` → 202: read the catalogs now — of the subscriptions to `key`, or all; with the index role on, the index rows whose key it is are read too. What a publisher pings: a PEER may send it, since it carries nothing. It never reads a `git+` subscription: no publisher pings one |
 | GET    | `/index` | **Index role only** (`STRUT_INDEX=1`, `createStrut({ index })`; `src/packages/index.ts`). `IndexInfo`: `{ key, createdAt, urls, publishers: { "<prefix>": { key, urls, description?, url? } }, crawled: [{ prefix, key, accepted?: { seq, digest, at, url }, checkedAt?, error?, packages? }] }` — the rows as the card has them and each listed publisher's catalog as last read. Any credential; 404 before the first row |
@@ -4350,7 +4390,10 @@ has `aheadCount` 0.
   "package": "acme/linear", "version": "1.4.0", "digest": "sha256:…",
   "source": { "ref": "file:/srv/packages/acme-linear" }, "secrets": ["LINEAR_API_KEY", "NOTION_KEY"],  // what its steps may read: requires.secrets and requires.optional
   // "optional": ["NOTION_KEY"],      // requires.optional: read when set, never asked for (absent when none, and on a release installed before 2026-11-21)
-  "missing": { "secrets": [] },       // the required ones (secrets less optional) the deployment has no value for: its store, then strut's environment, an empty value counting as none — read as the gate and an install's `missing` read them; what a host offers an admin to set (absent for a package that reads no secret)
+  "missing": { "secrets": [], "binaries": ["stakgraph"], "runtimes": [] },  // what it requires that this server lacks, as an install's `missing` reads it (absent for a package that reads no secret)
+                                      // secrets: the required ones (secrets less optional) the deployment has no value for: its store, then strut's environment, an empty value counting as none — read as the gate reads them too; what a host offers an admin to set
+                                      // binaries: requires.binaries not an executable on the server's PATH, checked on every call; runtimes: every one of requires.runtimes (none can be configured yet)
+                                      // binaries and runtimes: sorted, [] when nothing is missing; absent when the cache no longer holds the package's strut.yaml (not reported)
   // "provides": { "secrets": ["LINEAR_API_KEY"] },  // its strut.yaml's provides, when it has one (`git` too)
   // "git": true,                     // requires.git: its steps read the run's token for a repository's host
   // "calls": { "kind": "Call Canvas", "app": "stadeum/canvas/canvas" },  // its strut.yaml's calls, the app by its full name: what a group call records onto (absent when it has none, and once only forks of the package are left)
@@ -4653,6 +4696,80 @@ choosing. Refusals:
 | `package_repo_unreachable` | 502 | the fetch failed otherwise |
 | `package_digest_mismatch` | 400 | a pinned `digest` the commit's tree is not (the commit named) |
 
+**Pushes** (`plans/private-registry.md` §2): a release another strut sends
+this box — a person's desktop, through its link — kept in the box's catalog.
+Two channels, by these names: `main`, where a push lands once it is in, and
+`stable`, what an admin released (`PUT /packages/channels/stable`, or a
+`package/release` proposal). One setting decides what a member's push does:
+
+```jsonc
+// PUT /publisher — an admin's
+{ "membersPush": "review" }   // "off" (the default): refused; "review": waits; "on": onto main
+```
+
+A person token is always a member's push, since it never says its role on
+the box; full scope (an admin) always goes onto `main`.
+
+```bash
+# The desktop: its own build's plain tar, sent with its link's token
+curl -X POST "$BOX/packages/releases?base=sha256:…" \
+  -H "authorization: Bearer $PERSON_TOKEN" -H "content-type: application/x-tar" \
+  --data-binary @acme-tool.tar
+```
+
+The box reads the tar into its cache by its own digest (it never installs
+it) and checks, in order: the package is under the publisher's name; `main`
+holds the package at `base`, or none of it when `base` is left out
+(fast-forward only: else 409 `release_behind`, `current` in the answer);
+each `requires.packages` pin is in this catalog or has a `git+` / `pk:`
+source. Under `on` the release goes onto `main` and subscribers are pinged;
+under `review` it is listed on no channel, yanked `waiting for review` so no
+reader of "newest release" takes it. An admin reads its diff, then merges it
+(the same `base` check; `main` moves, the yank is cleared) or declines it
+(yanked `declined`). The record of pushes is the box's own file, never the
+signed catalog.
+
+**Pushing from your own strut** (`plans/private-registry.md` §2.6, §3):
+the person's strut — a desktop's, with the box on file as a peer and their
+own token for it — sends the push.
+
+```jsonc
+// POST /packages/push — on the person's own strut
+{ "peer": "box", "package": "acme/tool" }   // version left out: counted on from the release it builds on (a first push: 1.0.0)
+```
+
+With no picks it carries every workflow, custom step and app under the
+package's name, the ones made here too, and the Concept pages and types the
+release it builds on carries. It takes the team's latest first, then sends
+with `base` the release the subscription to that peer installed. Once the
+box takes it, the subscription that follows the package (made,
+`{ peer, channel: "main", package }`, when none does) notes the digest and
+syncs.
+
+A package followed from a peer's `main` is a TEAM's, and what its
+subscription installs follows three rules. Nothing is merged, and no
+conflict waits:
+
+- **Same content is the team's.** An edit, or an item made here under the
+  package's name, that has the release's content becomes the release's, so
+  the next release updates it.
+- **The team's change wins.** A release that changed an item edited here is
+  made active, and the edit is SET ASIDE: still in the item's version list
+  (a Concept page's is in the workspace history), and listed on
+  `GET /packages` as `change: "set-aside"` until the item is edited here
+  again or a push from here goes in. A push whose own sync set one aside
+  stops with 409 `release_conflict` naming it. The edit comes back from the
+  item's history (`PUT /workflows/:name/active`, a step's, an app's). A
+  release this strut pushed sets nothing aside.
+- **Members add to it.** A new workflow, step or app may be published under
+  the package's name; a sync leaves it, and the next push carries it.
+
+A LOCK (`PUT /packages/:publisher/:name/lock`) keeps one edit active
+through the team's changes. A locked edit the team has since changed reads
+`replaces: true`, and its push is refused (409 `release_conflict`) unless
+`replace` names it: it replaces the team's change. Shared, an edit is the
+team's and its lock goes. A lock does not bring a set-aside edit back.
+
 **Working on a repository — the round trip** (`plans/app-repos.md` §3;
 `src/packages/repos.ts`). A strut can work ON a git repository that is a
 package, the way an editor works on a checkout: the installed items are
@@ -4664,14 +4781,14 @@ proposal only an admin accepts (below).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages/repos` | `{ repos: RepoView[] }`: each repo on file (`<dataDir>/packages/repos.json`) — `{ package, url, branch, path?, ref, commit, digest, openedAt, by?, forkOf?, originals?, merge?, message?, workdir, added, forked, deleted, conflict? }`. `forkOf` is the repository a GitHub fork was forked from (`owner/name`), read off GitHub when the repo was opened: where a Commit's pull request goes (below). `commit` is the commit last installed, `message` the commit message the agents who made the edits saved (`package/commit-message`, below) — what the Commit panel starts from, gone once those edits are committed (a Commit, or a Pull's commit of them, which uses it), `ref` the `git+<url>@<branch>[#<path>]` each version's `upstream.source.ref` records, `added` / `forked` / `deleted` the workflows, steps and apps added, edited or deleted here since `commit` (`{ kind, name }`; an edited Concept is in `forked`, a new page only in the diff), `conflict` the files a pull's merge left unmerged |
+| GET    | `/packages/repos` | `{ repos: RepoView[] }`: each repo on file (`<dataDir>/packages/repos.json`) — `{ package, url, branch, path?, ref, commit, digest, openedAt, by?, forkOf?, originals?, merge?, message?, workdir, onBranch?, pushedTo?, added, forked, deleted, conflict? }`. `onBranch` says whether `commit` is on `origin/<branch>` as this strut last fetched it (Open, Pull, its own push; a read never fetches): false when a Commit pushed it to a new branch not merged yet, or a Pull's merge is here alone; absent when git cannot tell. `pushedTo`, when it is not, is a branch of the remote that holds it (a Commit's new branch). `forkOf` is the repository a GitHub fork was forked from (`owner/name`), read off GitHub when the repo was opened: where a Commit's pull request goes (below). `commit` is the commit last installed, `message` the commit message the agents who made the edits saved (`package/commit-message`, below) — what the Commit panel starts from, gone once those edits are committed (a Commit, or a Pull's commit of them, which uses it), `ref` the `git+<url>@<branch>[#<path>]` each version's `upstream.source.ref` records, `added` / `forked` / `deleted` the workflows, steps and apps added, edited or deleted here since `commit` (`{ kind, name }`; an edited Concept is in `forked`, a new page only in the diff), `conflict` the files a pull's merge left unmerged |
 | GET    | `/packages/repos/forks?url=` | `{ forks: [{ name, url, path? }] }`: the GitHub forks of a repository that the caller's own token can push to (`x-strut-actor`, or the box's), newest first. `url` is the repository's address or the `git+` ref a package is installed from (an index hit's `source`), whose folder comes back as each fork's `path`. What an install offers beside the package to a person who means to change it: Open takes a fork's `url` and `path` as they are, and its Commit sends the pull request to the repository it was forked from. `[]` with no token, off github.com, or when GitHub does not answer; 400 with no `url` or one that is no repository |
 | POST   | `/packages/repos` | **Open repo**: `{ url, ref?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` (an `InstallResult`). The repository fetched into `git/checkout`'s bare cache; `ref` a BRANCH (default the remote's default branch), followed from then on; `path` the folder that holds `strut.yaml` (left out: the root, or the one folder in the tree that holds it, recorded as the repo's `path`); a KEPT working copy at `<dataDir>/packages/work/<publisher>/<name>/`, a worktree of the cache on a branch of its own (`repo/<publisher>/<name>`) tracking the remote's; the package at the branch's commit installed through the `repo` door — every item checked before the first write, missing secrets reported, each version stamped `source: "repo"` with `upstream: { …, source: { ref }, commit }`. 409 `package_repo_open` when the package is a repo here already; `package_conflict` when it is installed by another door (uninstall it first), when workflows, steps or apps made here are already under its name, or when a Concept page made here has the name of one of its pages — a first Open takes nothing it did not bring, as an ordinary install; 400 `package_repo_branch` for a ref that is no branch; 502 `package_repo_unreachable` |
 | POST   | `/packages/repos/create` | **Create repo**: a `BuildRequest` (`package`, `version`, the picks — as `POST /packages/build`) + `{ url, branch?, path? }` (a `tokenSecret` is 400) → 201 `RepoView` + `install` + `originals`. The picks built, written as the first commit of the EMPTY remote at `url` on `branch` (default `main`), in the folder `path` when given, with the person's identity, pushed, then opened as above. `originals` are the bare workflows, steps and apps the package was built from: they stay until the person retires them (below). 409 `package_repo_not_empty` when the remote has any branch or tag, `package_conflict` when the package is installed here already — refused before anything is pushed; 400 a build's refusal. Items made here already under the package's name are picked by that name and taken as the package's in place (no copy, no rename, not in `originals`): a package started here as itself. Its open takes the Concept pages the package was built from as the package's (the same nodes) |
 | POST   | `/packages/repos/adopt` | **Move to a repo**: `{ package, url, ref?, path? }` → 201 `RepoView` + `install` + `seeded`. A package installed here by a person's door, opened in place over its install with no uninstall: the repository at `url` must hold it as installed — its followed branch's tip at the installed digest, or the commit it was installed from in that branch's history (a GitHub fork of its repository) — and the working copy starts at that commit. An EMPTY repository first gets the release as installed as its first commit (`seeded: true`). What is as the commit has it is stamped with it; an item edited here stays active, the commit's version recorded beside it, so each edit is the repo's pending edit (`forked`) and the first Commit pushes it. A commit message saved for the package before the move (`package/commit-message`) goes onto the record. 409 `package_repo_unrelated` when the repository does not hold the package as installed, `package_repo_open` when it is opened already, `package_distro_owned` for a subscription's package; 404 `package_not_installed`. The agent's door is `package/move-to-repo`, a proposal an admin accepts |
 | GET    | `/packages/repos/:publisher/:name` | One `RepoView`; 404 when the package is not a repo here |
 | GET    | `/packages/repos/:publisher/:name/diff` | What a Commit would push: the workspace's edits written into a scratch worktree at the working copy's HEAD and staged there, the working copy and its index untouched → `RepoDiff`: `{ files: [{ path, status: added \| modified \| deleted }], stat, patch, truncated? }` (the patch cut at 200,000 characters). 409 `package_repo_merging` while a pull's merge waits |
-| POST   | `/packages/repos/:publisher/:name/commit` | **Commit**: `{ message, branch?, pr? }` → 201 `CommitResult` `{ package, committed: true, commit, branch, pushed, pr?, prSkipped?, diff, stamped, install }`, or 200 `{ committed: false, … }` when nothing changed here and nothing waits to be pushed. Below. 409 `package_repo_merging` while a pull's merge waits, `push_rejected` when the remote refused the push (a straight push to a branch that moved: Pull, then Commit again); 403 `no_push_permission` |
+| POST   | `/packages/repos/:publisher/:name/commit` | **Commit**: `{ message, branch?, pr? }` → 201 `CommitResult` `{ package, committed: true, commit, branch, pushed, pr?, prSkipped?, protectedBranch?, diff, stamped, install }`, or 200 `{ committed: false, … }` when nothing changed here and nothing waits to be pushed. Below. 409 `package_repo_merging` while a pull's merge waits, `push_rejected` when the remote refused the push (a straight push to a branch that moved: Pull, then Commit again); 403 `no_push_permission` |
 | POST   | `/packages/repos/:publisher/:name/pull` | **Pull** → 200 `{ package, commit, local?, install }`, or 409 `{ error: "package_repo_conflict: …", package, commit, local?, conflict: [files] }` with nothing installed. Below |
 | POST   | `/packages/repos/:publisher/:name/retire` | `{ items: [{ kind: workflow \| step \| app, name }] }` → `{ retired, failed }`: Create repo's bare originals deleted, on the person's word — only those Create named (any other is `failed`); a workflow with a run in flight is `failed` |
 | DELETE | `/packages/repos/:publisher/:name` | Close the repo → `{ ok: true }`: the record and the working copy go (anything committed there and not pushed goes with it); the installed items stay, uninstalled with `DELETE /packages/:publisher/:name` |
@@ -4714,7 +4831,10 @@ proposal only an admin accepts (below).
   (`branch`, default `strut/<name>-<commit>`) with a pull request into the
   followed branch when the repository is on GitHub and `pr` is not false
   (`prSkipped` says why there is none), or STRAIGHT to the followed branch
-  when `branch` names it — never forced. A FORK's pull request (`forkOf`)
+  when `branch` names it — never forced. A straight push the remote refuses
+  because the branch is PROTECTED (GitHub's GH006 or GH013, a "protected
+  branch" message) goes to the new branch instead, with the pull request,
+  and `protectedBranch` names the branch that refused it. A FORK's pull request (`forkOf`)
   goes to the repository it was forked from, into its branch of the
   followed branch's name: the new branch is pushed to the fork, so a
   person who cannot push to a repository forks it on GitHub, opens the
@@ -4757,7 +4877,13 @@ proposal only an admin accepts (below).
 - **`package/commit`** (`src/steps/lib/package/commit.ts`): `{ package,
   message, branch?, pr? }`, run ONLY as a proposal an ADMIN accepted
   (`approver: "admin"`; a direct call is refused), its card saying where it
-  pushes and what changed. The door behind it checks the accepted record
+  pushes and what changed. With no `branch` it pushes STRAIGHT to the
+  followed branch (unlike the HTTP Commit, whose default is a new branch):
+  this server runs the edits already, so the branch others follow should
+  hold them too. `pr: true`, or a fork, goes to a new branch with a pull
+  request; a protected branch falls back to one (above). The applied card's
+  `result.outcome` says where it went, and names a pull request still to
+  merge. The door behind it checks the accepted record
   on disk for that very package, message, branch and `pr`. The `job`,
   `builder` and `orchestrator` seeds grant it and list it in `approve:`.
 - **`package/commit-message`** (`src/steps/lib/package/commit-message.ts`):
@@ -4824,6 +4950,38 @@ A SYNC runs on that `PUT`, at boot, every `STRUT_DISTRO_POLL_MINUTES`
 What it cannot apply leaves this strut on the release it applied last,
 with `error` on the `GET`. A publisher pings every peer on file after a
 publish and after a channel move.
+
+`package` (`publisher/name`) narrows a catalog subscription to that one
+package, and what it requires that the catalog lists. A channel that holds
+none of it installs nothing for it and says so in `warnings` (`the channel
+main holds no acme/tool`).
+
+**Through a peer** (`plans/private-registry.md` §1): a subscription may name
+a peer on file here (`PUT /peers/:id`) in place of `url` and `token`, as a
+desktop follows the box it is linked to.
+
+```jsonc
+// PUT /packages/subscriptions/acme-tool — a person on their own desktop
+{
+  "peer": "acme",          // a peer id: its record says where the box is
+  "channel": "main",       // optional, as above
+  "package": "acme/tool",  // optional, as above
+  "key": "47pj…"           // optional: read off the peer's GET /publisher when left out
+}
+```
+
+The `PUT` reads the peer's `GET /publisher` and keeps its key on the
+record. A `key` in the body must be the peer's, else 400
+`subscription_invalid`. Every sync reads the peer's catalog and its
+archives through the peer, with the subscription's person's own token for
+that peer, else the box's (`peer-person-links.md`); the subscription keeps
+no token, and the `GET` shows `peer` and no `token`. A peer whose record
+changes address keeps its subscriptions. A peer no token reaches for that
+person is 404 `peer_unknown` at the `PUT` and an `error` at a sync; a peer
+that does not answer is 502 `subscription_unreachable`, one that answers
+with an error 502 `subscription_refused`. A peer cannot ping a desktop it
+does not know, so such a subscription moves on the poll and on `POST
+/packages/subscriptions/:id/sync`.
 
 ```jsonc
 // GET /packages/subscriptions → subscriptions[]

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { scannedCode, type CameraAction, type CameraActionResult, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
 import { pageHaptics } from "../app-host";
 import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
-import { words } from "../words";
+import { useHostWords } from "../use-host-words";
 import { sharedCamera } from "../camera-stream";
 import { CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom } from "../camera-pile";
 
@@ -98,6 +98,7 @@ export function CameraSheet(props: {
   waiting?: boolean;
   onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | null) => void;
 }) {
+  const words = useHostWords();
   const video = useRef<HTMLVideoElement>(null);
   /** The pile's place, where each card lands (one tap a photo). */
   const pileSlot = useRef<HTMLDivElement>(null);

@@ -2717,6 +2717,10 @@ export interface RepoInfo {
   /** The commit message the agents who made the edits saved: Commit starts from it. */
   message?: string;
   workdir: string;
+  /** `commit` is on the followed branch, as this strut last fetched it; absent when git cannot tell. */
+  onBranch?: boolean;
+  /** When not: a branch of the remote that holds it (a Commit's new branch). */
+  pushedTo?: string;
   /** New here: added under the package's prefix, not in the commit yet. */
   added: RepoItem[];
   /** Edited here since the commit installed. */
@@ -2824,6 +2828,10 @@ export interface InstalledPackage {
   digest?: string;
   source?: { ref: string };
   secrets?: string[];
+  /** What it requires that this server lacks: secrets with no value,
+   *  binaries not on PATH, runtimes. `binaries` and `runtimes` are absent
+   *  when the cache no longer holds its strut.yaml. */
+  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[] };
   /** A person's install, or the distro's (a subscription). */
   door?: "install" | "distro" | "repo";
   items: Array<{
@@ -2835,7 +2843,34 @@ export interface InstalledPackage {
     /** A fork: the active version is not the installed one. */
     modified?: boolean;
   }>;
+  /** A team's package: followed from another server's `main`, which its
+   *  people push to. `changes`: what is edited, made and set aside here. */
+  team?: { peer: string; subscription: string };
+  changes?: PackageChange[];
 }
+
+/** One change here to a team's package (src/packages/pushes.ts). */
+export interface PackageChange {
+  kind: "workflow" | "step" | "app" | "concept";
+  name: string;
+  /** `set-aside`: the team changed the item, and the edit here is in its history. */
+  change: "edited" | "new" | "set-aside";
+  /** The edit stays when the team changes the item. */
+  locked?: true;
+  /** A locked edit the team has since changed: pushing it replaces theirs. */
+  replaces?: true;
+  /** `set-aside`: the edit's version in the item's history. */
+  version?: string;
+  at?: string;
+}
+
+/** Lock an edit of a team's package here, or unlock it. */
+export const lockPackageItem = (pkg: string, item: { kind: string; name: string }, locked: boolean) =>
+  fetchJSON<{ package: string; items: PackageChange[] }>(`/packages/${pkg.split("/").map(encodeURIComponent).join("/")}/lock`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...item, locked }),
+  });
 
 export const listInstalledPackages = () =>
   fetchJSON<{ packages: InstalledPackage[] }>("/packages").then((r) => r.packages);
@@ -2909,10 +2944,14 @@ export const searchPackages = (q: string, limit = 30) =>
  *  follows. Never a token. */
 export interface SubscriptionInfo {
   id: string;
-  /** A catalog's: the publisher's key, the strut serving it, the channel. */
+  /** A catalog's: the publisher's key, the strut serving it (`url`, or the
+   *  peer on file here whose record says where), the channel, and the one
+   *  package it follows when it names one. */
   key?: string;
   url?: string;
+  peer?: string;
   channel?: string;
+  package?: string;
   token?: boolean;
   /** A git branch's: the `git+` ref and the NAME of the secret that serves
    *  its host, which it is read with (none: read with no token). */

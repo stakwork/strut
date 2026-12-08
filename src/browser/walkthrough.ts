@@ -121,6 +121,7 @@ export class Recording {
     if (this.sink.job) {
       // Each at its real path, the temp file too: never through a link out (src/links.ts).
       const tmp = pathInside(this.sink.job.root, `${this.path}.tmp`);
+      await mkdir(dirname(tmp), { recursive: true });
       await writeFile(tmp, text);
       await rename(tmp, pathInside(this.sink.job.root, this.path));
     } else {

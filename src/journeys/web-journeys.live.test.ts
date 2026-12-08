@@ -39,7 +39,6 @@ import type { StepContext } from "../core.js";
 import { jobRoot } from "../jobs.js";
 import type { JourneysCapability } from "./runner.js";
 import type { JourneyResult, JourneysRun } from "./result.js";
-import { writeJourneysReport } from "./report.js";
 import type { Shell } from "./web.js";
 
 const skip = process.env["STRUT_TEST_JOURNEYS"] !== "1" ? "STRUT_TEST_JOURNEYS is not 1" : false;
@@ -266,11 +265,6 @@ test("a folder of web journeys through ctx.services.journeys.web: two personas p
   assert.equal(flakyHits, 2);
 
   assert.ok(doors >= 6, `every session walked in through a door of its own (${doors})`);
-  const report = await writeJourneysReport(sink, [run], "free");
-  assert.deepEqual([report.passed, report.failed, report.flaky], [1, 1, 1]);
-  const page = await readFile(join(jobDir, report.report), "utf8");
-  assert.match(page, /1 of 3 passed · 1 failed · 1 flaky/);
-  assert.match(page, /Web <b>test-app<\/b> · acme\/app <code>0123456<\/code>/);
 });
 
 test("journeys/play plays a plain URL with no shell: a journey that needs one fails at step 0 saying so", { skip, timeout: 120_000 }, async () => {

@@ -59,6 +59,9 @@ export interface JourneyDriver<P = Persona> {
   upload?(u: StepArg<"upload">): Promise<void>;
   /** The expectations not holding once `timeoutMs` ran out (empty: all hold). */
   expect(e: Expectations): Promise<string[]>;
+  /** Whether the active persona has an open page to look at. Default true
+   *  when omitted (a driver whose session always has a page). */
+  hasPage?(): boolean;
   look(): Promise<Looked>;
 }
 
@@ -136,10 +139,11 @@ type Unmet = { expected: string; seen: string } | undefined;
 export async function playJourney<P>(j: Journey, deps: PlayDeps<P>): Promise<Played> {
   const out: Played = { pass: true, notJudged: [], cost: 0 };
   const signedIn = new Set<string>();
+  const canFrame = () => deps.driver.hasPage?.() ?? true;
   const fail = async (at: { step: number; verb: string; label: string; s?: JourneyStep }, expected: string, seen: string) => {
     out.pass = false;
     out.failed = { step: at.step, verb: at.verb, expected, seen };
-    await deps.frame(at.label, at.s, `${expected} — ${seen}`).catch(() => undefined);
+    if (canFrame()) await deps.frame(at.label, at.s, `${expected} — ${seen}`).catch(() => undefined);
     return out;
   };
   const start = { step: 0, verb: "as", label: `as: ${j.as}` };
@@ -157,7 +161,7 @@ export async function playJourney<P>(j: Journey, deps: PlayDeps<P>): Promise<Pla
     } catch (err) {
       return await fail(at, at.label, errorText(err));
     }
-    await deps.frame(at.label, s);
+    if (canFrame()) await deps.frame(at.label, s);
   }
   return out;
 }
@@ -181,7 +185,7 @@ async function switchTo<P>(as: string, deps: PlayDeps<P>, signedIn: Set<string>,
       return { expected: where, seen: errorText(err) };
     }
     if (unmet) return { expected: `${where}: ${unmet.expected}`, seen: unmet.seen };
-    await deps.frame(`${person} signs in · ${stepLabel(s)}`, s);
+    if (deps.driver.hasPage?.() ?? true) await deps.frame(`${person} signs in · ${stepLabel(s)}`, s);
   }
   await deps.driver.signedIn?.();
   return undefined;

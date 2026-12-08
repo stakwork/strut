@@ -10,6 +10,8 @@
  *   attributes: { name: string, role: "?string" }
  *   key_spec: name                 # default name
  *   index: [name, role]            # default the key
+ *   untyped_search: false          # found only by a search that names it or its domain
+ *   erase_on_delete: true          # a delete removes the node, never hides it
  *   edges:
  *     - [PARTY_TO, Agreement]      # [EDGE, target type], `*` for any
  *
@@ -64,6 +66,8 @@ const typeFileSchema = z
     role: z.enum(NODE_ROLES as [string, ...string[]]).optional(),
     identifiers: z.array(z.string().min(1)).optional(),
     embed: z.boolean().optional(),
+    untyped_search: z.boolean().optional(),
+    erase_on_delete: z.boolean().optional(),
     edges: z
       .array(z.tuple([z.string().regex(EDGE_NAME, "an edge type is UPPER_SNAKE"), z.string().regex(/^(\*|[A-Za-z][A-Za-z0-9_]*)$/, "an edge's target is a type, or * for any")]))
       .default([]),
@@ -111,6 +115,8 @@ export function typeFileText(t: Omit<PackageType, "file">): string {
   if (i.role) doc["role"] = i.role;
   if (i.identifiers?.length) doc["identifiers"] = i.identifiers;
   if (i.embed !== undefined) doc["embed"] = i.embed;
+  if (i.untyped_search !== undefined) doc["untyped_search"] = i.untyped_search;
+  if (i.erase_on_delete !== undefined) doc["erase_on_delete"] = i.erase_on_delete;
   if (t.edges.length) doc["edges"] = [...t.edges].sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
   return dumpYaml(doc);
 }
@@ -410,6 +416,8 @@ async function typeFile(
   if (left.length) warnings.add(`${file}: left out of the file, as this graph's ontology names attributes ${type} neither declares nor inherits — ${left.join("; ")}`);
   const role = str(env["role"]) && NODE_ROLES.includes(str(env["role"])!) ? str(env["role"]) : undefined;
   const embed = env["embed"];
+  const untypedSearch = env["untyped_search"];
+  const eraseOnDelete = env["erase_on_delete"];
   const input: NodeSchemaInput = {
     type,
     ...(str(env["parent"]) ? { parent: str(env["parent"])! } : {}),
@@ -423,6 +431,8 @@ async function typeFile(
     ...(role && NODE_ROLES.includes(role) ? { role } : {}),
     ...(identifiers.length ? { identifiers } : {}),
     ...(typeof embed === "boolean" ? { embed } : {}),
+    ...(typeof untypedSearch === "boolean" ? { untyped_search: untypedSearch } : {}),
+    ...(typeof eraseOnDelete === "boolean" ? { erase_on_delete: eraseOnDelete } : {}),
   };
   try {
     planNodeSchema(input, undefined, fromParent);

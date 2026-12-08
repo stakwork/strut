@@ -18,7 +18,7 @@ import { CAMERA_KEEP_OPEN_MS, staysOpen } from "../camera-pile";
 import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult } from "@strut/kit/camera";
 import { SignInSheet } from "./SignInSheet";
 import { WithdrawSheet } from "./WithdrawSheet";
-import { words } from "../words";
+import { useHostWords } from "../use-host-words";
 import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
 
 // ── An app's page, hosted (plans/apps.md §7.3) ─────────────────────────────
@@ -124,6 +124,7 @@ export function AppHost(props: {
    *  (`?account=none`). */
   noAccount?: boolean;
 }) {
+  const words = useHostWords();
   const app = props.app;
   const from = app.from;
   const visitor = !!props.visitor || !!from;

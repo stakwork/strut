@@ -1,30 +1,98 @@
 // ── The words strut draws around a visitor's app (plans/i18n.md) ───────────
 //
-// The page's LOCALE is the link's `lang=` (an invite's link, Peel's web
-// view, a screenshot), else the browser's. strut hands it to every app it
+// The page's locale is the language the person picked (a page's picker asks
+// with `strut/locale/set`; this browser keeps it), else the link's `lang=` (an
+// invite's link, Peel's web view, a screenshot), else the browser's. strut
+// hands it to every app it
 // frames as the host context's `locale`, so an app and the sheets strut draws
 // over it — sign in, the camera, the account widget, the Back bar — speak one
 // language. Only those are here: the rest of strut's UI is an admin's, in
 // English. English is the type, as in strut/views' words (kit/src/folds/words.ts).
 
-import { formats, wordsFor, type Lang } from "@strut/kit/folds";
+import { type Lang } from "@strut/kit/folds";
 
-/** A page's locale: its link's `lang=` when it is one, else the browser's. */
-export function pageLocale(href?: string, browser?: string): string {
+export const LOCALE_STORAGE_KEY = "strut:locale";
+
+function canonicalTag(tag?: string | null): string | undefined {
+  const trimmed = (tag ?? "").trim().replace(/_/g, "-");
+  if (!trimmed) return undefined;
   try {
-    const lang = href ? new URL(href).searchParams.get("lang")?.trim() : undefined;
-    if (lang && Intl.getCanonicalLocales(lang).length) return lang;
+    return Intl.getCanonicalLocales(trimmed)[0] ?? undefined;
   } catch {
-    // Not a tag: the browser's.
+    return undefined;
   }
-  return browser || "en-US";
 }
 
-/** This page's locale, read once: a new `lang=` is a new page. */
-export const LOCALE = pageLocale(
+interface LocaleStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function browserStorage(): LocaleStorage | undefined {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A page's locale: the language the person picked here (`setHostLocale`,
+ *  kept in `localStorage["strut:locale"]`), else its link's `lang=`, else the
+ *  browser's, else `"en-US"`. A link's `lang=` is never kept: Peel opens a
+ *  worker's app by the link its invite gave, `lang=` and all, and a pick has
+ *  to outlast it. */
+export function pageLocale(href?: string, browser?: string, storage?: LocaleStorage): string {
+  let picked: string | null | undefined;
+  try {
+    picked = storage?.getItem(LOCALE_STORAGE_KEY);
+  } catch {
+    // Storage unavailable.
+  }
+  let fromLink: string | null | undefined;
+  try {
+    fromLink = href ? new URL(href).searchParams.get("lang") : undefined;
+  } catch {
+    // Not a URL.
+  }
+  return canonicalTag(picked) ?? canonicalTag(fromLink) ?? (browser || "en-US");
+}
+
+let currentLocale = pageLocale(
   typeof location !== "undefined" ? location.href : undefined,
   typeof navigator !== "undefined" ? navigator.language : undefined,
+  browserStorage(),
 );
+const localeListeners = new Set<() => void>();
+
+/** The active host locale (reactive store). */
+export function getHostLocale(): string {
+  return currentLocale;
+}
+
+/** Update the active host locale, persist to `localStorage["strut:locale"]`,
+ *  and notify all subscribers. Throws on an invalid BCP 47 tag. */
+export function setHostLocale(locale: string, storage: LocaleStorage | undefined = browserStorage()): string {
+  const canonical = canonicalTag(locale);
+  if (!canonical) throw new Error(`locale: invalid BCP 47 tag "${locale}"`);
+  try {
+    storage?.setItem(LOCALE_STORAGE_KEY, canonical);
+  } catch {
+    // Storage unavailable.
+  }
+  if (canonical !== currentLocale) {
+    currentLocale = canonical;
+    for (const l of [...localeListeners]) l();
+  }
+  return currentLocale;
+}
+
+/** Subscribe to host locale changes; returns the unsubscribe callback. */
+export function subscribeHostLocale(listener: () => void): () => void {
+  localeListeners.add(listener);
+  return () => {
+    localeListeners.delete(listener);
+  };
+}
 
 const en = {
   // The sign-in sheet.
@@ -210,9 +278,177 @@ const es: HostWords = {
   loadingApps: "Cargando apps…",
 };
 
-/** Every language strut speaks, each whole: one left out fails tsc. */
-export const HOST_WORDS = { en, es } satisfies Record<Lang, HostWords>;
+const zhHans: HostWords = {
+  signIn: "登录",
+  signInTo: (seller) => `登录 ${seller}`,
+  continueHere: "在此设备上继续",
+  withNostr: "使用 Nostr 登录",
+  withLnurl: "使用闪电钱包登录",
+  withWallet: (name) => `使用 ${name} 登录`,
+  confirmIn: (name) => `请在 ${name} 中确认…`,
+  signingIn: "正在登录…",
+  scan: "使用支持登录（LNURL-auth）的闪电钱包扫码。",
+  qrLabel: "LNURL-auth 二维码",
+  waitingForWallet: "正在等待钱包响应",
+  knownByKey: "此处仅通过你独有的密钥识别你的身份，不会分享你的其他任何信息。",
+  codeExpired: "二维码在钱包签名之前已过期。",
+  close: "关闭",
+  yourWallet: "你的钱包",
+  declinedIn: (name) => `你已在 ${name} 中拒绝。`,
+  didNotSignIn: (name, why) => `${name} 未能为你登录（${why}）。`,
+  pressToConfirm: (name) => ` 点击“使用 ${name} 登录”以在其中确认。`,
+  noSignInHere: "此浏览器无法在此登录。",
+  signInInPeel: "此处需要使用 Peel 应用登录。",
+  openInPeel: "在 Peel 中打开",
 
-/** This page's words, and its numbers and times. */
-export const words: HostWords = wordsFor(HOST_WORDS, LOCALE);
-export const fmt = formats(LOCALE);
+  withdrawTitle: "提现",
+  withdrawUpTo: (sats) => `最多 ${sats}`,
+  withdrawTo: "闪电地址或账单",
+  withdrawToExample: "name@wallet.com",
+  withdrawFee: (sats) => `手续费最高 ${sats}`,
+  withdrawing: "正在提现…",
+  withdrawOver: (sats) => `当前最多可提现 ${sats}。`,
+  withdrawUnder: (sats) => `最低提现金额为 ${sats}。`,
+  invoiceNoAmount: "此账单未指定金额，请创建一个含金额的账单。",
+  invoiceExpired: "此账单已过期，请重新创建。",
+  notAnAddress: "不是有效的闪电地址或账单。",
+  browserAccount: "你的账号保存在此浏览器中。",
+
+  asksForPhoto: "请求拍摄一张照片",
+  thePhoto: "照片",
+  cancel: "取消",
+  camera: "相机",
+  noCamera: "此浏览器在此处未提供相机。",
+  retake: "重拍",
+  usePhoto: "使用照片",
+  takePhoto: "拍照",
+  asksForCode: "请求扫描条码或二维码",
+  scanHint: (what) => (what === "barcode" ? "请对准条形码" : what === "qr" ? "请对准二维码" : "请对准条形码或二维码"),
+  scanFound: "已识别",
+
+  account: "账号",
+  openAccount: "打开账号",
+  accountSignedIn: "账号：已登录",
+  signedIn: "已登录",
+  signOut: "退出登录",
+  notSignedIn: "未登录",
+  credit: "额度",
+  noCredit: "无额度",
+  held: "审核中",
+  withdrawable: "可提现",
+  withdraw: (sats) => `提现 ${sats}`,
+  withdrawHint: (wallet) => `将提现到你的 ${wallet || "Peel"} 余额。`,
+  withdrawFailed: "提现失败。",
+  withdrawPending: (wallet) => `正在转入你的 ${wallet || "Peel"} 余额。`,
+  withdrawn: (wallet) => `已转入你的 ${wallet || "Peel"} 余额。`,
+  withdrawLightningHint: "提现到任意闪电钱包。",
+  withdrawPendingLightning: "正在转出。",
+  withdrawnLightning: "已转出。",
+  onTheWay: (sats, wallet) => `${sats} 正在转入你的 ${wallet || "Peel"} 余额，到账后可再次提现。`,
+  onTheWayLightning: (sats) => `${sats} 正在转出，到账后可再次提现。`,
+  noAddress: "请使用 Peel 登录以提现：当前登录未提供可收款的 Sphinx 地址。",
+  payoutsOff: "此服务器暂未开启提现功能。",
+  cannotPay: "此服务器目前无法打款。",
+  noPayouts: "此服务器不提供收益提现。",
+  dayLimit: "已达到今日提现上限，请明天再试。",
+  belowMin: (total) => `累计达到 ${total} 后即可提现。`,
+  paused: "此服务器的提现已暂停至明天。",
+  collapse: "收起为圆点",
+
+  back: "返回",
+  thisServer: "此服务器",
+  notPublic: (app, server) => `“${app}”不在 ${server} 的公开视图中`,
+  loadingApp: "正在加载应用…",
+  couldNotLoad: (why) => `无法加载应用：${why}`,
+  noApp: (app) => `未找到应用“${app}”`,
+  loadingApps: "正在加载应用列表…",
+};
+
+const zhHant: HostWords = {
+  signIn: "登入",
+  signInTo: (seller) => `登入 ${seller}`,
+  continueHere: "在此裝置上繼續",
+  withNostr: "使用 Nostr 登入",
+  withLnurl: "使用閃電錢包登入",
+  withWallet: (name) => `使用 ${name} 登入`,
+  confirmIn: (name) => `請在 ${name} 中確認…`,
+  signingIn: "正在登入…",
+  scan: "使用支援登入（LNURL-auth）的閃電錢包掃碼。",
+  qrLabel: "LNURL-auth QR 碼",
+  waitingForWallet: "正在等待錢包回應",
+  knownByKey: "此處僅透過你獨有的金鑰識別你的身分，不會分享你的其他任何資訊。",
+  codeExpired: "QR 碼在錢包簽署之前已過期。",
+  close: "關閉",
+  yourWallet: "你的錢包",
+  declinedIn: (name) => `你已在 ${name} 中拒絕。`,
+  didNotSignIn: (name, why) => `${name} 未能為你登入（${why}）。`,
+  pressToConfirm: (name) => ` 點擊「使用 ${name} 登入」以在其中確認。`,
+  noSignInHere: "此瀏覽器無法在此登入。",
+  signInInPeel: "此處需要使用 Peel 應用程式登入。",
+  openInPeel: "在 Peel 中開啟",
+
+  withdrawTitle: "提領",
+  withdrawUpTo: (sats) => `最多 ${sats}`,
+  withdrawTo: "閃電地址或發票",
+  withdrawToExample: "name@wallet.com",
+  withdrawFee: (sats) => `手續費最高 ${sats}`,
+  withdrawing: "正在提領…",
+  withdrawOver: (sats) => `目前最多可提領 ${sats}。`,
+  withdrawUnder: (sats) => `最低提領金額為 ${sats}。`,
+  invoiceNoAmount: "此發票未指定金額，請建立一個含金額的發票。",
+  invoiceExpired: "此發票已過期，請重新建立。",
+  notAnAddress: "不是有效的閃電地址或發票。",
+  browserAccount: "你的帳號保存在此瀏覽器中。",
+
+  asksForPhoto: "請求拍攝一張照片",
+  thePhoto: "照片",
+  cancel: "取消",
+  camera: "相機",
+  noCamera: "此瀏覽器在此處未提供相機。",
+  retake: "重拍",
+  usePhoto: "使用照片",
+  takePhoto: "拍照",
+  asksForCode: "請求掃描條碼或 QR 碼",
+  scanHint: (what) => (what === "barcode" ? "請對準條碼" : what === "qr" ? "請對準 QR 碼" : "請對準條碼或 QR 碼"),
+  scanFound: "已識別",
+
+  account: "帳號",
+  openAccount: "開啟帳號",
+  accountSignedIn: "帳號：已登入",
+  signedIn: "已登入",
+  signOut: "登出",
+  notSignedIn: "未登入",
+  credit: "額度",
+  noCredit: "無額度",
+  held: "審核中",
+  withdrawable: "可提領",
+  withdraw: (sats) => `提領 ${sats}`,
+  withdrawHint: (wallet) => `將提領到你的 ${wallet || "Peel"} 餘額。`,
+  withdrawFailed: "提領失敗。",
+  withdrawPending: (wallet) => `正在轉入你的 ${wallet || "Peel"} 餘額。`,
+  withdrawn: (wallet) => `已轉入你的 ${wallet || "Peel"} 餘額。`,
+  withdrawLightningHint: "提領到任意閃電錢包。",
+  withdrawPendingLightning: "正在轉出。",
+  withdrawnLightning: "已轉出。",
+  onTheWay: (sats, wallet) => `${sats} 正在轉入你的 ${wallet || "Peel"} 餘額，到帳後可再次提領。`,
+  onTheWayLightning: (sats) => `${sats} 正在轉出，到帳後可再次提領。`,
+  noAddress: "請使用 Peel 登入以提領：目前登入未提供可收款的 Sphinx 地址。",
+  payoutsOff: "此伺服器暫未開啟提領功能。",
+  cannotPay: "此伺服器目前無法付款。",
+  noPayouts: "此伺服器不提供收益提領。",
+  dayLimit: "已達到今日提領上限，請明天再試。",
+  belowMin: (total) => `累計達到 ${total} 後即可提領。`,
+  paused: "此伺服器的提領已暫停至明天。",
+  collapse: "收合為圓點",
+
+  back: "返回",
+  thisServer: "此伺服器",
+  notPublic: (app, server) => `「${app}」不在 ${server} 的公開檢視中`,
+  loadingApp: "正在載入應用程式…",
+  couldNotLoad: (why) => `無法載入應用程式：${why}`,
+  noApp: (app) => `找不到應用程式「${app}」`,
+  loadingApps: "正在載入應用程式清單…",
+};
+
+/** Every language strut speaks, each whole: one left out fails tsc. */
+export const HOST_WORDS = { en, es, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<Lang, HostWords>;

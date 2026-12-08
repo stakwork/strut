@@ -69,6 +69,7 @@ import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceM
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
+import { commitBranch, PUSH_REPLACES } from "./steps/lib/package/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
@@ -156,12 +157,13 @@ import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
-import { packArchive, packTar, packZip, unpackZip } from "./packages/archive.js";
+import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
 import { originResolver, strutRepository } from "./packages/origin.js";
-import { PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore } from "./packages/publisher.js";
+import { MEMBERS_PUSH, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
+import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, createPushSender, createPushes } from "./packages/pushes.js";
 import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
 import { createPackageIndex, indexDir, indexRowProblem, liveRowProblem, withoutConceptDocs, type PackageIndex } from "./packages/index.js";
@@ -186,7 +188,7 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, listInstalledPackages, withMissingSecrets, type InstalledPackage } from "./packages/installed.js";
+import { holdsItsOwn, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
@@ -3092,6 +3094,19 @@ export async function createStrut<TServices = unknown>(
       reconcile: (apps) => claimsAuthoring.reconcileAppClaims(apps),
       verify: (app, o) => verifier.verifyApp(app, o),
       ledger: (app) => verifier.appLedger(app),
+      // A web play of a node a package keeps (plans/workspace-journey-claims.md):
+      // its journeys recorded as its claims, then each play as their
+      // evidence. Awaited by the step that played them; `close` waits too.
+      recordNode: (node, o) => {
+        const recording = (async () => {
+          const outcome = await claimsAuthoring.reconcileNodeClaims(node, o.journeys);
+          const played = await verifier.recordNodePlay(node, o.play);
+          return { claims: played.claims, ...(outcome.error ? { error: outcome.error } : {}) };
+        })();
+        recordingJourneys(recording);
+        return recording;
+      },
+      nodeLedger: (node) => verifier.nodeLedger(node),
     };
     const journeys = (services as Record<string, unknown>)["journeys"] as JourneysCapability | undefined;
     recordingJourneys(
@@ -3499,10 +3514,10 @@ export async function createStrut<TServices = unknown>(
     if (!read) {
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
-      const personPost = scope === "peer:person" && (path === "/mcp" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places");
+      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places");
       const personDelete = scope === "peer:person" && c.req.method === "DELETE" && PERSON_PLACE.test(path);
       if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, start or join a voice call, decide the proposals it made, change or fork its conversations, and link or remove its places" }, 403);
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
       }
     }
     return next();
@@ -6411,12 +6426,22 @@ export async function createStrut<TServices = unknown>(
           : 500;
     return c.json({ error: message }, status);
   };
-  // Each package with the secrets it requires that the deployment has no
-  // value for, read as the gate reads them (its store, then the environment):
-  // what a host offers an admin to set (stadeum plans/software.md).
+  // Each package with what it requires that this server lacks: the secrets
+  // the deployment has no value for, read as the gate reads them (its store,
+  // then the environment), and the binaries not on PATH — what a host shows
+  // an admin a package still needs (stadeum plans/software.md).
   app.get("/packages", async (c) => {
     const secrets = packageDeps.secrets;
-    return c.json({ packages: await withMissingSecrets(await listInstalledPackages(packageDeps), secrets && ((name) => secrets.get(name))) });
+    const get = secrets && ((name: string) => secrets.get(name));
+    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path });
+    // A team's package (one followed from a peer's `main`) with what is
+    // edited, new, set aside and locked here (src/packages/pushes.ts).
+    const packagesOut: InstalledPackage[] = [];
+    for (const p of installed) {
+      const team = p.source?.ref.startsWith("subscription:") ? await subscriptions.team(p.package) : undefined;
+      packagesOut.push(team ? { ...p, team: { peer: team.peer, subscription: team.id }, changes: (await pushSender.changes(p.package)).items } : p);
+    }
+    return c.json({ packages: packagesOut });
   });
   app.post("/packages/install", async (c) => {
     if (registryWasInjected) return c.json({ error: "Installing is disabled when the registry is provided at construction time" }, 409);
@@ -6648,8 +6673,10 @@ export async function createStrut<TServices = unknown>(
   // An OPEN repo's prefix takes new names (src/workspace.ts `OpenPackages`):
   // the author adds a workflow, step or app to the package from any door,
   // and the next Commit writes it. Every other installed package keeps the
-  // name rule.
-  baseWorkspace.setOpenPackages?.((prefix) => repos.isOpen(prefix));
+  // name rule — but a TEAM's package (one followed from a peer's `main`,
+  // plans/private-registry.md §3): its members add to it, and a push
+  // carries what they made.
+  baseWorkspace.setOpenPackages?.(async (prefix) => (await repos.isOpen(prefix)) || !!(await subscriptions.team(prefix)));
   /** A repo refusal's code → its status, else as a package refusal. */
   const repoError = (c: Context, err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
@@ -6816,7 +6843,9 @@ export async function createStrut<TServices = unknown>(
   // the proof, as for package/install.
   packagesBag["repo"] ??= async (pkg: string) => {
     const r = await repos.get(pkg);
-    return r ? { url: r.url, branch: r.branch, ...(r.path ? { path: r.path } : {}), commit: r.commit, forked: [...r.added, ...r.forked, ...r.deleted], ...(r.message ? { message: r.message } : {}) } : undefined;
+    return r
+      ? { url: r.url, branch: r.branch, ...(r.path ? { path: r.path } : {}), commit: r.commit, ...(r.forkOf ? { forkOf: r.forkOf } : {}), forked: [...r.added, ...r.forked, ...r.deleted], ...(r.message ? { message: r.message } : {}) }
+      : undefined;
   };
   // A package installed here and not opened as a repo: what package/commit,
   // package/commit-message and package/move-to-repo say of it.
@@ -6826,11 +6855,13 @@ export async function createStrut<TServices = unknown>(
     if (!p) return undefined;
     const message = await repos.pendingMessage(pkg);
     const follows = p.door === "distro" ? (await followedPackages(installed)).get(pkg)?.ref : undefined;
+    const team = p.door === "distro" ? await subscriptions.team(pkg) : undefined;
     return {
       ...(p.door ? { door: p.door } : {}),
       ...(p.version ? { version: p.version } : {}),
       ...(p.source ? { source: p.source.ref } : {}),
       ...(follows ? { follows } : {}),
+      ...(team ? { team: team.peer } : {}),
       edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
       ...(message ? { message } : {}),
     };
@@ -6842,15 +6873,24 @@ export async function createStrut<TServices = unknown>(
     const opened = new Map((await repos.records().catch(() => [])).map((r) => [r.package, r.url]));
     const installed = await listInstalledPackages(packageDeps);
     const followed = await followedPackages(installed);
-    return installed.map((p) => ({
-      package: p.package,
-      ...(p.version ? { version: p.version } : {}),
-      ...(p.door ? { door: p.door } : {}),
-      ...(p.source ? { source: p.source.ref } : {}),
-      ...(followed.get(p.package)?.ref ? { follows: followed.get(p.package)!.ref } : {}),
-      edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
-      ...(opened.get(p.package) ? { repo: opened.get(p.package) } : {}),
-    }));
+    const rows = [];
+    for (const p of installed) {
+      // A team's package: the peer it is pushed to, and the edits here a teammate's change replaced.
+      const team = p.door === "distro" ? await subscriptions.team(p.package) : undefined;
+      const aside = team ? (await pushSender.changes(p.package)).items.filter((i) => i.change === "set-aside") : [];
+      rows.push({
+        package: p.package,
+        ...(p.version ? { version: p.version } : {}),
+        ...(p.door ? { door: p.door } : {}),
+        ...(p.source ? { source: p.source.ref } : {}),
+        ...(followed.get(p.package)?.ref ? { follows: followed.get(p.package)!.ref } : {}),
+        ...(team ? { team: team.peer } : {}),
+        edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
+        ...(aside.length ? { setAside: aside.map((i) => ({ kind: i.kind, name: i.name })) } : {}),
+        ...(opened.get(p.package) ? { repo: opened.get(p.package) } : {}),
+      });
+    }
+    return rows;
   };
   // `package/commit-message`'s door: a note on the repo's record (or, for a
   // package not opened, beside it until it is moved to one) that the
@@ -6880,8 +6920,12 @@ export async function createStrut<TServices = unknown>(
       );
     }
     if (registryWasInjected) throw new Error("package_unsupported: committing is disabled when the registry is provided at construction time");
+    // No branch named: straight to the followed one, as the card said
+    // (`commitBranch`) — the HTTP door's own default stays a new branch.
+    const opened = await repos.get(pkg);
+    const branch = opened ? commitBranch(o, opened) : o.branch;
     return oneAtATime(() =>
-      repos.commit(pkg, { message: o.message, ...(o.branch ? { branch: o.branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
+      repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
     );
   };
 
@@ -6923,13 +6967,21 @@ export async function createStrut<TServices = unknown>(
   // The publisher's NAME (plans/packages-ux.md §2): the first segment of
   // every package built here, set once — the UI composes package names
   // from it, and a publish under another prefix is refused below.
+  // And what a member's push does here (plans/private-registry.md §2.1):
+  // `off` (the default), `review` or `on`.
   app.put("/publisher", async (c) => {
-    const body = await c.req.json<{ name?: unknown }>().catch(() => ({}) as { name?: unknown });
-    if (typeof body.name !== "string" || !PUBLISHER_NAME.test(body.name)) {
+    const body = await c.req.json<{ name?: unknown; membersPush?: unknown }>().catch(() => ({}) as { name?: unknown; membersPush?: unknown });
+    if (body.name === undefined && body.membersPush === undefined) return c.json({ error: "name or membersPush is required" }, 400);
+    if (body.name !== undefined && (typeof body.name !== "string" || !PUBLISHER_NAME.test(body.name))) {
       return c.json({ error: "name is the publisher's prefix segment, lowercase [a-z][a-z0-9-]* (`stakwork` in `stakwork/tools`)" }, 400);
     }
+    if (body.membersPush !== undefined && !MEMBERS_PUSH.includes(body.membersPush as MembersPush)) {
+      return c.json({ error: `membersPush is what a member's push does here: ${MEMBERS_PUSH.join(", ")}` }, 400);
+    }
     try {
-      return c.json(await publisher.setName(body.name));
+      let info = body.name !== undefined ? await publisher.setName(body.name as string) : undefined;
+      if (body.membersPush !== undefined) info = await publisher.setMembersPush(body.membersPush as MembersPush);
+      return c.json(info);
     } catch (err) {
       return catalogError(c, err);
     }
@@ -7135,6 +7187,138 @@ export async function createStrut<TServices = unknown>(
     })();
   };
 
+  // ── Pushes (plans/private-registry.md §2; src/packages/pushes.ts) ────────
+  // A release a linked desktop sends this box: onto `main`, or held for an
+  // admin's review, as the publisher's `membersPush` says for a person
+  // token; full scope (an admin) always onto `main`. Reviewed here: the
+  // diff, merge, decline (full scope). The record of pushes is the box's.
+  const pushes = createPushes({
+    file: join(packageStore.root, PUSHES_FILE),
+    cache: packageStore,
+    catalog: catalogDeps,
+    oneAtATime,
+    published: (file, publicBefore) => {
+      pingSubscribers(file.card.key);
+      void pingPublic(publicBefore);
+    },
+    ...(packageDeps.shell ? { shell: packageDeps.shell } : {}),
+  });
+  // The agent's doors (src/steps/lib/package/release.ts, merge.ts): each
+  // opens ONLY as the apply of an ACCEPTED proposal of its step for this
+  // very package or digest, checked against the record on disk, as
+  // package/commit's.
+  /** The accepted proposal of `step` whose input `fits`, or the refusal. */
+  const acceptedFor = async (step: string, proposal: string, fits: (input: Record<string, unknown>) => boolean, what: string) => {
+    const rec = typeof proposal === "string" ? await readProposal(proposalsDir, proposal) : null;
+    const asked = (rec?.input ?? {}) as Record<string, unknown>;
+    if (!rec || rec.step !== step || rec.status !== "accepted" || !fits(asked)) {
+      throw new Error(`${step.replace("/", "_")}_needs_person: ${what} runs only as the apply of a proposal an admin accepted for it` + (rec ? ` (proposal ${rec.id} is ${rec.status}, for ${rec.step})` : ""));
+    }
+    return rec;
+  };
+  packagesBag["channels"] ??= async (pkg: string) => {
+    const card = (await catalogDeps.catalogs.current())?.card;
+    const entry = card?.packages[pkg];
+    if (!entry) return undefined;
+    const at = (channel: string) => {
+      const digest = card.channels?.[channel]?.[pkg];
+      const r = digest ? entry.releases.find((x) => x.digest === digest) : undefined;
+      return r ? { version: r.version, digest: r.digest } : undefined;
+    };
+    const latest = at(PUSH_CHANNEL);
+    const released = at(RELEASE_CHANNEL);
+    return {
+      ...(latest ? { latest } : {}),
+      ...(released ? { released } : {}),
+      releases: entry.releases.map((r) => ({ version: r.version, digest: r.digest, ...(r.yanked ? { yanked: r.yanked } : {}) })),
+      waiting: (await pushes.list()).filter((p) => p.package === pkg && p.state === "waiting").map((p) => ({ version: p.version, digest: p.digest, ...(p.actor ? { actor: p.actor } : {}), at: p.at })),
+    };
+  };
+  packagesBag["release"] ??= async (pkg: string, o: { proposal: string; digest?: string; actor?: string }) => {
+    await acceptedFor("package/release", o?.proposal, (a) => a["package"] === pkg && a["digest"] === o.digest, `releasing ${pkg}`);
+    const publicBefore = (await catalogDeps.publicCatalogs.current())?.digest;
+    const out = await oneAtATime(async () => {
+      const card = (await catalogDeps.catalogs.current())?.card;
+      const digest = o.digest ?? card?.channels?.[PUSH_CHANNEL]?.[pkg];
+      if (!digest) throw new Error(`catalog_no_release: nobody pushed ${pkg} to ${PUSH_CHANNEL} yet: nothing to release`);
+      const release = card?.packages[pkg]?.releases.find((r) => r.digest === digest);
+      if (release?.yanked) throw new Error(`catalog_yanked: ${pkg} ${release.version} is withdrawn here (${release.yanked}): it is not released`);
+      const file = await moveChannel(catalogDeps, { channel: RELEASE_CHANNEL, package: pkg, digest });
+      return { file, version: release?.version, digest };
+    });
+    pingSubscribers(out.file.card.key);
+    void pingPublic(publicBefore);
+    return { package: pkg, version: out.version, digest: out.digest, channel: RELEASE_CHANNEL };
+  };
+  packagesBag["pushed"] ??= async (digest: string) => {
+    const rec = (await pushes.list()).find((p) => p.digest === digest);
+    if (!rec) return undefined;
+    const changed = await pushes.diff(digest).then((d) => d.files.map((f) => f.path), () => []);
+    return { ...rec, changed };
+  };
+  packagesBag["merge"] ??= async (digest: string, o: { proposal: string; actor?: string }) => {
+    await acceptedFor("package/merge", o?.proposal, (a) => a["digest"] === digest, `merging the push ${digest}`);
+    const out = await pushes.merge(digest, { ...(o.actor ? { actor: o.actor } : {}) });
+    return { ...out.record, catalog: out.catalog };
+  };
+  /** A push refusal → its status; anything else as a catalog's. */
+  const pushError = (c: Context, err: unknown) => {
+    if (err instanceof PushRefusal) {
+      // A refusal relayed from the box keeps the box's status.
+      const status = (err.status ??
+        ({ release_invalid: 400, release_refused: 400, release_unknown: 404, release_missing: 409, release_behind: 409, release_present: 409, release_requirement: 409, release_not_waiting: 409, release_conflict: 409, release_unreachable: 502, lock_refused: 409 } as Record<string, number>)[err.code] ??
+        400) as 400;
+      return c.json({ error: err.message, ...(err.current !== undefined ? { current: err.current } : {}) }, status);
+    }
+    if (err instanceof Error && err.message.startsWith("peer_unknown:")) return c.json({ error: err.message }, 404);
+    return catalogError(c, err);
+  };
+  app.get("/packages/releases", async (c) => c.json({ releases: await pushes.list() }));
+  app.post("/packages/releases", async (c) => {
+    // A person token is a member's push, whatever their role here: it never
+    // says one. Full scope is the admin's. The gate keeps every other out.
+    const scope = await scopeOf(c);
+    let waiting = false;
+    if (scope === "peer:person") {
+      const mode = (await publisher.get())?.membersPush ?? "off";
+      if (mode === "off") return c.json({ error: "release_push_off: this strut server takes no pushes from its members: an admin turns \"Members can push packages\" on (PUT /publisher { membersPush })" }, 403);
+      waiting = mode === "review";
+    } else if (scope !== "full") return c.json({ error: "forbidden: a push is a person's, through their own link, or an admin's" }, 403);
+    const base = c.req.query("base");
+    const tar = Buffer.from(await c.req.arrayBuffer());
+    if (!tar.length) return c.json({ error: "release_invalid: the body is the package's plain tar (GET /packages/:publisher/:name/archive?format=tar)" }, 400);
+    if (tar.length > MAX_UNPACKED_BYTES) return c.json({ error: `release_invalid: the tar is ${tar.length} bytes, more than ${MAX_UNPACKED_BYTES}` }, 413);
+    try {
+      const actor = await resolveActor(c);
+      const out = await pushes.push(tar, { ...(base !== undefined ? { base } : {}), ...(actor ? { actor } : {}), waiting });
+      const r = out.record;
+      return c.json({ package: r.package, version: r.version, digest: r.digest, state: r.state, ...(waiting ? { waiting: true } : {}), catalog: out.catalog }, waiting ? 202 : 201);
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  app.get("/packages/releases/:digest/diff", async (c) => {
+    try {
+      return c.json(await pushes.diff(c.req.param("digest")));
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  // An admin's decision: full scope alone (the gate keeps a peer's and a
+  // member's off every POST but their own few).
+  for (const decision of ["merge", "decline"] as const) {
+    app.post(`/packages/releases/:digest/${decision}`, async (c) => {
+      if ((await scopeOf(c)) !== "full") return c.json({ error: `forbidden: only an admin ${decision}s a push` }, 403);
+      try {
+        const actor = await resolveActor(c);
+        const out = await pushes[decision](c.req.param("digest"), { ...(actor ? { actor } : {}) });
+        return c.json({ ...out.record, catalog: out.catalog });
+      } catch (err) {
+        return pushError(c, err);
+      }
+    });
+  }
+
   // ── Subscriptions (plans/marketplace.md §12.1) ──────────────────────────
   // This strut following another's catalog by its KEY, and applying each
   // release through the distro's door (src/packages/subscriptions.ts). The
@@ -7173,6 +7357,9 @@ export async function createStrut<TServices = unknown>(
     gitSecret,
     gitLocal,
     ...(packageDeps.shell ? { shell: packageDeps.shell } : {}),
+    // A `peer` subscription's address and token: its person's own link to
+    // the peer, else the box's (plans/private-registry.md §1).
+    peers: peersCap,
   });
 
   // ── Serve mode (src/packages/serve.ts; plans/app-repos.md §4) ──────────
@@ -7270,7 +7457,16 @@ export async function createStrut<TServices = unknown>(
     const sub = { ...body, id: c.req.param("id"), ...(actor ? { actor } : {}) } as Subscription;
     const problem = subscriptionProblem(sub);
     if (problem) return c.json({ error: `subscription_invalid: ${problem}` }, 400);
-    const info = await subscriptions.set(sub);
+    let info: Awaited<ReturnType<typeof subscriptions.set>>;
+    try {
+      // Through a peer, the key is read off it first.
+      info = await subscriptions.set(sub);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
+      const status = ({ subscription_invalid: 400, peer_unknown: 404, subscription_refused: 502, subscription_unreachable: 502 } as Record<string, 400 | 404 | 502>)[code] ?? 500;
+      return c.json({ error: message }, status);
+    }
     // The first read now; its outcome is on GET /packages/subscriptions.
     void subscriptions.sync(sub.id);
     return c.json(info);
@@ -7305,6 +7501,75 @@ export async function createStrut<TServices = unknown>(
     const out = await subscriptions.sync(c.req.param("id"));
     return c.json(out, out.error?.startsWith("subscription_unknown:") ? 404 : 200);
   });
+
+  // ── Pushing to a peer (plans/private-registry.md §2.6, §3) ──────────────
+  // This strut as the person's own: a package built as this workspace has
+  // it, sent to a box's `POST /packages/releases` through the peer, as the
+  // request's person reaches it, on the release the subscription to that
+  // peer installed; the subscription follows what went in.
+  const pushSender = createPushSender({
+    build: (req) => oneAtATime(() => buildPackage(buildDeps, req)),
+    under: async (prefix) => {
+      const ws = packageDeps.workspace;
+      const helper = (n: string) => n.split("/").pop()!.startsWith("_");
+      return {
+        workflows: (await ws.listWorkflows()).map((w) => w.name).filter((n) => n.startsWith(prefix)),
+        steps: Object.keys(await ws.getActiveStepHashes()).filter((n) => n.startsWith(prefix) && !helper(n)),
+        apps: (await ws.listApps()).map((a) => a.name).filter((n) => n.startsWith(prefix)),
+      };
+    },
+    installed: () => listInstalledPackages(packageDeps),
+    cache: packageStore,
+    subscriptions,
+    peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
+  });
+  app.post("/packages/push", async (c) => {
+    if (registryWasInjected) return c.json({ error: "package_unsupported: pushing is disabled when the registry is provided at construction time" }, 409);
+    const { peer, package: pkg, version, replace, ...rest } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    if (typeof peer !== "string" || peerIdProblem(peer)) return c.json({ error: "peer is the id of a peer on file here (GET /peers): the box it goes to" }, 400);
+    if (typeof pkg !== "string" || !PACKAGE_NAME.test(pkg)) return c.json({ error: "package is publisher/name" }, 400);
+    if (version !== undefined && (typeof version !== "string" || !version)) return c.json({ error: "version is the release's label (1.4.0); leave it out to count on from the release it came from" }, 400);
+    if (replace !== undefined && !(Array.isArray(replace) && replace.every((n) => typeof n === "string"))) return c.json({ error: "replace is the names of the locked edits here to send over the team's change" }, 400);
+    const asked = buildRequestOf({ ...rest, package: pkg, version: version ?? "0.0.0" });
+    if (typeof asked === "string") return c.json({ error: asked }, 400);
+    const { package: _pkg, version: _version, ...picks } = asked;
+    try {
+      const actor = await resolveActor(c);
+      const out = await pushSender.send({
+        peer,
+        package: pkg,
+        ...(version ? { version: version as string } : {}),
+        ...(Object.keys(picks).length ? { picks } : {}),
+        ...(replace ? { replace: replace as string[] } : {}),
+        ...(actor ? { actor } : {}),
+      });
+      return c.json(out, out.state === "waiting" ? 202 : 201);
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  // A lock on an edit of a team's package: it stays active when a release
+  // changes the item. Local to this strut, so nothing asks.
+  app.put("/packages/:publisher/:name/lock", async (c) => {
+    const body = await c.req.json<{ kind?: unknown; name?: unknown; locked?: unknown }>().catch(() => ({}) as { kind?: unknown; name?: unknown; locked?: unknown });
+    if (typeof body.name !== "string" || !body.name) return c.json({ error: "name is the item's name (a workflow, step, app or Concept page of the package)" }, 400);
+    if (body.kind !== undefined && typeof body.kind !== "string") return c.json({ error: "kind is workflow, step, app or concept" }, 400);
+    if (body.locked !== undefined && typeof body.locked !== "boolean") return c.json({ error: "locked is a boolean (true unless said)" }, 400);
+    try {
+      return c.json(await pushSender.lock(repoOf(c), { name: body.name, ...(body.kind ? { kind: body.kind as string } : {}) }, body.locked !== false));
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  // `package/push`'s card and door, and `package/lock`'s (src/steps/lib/package/).
+  packagesBag["pushPlan"] ??= (pkg: string, peer: string, actor?: string) => pushSender.plan(pkg, peer, actor);
+  packagesBag["push"] ??= async (pkg: string, o: { proposal: string; peer: string; version?: string; actor?: string }) => {
+    const rec = await acceptedFor("package/push", o?.proposal, (a) => a["package"] === pkg && a["peer"] === o.peer && a["version"] === o.version, `pushing ${pkg}`);
+    // What the card said the push replaces is what the person accepted (`PUSH_REPLACES`).
+    const replace = rec.card?.fields.find((f) => f.label === PUSH_REPLACES)?.value.split(", ");
+    return pushSender.send({ peer: o.peer, package: pkg, ...(o.version ? { version: o.version } : {}), ...(replace ? { replace } : {}), ...(o.actor ? { actor: o.actor } : {}) });
+  };
+  packagesBag["lock"] ??= (pkg: string, item: { kind?: string; name: string }, locked: boolean) => pushSender.lock(pkg, item, locked);
 
   // ── The package INDEX (plans/marketplace.md §7, step 7) ─────────────────
   // This strut as the phone book and the crawler behind it (src/packages/

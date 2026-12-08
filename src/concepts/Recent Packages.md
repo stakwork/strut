@@ -12,4 +12,6 @@ package/commit. `installed from …`: changed HERE; nothing carries an
 edit to git until it is moved to a repo (package/move-to-repo). Neither
 one's repository is checked out to change it. `followed from <address>`:
 a subscription keeps it up to date, so a change to it is a code change
-in that repository, never an edit here.
+in that repository, never an edit here. `the team's, from <peer>`:
+changed HERE and shared with package/push; `set aside` names an edit
+here that a teammate's change replaced, kept in the item's history.

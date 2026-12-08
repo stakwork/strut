@@ -393,8 +393,11 @@ index. A change in this area updates this file, not AGENTS.md.
     used to nudge, force a final answer and return one. A connection fault
     (`isTransientStreamError`) is still resumed from the banked
     conversation, up to 5 times. Anything else throws `AgentStreamError`,
-    `agent failed after N step(s): <message> (HTTP <status>: <body>)` — in
-    the MESSAGE, because a run log records nothing else of an error — and a
+    `agent failed after N step(s) on <provider/model>[ through the gateway]:
+    <message> (HTTP <status>: <body>)` — in the MESSAGE, because a run log
+    records nothing else of an error; the model is named because the SDK's
+    words name its client ("OpenAI stream failed" for Gemini through the
+    gateway, 2026-12-07) — and a
     cancel is rethrown as it is (`status: "cancelled"`). The nudge and the
     forced final answer are salvage and still give up quietly on a
     connection fault; a refusal or a cancel there fails the step too, since

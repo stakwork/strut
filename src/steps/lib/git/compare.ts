@@ -50,11 +50,25 @@ export function commitsCachePath(dataDir: string, r: RepoRef): string {
   return cacheUnder(join(dataDir, "commits"), r);
 }
 
+/** The commits-only cache this run uses for `r`, and in container mode the
+ *  run's sandbox folder it is in, whose cache goes with the run (its removal
+ *  registered here, as git/checkout's is there). What git/compare reads and
+ *  git/move-branch pushes from. Use it under `withLock(cacheDir)`. */
+export function commitsCacheOf(ctx: GitCtx, r: RepoRef): { cacheDir: string; sandboxRoot?: string } {
+  const sandboxRoot = ctx.sandbox?.folders[0];
+  if (sandboxRoot === undefined) return { cacheDir: commitsCachePath(dataDirOf(ctx), r) };
+  const cacheDir = cacheUnder(join(sandboxRoot, SANDBOX_COMMITS_DIR), r);
+  // Registered before anything is made. strut runs no git there: `rm`
+  // takes a link the sandbox left away and never follows it.
+  ctx.onRunEnd?.(() => withLock(cacheDir, () => rm(join(sandboxRoot, SANDBOX_COMMITS_DIR), { recursive: true, force: true })));
+  return { cacheDir, sandboxRoot };
+}
+
 /** git never fetches an object it finds missing: a commit the cache lacks is
  *  a `problem`, and nothing here may pull a tree or a file. In a cache
  *  fetched with `--filter`, git would otherwise fetch it on its own, with
  *  every tree under it. */
-const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: "1" };
+export const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: "1" };
 
 const commitSchema = z.object({
   commit: z.string(),
@@ -145,13 +159,7 @@ export default defineStep({
     const access = await gitAccessOf(ctx, r.url);
     // In container mode git runs in the run's sandbox, so the cache is in the
     // run's folder and goes with the run, as git/checkout's does there.
-    const sandboxRoot = ctx.sandbox?.folders[0];
-    const cacheDir = sandboxRoot !== undefined ? cacheUnder(join(sandboxRoot, SANDBOX_COMMITS_DIR), r) : commitsCachePath(dataDirOf(ctx), r);
-    if (sandboxRoot !== undefined) {
-      // Registered before anything is made. strut runs no git there: `rm`
-      // takes a link the sandbox left away and never follows it.
-      ctx.onRunEnd?.(() => withLock(cacheDir, () => rm(join(sandboxRoot, SANDBOX_COMMITS_DIR), { recursive: true, force: true })));
-    }
+    const { cacheDir, sandboxRoot } = commitsCacheOf(ctx, r);
 
     const cancel = cancelSignal(ctx);
     try {
@@ -213,7 +221,7 @@ export default defineStep({
  *  `sandboxRoot`: container mode, where the run's sandbox writes that
  *  folder, so strut opens nothing there itself: git makes the cache, and
  *  `git init` on one that is there keeps it (as `fetchCache`). */
-async function fetchCommits(shell: ShellCapability, cacheDir: string, url: string, o: Omit<GitOpts, "cwd">, sandboxRoot: string | undefined): Promise<void> {
+export async function fetchCommits(shell: ShellCapability, cacheDir: string, url: string, o: Omit<GitOpts, "cwd">, sandboxRoot: string | undefined): Promise<void> {
   if (sandboxRoot !== undefined || !existsSync(join(cacheDir, "HEAD"))) {
     if (sandboxRoot === undefined) {
       await mkdir(dirname(cacheDir), { recursive: true });

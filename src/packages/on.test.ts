@@ -406,6 +406,33 @@ describe("on: on a strut with a graph (ladybug)", { skip: lb.skip }, () => {
     assert.equal((await store.getRunSummary(DROP, run!))!.status, "success");
   });
 
+  it("a node whose type erases on delete is gone for good, and on: deleted still gets its values", async () => {
+    const DROP = `${PKG}/drop-snippet`;
+    await createNodeSchema(graph, graph.schemas, { type: "Snippet", attributes: { body: "?string" }, erase_on_delete: true });
+    await strut.packages.install(
+      `file:${await writeTree({
+        "strut.yaml": `package: ${PKG}\nversion: 0.1.0\non:\n  - deleted: Snippet\n    workflow: drop-snippet\n`,
+        "workflows/drop-snippet.yaml": [
+          `name: ${DROP}`,
+          "input:",
+          "  ref_id: { type: string }",
+          "  node: { type: json, required: false }",
+          "steps:",
+          `  - { id: say, type: log, config: { message: "drop {{ input.node.name }}: {{ input.node.body }}" } }`,
+          "",
+        ].join("\n"),
+      })}`,
+      { actor: "alice" },
+    );
+    const ref = (await graph.nodes.write({ type: "Snippet", data: { name: "parse", body: "function parse() {}" } })).ref_id;
+    const gone = await strut.run(flow("drop-snippet-it", { input: z.object({}).passthrough(), steps: [step("d", "graph/delete-node", { ref_id: ref })] }), {}, { actor: "bob" });
+    assert.equal(gone.status, "success", JSON.stringify(gone.error));
+    assert.equal((await graph.query(`MATCH (n:Node {ref_id: $r}) RETURN count(n) AS c`, { r: ref }))[0]!["c"], 0, "erased, not hidden");
+    const [run] = await settled(DROP);
+    const said = (await store.getRunEvents(DROP, run!)).find((e) => e.type === "step.end" && e.path.endsWith("/say"));
+    assert.match(JSON.stringify(said?.output), /drop parse: function parse\(\) \{\}/);
+  });
+
   it("a job its workflow starts carries its mark: the job's writes are its work, and start nothing of its own", async () => {
     // The box's job workflow: it marks the node its prompt names.
     await ws.publishWorkflow("job", "v1", `name: job\nsteps:\n  - { id: mark, type: graph/edit-node, config: { ref_id: "{{ input.prompt }}", node_data: { description: "baked" } } }\n`);
