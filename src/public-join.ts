@@ -59,11 +59,12 @@ import { createRequire } from "node:module";
 
 /** Mirror of `@strut/kit/folds`'s `LANGS`, `LANG_LABELS`, and `langOf`
  *  (engine code does not import `kit/` at runtime; `invites.test.ts` pins parity). */
-export const JOIN_LANGS = ["en", "es", "zh-Hans", "zh-Hant"] as const;
+export const JOIN_LANGS = ["en", "es", "de", "zh-Hans", "zh-Hant"] as const;
 export type JoinLang = (typeof JOIN_LANGS)[number];
 export const JOIN_LANG_LABELS: Readonly<Record<JoinLang, string>> = {
   en: "English",
   es: "Español",
+  de: "Deutsch",
   "zh-Hans": "简体中文",
   "zh-Hant": "繁體中文",
 };
@@ -71,6 +72,7 @@ function langOf(locale?: string | null): JoinLang {
   const parts = (locale ?? "").trim().replace(/_/g, "-").toLowerCase().split("-").filter(Boolean);
   const primary = parts[0] ?? "";
   if (primary === "es") return "es";
+  if (primary === "de") return "de";
   if (primary === "en") return "en";
   if (primary === "zh") {
     const rest = parts.slice(1);
@@ -117,9 +119,12 @@ export const JOIN_SCRIPT = `(function () {
   var q = location.hash.slice(1).replace(/^sphinx\\.chat:\\/\\/\\?/i, "");
   if (!/^action=i&/.test(q) || !/(^|&)d=[^&]+/.test(q) || /[#\\s]/.test(q)) { document.getElementById("card").hidden = true; show("bad"); return; }
   // The page's language rides along into the worker app's link: the invite's single a= section is
-  // that app's URL, whose locale is ?lang= else the browser's. A page in en leaves it to auto-detect.
+  // that app's URL, whose locale is ?lang= else the browser's. An explicit en selection
+  // (?lang=en or join_lang=en cookie) also rides along so Peel on a non-en phone keeps en;
+  // an auto-detected en page leaves it to Peel's own locale.
   var lang = document.documentElement && document.documentElement.lang;
-  if (lang && lang !== "en") {
+  var explicitEn = lang === "en" && (/(?:^|[?&])lang=en(?:[-_][^&]*)?(?:&|$)/i.test(location.search || "") || /(?:^|;\\s*)join_lang=en(?:;|$)/.test(document.cookie || ""));
+  if (lang && (lang !== "en" || explicitEn)) {
     try {
       var parts = q.split("&");
       var at = -1, n = 0;
@@ -364,7 +369,35 @@ const zhHant: JoinWords = {
   copyInvite: "複製邀請",
   copied: "已複製",
 };
-const JOIN_WORDS = { en, es, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<JoinLang, JoinWords>;
+const de: JoinWords = {
+  invited: "Du bist eingeladen",
+  invites: (name) => `${name} lädt dich ein`,
+  withThem: "ihrem Team auf Peel beizutreten.",
+  generic: "einem Team auf Peel beizutreten.",
+  desktopHint: "Öffne diese Einladung auf deinem Handy, um mit Peel loszulegen.",
+  from: "Von",
+  open: "In Peel öffnen",
+  installs: "Noch kein Peel? Dieser Button lädt es herunter und behält deine Einladung.",
+  getPeel: "Peel holen",
+  tfHint: "Peel für iPhone benötigt zuerst Apples TestFlight-App:",
+  tfApp: "TestFlight holen",
+  haveIt: "Hast du Peel schon? Öffne es mit deiner Einladung.",
+  scan: "Mit dem Handy scannen",
+  qr: "Ein QR-Code für diesen Einladungslink",
+  bad: "Dieser Link enthält keine Einladung. Bitte die Person, die ihn dir geschickt hat, um einen neuen.",
+  expired: "Einladungslink abgelaufen",
+  expiredHint: "Dieser Einladungslink ist nicht mehr gültig. Bitte die Person, die ihn dir geschickt hat, um einen neuen.",
+  claimed: "Einladung bereits eingelöst",
+  claimedHint: "Diese Einladung wurde bereits verwendet. Falls du sie schon angenommen hast, öffne Peel, um fortzufahren. Andernfalls bitte die Person, die sie dir geschickt hat, um eine neue Einladung.",
+  openPeel: "Peel öffnen",
+  language: "Sprache",
+  noCamera: "Keine Kamera?",
+  copyLink: "Link kopieren",
+  copiedLink: "Kopiert",
+  copyInvite: "Einladung kopieren",
+  copied: "Kopiert",
+};
+const JOIN_WORDS = { en, es, de, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<JoinLang, JoinWords>;
 
 /** The page's language: the link's `?lang=`, else the `join_lang` cookie
  *  (the switcher's), else the browser's first choice in `Accept-Language`

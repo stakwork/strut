@@ -436,15 +436,17 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // meta refresh, its `#…` kept. Only while the invite is open; never cached.
   app.get("/public/i/:code", async (c) => {
     const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
+    const rawLang = c.req.query("lang")?.trim();
+    const lang = joinLang(rawLang, c.req.header("accept-language"), c.req.header("cookie"));
     const [resolved, siteName] = await Promise.all([
       deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined),
       deps.serverName?.().catch(() => undefined),
     ]);
     if (resolved?.status === "active") {
-      const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}`;
-      return c.body(invitePreviewPage({ link: resolved.link, url, base, siteName }), 200, { ...INVITE_PREVIEW_HEADERS });
+      const forwardLang = Boolean(rawLang);
+      const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}${forwardLang ? `?lang=${encodeURIComponent(lang)}` : ""}`;
+      return c.body(invitePreviewPage({ link: resolved.link, url, base, siteName, lang, forwardLang }), 200, { ...INVITE_PREVIEW_HEADERS });
     }
-    const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
     if (resolved?.status === "claimed") {
       return c.body(joinClaimedPage(siteName, lang, resolved.peelLink), 410, { ...JOIN_EXPIRED_HEADERS });
     }

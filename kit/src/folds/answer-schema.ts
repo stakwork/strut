@@ -31,17 +31,21 @@ export const ANSWER_MAX_DEPTH = 8;
 export const ANSWER_TYPES = ["object", "array", "string", "number", "integer", "boolean", "null"] as const;
 export type AnswerType = (typeof ANSWER_TYPES)[number];
 
+/** Plain or localized label: a string, or a map of language → non-empty string. */
+export type AnswerLabel = string | Partial<Record<string, string>>;
+
 /** A schema `answerSchemaProblem` passed. */
 export interface AnswerSchema {
   type: AnswerType;
-  title?: string;
-  description?: string;
+  title?: AnswerLabel;
+  description?: AnswerLabel;
   properties?: Record<string, AnswerSchema>;
   required?: string[];
   items?: AnswerSchema;
   minItems?: number;
   maxItems?: number;
   enum?: unknown[];
+  enumLabels?: Record<string, AnswerLabel>;
   minimum?: number;
   maximum?: number;
   minLength?: number;
@@ -50,13 +54,13 @@ export interface AnswerSchema {
 
 /** The keywords each type may carry, beyond `type` and the labels. */
 const KEYWORDS: Record<AnswerType, readonly string[]> = {
-  object: ["properties", "required", "enum"],
-  array: ["items", "minItems", "maxItems", "enum"],
-  string: ["enum", "minLength", "maxLength"],
-  number: ["enum", "minimum", "maximum"],
-  integer: ["enum", "minimum", "maximum"],
-  boolean: ["enum"],
-  null: ["enum"],
+  object: ["properties", "required", "enum", "enumLabels"],
+  array: ["items", "minItems", "maxItems", "enum", "enumLabels"],
+  string: ["enum", "enumLabels", "minLength", "maxLength"],
+  number: ["enum", "enumLabels", "minimum", "maximum"],
+  integer: ["enum", "enumLabels", "minimum", "maximum"],
+  boolean: ["enum", "enumLabels"],
+  null: ["enum", "enumLabels"],
 };
 const LABELS = ["title", "description"];
 const ALL = [...new Set(["type", ...LABELS, ...Object.values(KEYWORDS).flat()])];
@@ -105,6 +109,21 @@ function fail(where: string, what: string): never {
   throw new Problem(`${where}: ${what}`);
 }
 
+function checkLabel(where: string, key: string, raw: unknown): void {
+  if (typeof raw === "string") return;
+  if (isObj(raw)) {
+    const entries = Object.entries(raw);
+    if (entries.length === 0) fail(where, `"${key}" must be a string or a non-empty map of language → string`);
+    for (const [lang, text] of entries) {
+      if (!lang.trim() || typeof text !== "string" || !text.trim()) {
+        fail(where, `"${key}" must map non-empty language keys to non-empty strings`);
+      }
+    }
+    return;
+  }
+  fail(where, `"${key}" must be a string or a map of language → string`);
+}
+
 function checkSchema(where: string, raw: unknown, depth: number): AnswerSchema {
   if (depth > ANSWER_MAX_DEPTH) fail(where, `nests deeper than ${ANSWER_MAX_DEPTH} levels`);
   if (!isObj(raw)) fail(where, "a schema is an object");
@@ -120,7 +139,7 @@ function checkSchema(where: string, raw: unknown, depth: number): AnswerSchema {
     fail(where, `"${key}" is not a keyword strut checks (it checks: ${ALL.join(", ")})`);
   }
   for (const label of LABELS) {
-    if (raw[label] !== undefined && typeof raw[label] !== "string") fail(where, `"${label}" must be a string`);
+    if (raw[label] !== undefined) checkLabel(where, label, raw[label]);
   }
 
   if (t === "object") {
@@ -155,11 +174,18 @@ function checkSchema(where: string, raw: unknown, depth: number): AnswerSchema {
     if (!Array.isArray(raw.enum) || raw.enum.length === 0) fail(where, `"enum" must be a non-empty list`);
     // Each option must fit the rest of the schema: an option no answer could
     // match is a promise the type cannot keep.
-    const { enum: _options, ...rest } = raw;
+    const { enum: _options, enumLabels: _labels, ...rest } = raw;
     raw.enum.forEach((option, i) => {
       if (depthOver(option, ANSWER_MAX_DEPTH)) fail(`${where}.enum[${i}]`, `nests deeper than ${ANSWER_MAX_DEPTH} levels`);
       checkValue(`${where}.enum[${i}]`, rest as unknown as AnswerSchema, option);
     });
+  }
+  if (raw.enumLabels !== undefined) {
+    if (raw.enum === undefined) fail(where, `"enumLabels" requires "enum"`);
+    if (!isObj(raw.enumLabels)) fail(where, `"enumLabels" must be an object`);
+    for (const [k, v] of Object.entries(raw.enumLabels)) {
+      checkLabel(`${where}.enumLabels`, k, v);
+    }
   }
   return raw as unknown as AnswerSchema;
 }

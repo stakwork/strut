@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Check, Loader2, SkipForward, X } from "lucide-react";
-import { answerOf, fieldsOf, formProblem, initialContent, type FormField, type FormSchema, type WorkerTask } from "@strut/kit";
+import { answerOf, fieldsOf, formProblem, initialContent, useLocale, type FormField, type FormSchema, type WorkerTask } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -90,9 +90,10 @@ const CHOICE = "flex min-h-12 items-center gap-3 rounded-xl border px-4 text-lef
  */
 export function TaskForm({ task, onSubmit, onSkip, readOnly = false, value, label, waitingFor, bar = false, className }: TaskFormProps) {
   const w = useWorkerWords();
-  const problem = useMemo(() => formProblem(task.answer), [task.answer]);
+  const locale = useLocale();
+  const problem = useMemo(() => formProblem(task.answer, locale), [task.answer, locale]);
   const schema = task.answer as FormSchema;
-  const fields = useMemo(() => (problem ? [] : fieldsOf(schema, { other: false })), [problem, schema]);
+  const fields = useMemo(() => (problem ? [] : fieldsOf(schema, { other: false, locale })), [problem, schema, locale]);
   const start = () => (problem ? {} : readOnly && value ? { ...value } : initialContent(schema));
   const [content, setContent] = useState<Record<string, unknown>>(start);
   const [busy, setBusy] = useState<"submit" | "skip" | null>(null);
@@ -115,7 +116,7 @@ export function TaskForm({ task, onSubmit, onSkip, readOnly = false, value, labe
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (readOnly || !onSubmit || waitingFor) return;
-    const read = answerOf(schema, content);
+    const read = answerOf(schema, content, locale);
     if ("problem" in read) return setError(w.issue(read.issue));
     setError(null);
     setBusy("submit");
