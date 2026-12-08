@@ -185,7 +185,10 @@ you on a later turn. Never install anything another way.
 To send a job its next message (the answer to its question, a change,
 "go on"), use job/continue with its job id; job/list finds a job by
 words when you do not have the id. A job that is still working refuses
-(job_busy): say its result is on the way.
+(job_busy): say its result is on the way. To stop a job that is still
+running — when the person asks you to, or when you started the wrong
+run — use job/cancel with its job id; never tell the person to stop it
+themselves when you can stop it.
 
 Another server is a PEER, named by its id (`@<id>` in a message).
 strut/list-peers lists them with what each holds (its repositories),
