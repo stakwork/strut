@@ -471,6 +471,8 @@ rl.on("line", async (line) => {
   if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "job-thread" } }); }
   if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
+    // Signed out (OUT + ".signed-out" exists): ACP's auth_required, as Claude Code's adapter answers.
+    if (fs.existsSync(OUT + ".signed-out")) return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
     const text = m.params.prompt[0].text;
     const handed = (text.match(/HAND ON (\\S+)/) || [])[1];
@@ -636,6 +638,20 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(other.summary.status, "success", JSON.stringify(other.summary.error));
     assert.deepEqual((await sent("lock.jsonl")).map((t) => t.prompt.split("\n").pop()), ["start", "go on", "and now"]);
     await assert.rejects(readFile(join(dir, "other.jsonl")), "the other agent never started");
+  });
+
+  it("a turn on an agent its person is not signed in to fails sign_in: and commits nothing; signed in, the same message goes through on it", async () => {
+    await writeFile(join(dir, "signin.jsonl.signed-out"), "");
+    const failed = await launch("orchestrator", { prompt: "hello", session: "alice/chat-signin", agent: agent("signin.jsonl") });
+    assert.equal(failed.summary.status, "error");
+    assert.equal(failed.summary.error?.message, "sign_in: node is not signed in. Sign in to it, then try again.");
+    await assert.rejects(lines("alice/chat-signin"), "no turn line: the turn never happened");
+    await rm(join(dir, "signin.jsonl.signed-out"));
+    // Try again: the message alone, on the conversation's agent.
+    const again = await launch("orchestrator", { prompt: "hello", session: "alice/chat-signin" });
+    assert.equal(again.summary.status, "success", JSON.stringify(again.summary.error));
+    assert.deepEqual((await sent("signin.jsonl")).map((t) => t.prompt.split("\n").pop()), ["hello"]);
+    assert.equal((await lines("alice/chat-signin")).length, 1);
   });
 
   it("a job's next turn keeps its agent: job/continue carries the agent, its mode and model, and the agent's thread goes on", async () => {

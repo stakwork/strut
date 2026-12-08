@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { ArtifactsCapability } from "../../../capabilities.js";
@@ -13,7 +13,9 @@ import { grantTools, schemaAnswerTool, wrapToolsWithEmit } from "../../../agent-
 import type { LlmGrant, LlmGrants } from "../../../llm.js";
 import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
 import { AGENT_PINS, sandboxCommand, type AgentPin } from "../../../agent-launcher/agents.js";
+import { bootEnv } from "../../../env.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
+import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
 
 /**
  * One turn of a LOCAL coding agent over the Agent Client Protocol — Claude
@@ -63,6 +65,10 @@ import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionReque
  * The `agent` step runs this step's `run` when it is handed an `agent`
  * (plans/agent-containers.md §9.1): one turn's code for both.
  *
+ * An agent the person is not signed in to (ACP's auth_required) fails the
+ * turn `sign_in:` with what signs them in (./_sign-in.ts): strut runs no
+ * sign-in and never handles a credential.
+ *
  * In container mode (the run has a sandbox, plans/agent-containers.md §4) the
  * agent starts in the run's sandbox: a preset from the agent programs
  * volume (src/agent-launcher/agents.ts), a command line as it is. Its model
@@ -82,6 +88,15 @@ export const ACP_PRESETS: Record<string, string[]> = {
   goose: ["goose", "acp"],
   gemini: ["gemini", "--acp"],
   opencode: ["opencode", "acp"],
+};
+
+/** What a person reads for each preset. */
+export const AGENT_TITLES: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  goose: "Goose",
+  gemini: "Gemini CLI",
+  opencode: "opencode",
 };
 
 /** How long a turn's grant lasts at most. It is revoked when the turn ends. */
@@ -211,7 +226,7 @@ export default defineStep({
   description:
     "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP. " +
     "The agent uses its own login, model and tools in `cwd`. `session` continues a thread across turns. `mode`: plan = look only, edit = edit files (commands only inside the agent's own sandbox), auto = anything; " +
-    "what the mode refuses comes back in `denied` with an `ask`. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. The run's files go on the prompt (`attachments`) as links, an image shown too when the agent takes images. " +
+    "what the mode refuses comes back in `denied` with an `ask`. An agent the person is not signed in to fails the turn `sign_in:` with the command that signs them in. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. The run's files go on the prompt (`attachments`) as links, an image shown too when the agent takes images. " +
     "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost? }\n\n" +
     EXAMPLE,
   input: z.object({
@@ -494,6 +509,9 @@ export default defineStep({
     // Cancel: the runner flips control to "cancelling"; tell the agent once, then stop waiting.
     let sessionId = "";
     let cancelSent = false;
+    // What initialize said, for a turn the agent refuses until its person signs in.
+    let authMethods: AuthMethod[] = [];
+    let agentInfo: { name?: string; title?: string } | undefined;
     const watch = setInterval(() => {
       if (cancelSent || ctx.control?.state !== "cancelling" || !sessionId) return;
       cancelSent = true;
@@ -503,9 +521,13 @@ export default defineStep({
     try {
       const init = await client.request("initialize", {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        // `auth.terminal`: the sign-ins a person runs in a terminal are listed
+        // too (Claude Code's lists none otherwise). strut runs none of them.
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true } },
         clientInfo: { name: "strut", version: "1" },
       });
+      authMethods = Array.isArray(init?.authMethods) ? init.authMethods : [];
+      agentInfo = init?.agentInfo;
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
       const takesSystem = Boolean(init?.agentCapabilities?.sessionCapabilities?.systemPrompt);
       // The agent's own system prompt, with strut's after it (an unstable ACP field, from an RFD).
@@ -525,7 +547,9 @@ export default defineStep({
           sessionId = saved.sessionId;
           modes = res?.modes;
           models = res?.models;
-        } catch {
+        } catch (e) {
+          // Not signed in: the thread stays as it is for the turn after.
+          if (isAuthRequired(e)) throw e;
           // Gone on the agent's side (cleared, another machine): start over below.
         } finally {
           await queue;
@@ -598,6 +622,16 @@ export default defineStep({
         toolCalls,
         ...(turnCost !== undefined ? { cost: turnCost } : {}),
       };
+    } catch (e) {
+      if (!isAuthRequired(e)) throw e;
+      const name = cfg.agent.trim();
+      throw signInRequired({
+        agent: name,
+        title: (Object.hasOwn(AGENT_TITLES, name) ? AGENT_TITLES[name] : undefined) ?? agentInfo?.title ?? agentInfo?.name ?? basename(cmd),
+        // In a sandbox the person runs nothing: its login is the grant.
+        ...(inSandbox ? {} : { line: [cmd, ...args], path: cfg.env?.["PATH"] ?? bootEnv()["PATH"] }),
+        methods: authMethods,
+      });
     } finally {
       clearInterval(watch);
       // The turn is over: its door and token open nothing from here.
