@@ -9,8 +9,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { EFFORTS, agentPick, detectSlash, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
+import { isImageMediaType } from "../lib/attachments";
 import { useAgentModels, useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import type { AgentModelList } from "../lib/types";
+import { ImageThumbnail } from "./Attachments";
 import { IconButton } from "./bits";
 
 /** The server's caps on a run's files (src/ai/attachments.ts): checked here
@@ -231,16 +233,24 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         </div>
       )}
       {files.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 px-2 pt-2">
-          {files.map((f, i) => (
-            <span key={`${f.name}-${i}`} className="inline-flex max-w-56 items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 text-xs">
-              <FileText className="size-3 shrink-0" />
-              <span className="truncate">{f.name}</span>
-              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-foreground">
-                <X className="size-3" />
-              </button>
-            </span>
-          ))}
+        <div className="flex flex-wrap items-start gap-2 px-2.5 pt-2.5" data-testid="pending-attachments">
+          {files.map((f, i) =>
+            isImageMediaType(f.type) ? (
+              <PendingImage
+                key={`${f.name}-${f.lastModified}-${f.size}-${i}`}
+                file={f}
+                onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+              />
+            ) : (
+              <span key={`${f.name}-${f.lastModified}-${f.size}-${i}`} className="inline-flex max-w-56 items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 text-xs">
+                <FileText className="size-3 shrink-0" />
+                <span className="truncate">{f.name}</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-foreground">
+                  <X className="size-3" />
+                </button>
+              </span>
+            ),
+          )}
         </div>
       )}
       <textarea
@@ -317,6 +327,19 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
       </div>
     </div>
   );
+}
+
+/** A pending image file in the composer: creates a blob URL for the shared
+ *  ImageThumbnail preview and revokes it when removed or sent. */
+function PendingImage({ file, onRemove }: { file: File; onRemove: () => void }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  if (!src) return null;
+  return <ImageThumbnail src={src} name={file.name} showName onRemove={onRemove} />;
 }
 
 /** The model picker (Hive's `ModelPicker`): "Default" is the assistant's own
