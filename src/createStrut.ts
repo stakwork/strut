@@ -188,7 +188,7 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, listInstalledPackages, withMissingSecrets, type InstalledPackage } from "./packages/installed.js";
+import { holdsItsOwn, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
@@ -6426,12 +6426,14 @@ export async function createStrut<TServices = unknown>(
           : 500;
     return c.json({ error: message }, status);
   };
-  // Each package with the secrets it requires that the deployment has no
-  // value for, read as the gate reads them (its store, then the environment):
-  // what a host offers an admin to set (stadeum plans/software.md).
+  // Each package with what it requires that this server lacks: the secrets
+  // the deployment has no value for, read as the gate reads them (its store,
+  // then the environment), and the binaries not on PATH — what a host shows
+  // an admin a package still needs (stadeum plans/software.md).
   app.get("/packages", async (c) => {
     const secrets = packageDeps.secrets;
-    return c.json({ packages: await withMissingSecrets(await listInstalledPackages(packageDeps), secrets && ((name) => secrets.get(name))) });
+    const get = secrets && ((name: string) => secrets.get(name));
+    return c.json({ packages: await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path }) });
   });
   app.post("/packages/install", async (c) => {
     if (registryWasInjected) return c.json({ error: "Installing is disabled when the registry is provided at construction time" }, 409);
