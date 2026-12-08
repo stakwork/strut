@@ -844,7 +844,7 @@ the archive tier's transport (plans/run-archive.md): `archiveFromEnv` (STRUT_ARC
 
 ### `src/object-store.ts`
 
-the `ObjectStore` boundary: put (streamed), get (streamed), head, delete, no listing. `S3ObjectStore` on the AWS SDK (`@aws-sdk/client-s3` + `lib-storage`, loaded by the first call; path-style on a custom endpoint; request and response checksums `WHEN_REQUIRED`, since the SDK's default breaks S3-compatible stores; 10 s connect and 60 s idle timeouts) and `MemoryObjectStore` for tests. The contract is `src/test-util/object-store-conformance.ts`, run on memory by `npm test` and on a real store by `npm run test:archive`
+the `ObjectStore` boundary: put (streamed), get (streamed), head, delete, no listing. `S3ObjectStore` on the AWS SDK (`@aws-sdk/client-s3` + `lib-storage`, loaded by the first call; credentials from a key pair, else a named profile of `~/.aws/config` (`STRUT_ARCHIVE_S3_PROFILE`), else the default chain; path-style on a custom endpoint; request and response checksums `WHEN_REQUIRED`, since the SDK's default breaks S3-compatible stores; 10 s connect and 60 s idle timeouts) and `MemoryObjectStore` for tests. The contract is `src/test-util/object-store-conformance.ts`, run on memory by `npm test` and on a real store by `npm run test:archive`
 
 ### `src/closure.ts`
 

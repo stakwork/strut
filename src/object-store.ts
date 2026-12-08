@@ -56,6 +56,11 @@ export interface S3Settings {
   endpoint?: string;
   /** A key pair. Unset: the SDK's default chain (an instance role). */
   credentials?: { accessKeyId: string; secretAccessKey: string };
+  /** A named profile of the shared AWS config (`~/.aws/config`) to take the
+   *  credentials from, in place of the default chain's `default`. So a host
+   *  can hand the archive credentials that nothing else in the process
+   *  picks up by default. Ignored with `credentials`. */
+  profile?: string;
 }
 
 type S3Module = typeof import("@aws-sdk/client-s3");
@@ -82,13 +87,13 @@ export class S3ObjectStore implements ObjectStore {
   private sdk(): Promise<{ s3: S3Module; client: S3Client }> {
     return (this.loaded ??= (async () => {
       const s3 = await import("@aws-sdk/client-s3");
-      const { region, endpoint, credentials } = this.settings;
+      const { region, endpoint, credentials, profile } = this.settings;
       const client = new s3.S3Client({
         region,
         ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
         // No key pair: the SDK's default chain (env, shared config, a
-        // container's or an instance's role).
-        ...(credentials ? { credentials } : {}),
+        // container's or an instance's role), or the named profile alone.
+        ...(credentials ? { credentials } : profile ? { profile } : {}),
         // The SDK's default since v3.729 ("WHEN_SUPPORTED") adds a CRC32
         // checksum to every upload and asks for one on every download, which
         // several S3-compatible stores refuse or do not answer. None of the
