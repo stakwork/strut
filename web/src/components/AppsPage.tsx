@@ -7,6 +7,7 @@ import { CloseIcon, GridIcon, PinIcon } from "../icons";
 import { ASSISTANT_APP, orderApps } from "../page";
 import { appInitials, hueOf } from "./AppRail";
 import { SoloApp } from "./SoloApp";
+import { useHostWords } from "../use-host-words";
 import { Who } from "./Who";
 
 // ── The apps beside a rail (`?apps=1`, and a member's page) ────────────────
@@ -22,6 +23,9 @@ import { Who } from "./Who";
 //
 // An app stays loaded once opened, hidden while another shows, so coming
 // back to it is instant and a reply the assistant is streaming goes on. A
+// new one fades in once its page has started (SoloApp's `onReady`, what
+// `strut:ready` tells a host that frames it), over "Loading the app…", so
+// its frame's blank document never flashes. A
 // link in an app that asks for another app as the page (`open=page`) picks
 // that app here instead of loading it over the window — a native window
 // has no Back to come home with. The address follows what is on screen
@@ -50,6 +54,9 @@ export function AppsPage(props: {
   /** The app on screen by key; null: All apps; undefined: not picked yet. */
   const [selected, setSelected] = useState<string | null | undefined>(props.app ?? undefined);
   const [tip, setTip] = useState<{ text: string; top: number } | null>(null);
+  /** The apps whose page has started: shown; the rest wait, hidden. */
+  const [started, setStarted] = useState<ReadonlySet<string>>(() => new Set());
+  const words = useHostWords();
 
   const load = () =>
     api.listApps().then(
@@ -118,8 +125,14 @@ export function AppsPage(props: {
     show(to.app, to.input);
   };
   const setInput = (app: string, input: string | null) => setOpened((o) => o.map((x) => (x.app === app ? { app, input } : x)));
+  const markStarted = (app: string) => setStarted((s) => (s.has(app) ? s : new Set(s).add(app)));
   const close = (app: string) => {
     setOpened((o) => o.filter((x) => x.app !== app));
+    setStarted((s) => {
+      const next = new Set(s);
+      next.delete(app);
+      return next;
+    });
     if (selected !== app) return;
     if (assistant) show(appKey(assistant));
     else setSelected(null);
@@ -180,8 +193,9 @@ export function AppsPage(props: {
         </button>
       </nav>
       <div class="apps-page-main">
+        {selected && !started.has(selected) && <div class="empty">{words.loadingApp}</div>}
         {opened.map((o) => (
-          <div key={o.app} class="apps-page-app" hidden={o.app !== selected}>
+          <div key={o.app} class={`apps-page-app${started.has(o.app) ? "" : " is-loading"}`} hidden={o.app !== selected}>
             <SoloApp
               app={o.app}
               input={o.input}
@@ -189,6 +203,7 @@ export function AppsPage(props: {
               {...(props.noAccount ? { noAccount: true } : {})}
               onOpen={openPage}
               onInput={(input) => setInput(o.app, input)}
+              onReady={() => markStarted(o.app)}
             />
           </div>
         ))}

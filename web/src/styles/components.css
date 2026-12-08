@@ -6286,8 +6286,18 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 .apps-page-all:hover { color: var(--solo-fg); background: var(--surface-2); }
 .apps-page-all.is-active { color: var(--solo-fg); background: var(--surface-2); border-color: var(--solo-border); }
 html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
+/* The app shown: its own tint, stronger, in place of the collapsed
+   sidebar's white ring. */
+.apps-page .app-rail-tile.is-active {
+  box-shadow: none;
+  background: hsl(var(--hue) 60% 60% / 0.3);
+  border-color: hsl(var(--hue) 60% 65% / 0.75);
+}
 .apps-page-main { position: relative; display: flex; min-width: 0; min-height: 0; }
-.apps-page-app { flex: 1; display: flex; min-width: 0; }
+/* Each opened app over the whole area; one whose page has not started yet
+   is transparent over the loading text, then fades in. */
+.apps-page-app { position: absolute; inset: 0; display: flex; min-width: 0; transition: opacity 120ms ease-out; }
+.apps-page-app.is-loading { opacity: 0; }
 .apps-page-app[hidden] { display: none; }
 .apps-page-app > .app-solo { height: 100%; }
 .apps-page-main > .empty {

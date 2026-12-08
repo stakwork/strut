@@ -70,7 +70,9 @@ import { useHostWords } from "../use-host-words";
 // Beside the rail (./AppsPage), the page around it owns the address and
 // shows the other apps: an app asked for as the page goes to `onOpen`, and
 // this app's input in place to `onInput`, never to the address itself. A
-// new `input` from it is the app's new input, in place.
+// new `input` from it is the app's new input, in place. `onReady` tells it
+// the page is on screen (as `strut:ready` tells a host that frames it), so
+// it can keep the frame hidden until then.
 
 export function SoloApp(props: {
   app: string;
@@ -81,6 +83,7 @@ export function SoloApp(props: {
   noAccount?: boolean;
   onOpen?: (to: { app: string; input?: string }) => void;
   onInput?: (input: string | null) => void;
+  onReady?: () => void;
 }) {
   const words = useHostWords();
   const from = props.from;
@@ -169,7 +172,9 @@ export function SoloApp(props: {
   const missing = visitor ? visitorApp === null : listed.entry === null;
   const server = from ? hostOf(from) : words.thisServer;
   useEffect(() => {
-    if (missing) reportReady();
+    if (!missing) return;
+    reportReady();
+    props.onReady?.();
   }, [missing]);
   /** The brand's variables for the theme, on the frame around the app —
    *  the brand's own theme when it holds every page to one (`scheme`). */
@@ -215,7 +220,10 @@ export function SoloApp(props: {
             {...(props.theme ? { theme: props.theme } : {})}
             {...(props.noAccount ? { noAccount: true } : {})}
             {...(page ? { page } : {})}
-            onReady={reportReady}
+            onReady={() => {
+              reportReady();
+              props.onReady?.();
+            }}
           />
         : <div class="empty">
             {visitor
