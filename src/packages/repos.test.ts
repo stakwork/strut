@@ -138,7 +138,7 @@ describe("a repo", () => {
   let strut: Strut;
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "strut-repos-"));
-    strut = await boot(join(root, "ws"));
+    strut = await boot(join(root, "ws"), { resolveActor: (c: { req: { header(n: string): string | undefined } }) => c.req.header("x-test-actor") });
   });
   afterEach(async () => {
     await strut.close?.();
@@ -557,7 +557,7 @@ describe("a repo", () => {
 
   it("an agent's commit goes straight to the followed branch once a person accepts it; a protected branch falls back to a new branch, and the applied card says it is not merged", async () => {
     const remote = await moonRemote();
-    await req("/packages/repos", json({ url: remote.url }));
+    const view = (await (await req("/packages/repos", json({ url: remote.url }))).json()) as RepoView;
     const ctx: StepContext = { runId: "r1", path: "orchestrator/turn", scope: {}, input: undefined, emit: async () => {}, services: strut.services, registry: strut.getRegistry(), actor: "ann", principal: "ann" };
     type Tool = { execute: (input: unknown, o?: { strutToolPath?: string }) => Promise<unknown> };
     let calls = 0;
@@ -568,7 +568,7 @@ describe("a repo", () => {
       return (await (strut.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(out["proposal"] as string))!;
     };
     const accept = async (id: string) => {
-      const res = await req(`/proposals/${id}/decide`, json({ action: "accept" }));
+      const res = await req(`/proposals/${id}/decide`, { ...json({ action: "accept" }), headers: { "content-type": "application/json", "x-test-actor": "bea" } });
       const body = (await res.json()) as Proposal;
       assert.equal(res.status, 200, JSON.stringify(body));
       assert.equal(body.status, "applied", JSON.stringify(body.result));
@@ -577,11 +577,20 @@ describe("a repo", () => {
 
     // No branch named: straight to main, as the card says.
     await editScore('"one"', '"two"');
+    // An agent commits in the working copy itself, under a name of its own:
+    // the yes still makes the person's one commit, under the message they read.
+    await writeFile(join(view.workdir, "NOTES.md"), "agent notes\n");
+    git(view.workdir, "add", "-A");
+    git(view.workdir, "-c", "user.name=strut", "-c", "user.email=strut@strut.invalid", "commit", "-q", "-m", "agent's own");
     const first = await propose({ package: "acme/moon", message: "Say two" });
     assert.match(first.card?.summary ?? "", /^Pushes straight to main on .* \(if main is protected, to a new branch with a pull request instead\)\./);
     const one = await accept(first.id);
     assert.deepEqual([one.out.branch, one.out.pushed, one.out.pr, one.out.protectedBranch], ["main", true, undefined, undefined]);
     assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"two"/);
+    assert.equal(one.p.decision?.by, "bea");
+    assert.equal(git(remote.dir, "log", "-1", "--format=%an %s", "main"), "bea Say two", "the person who accepted is its author, under the message they read");
+    assert.equal(git(remote.dir, "log", "--format=%an", "main").split("\n").filter((n) => n === "strut").length, 0, "the agent's own commit is folded in");
+    assert.equal(git(remote.dir, "show", "main:NOTES.md"), "agent notes");
     assert.equal(one.p.result?.outcome, `Pushed to main (${one.out.commit.slice(0, 7)}).`);
     assert.match(proposalResultLines([one.p])[0]!, /applied · package\/commit "Commit acme\/moon to its repository" · Pushed to main \(/, "the session is told where it went");
 
