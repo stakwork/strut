@@ -84,8 +84,10 @@ export interface WakeEnd {
   text?: string;
   ask?: string;
   error?: string;
-  /** What it produced: titles and kinds. */
-  artifacts: Array<{ title: string; kind?: string }>;
+  /** What it produced: titles and kinds, and each one's link and summary
+   *  when it has them (a package's `on: job.ended` reads them; the prompt
+   *  names titles and kinds). */
+  artifacts: Array<{ title: string; kind?: string; url?: string; summary?: string }>;
   /** The strut it ran on, when not this one (the door). */
   source?: string;
   /** The turn of this conversation that started it (job/start). */
@@ -313,7 +315,9 @@ export function artifactsOf(list: unknown): WakeEnd["artifacts"] {
   if (!Array.isArray(list)) return [];
   return list.flatMap((a) => {
     const r = a && typeof a === "object" ? (a as Record<string, unknown>) : {};
-    return typeof r["title"] === "string" && r["title"] ? [{ title: r["title"], ...(typeof r["kind"] === "string" ? { kind: r["kind"] } : {}) }] : [];
+    if (typeof r["title"] !== "string" || !r["title"]) return [];
+    const has = (k: string) => typeof r[k] === "string" && !!r[k];
+    return [{ title: r["title"], ...(has("kind") ? { kind: r["kind"] as string } : {}), ...(has("url") ? { url: r["url"] as string } : {}), ...(has("summary") ? { summary: r["summary"] as string } : {}) }];
   });
 }
 

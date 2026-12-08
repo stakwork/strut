@@ -391,7 +391,7 @@ export async function derivePackageDetail(info: CachedPackage, deps: DetailDeps 
   }
   for (const t of info.on ?? []) {
     const w = workflowByName.get(inside(t.workflow));
-    if (w) (w.on ??= []).push(`when a ${t.type} is ${t.op}, as the person whose run did it`);
+    if (w) (w.on ??= []).push("op" in t ? `when a ${t.type} is ${t.op}, as the person whose run did it` : `when a job's turn ends, as the job's person`);
   }
 
   // The apps: the manifest's face, the flags of what they may launch.
