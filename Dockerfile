@@ -5,10 +5,12 @@
 #
 # The standalone strut server: engine + web UI, plus the tools workflows call
 # through the `exec` step and the agent step's bash — ffmpeg, yt-dlp, tesseract,
-# poppler, pandoc, ripgrep, git, an agent python venv, and uv for scripts with
-# inline (PEP 723) dependencies. Mirrors stakgraph's mcp/Dockerfile (the process
-# that embeds strut today) minus the lab-only pieces. Until specs/ENV_SPEC.md
-# lands, a native binary a workflow needs goes in the apt line below.
+# poppler, pandoc, ripgrep, git, stakgraph (the code parser), an agent python
+# venv, and uv for scripts with inline (PEP 723) dependencies. Mirrors
+# stakgraph's mcp/Dockerfile (the process that embeds strut today) minus the
+# lab-only pieces. Until specs/ENV_SPEC.md lands, a native binary a workflow
+# needs goes in the apt line below, or in a pinned download of its own as
+# stakgraph does.
 #
 # A bare `docker run` defaults to the filesystem workspace backend (no Neo4j);
 # docker-compose.yml runs it on the graph backend beside a neo4j container
@@ -96,8 +98,22 @@ ENV PATH="/usr/src/agent-venv/bin:$PATH"
 # image so it touches neither python env.
 COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
 
-# Fail the build, not a workflow, if a media binary is missing.
-RUN ffmpeg -version | head -1 && tesseract --version 2>&1 | head -1 && uv --version
+# stakgraph — the parser a code index is built with: `stakgraph --json graph .`
+# prints every node and link of a checkout, with no source text. A package
+# names it in `requires.binaries` (stadeum/code-graph does), and strut reports
+# it missing when it is not on PATH. A static build from its release
+# (stakwork/stakgraph), one per arch, pinned by version: a bump is the line
+# below. Here with the other pinned tools, above the source, so the layer is
+# the same from one image to the next and a box pulls it once.
+ARG STAKGRAPH_VERSION=0.4.425
+RUN curl -fsSL "https://github.com/stakwork/stakgraph/releases/download/v${STAKGRAPH_VERSION}/stakgraph-$(uname -m)-unknown-linux-musl.tar.gz" \
+    | tar xz --no-same-owner -C /usr/local/bin stakgraph
+
+# Fail the build, not a workflow, if a media binary is missing, or if stakgraph
+# is one from before its `graph` command (it has no version to ask for: every
+# release answers `--version` with 0.1.0).
+RUN ffmpeg -version | head -1 && tesseract --version 2>&1 | head -1 && uv --version && \
+    stakgraph graph --help | grep "Usage: stakgraph graph"
 
 # Engine deps. yarn.lock is the lockfile (package-lock.json is gitignored).
 # --ignore-scripts skips the root `prepare`, so the build is explicit below and
