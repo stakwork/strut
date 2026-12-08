@@ -47,6 +47,8 @@ for (const impl of ["SQLite", "memory"] as const) {
     let ledger: MemoryLedgerStore;
     let launched: TaskRecord[];
     let workflows: Record<string, StandingTask | { problem: string }>;
+    /** The removals the service started and does not wait on. */
+    let removing: Promise<void>[];
     const tasks = () => svc.capability;
 
     beforeEach(async () => {
@@ -54,6 +56,7 @@ for (const impl of ["SQLite", "memory"] as const) {
       clock = T0;
       runs = 0;
       launched = [];
+      removing = [];
       ledger = new MemoryLedgerStore();
       artifacts = fileArtifactsCapability(join(dir, "artifacts"));
       workflows = { [FLOW]: { path: `${FLOW}/ask`, show: SHOW }, "label-flow": { path: "label-flow/photo", show: { ask: "A label" } } };
@@ -68,7 +71,11 @@ for (const impl of ["SQLite", "memory"] as const) {
         launch: async (t) => void launched.push(t),
         runId: () => `run-${++runs}`,
         saveAttachments: (t, files) => saveAnswerAttachments(artifacts, t.runId, t.id, files),
-        removeAttachments: async (t, paths) => removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths),
+        removeAttachments: (t, paths) => {
+          const p = artifacts.dir(t.runId).then((root) => removeAnswerFiles(root, t.id, paths));
+          removing.push(p);
+          return p;
+        },
         copyAttachments: async (from, to, files) => {
           const out = [];
           for (const f of files) out.push(...(await saveAnswerAttachments(artifacts, to.runId, to.id, [{ name: f.name, mediaType: f.mediaType, bytes: Buffer.from(await artifacts.read(from.runId, f.path)) }])));
@@ -95,8 +102,9 @@ for (const impl of ["SQLite", "memory"] as const) {
       assert.ok(!("none" in got), `${actor} got nothing`);
       return got as WorkerTask;
     };
-    /** Removed files leave the disk off the answer's path: wait for them. */
-    const settled = () => new Promise((r) => setTimeout(r, 20));
+    /** Removed files leave the disk off the answer's path: wait for them,
+     *  not for a guess at how long a slow disk takes (CI, 2026-12-08). */
+    const settled = async () => void (await Promise.allSettled(removing.splice(0)));
     const onDisk = async (t: WorkerTask | { lease: string }) => {
       const view = (await tasks().list({})).find((x) => x.leases.some((l) => l.id === t.lease))!;
       return (await artifacts.list(view.runId)).filter((p) => p.startsWith(`tasks/${view.id}/`));
