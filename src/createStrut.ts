@@ -188,7 +188,7 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
+import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
@@ -255,7 +255,8 @@ import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/
 import { BrowserService } from "./browser/service.js";
 import { createJourneys, type JourneyClaimsDeps, type JourneysCapability } from "./journeys/runner.js";
 import { seedJourneyWorkflows } from "./journeys/seed.js";
-import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
+import { BROWSER_MCP_SERVER, RunBrowser, browserFromEnv, playwrightOf, registeredBrowserIn } from "./browser/mcp.js";
+import { watchImages } from "./packages/images.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
 import "./privacy/register.js";
@@ -6291,6 +6292,12 @@ export async function createStrut<TServices = unknown>(
     return c.json({ package: pkg, version: info.manifest.version, digest, items });
   });
 
+  // A package's own images (src/packages/images.ts): whether each answers,
+  // and its MCP server registered once it does.
+  const packageImages = watchImages({ registry: mcpRegistry, secrets: () => secretsCap });
+  /** Every installed package's images taken up at boot (below). */
+  let imagesBooted: Promise<void> = Promise.resolve();
+
   // What is INSTALLED — a fold over the workspace's version stamps and the
   // graph's Concept stamps, never a store (src/packages/installed.ts) — and
   // the two writes (src/packages/install.ts, §3). Installing is a person's
@@ -6312,6 +6319,7 @@ export async function createStrut<TServices = unknown>(
     gitSecret,
     gitLocal,
     path: bootEnv()["PATH"] ?? "",
+    imagesMissing: (images) => packageImages.missing(images),
     apps,
     dataDir,
     ...((services as Record<string, unknown>)["shell"] ? { shell: (services as Record<string, unknown>)["shell"] as ShellCapability } : {}),
@@ -6384,14 +6392,16 @@ export async function createStrut<TServices = unknown>(
     concepts: (q, o) => indexes.concepts(q, o),
     concept: (n, o) => indexes.concept(n, o),
   } satisfies PackagesCapability) as Record<string, unknown>;
-  /** A package installed beside a browser container of its own name brings
-   *  that browser (browser/mcp.ts `adoptBrowserBeside`): the install's
-   *  warnings say so. Only where strut built the browser a run is given. */
-  const withItsBrowser = async (res: InstallResult): Promise<InstallResult> => {
-    if (!ownBrowser) return res;
+  /** Each package's images (`requires.images`, src/packages/images.ts): an
+   *  MCP server that answers is registered now, the rest once they do; the
+   *  install's warnings say what was registered. */
+  const withItsImages = async (res: InstallResult): Promise<InstallResult> => {
     for (const p of res.packages) {
-      const host = await adoptBrowserBeside(p.package, { registry: mcpRegistry, secrets: secretsCap }).catch(() => undefined);
-      if (host) res.warnings.push(`Browser steps here now use the ${host} container.`);
+      const images = await imagesOf(packageStore, p.digest);
+      const registered = await packageImages.adopt(p.package, images).catch(() => [] as string[]);
+      for (const name of registered) {
+        res.warnings.push(name === BROWSER_MCP_SERVER ? "Browser steps here now use the package's browser." : `The package's MCP server is registered as ${name}.`);
+      }
     }
     return res;
   };
@@ -6406,7 +6416,7 @@ export async function createStrut<TServices = unknown>(
           () => installPackage(packageDeps, r, { ...o, busy: busyWorkflow, forget: forgetWorkflow }),
           (res) => ({ cause: res ? `install ${res.package}@${res.digest}` : `install ${r}`, ...(o.actor ? { actor: o.actor } : {}) }),
         ),
-      ).then(withItsBrowser);
+      ).then(withItsImages);
     if (!PACKAGE_NAME.test(ref)) return run(ref, rest);
     if (rest.url) throw new Error(`package_source_invalid: ${ref} is a name, looked up in an index; a url goes with a pk: ref`);
     const named = await indexes.resolveName(ref, which ? { index: which } : {});
@@ -6452,8 +6462,8 @@ export async function createStrut<TServices = unknown>(
             if (await packages.repos.isOpen(pkg)) throw repoOwned(pkg);
             const out = await uninstallPackage(packageDeps, pkg, { ...opts, busy: busyWorkflow, forget: forgetWorkflow });
             await rebuildRegistry();
-            // The browser it brought by name goes with it.
-            if (ownBrowser) await releaseBrowserBeside(pkg, mcpRegistry).catch(() => false);
+            // What its images registered goes with it.
+            await packageImages.release(pkg).catch(() => {});
             return out;
           },
           () => ({ cause: `uninstall ${pkg}` }),
@@ -6502,7 +6512,7 @@ export async function createStrut<TServices = unknown>(
   app.get("/packages", async (c) => {
     const secrets = packageDeps.secrets;
     const get = secrets && ((name: string) => secrets.get(name));
-    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path });
+    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing });
     // A team's package (one followed from a peer's `main`) with what is
     // edited, new, set aside and locked here (src/packages/pushes.ts).
     const packagesOut: InstalledPackage[] = [];
@@ -6688,7 +6698,7 @@ export async function createStrut<TServices = unknown>(
             ...(o.takeOver ? { takeOver: true } : {}),
           }),
         (res) => ({ cause: res ? `repo ${res.package}@${o.commit.slice(0, 12)}` : `repo ${ref}`, ...(o.actor ? { actor: o.actor } : {}) }),
-      ).then(withItsBrowser),
+      ).then(withItsImages),
     ).done;
   const repos = createRepos({
     dataDir,
@@ -13275,6 +13285,8 @@ export async function createStrut<TServices = unknown>(
     await remote.stop();
     await bootScan;
     await packages.booted;
+    await imagesBooted;
+    packageImages.close();
     // What the history still has waiting is committed before the stores go.
     await history?.close();
     automations.stop();
@@ -13382,6 +13394,19 @@ export async function createStrut<TServices = unknown>(
         install: (ref, o) => packages.install(ref, o),
       });
   }
+  // Each installed package's images (src/packages/images.ts), once the
+  // first-boot installs are done and in the background: a server that
+  // answers is registered, the rest are asked for each minute. `close()`
+  // waits for it.
+  imagesBooted = packages.booted
+    .catch(() => undefined)
+    .then(async () => {
+      for (const p of await listInstalledPackages(packageDeps)) {
+        const images = holdsItsOwn(p) ? await imagesOf(packageStore, p.digest) : [];
+        if (images.length) await packageImages.adopt(p.package, images);
+      }
+    })
+    .catch((err) => console.warn("[packages] the packages' images:", err instanceof Error ? err.message : err));
   // The first deploy of the served ref (src/packages/serve.ts), in the
   // background for the same reasons: a catalog that does not answer leaves
   // the previous deploy serving. `close()` waits for it.

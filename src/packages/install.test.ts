@@ -17,6 +17,7 @@ import { testBackends } from "../graph/test-util.js";
 import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
+import { standInMcp } from "../test-util/mcp-server.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { readPackage } from "./format.js";
 import type { InstallResult } from "./install.js";
@@ -175,7 +176,7 @@ describe("installing a package on a filesystem workspace", () => {
     assert.deepEqual(body.packages.map((p) => [p.package, p.status, p.items.map((i) => [i.kind, i.name, i.status])]), [
       ["acme/linear", "installed", [["step", "acme/linear/_shared", "installed"], ["step", "acme/linear/create-issue", "installed"], ["workflow", "acme/linear/sync", "installed"]]],
     ]);
-    assert.deepEqual(body.missing, { secrets: [], binaries: [], runtimes: [] });
+    assert.deepEqual(body.missing, { secrets: [], binaries: [], runtimes: [], images: [] });
 
     const upstream = { package: "acme/linear", version: "1.4.0", digest, source: { ref: `file:${dir}` }, secrets: ["LINEAR_API_KEY"] };
     const wf = (await ws.getWorkflowMetadata("acme/linear/sync"))!;
@@ -236,7 +237,7 @@ describe("installing a package on a filesystem workspace", () => {
       })}`,
     );
     assert.equal(r.status, 201);
-    assert.deepEqual(r.body.missing, { secrets: [], binaries: [], runtimes: [] }, "NOTION_KEY is unset, and optional");
+    assert.deepEqual(r.body.missing, { secrets: [], binaries: [], runtimes: [], images: [] }, "NOTION_KEY is unset, and optional");
     // GET /packages tells them apart: what it may read, and which of those it reads only when set.
     const [listed] = await api.list();
     assert.deepEqual([listed!.secrets, listed!.optional], [
@@ -283,11 +284,11 @@ describe("installing a package on a filesystem workspace", () => {
       "workflows/w.yaml": `name: acme/${name}/w\nsteps:\n  - { id: a, type: log, config: { message: hi } }\n`,
     });
     const onPath = await api.install(`file:${await writeTree(pkg("on-path", "requires:\n  binaries: [sh]\n"))}`);
-    assert.deepEqual(onPath.body.missing, { secrets: [], binaries: [], runtimes: [] });
+    assert.deepEqual(onPath.body.missing, { secrets: [], binaries: [], runtimes: [], images: [] });
     const lacking = await api.install(
       `file:${await writeTree(pkg("lacking", "requires:\n  secrets: [LINEAR_API_KEY]\n  binaries: [sh, zz-no-such-binary-strut, no-such-binary-strut]\n  runtimes: [{ name: kali, image: 'kali@sha256:x' }]\n"))}`,
     );
-    assert.deepEqual(lacking.body.missing, { secrets: [], binaries: ["no-such-binary-strut", "zz-no-such-binary-strut"], runtimes: ["kali"] });
+    assert.deepEqual(lacking.body.missing, { secrets: [], binaries: ["no-such-binary-strut", "zz-no-such-binary-strut"], runtimes: ["kali"], images: [] });
     const plain = await api.install(`file:${await writeTree(pkg("plain", ""))}`);
     assert.equal(plain.status, 201, JSON.stringify(plain.body));
     // Read off the package's strut.yaml in the cache: gone, its binaries and runtimes are not reported.
@@ -305,6 +306,65 @@ describe("installing a package on a filesystem workspace", () => {
     // A digest's strut.yaml is read once; what it requires never changes.
     await rm(join(root, "workspace", "packages", lacking.body.digest.replace(":", "-")), { recursive: true });
     assert.deepEqual(await missing(), expected);
+  });
+
+  it("a package's images: listed and missing until one answers; its MCP server registered then, and let go at uninstall", async () => {
+    const tools = ["new_page", "navigate_page", "take_snapshot"].map((name) => ({ name, call: () => ({ content: [] }) }));
+    const browser = await standInMcp(tools, { token: "s3cret" });
+    try {
+      const port = new URL(browser.url).port;
+      const image = `ghcr.io/acme/browser:1.0.0@sha256:${"a".repeat(64)}`;
+      const files = {
+        "strut.yaml": `package: acme/own-browser\nversion: '1'\nrequires:\n  images:\n    - { name: localhost, image: '${image}', chromium: true, cpus: 2, settings: [BROWSER_MCP_TOKEN], mcp: { port: ${port}, path: /mcp, token: BROWSER_MCP_TOKEN, as: browser } }\n`,
+        "workflows/w.yaml": "name: acme/own-browser/w\nsteps:\n  - { id: a, type: log, config: { message: hi } }\n",
+      };
+      const declared = { name: "localhost", image, chromium: true, cpus: 2, settings: ["BROWSER_MCP_TOKEN"], mcp: { port: Number(port), path: "/mcp", token: "BROWSER_MCP_TOKEN", as: "browser" } };
+      const servers = async () => ((await (await api.req("/mcp-servers")).json()) as { servers: Array<{ name: string; url: string; tokenSecret?: string }> }).servers;
+
+      // No token yet: it does not answer, so it is missing and nothing is registered.
+      const first = await api.install(`file:${await writeTree(files)}`);
+      assert.equal(first.status, 201, JSON.stringify(first.body));
+      assert.deepEqual(first.body.missing.images, ["localhost"]);
+      const [listed] = await api.list();
+      assert.deepEqual(listed!.images, [declared], "GET /packages lists the declaration as written");
+      assert.deepEqual(listed!.missing!.images, ["localhost"]);
+      assert.deepEqual(await servers(), []);
+
+      // With the token set it answers: the next install registers it as the browser.
+      await api.secret("BROWSER_MCP_TOKEN", "s3cret");
+      const again = await api.install(`file:${await writeTree(files)}`);
+      assert.deepEqual(again.body.missing.images, []);
+      assert.ok(again.body.warnings.includes("Browser steps here now use the package's browser."), JSON.stringify(again.body.warnings));
+      assert.deepEqual(await servers(), [{ name: "browser", url: `http://localhost:${port}/mcp`, tokenSecret: "BROWSER_MCP_TOKEN" }]);
+      assert.deepEqual((await api.list())[0]!.missing!.images, []);
+
+      assert.equal((await api.uninstall("acme/own-browser")).status, 200);
+      assert.deepEqual(await servers(), [], "the registration went with the package");
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it("refuses an image that is not pinned by its digest, a token that is not one of its settings, or one name twice", async () => {
+    const withImages = (images: string) => ({
+      "strut.yaml": `package: acme/imaged\nversion: '1'\nrequires:\n  images:\n${images}`,
+      "workflows/w.yaml": "name: acme/imaged/w\nsteps:\n  - { id: a, type: log, config: { message: hi } }\n",
+    });
+    const pinned = `ghcr.io/acme/x:1@sha256:${"b".repeat(64)}`;
+    const cases: Array<[string, RegExp]> = [
+      ["    - { name: x, image: 'ghcr.io/acme/x:1.0.0' }\n", /pinned by its digest/],
+      [`    - { name: x, image: '${pinned}', settings: [A], mcp: { port: 80, path: /mcp, token: B } }\n`, /B is not in settings/],
+      [`    - { name: x, image: '${pinned}' }\n    - { name: x, image: '${pinned}' }\n`, /two images are named x/],
+      [`    - { name: x, image: '${pinned}', ports: [80] }\n`, /ports/],
+      [`    - { name: x, image: '${pinned}', settings: [STRUT_API_KEY] }\n`, /never one of strut's own/],
+    ];
+    for (const [images, why] of cases) {
+      const r = await api.install(`file:${await writeTree(withImages(images))}`);
+      assert.equal(r.status, 400, images);
+      assert.match(r.body.error!, /^bad_package: /);
+      assert.match(r.body.error!, why, r.body.error);
+    }
+    assert.deepEqual(await api.list(), []);
   });
 
   it("refuses the whole install, writing nothing, over a local item under the prefix or a file it cannot install", async () => {

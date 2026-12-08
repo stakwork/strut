@@ -122,7 +122,7 @@ describe("a box's install pings", () => {
         report("acme/secret", "git+https://github.com/acme/private@main", "installed"),
         report("acme/lander", "git+https://github.com/acme/lander@main", "installed", "c".repeat(40)),
       ],
-      missing: { secrets: [], binaries: [], runtimes: [] },
+      missing: { secrets: [], binaries: [], runtimes: [], images: [] },
       warnings: [],
     };
     await pings.after(result);
@@ -149,7 +149,7 @@ describe("a box's install pings", () => {
       indexes: { listedAt: async (name) => (name === "acme/listed" ? { index: "x", base: "https://index.example" } : undefined) },
       fetch: (async () => (await held, new Response("{}", { status: 202 }))) as unknown as typeof fetch,
     });
-    const only = (pkg: string, ref: string): InstallResult => ({ package: pkg, digest: DIGEST(1), packages: [{ package: pkg, version: "1.0.0", digest: DIGEST(1), source: { ref }, status: "installed", items: [] }], missing: { secrets: [], binaries: [], runtimes: [] }, warnings: [] });
+    const only = (pkg: string, ref: string): InstallResult => ({ package: pkg, digest: DIGEST(1), packages: [{ package: pkg, version: "1.0.0", digest: DIGEST(1), source: { ref }, status: "installed", items: [] }], missing: { secrets: [], binaries: [], runtimes: [], images: [] }, warnings: [] });
     await pings.after(only("acme/local", "file:/tmp/local"));
     await pings.after(only("acme/other", `pk:${"y".repeat(52)}/acme/other`));
     assert.equal(made, 0, "no id is made, so nothing lands in the data dir, for a ping that never goes");

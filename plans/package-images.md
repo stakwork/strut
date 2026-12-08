@@ -1,6 +1,6 @@
 # A package's own image
 
-> **Status (2026-12-08): proposed, nothing built.**
+> **Status (2026-12-08): the strut half (§1, §2) built in stakwork/strut#1153; Stadeum's half (§3) and the package's block not started.**
 >
 > - **Written against:** strut `main` @29655180, stadeum `main` @6d36224.
 > - **Builds on:** `plans/marketplace.md` §11 (an environment a package needs

@@ -75,7 +75,7 @@ import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
 import { FORGE_STEPS, gitHostProblems, STRUT_GIT_HOSTS, type GitSecretOf } from "../git-hosts.js";
-import { MANIFEST_FILE, readableSecrets, strutGrants, type PackageItem } from "./format.js";
+import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
 import { checkPackageTypes, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
@@ -117,6 +117,9 @@ export interface PackageDeps extends InstalledDeps {
   secrets?: SecretsCapability;
   /** PATH as the server's children see it, for `requires.binaries`. */
   path?: string;
+  /** Of these images, the names that do not answer on strut's network
+   *  (src/packages/images.ts), for `requires.images`; without it, every one. */
+  imagesMissing?: (images: readonly DeclaredImage[]) => Promise<string[]>;
   /** The sealed namespaces (`STRUT_SEALED` + the defaults). */
   sealed?: readonly string[];
   /** Builds and publishes an app; without it a package with an app is refused. */
@@ -239,8 +242,9 @@ export interface InstallResult {
   digest: string;
   /** Every package of the set, requirements first. */
   packages: PackageInstallReport[];
-  /** What the packages need that this deployment does not provide. */
-  missing: { secrets: string[]; binaries: string[]; runtimes: string[] };
+  /** What the packages need that this deployment does not provide.
+   *  `images`: the names of `requires.images` that do not answer. */
+  missing: { secrets: string[]; binaries: string[]; runtimes: string[]; images: string[] };
   warnings: string[];
 }
 
@@ -1306,11 +1310,12 @@ async function takeBack(deps: PackageDeps, wrote: Wrote[], concepts: Map<string,
 
 /** `requires` the deployment does not meet: secrets it cannot resolve to a
  *  value, an empty one counting as none (the installer's own included), binaries not on PATH, runtimes (none can be
- *  configured yet, §11.1). */
+ *  configured yet, §11.1), images that do not answer (plans/package-images.md §2). */
 async function missingFor(deps: PackageDeps, members: Member[], actor: string | undefined): Promise<InstallResult["missing"]> {
   const secrets = new Set<string>();
   const binaries = new Set<string>();
   const runtimes = new Set<string>();
+  const images: DeclaredImage[] = [];
   const view = actor && deps.secrets?.forPrincipal ? deps.secrets.forPrincipal(actor) : deps.secrets;
   const has = pathLookup(deps.path);
   for (const m of members) {
@@ -1319,8 +1324,10 @@ async function missingFor(deps: PackageDeps, members: Member[], actor: string | 
     const lacked = await lackedTools(req, has);
     for (const bin of lacked.binaries) binaries.add(bin);
     for (const r of lacked.runtimes) runtimes.add(r);
+    images.push(...(req.images ?? []));
   }
-  return { secrets: [...secrets].sort(), binaries: [...binaries].sort(), runtimes: [...runtimes].sort() };
+  const lackedImages = deps.imagesMissing ? await deps.imagesMissing(images) : images.map((i) => i.name);
+  return { secrets: [...secrets].sort(), binaries: [...binaries].sort(), runtimes: [...runtimes].sort(), images: [...new Set(lackedImages)].sort() };
 }
 
 export interface UninstallResult {
