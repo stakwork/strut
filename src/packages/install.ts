@@ -192,6 +192,14 @@ export interface InstallOptions {
    *  prefix stays as it is: each reads as the repo's pending edit, which the
    *  first Commit pushes. */
   takeOver?: boolean;
+  /** The distro's door only: releases THIS strut pushed (by digest;
+   *  plans/private-registry.md §2.6, src/packages/pushes.ts). For a package
+   *  at one of them, what is here as the release has it — a fork of it, or
+   *  a workflow, step, app or Concept page made here under its prefix — is
+   *  stamped with the release in place, so it reads as the release's and
+   *  takes the next one, instead of as an edit beside it. An item here that
+   *  differs from it stays a fork, as always. */
+  converge?: string[];
   /** A workflow with a run in flight: one the release drops refuses the update. */
   busy?(workflow: string): boolean;
   /** Drops a retired workflow's schedules. */
@@ -305,7 +313,7 @@ async function installSet(
 ): Promise<InstallResult> {
   const tell = (p: InstallProgress) => opts.progress?.(p);
   tell({ phase: "checking", package: members.at(-1)!.info.manifest.package });
-  const checked = await checkSet(deps, members, registry, before, scratch, opts.door, { adoptLocal: !!opts.adoptLocal, takeOver: !!opts.takeOver });
+  const checked = await checkSet(deps, members, registry, before, scratch, opts.door, { adoptLocal: !!opts.adoptLocal, takeOver: !!opts.takeOver, converge: opts.converge ?? [] });
   const retiring = retirements(checked, members, opts.door, !!opts.takeOver);
   const busy = retiring.filter((i) => i.go && i.item.kind === "workflow" && opts.busy?.(i.item.name));
   if (busy.length) throw new Error(`package_busy: ${busy.map((i) => i.item.name).join(", ")} has a run in flight, and the release no longer ships it — cancel it first`);
@@ -474,7 +482,7 @@ async function installSet(
         for (const i of shipped) if (edited.has(i.name)) reports.get(pkg)!.push({ kind: "concept", name: i.name, status: "modified" });
         const outcomes = shipped.every((i) => edited.has(i.name))
           ? []
-          : await seedConcepts(deps.graph, [{ dir, prefix: conceptPrefix(pkg), keepEdited: true, ...(opts.door === "repo" && (opts.adoptLocal || here?.door === "repo") ? { adopt: true } : {}) }], {
+          : await seedConcepts(deps.graph, [{ dir, prefix: conceptPrefix(pkg), keepEdited: true, ...((opts.door === "repo" && (opts.adoptLocal || here?.door === "repo")) || (opts.door === "distro" && opts.converge?.includes(m.info.digest)) ? { adopt: true } : {}) }], {
               progress: (p) => tell({ phase: p.phase === "pages" ? "concepts" : "concept-tree", package: pkg, done: p.done, total: p.total }),
             });
         const written: Array<{ name: string; file: string }> = [];
@@ -725,7 +733,7 @@ async function checkSet(
   installed: Map<string, InstalledPackage>,
   scratch: string,
   door: PackageDoor,
-  take: { adoptLocal: boolean; takeOver: boolean } = { adoptLocal: false, takeOver: false },
+  take: { adoptLocal: boolean; takeOver: boolean; converge?: string[] } = { adoptLocal: false, takeOver: false },
 ): Promise<Checked & { members: Array<Member & { claims: MemberClaims[] }> }> {
   const out: Checked = { plan: new Map(), dropped: new Map(), conceptsOn: false, warnings: [], apps: [], types: { types: [], byPackage: new Map() } };
   const sealed = deps.sealed ?? sealedStepPatterns();
@@ -779,7 +787,10 @@ async function checkSet(
     // names): the commit makes them the package's, and one it does not hold
     // stays local. A first Open refuses them, as a person's door does.
     const under = (name: string) => name.startsWith(`${pkg}/`);
-    const takesLocal = door === "repo" && (here?.door === "repo" || take.adoptLocal || take.takeOver);
+    // A release this strut pushed takes what was made here under its prefix
+    // too (`converge`): it is what the release was built from.
+    const converges = door === "distro" && !!take.converge?.includes(m.info.digest);
+    const takesLocal = (door === "repo" && (here?.door === "repo" || take.adoptLocal || take.takeOver)) || converges;
     const local = new Map<string, InstalledItem>();
     for (const [kind, names] of [["workflow", [...workspaceWorkflows]], ["step", workspaceSteps], ["app", workspaceApps]] as const) {
       for (const name of names.filter(under)) {
@@ -795,7 +806,7 @@ async function checkSet(
         // Taken over, a fork stays active: the commit's version is recorded
         // beside it (the one it was forked from, stamped the commit's), so
         // the package reads as the repo's and the fork as its pending edit.
-        out.plan.set(keyOf(item), at ? (take.takeOver && at.modified ? { action: "diverge" } : await planItem(deps, m, item, at, door)) : { action: "new" });
+        out.plan.set(keyOf(item), at ? (take.takeOver && at.modified ? { action: "diverge" } : await planItem(deps, m, item, at, door, converges)) : { action: "new" });
         if (item.kind === "step" && isSealedStep(item.name, undefined, sealed)) problems.push(`${item.name} is in a sealed namespace (${sealed.join(", ")}): those are strut's`);
         if (item.kind === "step" && !at && registry[item.name] && !workspaceSteps.includes(item.name)) problems.push(`${item.name} is a step strut ships`);
         if (item.kind === "app" && isFirstPartyName(item.name)) problems.push(`the app ${item.name} is under ${FIRST_PARTY_PREFIX}: those are strut's`);
@@ -970,7 +981,7 @@ async function checkSet(
         // A repo's door takes a page made here (no stamp) as the package's —
         // for a repo already opened here (its author added it) or Create
         // repo's (it is the page the package was built from), never a first Open.
-        const adopts = door === "repo" && (take.adoptLocal || installed.get(pkg)?.door === "repo");
+        const adopts = (door === "repo" && (take.adoptLocal || installed.get(pkg)?.door === "repo")) || (door === "distro" && members.some((x) => x.info.manifest.package === pkg && take.converge?.includes(x.info.digest)));
         if (existing && !existing.deleted && !stamp?.startsWith(conceptPrefix(pkg)) && !(adopts && !stamp)) {
           problems.push(`the Concept ${page.name} is in the graph already, ${stamp ? `stamped ${stamp.replace(/@.*$/, "")}` : "made here"}`);
         }
@@ -1015,7 +1026,7 @@ async function sameConcepts(deps: PackageDeps, m: Member, here: InstalledPackage
 /** What an install does with an item it ships that is here already (§4's
  *  table, through the distro's door). A person's door installs only what is
  *  missing, so it leaves every item that is here as it is. */
-async function planItem(deps: PackageDeps, m: Member, item: PackageItem, at: InstalledItem, door: PackageDoor): Promise<ItemPlan> {
+async function planItem(deps: PackageDeps, m: Member, item: PackageItem, at: InstalledItem, door: PackageDoor, converge = false): Promise<ItemPlan> {
   if (door === "install") return { action: at.modified ? "modified" : "present" };
   const active = await activeVersion(deps, item.kind as Wrote["kind"], item.name);
   if (!active) return { action: "new" };
@@ -1034,7 +1045,8 @@ async function planItem(deps: PackageDeps, m: Member, item: PackageItem, at: Ins
   // and a release that changes only its strut.yaml (its `job:`, `provides`,
   // `schedules`) is followed. A fork stays a fork.
   const theirs = active.upstream?.digest !== m.info.digest || active.source !== door || active.upstream?.source.ref !== m.source.ref;
-  if (active.hash === hash) return !at.modified && theirs ? { action: "stamp" } : { action: "present" };
+  // …but for a release this strut pushed (`converge`): its fork IS the release.
+  if (active.hash === hash) return (!at.modified && theirs) || (at.modified && converge) ? { action: "stamp" } : { action: "present" };
   return at.modified ? { action: "diverge" } : { action: "update", previous: active.label };
 }
 

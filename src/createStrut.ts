@@ -163,7 +163,7 @@ import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
 import { originResolver, strutRepository } from "./packages/origin.js";
 import { MEMBERS_PUSH, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
-import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, createPushes } from "./packages/pushes.js";
+import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, createPushSender, createPushes } from "./packages/pushes.js";
 import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
 import { createPackageIndex, indexDir, indexRowProblem, liveRowProblem, withoutConceptDocs, type PackageIndex } from "./packages/index.js";
@@ -7240,9 +7240,13 @@ export async function createStrut<TServices = unknown>(
   /** A push refusal → its status; anything else as a catalog's. */
   const pushError = (c: Context, err: unknown) => {
     if (err instanceof PushRefusal) {
-      const status = ({ release_invalid: 400, release_refused: 400, release_unknown: 404, release_missing: 409, release_behind: 409, release_present: 409, release_requirement: 409, release_not_waiting: 409 } as Record<string, 400 | 404 | 409>)[err.code] ?? 400;
+      // A refusal relayed from the box keeps the box's status.
+      const status = (err.status ??
+        ({ release_invalid: 400, release_refused: 400, release_unknown: 404, release_missing: 409, release_behind: 409, release_present: 409, release_requirement: 409, release_not_waiting: 409, release_conflict: 409, release_unreachable: 502 } as Record<string, number>)[err.code] ??
+        400) as 400;
       return c.json({ error: err.message, ...(err.current !== undefined ? { current: err.current } : {}) }, status);
     }
+    if (err instanceof Error && err.message.startsWith("peer_unknown:")) return c.json({ error: err.message }, 404);
     return catalogError(c, err);
   };
   app.get("/packages/releases", async (c) => c.json({ releases: await pushes.list() }));
@@ -7473,6 +7477,73 @@ export async function createStrut<TServices = unknown>(
     const out = await subscriptions.sync(c.req.param("id"));
     return c.json(out, out.error?.startsWith("subscription_unknown:") ? 404 : 200);
   });
+
+  // ── Pushing to a peer (plans/private-registry.md §2.6, §3) ──────────────
+  // This strut as the person's own: a package built as this workspace has
+  // it, sent to a box's `POST /packages/releases` through the peer, as the
+  // request's person reaches it, on the release the subscription to that
+  // peer installed; the subscription follows what went in.
+  const pushSender = createPushSender({
+    build: (req) => oneAtATime(() => buildPackage(buildDeps, req)),
+    under: async (prefix) => {
+      const ws = packageDeps.workspace;
+      const helper = (n: string) => n.split("/").pop()!.startsWith("_");
+      return {
+        workflows: (await ws.listWorkflows()).map((w) => w.name).filter((n) => n.startsWith(prefix)),
+        steps: Object.keys(await ws.getActiveStepHashes()).filter((n) => n.startsWith(prefix) && !helper(n)),
+        apps: (await ws.listApps()).map((a) => a.name).filter((n) => n.startsWith(prefix)),
+      };
+    },
+    installed: () => listInstalledPackages(packageDeps),
+    cache: packageStore,
+    subscriptions,
+    peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
+  });
+  app.post("/packages/push", async (c) => {
+    if (registryWasInjected) return c.json({ error: "package_unsupported: pushing is disabled when the registry is provided at construction time" }, 409);
+    const { peer, package: pkg, version, ...rest } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    if (typeof peer !== "string" || peerIdProblem(peer)) return c.json({ error: "peer is the id of a peer on file here (GET /peers): the box it goes to" }, 400);
+    if (typeof pkg !== "string" || !PACKAGE_NAME.test(pkg)) return c.json({ error: "package is publisher/name" }, 400);
+    if (version !== undefined && (typeof version !== "string" || !version)) return c.json({ error: "version is the release's label (1.4.0); leave it out to count on from the release it came from" }, 400);
+    const asked = buildRequestOf({ ...rest, package: pkg, version: version ?? "0.0.0" });
+    if (typeof asked === "string") return c.json({ error: asked }, 400);
+    const { package: _pkg, version: _version, ...picks } = asked;
+    try {
+      const actor = await resolveActor(c);
+      const out = await pushSender.send({ peer, package: pkg, ...(version ? { version: version as string } : {}), ...(Object.keys(picks).length ? { picks } : {}), ...(actor ? { actor } : {}) });
+      return c.json(out, out.state === "waiting" ? 202 : 201);
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  // `package/push`'s card and door (src/steps/lib/package/push.ts).
+  packagesBag["pushPlan"] ??= async (pkg: string, peer: string, actor?: string) => {
+    const here = (await listInstalledPackages(packageDeps)).find((p) => p.package === pkg);
+    const local = await (async () => {
+      const ws = packageDeps.workspace;
+      const mine = new Set((here?.items ?? []).map((i) => i.name));
+      return [
+        ...(await ws.listWorkflows()).map((w) => w.name),
+        ...Object.keys(await ws.getActiveStepHashes()),
+        ...(await ws.listApps()).map((a) => a.name),
+      ].filter((n) => n.startsWith(`${pkg}/`) && !mine.has(n));
+    })();
+    const view = actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap;
+    const box = await view
+      .fetch(peer, "/publisher", { signal: AbortSignal.timeout(10_000) })
+      .then(async (r) => (r.ok ? ((await r.json()) as { membersPush?: string }) : undefined))
+      .catch(() => undefined);
+    return {
+      ...(here?.digest && here.source?.ref.startsWith("subscription:") ? { base: { ...(here.version ? { version: here.version } : {}), digest: here.digest } } : {}),
+      edited: [...(here?.items ?? []).filter((i) => i.modified).map((i) => i.name), ...local],
+      reachable: !!box,
+      ...(box ? { membersPush: box.membersPush ?? "off" } : {}),
+    };
+  };
+  packagesBag["push"] ??= async (pkg: string, o: { proposal: string; peer: string; version?: string; actor?: string }) => {
+    await acceptedFor("package/push", o?.proposal, (a) => a["package"] === pkg && a["peer"] === o.peer && a["version"] === o.version, `pushing ${pkg}`);
+    return pushSender.send({ peer: o.peer, package: pkg, ...(o.version ? { version: o.version } : {}), ...(o.actor ? { actor: o.actor } : {}) });
+  };
 
   // ── The package INDEX (plans/marketplace.md §7, step 7) ─────────────────
   // This strut as the phone book and the crawler behind it (src/packages/

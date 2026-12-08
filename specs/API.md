@@ -3860,7 +3860,8 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | GET    | `/packages/releases/:digest/diff` | What a push changed since the release it was built on, as a repo's diff is shown: `{ package, version, digest, base?, files: [{ path, status }], stat, patch, truncated? }`. 404 `release_unknown`; 409 `release_missing` when the cache lost either tree |
 | POST   | `/packages/releases/:digest/merge` | A waiting push onto `main`, behind the same check as a push → the `PushRecord` (`state: "merged"`, `by`) and `catalog`. Full scope alone. 409 `release_behind` (with `current`), `release_not_waiting` |
 | POST   | `/packages/releases/:digest/decline` | A waiting push left on no channel, its release yanked `declined` → the `PushRecord` and `catalog`. Full scope alone. 409 `release_not_waiting` |
-| —      | `package/release`, `package/merge` (steps) | The agent's doors for the team's packages (`src/steps/lib/package/release.ts`, `merge.ts`, over `ctx.services.packages.release` / `.merge`): `{ package, digest? }` points `stable` at a release (none: what `main` holds; an earlier one rolls back), `{ digest }` merges a waiting push. Each runs ONLY as a proposal an ADMIN accepted, like `package/install`. The orchestrator grants both and lists them in `approve:` |
+| POST   | `/packages/push` | `{ peer, package, version?, …picks }` (the picks as `POST /packages/build` takes them) → 201 `{ package, version, digest, state: "main", base?, retried?, subscription, sync }`, or 202 `{ …, state: "waiting" }`: this strut, the person's own, building the package as its workspace has it and pushing it to the peer's `POST /packages/releases` with the request's person's token for it ("Pushing from your own strut" below). Full scope. 409 `release_present` (nothing changed), `release_conflict` (an item edited here changed on the peer too; `current`), `release_behind` (the peer holds the package and nothing here follows it); 400 `release_refused` (opened as a repo, followed from elsewhere or on another channel, a `strut.yaml` key a build does not write), `release_invalid` (a first push names its version); 404 `peer_unknown`; a refusal of the peer's with the peer's status |
+| —      | `package/push`, `package/release`, `package/merge` (steps) | The agent's doors for the team's packages (`src/steps/lib/package/push.ts`, `release.ts`, `merge.ts`, over `ctx.services.packages.push` / `.release` / `.merge`): `{ peer, package, version? }` pushes from this strut as `POST /packages/push`, `{ package, digest? }` points `stable` at a release (none: what `main` holds; an earlier one rolls back), `{ digest }` merges a waiting push. Each runs ONLY as a proposal an ADMIN accepted, like `package/install`. The orchestrator grants all three and lists them in `approve:` |
 | —      | `package/commit` (step) | The agent's COMMIT door for a package opened here as a git repository (`src/steps/lib/package/commit.ts`, over `ctx.services.packages.commit`): `{ package, message, branch?, pr? }`, run ONLY as a proposal an ADMIN accepted, like `package/install` — the card says where it pushes and which items changed here; the accept commits and pushes as `POST /packages/repos/:publisher/:name/commit` would ("Working on a repository" below). The same seeds grant it and list it in `approve:` |
 | POST   | `/packages/subscriptions/sync` | `{ key? }` → 202: read the catalogs now — of the subscriptions to `key`, or all; with the index role on, the index rows whose key it is are read too. What a publisher pings: a PEER may send it, since it carries nothing. It never reads a `git+` subscription: no publisher pings one |
 | GET    | `/index` | **Index role only** (`STRUT_INDEX=1`, `createStrut({ index })`; `src/packages/index.ts`). `IndexInfo`: `{ key, createdAt, urls, publishers: { "<prefix>": { key, urls, description?, url? } }, crawled: [{ prefix, key, accepted?: { seq, digest, at, url }, checkedAt?, error?, packages? }] }` — the rows as the card has them and each listed publisher's catalog as last read. Any credential; 404 before the first row |
@@ -4723,6 +4724,26 @@ reader of "newest release" takes it. An admin reads its diff, then merges it
 (the same `base` check; `main` moves, the yank is cleared) or declines it
 (yanked `declined`). The record of pushes is the box's own file, never the
 signed catalog.
+
+**Pushing from your own strut** (`plans/private-registry.md` §2.6, §3):
+the person's strut — a desktop's, with the box on file as a peer and their
+own token for it — sends the push.
+
+```jsonc
+// POST /packages/push — on the person's own strut
+{ "peer": "box", "package": "acme/tool" }   // version left out: counted on from the release it builds on
+```
+
+With no picks it carries every workflow, custom step and app under the
+package's name, and the Concept pages and types the release it builds on
+carries. The `base` is the release the subscription to that peer installed
+here. Once the box takes it, the subscription that follows the package (made,
+`{ peer, channel: "main", package }`, when none does) notes the digest, and
+the sync that applies it takes the person's edits that are its content as
+the release's own, so the next teammate's release updates them. When `main`
+moved first, this strut takes it, compares every item edited here between
+the two releases, and pushes once more when none changed on both sides
+(`retried: true`); else 409 `release_conflict` names them, and the edits stay.
 
 **Working on a repository — the round trip** (`plans/app-repos.md` §3;
 `src/packages/repos.ts`). A strut can work ON a git repository that is a

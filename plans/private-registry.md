@@ -1,9 +1,9 @@
 # A box as a private package registry
 
-> **Status (2026-12-07): proposed. Steps 1 (the pull, §1) and 2 (the
-> push, the box's half, §2.1–§2.4) are built on
-> `feature/private-registry-plan`, not merged. The desktop's half (§2.6,
-> §3) and Stadeum's section (§2.5) are not.**
+> **Status (2026-12-07): proposed. Steps 1 (the pull, §1), 2 (the push,
+> the box's half, §2.1–§2.4) and 3 (the push from the person's own strut,
+> §2.6, §3) are built on `feature/private-registry-plan`, not merged.
+> Stadeum's section (§2.5) is not.**
 >
 > - **Written against:** strut `main` @bbc74126.
 > - **Builds on:** `marketplace.md` §12.1 (subscriptions to a catalog),
@@ -335,6 +335,18 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 3. **Push, the desktop's half** (§2.6, §3): the route, the stamping when a
    pushed release arrives, the behind path, and `package/push`. Tested over
    two real servers: two desktops and one box, under `on` and `review`.
+   **Built 2026-12-07** (`createPushSender` in `src/packages/pushes.ts`,
+   `converge` in `install.ts`, `pushed` and `markPushed` on a
+   subscription, `src/steps/lib/package/push.ts`; tests in
+   `pushes.test.ts`, "desktops pushing to their box"). With no picks a push
+   carries everything under the package's name; with no version it counts
+   on from the base (1.4.0 → 1.4.1), and a build at the base's own version
+   tells "nothing changed" apart. Refused before anything is sent: a
+   package opened as a repo, one followed from elsewhere or on a channel
+   other than `main`, and a release whose `strut.yaml` holds keys a build
+   here does not write (`schedules`, `job:`…: such a package lives in git).
+   Known limit: a Concept page edited here still reads as an edit after
+   its push.
 4. **Docs**: `docs/packages.md`, `docs/security.md` (the gate),
    `specs/API.md`.
 5. **Stadeum** (its own repo, after step 2 is released): the Team packages

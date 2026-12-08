@@ -415,9 +415,11 @@ params:
     # A package installed here moved to a repo, its edits here kept as the
     # repo's pending edits: on an admin's yes — the call is a proposal.
     - package/move-to-repo
-    # The team's packages on this box (plans/private-registry.md §2): a
-    # member's push waiting for review merged, and a release put out to
+    # The team's packages (plans/private-registry.md §2): a package pushed
+    # from here to the box this server is linked to, a member's push
+    # waiting for review merged on this box, and a release put out to
     # everyone on released packages — each on an admin's yes, a proposal.
+    - package/push
     - package/merge
     - package/release
     # Another strut server's public door (plans/paid-runs.md §10): what it
@@ -451,6 +453,7 @@ params:
     - package/install
     - package/commit
     - package/move-to-repo
+    - package/push
     - package/merge
     - package/release
     - remote/buy-credit

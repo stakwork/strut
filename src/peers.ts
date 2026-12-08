@@ -322,7 +322,7 @@ export function peerStore(secrets: SecretStore): PeerStore {
 export interface PeerFetchInit {
   method?: string;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array<ArrayBuffer>;
   signal?: AbortSignal;
 }
 

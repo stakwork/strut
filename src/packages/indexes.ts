@@ -294,6 +294,15 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   /** `package/merge`'s door: a waiting push onto `main` ONLY as the apply of
    *  an ACCEPTED proposal of that step for this very digest. */
   merge?(digest: string, opts: { proposal: string; actor?: string }): Promise<unknown>;
+  /** What a push of a package to a peer would send (src/packages/pushes.ts,
+   *  §2.6): the release it builds on (a subscription to a peer installed
+   *  it), the items edited or made here, and what the box does with a
+   *  member's push (`membersPush`, read off its `GET /publisher`; none when
+   *  it did not answer). */
+  pushPlan?(pkg: string, peer: string, actor?: string): Promise<{ base?: { version?: string; digest: string }; edited: string[]; reachable: boolean; membersPush?: string }>;
+  /** `package/push`'s door: builds and sends ONLY as the apply of an
+   *  ACCEPTED proposal of that step for this very package, peer and version. */
+  push?(pkg: string, opts: { proposal: string; peer: string; version?: string; actor?: string }): Promise<unknown>;
 };
 
 /** Where an index strut serves search, from its card's URL; nothing for a card that is a static file. */

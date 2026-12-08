@@ -195,6 +195,10 @@ export interface SubscriptionState {
   held?: Array<{ package: string; by: string }>;
   /** What the last apply said without failing (a removal it could not make, a claim that did not record). */
   warnings?: string[];
+  /** Releases this strut pushed to the catalog it follows (src/packages/pushes.ts),
+   *  not applied here yet: the sync that applies one stamps the forks that are
+   *  its content (`converge`), so they read as the release's. The last 10. */
+  pushed?: string[];
 }
 
 export interface SubscriptionInfo extends Omit<Subscription, "token">, SubscriptionState {
@@ -248,7 +252,7 @@ export interface SubscriptionsDeps {
   cache: PackageCache;
   /** One install of the whole set, through the distro's door: `commit`, a
    *  `git+` ref's, goes on each version's upstream. */
-  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string }): Promise<InstallResult>;
+  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string; converge?: string[] }): Promise<InstallResult>;
   uninstall(pkg: string, opts: { door: PackageDoor }): Promise<unknown>;
   installed(): Promise<InstalledPackage[]>;
   fetch?: typeof fetch;
@@ -284,6 +288,9 @@ export interface Subscriptions {
    *  package it brought goes through the distro's door (forks kept). */
   delete(id: string, opts?: { uninstall?: boolean }): Promise<{ removed: boolean; uninstalled: string[] }>;
   sync(id: string): Promise<SyncOutcome>;
+  /** Note a release this strut pushed to what `id` follows: the sync that
+   *  applies it takes the forks that are its content as its own. */
+  markPushed(id: string, digest: string): Promise<void>;
   /** Every subscription — to one publisher key, when named; `git: false`
    *  leaves the `git+` ones out (a publisher's ping: they have none). */
   syncAll(filter?: { key?: string; git?: boolean }): Promise<SyncOutcome[]>;
@@ -750,14 +757,17 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         warnings.push(`${sub.channel !== undefined ? `the channel ${sub.channel}` : "the catalog"} holds no ${sub.package}`);
       }
       let result: InstallResult | undefined;
+      // A release this strut pushed: its forks here are its content.
+      const converge = (state.pushed ?? []).filter((d) => go.some((t) => t.release.digest === d));
       if (go.length) {
         await fetchAll(sub, card, go);
         result = await deps.install(
           go.map((t) => ({ ref: subscriptionRef(id), digest: t.release.digest })),
-          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}) },
+          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}), ...(converge.length ? { converge } : {}) },
         );
         warnings.push(...result.warnings);
       }
+      const pushed = (state.pushed ?? []).filter((d) => !converge.includes(d));
       // What it installed that the channel no longer holds, or that waits, goes the same way.
       await dropOthers(id, targets, go, warnings, "channel");
       await writeState(id, {
@@ -766,6 +776,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         applied: { seq: card.seq, digest, at, packages: go.map((t) => ({ package: t.package, version: t.release.version, digest: t.release.digest })) },
         checkedAt: at,
         ...(warnings.length ? { warnings } : { warnings: [] }),
+        ...(pushed.length ? { pushed } : { pushed: undefined }),
       });
       return { id, status: status(true), seq: card.seq, ...wait, ...(result ? { result } : {}) };
     } catch (err) {
@@ -856,6 +867,17 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       return { removed: true, uninstalled };
     },
     sync,
+    async markPushed(id, digest) {
+      // In line with the syncs, so neither write loses the other's.
+      const run = (tail.get(id) ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(async () => {
+          const state = await readState(id);
+          await writeState(id, { ...state, pushed: [...(state.pushed ?? []).filter((d) => d !== digest), digest].slice(-10) });
+        });
+      tail.set(id, run);
+      await run;
+    },
     async syncAll(filter = {}) {
       const all = await ids();
       const subs = (await Promise.all(all.map(read))).filter((s): s is Subscription => !!s && (!filter.key || s.key === filter.key) && (filter.git !== false || !s.ref));
