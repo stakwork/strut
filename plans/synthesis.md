@@ -10,7 +10,9 @@ kept Recent Jobs to the person's own jobs (decision 2), item 1 was built
 that day (stakwork/strut#1136), and item 5 became a call's action items,
 handed to Jamie from the Calls tab (decision 7), built the same day
 (stakwork/strut-canvas#5). Item 3 was built that day too
-(stakwork/strut#1136).
+(stakwork/strut#1148). The same day, from item 4's first build, the owner
+ruled that the canvas is synthesized in passes, after each call and every
+hour, not per card or per job turn (decision 4).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -36,13 +38,18 @@ On 2026-12-08, of a call's action items: *"not all of them are actually
 want to remove that UX. Maybe each action item could be marked for
 further synthesis, which would make an actual job trigger for jamie?"*
 
+And of tidying each card as a call writes it: *"even one one run per
+scribe turn is too fast! … its not essential this this is timely... its
+more about synthesizing everything at the end of a call, or or other
+intervals (like when jobs are completed in general, i dunno)"*.
+
 ## Two kinds of thing
 
 - An **index** is worked out when it is read. Recent Work is one: it is the
   person's, it changes every minute, and nothing of it is stored.
 - A **synthesis** is written: a job put on the card it built, a duplicate
-  card removed. It happens when the work does, says who and why, and can
-  be undone.
+  card removed. It is written in passes after the work (after a call,
+  every hour), says who and why, and can be undone.
 
 Recent Work stays an index (items 1 and 2). The canvas gets synthesis
 (items 3, 4 and 5). The dream is not used: it changes Concept pages only
@@ -172,15 +179,25 @@ run-end path `wakeOnEnd` sits on), `docs/packages.md`,
 - **The trial guard** is the one a detached run already has (a trial's end
   reaches nobody); a dead run's `run.start` says it was a trial.
 
+The canvas, its first user, no longer uses it: item 4 runs in passes
+(decision 4, the same day). It stays strut's, for any package.
+
 ## 4. The canvas keeps itself in step (canvas)
 
-One page, one helper, two workflows and a change to `write`.
+Ruled 2026-12-08, from the first build (stakwork/strut-canvas#6): the
+canvas is synthesized in PASSES, not per card or per job turn. A call can
+write hundreds of cards, and `on: created` launches a run for each node:
+hundreds of runs, each re-reading its initiative, racing the others, most
+calling a model. The synthesis need not be immediate. A person reads the
+canvas after a call, or between calls.
+
+One page, one helper, one workflow and a change to `write`.
 
 **The page, `Canvas Upkeep`,** under `Canvas Planning`: when two cards
 are one (the same need in other words; not when one is narrower), and when
 a job's work is for a feature (it built part of it; planning or talking
-about it is not). The judge reads it with `context/concept`, so a person
-or the dream can change it, and the workflows carry no prompt.
+about it is not). The judges read it with `context/concept`, so a person
+or the dream can change it, and the workflow carries no prompt.
 
 **The helper, `steps/_similar.ts`:** the words two texts share (lower
 case, short and common words dropped) as a score from 0 to 1, and a
@@ -192,66 +209,63 @@ against the live cards of its type in its initiative, which `write` has
 already read. Over the threshold, the output gains `similar: [{ ref_id,
 text, like: { ref_id, text, by } }]` and its `text` a line: `requirement
 "X" is close to "Y" (<ref>): if they are one, edit Y and delete X.`
-Nothing is refused, so there is no retry loop.
+Nothing is refused, so there is no retry loop. This is what keeps
+duplicates down while a call writes: the scribe is a model already, gets
+them back in the same tool result, and merges them as it goes, at no
+extra cost.
 
-**`tidy`, on every new card.** In `strut.yaml`:
+**`upkeep`, a pass over a scope.** Its input is `{ call }` (that call's
+cards, by `call_job`, and the jobs started from it) or `{ since }` (the
+cards a model wrote, and the jobs used, since then).
 
-```yaml
-on:
-  - { created: Initiative, workflow: tidy }
-  - { created: UserStory, workflow: tidy }
-  - { created: Requirement, workflow: tidy }
-  - { created: Milestone, workflow: tidy }
-  - { created: Feature, workflow: tidy }
-```
-
-`on:` fires a second after a run's last write, as the person whose run
-wrote. So a call's chunk is tidied while people talk, and a card a person
-adds by hand is checked too. The workflow:
-
-1. `tidy-candidates` (code): the new card against the older live cards of
-   its type in its initiative (an initiative against the others). Nothing
-   over the threshold ends the run with no model call.
-2. `llm` with a schema and the `Canvas Upkeep` page: for each candidate,
-   the same card or not, and why.
-3. `tidy-apply` (code): removes the newer card of a pair judged the same,
-   only when a model wrote it and nothing links to it but its parent (no
-   requirement under a story, no feature satisfying a requirement). It
-   uses the canvas's own removal, so Restore puts the card back, and
-   `removed_reason` names the card kept. Anything else is left as it is,
-   and the run's output says why.
+- **Tidy.** `tidy-candidates` (code): each model-written card in scope
+  against the older live cards of its type in its initiative (an
+  initiative against the others). `llm`, with a schema and the page, once
+  for all the pairs: the same card or not, and why. `tidy-apply` (code):
+  removes the newer card of a pair judged the same, only when a model
+  wrote it and nothing links to it but its parent (no requirement under a
+  story, no feature satisfying a requirement). It uses the canvas's own
+  removal, so Restore puts the card back, and `removed_reason` names the
+  card kept. Anything else is left as it is, and the output says why.
+- **Link.** `link-candidates` (code): each job in scope that delivered
+  something besides canvas cards and is on no feature yet (its `jobs`
+  lists it, as `implement` writes), its title and its deliverables'
+  titles against every live feature's name and description; the top 5
+  each. `llm`, with the same page, once for all the jobs: which features
+  each built part of, if any. `link-apply` (code): `job-started` for
+  each, which appends the job to `Feature.jobs`, which `work` reads.
+  Running it twice changes nothing.
+- Nothing in scope, or no candidates, and no model is called. So a pass
+  makes at most two model calls.
 
 A person's card is never changed or removed, as the canvas rules already
 say. Brainstorm questions and options are not tidied: the options under a
 question are meant to differ, and `brainstorm-check` already holds the
-tree's shape.
+tree's shape. Work that matches no card is linked to nothing, and nothing
+is created from a job. Once linked, the card shows the job's pull
+requests and their state as `work` reads them today, so a merge or a
+failing check shows with no further writes.
 
-**`link`, at every job's end.** In `strut.yaml`:
-`- { event: job.ended, workflow: link }`.
+**When it runs.**
 
-1. `link-candidates` (code): stop when the turn failed, or when it
-   delivered nothing but canvas cards (`kind: graph`). Score the job's
-   title and its deliverables' titles against every live feature's name
-   and description (`graph/find`). Stop when the job is already on a
-   feature (its `jobs` lists it, as `implement` writes), or nothing is
-   over the threshold. Keep the top 5.
-2. `llm`, with the same page: which of them this job built part of, if
-   any.
-3. `job-started` for each: appends the job to `Feature.jobs`, which
-   `work` already reads. Running it twice changes nothing.
+- **After a call:** when a call's recording stops, after its summary
+  (where `transcript-append` starts `summarize`), with `{ call }`. What
+  the pass did is kept beside the call's `summary.json`, and the Calls
+  page says it in one line under the summary: how many cards were merged
+  and how many jobs linked. Merged cards keep Restore. The call then reads
+  as finished: its summary, its action items, a tidy canvas, its work on
+  its cards.
+- **Every hour:** a schedule in `strut.yaml`, with `{ since: "{{ last }}"
+  }`, for what changed outside calls: cards a Canvas Planning job wrote,
+  jobs that ended elsewhere.
 
-Work that matches no card is linked to nothing, and nothing is created
-from a job. Once linked, the card shows the job's pull requests and their
-state as `work` reads them today, so a merge or a failing check shows
-with no further writes.
+So one run per call and one an hour. The call's pass runs as the call's
+summary does; the hourly one as the workflow's owner, as every package
+schedule does.
 
-Whoever's job ended, or whose run wrote the card, pays. A run with no
-candidate calls no model.
-
-**Ordering.** A strut before item 3 refuses the whole canvas manifest
-once it holds an `event:` entry. The canvas's CI tests against strut's
-`main`, and boxes follow strut's `stable`. So the `link` entry lands last,
-after item 3 is on strut's `stable`.
+`job.ended` (item 3) is not used. It stays strut's, for any package. If an
+hour turns out too slow for a job's work to reach its card, `link` can
+move to it.
 
 ## 5. Next steps: a call's action items, handed to Jamie (canvas)
 
@@ -309,7 +323,7 @@ no new type, no `next` workflow, no question marked as a next step.
 | 1 | Scope | Items 1 to 5 | owner, 2026-11-25 (item 5 on 2026-12-08) |
 | 2 | Recent Jobs | The person's own jobs, each with what it delivered. Another person's work on the same thing is found by a `job/list` search when work starts | owner, 2026-12-08 (was the box's jobs, the person's first, 2026-11-25) |
 | 3 | How a package hears a job's end | An `event: job.ended` entry in `on:` | owner, 2026-11-25 |
-| 4 | When the canvas is tidied | After each write and each job's end, not nightly. The dream is not used | owner, 2026-11-25 |
+| 4 | When the canvas is tidied | In passes: when a call ends, after its summary, and every hour for the rest. While a call writes, `write`'s `similar` lets the scribe merge as it goes. Never a run per card or per job turn. The dream is not used | owner, 2026-12-08 (was after each write and each job's end, 2026-11-25) |
 | 5 | Who finds and who decides | Code finds candidates; one model call decides, only when there are some | proposed |
 | 6 | Where the judgment lives | The `Canvas Upkeep` page, not the workflows | proposed |
 | 7 | What a next step is | A call's action item, on the Calls tab. Each of the viewer's own has Ask Jamie: it sends the item and the call's context to Jamie in a new chat, and Jamie's turn decides whether to start a job | owner, 2026-12-08 (was a job that had not started, on a card, proposed 2026-11-25) |
@@ -326,8 +340,8 @@ no new type, no `next` workflow, no question marked as a next step.
 3. **What a job is linked to.** Default: features only. A requirement is
    met through its feature.
 4. **Work that matches no card.** Default: nothing is created.
-5. **`job.ended` on every turn.** Default: every turn. `link` stops when
-   the job is already on a card.
+5. **`job.ended` on every turn.** Settled by decision 4: `link` runs in
+   passes, and the canvas does not use `job.ended`.
 6. **How often the Recent Work section changes.** Settled by decision 2:
    Recent Jobs stays the person's own, so it changes as often as today.
 7. **Which items are yours.** Built: the summary's first name against
@@ -339,6 +353,9 @@ no new type, no `next` workflow, no question marked as a next step.
    days.
 9. **Another person's item.** Default: no button. A person hands over
    their own items; Jamie's search covers the rest.
+10. **How often the scheduled pass runs.** Default: every hour. A pass
+    with nothing new calls no model, so a shorter interval costs runs, not
+    model calls.
 
 ## Work items, in order
 
@@ -355,10 +372,13 @@ no new type, no `next` workflow, no question marked as a next step.
    person with that input; nothing without a person, on a branch, for the
    package's own mark, or past the chain's end; an unknown event is
    refused. `docs/packages.md`, `plans/package-seams.md`, `specs/API.md`.
-4. **canvas:** `_similar.ts`, `write`'s `similar`, the `Canvas Upkeep`
-   page and `tidy`; then `link`, once item 3 is on strut's `stable`. The
-   code steps tested directly in `package.test.ts`, the judge with a
-   scripted stand-in model.
+4. **canvas (stakwork/strut-canvas#6):** `_similar.ts`, `write`'s
+   `similar`, the `Canvas Upkeep` page, and `upkeep` (tidy and link over a
+   scope), run after each call's summary and every hour; the line on the
+   Calls page. No `on:` entries. Tests: the code steps directly; a call's
+   pass tidies only that call's cards; the scheduled pass only what
+   changed since the last; a pass with nothing to do calls no model; the
+   judges with a scripted stand-in model.
 5. **canvas (built 2026-12-08, stakwork/strut-canvas#5):** `calls`'
    `mine` and `started`; `hand-over` and `call-started`; on the Calls
    tab, Ask Jamie on the viewer's items, its message, the Jamie panel
@@ -367,9 +387,10 @@ no new type, no `next` workflow, no question marked as a next step.
    second summary; the message's parts.
 6. **Check with a real model** on a scratch strut with the canvas. Replay
    the 00:03 call's chunks (`call-addc3b7cc6c78da6`) and count the near
-   duplicates with and without `tidy`. Start a job from a chat, not from
-   `implement`, whose title names a feature and which returns a pull
-   request, and see it on that feature's card. Record a call whose
+   duplicates with `write`'s `similar` alone, and after the call's pass.
+   Start a job from a chat, not from `implement`, whose title names a
+   feature and which returns a pull request, and see it on that feature's
+   card after the next pass. Record a call whose
    summary gives the viewer one item a job can do and one it cannot
    ("ask Peter…"): press Ask Jamie on each, and see Jamie start a job for
    the first, the item read Started, and Jamie answer the second without
