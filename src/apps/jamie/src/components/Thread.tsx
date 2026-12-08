@@ -9,7 +9,7 @@
 // turn in it, so in place of the composer a line says where to reply, and
 // Continue here forks it into the viewer's own. In the header, a click on the
 // title renames it in place, and Share puts it in the team's list and copies
-// its link (./Share). A link to one the viewer
+// its link (./Share) — none on one person's strut (`solo`). A link to one the viewer
 // may not read says so, with no composer: there is nothing to reply to. So
 // is someone else's that an admin opened from Everyone, or by a link they
 // may not read otherwise (plans/jamie-app.md §2.3): read as it is — not made
@@ -50,6 +50,9 @@ export interface ThreadProps {
   /** The viewer is an admin: a link they may not read as themselves is read
    *  again as a reader. */
   onReadAsAdmin?: () => void;
+  /** One person's strut (`conversation/list`'s `solo`): nobody to share with,
+   *  so no Share. */
+  solo?: boolean;
   /** The draft's first turn was sent: it is a conversation now. */
   onStarted: (id: string) => void;
   /** Open another conversation (a fork of this one). */
@@ -59,7 +62,7 @@ export interface ThreadProps {
   focusJob?: { job: string; at: number };
 }
 
-export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo = false, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
@@ -272,7 +275,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         ) : (
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
         )}
-        {session && !draft && conv.view && !reading && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
+        {session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
         {turns.length > 0 && (

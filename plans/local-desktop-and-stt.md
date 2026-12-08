@@ -224,6 +224,7 @@ defaults; each is an env override, so a host can set none of them:
 | `STRUT_SECRET_KEY` | unset (secrets file only obfuscated; boot warning) | stable per install, from the OS keychain |
 | `ANTHROPIC_API_KEY` etc. | unset | from the host's settings UI |
 | `STRUT_EXIT_ON_STDIN_EOF` | unset | `1`, with a stdin pipe the host holds open: strut exits when it closes |
+| `STRUT_SOLO` | `1` (one person's strut: Jamie shows no Share and no Everyone) | `0` to show them |
 
 Protocol:
 
