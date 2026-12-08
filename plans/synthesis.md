@@ -5,9 +5,10 @@ day, four items, out of a review of Recent Work (stakwork/strut#886), the
 canvas package and the dream. Strut's part is items 1 and 3. The canvas
 package's (stakwork/strut-canvas) is items 2 and 4. Each open question has
 a default. Item 5, next steps, was added the same day from a second look
-at the canvas. It is the canvas package's too, and it is proposed, not
-chosen. On 2026-12-08 the owner kept Recent Jobs to the person's own
-jobs (decision 2), and item 1 was built that day (stakwork/strut#1136).
+at the canvas, and is the canvas package's too. On 2026-12-08 the owner
+kept Recent Jobs to the person's own jobs (decision 2), item 1 was built
+that day (stakwork/strut#1136), and item 5 became a call's action items,
+handed to Jamie from the Calls tab (decision 7).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -27,6 +28,11 @@ to people the current situation by just editing the graph - thus easily
 inferring the next step (or a few options) that people can start
 directly from the canvas (again, it becomes a jamie chat with jobs)"*.
 Then: *"the "next steps" becomes a job maybe?"*
+
+On 2026-12-08, of a call's action items: *"not all of them are actually
+"jobs"... they could be like "ask Peter about this or that" ... so i dont
+want to remove that UX. Maybe each action item could be marked for
+further synthesis, which would make an actual job trigger for jamie?"*
 
 ## Two kinds of thing
 
@@ -50,6 +56,7 @@ Recent Work stays an index (items 1 and 2). The canvas gets synthesis
 | Packages hearing things | `on:` runs a package's workflow when a node of a type is created, updated or deleted. A job's end is not heard: strut's own types (`StrutJob`, `StrutArtifact`) are left out, and the strict manifest refuses an `event:` entry |
 | Starting work from a card | Only a feature that has an architecture: the app's Build runs `implement` (a dry run, then the job). No other card starts anything |
 | A chat about a card | The app adds a line naming the card to each message the person sends Jamie. No chat is recorded as about a card. `conversation/start` starts a chat with its job already running and keeps the node it is `about`; the canvas does not use it |
+| A call's action items | `summarize` writes them after each recorded call, per person (`actions: [{ who, items }]`), from the transcript alone, and the Calls page lists them under the call. Nothing starts from one |
 | A job's end | createStrut's `wakeOnEnd` hears every job turn's end (`job` and `builder`) and reads its title, status, reply and deliverables for the wake (`wakeEndOf`) |
 
 ## 1. Recent Jobs: yours, with what each delivered (strut)
@@ -231,70 +238,61 @@ once it holds an `event:` entry. The canvas's CI tests against strut's
 `main`, and boxes follow strut's `stable`. So the `link` entry lands last,
 after item 3 is on strut's `stable`.
 
-## 5. Next steps: a job that has not started (canvas)
+## 5. Next steps: a call's action items, handed to Jamie (canvas)
 
-A next step is one string: what to do next on a card, as a person would
-ask for it. The agent writes up to three on a card, one of them
-recommended. A person presses OK on one, and it starts.
+Ruled 2026-12-08: next steps are on the Calls tab, not on cards. A call's
+summary already lists what each person took on (`actions: [{ who, items
+}]`, written by the `summarize` workflow in one model call over the
+transcript). They stay as written: not every one is a job ("ask Peter
+about the pricing").
 
-**Where it is kept.** As an open question about the card, "What next?",
-whose options are the strings. Nothing new in the graph: a question is
-already `ABOUT` an initiative, a milestone or a feature, an option
-already has `recommended`, and `ops` already chooses one. So everything
-waiting on a person, a decision or a go-ahead, is one list of open
-questions. A next-step question is marked as one (open question 7), so
-`brainstorm-check` and `tidy` leave it alone, and the app draws it on
-the card, not in a brainstorm's tree.
+**Yours.** Each action item keeps its person's `identity`, from the
+people `call-facts` counted, matched by name (`who` is a first name; a
+name two people on the call share gets none). The app shows the button
+on the viewer's own items only (open question 7).
 
-**OK.** A new op in `ops`, `start`, run as the viewer like every op:
+**Ask Jamie.** One button on each of your items. Pressing it opens the
+canvas's Jamie panel on a new chat and sends, as the viewer, a message
+the app writes: the item and the call's context (its title, what was
+decided, the cards the call wrote that the item names, with their
+ref_ids, and the call's link). It is the panel's own send, a `run/launch`
+of `orchestrator` with a new session, as every message there. The press
+starts no job and makes no model call of its own.
 
-1. it chooses the option, as `choose` does;
-2. it runs `conversation/start`: `message` the string, `about` the
-   card, and `job` with the string as its brief, under the line a canvas
-   job opens with ("On the canvas: … (`ref`)").
+**Jamie's turn is the synthesis.** It decides whether there is a job,
+and with what brief. It searches `job/list` before starting one (item
+1's Orchestrator line) and reads what a matching job delivered. Then it
+starts a job with the brief in full, says that another person's job
+already covers it, or asks one question first. An item like "ask
+Peter…" gets an answer, not a job. Reading code, a repository or the web
+is the job's. A job for a card that Jamie's brief does not tie to it is
+put on the card at its end by `link` (item 4).
 
-So the person is in a new Jamie chat with the job already running. No
-model decides whether to start it, and there is no second click. The
-job's end reports in that chat. The job's first input carries the
-card's ref_id, so `work` shows it on the card from its first second, on
-any type of card, with nothing to `link`. A card's chats are
-`conversation/list { about }`.
+**Started.** The press writes `started: { session, by, at }` beside the
+item in the call's `summary.json`, so the item reads "Started", with a
+link to the chat, for everyone who opens the call, and nobody hands it
+over twice. The jobs Jamie starts are the person's, so they show in their
+Recent Jobs (item 1).
 
-`implement` stays as it is, for a feature with an architecture: its
-brief is built from the requirements, not written by a model. Its Build
-and a next step's OK are the two ways work starts from a card.
+**For you.** The Calls tab opens on the viewer's items from recent calls
+that nobody has started, newest call first, above the list of calls
+(open question 8).
 
-**Who writes them, and when.** A workflow, `next`:
-
-1. `next-read` (code): the card, what is under it, its work as `work`
-   gives it (jobs, pull requests) and its open questions.
-2. `llm`, with a page, `Next Steps`, under `Canvas Planning`: what a
-   good next step is (one a job can do, small, the one a person would
-   ask for), and when there is none. The workflow carries no prompt.
-3. `next-write` (code): replaces the card's next steps that a model
-   wrote and nobody started with the new ones. One a person wrote, or
-   one already started, is left.
-
-It runs when the card's situation changed: a job on the card ended
-(`event: job.ended`, after `link`), or a question about the card was
-decided (`updated: Question`). `on:`'s guards hold, so it never runs for
-its own write. A run that finds nothing changed since the steps were
-written calls no model.
-
-A next step starts nothing by itself. Only a person's OK does, as
-themself and on their bill.
+Nothing changes in strut, in how a summary is written, or in the graph:
+no new type, no `next` workflow, no question marked as a next step.
+`implement` stays the way a feature with an architecture is built.
 
 ## Decided
 
 | # | Question | Answer | Status |
 | --- | --- | --- | --- |
-| 1 | Scope | Items 1 to 4 | owner, 2026-11-25 |
+| 1 | Scope | Items 1 to 5 | owner, 2026-11-25 (item 5 on 2026-12-08) |
 | 2 | Recent Jobs | The person's own jobs, each with what it delivered. Another person's work on the same thing is found by a `job/list` search when work starts | owner, 2026-12-08 (was the box's jobs, the person's first, 2026-11-25) |
 | 3 | How a package hears a job's end | An `event: job.ended` entry in `on:` | owner, 2026-11-25 |
 | 4 | When the canvas is tidied | After each write and each job's end, not nightly. The dream is not used | owner, 2026-11-25 |
 | 5 | Who finds and who decides | Code finds candidates; one model call decides, only when there are some | proposed |
 | 6 | Where the judgment lives | The `Canvas Upkeep` page, not the workflows | proposed |
-| 7 | What a next step is | A job that has not started: one string on a card, and a person's OK starts it as a Jamie chat with the job running | proposed (the owner asked for it, 2026-11-25) |
+| 7 | What a next step is | A call's action item, on the Calls tab. Each of the viewer's own has Ask Jamie: it sends the item and the call's context to Jamie in a new chat, and Jamie's turn decides whether to start a job | owner, 2026-12-08 (was a job that had not started, on a card, proposed 2026-11-25) |
 
 ## Open questions, each with a default
 
@@ -312,14 +310,13 @@ themself and on their bill.
    the job is already on a card.
 6. **How often the Recent Work section changes.** Settled by decision 2:
    Recent Jobs stays the person's own, so it changes as often as today.
-7. **Marking a next-step question.** Default: a `kind` on the Question,
-   declared in `graph/Question.yaml`. The other way is a job record that
-   has not started, which strut does not have.
-8. **When next steps are written.** Default: at a job's end on the card,
-   and when a question about it is decided. Not on every edit of a card.
-9. **A step that needs a decision first.** Default: it is a brainstorm
-   question, as today, not a next step. A next step is something a job
-   can do now.
+7. **Which items are yours.** Default: the item's `identity` against the
+   viewer's. A person with no account here (a guest), or a name two
+   people on the call share, gets no button, and their items stay text.
+8. **How far back For you reaches.** Default: the calls of the last 14
+   days.
+9. **Another person's item.** Default: no button. A person hands over
+   their own items; Jamie's search covers the rest.
 
 ## Work items, in order
 
@@ -340,17 +337,21 @@ themself and on their bill.
    page and `tidy`; then `link`, once item 3 is on strut's `stable`. The
    code steps tested directly in `package.test.ts`, the judge with a
    scripted stand-in model.
-5. **canvas:** the `Next Steps` page, `next` (its two code steps tested
-   directly, the judge with a scripted stand-in model), the `start` op,
-   the question's mark in `graph/Question.yaml`, and the card's steps
-   and OK in the app. Its `job.ended` entry lands with `link`'s.
+5. **canvas:** `identity` on each action item (`call-summary`, from
+   `call-facts`' people); the `started` write; on the Calls tab, Ask
+   Jamie on the viewer's items, its message, the Jamie panel opened on
+   the new chat, and For you. Tests: an item's identity by name, none
+   for a shared name; `started` written once and read back; the
+   message's parts.
 6. **Check with a real model** on a scratch strut with the canvas. Replay
    the 00:03 call's chunks (`call-addc3b7cc6c78da6`) and count the near
    duplicates with and without `tidy`. Start a job from a chat, not from
    `implement`, whose title names a feature and which returns a pull
-   request, and see it on that feature's card. Then see a next step on
-   that card, press OK, and find the chat about the card and its job on
-   the card. As a second person, ask Jamie for work the first person's
+   request, and see it on that feature's card. Record a call whose
+   summary gives the viewer one item a job can do and one it cannot
+   ("ask Peter…"): press Ask Jamie on each, and see Jamie start a job for
+   the first, the item read Started, and Jamie answer the second without
+   a job. As a second person, ask Jamie for work the first person's
    job covers, and see Jamie say whose job it is before starting one.
 
 ## Not in this plan
