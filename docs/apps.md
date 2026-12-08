@@ -111,7 +111,12 @@ index. A change in this area updates this file, not AGENTS.md.
   `runStep` as the viewer (the connection's actor, who also pays) with
   **`ctx.app = { name, version }`** set (`RunStepOptions.app`; the twin of
   `ctx.job`: on `StepContext`, `RunOptions`, `run.start` and the summary,
-  beside `origin: "app"`; never from a launch body). A write — a graph
+  beside `origin: "app"`; never from a launch body). A call's CONFIG IS
+  DATA unless it carries `input` (`RunStepOptions.literalConfig`, runner
+  `RunOptions.literalConfig`): nothing in it is evaluated, so a Jamie
+  message holding `{{ last }}` is launched as text, never failed as
+  "Undefined reference 'last'" (2026-12-08); with `input`, the config's
+  templates read it. A subflow's own steps are templates as ever. A write — a graph
   write, `sqlite/exec` / `sqlite/batch`, `app/report-error` — is a KEPT run under `step:<type>` with the
   actor and `app` on its summary; a read is not. **The `run/*` steps**
   (`src/steps/lib/run/`, over `ctx.services.runs`, src/runs.ts) are runs as
