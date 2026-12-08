@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { PUSH_REPLACES } from "./_shared.js";
 
 /**
  * An AGENT asks to PUSH a package to the box the person is linked to; the
@@ -15,9 +16,12 @@ import { PACKAGE_NAME } from "../../../packages/format.js";
  * createStrut) checks the accepted record on disk for this very package,
  * peer and version.
  *
- * The CARD says where it goes, the release it builds on, what was edited
+ * The CARD says where it goes, the release it builds on, what is changed
  * here, and what the box does with it: onto the team's latest at once, or
- * held for an admin there to review.
+ * held for an admin there to review. A locked edit the team has since
+ * changed is named in its own field (`PUSH_REPLACES`): the push replaces
+ * that change, and the door sends over theirs only what the accepted card
+ * named. An edit a teammate's change set aside is named too: it is not sent.
  */
 
 const input = z.object({
@@ -27,7 +31,7 @@ const input = z.object({
     .string()
     .min(1)
     .optional()
-    .describe("The release's version label. Leave it out to count on from the release it builds on (1.4.0 → 1.4.1); a package's first push names one."),
+    .describe("The release's version label. Leave it out to count on from the release it builds on (1.4.0 → 1.4.1; a package's first push is 1.0.0)."),
 });
 
 export default defineStep({
@@ -35,8 +39,8 @@ export default defineStep({
   effect: "write",
   description:
     "Push a package to the box this strut server is linked to (a peer): build it as it is here, the person's edits included, and send it to that server, where it goes onto the team's latest or waits for an admin there to review it. " +
-    "Every workflow, step and app under the package's name goes, with the Concept pages the release it builds on carries. " +
-    "When a teammate pushed first and nothing overlaps, it takes theirs and pushes again by itself; when the same item changed on both sides it stops and names it (release_conflict:). " +
+    "Every workflow, step and app under the package's name goes, the ones made here too, with the Concept pages the release it builds on carries. " +
+    "It takes the team's latest first. When a teammate changed an item that was edited here, the team's version becomes active here, the edit is set aside in the item's version history, and the push stops and names it (release_conflict:): say so, and never send the old edit over theirs unless the person asks. " +
     "The call becomes a proposal on a card that says where it goes and what changed; strut pushes it when the person accepts and tells you the result on a later turn. Never pushes on its own: a direct call is refused.",
   input,
   output: z.any(),
@@ -53,19 +57,28 @@ export default defineStep({
           ? `it waits on ${cfg.peer} for an admin there to review and merge it`
           : `${cfg.peer} takes no pushes from its members now, so it will be refused until an admin there turns that on`;
     const from = plan.base ? `${plan.base.version ?? plan.base.digest.slice(7, 19)}` : "nothing: a first push";
-    const changed = plan.edited.length ? plan.edited.join(", ") : "nothing yet";
+    const named = (change: string) => plan.changes.filter((c) => c.change === change).map((c) => c.name);
+    const sent = [...named("edited"), ...named("new")];
+    const changed = sent.length ? sent.join(", ") : "nothing yet";
+    const replaces = plan.changes.filter((c) => c.replaces).map((c) => c.name);
+    const aside = named("set-aside");
     const fields: CardField[] = [
       { label: "Package", value: `${cfg.package}${cfg.version ? ` ${cfg.version}` : ""}`, kind: "ref" },
       { label: "Goes to", value: cfg.peer },
       { label: "Builds on", value: from },
       { label: "Changed here", value: changed },
+      ...(replaces.length ? [{ label: PUSH_REPLACES, value: replaces.join(", "), danger: true }] : []),
+      ...(aside.length ? [{ label: "Set aside, not sent", value: aside.join(", ") }] : []),
     ];
-    const summary = `Builds ${cfg.package} as it is here and sends it to ${cfg.peer}: ${onto}. Changed here since ${plan.base ? `${from}` : "it was made"}: ${changed}.`;
+    const summary =
+      `Builds ${cfg.package} as it is here and sends it to ${cfg.peer}: ${onto}. Changed here since ${plan.base ? `${from}` : "it was made"}: ${changed}.` +
+      (replaces.length ? ` Locked here, and the team changed ${replaces.length === 1 ? "it" : "them"} since: ${replaces.join(", ")}. This push replaces the team's change.` : "") +
+      (aside.length ? ` Not sent: the team changed ${aside.join(", ")}, and the edit here was set aside in its history.` : "");
     return { title, summary, fields, actions: { accept: "Push", reject: "Don't push" } };
   },
-  outcome(out: { package?: string; version?: string; state?: string; retried?: boolean }) {
+  outcome(out: { package?: string; version?: string; state?: string; caughtUp?: boolean }) {
     if (!out?.version) return "Pushed.";
-    const again = out.retried ? " A teammate had pushed first; nothing overlapped, so it went in on theirs." : "";
+    const again = out.caughtUp ? " The team had a newer release: this server took it first, and the push went in on it." : "";
     return out.state === "waiting" ? `Pushed ${out.package} ${out.version}: it waits for an admin's review.${again}` : `Pushed ${out.package} ${out.version} onto the team's latest.${again}`;
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

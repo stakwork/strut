@@ -419,7 +419,9 @@ params:
     # from here to the box this server is linked to, a member's push
     # waiting for review merged on this box, and a release put out to
     # everyone on released packages — each on an admin's yes, a proposal.
+    # A lock on an edit of the team's package is this server's own: no ask.
     - package/push
+    - package/lock
     - package/merge
     - package/release
     # Another strut server's public door (plans/paid-runs.md §10): what it

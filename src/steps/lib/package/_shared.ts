@@ -1,11 +1,19 @@
 import { followedFrom, refRepository } from "../../../packages/origin.js";
 
+/** The label of `package/push`'s card field that names the locked edits a
+ *  push sends over the team's change, joined by ", ". The door (createStrut)
+ *  reads the accepted card's: what the person saw is what goes. */
+export const PUSH_REPLACES = "Replaces the team's change to";
+
 /** What to do with a package that is not opened here as a repo: the next
  *  step, so an agent finds the way to git (Move to a repo) and takes no other.
  *  A FOLLOWED one (a subscription keeps it up to date) is never moved: its
  *  change is a code change in the repository it follows. */
-export function notOpened(pkg: string, here: { door?: string; version?: string; source?: string; follows?: string; edited: Array<{ name: string }> } | undefined): string {
+export function notOpened(pkg: string, here: { door?: string; version?: string; source?: string; follows?: string; team?: string; edited: Array<{ name: string }> } | undefined): string {
   if (!here) return `${pkg} is neither installed nor opened here as a repo, so there is nothing to commit: to put a package made here in git, an admin uses Create repo on its page (Packages).`;
+  if (here.team) {
+    return `${pkg} is the team's, followed here from the peer ${here.team}: nothing commits it. A change made here reaches the team with package/push { peer: "${here.team}", package: "${pkg}" }, which the person accepts on a card.`;
+  }
   if (here.door === "distro") {
     const edited = here.edited.length ? ` Edited here already: ${here.edited.map((i) => i.name).join(", ")}.` : "";
     return (

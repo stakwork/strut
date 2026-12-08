@@ -1,9 +1,10 @@
 # A box as a private package registry
 
-> **Status (2026-12-07): proposed. Steps 1 (the pull, §1), 2 (the push,
-> the box's half, §2.1–§2.4) and 3 (the push from the person's own strut,
-> §2.6, §3) are built on `feature/private-registry-plan`, not merged.
-> Stadeum's section (§2.5) is not.**
+> **Status (2026-12-07): proposed. Steps 1 (the pull, §1) and 2 (the push,
+> the box's half, §2.1–§2.4) are merged (stakwork/strut#1118). Step 3 (the
+> push from the person's own strut, §2.6, §3) is built on
+> `feature/private-registry-desktop-push` (stakwork/strut#1120), not
+> merged. Stadeum's section (§2.5) is not built.**
 >
 > - **Written against:** strut `main` @bbc74126.
 > - **Builds on:** `marketplace.md` §12.1 (subscriptions to a catalog),
@@ -20,6 +21,11 @@
 A person runs strut on their desktop and is linked to their online box. They
 share some packages on the index, and want others kept private: held on their
 box, and pulled and pushed by their own desktops and their teammates'.
+
+The aim (Evan, 2026-12-07): the power real software development has —
+work on your own copy, share it, take everyone else's, never overwrite a
+teammate, a review before it reaches the team, a released version — for
+everyday people who do not want to understand a release pipeline.
 
 Git does this today, with a private repo. Each desktop opens the repo (Open,
 Commit, Pull) or follows a branch, read with that person's own token for the
@@ -51,6 +57,9 @@ way:
 | 2 | What an admin sets | **Nothing about channels.** Two fixed channels, `main` (pushes land there) and `stable` (what an admin released), and one box setting, "Members can push packages". Releasing and rolling back are buttons on Stadeum's Publishing page (§2.1, §2.4, §2.5). Replaces a push flag per channel (Evan, 2026-12-07) |
 | 3 | "Members can push packages" at first | **Off.** A box takes nothing from a link until an admin turns it on (Evan, 2026-12-07) |
 | 4 | A review before a push reaches the team | **Yes, a third value of the setting: "Review first".** A member's push waits as a release on no channel; an admin sees its diff and merges or declines it (§2.3). Built with the push, not later. No comments on a push: a team that wants discussion uses the git route (Evan, 2026-12-07) |
+| 5 | A teammate changed something you edited and have not pushed | **The team's change wins, and yours is set aside**, kept in the item's history (§3). The default (Evan, 2026-12-07) |
+| 6 | Keeping yours instead | **A lock on the one item, off by default.** It sits behind a single icon and is not easy to find. No setting for a whole package (Evan, 2026-12-07) |
+| 7 | Getting an edit back once it was set aside | **From the item's version history.** A lock does not bring it back: you pick yours from the history, then lock it if you want that not to happen again (Evan, 2026-12-07) |
 
 ## 1. Pull: a subscription through a peer
 
@@ -221,55 +230,102 @@ waiting push that `main` moved past says "Out of date" and can't be merged.
 
 ### 2.6 On the desktop: `POST /packages/push`
 
-`{ peer, …the build request }`: the body of `POST /packages/build` plus the
-peer it goes to. Full scope here, one write at a time.
+`{ peer, …the build request, replace? }`: the body of `POST /packages/build`
+plus the peer it goes to. Full scope here, one write at a time. The version
+may be left out: it counts on from the release it builds on (1.4.0 → 1.4.1),
+and a package's first push is 1.0.0.
 
-1. **Build** the package here (`buildPackage`) and pack its plain tar
-   (`packTar`).
-2. **`base`**: the digest the package is installed at here, when a
+1. **Take the team's latest** first, by the sync the poll runs (§3).
+2. **Build** the package here (`buildPackage`) and pack its plain tar
+   (`packTar`). With no picks: every workflow, step and app under its name,
+   and the Concept pages and types the release it builds on carries.
+3. **`base`**: the digest the package is installed at here, when a
    subscription to that peer installed it. None for a package made here.
-3. **Send** it through `peers.forPrincipal(actor)` to `POST /packages/releases`.
-4. **On 201 or 202**, the desktop keeps the pushed digest, and makes a
+4. **Send** it through `peers.forPrincipal(actor)` to `POST /packages/releases`.
+5. **On 201 or 202**, the desktop keeps the pushed digest, and makes a
    subscription (`{ peer, channel: "main", package }`) when none follows the
    package. From then on the pusher's copy follows the box, as Open repo
    keeps the branch it follows. On 201 it syncs at once.
-5. **On `release_behind`**, see §3.
+6. **On `release_behind`** (the team moved between steps 1 and 4), once
+   more from step 1.
 
-**The pushed items stop being forks.** Today the distro door leaves a fork
-whose content equals the release a fork (`planItem`, `src/packages/install.ts`).
-The pusher's edited items would then stay forks, and every later release from
-a teammate would wait beside them as `diverged`. So the sync that first
-applies a digest this desktop pushed (at once on `on`, after the merge on
-`review`) stamps each fork whose content is that release's, as the repo door
-stamps a commit's. It stamps only that release's items; any other fork stays
-a fork. A declined push stamps nothing: the edits stay this desktop's.
+Refused before anything is sent: a package opened as a git repo, one
+followed from elsewhere or on a channel other than `main`, a release that
+holds what a build here does not write (a `strut.yaml` key such as
+`schedules` or `job:`, a file such as `serve.yaml`: such a package lives in
+git), and nothing changed.
 
 **For an agent:** a `package/push` step in the pattern of `package/commit`.
 The agent asks and the person accepts. Its card says which box it pushes to,
 what changed, and whether it goes in at once or waits for review.
 
-## 3. Behind: two people on one package
+## 3. Two people on one package
 
-Pushes are fast-forward only, checked item by item (workflow, step, app,
-Concept page, type), and no text is merged. On `release_behind` the desktop:
+A package followed from a peer's `main` is a **team's package**. No text is
+merged, and no conflict waits to be resolved. What a person sees:
 
-1. **Syncs** its subscription. Items nobody here edited take the newer
-   release. Edited ones stay active, with the release's version beside them
-   (`diverged`), as today.
-2. **Compares** each edited item between the two releases, `base` and
-   `current`, both in the cache by digest. An item that differs between them
-   was changed on both sides.
-3. **None changed on both sides:** builds again and pushes with `base` set to
-   `current`, once.
-4. **Some did:** stops with `409 release_conflict: <items> changed on <peer>
-   since you took it`. The person (or Jamie) takes theirs, or brings the edit
-   onto it, and pushes again.
+| Real software development | Here |
+| --- | --- |
+| Working copy, `git status` | **Your changes**: what you edited or added |
+| Commit and push | **Share** (`package/push`) |
+| Pull | Nothing: it updates itself |
+| A PR's review | **Waiting for approval** |
+| A merge conflict | "The team changed Report too. Yours is set aside." |
+| main, production | Latest, Released (the admin's page, §2.5) |
+
+Four rules, applied by the sync of a team's package (the poll's, and the
+one a push runs first):
+
+1. **Same content is the team's.** An edit here, or an item made here under
+   the package's name, that has the release's content becomes the
+   release's. The next release updates it. So what you pushed stops being
+   an edit once it lands.
+2. **The team's change wins.** When a release changed an item you edited
+   and have not pushed, its version becomes active and yours is **set
+   aside**: kept in the item's version list (a Concept page's is in the
+   workspace history). So an edit here is always made on what is installed,
+   and a push can never carry one made on an older release over a
+   teammate's change. A release that left the item as your edit found it
+   sets nothing aside, and neither does a release this desktop pushed: your
+   later edits were made on top of it.
+3. **Members add to it.** A new workflow, step or app may be made under the
+   package's name. A sync leaves it alone, and the next push carries it.
+4. **A push takes the team's latest first.** If that set one of your edits
+   aside, the push stops with `409 release_conflict` and names it. The next
+   push goes.
+
+**Your changes** is one list (`PackageChange[]`, on `GET /packages` for a
+team's package): each item `edited`, `new` or `set-aside`, with `locked`
+and `replaces`. The push's card, the push and the lock read it. A set-aside
+item stays listed until you edit it again or a push from here goes in.
+
+**Getting yours back** is the item's history: make your version active
+again (`PUT /workflows/:name/active`, a step's, an app's). A Concept page
+has no version list: its text is in the workspace history, read there and
+written again. Yours is then an edit made on the team's version, and a push
+sends it knowingly.
+
+**The lock** (`PUT /packages/:publisher/:name/lock`, `package/lock`) keeps
+one edit active when a release changes the item. It is off by default and
+set per item. A locked edit the team has since changed says `replaces`, and
+its push names it (`replace` on the route; a field of its own on the card,
+and accepting the card is the decision): it replaces the team's change.
+Once your edit is pushed and lands it is the team's, and the lock goes. A
+lock does not bring a set-aside edit back.
 
 ## What this does not do
 
 - **Discussion and history.** No comments on a push, and no history beyond
   the releases and the record of pushes. A team that needs them keeps the
   package in a private git repo, which works today.
+- **Merging text.** Two edits to one item are never combined: one is set
+  aside. Carrying an edit onto a newer release by itself is
+  `managed-packages.md`'s (stakwork/strut#591); when it lands, an edit is
+  set aside only when it does not carry over.
+- **Removing an item.** A push carries what is here under the package's
+  name; nothing here takes an item out of a team's package.
+- **A new Concept page outside the package's pages.** A page made under one
+  of the package's pages goes with it. Any other is named in the picks.
 - **Access per package.** Anyone linked to the box reads every package in its
   catalog, private channels included.
 - **The index.** Unchanged. A channel made public and listed is crawled as
@@ -288,8 +344,8 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 | 2 | **The key is read from the box at the `PUT`** | The link already vouches for the box. Typing a key is what makes today's form hand-wired. The record pins it, so a different box under the same id is refused |
 | 3 | **The box never installs a pushed release** | It holds and serves it. An admin who wants it running on the box subscribes the box, or installs it |
 | 4 | **A first push subscribes the pusher** | Otherwise the pusher's copy follows nothing, and the next teammate's push never reaches them |
-| 5 | **Only the pushed release's forks are stamped** | It's the one case where the person's edit IS upstream. Which forks converge in general is `managed-packages.md`'s question |
-| 6 | **One automatic retry when nothing overlaps** | Two people on different items of one package is the common case, and it needs no person |
+| 5 | **In a team's package, anything with the release's content is the release's** | It replaces "only the pushed release's forks are stamped", which needed the desktop to remember each push to do it. The person's edit is upstream either way. Other subscriptions keep "a fork stays a fork" (question 3) |
+| 6 | **A push takes the team's latest first, and stops once if that set an edit aside** | It replaces "one automatic retry when nothing overlaps". The conflict check ran only when the box answered behind, so a poll between two people's pushes let the second replace the first's change. Now the push and the poll run one sync and one rule |
 | 7 | **The body is the plain tar** | It is the bytes the catalog's `tar` names and a subscriber fetches. Import takes the zip, which a browser downloads |
 | 8 | **Who pushed is the box's own file, not the catalog** | Stadeum's row needs it ("ana, 2 hours ago"). The catalog's seal says the box released it; putting teammates' ids in it would carry them into a public catalog once a release is made public |
 | 9 | **A push always lands on `main`** | With fixed channels there is nothing to choose, so the route takes no channel. A fleet that wants another channel still publishes on the box |
@@ -297,6 +353,12 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
 | 11 | **The diff is against the release the push was built on** | It shows the pusher's change alone. Whether it still fits is the fast-forward check's question, not the diff's |
 | 12 | **A waiting push that `main` moved past can't be merged** | Merging it would drop the other change. The pusher pulls and pushes again (§3), as a git PR is rebased; the admin declines the old one |
 | 13 | **Merge and Decline are full scope only** | Only an admin decides, and a person token never says its role on the box. An admin reaches them through Stadeum, or through `package/merge` on the box's Jamie |
+| 14 | **The rules of §3 hold for every subscription to a peer's `main`** | `main` is where members' pushes land, so what follows it is a team's package. A fleet that follows another channel, or a catalog by URL, keeps the distro's rules |
+| 15 | **A release this desktop pushed sets nothing aside** | Under Review first a push can wait for days while its person keeps editing. When it is merged, the newer edits were made on top of it. The desktop keeps its last 10 pushed digests for this |
+| 16 | **A release that cannot be compared counts as a change** | When the release installed before is no longer in the cache, the team's version wins. Yours is in the history either way, and a teammate's change is never replaced by a guess |
+| 17 | **A lock is on an edit of an item the team's package has** | An item made here has nothing of the team's to be kept from until it is pushed |
+| 18 | **What was set aside is said until the item is edited again or a push goes in** | A poll sets an edit aside with nobody watching. It is on the package (`GET /packages`), in Jamie's Recent Packages at the next turn, and on the next push's card |
+| 19 | **A first push is 1.0.0** | Nobody types a version to share with their team |
 
 ### Questions
 
@@ -304,9 +366,15 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
    reach linked people's open rooms?
 2. **A requirement the catalog doesn't hold.** Refuse it (§2.2 step 5), or let
    one push send both packages?
-3. **Every fork equal to a release.** Should the distro door stamp all of
-   them, not only after a push? `managed-packages.md` lists it as a known
-   limit.
+3. **Every fork equal to a release.** In a team's package it is the
+   release's (§3 rule 1). Should every distro subscription do the same?
+   `managed-packages.md` lists it as a known limit.
+4. **Telling a person at once that an edit was set aside.** Today they see
+   it on the package, hear it from Jamie at their next turn, and read it on
+   the next push's card. Should Jamie say it the moment it happens?
+5. **Where the lock's icon is drawn.** No screen on the desktop draws
+   packages yet. Until one does, the lock is `package/lock` through Jamie,
+   and the route.
 
 ## Steps
 
@@ -332,22 +400,20 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
    out of `repos.ts` to share it), so Stadeum can draw both alike.
    `package/release` refuses a withdrawn release. The orchestrator alone
    grants the two steps.
-3. **Push, the desktop's half** (§2.6, §3): the route, the stamping when a
-   pushed release arrives, the behind path, and `package/push`. Tested over
-   two real servers: two desktops and one box, under `on` and `review`.
+3. **Push, the desktop's half** (§2.6, §3): the route, the team's rules in
+   the sync, the lock, and `package/push` and `package/lock`. Tested over
+   real servers: two desktops and one box, under `on` and `review`, and a
+   Concept page with each desktop on a graph of its own.
    **Built 2026-12-07** (`createPushSender` in `src/packages/pushes.ts`,
-   `converge` in `install.ts`, `pushed` and `markPushed` on a
-   subscription, `src/steps/lib/package/push.ts`; tests in
-   `pushes.test.ts`, "desktops pushing to their box"). With no picks a push
-   carries everything under the package's name; with no version it counts
-   on from the base (1.4.0 → 1.4.1), and a build at the base's own version
-   tells "nothing changed" apart. Refused before anything is sent: a
-   package opened as a repo, one followed from elsewhere or on a channel
-   other than `main`, and a release whose `strut.yaml` holds keys a build
-   here does not write (`schedules`, `job:`…: such a package lives in git).
-   Known limit: a Concept page edited here still reads as an edit after
-   its push.
+   `InstallOptions.team` in `install.ts`, `followsTeam` and the `pushed`,
+   `setAside`, `locked` and `behind` marks on a subscription,
+   `src/steps/lib/package/push.ts` and `lock.ts`, the `Packages` Concept
+   page; tests in `pushes.test.ts`, "desktops pushing to their box" and
+   "desktops pushing a team's Concept page"). The first build compared
+   edits only when the box answered behind, stamped only the pusher's own
+   forks, refused a new item under the package's name and kept an edited
+   Concept page for good; §3 replaced it the same day.
 4. **Docs**: `docs/packages.md`, `docs/security.md` (the gate),
-   `specs/API.md`.
+   `specs/API.md`. **Written with each step.**
 5. **Stadeum** (its own repo, after step 2 is released): the Team packages
    section, the setting and Review on the Publishing page (§2.5).

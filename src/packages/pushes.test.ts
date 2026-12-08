@@ -15,6 +15,10 @@ import { createStrut, type Strut } from "../createStrut.js";
 import type { StepContext } from "../core.js";
 import type { Proposal } from "../proposals.js";
 import { buildRegistryTools } from "../steps/core/agent.js";
+import type { GraphBackend } from "../graph/backend.js";
+import { seedStrutDomain } from "../graph/schema-seed.js";
+import { testBackends } from "../graph/test-util.js";
+import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import type { PushRecord } from "./pushes.js";
@@ -334,7 +338,9 @@ describe("desktops pushing to their box", () => {
     return /^description: (.*)$/m.exec((meta ? await ws.getWorkflowSource(workflow, meta.active) : "") ?? "")?.[1] ?? "";
   };
   const installed = async (who: string) =>
-    ((await (await desks[who]!.strut.app.request("/packages", { headers: auth })).json()) as { packages: Array<{ package: string; digest?: string; door?: string; items: Array<{ name: string; modified?: boolean }> }> }).packages.find((p) => p.package === "acme/tool");
+    ((await (await desks[who]!.strut.app.request("/packages", { headers: auth })).json()) as { packages: Array<{ package: string; digest?: string; door?: string; team?: { peer: string; subscription: string }; changes?: Array<{ kind: string; name: string; change: string; locked?: true; replaces?: true; version?: string; at?: string }>; items: Array<{ name: string; modified?: boolean }> }> }).packages.find(
+      (p) => p.package === "acme/tool",
+    );
   /** The edits a desktop holds: its items that are forks. */
   const forks = async (who: string) => ((await installed(who))?.items ?? []).filter((i) => i.modified).map((i) => i.name).sort();
   const edit = (who: string, workflow: string, says: string) => desks[who]!.ws.publishWorkflow(workflow, `${who}-${randomLabel()}`, FLOW_SAYS(workflow, says));
@@ -364,9 +370,39 @@ describe("desktops pushing to their box", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  /** What is edited, new, set aside and locked on a desktop. */
+  const changes = async (who: string) => ((await installed(who))?.changes ?? []).map(({ at: _at, ...c }) => c);
+  const lock = (who: string, name: string, locked = true) => call(who, "/packages/acme/tool/lock", { name, locked }, "PUT");
+  const poll = async (who: string) => (await desks[who]!.strut.subscriptions.sync(who === "ana" ? "box.acme.tool" : "tool")).status;
+  /** A step's context on a desktop, as its person's agent has it. */
+  const ctxOf = (who: string): StepContext => ({
+    runId: "r1",
+    path: "orchestrator/turn",
+    scope: {},
+    input: undefined,
+    emit: async () => undefined,
+    services: desks[who]!.strut.services,
+    registry: desks[who]!.strut.getRegistry(),
+    job: "j1",
+    actor: who,
+    principal: who,
+  });
+  /** A desktop's agent asks to push; the proposal's record, with its card. */
+  const propose = async (who: string, input: Record<string, unknown> = {}) => {
+    const strut = desks[who]!.strut;
+    const ctx = ctxOf(who);
+    await assert.rejects(strut.getRegistry()["package/push"]!.run({ peer: "box", package: "acme/tool", ...input }, ctx), /runs only as a proposal a person accepted/);
+    const tool = buildRegistryTools(["package/push"], strut.getRegistry(), ctx, (d: unknown) => d, { approve: new Set(["package/push"]), session: "s1" })["package_push"] as Tool;
+    const asked = (await tool.execute({ peer: "box", package: "acme/tool", ...input }, { strutToolPath: "orchestrator/turn/001-package_push" })) as Record<string, unknown>;
+    assert.equal(asked["title"], "Push acme/tool to box");
+    return (await (strut.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(asked["proposal"] as string))!;
+  };
+  const accept = async (who: string, rec: Proposal) =>
+    (await (await desks[who]!.strut.app.request(`/proposals/${rec.id}/decide`, json({ action: "accept" }, "POST", { "x-strut-actor": who }))).json()) as Proposal;
+
   /** ana's first push, then bo follows main. */
   const start = async () => {
-    const first = await pushFrom("ana", { version: "1.0.0" });
+    const first = await pushFrom("ana");
     assert.equal(first.status, 201, JSON.stringify(first.body));
     const sub = await call("bo", "/packages/subscriptions/tool", { peer: "box", channel: "main", package: "acme/tool" }, "PUT");
     assert.equal(sub.status, 200, await sub.clone().text());
@@ -376,26 +412,27 @@ describe("desktops pushing to their box", () => {
 
   it("pushes a package made here, follows what went in, and takes a teammate's push on top", async () => {
     const first = await start();
-    assert.deepEqual([first.state, first.version, first.subscription], ["main", "1.0.0", "box.acme.tool"]);
+    assert.deepEqual([first.state, first.version, first.subscription], ["main", "1.0.0", "box.acme.tool"], "a first push is 1.0.0");
     assert.equal(first.base, undefined, "a first push builds on nothing");
     assert.equal(await onMain(), first.digest);
     // What ana made is the box's release now, not an edit of hers.
     const mine = await installed("ana");
-    assert.deepEqual([mine?.door, mine?.digest], ["distro", first.digest]);
+    assert.deepEqual([mine?.door, mine?.digest, mine?.team], ["distro", first.digest, { peer: "box", subscription: "box.acme.tool" }]);
     assert.deepEqual(await forks("ana"), []);
+    assert.deepEqual(await changes("ana"), []);
     assert.equal(await said("bo", "acme/tool/report"), "Report it");
 
     // bo's edit, pushed with no version: counted on from 1.0.0, on its base.
     await edit("bo", "acme/tool/report", "Report it weekly");
-    assert.deepEqual(await forks("bo"), ["acme/tool/report"]);
+    assert.deepEqual(await changes("bo"), [{ kind: "workflow", name: "acme/tool/report", change: "edited" }]);
     const second = await pushFrom("bo");
     assert.equal(second.status, 201, JSON.stringify(second.body));
     assert.deepEqual([second.body.version, second.body.base, second.body.subscription], ["1.0.1", first.digest, "tool"]);
     assert.equal(await onMain(), second.body.digest);
-    assert.deepEqual(await forks("bo"), [], "bo's edit is the box's now");
+    assert.deepEqual(await changes("bo"), [], "bo's edit is the team's now");
 
     // ana takes it at her next sync.
-    assert.equal((await desks["ana"]!.strut.subscriptions.sync("box.acme.tool")).status, "applied");
+    assert.equal(await poll("ana"), "applied");
     assert.equal(await said("ana", "acme/tool/report"), "Report it weekly");
     assert.deepEqual(await forks("ana"), []);
 
@@ -405,7 +442,7 @@ describe("desktops pushing to their box", () => {
     assert.match(again.body.error!, /^release_present: nothing changed here/);
   });
 
-  it("when main moved, goes in on it when nothing overlaps, and names the item when the same one changed", async () => {
+  it("takes the team's latest first: goes in on it, and when both changed one item theirs wins and hers is set aside", async () => {
     await start();
     // bo changes sync and pushes first; ana changed report meanwhile.
     await edit("bo", "acme/tool/sync", "Sync it hourly");
@@ -414,23 +451,121 @@ describe("desktops pushing to their box", () => {
     await edit("ana", "acme/tool/report", "Report it daily");
     const anas = await pushFrom("ana");
     assert.equal(anas.status, 201, JSON.stringify(anas.body));
-    assert.equal(anas.body.retried, true);
+    assert.equal(anas.body.caughtUp, true);
     assert.equal(anas.body.base, bos.body.digest, "it went in on bo's");
     assert.equal(anas.body.version, "1.0.2");
     assert.equal(await onMain(), anas.body.digest);
     assert.equal(await said("ana", "acme/tool/sync"), "Sync it hourly", "she has bo's change");
     assert.equal(await said("ana", "acme/tool/report"), "Report it daily");
-    assert.deepEqual(await forks("ana"), []);
+    assert.deepEqual(await changes("ana"), []);
 
-    // Both change report: bo pushes first, and ana's push names it.
-    assert.equal((await desks["bo"]!.strut.subscriptions.sync("tool")).status, "applied");
+    // Both change report, and bo pushes first: ana's push takes his, sets hers aside, and stops.
+    assert.equal(await poll("bo"), "applied");
     await edit("bo", "acme/tool/report", "Report it by bo");
     await edit("ana", "acme/tool/report", "Report it by ana");
     assert.equal((await pushFrom("bo")).status, 201);
     const clash = await pushFrom("ana");
     assert.equal(clash.status, 409);
-    assert.match(clash.body.error!, /^release_conflict: acme\/tool\/report changed on box too/);
-    assert.equal(await said("ana", "acme/tool/report"), "Report it by ana", "her edit is kept");
+    assert.match(clash.body.error!, /^release_conflict: acme\/tool\/report changed on box too: the team's is active here now, and your edit is set aside/);
+    assert.equal(await said("ana", "acme/tool/report"), "Report it by bo", "the team's is active");
+    const [aside] = (await installed("ana"))!.changes!;
+    assert.deepEqual([aside?.kind, aside?.name, aside?.change, typeof aside?.version], ["workflow", "acme/tool/report", "set-aside", "string"]);
+    // Nothing of hers is left to push.
+    assert.match((await pushFrom("ana")).body.error!, /^release_present:/);
+
+    // She picks hers back from the item's history and pushes it: over his, knowingly.
+    assert.equal((await call("ana", `/workflows/${encodeURIComponent("acme/tool/report")}/active`, { version: aside!.version }, "PUT")).status, 200);
+    assert.equal(await said("ana", "acme/tool/report"), "Report it by ana");
+    assert.deepEqual(await changes("ana"), [{ kind: "workflow", name: "acme/tool/report", change: "edited" }]);
+    assert.equal((await pushFrom("ana")).status, 201);
+    assert.equal(await poll("bo"), "applied");
+    assert.equal(await said("bo", "acme/tool/report"), "Report it by ana");
+  });
+
+  it("a poll between two people's pushes: the teammate's change is never replaced", async () => {
+    await start();
+    await edit("ana", "acme/tool/report", "Report it by ana");
+    await edit("bo", "acme/tool/report", "Report it by bo");
+    assert.equal((await pushFrom("bo")).status, 201);
+    // ana's poll runs before she pushes: his goes in over her edit, which is set aside.
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await said("ana", "acme/tool/report"), "Report it by bo");
+    assert.deepEqual((await changes("ana")).map((c) => [c.name, c.change]), [["acme/tool/report", "set-aside"]]);
+    // Her agent reads it in Recent Packages at her next turn.
+    const recent = (await desks["ana"]!.strut.getRegistry()["package/recent"]!.run({}, ctxOf("ana"))) as { items: Array<{ name: string; what: string }> };
+    assert.equal(recent.items.find((i) => i.name === "acme/tool")?.what, "the team's, from box; 1 set aside by the team's change (report); v1.0.1");
+    // A lock does not bring it back: that is the item's history.
+    const late = await lock("ana", "acme/tool/report");
+    assert.equal(late.status, 409);
+    assert.match(((await late.json()) as { error: string }).error, /^lock_refused: acme\/tool\/report's edit here was set aside when the team changed it: make it active again from the item's history \(version ana-v\d+\), then lock it/);
+    // Her next push carries what else she changed, and leaves his.
+    await edit("ana", "acme/tool/sync", "Sync it nightly");
+    const anas = await pushFrom("ana");
+    assert.equal(anas.status, 201, JSON.stringify(anas.body));
+    assert.equal(await poll("bo"), "applied");
+    assert.equal(await said("bo", "acme/tool/report"), "Report it by bo", "his change is still the team's");
+    assert.equal(await said("bo", "acme/tool/sync"), "Sync it nightly");
+    assert.deepEqual(await changes("ana"), [], "the push went in: what was set aside is said once");
+  });
+
+  it("a member adds a workflow to the team's package, and it goes with the next push", async () => {
+    await start();
+    await desks["bo"]!.ws.publishWorkflow("acme/tool/extra", "v1", FLOW_SAYS("acme/tool/extra", "Extra"));
+    assert.deepEqual(await changes("bo"), [{ kind: "workflow", name: "acme/tool/extra", change: "new" }]);
+    // ana pushes first: bo's poll takes hers and leaves what he made.
+    await edit("ana", "acme/tool/report", "Report it daily");
+    assert.equal((await pushFrom("ana")).status, 201);
+    assert.equal(await poll("bo"), "applied");
+    assert.equal(await said("bo", "acme/tool/report"), "Report it daily");
+    assert.equal(await said("bo", "acme/tool/extra"), "Extra");
+    const bos = await pushFrom("bo");
+    assert.equal(bos.status, 201, JSON.stringify(bos.body));
+    assert.deepEqual(await changes("bo"), [], "what he made is the team's now");
+    assert.ok((await installed("bo"))!.items.some((i) => i.name === "acme/tool/extra" && i.modified === false));
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await said("ana", "acme/tool/extra"), "Extra");
+    // ana, who made the package, adds to it too. Once nothing here follows the team, the name rule is back.
+    await desks["ana"]!.ws.publishWorkflow("acme/tool/more", "v1", FLOW_SAYS("acme/tool/more", "More"));
+    assert.equal((await call("ana", "/packages/subscriptions/box.acme.tool", {}, "DELETE")).status, 200);
+    await assert.rejects(desks["ana"]!.ws.publishWorkflow("acme/tool/last", "v1", FLOW_SAYS("acme/tool/last", "Last")), /package_conflict: acme\/tool\/last is under acme\/tool, an installed package/);
+  });
+
+  it("a locked edit stays through a teammate's change, and its push says it replaces theirs", async () => {
+    await start();
+    // Nothing to lock until it is edited.
+    const none = await lock("ana", "acme/tool/report");
+    assert.equal(none.status, 409);
+    assert.match(((await none.json()) as { error: string }).error, /^lock_refused: acme\/tool\/report is as the team has it here/);
+    await edit("ana", "acme/tool/report", "Report it by ana");
+    const locked = await lock("ana", "acme/tool/report");
+    assert.equal(locked.status, 200, await locked.clone().text());
+    assert.deepEqual(await changes("ana"), [{ kind: "workflow", name: "acme/tool/report", change: "edited", locked: true }]);
+    // Her agent's door is the same lock.
+    const step = desks["ana"]!.strut.getRegistry()["package/lock"]!;
+    await step.run({ package: "acme/tool", name: "acme/tool/report", locked: false }, ctxOf("ana"));
+    assert.deepEqual(await changes("ana"), [{ kind: "workflow", name: "acme/tool/report", change: "edited" }]);
+    await step.run({ package: "acme/tool", name: "acme/tool/report" }, ctxOf("ana"));
+    await edit("bo", "acme/tool/report", "Report it by bo");
+    assert.equal((await pushFrom("bo")).status, 201);
+    // ana's poll: hers stays active, and says it would replace his.
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await said("ana", "acme/tool/report"), "Report it by ana");
+    assert.deepEqual(await changes("ana"), [{ kind: "workflow", name: "acme/tool/report", change: "edited", locked: true, replaces: true }]);
+    const stop = await pushFrom("ana");
+    assert.equal(stop.status, 409);
+    assert.match(stop.body.error!, /^release_conflict: acme\/tool\/report changed on box since your edit, which is locked here: a push replaces the team's change/);
+    assert.equal(await said("ana", "acme/tool/report"), "Report it by ana");
+    // Her agent asks; the card names what it replaces, and her yes sends it over his.
+    const rec = await propose("ana");
+    assert.deepEqual(rec.card?.fields.find((f) => f.label === "Replaces the team's change to"), { label: "Replaces the team's change to", value: "acme/tool/report", danger: true });
+    assert.match(rec.summary!, /Locked here, and the team changed it since: acme\/tool\/report\. This push replaces the team's change\./);
+    const decided = await accept("ana", rec);
+    assert.equal(decided.status, "applied", JSON.stringify(decided));
+    assert.equal(await poll("bo"), "applied");
+    assert.equal(await said("bo", "acme/tool/report"), "Report it by ana");
+    // Shared, it is the team's: nothing left to lock.
+    assert.deepEqual(await changes("ana"), []);
+    assert.equal((await desks["ana"]!.strut.subscriptions.get("box.acme.tool"))?.locked, undefined);
   });
 
   it("under review, the pushed items stay the pusher's until the merge; package/push asks first", async () => {
@@ -442,37 +577,134 @@ describe("desktops pushing to their box", () => {
     assert.equal(await installed("ana"), undefined, "nothing went in yet: the items are hers");
     // The admin merges on the box; ana's next sync takes them as the box's.
     assert.equal((await box.app.request(`/packages/releases/${encodeURIComponent(first.body.digest!)}/merge`, json({}))).status, 200);
-    assert.equal((await desks["ana"]!.strut.subscriptions.sync("box.acme.tool")).status, "applied");
+    assert.equal(await poll("ana"), "applied");
     assert.equal((await installed("ana"))?.digest, first.body.digest);
     assert.deepEqual(await forks("ana"), []);
 
     // Her agent asks to push an edit; she accepts.
     await edit("ana", "acme/tool/report", "Report it monthly");
-    const ana = desks["ana"]!.strut;
-    const ctx: StepContext = {
-      runId: "r1",
-      path: "orchestrator/turn",
-      scope: {},
-      input: undefined,
-      emit: async () => undefined,
-      services: ana.services,
-      registry: ana.getRegistry(),
-      job: "j1",
-      actor: "ana",
-      principal: "ana",
-    };
-    await assert.rejects(ana.getRegistry()["package/push"]!.run({ peer: "box", package: "acme/tool" }, ctx), /runs only as a proposal a person accepted/);
-    const tool = buildRegistryTools(["package/push"], ana.getRegistry(), ctx, (d: unknown) => d, { approve: new Set(["package/push"]), session: "s1" })["package_push"] as Tool;
-    const asked = (await tool.execute({ peer: "box", package: "acme/tool" }, { strutToolPath: "orchestrator/turn/001-package_push" })) as Record<string, unknown>;
-    assert.equal(asked["title"], "Push acme/tool to box");
-    const rec = (await (ana.services as { proposals: { get(id: string): Promise<Proposal | null> } }).proposals.get(asked["proposal"] as string))!;
+    const rec = await propose("ana");
     assert.match(rec.summary!, /it waits on box for an admin there to review and merge it/);
     assert.match(rec.summary!, /Changed here since 1\.0\.0: acme\/tool\/report/);
     // ana accepts on her own desktop: the push goes as her, with her link.
-    const res = await ana.app.request(`/proposals/${rec.id}/decide`, json({ action: "accept" }, "POST", { "x-strut-actor": "ana" }));
-    const decided = (await res.json()) as Proposal;
+    const decided = await accept("ana", rec);
     assert.equal(decided.status, "applied", JSON.stringify(decided));
-    assert.equal((decided.result!.output as { state: string; version: string }).state, "waiting");
+    const sent = decided.result!.output as { state: string; version: string; digest: string };
+    assert.equal(sent.state, "waiting");
     assert.deepEqual(await forks("ana"), ["acme/tool/report"], "waiting: still her edit");
+
+    // She keeps editing while it waits. Merged, her own push never sets her newer edit aside.
+    await edit("ana", "acme/tool/report", "Report it monthly, on the 1st");
+    assert.equal((await box.app.request(`/packages/releases/${encodeURIComponent(sent.digest)}/merge`, json({}))).status, 200);
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await said("ana", "acme/tool/report"), "Report it monthly, on the 1st");
+    assert.deepEqual(await changes("ana"), [{ kind: "workflow", name: "acme/tool/report", change: "edited" }]);
   });
 });
+
+/**
+ * A team's CONCEPT PAGES (§3), which have no version list: each desktop on
+ * a graph of its own. Ladybug alone: Neo4j's suites share one database.
+ */
+const lbug = testBackends().find((tb) => tb.kind === "ladybug")!;
+describe("desktops pushing a team's Concept page (ladybug)", { skip: lbug.skip }, () => {
+  let root: string;
+  let box: Strut;
+  const desks: Record<string, { strut: Strut; ws: GraphWorkspaceStore; graph: GraphBackend }> = {};
+  const as = (who: string) => ({ ...auth, "content-type": "application/json", "x-strut-actor": who });
+  const call = (who: string, path: string, body: unknown, method = "POST") => desks[who]!.strut.app.request(path, { method, headers: as(who), body: JSON.stringify(body) });
+  const push = async (who: string, extra: Record<string, unknown> = {}) => {
+    const res = await call(who, "/packages/push", { peer: "box", package: "acme/tool", ...extra });
+    return { status: res.status, body: (await res.json()) as { error?: string; version?: string } };
+  };
+  const node = async (who: string) => {
+    const g = desks[who]!.graph;
+    return (await g.query(`MATCH ${g.dialect.node("c", "Concept", { namespace: "$ns", name: "$name" })} WHERE ${g.dialect.live("c")} RETURN ${g.dialect.project("c", ["ref_id", "docs"])} AS p`, { ns: g.namespace, name: "Tool Guide" }))[0]?.["p"] as
+      | { ref_id: string; docs: string }
+      | undefined;
+  };
+  const docs = async (who: string) => (await node(who))?.docs;
+  const write = async (who: string, text: string) => desks[who]!.graph.nodes.update((await node(who))!.ref_id, { set: { docs: text } });
+  const poll = async (who: string) => (await desks[who]!.strut.subscriptions.sync(who === "ana" ? "box.acme.tool" : "tool")).status;
+  const changes = async (who: string) =>
+    (
+      ((await (await desks[who]!.strut.app.request("/packages", { headers: auth })).json()) as { packages: Array<{ package: string; changes?: Array<{ kind: string; name: string; change: string; locked?: true; replaces?: true; at?: string }> }> }).packages.find(
+        (p) => p.package === "acme/tool",
+      )?.changes ?? []
+    ).map(({ at: _at, ...c }) => c);
+
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-push-pages-"));
+    box = await boot(new WorkspaceManager(join(root, "box")));
+    const boxUrl = `http://127.0.0.1:${await box.listen(0, "127.0.0.1")}`;
+    assert.equal((await box.app.request("/publisher", json({ name: "acme", membersPush: "on" }, "PUT"))).status, 200);
+    for (const who of ["ana", "bo"]) {
+      const graph = await lbug.open();
+      await seedStrutDomain(graph);
+      graph.schemas.invalidate();
+      const ws = new GraphWorkspaceStore(graph, { materializeDir: join(root, who, "steps"), appsDir: join(root, who, "apps") });
+      desks[who] = { strut: await boot(ws, { dataDir: join(root, who, "data") }), ws, graph };
+      const token = ((await (await box.app.request("/peers/tokens", json({ actor: who }))).json()) as { token: string }).token;
+      assert.equal((await call(who, "/peers/box", { baseUrl: boxUrl }, "PUT")).status, 200);
+      assert.equal((await call(who, `/peers/box/people/${who}`, { token }, "PUT")).status, 200);
+    }
+  });
+  after(async () => {
+    for (const d of Object.values(desks)) {
+      await d.strut.close();
+      await lbug.close(d.graph);
+    }
+    await box.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("an edited page is the team's once pushed, takes a teammate's change, is set aside by one, and stays when locked", async () => {
+    // ana makes the package: a step, a workflow and a page.
+    await desks["ana"]!.ws.publishStep("acme/tool/fetch", STEP("acme/tool/fetch", "one"));
+    await desks["ana"]!.ws.publishWorkflow("acme/tool/sync", "v1", FLOW("acme/tool/sync", "acme/tool/fetch"));
+    await desks["ana"]!.graph.nodes.write({ type: "Concept", data: { name: "Tool Guide", description: "How the tool is used", docs: "Use the tool." } }, "create");
+    const first = await push("ana", { workflows: ["acme/tool/sync"], concepts: ["Tool Guide"] });
+    assert.deepEqual([first.status, first.body.version], [201, "1.0.0"], JSON.stringify(first.body));
+    assert.deepEqual(await changes("ana"), [], "her page is the team's now");
+    assert.equal((await call("bo", "/packages/subscriptions/tool", { peer: "box", channel: "main", package: "acme/tool" }, "PUT")).status, 200);
+    assert.notEqual(await poll("bo"), "error");
+    assert.equal(await docs("bo"), "Use the tool.");
+
+    // ana edits it and pushes: the team's again, so a teammate's later change reaches her.
+    await write("ana", "Use the tool daily.");
+    assert.deepEqual(await changes("ana"), [{ kind: "concept", name: "Tool Guide", change: "edited" }]);
+    assert.equal((await push("ana")).status, 201);
+    assert.deepEqual(await changes("ana"), []);
+    assert.equal(await poll("bo"), "applied");
+    assert.equal(await docs("bo"), "Use the tool daily.");
+    await write("bo", "Use the tool weekly.");
+    assert.equal((await push("bo")).status, 201);
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await docs("ana"), "Use the tool weekly.", "before, her page was kept for good");
+
+    // Both edit it, bo pushes first: ana's poll writes his, and hers is set aside.
+    await write("bo", "By bo.");
+    await write("ana", "By ana.");
+    assert.equal((await push("bo")).status, 201);
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await docs("ana"), "By bo.");
+    assert.deepEqual(await changes("ana"), [{ kind: "concept", name: "Tool Guide", change: "set-aside" }]);
+
+    // Locked, hers stays, and its push names what it replaces.
+    await write("ana", "By ana again.");
+    assert.equal((await call("ana", "/packages/acme/tool/lock", { name: "Tool Guide" }, "PUT")).status, 200);
+    await write("bo", "By bo again.");
+    assert.equal((await push("bo")).status, 201);
+    assert.equal(await poll("ana"), "applied");
+    assert.equal(await docs("ana"), "By ana again.");
+    assert.deepEqual(await changes("ana"), [{ kind: "concept", name: "Tool Guide", change: "edited", locked: true, replaces: true }]);
+    const stop = await push("ana");
+    assert.equal(stop.status, 409);
+    assert.match(stop.body.error!, /^release_conflict: Tool Guide changed on box since your edit, which is locked here/);
+    assert.equal((await push("ana", { replace: ["Tool Guide"] })).status, 201);
+    assert.deepEqual(await changes("ana"), []);
+    assert.equal(await poll("bo"), "applied");
+    assert.equal(await docs("bo"), "By ana again.");
+  });
+});
+

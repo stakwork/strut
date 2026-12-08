@@ -111,7 +111,7 @@ import { branchRefProblem, parseGitRef, refSource, TOKEN_SECRET_GONE } from "./g
 import { strutGitSecret, type GitSecretOf } from "../git-hosts.js";
 import { readCard, releaseFor, z32Decode, type Catalog, type CatalogRelease } from "./card.js";
 import { PACKAGE_NAME, type PackageManifest } from "./format.js";
-import type { InstallResult, PackageDoor } from "./install.js";
+import type { InstallResult, PackageDoor, TeamInstall } from "./install.js";
 import { hasValue, type InstalledPackage } from "./installed.js";
 import { CHANNEL_NAME } from "./publisher.js";
 
@@ -195,10 +195,22 @@ export interface SubscriptionState {
   held?: Array<{ package: string; by: string }>;
   /** What the last apply said without failing (a removal it could not make, a claim that did not record). */
   warnings?: string[];
-  /** Releases this strut pushed to the catalog it follows (src/packages/pushes.ts),
-   *  not applied here yet: the sync that applies one stamps the forks that are
-   *  its content (`converge`), so they read as the release's. The last 10. */
+  /** A team's subscription (`followsTeam`; src/packages/pushes.ts): releases
+   *  this strut pushed to the catalog it follows, not applied here yet. The
+   *  sync that applies one sets nothing aside (`TeamInstall.own`): the
+   *  edits here were made on top of it. The last 10. */
   pushed?: string[];
+  /** A team's: the edits here a release replaced (`kind`, `name`, the
+   *  edit's `version` in the item's version list — a Concept page has none —
+   *  and when). Kept until the item is edited here again, or a push from
+   *  here goes in. */
+  setAside?: Array<{ kind: string; name: string; version?: string; at: string }>;
+  /** A team's: the items locked here, `kind:name`. A locked edit stays
+   *  active when a release changes the item. */
+  locked?: string[];
+  /** A team's: the edits here kept (locked) through a release that changed
+   *  the item, `kind:name`. A push of one replaces the team's change. */
+  behind?: string[];
 }
 
 export interface SubscriptionInfo extends Omit<Subscription, "token">, SubscriptionState {
@@ -239,6 +251,11 @@ export interface SyncOutcome {
   parts?: SyncOutcome[];
 }
 
+/** A TEAM's subscription: to a peer's `main`, the channel its members'
+ *  pushes land on (`PUSH_CHANNEL`, ./pushes.ts). What it installs follows
+ *  the team's rules (`InstallOptions.team`, ./install.ts). */
+export const followsTeam = (sub: Pick<Subscription, "peer" | "channel">): boolean => sub.peer !== undefined && sub.channel === "main";
+
 const STATUS_ORDER: Array<SyncOutcome["status"]> = ["current", "applied", "held", "waiting", "error"];
 /** The most pressing of several outcomes' statuses. */
 const pressing = (all: Array<SyncOutcome["status"]>): SyncOutcome["status"] => all.reduce((a, b) => (STATUS_ORDER.indexOf(b) > STATUS_ORDER.indexOf(a) ? b : a), "current");
@@ -252,7 +269,7 @@ export interface SubscriptionsDeps {
   cache: PackageCache;
   /** One install of the whole set, through the distro's door: `commit`, a
    *  `git+` ref's, goes on each version's upstream. */
-  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string; converge?: string[] }): Promise<InstallResult>;
+  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string; team?: TeamInstall }): Promise<InstallResult>;
   uninstall(pkg: string, opts: { door: PackageDoor }): Promise<unknown>;
   installed(): Promise<InstalledPackage[]>;
   fetch?: typeof fetch;
@@ -288,9 +305,13 @@ export interface Subscriptions {
    *  package it brought goes through the distro's door (forks kept). */
   delete(id: string, opts?: { uninstall?: boolean }): Promise<{ removed: boolean; uninstalled: string[] }>;
   sync(id: string): Promise<SyncOutcome>;
-  /** Note a release this strut pushed to what `id` follows: the sync that
-   *  applies it takes the forks that are its content as its own. */
+  /** Note a release this strut pushed to what `id` follows (`pushed`), and
+   *  that its person saw what was set aside (`setAside` cleared). */
   markPushed(id: string, digest: string): Promise<void>;
+  /** Lock an item of a team's package here, or unlock it (`locked`). */
+  lock(id: string, item: string, locked: boolean): Promise<void>;
+  /** The team's subscription that installed `pkg` here, with its state. */
+  team(pkg: string): Promise<(SubscriptionState & { id: string; peer: string }) | undefined>;
   /** Every subscription — to one publisher key, when named; `git: false`
    *  leaves the `git+` ones out (a publisher's ping: they have none). */
   syncAll(filter?: { key?: string; git?: boolean }): Promise<SyncOutcome[]>;
@@ -731,6 +752,29 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     };
   };
 
+  /** A team's subscription after an apply: what the release set aside is
+   *  added, and every mark of an item that is no longer an edit here goes. */
+  const marks = async (state: SubscriptionState, result: InstallResult | undefined, at: string): Promise<Pick<SubscriptionState, "setAside" | "locked" | "behind">> => {
+    const items = (result?.packages ?? []).flatMap((p) => p.items);
+    const keyOf = (i: { kind: string; name: string }) => `${i.kind}:${i.name}`;
+    const aside = items.filter((i) => i.setAside).map((i) => ({ kind: i.kind as string, name: i.name, ...(i.setAside!.version ? { version: i.setAside!.version } : {}), at }));
+    const kept = items.filter((i) => i.behind).map(keyOf);
+    if (!aside.length && !kept.length && !state.setAside?.length && !state.locked?.length && !state.behind?.length) return {};
+    // A Concept page whose edit cannot be told counts as one, as an install counts it.
+    const edits = new Set((await deps.installed()).flatMap((p) => p.items.filter((i) => i.modified !== false).map(keyOf)));
+    const setAside = [...(state.setAside ?? []).filter((a) => !edits.has(keyOf(a)) && !aside.some((b) => keyOf(b) === keyOf(a))), ...aside];
+    const locked = (state.locked ?? []).filter((k) => edits.has(k));
+    const behind = [...new Set([...(state.behind ?? []), ...kept])].filter((k) => edits.has(k));
+    return { setAside: setAside.length ? setAside : undefined, locked: locked.length ? locked : undefined, behind: behind.length ? behind : undefined };
+  };
+  /** One change to a subscription's state, in line with its syncs, so
+   *  neither write loses the other's. */
+  const amend = async (id: string, change: (state: SubscriptionState) => SubscriptionState): Promise<void> => {
+    const run = (tail.get(id) ?? Promise.resolve()).catch(() => undefined).then(async () => writeState(id, change(await readState(id))));
+    tail.set(id, run);
+    await run;
+  };
+
   const syncOnce = async (id: string): Promise<SyncOutcome> => {
     const sub = await read(id);
     if (!sub) return { id, status: "error", error: `subscription_unknown: no subscription "${id}"` };
@@ -757,17 +801,18 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         warnings.push(`${sub.channel !== undefined ? `the channel ${sub.channel}` : "the catalog"} holds no ${sub.package}`);
       }
       let result: InstallResult | undefined;
-      // A release this strut pushed: its forks here are its content.
-      const converge = (state.pushed ?? []).filter((d) => go.some((t) => t.release.digest === d));
+      // A team's: its rules, the releases of the set this strut pushed, and what is locked.
+      const own = (state.pushed ?? []).filter((d) => go.some((t) => t.release.digest === d));
+      const team = followsTeam(sub) ? { own, locked: state.locked ?? [] } : undefined;
       if (go.length) {
         await fetchAll(sub, card, go);
         result = await deps.install(
           go.map((t) => ({ ref: subscriptionRef(id), digest: t.release.digest })),
-          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}), ...(converge.length ? { converge } : {}) },
+          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}), ...(team ? { team } : {}) },
         );
         warnings.push(...result.warnings);
       }
-      const pushed = (state.pushed ?? []).filter((d) => !converge.includes(d));
+      const pushed = (state.pushed ?? []).filter((d) => !own.includes(d));
       // What it installed that the channel no longer holds, or that waits, goes the same way.
       await dropOthers(id, targets, go, warnings, "channel");
       await writeState(id, {
@@ -777,6 +822,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         checkedAt: at,
         ...(warnings.length ? { warnings } : { warnings: [] }),
         ...(pushed.length ? { pushed } : { pushed: undefined }),
+        ...(team ? await marks(state, result, at) : {}),
       });
       return { id, status: status(true), seq: card.seq, ...wait, ...(result ? { result } : {}) };
     } catch (err) {
@@ -867,16 +913,22 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       return { removed: true, uninstalled };
     },
     sync,
-    async markPushed(id, digest) {
-      // In line with the syncs, so neither write loses the other's.
-      const run = (tail.get(id) ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(async () => {
-          const state = await readState(id);
-          await writeState(id, { ...state, pushed: [...(state.pushed ?? []).filter((d) => d !== digest), digest].slice(-10) });
-        });
-      tail.set(id, run);
-      await run;
+    markPushed: (id, digest) => amend(id, ({ setAside: _seen, ...state }) => ({ ...state, pushed: [...(state.pushed ?? []).filter((d) => d !== digest), digest].slice(-10) })),
+    lock: (id, item, locked) =>
+      amend(id, (state) => {
+        const rest = (state.locked ?? []).filter((k) => k !== item);
+        const next = locked ? [...rest, item] : rest;
+        const { locked: _was, ...kept } = state;
+        return { ...kept, ...(next.length ? { locked: next } : {}) };
+      }),
+    async team(pkg) {
+      for (const id of await ids()) {
+        const sub = await read(id);
+        if (!sub || !followsTeam(sub)) continue;
+        const state = await readState(id);
+        if (state.applied?.packages.some((p) => p.package === pkg)) return { ...state, id, peer: sub.peer! };
+      }
+      return undefined;
     },
     async syncAll(filter = {}) {
       const all = await ids();

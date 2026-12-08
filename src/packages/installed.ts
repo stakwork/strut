@@ -27,6 +27,7 @@ import {
   type WorkspaceStore,
 } from "../workspace.js";
 import type { PackageCache } from "./cache.js";
+import type { PackageChange } from "./pushes.js";
 import { MANIFEST_FILE, PACKAGE_DIGEST } from "./format.js";
 
 /** The stamp prefix of a package's Concepts (`seedConcepts`' set prefix). */
@@ -93,6 +94,12 @@ export interface InstalledPackage {
    *  for a package of Concepts alone, which records no door. */
   door?: PackageDoor;
   items: InstalledItem[];
+  /** `GET /packages`'s, for a TEAM's package (one a subscription follows
+   *  from a peer's `main`; plans/private-registry.md §3): the peer its
+   *  people push it to and the subscription, and what is edited, new, set
+   *  aside and locked here (src/packages/pushes.ts). */
+  team?: { peer: string; subscription: string };
+  changes?: PackageChange[];
 }
 
 /** The doors that write a package's versions: a person's install (`POST
