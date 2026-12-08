@@ -15,6 +15,7 @@ import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
 import { AGENT_PINS, sandboxCommand, type AgentPin } from "../../../agent-launcher/agents.js";
 import { bootEnv } from "../../../env.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
+import { currentModel, pickModel, readModels, type AgentModels } from "./_models.js";
 import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
 
 /**
@@ -34,6 +35,11 @@ import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
  *   session/request_permission: what the mode doesn't allow is refused, and
  *   the refusals come back as `denied` plus an `ask`, so a host can offer
  *   to rerun the turn with more room.
+ * - `model`: one of the models the agent offers (acp/models), set for the
+ *   session before the prompt (./_models.ts: its model config option, or the
+ *   older session/set_model); one it doesn't offer is ignored, and unset the
+ *   agent runs on its own default. The output's `model` is what the turn
+ *   ran on, as the agent last said, so a turn on the default names it.
  * - `agentTools`, `approve`: strut's own tools, built as the `agent` step
  *   builds them (src/agent-tools.ts) with the run's MCP servers (unless
  *   `mcp: false`), and served to the agent over MCP for this turn
@@ -227,7 +233,7 @@ export default defineStep({
     "Hand one turn to a LOCAL coding agent over ACP (Agent Client Protocol) and return its reply: Claude Code, Codex, goose, Gemini CLI, opencode, or any command that speaks ACP. " +
     "The agent uses its own login, model and tools in `cwd`. `session` continues a thread across turns. `mode`: plan = look only, edit = edit files (commands only inside the agent's own sandbox), auto = anything; " +
     "what the mode refuses comes back in `denied` with an `ask`. An agent the person is not signed in to fails the turn `sign_in:` with the command that signs them in. `agentTools` and `approve` give it strut's tools as the agent step's do, over MCP for the turn; with `schema` it answers through `final_answer`, returned as `object`. The run's files go on the prompt (`attachments`) as links, an image shown too when the agent takes images. " +
-    "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost? }\n\n" +
+    "Output: { text, object?, session?, stopReason, artifacts (files it changed), denied, ask?, toolCalls, cost?, model? (what the turn ran on, as the agent said: { id, name }) }\n\n" +
     EXAMPLE,
   input: z.object({
     agent: z
@@ -239,7 +245,7 @@ export default defineStep({
     prompt: z.string().min(1).describe("what to do this turn"),
     session: z.string().optional().describe("This strut server's name for the thread; the same name next turn continues it"),
     mode: z.enum(["plan", "edit", "auto"]).default("edit").describe("plan: look only. edit: edit files; commands only inside the agent's own sandbox. auto: anything"),
-    model: z.string().optional().describe("a model id the agent offers (session/set_model); ignored when it doesn't"),
+    model: z.string().optional().describe("one of the models the agent offers (acp/models), by id: set for the session before the prompt. Ignored when the agent doesn't offer it; unset, the agent runs on its own default"),
     env: z
       .record(z.string(), z.string())
       .optional()
@@ -293,6 +299,10 @@ export default defineStep({
     ask: z.object({ message: z.string() }).optional(),
     toolCalls: z.number(),
     cost: z.number().optional().describe("this turn's spend in USD, when the agent reports it"),
+    model: z
+      .object({ id: z.string(), name: z.string() })
+      .optional()
+      .describe("the model the turn ran on, as the agent last said: its id and what a person reads. Absent when the agent names none"),
   }),
   async run(cfg, ctx: StepContext) {
     const inSandbox = !!ctx.sandbox;
@@ -347,6 +357,9 @@ export default defineStep({
     const denied: Array<{ title: string; kind: string; plan?: string }> = [];
     let toolCalls = 0;
     let cost: number | undefined;
+    // The agent's models and the one its session is on (./_models.ts): from
+    // session/new or load, a set, and any change it reports during the turn.
+    let models: AgentModels | undefined;
     let loading = false; // session/load replays history; none of it is this turn
     let queue = Promise.resolve();
     const later = (fn: () => Promise<void>) => (queue = queue.then(fn).catch(() => {}));
@@ -385,6 +398,9 @@ export default defineStep({
             if (typeof amount === "number") cost = amount;
             break;
           }
+          case "config_option_update":
+            models = readModels(u) ?? models;
+            break;
         }
       });
     };
@@ -538,7 +554,6 @@ export default defineStep({
 
       const saved = sessionFile ? await readSession(sessionFile) : null;
       let modes: { availableModes?: Array<{ id: string }> } | undefined;
-      let models: { availableModels?: Array<{ modelId: string }> } | undefined;
       if (saved && saved.agent === cfg.agent && canLoad) {
         loading = true;
         try {
@@ -546,7 +561,7 @@ export default defineStep({
           const res = await client.request("session/load", { sessionId: saved.sessionId, cwd: cfg.cwd, mcpServers, ...systemPrompt(saved.system ?? given) });
           sessionId = saved.sessionId;
           modes = res?.modes;
-          models = res?.models;
+          models = readModels(res);
         } catch (e) {
           // Not signed in: the thread stays as it is for the turn after.
           if (isAuthRequired(e)) throw e;
@@ -563,7 +578,7 @@ export default defineStep({
         const res = await client.request("session/new", { cwd: cfg.cwd, mcpServers, ...systemPrompt(system) });
         sessionId = res.sessionId;
         modes = res?.modes;
-        models = res?.models;
+        models = readModels(res);
       }
       const priorCost = saved && saved.sessionId === sessionId ? (saved.cost ?? 0) : 0;
       const save = async (total?: number) => {
@@ -579,9 +594,7 @@ export default defineStep({
       const offered = new Set((modes?.availableModes ?? []).map((m) => m.id));
       const modeId = MODE_IDS[mode].find((id) => offered.has(id));
       if (modeId) await client.request("session/set_mode", { sessionId, modeId }).catch(() => {});
-      if (cfg.model && (models?.availableModels ?? []).some((m) => m.modelId === cfg.model)) {
-        await client.request("session/set_model", { sessionId, modelId: cfg.model }).catch(() => {});
-      }
+      if (cfg.model && models) models = await pickModel(client, sessionId, models, cfg.model);
 
       // The opening: the thread's first turn, and the turn its key changes.
       // An agent that takes no system prompt has the system head it.
@@ -600,6 +613,7 @@ export default defineStep({
       if (cost !== undefined) await save(cost);
       const turnCost = cost === undefined ? undefined : Math.round(Math.max(0, cost - priorCost) * 1e6) / 1e6;
 
+      const ran = currentModel(models);
       const plans = denied.filter((d) => d.plan).map((d) => d.plan!);
       const kept = denied.filter((d) => d.kind !== "switch_mode").map((d) => d.title);
       const ask = denied.length
@@ -621,6 +635,7 @@ export default defineStep({
         ...(ask ? { ask } : {}),
         toolCalls,
         ...(turnCost !== undefined ? { cost: turnCost } : {}),
+        ...(ran ? { model: ran } : {}),
       };
     } catch (e) {
       if (!isAuthRequired(e)) throw e;

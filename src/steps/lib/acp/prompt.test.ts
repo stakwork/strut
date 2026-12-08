@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js";
+import acpStep, { ACP_PRESETS, decidePermission, parseAgent, strutToolOf } from "./prompt.js";
+import modelsStep, { readAgentModels } from "./models.js";
+import { startLocal } from "../../../shell.js";
 import { SignInRequired, signInMessage, signInRequired, terminalCommand } from "./_sign-in.js";
 
 /**
@@ -19,6 +21,14 @@ import { SignInRequired, signInMessage, signInRequired, terminalCommand } from "
  * or load) that request answers ACP's auth_required, as a signed-out agent
  * does, and initialize lists its sign-ins: one it runs itself, and one run
  * in a terminal when the client says it runs those (unless FAKE_NO_TERMINAL).
+ * With FAKE_MODELS=config its session offers models as Claude Code's adapter
+ * does, a "model" config option (its own `default` first, its description
+ * naming the model it stands for, and a group), set with
+ * session/set_config_option; with FAKE_MODELS=legacy as the older `models`,
+ * set with session/set_model. It starts on FAKE_MODEL_CURRENT (else
+ * `default`, or `big` for legacy), its closing chunk says " model=<id>",
+ * and with FAKE_SWITCH it moves to `small` during the prompt
+ * (config_option_update). Every number of starts goes to FAKE_STARTS.
  */
 const FAKE_AGENT = `
 const rl = require("node:readline").createInterface({ input: process.stdin });
@@ -29,6 +39,15 @@ let pendingPerm = null;
 const modes = { currentModeId: "default", availableModes: [{ id: "default" }, { id: "plan" }, { id: "acceptEdits" }, { id: "bypassPermissions" }] };
 let held = null;
 let cancels = 0;
+const shape = process.env.FAKE_MODELS;
+let model = process.env.FAKE_MODEL_CURRENT || (shape === "legacy" ? "big" : "default");
+const modelOptions = () => [{ id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [
+  { value: "default", name: "Default (recommended)", description: "Big 2" },
+  { value: "big", name: "Big 2", description: "For hard work" },
+  { group: "older", name: "Older", options: [{ value: "small", name: "Small 1" }] },
+] }, { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] }];
+const sessionModels = () => shape === "config" ? { configOptions: modelOptions() } : shape === "legacy" ? { models: { currentModelId: model, availableModels: [{ modelId: "big", name: "Big 2" }, { modelId: "small", name: "Small 1" }] } } : {};
+if (process.env.FAKE_STARTS) require("node:fs").appendFileSync(process.env.FAKE_STARTS, "start\\n");
 rl.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.method === "session/cancel") {
@@ -41,23 +60,27 @@ rl.on("line", (line) => {
   }
   const out = process.env.FAKE_SIGNED_OUT;
   if (out && m.method === "session/" + out) return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
+  if (m.method === "initialize" && process.env.FAKE_HOLD_INIT) return;
   if (m.method === "initialize") {
     const terminal = m.params.clientCapabilities.auth?.terminal === true && !process.env.FAKE_NO_TERMINAL;
     const authMethods = out ? [{ id: "browser", name: "Browser" }, ...(terminal ? [{ id: "term", name: "Terminal", type: "terminal", args: ["--login", "it's me"], env: { LOGIN_MODE: "web" } }] : [])] : [];
     return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods, agentInfo: { name: "fake", title: "Fake Agent" } } });
   }
-  if (m.method === "session/new") { const id = "s-" + Date.now(); turns[id] = 0; return send({ id: m.id, result: { sessionId: id, modes } }); }
+  if (m.method === "session/new") { const id = "s-" + Date.now(); turns[id] = 0; return send({ id: m.id, result: { sessionId: id, modes, ...sessionModels() } }); }
   if (m.method === "session/load") {
     const id = m.params.sessionId;
     turns[id] = Number(process.env.FAKE_PRIOR_TURNS || 0);
     update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "(replayed history)" } });
-    return send({ id: m.id, result: { modes } });
+    return send({ id: m.id, result: { modes, ...sessionModels() } });
   }
+  if (m.method === "session/set_config_option" && shape === "config" && m.params.configId === "model") { model = m.params.value; return send({ id: m.id, result: { configOptions: modelOptions() } }); }
+  if (m.method === "session/set_model" && shape === "legacy") { model = m.params.modelId; return send({ id: m.id, result: {} }); }
   if (m.method === "session/set_mode") { process.stderr.write("mode=" + m.params.modeId + "\\n"); return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
     const sid = m.params.sessionId;
     if (process.env.FAKE_HOLD) { held = { prompt: m.id, sid }; return; }
     turns[sid] = (turns[sid] || 0) + 1;
+    if (process.env.FAKE_SWITCH) { model = "small"; update(sid, { sessionUpdate: "config_option_update", configOptions: modelOptions() }); }
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn " + turns[sid] + ": " } });
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "looking." } });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "e1", title: "Write calc.py", kind: "edit", status: "completed", locations: [{ path: process.cwd() + "/calc.py" }] });
@@ -72,13 +95,15 @@ rl.on("line", (line) => {
       options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
   }
   if (m.id === 98) return;
+  if (m.method && m.id !== undefined) return send({ id: m.id, error: { code: -32601, message: "Method not found: " + m.method } });
   if (m.id === 99 && pendingPerm) {
     const ok = m.result.outcome.optionId === "yes";
     const { sid, prompt } = pendingPerm;
     update(sid, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "3 passed" : "denied" } }] });
     const leak = process.env.ACP_TEST_LEAK ? " leak=" + process.env.ACP_TEST_LEAK : "";
     const echo = process.env.FAKE_ECHO ? " prompt=" + pendingPerm.said : "";
-    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak + echo } });
+    const ran = shape ? " model=" + model : "";
+    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak + echo + ran } });
     update(sid, { sessionUpdate: "usage_update", used: 10, size: 100, cost: { amount: 0.01 * turns[sid], currency: "USD" } });
     pendingPerm = null;
     return send({ id: prompt, result: { stopReason: "end_turn" } });
@@ -237,9 +262,87 @@ describe("acp/prompt", () => {
     assert.equal(record().sessionId, before.sessionId);
   });
 
+  it("runs on the model picked for it, through the agent's model config option, and names the model it ran on", async () => {
+    const { run } = setup();
+    const config = { FAKE_MODELS: "config" };
+    const picked = await run({ prompt: "x", mode: "auto", model: "small" }, config);
+    assert.match(picked.text, / model=small$/, "the agent ran on it");
+    assert.deepEqual(picked.model, { id: "small", name: "Small 1" }, "a model in a group of options");
+    const own = await run({ prompt: "x", mode: "auto" }, config);
+    assert.match(own.text, / model=default$/, "none picked: the agent's own default");
+    assert.deepEqual(own.model, { id: "default", name: "Big 2" }, "its default named by the model it stands for");
+    const set = await run({ prompt: "x", mode: "auto" }, { ...config, FAKE_MODEL_CURRENT: "big" });
+    assert.deepEqual(set.model, { id: "big", name: "Big 2" }, "the agent's default is what the person set it to");
+    const unknown = await run({ prompt: "x", mode: "auto", model: "claude-sonnet-5-5" }, config);
+    assert.match(unknown.text, / model=default$/, "a model it doesn't offer is ignored");
+    assert.deepEqual(unknown.model, { id: "default", name: "Big 2" });
+    const moved = await run({ prompt: "x", mode: "auto", model: "big" }, { ...config, FAKE_SWITCH: "1" });
+    assert.deepEqual(moved.model, { id: "small", name: "Small 1" }, "a change the agent reports during the turn");
+  });
+
+  it("an agent with the older `models` is set with session/set_model; one that names none has no model", async () => {
+    const { run } = setup();
+    const legacy = await run({ prompt: "x", mode: "auto", model: "small" }, { FAKE_MODELS: "legacy" });
+    assert.match(legacy.text, / model=small$/);
+    assert.deepEqual(legacy.model, { id: "small", name: "Small 1" });
+    assert.deepEqual((await run({ prompt: "x", mode: "auto" }, { FAKE_MODELS: "legacy" })).model, { id: "big", name: "Big 2" });
+    const none = await run({ prompt: "x", mode: "auto", model: "small" });
+    assert.equal(none.model, undefined);
+    assert.equal(none.text, "Turn 1: looking.\n\nAll good.");
+  });
+
   it("rejects a session name a missing template would produce", async () => {
     const { run } = setup();
     await assert.rejects(run({ prompt: "x", session: "/review" }), /session has an empty segment/);
+  });
+});
+
+describe("acp/models", () => {
+  const fake = () => {
+    const dir = mkdtempSync(join(tmpdir(), "acp-models-"));
+    writeFileSync(join(dir, "fake-agent.cjs"), FAKE_AGENT);
+    const starts = join(dir, "starts");
+    const start = (env: Record<string, string>) => (req: Parameters<typeof startLocal>[0]) => startLocal({ ...req, env: { ...env, FAKE_STARTS: starts } });
+    const count = () => readFileSync(starts, "utf8").trim().split("\n").length;
+    return { dir, line: [process.execPath, join(dir, "fake-agent.cjs")], start, count };
+  };
+
+  it("reads the models off a new session, in either shape, the agent's own default left out", async () => {
+    const { dir, line, start } = fake();
+    assert.deepEqual(await readAgentModels(line, { cwd: dir, start: start({ FAKE_MODELS: "config" }) }), [
+      { id: "big", name: "Big 2" },
+      { id: "small", name: "Small 1" },
+    ]);
+    assert.deepEqual(await readAgentModels(line, { cwd: dir, start: start({ FAKE_MODELS: "legacy" }) }), [
+      { id: "big", name: "Big 2" },
+      { id: "small", name: "Small 1" },
+    ]);
+    assert.deepEqual(await readAgentModels(line, { cwd: dir, start: start({}) }), [], "an agent that names none");
+    await assert.rejects(readAgentModels(line, { cwd: dir, start: start({ FAKE_SIGNED_OUT: "new" }) }), /Authentication required/);
+    await assert.rejects(readAgentModels(line, { cwd: dir, start: start({ FAKE_HOLD_INIT: "1" }), timeoutMs: 1 }), /did not answer in/);
+  });
+
+  it("a preset only, and only where the agent runs on this machine; a read is kept for an hour, a failed one is not", async () => {
+    await assert.rejects(modelsStep.run({ agent: "node /x.js" }, { services: { localAgents: true } } as any), /no such agent/);
+    assert.deepEqual(await modelsStep.run({ agent: "claude" }, { services: {} } as any), { models: [] }, "a shared server in local mode");
+    assert.deepEqual(await modelsStep.run({ agent: "claude" }, { services: { localAgents: true, sandboxFor: () => undefined } } as any), { models: [] }, "container mode");
+    const { dir, line, start, count } = fake();
+    // A preset whose program is on the test runner's PATH: node.
+    ACP_PRESETS["fake-kept"] = ["node", ...line.slice(1)];
+    ACP_PRESETS["fake-out"] = ["node", ...line.slice(1)];
+    try {
+      const ctx = (env: Record<string, string>) => ({ services: { localAgents: true, dataDir: dir }, startProgram: start(env) }) as any;
+      const first = await modelsStep.run({ agent: "fake-kept" }, ctx({ FAKE_MODELS: "config" }));
+      assert.deepEqual(first, { models: [{ id: "big", name: "Big 2" }, { id: "small", name: "Small 1" }] });
+      assert.deepEqual(await modelsStep.run({ agent: "fake-kept" }, ctx({ FAKE_MODELS: "config" })), first);
+      assert.equal(count(), 1, "the agent started once");
+      assert.deepEqual(await modelsStep.run({ agent: "fake-out" }, ctx({ FAKE_SIGNED_OUT: "new" })), { models: [] });
+      assert.deepEqual(await modelsStep.run({ agent: "fake-out" }, ctx({ FAKE_MODELS: "legacy" })), first, "signed in since: read again");
+      assert.equal(count(), 3);
+    } finally {
+      delete ACP_PRESETS["fake-kept"];
+      delete ACP_PRESETS["fake-out"];
+    }
   });
 });
 

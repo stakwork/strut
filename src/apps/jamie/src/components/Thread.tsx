@@ -25,10 +25,10 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
-import { useClock, useConversation, useFork, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useClock, useConversation, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { Deliverables } from "./Deliverables";
 import { ThreadPrs } from "./PullRequestCard";
@@ -101,6 +101,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const begun = effortLocked(draft, conv.view?.conversation.turns);
   const startedAgent = begun && conv.view ? (conv.view.conversation.agent ?? "") : null;
   const started = useMemo(() => (startedAgent === null ? null : startedAgent ? { agent: startedAgent } : {}), [startedAgent]);
+  // Try again after a sign-in runs on the model the viewer picked for that agent.
+  const { pick: remembered } = useModelPick();
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
@@ -199,6 +201,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
 
   const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
     const agent = pickedAgent(pick);
+    const agentModel = pickedAgentModel(pick);
     if (!session) return false;
     setRefusal(null);
     stop.reset();
@@ -207,7 +210,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         session,
         prompt: text || (files.length ? "See the attached files." : ""),
         context: turnContext(new Date(), host.timeZone),
-        ...(agent ? { agent } : pick ? { model: pick } : {}),
+        ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(effortFixed ? {} : { effort }),
         files,
       });
@@ -321,7 +324,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   stopping={stopping && t.runId === running?.runId}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
-                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], "")}
+                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent && pickedAgent(remembered) === startedAgent ? remembered : "")}
                 />
               ))}
             </ThreadPrs.Provider>
