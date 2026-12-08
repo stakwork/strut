@@ -16,7 +16,8 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { createStrut } from "./createStrut.js";
 import { MemoryRunStore } from "./store.js";
 import { WorkspaceManager } from "./workspace.js";
-import { LINK_CHALLENGE_MS, LINKED_TOKEN_DAYS, linkChallenge, verifyPersonToken } from "./auth.js";
+import { LINK_CHALLENGE_MS, LINKED_TOKEN_DAYS, linkChallenge, readLinkChallenge, verifyPersonToken } from "./auth.js";
+import { PEEL_LINK } from "./people.js";
 import { lnSign, setEnv } from "./test-util/public-door.js";
 
 const KEY = "people-link-key";
@@ -175,5 +176,177 @@ describe("Peel links to a box (plans/people-and-hosts.md §2.1)", () => {
     assert.equal((await post("/people/token", gus.signed(challenge), "other.test")).status, 401);
     assert.equal((await post("/people/token", gus.signed(challenge))).status, 200);
     assert.equal((await post("/people/token", gus.signed(challenge))).status, 401);
+  });
+});
+
+/**
+ * A host links Peel in its own settings (Stadeum's Your settings): the
+ * `/people/accounts` routes list, link and unlink for the request's actor,
+ * over the capability Jamie's Connect reaches. Strut here is the box's, set
+ * with its public address and called by the host on the box network.
+ */
+describe("A host's /people/accounts routes (plans/people-and-hosts.md §2.1)", () => {
+  const PUBLIC = "https://box.example";
+  /** What strut's UI sends beside its session cookie (auth.ts `UI_HEADER`):
+   *  a session spends on a write only with it. */
+  const UI_HEADER = "x-strut-ui";
+  /** Where the host reaches strut: the box network, not the public address. */
+  const INTERNAL = "http://strut:3000";
+  let dir: string;
+  let restoreEnv: () => void;
+  let strut: Awaited<ReturnType<typeof createStrut>>;
+  const req = (path: string, init: RequestInit = {}) => strut.app.request(`${INTERNAL}${path}`, init);
+  /** The host's call for `actor`: the deployment key and x-strut-actor. */
+  const as = (actor?: string): Record<string, string> => ({ authorization: `Bearer ${KEY}`, ...(actor ? { "x-strut-actor": actor } : {}) });
+  const list = async (actor: string) => {
+    const res = await req("/people/accounts", { headers: as(actor) });
+    assert.equal(res.status, 200, await res.clone().text());
+    return ((await res.json()) as { links: Array<Record<string, unknown>> }).links;
+  };
+  const challenge = async (actor: string) => {
+    const res = await req("/people/accounts/challenge", { method: "POST", headers: as(actor) });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    return (await res.json()) as { challenge: string; exp: number; link: string; qr: string };
+  };
+  const unlink = async (actor: string, account: string) => {
+    const res = await req(`/people/accounts/${encodeURIComponent(account)}`, { method: "DELETE", headers: as(actor) });
+    assert.equal(res.status, 200, await res.clone().text());
+    return (await res.json()) as { removed: boolean };
+  };
+  /** Peel, from the challenge's link: signs it and posts it where it says. */
+  const peelLinks = async (who: ReturnType<typeof peel>, link: string, extra: Record<string, unknown> = {}) => {
+    const url = new URL(link);
+    const res = await strut.app.request(`${url.searchParams.get("url")}/people/link`, { method: "POST", headers: json, body: JSON.stringify(who.signed(url.searchParams.get("challenge")!, extra)) });
+    assert.equal(res.status, 200, await res.clone().text());
+    return (await res.json()) as { actor: string; token: string };
+  };
+
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), "strut-people-accounts-"));
+    restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_PUBLIC_URL: undefined, STRUT_HOST_KEYS: undefined });
+    strut = await createStrut({
+      workspace: new WorkspaceManager(join(dir, "ws")),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      scheduler: false,
+      autoResume: false,
+      publicUrl: PUBLIC,
+      jamieConnect: false,
+      views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
+      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+    });
+  });
+  after(async () => {
+    await strut?.close?.().catch(() => {});
+    restoreEnv?.();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("a route-minted challenge names STRUT_PUBLIC_URL; Peel signing it links that actor, listed for them and no one else", async () => {
+    const offer = await challenge("ada");
+    // Bound to the public address, whatever address the host called.
+    const link = new URL(offer.link);
+    assert.equal(`${link.protocol}//${link.host}${link.pathname}`, PEEL_LINK);
+    assert.deepEqual([link.searchParams.get("url"), link.searchParams.get("challenge")], [PUBLIC, offer.challenge]);
+    assert.deepEqual([readLinkChallenge(offer.challenge)?.host, readLinkChallenge(offer.challenge)?.actor], ["box.example", "ada"]);
+    assert.ok(offer.exp > Date.now() && offer.exp <= Date.now() + LINK_CHALLENGE_MS);
+    assert.match(offer.qr, /^data:image\/svg\+xml;base64,/);
+
+    const ada = peel();
+    assert.equal((await peelLinks(ada, offer.link, { name: "Ada on Sphinx" })).actor, "ada");
+    const listed = await list("ada");
+    assert.deepEqual(listed.map((l) => [l["account"], l["kind"], l["key"], l["name"]]), [[`sphinx:${ada.key}`, "sphinx", ada.key, "Ada on Sphinx"]]);
+    assert.equal(typeof listed[0]!["at"], "number");
+    assert.equal("actor" in listed[0]!, false, "account/links' shape: whose it is goes without saying");
+    assert.deepEqual(await list("bob"), [], "never another's");
+
+    // A second link is listed first.
+    const ada2 = peel();
+    await peelLinks(ada2, (await challenge("ada")).link);
+    assert.deepEqual((await list("ada")).map((l) => l["key"]), [ada2.key, ada.key]);
+  });
+
+  it("unlinks only the actor's own: another's account is { removed: false } and stays linked", async () => {
+    const cat = peel();
+    await peelLinks(cat, (await challenge("cat")).link);
+    const account = `sphinx:${cat.key}`;
+    assert.deepEqual(await unlink("dan", account), { removed: false });
+    assert.equal((await strut.people.linkOf({ kind: "sphinx", key: cat.key }))?.actor, "cat");
+    assert.deepEqual(await unlink("cat", account), { removed: true });
+    assert.deepEqual(await list("cat"), []);
+    assert.deepEqual(await unlink("cat", account), { removed: false }, "already gone");
+    const bad = await req("/people/accounts/not-an-account", { method: "DELETE", headers: as("cat") });
+    assert.equal(bad.status, 400);
+  });
+
+  it("full scope alone: Peel's token and a member's session are 403; the key with no actor is 400; an admin's session answers for them", async () => {
+    const eve = peel();
+    const { token } = await peelLinks(eve, (await challenge("eve")).link);
+    const member = { cookie: await sessionCookie("fay", "member"), [UI_HEADER]: "1" };
+    const admin = { cookie: await sessionCookie("gus", "admin"), [UI_HEADER]: "1" };
+    const routes = [
+      ["GET", "/people/accounts"],
+      ["POST", "/people/accounts/challenge"],
+      ["DELETE", `/people/accounts/${encodeURIComponent(`sphinx:${eve.key}`)}`],
+    ] as const;
+    for (const [method, path] of routes) {
+      assert.equal((await req(path, { method })).status, 401, `${method} ${path} with nothing`);
+      assert.equal((await req(path, { method, headers: { authorization: `Bearer ${token}`, "x-strut-actor": "eve" } })).status, 403, `${method} ${path} with Peel's token`);
+      assert.equal((await req(path, { method, headers: member })).status, 403, `${method} ${path} as a member`);
+      const none = await req(path, { method, headers: as() });
+      assert.equal(none.status, 400, `${method} ${path} with no actor`);
+      assert.match(((await none.json()) as { error: string }).error, /x-strut-actor/);
+    }
+    assert.equal((await strut.people.linkOf({ kind: "sphinx", key: eve.key }))?.actor, "eve", "nothing removed by a refusal");
+    // An admin's own session: their own links, and a challenge naming them.
+    const mine = await req("/people/accounts", { headers: admin });
+    assert.equal(mine.status, 200, await mine.clone().text());
+    assert.deepEqual(await mine.json(), { links: [] });
+    const made = await req("/people/accounts/challenge", { method: "POST", headers: { ...admin, "x-strut-actor": "eve" } });
+    assert.equal(made.status, 200);
+    assert.equal(readLinkChallenge(((await made.json()) as { challenge: string }).challenge)?.actor, "gus", "a session names its actor; the header does not");
+  });
+
+  it("the bag's account/links answers the host's jamieConnect", () => {
+    assert.equal((strut.services as { accounts: { jamieConnect: boolean } }).accounts.jamieConnect, false);
+  });
+
+  /** A browser's session cookie for `actor` as `role`, from a host's ticket. */
+  async function sessionCookie(actor: string, role: "admin" | "member"): Promise<string> {
+    const minted = await req("/auth/ticket", { method: "POST", headers: { ...json, ...as() }, body: JSON.stringify({ actor, role }) });
+    assert.equal(minted.status, 200, await minted.clone().text());
+    const { ticket } = (await minted.json()) as { ticket: string };
+    const session = await req("/auth/session", { method: "POST", headers: json, body: JSON.stringify({ ticket }) });
+    assert.equal(session.status, 200, await session.clone().text());
+    return session.headers.get("set-cookie")!.split(";")[0]!;
+  }
+});
+
+describe("POST /people/accounts/challenge with nothing to sign it", () => {
+  it("is a 503", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-people-accounts-nosecret-"));
+    const restoreEnv = setEnv({ STRUT_API_KEY: undefined, STRUT_SECRET_KEY: undefined, STRUT_PUBLIC_URL: undefined });
+    // A host that says who a request is from itself, as mcp's JWT does.
+    const strut = await createStrut({
+      workspace: new WorkspaceManager(join(dir, "ws")),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      scheduler: false,
+      autoResume: false,
+      resolveActor: (c) => c.req.header("x-test-actor") || undefined,
+      views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
+      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+    });
+    try {
+      const res = await strut.app.request("http://box.test/people/accounts/challenge", { method: "POST", headers: { "x-test-actor": "ada" } });
+      assert.equal(res.status, 503);
+      assert.match(((await res.json()) as { error: string }).error, /^no_secret: /);
+      assert.equal((strut.services as { accounts: { jamieConnect: boolean } }).accounts.jamieConnect, true, "absent: Jamie offers Connect");
+    } finally {
+      await strut.close?.().catch(() => {});
+      restoreEnv();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

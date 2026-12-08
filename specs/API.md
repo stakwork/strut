@@ -2063,6 +2063,11 @@ interface AccountLink {
 }
 ```
 
+A person's own links are listed, made and removed in Jamie's Connect (the
+`account/*` steps), or by a host that draws them in its own settings, with
+the deployment key and `x-strut-actor`: `/people/accounts` (§13.6, "From a
+host's settings"). Neither is a host key's route.
+
 **Places** (`plans/jamie-in-tribes.md` §4, §5.4). A PLACE is where a person
 asks a host to answer, as them: a tribe, to the Sphinx daemon. A person
 links one with the token Peel holds for the box (§13.6); the host keeps
@@ -2203,7 +2208,9 @@ account by having Peel sign a challenge their own page shows. Peel's key is
 the lasting credential: no device flow, no device record.
 
 1. **The challenge.** In the Jamie app, Connect → **Link Peel** calls the
-   step `account/link {}` → `{ challenge, exp, link, qr }`. `challenge` is
+   step `account/link {}` → `{ challenge, exp, link, qr }`; a host that
+   links Peel in its own settings calls `POST /people/accounts/challenge`
+   for the same (below). `challenge` is
    `strut-link.<base64url { host, actor, name?, nonce, exp }>.<hmac>`,
    signed like strut's other tokens, naming the viewer (and their name, for
    Peel to show), ten minutes, good once. `host` is the host name in
@@ -2263,10 +2270,33 @@ curl -s https://strut.box.example/people/places -H "authorization: Bearer $PEEL_
 # → { "place": { "host": "sphinx", "key": "02f1…", …, "account": "sphinx:02ab…" }, "account": "sphinx:03b0…" }
 ```
 
+**From a host's settings.** A host that links Peel in its own settings
+(Stadeum's Your settings) calls these for its signed-in person, over the same
+capability as the steps below, so the two never differ. The person is the
+request's actor: `x-strut-actor` beside the deployment key, or an admin's own
+session (the header changes nothing there). `full` scope only: Peel's token,
+a peer and a member's session are `403`, as for `GET /people`. No actor is
+`400`. There is no `:actor` segment: it would collide with
+`/people/places/:host/:key`.
+
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| GET    | `/people/accounts` | → `{ links: AccountLink[] }` (§13.4), the person's, newest first, without `actor`: `account/links`' shape |
+| POST   | `/people/accounts/challenge` | → `{ challenge, exp, link, qr }` (`cache-control: no-store`): `account/link`'s. `link` is `peel://strut/link?url=<STRUT_PUBLIC_URL>&challenge=<…>`, the challenge bound to `STRUT_PUBLIC_URL`, else to the request's origin (and `x-forwarded-prefix`). A host calls strut on the box network, so a box sets `STRUT_PUBLIC_URL`. Peel posts it to `POST /people/link` as above. `503 no_secret:` with nothing to sign it with |
+| DELETE | `/people/accounts/:account` | → `{ removed }`. `:account` is `<kind>:<key>` percent-encoded (`sphinx%3A<66 hex>`); `removed: false` when it is not this person's, and nothing changes. Peel's token for it stops working at once. `400` for one that is not an account |
+
+```bash
+# Stadeum's server, for the signed-in person:
+curl -s -X POST http://strut:3000/people/accounts/challenge -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…"
+# → { "challenge": "strut-link.…", "exp": 1795000600000, "link": "peel://strut/link?url=https%3A%2F%2Fstrut.box.example&challenge=…", "qr": "data:image/svg+xml;base64,…" }
+curl -s http://strut:3000/people/accounts -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…"
+curl -s -X DELETE "http://strut:3000/people/accounts/sphinx%3A02ab…" -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…"
+```
+
 The steps, from strut's own app alone:
 
 - `account/link {}` → `{ challenge, exp, link, qr }` (above).
-- `account/links {}` → `{ links: AccountLink[] }` (§13.4), the viewer's, newest first, without `actor`.
+- `account/links {}` → `{ links: AccountLink[], jamieConnect }` (§13.4), the viewer's, newest first, without `actor`. `jamieConnect` is false where the host links Peel in its own settings (`STRUT_HOST_CONFIG`'s `"jamieConnect": false`): Jamie then draws no Connect icon.
 - `account/unlink { account }` → `{ removed }`. Peel's token for that account stops working at once.
 
 ## 14. Apps — a front-end project over workflows

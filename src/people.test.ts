@@ -222,6 +222,9 @@ describe("accounts (plans/people-and-hosts.md §2)", () => {
     const listed = (await links.run({}, page as never)) as { links: Array<Record<string, unknown>> };
     assert.deepEqual(listed.links.map((l) => l["account"]), [`sphinx:${KEY}`]);
     assert.equal("actor" in listed.links[0]!, false);
+    assert.equal((listed as { jamieConnect?: boolean }).jamieConnect, true, "Jamie offers Connect unless the host says not");
+    const hosted = accountsCapability(people, { base: "https://box.example/lab", host: "box.example" }, { jamieConnect: false });
+    assert.equal(((await links.run({}, { ...page, services: { accounts: hosted } } as never)) as { jamieConnect: boolean }).jamieConnect, false);
     assert.deepEqual(await unlink.run({ account: `sphinx:${KEY}` }, page as never), { removed: true });
     // Never another app's page, an agent's tool (a run's step) or no viewer.
     for (const ctx of [
