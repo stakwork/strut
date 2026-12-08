@@ -306,6 +306,11 @@ export interface AgentList {
   agents: Array<{ name: string; title: string; available: boolean }>;
 }
 
+/** `acp/models`: the models one coding agent offers, its own default left out. */
+export interface AgentModelList {
+  models: Array<{ id: string; name: string }>;
+}
+
 /** `llm/models`. */
 export interface ModelCatalog {
   default: string;

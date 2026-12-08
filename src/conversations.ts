@@ -390,7 +390,10 @@ export interface TurnDetails {
   finishedAt: string;
   durationMs: number;
   /** The model and effort its agent ran on, as resolved at its start (a
-   *  turn on the default model names the model it got). */
+   *  turn on the default model names the model it got). A turn a coding
+   *  agent took over ACP names the model the agent said it ran on (the step's
+   *  output `model.name`), else the agent, and no effort: strut's own
+   *  `params.model` and `reasoning` never reach it. */
   model?: string;
   reasoning?: string;
   modelCalls?: number;
@@ -402,12 +405,16 @@ export interface TurnDetails {
 }
 
 /** A settled run's details (`TurnDetails`): its timing and spend from the
- *  summary, the model and effort from its first agent step's config. */
+ *  summary, the model and effort from its first agent step's config — or,
+ *  on a coding agent over ACP (its `agent`), the model its output names. */
 export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): TurnDetails {
-  const agent = objectOf(events.find((e) => e.type === "step.start" && e.stepType === "agent")?.["input"]);
+  const start = events.find((e) => e.type === "step.start" && e.stepType === "agent");
+  const agent = objectOf(start?.["input"]);
   const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  const model = text(agent?.["model"]);
-  const reasoning = text(agent?.["reasoning"]);
+  const coding = text(agent?.["agent"]);
+  const ran = coding ? objectOf(objectOf(events.find((e) => e.type === "step.end" && e.path === start!.path)?.["output"])?.["model"]) : undefined;
+  const model = coding ? (text(ran?.["name"]) ?? coding) : text(agent?.["model"]);
+  const reasoning = coding ? undefined : text(agent?.["reasoning"]);
   const tools: Record<string, number> = {};
   for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
     if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
@@ -1014,7 +1021,9 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       // A parked run's summary is not its end.
       ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
     };
-    if (ended) {
+    // Kept once its summary is written too: the log's end comes first, and a
+    // turn read between the two (a view woken by the end) has no details yet.
+    if (ended && summary) {
       if (settled.size >= TURN_CACHE_MAX) settled.delete(settled.keys().next().value!);
       settled.set(key, turn);
     }
