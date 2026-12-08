@@ -32,7 +32,7 @@ import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conc
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
-import { attachmentShow } from "./jamie/src/lib/attachments.js";
+import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -709,6 +709,12 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(at("data.json", "application/json"), "text");
     assert.equal(at("brief.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"), "file");
     assert.equal(at("a.png", "image/png", null), "file", "a turn read before strut said where");
+    assert.equal(isImageMediaType("image/png"), true);
+    assert.equal(isImageMediaType("image/jpeg"), true);
+    assert.equal(isImageMediaType("image/webp"), true);
+    assert.equal(isImageMediaType("image/svg+xml"), false, "SVG is never drawn as an image thumbnail");
+    assert.equal(isImageMediaType("application/pdf"), false);
+    assert.equal(isImageMediaType(""), false);
   });
 
   it("Connect's icon: once account/links has answered, unless the host links Peel in its own settings", () => {
