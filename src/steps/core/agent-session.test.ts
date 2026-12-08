@@ -291,10 +291,11 @@ describe("agent sessions", () => {
       await run({ session: "abc", prompt: "one" });
       const before = JSON.stringify(await store.load("abc"));
 
-      // The provider's words — not a nudge, and an answer committed around it.
+      // The provider's words — not a nudge, and an answer committed around it —
+      // and the model they came from.
       await assert.rejects(
         run({ session: "abc", prompt: "two" }),
-        /agent failed after 1 step\(s\): no \(HTTP 400: \{"type":"error","error":\{"type":"invalid_request_error","message":"no"\}\}\)/,
+        /agent failed after 1 step\(s\) on anthropic\/claude-sonnet-4-5: no \(HTTP 400: \{"type":"error","error":\{"type":"invalid_request_error","message":"no"\}\}\)/,
       );
       assert.equal(s.calls(), 3);
       assert.equal(JSON.stringify(await store.load("abc")), before);

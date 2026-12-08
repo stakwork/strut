@@ -5,6 +5,8 @@
  *  In an app the host is the MCP Apps bridge (`BridgeHost`); a host's own
  *  page supplies one (`createStaticHost`), as it supplies the client. */
 
+import { LOCALE_PASS_THROUGH, LOCALE_SET_METHOD, localeCapabilityOf } from "./folds/words.js";
+
 export type Theme = "light" | "dark";
 export type DisplayMode = "inline" | "fullscreen" | "pip";
 
@@ -54,6 +56,10 @@ export interface StrutHost {
   openLink(url: string): Promise<void>;
   /** Ask for another display mode; resolves to the one granted. */
   requestDisplayMode(mode: DisplayMode): Promise<DisplayMode>;
+  /** Whether the host accepts `strut/locale/set`. */
+  canSetLocale?(): boolean;
+  /** Ask the host to change the active locale (`strut/locale/set`). */
+  setLocale?(locale: string): Promise<void>;
 }
 
 export const DEFAULT_HOST_STATE: HostState = {
@@ -76,6 +82,9 @@ export interface BridgeApp {
   sendMessage(params: { role: "user"; content: Array<{ type: "text"; text: string }> }): Promise<unknown>;
   openLink(params: { url: string }): Promise<unknown>;
   requestDisplayMode(params: { mode: DisplayMode }): Promise<{ mode: DisplayMode }>;
+  getHostCapabilities?(): unknown;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  request?(request: { method: string; params?: Record<string, unknown> }, resultSchema: any): Promise<unknown>;
 }
 
 /** A host store: one state, listeners, and a merge. */
@@ -138,6 +147,13 @@ export class BridgeHost extends HostStore implements StrutHost {
     this.applyContext({ displayMode: r.mode });
     return r.mode;
   }
+  canSetLocale() {
+    return this.state.connected && localeCapabilityOf(this.app.getHostCapabilities?.());
+  }
+  async setLocale(locale: string) {
+    if (!this.canSetLocale() || !this.app.request) throw new Error("this page's host does not support setting locale");
+    await this.app.request({ method: LOCALE_SET_METHOD, params: { locale } }, LOCALE_PASS_THROUGH);
+  }
 }
 
 /** A host for a page with no bridge — a host app's own page, a test: the
@@ -146,7 +162,7 @@ export class BridgeHost extends HostStore implements StrutHost {
 export class StaticHost extends HostStore implements StrutHost {
   constructor(
     initial?: Partial<HostState>,
-    private readonly handlers: Partial<Pick<StrutHost, "sendMessage" | "openLink" | "requestDisplayMode">> = {},
+    private readonly handlers: Partial<Pick<StrutHost, "sendMessage" | "openLink" | "requestDisplayMode" | "setLocale">> = {},
   ) {
     super({ connected: true, ...initial });
   }
@@ -170,11 +186,18 @@ export class StaticHost extends HostStore implements StrutHost {
     if (this.handlers.requestDisplayMode) return this.handlers.requestDisplayMode(mode);
     return this.state.displayMode;
   }
+  canSetLocale() {
+    return !!this.handlers.setLocale;
+  }
+  async setLocale(locale: string) {
+    if (!this.handlers.setLocale) throw new Error("this page's host does not support setting locale");
+    await this.handlers.setLocale(locale);
+  }
 }
 
 export function createStaticHost(
   initial?: Partial<HostState>,
-  handlers?: Partial<Pick<StrutHost, "sendMessage" | "openLink" | "requestDisplayMode">>,
+  handlers?: Partial<Pick<StrutHost, "sendMessage" | "openLink" | "requestDisplayMode" | "setLocale">>,
 ): StaticHost {
   return new StaticHost(initial, handlers);
 }

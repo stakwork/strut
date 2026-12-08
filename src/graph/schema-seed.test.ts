@@ -64,7 +64,10 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // Every row but PUBLISHED_BY's and the Ladybug-only one: Neo4j's seed as
     // before. Then every seed type's rule (no jarvis here, so no allowlist)
     // but CHILD_OF's: on Neo4j the type tree's own CHILD_OF links (Concept to
-    // Thing) already allow it, through the ancestor walk.
+    // Thing) already allow it, through the ancestor walk. 21 since an app's
+    // claims (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and
+    // HAS_SOURCE StrutAppVersion. A package node's two rules are registered
+    // when its first claim is, never seeded (plans/workspace-journey-claims.md).
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
     assert.equal(seedRows.length, 21);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly && e.target !== "Person").map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows]);

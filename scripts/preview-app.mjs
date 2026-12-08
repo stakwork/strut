@@ -124,7 +124,7 @@ const refusal = (message) => ({ content: [{ type: "text", text: JSON.stringify({
 
 /** One step on the live strut: its output, or an error `step_run` shows the page. */
 async function runRemote(lab, key, type, config, input) {
-  const r = await fetch(`${lab}/steps/${type}/run`, {
+  const r = await fetch(`${lab}/steps/${encodeURIComponent(type)}/run`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-token": key, authorization: `Bearer ${key}` },
     body: JSON.stringify({ ...(config ? { config } : {}), ...(input !== undefined ? { input } : {}) }),

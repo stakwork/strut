@@ -149,7 +149,7 @@ function Inline({ place, url }: { place: ArtifactPlace; url?: string }) {
   const found = useJobRun(needsRun ? place.job : undefined, url);
   if (place.show === "content") return <DocumentView text={place.text} kind={place.kind} className="max-h-[60vh] overflow-auto text-sm" />;
   if (place.show === "sheet") return <SheetView spreadsheet={place.spreadsheet} maxHeight="60vh" />;
-  if (place.show === "claims") return <AppClaims app={place.app} />;
+  if (place.show === "claims") return "node" in place ? <AppClaims node={place.node} /> : <AppClaims app={place.app} />;
   if (place.show !== "file") return null;
   const run = place.run ?? found.data;
   if (!run) return found.isPending ? <p className="text-xs text-muted-foreground">Reading…</p> : <Notice>This file's job is not on file here.</Notice>;

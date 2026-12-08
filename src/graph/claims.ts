@@ -5,18 +5,25 @@
  * instrument that can test it, `Evidence` is what one test observed — and
  * the edges between them:
  *
- *   Claim    —ABOUT→        StrutStep | StrutWorkflow | StrutJob | Concept | StrutApp   (stable identity)
+ *   Claim    —ABOUT→        StrutStep | StrutWorkflow | StrutJob | Concept | StrutApp | a package's node   (stable identity)
  *   Check    —TESTS→        Claim
  *   TestCase —TESTS→        Claim                            (a case several claims may share)
  *   Claim    —EVIDENCED_BY {strength ±1}→ Evidence
  *   Evidence —PRODUCED_BY→  Check                            (absent: no check produced it)
- *   Evidence —ABOUT→        StrutStepVersion | StrutWorkflowVersion | StrutRun (a job's TURN) | Concept | StrutAppVersion
+ *   Evidence —ABOUT→        StrutStepVersion | StrutWorkflowVersion | StrutRun (a job's TURN) | Concept | StrutAppVersion | a package's node
  *   Evidence —HAS_SOURCE {context, …}→ StrutRun | a version node (a publish check's, an app's)
  *
  * An APP (plans/journey-claims.md) is the fifth: its claims are its
  * JOURNEYS, its version the published version's tree hash, and nothing runs
  * it — a journey is played when someone asks (`verifyApp`, src/verify.ts),
  * so its evidence is sourced to the version it played, as a publish check's.
+ *
+ * A NODE (plans/workspace-journey-claims.md) is the sixth: a node a PACKAGE
+ * keeps (a workspace), named `<Type>/<name>`, whose claims are the journeys
+ * strut played against what the package runs (`journeys.web` with `node`).
+ * Strut names no such type. Its version is what the play recorded (the
+ * commits), so it has the Concept's shape: evidence ABOUT the node, the
+ * version on its source — the run that played it.
  *
  * Four run subject kinds, one rule: a run observes each thing it used, at the
  * version it used. A step and a workflow are TEMPLATES whose versions are
@@ -54,7 +61,7 @@ import type { CassetteMode } from "../cassette.js";
 import type { JobIndex } from "../job-index.js";
 import type { GraphBackend } from "./backend.js";
 import type { Dialect } from "./engine.js";
-import { typeValue } from "./strut-schemas.js";
+import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
 import { readConceptVersion } from "./concept-version.js";
 import type { WorkSubject } from "../work.js";
 
@@ -156,15 +163,40 @@ export function testCaseId(workflow: string, input: unknown): string {
 /** What a claim is about: the STABLE identity, never a version. A job
  *  (plans/job-claims.md) is named by its id; its version is the turn. A
  *  Concept is named by its name, in the backend's own namespace. An app
- *  (plans/journey-claims.md) by its name; its version is the tree hash. */
+ *  (plans/journey-claims.md) by its name; its version is the tree hash. A
+ *  node a package keeps (plans/workspace-journey-claims.md) by its type and
+ *  `name`, as `<Type>/<name>` (`nodeSubjectName`); its version is what the
+ *  evidence's source recorded. */
 export type SubjectRef =
   | { kind: "workflow"; name: string }
   | { kind: "step"; type: string }
   | { kind: "job"; id: string }
   | { kind: "concept"; name: string }
-  | { kind: "app"; name: string };
+  | { kind: "app"; name: string }
+  | { kind: "node"; name: string };
 
-export const SUBJECT_KINDS: readonly SubjectRef["kind"][] = ["step", "workflow", "job", "concept", "app"];
+export const SUBJECT_KINDS: readonly SubjectRef["kind"][] = ["step", "workflow", "job", "concept", "app", "node"];
+
+/** A graph type's name, as a package's `graph/<Type>.yaml` names it. */
+const GRAPH_TYPE = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** A node a package keeps, as a subject's name: `Workspace/stadeum`. The
+ *  type is a package's, never strut's own (`isPackageType`). */
+export function nodeSubjectName(type: string, name: string): string {
+  if (!GRAPH_TYPE.test(type)) throw new Error(`"${type}" is not a graph type's name`);
+  if (!isPackageType(type)) throw new Error(`"${type}" is strut's own type: a node subject is a package's`);
+  if (!name.trim()) throw new Error("a node subject needs the node's name");
+  return `${type}/${name}`;
+}
+
+/** A node subject's type and `name`, from its name; null when it is not
+ *  `<Type>/<name>` of a package's type. */
+export function nodeOfSubject(name: string): { type: string; name: string } | null {
+  const at = name.indexOf("/");
+  const type = name.slice(0, Math.max(0, at));
+  const rest = name.slice(at + 1);
+  return at > 0 && isPackageType(type) && rest.trim() ? { type, name: rest } : null;
+}
 
 /** The exact version an observation was made on (`Evidence —ABOUT→`). */
 export interface VersionRef {
@@ -189,10 +221,19 @@ function isVersionOf(version: VersionRef | undefined, subject: SubjectRef): bool
   return !!version && version.kind === subject.kind && version.name === subjectName(subject);
 }
 
+interface SubjectNode {
+  label: string;
+  key: string;
+  version: string;
+  versionKey: string;
+  versionHash: string | null;
+}
+
 /** The node a subject hangs off (`label`, matched by `key`), and the node
  *  one of its versions is (`version`, matched by `versionKey` = the
- *  subject's name and `versionHash` = the version). */
-const SUBJECT_NODE: Record<SubjectRef["kind"], { label: string; key: string; version: string; versionKey: string; versionHash: string | null }> = {
+ *  subject's name and `versionHash` = the version). A node subject's are
+ *  its own type's (`nodeOf`). */
+const SUBJECT_NODE: Record<Exclude<SubjectRef["kind"], "node">, SubjectNode> = {
   workflow: { label: "StrutWorkflow", key: "name", version: "StrutWorkflowVersion", versionKey: "name", versionHash: "content_hash" },
   step: { label: "StrutStep", key: "step_type", version: "StrutStepVersion", versionKey: "step_type", versionHash: "content_hash" },
   // A job's version is the TURN (plans/job-claims.md §2): the run node, which
@@ -205,6 +246,39 @@ const SUBJECT_NODE: Record<SubjectRef["kind"], { label: string; key: string; ver
   // hash, `active_version` mirroring `ACTIVE_VERSION`.
   app: { label: "StrutApp", key: "name", version: "StrutAppVersion", versionKey: "name", versionHash: "content_hash" },
 };
+
+/** The kinds whose nodes are strut's own types, each read by its label. */
+const TYPED_KINDS = SUBJECT_KINDS.filter((k): k is Exclude<SubjectRef["kind"], "node"> => k !== "node");
+
+/** The labels those kinds' nodes and versions carry: a claim or evidence
+ *  ABOUT any other type is about a package's node. */
+const TYPED_LABELS = new Set(TYPED_KINDS.flatMap((k) => [SUBJECT_NODE[k].label, SUBJECT_NODE[k].version]));
+
+/** Strut's own types besides its schema's (`isStrutType`): each subject
+ *  kind's, the claims layer's and the base type. */
+const OWN_TYPES = new Set([...TYPED_LABELS, CLAIM_TYPE, CHECK_TYPE, EVIDENCE_TYPE, TESTCASE_TYPE, THING_TYPE]);
+
+/** Whether a node subject can be of `type`: a graph type's name that is a
+ *  package's, never strut's own. Named by one of strut's (`StrutApp/x`), a
+ *  node would be that app, workflow or page under another kind, and a play
+ *  of its journeys would retire the claims it has. */
+function isPackageType(type: string): boolean {
+  return GRAPH_TYPE.test(type) && !OWN_TYPES.has(type) && !isStrutType(type);
+}
+
+/**
+ * Where a subject of `kind` named `name` is in the graph, and the value its
+ * key is matched with (`value`): its name, or for a node subject the node's
+ * `name` under its own type's label. A node keeps no node per version: its
+ * evidence is ABOUT it, the version on the source, as a Concept's. Throws on
+ * a node subject's name that is not `<Type>/<name>`.
+ */
+function nodeOf(kind: SubjectRef["kind"], name: string): SubjectNode & { value: string } {
+  if (kind !== "node") return { ...SUBJECT_NODE[kind], value: name };
+  const at = nodeOfSubject(name);
+  if (!at) throw new Error(`a node subject is named <Type>/<name> of a package's type, not "${name}"`);
+  return { label: at.type, key: "name", version: at.type, versionKey: "name", versionHash: null, value: at.name };
+}
 
 /** A job's active version: its newest TOP-LEVEL run (no `parentRunId`) on
  *  the record, `runs` newest first as the index serves them — written at
@@ -303,8 +377,12 @@ export interface SourceContext {
   path?: string;
   /** A Concept subject's evidence: the version of the Concept the run read
    *  (`AccessedNode.version`). There is no version node to point `ABOUT` at,
-   *  so this is where a reader finds it. */
+   *  so this is where a reader finds it. A node subject's: the version the
+   *  play recorded (a hash of `commits`). */
   version?: string;
+  /** A node subject's evidence (plans/workspace-journey-claims.md): the
+   *  commit each repository was at when it was played. */
+  commits?: Record<string, string>;
   /** The Concept BRANCH the source run was on (src/branches.ts; its
    *  `run.start.branch`), absent on main. A Concept's version alone cannot
    *  tell main's page from a branch's — an unedited copy has main's — so this
@@ -692,7 +770,11 @@ export class ClaimsReader {
    *  does not exist or has none. For a job: its active TURN, from the job
    *  index (`activeTurnOf`) — null without an index, or with no record. For
    *  a Concept: what opening its page returns now (`readConceptVersion`) —
-   *  on `branch`, the branch's page of that name (none there: null). */
+   *  on `branch`, the branch's page of that name (none there: null). For a
+   *  NODE a package keeps: the newest version any evidence about it recorded
+   *  (`newestNodeVersion`) — strut cannot read the version of what the
+   *  package runs, so a claim reads `stale` once a later play saw another
+   *  one without it. */
   async activeVersion(subject: SubjectRef, branch?: string): Promise<string | null> {
     if (subject.kind === "job") {
       const runs = await this.deps.jobs?.runs?.(subject.id);
@@ -702,6 +784,7 @@ export class ClaimsReader {
       const ref = branch ? await this.pageOn(subject.name, branch) : await this.subjectRefId(subject);
       return ref ? readConceptVersion(this.graph, ref) : null;
     }
+    if (subject.kind === "node") return this.newestNodeVersion(subject);
     const n = SUBJECT_NODE[subject.kind];
     const d = this.d;
     const rows = await this.graph.query(
@@ -713,15 +796,30 @@ export class ClaimsReader {
     return typeof v === "string" && v ? v : null;
   }
 
+  /** The version the newest collected evidence about a node recorded on its
+   *  source (`SourceContext.version`), or null before the first. */
+  private async newestNodeVersion(subject: Extract<SubjectRef, { kind: "node" }>): Promise<string | null> {
+    const n = nodeOf(subject.kind, subject.name);
+    const d = this.d;
+    const rows = await this.graph.query(
+      `MATCH ${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)
+       WHERE ${d.live("e")} AND ${d.edgeLive("ab")} AND ${d.live("s")} AND ${d.edgeLive("hs")} AND e.evidence_status = 'collected' AND hs.context CONTAINS '"version":'
+       RETURN hs.context AS context, coalesce(e.observed_at, 0) AS t ORDER BY t DESC LIMIT 1`,
+      { ns: this.ns, name: n.value },
+    );
+    const v = rows[0] ? parseContext(rows[0]["context"])?.version : undefined;
+    return typeof v === "string" && v ? v : null;
+  }
+
   /** `ref_id` of a subject's STABLE node, or null when the workspace has no
    *  such step / workflow (built-in steps have no node), or the job has not
    *  been projected yet (`ensureJobNode`, graph/projector.ts). */
   async subjectRefId(subject: SubjectRef): Promise<string | null> {
-    const n = SUBJECT_NODE[subject.kind];
+    const n = nodeOf(subject.kind, subjectName(subject));
     const d = this.d;
     const rows = await this.graph.query(
       `MATCH ${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })} WHERE ${d.live("s")} RETURN s.ref_id AS r LIMIT 1`,
-      { ns: this.ns, name: subjectName(subject) },
+      { ns: this.ns, name: n.value },
     );
     return typeof rows[0]?.["r"] === "string" ? (rows[0]!["r"] as string) : null;
   }
@@ -748,14 +846,14 @@ export class ClaimsReader {
   }
 
   /** `ref_id` of the version node a `VersionRef` names, or null. For a
-   *  job: the turn's `StrutRun`, stamped with the job. For a Concept: the
-   *  Concept itself, whatever the version. */
+   *  job: the turn's `StrutRun`, stamped with the job. For a Concept or a
+   *  node: the node itself, whatever the version. */
   async versionRefId(version: VersionRef): Promise<string | null> {
-    const n = SUBJECT_NODE[version.kind];
+    const n = nodeOf(version.kind, version.name);
     const d = this.d;
     const rows = await this.graph.query(
       `MATCH ${d.node("v", n.version, { namespace: "$ns", [n.versionKey]: "$name", ...(n.versionHash ? { [n.versionHash]: "$hash" } : {}) })} WHERE ${d.live("v")} RETURN v.ref_id AS r LIMIT 1`,
-      { ns: this.ns, name: version.name, ...(n.versionHash ? { hash: version.content_hash } : {}) },
+      { ns: this.ns, name: n.value, ...(n.versionHash ? { hash: version.content_hash } : {}) },
     );
     return typeof rows[0]?.["r"] === "string" ? (rows[0]!["r"] as string) : null;
   }
@@ -782,11 +880,11 @@ export class ClaimsReader {
 
   /** The subjects a claim is attached to (live `ABOUT` edges), with the
    *  edge's ref_id — what `detach` mutes. Steps first, then workflows, then
-   *  jobs, then Concepts, each by name. */
+   *  jobs, then Concepts, then apps, then a package's nodes, each by name. */
   async subjectsOf(claimId: string): Promise<Array<{ subject: SubjectRef; ref_id: string; edge_ref_id: string }>> {
     const d = this.d;
     const out: Array<{ subject: SubjectRef; ref_id: string; edge_ref_id: string }> = [];
-    for (const kind of SUBJECT_KINDS) {
+    for (const kind of TYPED_KINDS) {
       const n = SUBJECT_NODE[kind];
       const rows = await this.graph.query(
         `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label)}
@@ -800,6 +898,22 @@ export class ClaimsReader {
           .sort((a, b) => subjectName(a.subject).localeCompare(subjectName(b.subject))),
       );
     }
+    // A package's nodes: ABOUT a type that is none of strut's own.
+    const rows = await this.graph.query(
+      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->(s)
+       WHERE ${d.edgeLive("a")} AND ${d.live("s")}
+       RETURN ${d.typeOf("s")} AS type, s.name AS name, s.ref_id AS ref_id, a.ref_id AS edge_ref_id`,
+      { ns: this.ns, id: claimId },
+    );
+    out.push(
+      ...rows
+        .flatMap((r) => {
+          const type = typeValue(r["type"]);
+          if (!type || !isPackageType(type) || typeof r["name"] !== "string" || !r["name"]) return [];
+          return [{ subject: subjectOf("node", nodeSubjectName(type, r["name"])), ref_id: String(r["ref_id"]), edge_ref_id: String(r["edge_ref_id"]) }];
+        })
+        .sort((a, b) => subjectName(a.subject).localeCompare(subjectName(b.subject))),
+    );
     return out;
   }
 
@@ -819,7 +933,7 @@ export class ClaimsReader {
   /** The names of every subject of `kind` with an active claim about it, in
    *  one read (the history's snapshot, src/history.ts: one query for the
    *  whole workspace, then `claimsFor` only where there are some). */
-  async claimedSubjects(kind: SubjectRef["kind"]): Promise<string[]> {
+  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">): Promise<string[]> {
     const n = SUBJECT_NODE[kind];
     const d = this.d;
     const rows = await this.graph.query(
@@ -833,13 +947,13 @@ export class ClaimsReader {
 
   /** Claims `ABOUT` a subject — active ones unless `includeRetired`. */
   async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean } = {}): Promise<ClaimRow[]> {
-    const n = SUBJECT_NODE[subject.kind];
+    const n = nodeOf(subject.kind, subjectName(subject));
     const d = this.d;
     const rows = await this.graph.query(
       `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}
        WHERE ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}
        RETURN ${d.project("c", CLAIM_FIELDS)} AS claim`,
-      { ns: this.ns, name: subjectName(subject) },
+      { ns: this.ns, name: n.value },
     );
     return rows.map((r) => compact<ClaimRow>(r["claim"] as Record<string, unknown>)).sort(byBelief);
   }
@@ -923,12 +1037,14 @@ export class ClaimsReader {
    * version read and the branch — none on main — as JSON (`SourceContext`,
    * matched as text), and on a re-made branch the source run started since
    * (run ids are ms start times: the same length, so compared as text).
+   * A node's (a package's) binds its source the same way with `side`, for
+   * the version it recorded; it has no branch.
    * Every parameter is set, never null (Ladybug types a null as a boolean).
    */
   private scoped(claimId: string, subject: SubjectRef, opts: { checks?: readonly string[]; side?: ClaimScope } = {}): { match: string; params: Record<string, unknown> } {
     const d = this.d;
-    const n = SUBJECT_NODE[subject.kind];
-    const params: Record<string, unknown> = { ns: this.ns, id: claimId, name: subjectName(subject) };
+    const n = nodeOf(subject.kind, subjectName(subject));
+    const params: Record<string, unknown> = { ns: this.ns, id: claimId, name: n.value };
     let match = `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("v", n.version, { [n.versionKey]: "$name" })}`;
     const where = [d.edgeLive("eb"), d.live("e"), d.edgeLive("ab")];
     if (opts.checks) {
@@ -946,6 +1062,9 @@ export class ClaimsReader {
           params["since"] = String(opts.side.since);
         }
       } else where.push(`NOT (hs.context CONTAINS '"branch":')`);
+    } else if (subject.kind === "node" && opts.side) {
+      match += `, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)`;
+      where.push(d.edgeLive("hs"), `hs.context CONTAINS '"version":'`);
     }
     return { match: `${match}\n       WHERE ${where.join(" AND ")}`, params };
   }
@@ -956,9 +1075,9 @@ export class ClaimsReader {
   }
 
   /** A scoped evidence is about `$active`: the version node's hash, or for a
-   *  Concept the version its source recorded. */
+   *  Concept or a node the version its source recorded. */
   private onVersion(subject: SubjectRef, version: string): { cond: string; active: string } {
-    const n = SUBJECT_NODE[subject.kind];
+    const n = nodeOf(subject.kind, subjectName(subject));
     return n.versionHash ? { cond: `v.\`${n.versionHash}\` = $active`, active: version } : { cond: "hs.context CONTAINS $active", active: `"version":${JSON.stringify(version)}` };
   }
 
@@ -1143,7 +1262,8 @@ export class ClaimsReader {
     // back is the run id, the name the job the run carries — a run with no
     // job is nobody's version. A Concept's is ABOUT the Concept, and the
     // version is the one its source recorded (read above); none, no version.
-    for (const kind of SUBJECT_KINDS) {
+    // So is a package's node's, about a type none of strut's (below).
+    for (const kind of TYPED_KINDS) {
       const n = SUBJECT_NODE[kind];
       const about = await this.graph.query(
         `MATCH ${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("v", n.version)}
@@ -1157,6 +1277,19 @@ export class ClaimsReader {
           if (typeof hash === "string" && hash) row.about ??= { kind, name: r["name"] as string, content_hash: hash };
         });
       }
+    }
+    const nodes = await this.graph.query(
+      `MATCH ${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->(v)
+       WHERE e.ref_id IN $ids AND ${d.edgeLive("ab")} RETURN e.ref_id AS e, ${d.typeOf("v")} AS type, v.name AS name`,
+      { ids },
+    );
+    for (const r of nodes) {
+      const type = typeValue(r["type"]);
+      if (!type || !isPackageType(type) || typeof r["name"] !== "string" || !r["name"]) continue;
+      each(String(r["e"]), (row) => {
+        const version = row.source?.context?.version;
+        if (typeof version === "string" && version) row.about ??= { kind: "node", name: nodeSubjectName(type, r["name"] as string), content_hash: version };
+      });
     }
     return out;
   }

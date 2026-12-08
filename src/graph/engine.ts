@@ -136,8 +136,10 @@ export interface SoftDeleteOptions {
 
 /** What a soft delete took with it. */
 export interface SoftDeleteResult {
-  /** The node's in-scope edges hard-deleted with it. */
+  /** The node's in-scope edges hard-deleted with it (an erase: every edge). */
   edges: number;
+  /** True when the node was erased, not hidden (`erase_on_delete`). */
+  erased?: true;
 }
 
 /** What an edge delete removed: the edge as it was, by its endpoints. */
@@ -184,6 +186,11 @@ export interface NodeEngine {
    *  (`keepEdges`, 0 counted). A Ladybug file always keeps them, hidden
    *  (plans/graph-temporal.md). Null when nothing matched. */
   softDelete(ref_id: string, namespace: string, guard: NodeGuard, opts?: SoftDeleteOptions): Promise<SoftDeleteResult | null>;
+  /** A delete of a node whose type says `erase_on_delete`: the node, every
+   *  edge it has (counted) and its vector are removed, with no `deleted_at`
+   *  left to find or restore. On a Ladybug file its edges' search rows go
+   *  too. In scope: a content node in `namespace`. Null when nothing matched. */
+  erase(tx: GraphTx, ref_id: string, namespace: string): Promise<SoftDeleteResult | null>;
   /** Ladybug: undo a delete — `deleted_at` cleared, so the edges it kept
    *  show again. What it found: `restored`, `live` (not deleted), `merged`
    *  (deleted by a merge: unmerge it instead); null when no such node is

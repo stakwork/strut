@@ -109,6 +109,25 @@ export function gatewayLacksProvider(err: unknown): boolean {
   return /could not auto resolve a provider/i.test([e?.message, e?.responseBody].filter((s) => typeof s === "string").join(" "));
 }
 
+/** The gateway ended a stream because the model sent nothing for its idle
+ *  window: Bifrost's `stream idle timeout` (`stream_idle_timeout_in_seconds`
+ *  on the provider, 120 s by default), anywhere on the error's chain. */
+export function gatewayIdleTimeout(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  for (let e: any = err; e && typeof e === "object" && !seen.has(e); e = e.cause ?? e.lastError) {
+    seen.add(e);
+    const said = [e.message, e.responseBody].filter((s) => typeof s === "string").join(" ");
+    if (/stream idle timeout/i.test(said)) return true;
+  }
+  return false;
+}
+
+/** What a call the gateway ended for silence fails with (the gateway's own
+ *  error stays as its `cause`). */
+export const GATEWAY_IDLE_TIMEOUT =
+  "the gateway closed the stream: the model sent no output within its idle window " +
+  "(often one very large tool call, such as a whole file written at once); not retried";
+
 export type LlmAuth = (ctx: LlmAuthContext) => Promise<LlmAuthResult | undefined>;
 
 // ── Grants: model calls for a machine outside strut ────────────────────────
@@ -239,6 +258,7 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   // gateway, maple, numes and tokenfactory always, and a provider only a gateway has.
   if (model?.provider === "openai.chat") model = await imagesBesideToolResults(model);
   if (grant?.explainError) model = await explaining(model, grant.explainError);
+  if (grant?.baseUrl) model = await idleTimeoutOnce(model);
   model = await applyModelWrappers(model, { provider: r.provider, modelId: r.modelId, baseUrl: grant?.baseUrl, routed: !!grant?.baseUrl, ctx: opts.ctx, session: opts.session });
   return {
     provider: r.provider,
@@ -456,6 +476,40 @@ async function explaining(model: any, explain: (err: unknown) => string | undefi
   const rethrow = (err: unknown): never => {
     const message = explain(err);
     throw message ? new Error(message, { cause: err }) : err;
+  };
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      wrapGenerate: async ({ doGenerate }) => {
+        try {
+          return await doGenerate();
+        } catch (err) {
+          return rethrow(err);
+        }
+      },
+      wrapStream: async ({ doStream }) => {
+        try {
+          return await doStream();
+        } catch (err) {
+          return rethrow(err);
+        }
+      },
+    },
+  });
+}
+
+/** Wrap a routed model so a call the gateway ended for silence
+ *  (`gatewayIdleTimeout`) fails at once, as `GATEWAY_IDLE_TIMEOUT`, instead of
+ *  being sent twice more. The gateway's error reaches the SDK as a retryable
+ *  500, and a retry is the same request, which goes as quiet the same way:
+ *  Gemini sends a tool call's arguments only once they are whole, so a big
+ *  file written in one call is minutes of silence (on peel 2026-12-07, three
+ *  tries of ~2.5 min each, every one cut at the gateway's 120 s). A plain
+ *  Error is never retried; the original stays as `cause`. */
+async function idleTimeoutOnce(model: any): Promise<any> {
+  const { wrapLanguageModel } = await import("ai");
+  const rethrow = (err: unknown): never => {
+    throw gatewayIdleTimeout(err) ? new Error(GATEWAY_IDLE_TIMEOUT, { cause: err }) : err;
   };
   return wrapLanguageModel({
     model,

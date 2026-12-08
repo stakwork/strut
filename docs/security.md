@@ -505,7 +505,14 @@ container in the compose (strut and any service that registers steps).
   came to the voice service beside strut, as its actor, the answer back as
   it came, nothing of either logged or kept (the deployment key with
   `x-strut-actor` may too; the plain peer key may not, a GET included). Its `job` is still
-  `peer/<job>`.
+  `peer/<job>`. And it may POST `/packages/releases`, a package release
+  pushed from the person's own strut (plans/private-registry.md §2,
+  src/packages/pushes.ts): the route takes it as a MEMBER's push, whatever
+  the person's role here (a person token never says one), so the
+  publisher's `membersPush` decides — refused while `off`, held for an
+  admin's review under `review`, onto `main` under `on`. Merging or
+  declining a held push is full scope alone; the plain peer key pushes
+  nothing.
   **Going the other way: a person's own token for a peer**
   (plans/peer-person-links.md). A peer record here holds the BOX's token
   for everyone, or none, and beside it each person's own (`PUT

@@ -15,7 +15,7 @@ import { pageCall } from "../../../run-step.js";
 export default defineStep({
   type: "proposal/get",
   description:
-    "One proposal read back: { id, step, input, rationale?, title, approver?, status, createdAt, by: { workflow, runId, job?, session? }, decision?: { action, by?, at, input?, reason? }, result?: { output?, error?, at }, url }. " +
+    "One proposal read back: { id, step, input, rationale?, title, approver?, status, createdAt, by: { workflow, runId, job?, session? }, decision?: { action, by?, at, input?, reason? }, result?: { output?, outcome?, error?, at }, url }. " +
     "`input` is exactly what the step runs with on accept (plus any edits in decision.input). `approver: admin`: only an admin of this strut server accepts it.",
   input: z.object({ id: z.string().min(1).describe("The proposal id, from proposal/list or a tool's { proposal }.") }),
   output: z.any(),

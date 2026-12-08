@@ -61,7 +61,7 @@ describe("preview-app: the proxy", () => {
   before(async () => {
     const up = await listen(upstream);
     const live = await listen(lab);
-    proxy = createProxy({ upstream: up, lab: live, key: "k3y", allow: new Set([...CORE_READS, "custom/broken"]) });
+    proxy = createProxy({ upstream: up, lab: live, key: "k3y", allow: new Set([...CORE_READS, "custom/broken", "acme/code/repositories"]) });
     proxyUrl = await listen(proxy);
   });
   after(() => {
@@ -75,9 +75,14 @@ describe("preview-app: the proxy", () => {
     const out = await post(call("run/events", { config: { workflow: "w", runId: "r" } }));
     assert.deepEqual(out, { jsonrpc: "2.0", id: 7, result: { content: [{ type: "text", text: JSON.stringify([{ type: "run.start" }]) }] } });
     const hit = seen.lab.at(-1);
-    assert.equal(hit.url, "/steps/run/events/run");
+    assert.equal(hit.url, "/steps/run%2Fevents/run");
     assert.equal(hit.key, "k3y");
     assert.deepEqual(hit.body, { config: { workflow: "w", runId: "r" } });
+  });
+
+  it("names a package's step, three parts, as one segment, as strut's UI does", async () => {
+    await post(call("acme/code/repositories"));
+    assert.equal(seen.lab.at(-1).url, "/steps/acme%2Fcode%2Frepositories/run");
   });
 
   it("passes a live strut's failure on as the step's error", async () => {

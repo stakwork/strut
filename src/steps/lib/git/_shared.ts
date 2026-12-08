@@ -412,6 +412,10 @@ export async function commitOf(shell: ShellCapability, cacheDir: string, names: 
   return "";
 }
 
+/** What git or a forge says when a token may not do what it asked: a
+ *  push's `no_push_permission:` (git/push, git/move-branch). */
+export const AUTH_FAIL_RE = /\b(401|403)\b|authentication failed|permission .*denied|could not read username|invalid username or (password|token)|not permitted/i;
+
 /** A commit sha, full or abbreviated: what a ref may be besides a branch or tag. */
 export const SHA_RE = /^[0-9a-f]{7,40}$/i;
 

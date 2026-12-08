@@ -2,7 +2,7 @@ import { useMemo, useState } from "preact/hooks";
 import { satsWithFiat, type FiatRate } from "@strut/kit/folds";
 import { savedPayoutAddress, savePayoutAddress, withdrawTo, type WithdrawAnswer } from "../visitor-signin";
 import { readWithdrawTo } from "../withdraw-to";
-import { fmt, words } from "../words";
+import { useHostFormats, useHostWords } from "../use-host-words";
 
 // ── The sheet a worker withdraws on (plans/browser-workers.md) ─────────────
 //
@@ -26,6 +26,8 @@ export function WithdrawSheet(props: {
   from?: string;
   onDone: (answer: WithdrawAnswer | null) => void;
 }) {
+  const words = useHostWords();
+  const fmt = useHostFormats();
   const { maxMsat, minMsat, from, onDone } = props;
   const [text, setText] = useState(() => savedPayoutAddress(from) ?? "");
   const [busy, setBusy] = useState(false);

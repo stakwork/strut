@@ -5,11 +5,12 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient } from "@tanstack/react-query";
 import { PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
-import { HOST_WALLET_CONTEXT, createStaticHost, type StaticHost } from "./host.js";
+import { BridgeHost, HOST_WALLET_CONTEXT, createStaticHost, type BridgeApp, type StaticHost } from "./host.js";
+import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
 import { StrutProvider } from "./provider.js";
 import {
   JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, isInFlight,
-  useAppLink, useShareLink, useCancel, useHost, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
+  useAppLink, useShareLink, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS,
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
@@ -1219,6 +1220,45 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       ok: true,
       practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
     });
+    await h.unmount();
+  });
+});
+
+describe("useSetLocale", () => {
+  it("returns undefined on hosts without strut/locale capability and calls strut/locale/set when supported", async () => {
+    const { client } = fakeClient();
+    const older = createStaticHost({ locale: "en-US" });
+    const hOld = await renderHook(() => ({ locale: useLocale(), setLocale: useSetLocale() }), { client, host: older });
+    assert.equal(hOld.result().locale, "en-US");
+    assert.equal(hOld.result().setLocale, undefined);
+    await hOld.unmount();
+
+    const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    let onChanged: ((ctx: { locale?: string }) => void) | undefined;
+    const bridgeApp: BridgeApp = {
+      getHostContext: () => ({ locale: "en-US" }),
+      set onhostcontextchanged(cb) { onChanged = cb; },
+      set ontoolinput(_cb) {},
+      sendMessage: async () => ({}),
+      openLink: async () => ({}),
+      requestDisplayMode: async ({ mode }) => ({ mode }),
+      getHostCapabilities: () => ({ experimental: { [LOCALE_CAPABILITY]: { v: 1 } } }),
+      request: async (req) => {
+        sent.push(req);
+        onChanged?.({ locale: String(req.params?.["locale"] ?? "") });
+        return { locale: req.params?.["locale"] };
+      },
+    };
+    const host = new BridgeHost(bridgeApp);
+    host.connected();
+    const h = await renderHook(() => ({ locale: useLocale(), setLocale: useSetLocale() }), { client, host: host as unknown as StaticHost });
+    assert.equal(h.result().locale, "en-US");
+    assert.equal(typeof h.result().setLocale, "function");
+    await act(async () => {
+      await h.result().setLocale!("zh-Hans");
+    });
+    assert.deepEqual(sent, [{ method: LOCALE_SET_METHOD, params: { locale: "zh-Hans" } }]);
+    assert.equal(h.result().locale, "zh-Hans");
     await h.unmount();
   });
 });

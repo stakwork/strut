@@ -4032,6 +4032,12 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 .package-items li { display: flex; align-items: center; gap: var(--sp-2); font-size: 12px; }
 .package-item-kind { flex: none; width: 64px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); }
 .package-item-name { font-family: var(--font-mono); color: var(--text); overflow-wrap: anywhere; }
+.package-badges { display: inline-flex; align-items: center; gap: var(--sp-2); }
+/* A team's package: the lock on an edit, at the row's end. Quiet until it is on. */
+.package-item-lock { display: inline-flex; align-items: center; margin-left: auto; padding: 3px; border: none; border-radius: 4px; background: none; color: var(--text-dim); opacity: 0.6; cursor: pointer; }
+.package-item-lock:hover, .package-item-lock:focus-visible { opacity: 1; color: var(--text); }
+.package-item-lock.is-locked { opacity: 1; color: var(--warning); }
+.package-item-lock:disabled { cursor: default; opacity: 0.35; }
 /* The release's workflows, one checkbox each — not the field's label style. */
 .dialog-field .package-workflow {
   display: flex;

@@ -1,10 +1,9 @@
 ---
-name: Packages
 description: Changing a package installed, opened or followed here — add a feature, fix, restyle — and getting it into git. Edit here and Commit; a followed one is a code change in its repository.
 parent: Job
 ---
 A package is workflows, steps, apps and Concepts under one prefix
-(`publisher/name/…`). Here it is in one of four states; `Recent
+(`publisher/name/…`). Here it is in one of five states; `Recent
 Packages`, `GET /packages` (the Packages tab) and an item's origin line
 (app/list, meta/list-workflows, the step listings) say which:
 
@@ -16,6 +15,9 @@ Packages`, `GET /packages` (the Packages tab) and an item's origin line
 - **Followed** (`package <name>, followed from <address>`; Recent
   Packages says `followed`): a subscription installed it and keeps it up
   to date from that repository's branch.
+- **The team's** (Recent Packages says `the team's, from <peer>`): a
+  subscription follows it from the box this server is linked to, and the
+  people linked to that box push their changes to it.
 - **Made here** — bare names, or names under a prefix no package is
   installed under — not a package in git yet.
 
@@ -34,6 +36,20 @@ It reaches this server when the branch it follows moves: say so. An
 edit here would stay this server's own, that item would stop taking the
 package's updates, and a followed package is never moved to a repo.
 
+THE TEAM'S package is changed HERE too, and shared with
+`package/push { peer, package }`, a card the person accepts. Edit its
+items in place; a new item goes under its prefix. A push takes the
+team's latest first. When a teammate changed an item the person had
+edited and not pushed, the team's version is active here and the
+person's edit is SET ASIDE, kept in the item's version history (Recent
+Packages says `set aside`): say so plainly. Their edit comes back by
+making that version active again, or by making the change again on the
+team's version. Never send an old edit over a teammate's change unless
+the person asks for exactly that. `package/lock { package, name }`
+keeps one edit active through the team's changes: only when the person
+asks to keep theirs. A push of a locked edit the team has since changed
+replaces their change, and its card says so.
+
 How, for one opened or installed here:
 1. Edit the items in place with meta/* and app/*: `acme/pkg/score`, not
    a copy. A NEW item goes under the prefix (`acme/pkg/ghost`); a bare
@@ -45,9 +61,11 @@ How, for one opened or installed here:
    edit not yet committed, in the person's terms. It works for an
    installed package too: the message waits for its first Commit.
 4. Opened as a repo: say the change is on this server and not yet in the
-   repository. Propose `package/commit` only when the person asks for it
-   (a branch and a pull request — to the parent repository for a fork —
-   or the followed branch when they say so).
+   repository. Propose `package/commit` only when the person asks for it.
+   It pushes straight to the branch the repo follows; ask for a pull
+   request (`pr: true`) only when they want one (a fork's always goes to
+   its parent). When the result is a pull request, give them its link:
+   the change is not in the repository until it is merged.
 5. Installed, not opened: the edit is this server's own copy until the
    package is moved to a repo. Say so plainly. When the person wants it
    in git, propose `package/move-to-repo { package, url }` — the

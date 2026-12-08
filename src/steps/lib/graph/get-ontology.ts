@@ -3,6 +3,7 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { graphCtx, errText } from "./_shared.js";
 import { THING_TYPE } from "../../../graph/strut-schemas.js";
+import { untypedOut } from "../../../graph/search.js";
 /** Same reduction as jarvis/get-ontology: filter "*"/deleted schemas, group
  *  node types by (lowercased) domain ("ungrouped" for null), derive the
  *  sorted domains list, and optionally append deduped compact edge triples
@@ -10,6 +11,9 @@ import { THING_TYPE } from "../../../graph/strut-schemas.js";
 function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAttributes: boolean) {
   const schemas: any[] = schemaData?.schemas ?? [];
   const rawEdges: any[] = schemaData?.edges ?? [];
+  // The types a search must name (or name the domain of) to find: their own
+  // `untyped_search: false` or an ancestor's.
+  const named = new Set(untypedOut(schemas.filter((s: any) => typeof s.type === "string" && !s.is_deleted))?.types ?? []);
 
   const nodeTypes = schemas
     // Thing is the hidden root, never a type to file a node under.
@@ -21,6 +25,7 @@ function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAtt
         type: s.type as string,
         _domain: s.domain ? (s.domain as string).toLowerCase() : null,
         description: td.trim() !== "" ? td : desc,
+        ...(named.has(s.type) ? { untyped_search: false } : {}),
         ...(includeAttributes && {
           attributes: (s.attributes ?? {}) as Record<string, string>,
           inherited_attributes: (s.inherited_attributes ?? {}) as Record<string, string>,
@@ -61,6 +66,7 @@ export default defineStep({
     "and the canonical list of valid `domains`. " +
     "Call this once before graph_graph_search to discover valid values for both the `type` and `domains` parameters. " +
     "Node types are grouped by domain key in `node_types[<domain>]`; types with no domain land in the `ungrouped` bucket. " +
+    "A type marked `untyped_search: false` is found only by a graph_graph_search that names it in `type` or its domain in `domains`. " +
     "Pass `domains` to filter results (comma-separated, e.g. 'Strut,Entity'); omit to receive all domains. " +
     "Relationship edges are omitted by default — graph_graph_neighbors returns edge types live as you traverse. " +
     "Set `include_edges` to also get the full relationship map (source_type -> target_type triples). " +

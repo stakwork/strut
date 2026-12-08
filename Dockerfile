@@ -83,11 +83,18 @@ RUN apt-get update && apt-get install -y \
 # (opencv-python-headless + pytesseract over the tesseract binary). certifi is
 # requests' CA bundle, pinned past the compromised emSign intermediates
 # (GHSA-6q48-6c7w-9gw2).
+#
+# yt-dlp needs a JavaScript runtime and its challenge-solver scripts to read
+# YouTube; without them every video warns "n challenge solving failed: Some
+# formats may be missing". `[default]` brings the scripts (yt-dlp-ejs), and
+# /etc/yt-dlp.conf turns on node, the image's own runtime (yt-dlp enables only
+# deno by default).
 RUN python3 -m venv /usr/src/agent-venv && \
     /usr/src/agent-venv/bin/pip install --no-cache-dir \
       numpy pandas openpyxl pypdf pdfplumber pillow requests "certifi>=2026.10.19" \
-      beautifulsoup4 yt-dlp opencv-python-headless pytesseract && \
-    /usr/src/agent-venv/bin/python -c "import numpy, pandas, openpyxl, pypdf, pdfplumber, PIL, requests, bs4, cv2, pytesseract"
+      beautifulsoup4 "yt-dlp[default]" opencv-python-headless pytesseract && \
+    /usr/src/agent-venv/bin/python -c "import numpy, pandas, openpyxl, pypdf, pdfplumber, PIL, requests, bs4, cv2, pytesseract, yt_dlp_ejs" && \
+    echo "--js-runtimes node" > /etc/yt-dlp.conf
 ENV PATH="/usr/src/agent-venv/bin:$PATH"
 
 # uv — `cmd: uv, args: [run]` + a `# /// script` header lets an exec step use a
@@ -96,8 +103,10 @@ ENV PATH="/usr/src/agent-venv/bin:$PATH"
 # image so it touches neither python env.
 COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
 
-# Fail the build, not a workflow, if a media binary is missing.
-RUN ffmpeg -version | head -1 && yt-dlp --version && tesseract --version 2>&1 | head -1 && uv --version
+# Fail the build, not a workflow, if a media binary is missing, or if yt-dlp
+# can't find node (`-v` with no URL prints its JS runtimes and exits).
+RUN ffmpeg -version | head -1 && yt-dlp --version && tesseract --version 2>&1 | head -1 && uv --version && \
+    yt-dlp -v 2>&1 | grep "JS runtimes:.*node"
 
 # Engine deps. yarn.lock is the lockfile (package-lock.json is gitignored).
 # --ignore-scripts skips the root `prepare`, so the build is explicit below and

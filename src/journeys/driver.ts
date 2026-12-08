@@ -175,6 +175,7 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
       }
       return missing;
     },
+    hasPage: () => Boolean(current && sessions.get(current)?.opened),
     async look(): Promise<Looked> {
       return inPage("look", async (page, frame, wait) => {
         const png = await page.screenshot({ type: "png", scale: "css", timeout: wait });

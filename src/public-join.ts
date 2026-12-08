@@ -57,6 +57,31 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
+/** Mirror of `@strut/kit/folds`'s `LANGS`, `LANG_LABELS`, and `langOf`
+ *  (engine code does not import `kit/` at runtime; `invites.test.ts` pins parity). */
+export const JOIN_LANGS = ["en", "es", "zh-Hans", "zh-Hant"] as const;
+export type JoinLang = (typeof JOIN_LANGS)[number];
+export const JOIN_LANG_LABELS: Readonly<Record<JoinLang, string>> = {
+  en: "English",
+  es: "Español",
+  "zh-Hans": "简体中文",
+  "zh-Hant": "繁體中文",
+};
+function langOf(locale?: string | null): JoinLang {
+  const parts = (locale ?? "").trim().replace(/_/g, "-").toLowerCase().split("-").filter(Boolean);
+  const primary = parts[0] ?? "";
+  if (primary === "es") return "es";
+  if (primary === "en") return "en";
+  if (primary === "zh") {
+    const rest = parts.slice(1);
+    if (rest.includes("hant") || rest.includes("cht")) return "zh-Hant";
+    if (rest.includes("hans") || rest.includes("chs")) return "zh-Hans";
+    if (rest.includes("tw") || rest.includes("hk") || rest.includes("mo")) return "zh-Hant";
+    return "zh-Hans";
+  }
+  return "en";
+}
+
 /** Peel Android's application id. */
 export const PEEL_ANDROID_PACKAGE = "com.sphinx.peel";
 /** Where Peel Android ships: its GitHub releases, newest first. */
@@ -74,20 +99,20 @@ export const JOIN_SCRIPT = `(function () {
   var RELEASES = ${JSON.stringify(PEEL_ANDROID_RELEASES)};
   var TESTFLIGHT = ${JSON.stringify(PEEL_IOS_TESTFLIGHT)};
   var LATEST = ${JSON.stringify(PEEL_ANDROID_LATEST_API)};
+  var ALLOWED_LANGS = ${JSON.stringify(JOIN_LANGS)};
   var show = function (id) { document.getElementById(id).hidden = false; };
   // The language switcher: remember the choice, then reload with it, the hash kept.
-  var langs = document.querySelectorAll("[data-lang]");
-  var pick = function (b) {
-    b.onclick = function () {
-      var l = b.getAttribute("data-lang");
-      if (l !== "en" && l !== "es") return;
+  var sel = document.getElementById("lang-select");
+  if (sel) {
+    sel.onchange = function () {
+      var l = sel.value;
+      if (ALLOWED_LANGS.indexOf(l) < 0) return;
       document.cookie = "join_lang=" + l + "; Path=/public/join; Max-Age=31536000; SameSite=Lax";
       var keep = location.search.slice(1).split("&").filter(function (p) { return p && !/^lang=/.test(p); });
       keep.push("lang=" + l);
       location.replace(location.pathname + "?" + keep.join("&") + location.hash);
     };
-  };
-  for (var k = 0; k < langs.length; k++) pick(langs[k]);
+  }
   // The invite, as the app takes it after "sphinx.chat://?".
   var q = location.hash.slice(1).replace(/^sphinx\\.chat:\\/\\/\\?/i, "");
   if (!/^action=i&/.test(q) || !/(^|&)d=[^&]+/.test(q) || /[#\\s]/.test(q)) { document.getElementById("card").hidden = true; show("bad"); return; }
@@ -193,9 +218,10 @@ const STYLE = `
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 main { max-width: 24rem; min-height: 100vh; margin: 0 auto; padding: 3.5rem 1rem 0; display: flex; flex-direction: column; gap: 1rem; }
-.lang { position: absolute; top: 0.75rem; right: 0.75rem; display: flex; gap: 0.25rem; font-size: 0.8rem; }
-.lang button, .lang a { font: inherit; color: var(--muted); background: none; border: 0; padding: 0.2rem 0.4rem; border-radius: 0.4rem; cursor: pointer; text-decoration: none; }
-.lang button[aria-pressed="true"], .lang a[aria-current="true"] { color: var(--fg); font-weight: 700; }
+.lang { position: absolute; top: 0.75rem; right: 0.75rem; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.25rem; font-size: 0.8rem; }
+.lang select { font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line); padding: 0.25rem 0.5rem; border-radius: 0.5rem; cursor: pointer; }
+.lang a { font: inherit; color: var(--muted); background: none; border: 0; padding: 0.2rem 0.4rem; border-radius: 0.4rem; cursor: pointer; text-decoration: none; }
+.lang a[aria-current="true"] { color: var(--fg); font-weight: 700; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08); text-align: center; padding: 28px 22px 22px; overflow: hidden; }
 .avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 h1 { font-size: 1.6rem; line-height: 1.2; margin: 0.25rem 0; }
@@ -275,22 +301,68 @@ const es: JoinWords = {
   copyInvite: "Copiar invitación",
   copied: "Copiada",
 };
-const JOIN_WORDS = { en, es };
-export type JoinLang = keyof typeof JOIN_WORDS;
+const zhHans: JoinWords = {
+  invited: "你收到了一份邀请",
+  invites: (name) => `${name} 邀请你`,
+  withThem: "加入他们在 Peel 上的团队。",
+  generic: "加入 Peel 上的团队。",
+  desktopHint: "请在手机上打开此邀请以开始使用 Peel。",
+  from: "来自",
+  open: "在 Peel 中打开",
+  installs: "还没有 Peel？点击此按钮下载并保留你的邀请。",
+  getPeel: "获取 Peel",
+  tfHint: "iPhone 版 Peel 需要先安装 Apple 的 TestFlight 应用：",
+  tfApp: "获取 TestFlight",
+  haveIt: "已有 Peel？使用你的邀请打开它。",
+  scan: "用手机扫描二维码",
+  qr: "此邀请链接的二维码",
+  bad: "此链接中没有邀请信息。请向发送者索要新链接。",
+  expired: "邀请链接已过期",
+  expiredHint: "此邀请链接已失效。请向发送者索要新链接。",
+  language: "语言",
+  noCamera: "没有相机？",
+  copyLink: "复制链接",
+  copiedLink: "已复制",
+  copyInvite: "复制邀请",
+  copied: "已复制",
+};
+const zhHant: JoinWords = {
+  invited: "你收到了一份邀請",
+  invites: (name) => `${name} 邀請你`,
+  withThem: "加入他們在 Peel 上的團隊。",
+  generic: "加入 Peel 上的團隊。",
+  desktopHint: "請在手機上開啟此邀請以開始使用 Peel。",
+  from: "來自",
+  open: "在 Peel 中開啟",
+  installs: "還沒有 Peel？點擊此按鈕下載並保留你的邀請。",
+  getPeel: "取得 Peel",
+  tfHint: "iPhone 版 Peel 需要先安裝 Apple 的 TestFlight 應用程式：",
+  tfApp: "取得 TestFlight",
+  haveIt: "已有 Peel？使用你的邀請開啟它。",
+  scan: "用手機掃描 QR 碼",
+  qr: "此邀請連結的 QR 碼",
+  bad: "此連結中沒有邀請資訊。請向發送者索取新連結。",
+  expired: "邀請連結已過期",
+  expiredHint: "此邀請連結已失效。請向發送者索取新連結。",
+  language: "語言",
+  noCamera: "沒有相機？",
+  copyLink: "複製連結",
+  copiedLink: "已複製",
+  copyInvite: "複製邀請",
+  copied: "已複製",
+};
+const JOIN_WORDS = { en, es, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<JoinLang, JoinWords>;
 
 /** The page's language: the link's `?lang=`, else the `join_lang` cookie
  *  (the switcher's), else the browser's first choice in `Accept-Language`
  *  (its `navigator.language`); English when none is one the page speaks.
- *  `es-MX` → `es`. A bad `lang=` falls to English, a bad cookie is ignored. */
+ *  `es-MX` → `es`, `zh-TW` → `zh-Hant`, `zh-CN` → `zh-Hans`.
+ *  A bad `lang=` falls to English, a bad cookie is ignored. */
 export function joinLang(lang?: string | null, acceptLanguage?: string | null, cookie?: string | null): JoinLang {
-  const pick = (tag: string | undefined): JoinLang | undefined => {
-    const l = (tag ?? "").trim().toLowerCase().split(/[-_]/)[0] ?? "";
-    return Object.hasOwn(JOIN_WORDS, l) ? (l as JoinLang) : undefined;
-  };
-  if (lang?.trim()) return pick(lang) ?? "en";
+  if (lang?.trim()) return langOf(lang);
   const saved = /(?:^|;\s*)join_lang=([^;]*)/.exec(cookie ?? "")?.[1]?.trim();
-  const fromCookie = saved === "en" || saved === "es" ? saved : undefined;
-  return fromCookie ?? pick(acceptLanguage?.split(",")[0]?.split(";")[0]) ?? "en";
+  const fromCookie = saved && (JOIN_LANGS as readonly string[]).includes(saved) ? (saved as JoinLang) : undefined;
+  return fromCookie ?? langOf(acceptLanguage?.split(",")[0]?.split(";")[0]);
 }
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -309,7 +381,7 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
   const n = name?.trim();
   const heading = n ? w.invites(escape(n)) : w.invited;
   const initial = n ? escape([...n][0]!.toUpperCase()) : ENVELOPE_SVG;
-  const btn = (l: JoinLang, label: string) => `<button type="button" data-lang="${l}" aria-pressed="${l === lang}">${label}</button>`;
+  const options = JOIN_LANGS.map((l) => `<option value="${l}"${l === lang ? " selected" : ""}>${JOIN_LANG_LABELS[l]}</option>`).join("");
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -320,7 +392,7 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<div class="lang" role="group" aria-label="${w.language}">${btn("en", "English")} · ${btn("es", "Español")}</div>
+<div class="lang"><select id="lang-select" aria-label="${w.language}">${options}</select></div>
 <main>
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
@@ -376,7 +448,7 @@ export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<div class="lang" role="group" aria-label="${w.language}">${link("en", "English")} · ${link("es", "Español")}</div>
+<div class="lang" role="group" aria-label="${w.language}">${JOIN_LANGS.map((l) => link(l, JOIN_LANG_LABELS[l])).join(" · ")}</div>
 <main>
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>

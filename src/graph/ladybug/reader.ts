@@ -26,7 +26,11 @@
  *     one HNSW index (`node_vec`, cosine), each read with `QUERY_*_INDEX`
  *     and filtered AFTER the index's top-k — so a typed search over-fetches
  *     BOTH halves (Neo4j routes the keyword half through a domain index
- *     and widens only on `exclude` / `linked`);
+ *     and widens only on `exclude` / `linked`). The one filter inside an
+ *     index: an untyped search's vector half reads a projected graph without
+ *     the types that say `untyped_search: false` (`untypedGraph`); its
+ *     keyword half drops them after the read, as the FTS extension reads no
+ *     projected graph;
  *   - the keyword query is the words of the query, all required
  *     (`conjunctive`); a quoted span is its words, there is no fuzzy
  *     operator, so the zero-hit fallback is any-word;
@@ -35,6 +39,7 @@
  *   - a hop's direction comes from two directed statements (no
  *     `startNode`), merged and ordered by `importance` in TS.
  */
+import { createHash } from "node:crypto";
 import type { GraphEngine, Params, Row } from "../engine.js";
 import type { Embedder } from "../node-writer.js";
 import type { NodeSchema } from "../schema-resolver.js";
@@ -78,6 +83,7 @@ import {
   type SchemaEnvelope,
   type SearchParams,
   type SearchResult,
+  untypedOut,
 } from "../search.js";
 import { BRANCH_NAMESPACE_PREFIX, branchedNamespace, type BranchesHeld } from "../search.js";
 import { THING_TYPE } from "../strut-schemas.js";
@@ -552,9 +558,20 @@ export class LadybugReader implements GraphReader {
     }
     const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges);
     if (linked) clauses.push(linked);
-    // Every filter is a WHERE after the index's top-k (one index, no
+    // An untyped search leaves out the types that say `untyped_search:
+    // false` (`untypedOut`): the vector half never reads them (a projected
+    // graph without them), the keyword half drops them after its read.
+    const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })));
+    if (out) {
+      clauses.push("NOT node.node_type IN $untyped_out");
+      base["untyped_out"] = out.types;
+    }
+    const vecGraph = out && this.opts.embedder ? await this.untypedGraph(out.types) : "Node";
+    // Every other filter is a WHERE after the index's top-k (one index, no
     // routing), so any filter widens both halves.
     const widen = Boolean(types || excludeRe || linked || this.scope || notBranch);
+    const widenFts = widen || Boolean(out);
+    const widenVec = widen || (Boolean(out) && vecGraph === "Node");
     const filter = clauses.join(" AND ");
     const cap = fetchLimit(limit, skip);
     const warnings: string[] = [];
@@ -571,7 +588,7 @@ export class LadybugReader implements GraphReader {
       );
       return rows.map(asHit);
     };
-    const nodeFts = (terms: string, conjunctive: boolean) => (widen ? overfetch(cap, (k) => runFts(terms, conjunctive, k)) : runFts(terms, conjunctive, cap));
+    const nodeFts = (terms: string, conjunctive: boolean) => (widenFts ? overfetch(cap, (k) => runFts(terms, conjunctive, k)) : runFts(terms, conjunctive, cap));
 
     // Facts, through their search rows, unless the search asks for nodes of
     // some types (`type`, `domains`, `linked` say what a node is; a fact is none).
@@ -611,14 +628,14 @@ export class LadybugReader implements GraphReader {
         const [embedding] = await this.opts.embedder!.embed([qstr]);
         const runVec = async (k: number): Promise<Hit[]> => {
           const rows = await this.engine.query(
-            `CALL QUERY_VECTOR_INDEX('Node', 'node_vec', $embedding, $k, efs := ${VECTOR_EFS})
+            `CALL QUERY_VECTOR_INDEX('${vecGraph}', 'node_vec', $embedding, $k, efs := ${VECTOR_EFS})
              WITH node, distance WHERE ${filter}
              RETURN ${pnode} AS node, 1 - distance AS score`,
             { ...base, embedding, k },
           );
           return rows.map(asHit);
         };
-        return (await (widen ? overfetch(cap, runVec) : runVec(cap))).filter((h) => h.raw_score >= (this.opts.embedder!.minSimilarity ?? 0));
+        return (await (widenVec ? overfetch(cap, runVec) : runVec(cap))).filter((h) => h.raw_score >= (this.opts.embedder!.minSimilarity ?? 0));
       }, [] as Hit[]);
     }
     if (fieldQuery) warnings.push("input_q / output_q: a ladybug file keeps no per-field vectors; only q was searched");
@@ -757,6 +774,23 @@ export class LadybugReader implements GraphReader {
     const ranked = [...scores.values()].sort((a, b) => b.score - a.score || at(b.hit) - at(a.hit) || cmp(refIdOf(a.hit.node), refIdOf(b.hit.node)));
     const out = (fact: boolean) => ranked.filter((x) => x.fact === fact).map((x) => ({ ...x.hit, raw_score: x.score }));
     return { nodes: out(false), facts: out(true) };
+  }
+
+  /** The projected graph an untyped search's vector half reads: the Node
+   *  table without these types, kept out inside the HNSW search, so none of
+   *  its `k` goes to them. Named by the types, made once per connection (it
+   *  lives there, and is read lazily: a node written after it is in or out
+   *  by its type). `Node` itself when a type name cannot be written into
+   *  the predicate (none can: Schema rows are named by identifiers). */
+  private async untypedGraph(types: string[]): Promise<string> {
+    if (!types.every((t) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(t))) return "Node";
+    const name = `untyped_${createHash("sha256").update(types.join("\n")).digest("hex").slice(0, 16)}`;
+    try {
+      await this.engine.query(`CALL PROJECT_GRAPH('${name}', {'Node': 'NOT n.node_type IN [${types.map((t) => `"${t}"`).join(", ")}]'}, [])`);
+    } catch (err) {
+      if (!/already exists/i.test(err instanceof Error ? err.message : String(err))) throw err;
+    }
+    return name;
   }
 
   /** The words of the entity and concept nodes' titles and other names, each

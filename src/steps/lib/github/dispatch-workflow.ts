@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import type { HttpCapability, StrutCapabilities } from "../../../capabilities.js";
+import { gitTokens, gitVia, type HttpCapability, type StrutCapabilities } from "../../../capabilities.js";
+import { adminClick } from "../_admin-click.js";
 import { parseGithubRepo } from "./create-pr.js";
 import { githubError } from "./pr-status.js";
 
@@ -55,7 +56,13 @@ export async function dispatchWorkflow(
  * Start a GitHub Actions workflow as the person who asked — their token, on
  * the run that applies their yes. A person's act, as a merge is: it runs
  * only as a proposal a person accepted (`ctx.proposal`), never as an
- * agent's own call, so a host grants it to an agent in `approve:`.
+ * agent's own call, so a host grants it to an agent in `approve:` — or on
+ * an admin's click in an app (`adminClick`).
+ *
+ * Its token is the run's for github.com, read as strut's git steps read
+ * theirs (`gitTokens`) and sent only through the run's own http (`gitVia`),
+ * so a package's step that calls it (Code's `promote`) needs no
+ * `GITHUB_TOKEN` among its own secrets, which its fence would refuse.
  */
 export default defineStep({
   type: "github/dispatch-workflow",
@@ -63,7 +70,7 @@ export default defineStep({
   effect: "write",
   description:
     `Start a GitHub Actions workflow that runs on workflow_dispatch, on a branch or tag, with its inputs, as the person whose GitHub token it is. ` +
-    `A person's act: it runs only as a proposal the person accepted. Propose it; never start one on your own. ` +
+    `A person's act: it runs only as a proposal the person accepted, or on an admin's click in an app. Propose it; never start one on your own. ` +
     `Output: { repo, workflow, ref, runId, url }: the run it started and its page. ` +
     `Fails with "github_unauthorized: …", "github_not_found: …" (no such workflow, or the token cannot start it: a GitHub App's token needs "Actions: write") or "github_error: …" (HTTP 422: the workflow has no workflow_dispatch trigger, or the ref or an input is wrong).`,
   input: z.object({
@@ -80,13 +87,14 @@ export default defineStep({
     url: z.string(),
   }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    if (!ctx?.proposal) {
-      throw new Error("github/dispatch-workflow is a person's act: it runs only as a proposal a person accepted. Propose it; never start a workflow on your own.");
+    if (!ctx?.proposal && !adminClick(ctx)) {
+      throw new Error("github/dispatch-workflow is a person's act: it runs only as a proposal a person accepted, or on an admin's click in an app. Propose it; never start a workflow on your own.");
     }
     const { owner, repo } = parseGithubRepo(cfg.repo);
-    const http = ctx.services?.http;
+    const secrets = ctx.services?.secrets;
+    const http = gitVia(secrets)?.http ?? ctx.services?.http;
     if (!http) throw new Error("github/dispatch-workflow: no http capability");
-    const token = await ctx.services?.secrets?.get("GITHUB_TOKEN");
+    const token = secrets ? await gitTokens(secrets)(`https://github.com/${owner}/${repo}`) : undefined;
     if (!token) throw new Error("github_unauthorized: no GitHub token for you on this server — connect GitHub, then ask again");
     return dispatchWorkflow(http, { owner, repo, workflow: cfg.workflow, ref: cfg.ref, ...(cfg.inputs ? { inputs: cfg.inputs } : {}), token });
   },

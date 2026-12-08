@@ -2,11 +2,11 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { MAPLE_MODELS, NUMES_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
-import { resolveModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider } from "./llm.js";
+import { resolveModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
 import { secretsCapability } from "./capabilities.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import agent from "./steps/core/agent.js";
+import agent, { streamError } from "./steps/core/agent.js";
 import llm from "./steps/core/llm.js";
 
 /**
@@ -730,6 +730,45 @@ describe("llm: the llmAuth seam (plans/mothership-cost-control.md §1)", () => {
     } finally {
       server.close();
     }
+  });
+
+  it("a stream the gateway ended for silence fails once, in plain words naming the model, not three times", async () => {
+    // A stand-in gateway answering as Bifrost does when the upstream sent
+    // nothing for its idle window: a 200 stream whose one frame is the error.
+    const { createServer } = await import("node:http");
+    let requests = 0;
+    const server = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        requests++;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(`data: ${JSON.stringify({ error: { message: "Error reading stream: stream idle timeout: no data received within configured window" } })}\n\n`);
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const r = await resolveModel({ model: "neon", llmAuth: async () => ({ apiKey: "vk", baseUrl: `http://127.0.0.1:${port}` }), auth: { kind: "step" } });
+      assert.equal(r.name, "google/gemini-4-neon");
+      const { streamText } = await import("ai");
+      // The SDK's default retries (2) are left on: they must not fire.
+      const s = streamText({ model: r.model, prompt: "write the whole page", onError: () => {} });
+      let failure: unknown;
+      for await (const part of s.fullStream) if (part.type === "error") failure = part.error;
+      assert.equal(requests, 1, "sent once: the same request would go as quiet again");
+      assert.equal((failure as Error).message, GATEWAY_IDLE_TIMEOUT);
+      assert.equal(gatewayIdleTimeout(failure), true);
+      // What the agent step fails with: the model and its route, then the gateway's own words.
+      assert.equal(
+        (streamError(failure, 12, `${r.name} through the gateway`) as Error).message,
+        `agent failed after 12 step(s) on google/gemini-4-neon through the gateway: ${GATEWAY_IDLE_TIMEOUT} ` +
+          `(HTTP 500: {"message":"Error reading stream: stream idle timeout: no data received within configured window"})`,
+      );
+    } finally {
+      server.close();
+    }
+    // Any other failure is left to the SDK's retries.
+    assert.equal(gatewayIdleTimeout({ message: "Overloaded", statusCode: 529, responseBody: "busy" }), false);
   });
 
   it("routed to a chat-completions API (xai, google), a tool's images reach the model as images, not base64 text", async () => {

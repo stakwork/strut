@@ -13,7 +13,7 @@ import { bindBranch, type BranchesCapability } from "./branches.js";
 import { inOwnSandbox } from "./shell.js";
 import type { Scope } from "./auth.js";
 import { hostOfSession } from "./session-store.js";
-import { buildCard, type ProposalCard } from "./proposal-card.js";
+import { buildCard, cutValue, type ProposalCard } from "./proposal-card.js";
 import { fenceRefused } from "./packages/fence.js";
 
 /**
@@ -76,7 +76,8 @@ export interface Proposal {
    *  that started it (`startedBy`). Records from before it have none. */
   by: { workflow: string; runId: string; path: string; job?: string; session?: string; conversation?: string; actor?: string; principal?: string; branch?: string };
   decision?: { action: ProposalAction; by?: string; at: string; input?: unknown; reason?: string };
-  result?: { output?: unknown; error?: string; cost?: number; nodes?: unknown[]; at: string };
+  /** `outcome`: what the apply did, in a line (`StepDef.outcome`). */
+  result?: { output?: unknown; outcome?: string; error?: string; cost?: number; nodes?: unknown[]; at: string };
   /** When the proposing session was told of the decision (§5). */
   reportedAt?: string;
   /** The waiting proposal this one replaced (`ProposalDescription.replaces`). */
@@ -832,9 +833,10 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     const output = await applyProposal(p, def, input, decision.by, deps);
     const cost = takeUsage(output).cost;
     const nodes = accessedNodesOf(output);
+    const outcome = outcomeOf(def, output);
     p = (await updateProposal(root, id, (q) => {
       q.status = "applied";
-      q.result = { output, at, ...(typeof cost === "number" ? { cost } : {}), ...(nodes?.length ? { nodes } : {}) };
+      q.result = { output, at, ...(outcome ? { outcome } : {}), ...(typeof cost === "number" ? { cost } : {}), ...(nodes?.length ? { nodes } : {}) };
     }))!;
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
@@ -846,6 +848,17 @@ export async function decideProposal(root: string, id: string, decision: Decisio
   tell(p);
   deps.decided?.(p);
   return { status: 200, body: p };
+}
+
+/** The step's line on what its apply did (`StepDef.outcome`), cut to a
+ *  card value's length; nothing when it has none or it throws. */
+function outcomeOf(def: AnyStepDef, output: unknown): string | undefined {
+  try {
+    const line = def.outcome?.(output)?.trim();
+    return line ? cutValue(line, "…").value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A decided proposal as the wake keeps it (src/wake.ts `WakeEnd.proposal`),
@@ -925,7 +938,9 @@ export function proposalResultLines(decided: Proposal[]): string[] {
           : ""
         : p.status === "failed"
           ? ` · ${p.result?.error ?? "the apply failed"}`
-          : "";
+          : p.result?.outcome
+            ? ` · ${p.result.outcome}`
+            : "";
     return `${PROPOSAL_RESULT_PREFIX} ${p.id} ${p.status} · ${p.step} "${p.title}"${tail}`;
   });
 }

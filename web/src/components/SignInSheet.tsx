@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { qrSvg } from "./PaymentSheet";
 import { signInNote, type SignInAsk } from "../native-pay";
 import { signInWithKey, signInWithNostr, signInWithSphinx, startLnurl, type LnurlLogin, type SignInMethod, type VisitorSession } from "../visitor-signin";
-import { words } from "../words";
+import { useHostWords } from "../use-host-words";
 
 // ── The sheet a visitor signs in on (plans/app-repos.md §5.3) ─────────────
 //
@@ -15,14 +15,6 @@ import { words } from "../words";
 // (`from`). `sphinx`: the native host's wallet (Peel), whose own sheet
 // signs — a press here is the fresh tap it asks for. In the page's
 // language (../words).
-
-const LABELS: Record<SignInMethod, string> = {
-  key: words.continueHere,
-  nostr: words.withNostr,
-  lnurl: words.withLnurl,
-  sphinx: words.withWallet("Sphinx"),
-  ticket: "",
-};
 
 const POLL_MS = 2000;
 
@@ -41,6 +33,14 @@ export function SignInSheet(props: {
   from?: string;
   seller?: string;
 }) {
+  const words = useHostWords();
+  const LABELS: Record<SignInMethod, string> = {
+    key: words.continueHere,
+    nostr: words.withNostr,
+    lnurl: words.withLnurl,
+    sphinx: words.withWallet("Sphinx"),
+    ticket: "",
+  };
   const { methods, onDone, sphinx, from } = props;
   const [busy, setBusy] = useState<SignInMethod | null>(null);
   const [error, setError] = useState<string | null>(props.note ?? null);

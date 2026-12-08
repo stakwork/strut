@@ -148,6 +148,9 @@ export interface NodeSchema {
   /** Attributes whose value names one node of the type in a namespace: the
    *  writer refuses a second live node with the same value. Inherited. */
   identifiers?: string[];
+  /** The type's `erase_on_delete: true`, or an ancestor's: a delete removes
+   *  the node for good instead of hiding it (`NodeWriter.deleteNode`). */
+  erase_on_delete?: true;
   /** `Domain_<x>` labels to stamp on nodes of this type (already filtered
    *  by hidden types/domains). */
   domainLabels: string[];
@@ -295,6 +298,7 @@ export class SchemaResolver {
       ...(role === "entity" || role === "concept" || type === CONCEPT_TYPE || chain.includes(ENTITY_TYPE) ? { requiresTitle: true } : {}),
       ...(role ? { role } : {}),
       ...(identifiers.length ? { identifiers } : {}),
+      ...(merged["erase_on_delete"] === true ? { erase_on_delete: true as const } : {}),
       domainLabels,
       isStrut,
     };
