@@ -456,6 +456,39 @@ describe("createStrut", () => {
     assert.equal(missing.status, 404);
   });
 
+  it("reaches a step whose type has two slashes, as a package names its steps, on every /steps/:type route", async () => {
+    // Hono's trie router counted a param's slashes without /g, so a type of
+    // three parts missed every route below (a bare 404); hono 4.13 fixed it.
+    const shout = defineStep({
+      type: "acme/tools/shout",
+      input: z.object({ text: z.string() }),
+      output: z.string(),
+      async run(cfg) {
+        return cfg.text.toUpperCase();
+      },
+    });
+    const strut = await createStrut({
+      workspace: new WorkspaceManager(tempDir),
+      registry: await createRegistry([shout]),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      enableChat: false,
+    });
+    const run = await strut.app.request("/steps/acme/tools/shout/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ config: { text: "hi" } }),
+    });
+    assert.equal(run.status, 200, await run.clone().text());
+    assert.equal(((await run.json()) as { output: unknown }).output, "HI");
+    for (const route of ["schema", "stats", "versions"]) {
+      const res = await strut.app.request(`/steps/acme/tools/shout/${route}`);
+      assert.notEqual(await res.clone().text(), "404 Not Found", `GET /steps/acme/tools/shout/${route} matched no route`);
+    }
+    const schema = (await (await strut.app.request("/steps/acme/tools/shout/schema")).json()) as { type?: string };
+    assert.equal(schema.type, "acme/tools/shout");
+  });
+
   it("POST /workflows: a malformed claims: block is a 400; a good one publishes on a filesystem workspace (no layer to record it) and stays in the file", async () => {
     const strut = await createStrut({ workspace: new WorkspaceManager(tempDir), store: new MemoryRunStore(), serveUi: false, enableChat: false });
     const post = (body: unknown) => strut.app.request("/workflows", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
