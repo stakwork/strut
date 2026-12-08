@@ -473,7 +473,7 @@ describe("installing a package on a filesystem workspace", () => {
       })}`,
     );
     assert.equal(r.status, 201);
-    assert.deepEqual(r.body.missing, { secrets: ["NOTION_KEY"], binaries: ["no-such-binary-strut"], runtimes: ["kali"] });
+    assert.deepEqual(r.body.missing, { secrets: ["NOTION_KEY"], binaries: ["no-such-binary-strut"], runtimes: ["kali"], images: [] });
     // A person's install is not gated (only a subscription's is): it is all here.
     assert.equal(r.body.packages[0]!.status, "installed");
     assert.ok(await ws.getWorkflowMetadata("acme/linear/sync"));

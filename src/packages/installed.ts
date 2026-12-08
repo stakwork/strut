@@ -217,6 +217,13 @@ async function toolsRequired(cache: PackageCache, digest: string): Promise<Tools
   const file = join(cache.dirOf(digest), MANIFEST_FILE);
   const known = toolsRead.get(file);
   if (known) return known;
+  const tools = await readRequired(file);
+  if (tools) toolsRead.set(file, tools);
+  return tools;
+}
+
+/** The same off the file itself, every time. */
+async function readRequired(file: string): Promise<ToolsRequired | undefined> {
   const text = await readText(file);
   if (text === undefined) return undefined;
   let requires: { binaries?: unknown; runtimes?: unknown; images?: unknown } | undefined;
@@ -233,15 +240,16 @@ async function toolsRequired(cache: PackageCache, digest: string): Promise<Tools
     runtimes: list(requires?.runtimes).map((r) => (r as { name?: unknown } | null)?.name).filter(isName).map((name) => ({ name })),
     images: list(requires?.images).filter((i): i is DeclaredImage => isName((i as { name?: unknown } | null)?.name) && isName((i as { image?: unknown }).image)),
   };
-  toolsRead.set(file, tools);
   return tools;
 }
 
 /** `requires.images` of the release whose digest this is, off its
  *  `strut.yaml` in the cache: empty when it declares none or the cache no
- *  longer holds it. */
+ *  longer holds it. Read apart from `GET /packages`' memo, which keeps
+ *  only what a listing read. */
 export async function imagesOf(cache: PackageCache, digest: string | undefined): Promise<DeclaredImage[]> {
-  return digest ? ((await toolsRequired(cache, digest))?.images ?? []) : [];
+  if (!digest || !PACKAGE_DIGEST.test(digest)) return [];
+  return (await readRequired(join(cache.dirOf(digest), MANIFEST_FILE)))?.images ?? [];
 }
 
 export interface MissingDeps {
