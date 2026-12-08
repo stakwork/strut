@@ -54,7 +54,7 @@ import { AppGlyph, SidebarIcon } from "./icons";
 import { appKey, appMessage, appPageAddress, appToolInput } from "./app-links";
 import { workersAppOf } from "./waiting";
 import { pickPage, type PageSession, type ServedBox } from "./page";
-import { MemberApps } from "./components/MemberApps";
+import { AppsPage } from "./components/AppsPage";
 import { RunInputPopover } from "./components/RunInputPopover";
 import { ConfirmButton } from "./components/ConfirmButton";
 import { useDismiss } from "./use-dismiss";
@@ -126,9 +126,11 @@ export function App({ session = null }: { session?: PageSession | null } = {}) {
   //  - `?store=1`: the STORE FRONT (plans/marketplace.md §7) — an index
   //    strut's public page over its open reads, where a visitor with no
   //    credential lands (the server redirects `/` there on an index).
-  //  - A MEMBER (plans/member-rights.md): the apps here, or the one app or
-  //    file a link names, alone — never the shell, whose every read the
-  //    server refuses a member.
+  //  - `?apps=1`: the apps beside a rail (./components/AppsPage) — what the
+  //    desktop app's window opens on.
+  //  - A MEMBER (plans/member-rights.md): the apps beside the rail, or the
+  //    one app or file a link names, alone — never the shell, whose every
+  //    read the server refuses a member.
   //  - On a SERVED box (plans/app-repos.md §4.2), whose `/` the server
   //    marks with `<meta name="strut-serve">`: its app alone, as a visitor's
   //    page, whatever the address — `?shell=1` with the key or a session is
@@ -143,7 +145,18 @@ export function App({ session = null }: { session?: PageSession | null } = {}) {
       ? <ArtifactViewer path={page.artifact} solo />
       : <div class="app-solo"><div class="empty">Not a file strut serves: {page.artifact}</div></div>;
   }
-  if (page.kind === "member-apps") return <MemberApps {...(session?.actor ? { actor: session.actor } : {})} />;
+  if (page.kind === "apps") {
+    return (
+      <AppsPage
+        app={page.app}
+        input={page.input}
+        {...(page.member ? { member: true } : {})}
+        {...(page.member && session?.actor ? { actor: session.actor } : {})}
+        {...(page.theme ? { theme: page.theme } : {})}
+        {...(page.noAccount ? { noAccount: true } : {})}
+      />
+    );
+  }
   return <Shell />;
 }
 

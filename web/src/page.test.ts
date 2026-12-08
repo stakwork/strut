@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { memberApps, pickPage, soloAppHref } from "./page";
+import { orderApps, pickPage } from "./page";
 
 describe("pickPage", () => {
   it("a visitor's session is none of this page's: the shell, never a member's list, and no ?shell=1 on a served box", () => {
@@ -56,11 +56,21 @@ describe("pickPage", () => {
     }
   });
 
-  it("a member never gets the shell: their apps, or the app or file a link names, alone", () => {
-    for (const q of ["", "?wf=job&run=17", "?secrets=1", "?solo=1", "?job=j1", "?chat=c1"]) assert.deepEqual(pickPage(q, member), { kind: "member-apps" }, q);
+  it("a member never gets the shell: their apps beside the rail, or the app or file a link names, alone", () => {
+    const apps = { kind: "apps", app: null, input: null, member: true };
+    for (const q of ["", "?wf=job&run=17", "?secrets=1", "?solo=1", "?job=j1", "?chat=c1"]) assert.deepEqual(pickPage(q, member), apps, q);
     assert.deepEqual(pickPage("?app=strut%2Fjamie&input=session%3Dada-1%2Fs1", member), { kind: "app", app: "strut/jamie", input: "session=ada-1/s1", visitor: false });
     assert.deepEqual(pickPage("?artifact=%2Fartifacts%2F17%2Fout.png", member), { kind: "artifact", artifact: "/artifacts/17/out.png" });
-    assert.deepEqual(pickPage(new URLSearchParams({ app: "" }), member), { kind: "member-apps" });
+    assert.deepEqual(pickPage(new URLSearchParams({ app: "" }), member), apps);
+    assert.deepEqual(pickPage("?apps=1&app=acme%2Fsite&input=x%3D1", member), { kind: "apps", app: "acme/site", input: "x=1", member: true }, "the rail's own address");
+  });
+
+  it("?apps=1 is the apps beside the rail, for the key and a session, the app it names shown", () => {
+    for (const s of [null, {}, admin]) {
+      assert.deepEqual(pickPage("?apps=1", s), { kind: "apps", app: null, input: null });
+      assert.deepEqual(pickPage("?apps=1&app=acme%2Fsite&input=x%3D1&theme=light", s), { kind: "apps", app: "acme/site", input: "x=1", theme: "light" });
+      assert.deepEqual(pickPage("?apps=1&app=acme%2Fsite&solo=1", s).kind, "app", "solo still means the app alone");
+    }
   });
 
   it("a served box is its app alone, as a visitor's page, whatever the address asks", () => {
@@ -80,12 +90,12 @@ describe("pickPage", () => {
     assert.deepEqual(pickPage("?shell=1", {}, { app: "acme/moon/game", key: false }), { kind: "shell" });
     assert.deepEqual(pickPage("?shell=1&wf=job", admin, { app: "", key: false }), { kind: "shell" });
     assert.deepEqual(pickPage("?shell=1", null, { app: "acme/moon/game", key: false }).kind, "app", "a visitor never sees it");
-    assert.deepEqual(pickPage("?shell=1", member, { app: "acme/moon/game", key: false }), { kind: "member-apps" }, "a member's session is still a member's");
+    assert.deepEqual(pickPage("?shell=1", member, { app: "acme/moon/game", key: false }), { kind: "apps", app: null, input: null, member: true }, "a member's session is still a member's");
   });
 });
 
-describe("memberApps", () => {
-  it("the assistant first, then the pinned, then by title; no libraries", () => {
+describe("orderApps", () => {
+  it("the assistant first, then by title, pinned or not; no libraries", () => {
     const apps = [
       { name: "acme/zeta", title: "Zeta" },
       { name: "strut/views", title: "Strut views" },
@@ -93,10 +103,6 @@ describe("memberApps", () => {
       { name: "acme/pinned", title: "Pinned", pinned: true },
       { name: "strut/jamie", title: "Jamie" },
     ];
-    assert.deepEqual(memberApps(apps).map((a) => a.name), ["strut/jamie", "acme/pinned", "acme/alpha", "acme/zeta"]);
-  });
-
-  it("links an app alone", () => {
-    assert.equal(soloAppHref("strut/jamie"), "?app=strut%2Fjamie&solo=1");
+    assert.deepEqual(orderApps(apps).map((a) => a.name), ["strut/jamie", "acme/alpha", "acme/pinned", "acme/zeta"]);
   });
 });
