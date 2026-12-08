@@ -1,5 +1,6 @@
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { followVisualViewport, type ViewportHost } from "./visual-viewport";
 
 function fakeHost(height: number) {
@@ -133,4 +134,79 @@ test("no visual viewport: nothing to follow", () => {
   const stop = followVisualViewport({ ...f.host, visualViewport: null });
   assert.equal(f.props.size, 0);
   stop();
+});
+
+const PHONE_VIEWPORTS = [
+  { name: "iPhone SE", width: 375, height: 667, keyboardHeight: 260 },
+  { name: "iPhone 11", width: 414, height: 896, keyboardHeight: 346 },
+  { name: "iPhone 15 Pro", width: 393, height: 852, keyboardHeight: 336 },
+  { name: "iPhone 15 Pro Max", width: 430, height: 932, keyboardHeight: 346 },
+  { name: "Android compact", width: 360, height: 800, keyboardHeight: 300 },
+] as const;
+
+describe("multi-viewport phone recovery (portrait, landscape, keyboard, zoom)", () => {
+  for (const device of PHONE_VIEWPORTS) {
+    test(`${device.name} (${device.width}x${device.height}): keyboard, zoom, orientationchange, and pageshow`, () => {
+      // Portrait start at full height: --visual-height stays unset (CSS 100dvh).
+      const f = fakeHost(device.height);
+      const stop = followVisualViewport(f.host);
+      assert.equal(f.props.has("--visual-height"), false);
+
+      // Keyboard opens in portrait: shrinks to remaining height and resets scroll.
+      const portraitWithKeyboard = device.height - device.keyboardHeight;
+      f.vv.height = portraitWithKeyboard;
+      f.host.scrollY = 180;
+      f.listeners.get("resize")!();
+      assert.equal(f.props.get("--visual-height"), `${portraitWithKeyboard}px`);
+      assert.deepEqual(f.scrolls, [0]);
+
+      // Keyboard dismisses via focusout without an immediate visualViewport resize.
+      f.winListeners.get("focusout")!();
+      f.vv.height = device.height;
+      f.flushTimers();
+      assert.equal(f.props.has("--visual-height"), false);
+
+      // Keyboard opens again, then closes while iOS input auto-zoom (scale > 1.01) is active.
+      f.vv.height = portraitWithKeyboard;
+      f.listeners.get("resize")!();
+      assert.equal(f.props.get("--visual-height"), `${portraitWithKeyboard}px`);
+      f.vv.scale = 1.15;
+      f.vv.height = device.height / 1.15;
+      f.listeners.get("resize")!();
+      assert.equal(f.props.has("--visual-height"), false);
+      f.vv.scale = 1;
+
+      // Rotate to landscape (height = device.width) with keyboard open, then back to portrait.
+      f.host.innerHeight = device.width;
+      const landscapeWithKeyboard = Math.round(device.width * 0.5);
+      f.vv.height = landscapeWithKeyboard;
+      f.listeners.get("resize")!();
+      assert.equal(f.props.get("--visual-height"), `${landscapeWithKeyboard}px`);
+
+      f.winListeners.get("orientationchange")!();
+      f.host.innerHeight = device.height;
+      f.vv.height = device.height;
+      f.flushTimers();
+      assert.equal(f.props.has("--visual-height"), false);
+
+      // Stale height recovered on pageshow (e.g. bfcache / app switch back).
+      f.vv.height = portraitWithKeyboard;
+      f.listeners.get("resize")!();
+      assert.equal(f.props.get("--visual-height"), `${portraitWithKeyboard}px`);
+      f.vv.height = device.height;
+      f.winListeners.get("pageshow")!();
+      assert.equal(f.props.has("--visual-height"), false);
+
+      stop();
+      assert.equal(f.listeners.size, 0);
+      assert.equal(f.winListeners.size, 0);
+      assert.equal(f.timers.size, 0);
+    });
+  }
+});
+
+test("SoloApp camera-sheet CSS overrides shrunk --visual-height to full viewport", () => {
+  const css = readFileSync(new URL("./styles/components.css", import.meta.url), "utf8");
+  assert.match(css, /#app > \.app-solo:not\(\.apps-page\):has\(\.camera-sheet\)\s*\{[^}]*height:\s*100dvh;/s);
+  assert.match(css, /#app > \.app-solo:not\(\.apps-page\) > \.app-host > \.camera-sheet\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*height:\s*100dvh;/s);
 });
