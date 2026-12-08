@@ -6585,6 +6585,20 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   --cam-scrim: rgba(0, 0, 0, 0.45);
   position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: #000; color: #fff;
 }
+/* Alone in the window (SoloApp): the camera never shares the screen with an
+   on-screen keyboard, so it fills the full viewport even if --visual-height
+   is shrunk on iOS WKWebView. `:has(.camera-sheet)` also expands `.app-solo`
+   itself so `.app-split`'s `overflow: hidden` / `container-type` never clips it. */
+#app > .app-solo:not(.apps-page):has(.camera-sheet) {
+  height: 100vh;
+  height: 100dvh;
+}
+#app > .app-solo:not(.apps-page) > .app-host > .camera-sheet {
+  position: fixed;
+  inset: 0;
+  height: 100vh;
+  height: 100dvh;
+}
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
 /* Scan mode: a reticle says a code is expected; the code caught is outlined where it is. */
 .camera-scan { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); pointer-events: none; --cam-caught: #22c55e; }
