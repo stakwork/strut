@@ -68,7 +68,7 @@ import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/w
 import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
-import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
+import { WORKER_ADDRESS, WORKER_APP_META, WORKER_APPS, WORKER_RATE, type WorkerAppMetaLookup, type WorkerApps } from "./steps/lib/task/_shared.js";
 import { commitBranch, PUSH_REPLACES } from "./steps/lib/package/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
@@ -110,7 +110,8 @@ import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./ap
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
 import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
-import type { AppManifest } from "./apps/manifest.js";
+import { SCREENSHOT_TYPES, type AppManifest } from "./apps/manifest.js";
+import { appFilePath } from "./apps/files.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, type AppRef, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
@@ -2277,9 +2278,45 @@ export async function createStrut<TServices = unknown>(
   /** `apps`: the apps whose task types a list across apps may name (`task/me
    *  { all }`) — the public view's for a visitor; left out on a member's
    *  door, which opens every app. */
-  const workerServicesOf = (address: string | undefined, apps?: WorkerApps) =>
+  const WORKER_THUMB_MAX_BYTES = 256 * 1024;
+  const workerAppMeta: WorkerAppMetaLookup = async (name) => {
+    const found = await apps.manifestOf(name).catch(() => null);
+    if (!found) return undefined;
+    const { description, icon, thumbnail: thumbPath } = found.manifest;
+    let thumbnail: string | undefined;
+    if (thumbPath) {
+      const appView = await apps.get(name, found.version).catch(() => null);
+      if (appView?.dir) {
+        try {
+          const full = appFilePath(appView.dir, thumbPath);
+          const buf = await readFile(full);
+          const dot = thumbPath.lastIndexOf(".");
+          const mime = dot >= 0 ? SCREENSHOT_TYPES[thumbPath.slice(dot).toLowerCase()] : undefined;
+          if (mime && buf.byteLength > 0 && buf.byteLength <= WORKER_THUMB_MAX_BYTES) {
+            thumbnail = `data:${mime};base64,${buf.toString("base64")}`;
+          }
+        } catch {
+          // Missing or unreadable thumbnail: fall back to icon cleanly.
+        }
+      }
+    }
+    return {
+      ...(description ? { description } : {}),
+      ...(icon ? { icon } : {}),
+      ...(thumbnail ? { thumbnail } : {}),
+    };
+  };
+  const workerServicesOf = (address: string | undefined, appsList?: WorkerApps) =>
     workerTasks
-      ? { workerServices: { tasks: workerTasks, [WORKER_RATE]: () => payments.rate.read(), ...(address ? { [WORKER_ADDRESS]: address } : {}), ...(apps ? { [WORKER_APPS]: apps } : {}) } }
+      ? {
+          workerServices: {
+            tasks: workerTasks,
+            [WORKER_RATE]: () => payments.rate.read(),
+            [WORKER_APP_META]: workerAppMeta,
+            ...(address ? { [WORKER_ADDRESS]: address } : {}),
+            ...(appsList ? { [WORKER_APPS]: appsList } : {}),
+          },
+        }
       : {};
   /** The Sphinx address a visitor's session carries (plans/human-steps.md
    *  §8.2): kept by `POST /visitors/session` in the session's signed claims

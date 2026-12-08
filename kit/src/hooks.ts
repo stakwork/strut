@@ -1067,6 +1067,12 @@ export interface WorkerType {
   qualify?: { done: number; need: number };
   /** Short "how to do this well" intro (`TaskType.intro`). */
   intro?: LocalText;
+  /** Concise description for the task card (e.g. from its dedicated app's manifest). */
+  description?: LocalText;
+  /** Optional Lucide icon name for the task card (e.g. `"book-open"`). */
+  icon?: string;
+  /** Optional thumbnail image URL (`data:` or image URL) for the task card. */
+  thumbnail?: string;
   /** `ok`: an answer earns only once marked OK (`TaskType.payOn`). */
   payOn?: "ok";
   /** Prerequisite metadata when this open type is locked behind another type. */

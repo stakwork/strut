@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Info, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, CheckSquare, ChevronDown, ChevronRight, ClipboardList, Clock, Compass, Eye, FileText, Folder, Globe, Headphones, Image, ImagePlus, Info, Languages, Layers, ListChecks, Loader2, Lock, LogIn, MapPin, MessageSquare, Mic, Pencil, Plus, RotateCcw, ScanText, Search, Send, Sparkles, Tag, Video, X, Zap } from "lucide-react";
 import {
   appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
   type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
@@ -16,6 +16,7 @@ import { refusalText, useWorkerWords, type WorkerWords } from "../lib/words";
 import { workerHeading } from "../lib/heading";
 import { plainFields, shownFields } from "../lib/shown-fields";
 import { formatExpectedSummary, homeLists, onboardingSegments, pickStarterType, practiceBannerText, qualifyingBannerText, typeStepBadge } from "../lib/worker-onboarding";
+import { taskCardDescription, taskCardIconName, type TaskCardIconName } from "../lib/task-card";
 
 export { INTERNAL_KEYS, isInternalKey, shownFields } from "../lib/shown-fields";
 
@@ -1241,15 +1242,81 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
   );
 }
 
-/** One kind of work: its name, then what an answer pays and whether there is
- *  work of it now (under the name, so a phone never cuts the name for them). `blocked` while a task of another kind is in their hand: the
- *  server hands out no other until it is answered or skipped. */
+const TASK_CARD_ICON_MAP: Record<TaskCardIconName, ComponentType<{ className?: string; strokeWidth?: number }>> = {
+  "book-open": BookOpen,
+  briefcase: Briefcase,
+  camera: Camera,
+  "check-square": CheckSquare,
+  "clipboard-list": ClipboardList,
+  compass: Compass,
+  eye: Eye,
+  "file-text": FileText,
+  folder: Folder,
+  globe: Globe,
+  headphones: Headphones,
+  image: Image,
+  languages: Languages,
+  layers: Layers,
+  "list-checks": ListChecks,
+  lock: Lock,
+  "map-pin": MapPin,
+  "message-square": MessageSquare,
+  mic: Mic,
+  pencil: Pencil,
+  "scan-text": ScanText,
+  search: Search,
+  sparkles: Sparkles,
+  tag: Tag,
+  video: Video,
+  zap: Zap,
+};
+
+/** Visual leading media for a task card: renders the task/app thumbnail image
+ *  when available, falling back cleanly to a crisp branded icon tile. */
+function TaskCardVisual({ type, muted }: { type: WorkerType; muted: boolean }) {
+  const [thumbError, setThumbError] = useState(false);
+  useEffect(() => {
+    setThumbError(false);
+  }, [type.thumbnail]);
+
+  if (type.thumbnail && !thumbError) {
+    return (
+      <div className="size-14 shrink-0 overflow-hidden rounded-xl border bg-muted" data-testid="task-card-thumbnail">
+        <img
+          src={type.thumbnail}
+          alt=""
+          className="size-full object-cover"
+          onError={() => setThumbError(true)}
+        />
+      </div>
+    );
+  }
+
+  const Icon = TASK_CARD_ICON_MAP[taskCardIconName(type)];
+  return (
+    <div
+      className={cn(
+        "grid size-12 shrink-0 place-items-center rounded-xl",
+        muted ? "bg-muted text-muted-foreground" : cn(ACCENT_TINT, "text-brand"),
+      )}
+      aria-hidden
+      data-testid="task-card-icon"
+    >
+      <Icon className="size-5" strokeWidth={1.9} />
+    </div>
+  );
+}
+
+/** One kind of work on the home screen: visual icon or thumbnail, task type
+ *  name (+ step badge when applicable), and concise description — respecting
+ *  `/branding` tokens in dark and light modes. `blocked` while a task of
+ *  another kind is in their hand: the server hands out no other until it is
+ *  answered or skipped. */
 function TypeRow({
   type,
   onStart,
   blocked = false,
   seenIntro = false,
-  app,
 }: {
   type: WorkerType;
   onStart: () => void;
@@ -1265,8 +1332,7 @@ function TypeRow({
     seenIntro,
     labelOfType: (n, title) => typeLabel(n, title, locale),
   });
-  // A standing type is always there to start: nothing to say. Another app's
-  // type opens there, which the ↗ shows; its name means nothing to a worker.
+  const description = taskCardDescription(type, (text) => localText(text, locale));
   const now = locked
     ? undefined
     : blocked
@@ -1277,52 +1343,49 @@ function TypeRow({
           ? w.waiting(waiting)
           : w.noneNow;
   const ready = !blocked && !locked && waiting > 0;
+  const disabled = blocked || locked;
   return (
-    <div className={cn("flex w-full items-center rounded-2xl border bg-card shadow-sm", (blocked || locked) && "opacity-55")}>
-      <button
-        type="button"
-        onClick={onStart}
-        disabled={blocked || locked}
-        className="flex min-w-0 flex-1 items-center gap-3 p-4 text-left active:bg-muted/60"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="truncate text-base font-semibold">{typeLabel(type.name, type.title, locale)}</span>
-            {step && (
-              <Badge
-                tone={step.tone === "done" ? "done" : step.tone === "accent" ? "accent" : undefined}
-                data-testid="type-step-badge"
-              >
-                {step.tone === "locked" && <Lock className="mr-1 size-3 shrink-0" />}
-                {step.label}
-              </Badge>
-            )}
-          </div>
-          {now && (
-            <div className="mt-1">
-              <span className={cn("text-[13px]", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>
-            </div>
+    <button
+      type="button"
+      onClick={onStart}
+      disabled={disabled}
+      data-testid="task-card"
+      className={cn(
+        "group flex w-full items-center gap-3.5 rounded-2xl border bg-card p-3.5 text-left shadow-sm transition-colors",
+        disabled ? "cursor-not-allowed opacity-55" : "hover:bg-muted/40 active:bg-muted/60",
+      )}
+    >
+      <TaskCardVisual type={type} muted={disabled} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="truncate text-base leading-snug font-semibold text-foreground">
+            {typeLabel(type.name, type.title, locale)}
+          </span>
+          {step && (
+            <Badge
+              tone={step.tone === "done" ? "done" : step.tone === "accent" ? "accent" : undefined}
+              data-testid="type-step-badge"
+            >
+              {step.tone === "locked" && <Lock className="mr-1 size-3 shrink-0" />}
+              {step.label}
+            </Badge>
           )}
         </div>
-      </button>
-      {type.payMsat > 0 && <PayInfo msat={type.payMsat} unit={type.payUnit} />}
-      <button
-        type="button"
-        onClick={onStart}
-        disabled={blocked || locked}
-        aria-hidden
-        tabIndex={-1}
-        className="flex items-center self-stretch pr-4 pl-2 text-muted-foreground"
-      >
-        {locked ? (
-          <Lock className="size-4 shrink-0" />
-        ) : app ? (
-          <ArrowUpRight className="size-4 shrink-0" />
-        ) : (
-          <ChevronRight className="size-4 shrink-0" />
+        {description && (
+          <p className="mt-0.5 line-clamp-2 text-[13px] leading-snug text-muted-foreground" data-testid="task-card-description">
+            {description}
+          </p>
         )}
-      </button>
-    </div>
+        {now && (
+          <div className="mt-1">
+            <span className={cn("text-xs", ready ? "font-medium text-success" : "text-muted-foreground")}>{now}</span>
+          </div>
+        )}
+      </div>
+      <span aria-hidden className="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5">
+        {locked ? <Lock className="size-4" /> : <ChevronRight className="size-4" />}
+      </span>
+    </button>
   );
 }
 

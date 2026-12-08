@@ -252,6 +252,16 @@ export const manifestSchema = z
     description: z.string().optional(),
     /** A lucide icon name. */
     icon: z.string().optional(),
+    /** Optional thumbnail image for the app (e.g. shown on task cards), relative path inside the app directory. */
+    thumbnail: z
+      .string()
+      .min(1)
+      .optional()
+      .superRefine((file, ctx) => {
+        if (file === undefined) return;
+        const problem = screenshotPathProblem(file);
+        if (problem) ctx.addIssue({ code: "custom", message: problem });
+      }),
     /** Images of the app the package store shows (`screenshotsSchema`). */
     screenshots: screenshotsSchema.optional(),
     /** ADMIN-ONLY (specs/API.md §14.14): the app is an admin's — left out of

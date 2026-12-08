@@ -53,6 +53,9 @@ export default defineStep({
         practice: z.object({ done: z.number(), need: z.number(), available: z.number() }).optional(),
         qualify: z.object({ done: z.number(), need: z.number() }).optional(),
         intro: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+        description: z.union([z.string(), z.record(z.string(), z.string())]).optional(),
+        icon: z.string().optional(),
+        thumbnail: z.string().optional(),
         payOn: z.literal("ok").optional(),
         starter: z.literal(true).optional(),
         standing: z.boolean(),
@@ -87,8 +90,22 @@ export default defineStep({
       // never an error and never a wait: sats are the truth.
       call.rate ? Promise.race([call.rate().catch(() => undefined), sleep(RATE_WAIT_MS, undefined, { ref: false })]) : undefined,
     ]);
+    const otherApps = call.appMeta ? [...new Set(me.types.filter((t) => t.app !== call.app).map((t) => t.app))] : [];
+    const metaByApp = new Map(
+      await Promise.all(otherApps.map(async (name) => [name, await call.appMeta!(name).catch(() => undefined)] as const)),
+    );
     // A host's own store may not count what waits: nothing, as far as it says.
-    const types = me.types.map((t) => ({ ...t, standing: t.standing ?? false, waiting: t.waiting ?? 0 }));
+    const types = me.types.map((t) => {
+      const meta = t.app !== call.app ? metaByApp.get(t.app) : undefined;
+      return {
+        ...t,
+        ...(meta?.description ? { description: meta.description } : {}),
+        ...(meta?.icon ? { icon: meta.icon } : {}),
+        ...(meta?.thumbnail ? { thumbnail: meta.thumbnail } : {}),
+        standing: t.standing ?? false,
+        waiting: t.waiting ?? 0,
+      };
+    });
     // A host's own store pays nobody: it says so, as strut's own would.
     return {
       ...me,
