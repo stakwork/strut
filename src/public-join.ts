@@ -39,7 +39,7 @@
  *   year) and reloads the page with `?lang=`, the invite's `#…` kept. The
  *   words are the page's HTML alone; the script holds none, so one hash pins
  *   it in every language.
- * - **An invitation card**: the employer's initial (the server name's), "Invite",
+ * - **An invitation card**: the employer's initial (the server name's),
  *   "‹name› invites you", and on Android a dock pinned to the bottom with
  *   "Open in Peel" (on an iPhone, "Get Peel" and "Open in Peel"); elsewhere the QR code in
  *   the card.
@@ -139,16 +139,16 @@ export const JOIN_SCRIPT = `(function () {
   var copy = function () {
     try { navigator.clipboard.writeText("sphinx.chat://?" + q).catch(function () {}); } catch (e) {}
   };
-  // The visible fallback: a button that copies the same text, with execCommand when the
-  // clipboard API is missing or refuses. Its labels come in data attributes (this script is
-  // the same in every language, its hash is the CSP's).
-  var btn = document.getElementById("copy");
-  if (btn) {
-    var text = "sphinx.chat://?" + q;
-    var label = btn.textContent;
+  // Visible fallbacks: buttons that copy text, with execCommand when the clipboard API
+  // is missing or refuses. Labels come in data attributes (this script is the same in
+  // every language, its hash is the CSP's).
+  var wireCopy = function (btn, text) {
+    if (!btn) return;
+    var labelEl = btn.querySelector ? (btn.querySelector("span") || btn) : btn;
+    var label = labelEl.textContent;
     var done = function () {
-      btn.textContent = btn.getAttribute("data-copied") || label;
-      setTimeout(function () { btn.textContent = label; }, 2000);
+      labelEl.textContent = btn.getAttribute("data-copied") || label;
+      setTimeout(function () { labelEl.textContent = label; }, 2000);
     };
     var old = function () {
       try {
@@ -170,7 +170,9 @@ export const JOIN_SCRIPT = `(function () {
         else old();
       } catch (e) { old(); }
     };
-  }
+  };
+  wireCopy(document.getElementById("copy"), "sphinx.chat://?" + q);
+  wireCopy(document.getElementById("copy-link"), location.href);
   if (/Android/i.test(navigator.userAgent)) {
     var point = function (fallback) {
       var href = "intent://?" + q + "#Intent;scheme=sphinx.chat;package=" + PKG + ";S.browser_fallback_url=" + encodeURIComponent(fallback) + ";end";
@@ -221,20 +223,23 @@ main { max-width: 24rem; min-height: 100vh; margin: 0 auto; padding: 3.5rem 1rem
 .lang a { font: inherit; color: var(--muted); background: none; border: 0; padding: 0.2rem 0.4rem; border-radius: 0.4rem; cursor: pointer; text-decoration: none; }
 .lang a[aria-current="true"] { color: var(--fg); font-weight: 700; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08); text-align: center; padding: 28px 22px 22px; overflow: hidden; }
-.avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; line-height: 64px; }
-.eyebrow { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+.avatar { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #be123c); color: #fff; font-size: 1.7rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 h1 { font-size: 1.6rem; line-height: 1.2; margin: 0.25rem 0; }
 p { margin: 0; }
+a { color: var(--accent); text-underline-offset: 2px; }
 .muted { color: var(--muted); font-size: 0.9rem; }
-#elsewhere { margin-top: 1.25rem; }
-#qr { width: 170px; margin: 0 auto 0.75rem; }
+#qr { width: 170px; margin: 1.25rem auto 0.75rem; }
 #qr svg { width: 100%; height: auto; background: #fff; border-radius: 0.5rem; }
 .perf { border-top: 2px dashed var(--line); margin: 1.25rem -22px 1rem; }
-.meta { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.8rem; color: var(--muted); }
+.meta { font-size: 0.8rem; color: var(--muted); }
+.link-fallback { margin-top: 1.35rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.84rem; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 0.35rem; flex-wrap: wrap; }
+.copy-link { appearance: none; background: none; border: 0; padding: 0.15rem 0.3rem; margin: -0.15rem -0.15rem; border-radius: 6px; font: inherit; font-weight: 500; color: var(--fg); cursor: pointer; display: inline-flex; align-items: center; gap: 0.3rem; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.copy-link:hover { color: var(--accent); text-decoration-color: var(--accent); }
+#elsewhere:not([hidden]) ~ .mobile-only { display: none; }
 #bad { text-align: center; }
 #android, #ios { position: sticky; bottom: 0; margin-top: auto; padding: 2rem 0 1.25rem; text-align: center; background: linear-gradient(to bottom, transparent, var(--bg) 40%); display: flex; flex-direction: column; gap: 0.6rem; }
-.copy { display: block; width: 100%; margin-top: 1rem; padding: 12px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
-.copy + .muted { margin-top: 0.4rem; font-size: 0.8rem; }
+.copy { display: inline-block; padding: 0.45rem 1.1rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 0.875rem; font-weight: 500; cursor: pointer; }
+.copy:hover { border-color: var(--muted); }
 .button { display: block; padding: 17px; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 700; text-decoration: none; }
 [hidden] { display: none !important; }
 `;
@@ -245,13 +250,12 @@ const IOS_TESTFLIGHT_APP = "https://apps.apple.com/app/testflight/id899247664";
 /** The page's words, per language: English the type, so a missing or
  *  misshaped Spanish message fails tsc. Plain text, put in as it is. */
 const en = {
-  invite: "Invite",
   invited: "You're invited",
   invites: (name: string) => `${name} invites you`,
   withThem: "to join their team on Peel.",
   generic: "to join a team on Peel.",
+  desktopHint: "Open this invite on your phone to get started with Peel.",
   from: "From",
-  app: "Peel",
   open: "Open in Peel",
   installs: "No Peel yet? This button downloads it and keeps your invite.",
   getPeel: "Get Peel",
@@ -264,20 +268,21 @@ const en = {
   expired: "Invite link expired",
   expiredHint: "This invite link is no longer valid. Ask whoever sent it for a new one.",
   language: "Language",
+  noCamera: "No camera?",
+  copyLink: "Copy link",
+  copiedLink: "Copied",
   copyInvite: "Copy invite",
-  pasteHint: "Then open Peel and paste it at Join with an invite.",
   copied: "Copied",
 };
 type JoinWords = typeof en;
 /** Neutral Latin American Spanish, `tú` (plans/i18n.md). */
 const es: JoinWords = {
-  invite: "Invitación",
   invited: "Tienes una invitación",
   invites: (name) => `${name} te invita`,
   withThem: "a unirte a su equipo en Peel.",
   generic: "para unirte a un equipo en Peel.",
+  desktopHint: "Abre esta invitación en tu teléfono para comenzar con Peel.",
   from: "De",
-  app: "Peel",
   open: "Abrir en Peel",
   installs: "¿Aún no tienes Peel? Este botón lo descarga y guarda tu invitación.",
   getPeel: "Obtener Peel",
@@ -290,18 +295,19 @@ const es: JoinWords = {
   expired: "Enlace de invitación vencido",
   expiredHint: "Este enlace de invitación ya no es válido. Pídele uno nuevo a quien te lo envió.",
   language: "Idioma",
+  noCamera: "¿Sin cámara?",
+  copyLink: "Copiar enlace",
+  copiedLink: "Copiado",
   copyInvite: "Copiar invitación",
-  pasteHint: "Luego abre Peel y pégala en Unirme con una invitación.",
   copied: "Copiada",
 };
 const zhHans: JoinWords = {
-  invite: "邀请",
   invited: "你收到了一份邀请",
   invites: (name) => `${name} 邀请你`,
   withThem: "加入他们在 Peel 上的团队。",
   generic: "加入 Peel 上的团队。",
+  desktopHint: "请在手机上打开此邀请以开始使用 Peel。",
   from: "来自",
-  app: "Peel",
   open: "在 Peel 中打开",
   installs: "还没有 Peel？点击此按钮下载并保留你的邀请。",
   getPeel: "获取 Peel",
@@ -314,18 +320,19 @@ const zhHans: JoinWords = {
   expired: "邀请链接已过期",
   expiredHint: "此邀请链接已失效。请向发送者索要新链接。",
   language: "语言",
+  noCamera: "没有相机？",
+  copyLink: "复制链接",
+  copiedLink: "已复制",
   copyInvite: "复制邀请",
-  pasteHint: "然后打开 Peel，在“使用邀请加入”处粘贴。",
   copied: "已复制",
 };
 const zhHant: JoinWords = {
-  invite: "邀請",
   invited: "你收到了一份邀請",
   invites: (name) => `${name} 邀請你`,
   withThem: "加入他們在 Peel 上的團隊。",
   generic: "加入 Peel 上的團隊。",
+  desktopHint: "請在手機上開啟此邀請以開始使用 Peel。",
   from: "來自",
-  app: "Peel",
   open: "在 Peel 中開啟",
   installs: "還沒有 Peel？點擊此按鈕下載並保留你的邀請。",
   getPeel: "取得 Peel",
@@ -338,8 +345,10 @@ const zhHant: JoinWords = {
   expired: "邀請連結已過期",
   expiredHint: "此邀請連結已失效。請向發送者索取新連結。",
   language: "語言",
+  noCamera: "沒有相機？",
+  copyLink: "複製連結",
+  copiedLink: "已複製",
   copyInvite: "複製邀請",
-  pasteHint: "然後開啟 Peel，在「使用邀請加入」處貼上。",
   copied: "已複製",
 };
 const JOIN_WORDS = { en, es, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<JoinLang, JoinWords>;
@@ -358,6 +367,11 @@ export function joinLang(lang?: string | null, acceptLanguage?: string | null, c
 
 const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** Crisp envelope icon for the neutral avatar (consistent sizing across fonts/OSes). */
+const ENVELOPE_SVG = `<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>`;
+/** Subtle copy icon for the desktop link fallback. */
+const COPY_ICON_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
+
 /** The page for a server with a name (its brand's, src/brand.ts): "Acme
  *  invites you", HTML-escaped, in its title and heading; without one,
  *  "You're invited". In `lang`'s words, its three faces hidden until the
@@ -366,7 +380,7 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
   const w = JOIN_WORDS[lang];
   const n = name?.trim();
   const heading = n ? w.invites(escape(n)) : w.invited;
-  const initial = n ? escape([...n][0]!.toUpperCase()) : "✉";
+  const initial = n ? escape([...n][0]!.toUpperCase()) : ENVELOPE_SVG;
   const options = JOIN_LANGS.map((l) => `<option value="${l}"${l === lang ? " selected" : ""}>${JOIN_LANG_LABELS[l]}</option>`).join("");
   return `<!doctype html>
 <html lang="${lang}">
@@ -382,17 +396,18 @@ export function joinPage(name?: string, lang: JoinLang = "en"): string {
 <main>
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
-<div class="eyebrow">${w.invite}</div>
 <h1>${heading}</h1>
-<p class="muted">${n ? w.withThem : w.generic}</p>
 <div id="elsewhere" hidden>
+<p class="muted">${w.desktopHint}</p>
 <div id="qr" role="img" aria-label="${w.qr}"></div>
 <p><b>${w.scan}</b></p>
+<div class="link-fallback"><span>${w.noCamera}</span><button type="button" id="copy-link" class="copy-link" data-copied="${w.copiedLink}">${COPY_ICON_SVG}<span>${w.copyLink}</span></button></div>
 </div>
+<div class="mobile-only">
+<p class="muted">${n ? w.withThem : w.generic}</p>
 <div class="perf"></div>
-<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>
 <button type="button" id="copy" class="copy" data-copied="${w.copied}">${w.copyInvite}</button>
-<p class="muted">${w.pasteHint}</p>
+</div>
 </div>
 <p id="bad" hidden>${w.bad}</p>
 <div id="android" hidden>
@@ -420,7 +435,7 @@ export const JOIN_PAGE = joinPage();
 export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
   const w = JOIN_WORDS[lang];
   const n = name?.trim();
-  const initial = n ? escape([...n][0]!.toUpperCase()) : "✉";
+  const initial = n ? escape([...n][0]!.toUpperCase()) : ENVELOPE_SVG;
   const link = (l: JoinLang, label: string) =>
     `<a href="?lang=${l}"${l === lang ? ' aria-current="true"' : ""}>${label}</a>`;
   return `<!doctype html>
@@ -437,11 +452,8 @@ export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
 <main>
 <div id="card" class="card">
 <div class="avatar" aria-hidden="true">${initial}</div>
-<div class="eyebrow">${w.invite}</div>
 <h1>${w.expired}</h1>
-<p class="muted">${w.expiredHint}</p>
-<div class="perf"></div>
-<div class="meta"><span>${n ? `${w.from} <b>${escape(n)}</b>` : ""}</span><span>${w.app}</span></div>
+<p class="muted">${w.expiredHint}</p>${n ? `\n<div class="perf"></div>\n<div class="meta">${w.from} <b>${escape(n)}</b></div>` : ""}
 </div>
 </main>
 </body>
