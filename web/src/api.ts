@@ -2828,6 +2828,10 @@ export interface InstalledPackage {
   digest?: string;
   source?: { ref: string };
   secrets?: string[];
+  /** What it requires that this server lacks: secrets with no value,
+   *  binaries not on PATH, runtimes. `binaries` and `runtimes` are absent
+   *  when the cache no longer holds its strut.yaml. */
+  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[] };
   /** A person's install, or the distro's (a subscription). */
   door?: "install" | "distro" | "repo";
   items: Array<{
