@@ -17,7 +17,7 @@
  * or key. `STRUT_INDEX_PINGS=0` turns the pings off.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { BOX_ID, type InstallPing } from "./index-installs.js";
 import type { PackageIndexes } from "./indexes.js";
@@ -38,13 +38,17 @@ export async function boxIdOf(file: string): Promise<string> {
   }
   const id = randomBytes(16).toString("hex");
   await mkdir(dirname(file), { recursive: true });
+  const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(tmp, `${id}\n`, { mode: 0o600 });
   try {
-    await writeFile(file, `${id}\n`, { flag: "wx", mode: 0o600 });
+    await link(tmp, file);
     return id;
   } catch (err: any) {
-    // Another call made it first: that one is the box's.
+    // Another call linked it first: that one is already complete on disk.
     if (err?.code === "EEXIST") return (await readFile(file, "utf8")).trim();
     throw err;
+  } finally {
+    await unlink(tmp).catch(() => undefined);
   }
 }
 
