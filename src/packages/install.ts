@@ -49,8 +49,8 @@
  * version that was active, and deleting a new one.
  */
 import { randomBytes } from "node:crypto";
-import { access, constants, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { delimiter, dirname, join } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { AppsCapability } from "../apps/apps.js";
 import { buildApp, type BuildDeps as AppBuildDeps } from "../apps/build.js";
 import { copyAppDir, FIRST_PARTY_PREFIX, isFirstPartyName } from "../apps/files.js";
@@ -84,8 +84,10 @@ import {
   conceptPrefix,
   hasValue,
   holdsItsOwn,
+  lackedTools,
   listInstalledPackages,
   packageConcepts,
+  pathLookup,
   type InstalledDeps,
   type InstalledItem,
   type InstalledPackage,
@@ -1310,25 +1312,15 @@ async function missingFor(deps: PackageDeps, members: Member[], actor: string | 
   const binaries = new Set<string>();
   const runtimes = new Set<string>();
   const view = actor && deps.secrets?.forPrincipal ? deps.secrets.forPrincipal(actor) : deps.secrets;
+  const has = pathLookup(deps.path);
   for (const m of members) {
     const req = m.info.manifest.requires ?? {};
     for (const name of req.secrets ?? []) if (!hasValue(await view?.get(name).catch(() => undefined))) secrets.add(name);
-    for (const bin of req.binaries ?? []) if (!(await onPath(bin, deps.path))) binaries.add(bin);
-    for (const r of req.runtimes ?? []) runtimes.add(r.name);
+    const lacked = await lackedTools(req, has);
+    for (const bin of lacked.binaries) binaries.add(bin);
+    for (const r of lacked.runtimes) runtimes.add(r);
   }
   return { secrets: [...secrets].sort(), binaries: [...binaries].sort(), runtimes: [...runtimes].sort() };
-}
-
-async function onPath(bin: string, path: string | undefined): Promise<boolean> {
-  for (const dir of (path ?? "").split(delimiter).filter(Boolean)) {
-    try {
-      await access(join(dir, bin), constants.X_OK);
-      return true;
-    } catch {
-      // not in this one
-    }
-  }
-  return false;
 }
 
 export interface UninstallResult {

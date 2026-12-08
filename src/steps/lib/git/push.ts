@@ -4,7 +4,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { ShellCapability, StrutCapabilities } from "../../../capabilities.js";
 import { SANDBOX_CACHE_DIR, jobRoot } from "../../../jobs.js";
-import { cancelSignal, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
+import { AUTH_FAIL_RE, cancelSignal, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
 
 const EXAMPLE = `- id: push
   type: git/push
@@ -18,8 +18,6 @@ interface GithubUser {
   login: string;
   id: number;
 }
-
-const AUTH_FAIL_RE = /\b(401|403)\b|authentication failed|permission .*denied|could not read username|invalid username or (password|token)|not permitted/i;
 
 /** `dir`, its symlinks resolved; undefined when it is not there. */
 const real = (dir: string): Promise<string | undefined> => realpath(dir).catch(() => undefined);

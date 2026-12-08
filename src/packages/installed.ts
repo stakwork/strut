@@ -12,9 +12,9 @@
  * file it came from, read from the package's directory in the cache
  * (`<dataDir>/packages/sha256-…/`, kept since the install).
  */
-import { readdir, readFile } from "node:fs/promises";
+import { access, constants, readdir, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { GraphBackend } from "../graph/backend.js";
 import type { GitHost } from "../git-hosts.js";
 import { conceptEdited, declaredAttributes, parseConceptFile } from "../concept-seed.js";
@@ -81,14 +81,18 @@ export interface InstalledPackage {
    *  it. Absent when it has none, and once the package no longer holds
    *  its own (`holdsItsOwn`: uninstalled, a fork kept). */
   calls?: { kind: string; app: string };
-  /** `GET /packages`'s (`withMissingSecrets`): the secrets it requires
-   *  (`secrets` less `optional`) that the deployment has no value for, read
-   *  as an install's `missing` and a subscription's gate read them — the
-   *  deployment's store, then strut's environment. What a host offers an
-   *  admin to set; a value strut takes from its environment is never asked
-   *  for. Absent when strut keeps no secrets capability, and for a package
-   *  that reads none (`secrets` absent). */
-  missing?: { secrets: string[] };
+  /** `GET /packages`'s (`withMissing`): what it requires that this server
+   *  lacks, read as an install's `missing` reads it. `secrets`: the
+   *  required ones (`secrets` less `optional`) the deployment has no value
+   *  for — its store, then strut's environment, as a subscription's gate
+   *  reads them too; what a host offers an admin to set, never one strut
+   *  takes from its environment. `binaries`: `requires.binaries` not on the
+   *  server's PATH; `runtimes`: every one of `requires.runtimes`, since none
+   *  can be configured yet. Each of those two a sorted list, empty when
+   *  nothing is missing, and absent when the cache no longer holds the
+   *  package's `strut.yaml`. `missing` is absent when strut keeps no secrets
+   *  capability, and for a package that reads none (`secrets` absent). */
+  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[] };
   /** Which door wrote it: a person's install, or the distro, whose package
    *  only the distro updates or removes (plans/marketplace.md §12). Absent
    *  for a package of Concepts alone, which records no door. */
@@ -156,16 +160,96 @@ function installedVersion(versions: Record<string, VersionRecord>, active: strin
  *  unset setting as `""` (`PODS_URL: ${PODS_URL:-}`), which is no value. */
 export const hasValue = (v: string | undefined): v is string => v !== undefined && v !== "";
 
-/** Each package with its `missing`: the secrets it requires that `get`
- *  (the deployment's secrets capability: its store, then strut's
- *  environment) has no value for. Unchanged without a `get`. */
-export async function withMissingSecrets(packages: InstalledPackage[], get: ((name: string) => Promise<string | undefined>) | undefined): Promise<InstalledPackage[]> {
+/** Is `bin` an executable in one of `path`'s directories? */
+export async function onPath(bin: string, path: string | undefined): Promise<boolean> {
+  for (const dir of (path ?? "").split(delimiter).filter(Boolean)) {
+    try {
+      await access(join(dir, bin), constants.X_OK);
+      return true;
+    } catch {
+      // not in this one
+    }
+  }
+  return false;
+}
+
+/** `requires.binaries` and `requires.runtimes` this server lacks, each
+ *  sorted: a binary `has` does not find, and every runtime, since none can
+ *  be configured yet (§11.1). An install's `missing` and `GET /packages`
+ *  both read them here. */
+export async function lackedTools(
+  requires: { binaries?: readonly string[]; runtimes?: ReadonlyArray<{ name: string }> } | undefined,
+  has: (bin: string) => Promise<boolean>,
+): Promise<{ binaries: string[]; runtimes: string[] }> {
+  const binaries: string[] = [];
+  for (const bin of requires?.binaries ?? []) if (!(await has(bin))) binaries.push(bin);
+  return { binaries: binaries.sort(), runtimes: (requires?.runtimes ?? []).map((r) => r.name).sort() };
+}
+
+/** `onPath` over PATH as the server's children see it, asked once per
+ *  binary however many packages require it. */
+export function pathLookup(path: string | undefined): (bin: string) => Promise<boolean> {
+  const seen = new Map<string, Promise<boolean>>();
+  return (bin) => {
+    let found = seen.get(bin);
+    if (!found) seen.set(bin, (found = onPath(bin, path)));
+    return found;
+  };
+}
+
+type ToolsRequired = { binaries: string[]; runtimes: Array<{ name: string }> };
+/** By the `strut.yaml`'s path: a digest's directory never changes. */
+const toolsRead = new Map<string, ToolsRequired>();
+
+/** `requires.binaries` and `requires.runtimes` off the package's
+ *  `strut.yaml` in the cache: that file alone, never the tree's hash, read
+ *  once per digest, as `GET /packages` asks for every package on every
+ *  call. Undefined when the cache does not hold it. */
+async function toolsRequired(cache: PackageCache, digest: string): Promise<ToolsRequired | undefined> {
+  if (!PACKAGE_DIGEST.test(digest)) return undefined;
+  const file = join(cache.dirOf(digest), MANIFEST_FILE);
+  const known = toolsRead.get(file);
+  if (known) return known;
+  const text = await readText(file);
+  if (text === undefined) return undefined;
+  let requires: { binaries?: unknown; runtimes?: unknown } | undefined;
+  try {
+    requires = (loadYaml(text) as { requires?: typeof requires } | undefined)?.requires;
+  } catch {
+    return undefined;
+  }
+  // What an install checked (format.ts): binaries a list of names, runtimes of { name }.
+  const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  const isName = (v: unknown): v is string => typeof v === "string";
+  const tools = {
+    binaries: list(requires?.binaries).filter(isName),
+    runtimes: list(requires?.runtimes).map((r) => (r as { name?: unknown } | null)?.name).filter(isName).map((name) => ({ name })),
+  };
+  toolsRead.set(file, tools);
+  return tools;
+}
+
+export interface MissingDeps {
+  /** The deployment's secrets capability: its store, then strut's environment. */
+  get: ((name: string) => Promise<string | undefined>) | undefined;
+  /** Where each package's `strut.yaml` is read. */
+  cache: PackageCache;
+  /** PATH as the server's children see it. */
+  path: string | undefined;
+}
+
+/** Each package with its `missing` (`InstalledPackage.missing`): the
+ *  secrets it requires that `get` has no value for, and the binaries and
+ *  runtimes it requires that this server lacks. Unchanged without a `get`. */
+export async function withMissing(packages: InstalledPackage[], deps: MissingDeps): Promise<InstalledPackage[]> {
+  const { get } = deps;
   if (!get) return packages;
   const known = new Map<string, boolean>();
   const set = async (name: string) => {
     if (!known.has(name)) known.set(name, hasValue(await get(name).catch(() => undefined)));
     return known.get(name)!;
   };
+  const has = pathLookup(deps.path);
   const out: InstalledPackage[] = [];
   for (const p of packages) {
     // A package of Concepts alone reads no secret: nothing to report.
@@ -174,9 +258,10 @@ export async function withMissingSecrets(packages: InstalledPackage[], get: ((na
       continue;
     }
     const required = p.secrets.filter((s) => !p.optional?.includes(s));
-    const missing: string[] = [];
-    for (const name of required) if (!(await set(name))) missing.push(name);
-    out.push({ ...p, missing: { secrets: missing } });
+    const secrets: string[] = [];
+    for (const name of required) if (!(await set(name))) secrets.push(name);
+    const tools = p.digest ? await toolsRequired(deps.cache, p.digest) : undefined;
+    out.push({ ...p, missing: { secrets, ...(tools ? await lackedTools(tools, has) : {}) } });
   }
   return out;
 }

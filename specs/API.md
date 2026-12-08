@@ -4390,7 +4390,10 @@ has `aheadCount` 0.
   "package": "acme/linear", "version": "1.4.0", "digest": "sha256:…",
   "source": { "ref": "file:/srv/packages/acme-linear" }, "secrets": ["LINEAR_API_KEY", "NOTION_KEY"],  // what its steps may read: requires.secrets and requires.optional
   // "optional": ["NOTION_KEY"],      // requires.optional: read when set, never asked for (absent when none, and on a release installed before 2026-11-21)
-  "missing": { "secrets": [] },       // the required ones (secrets less optional) the deployment has no value for: its store, then strut's environment, an empty value counting as none — read as the gate and an install's `missing` read them; what a host offers an admin to set (absent for a package that reads no secret)
+  "missing": { "secrets": [], "binaries": ["stakgraph"], "runtimes": [] },  // what it requires that this server lacks, as an install's `missing` reads it (absent for a package that reads no secret)
+                                      // secrets: the required ones (secrets less optional) the deployment has no value for: its store, then strut's environment, an empty value counting as none — read as the gate reads them too; what a host offers an admin to set
+                                      // binaries: requires.binaries not an executable on the server's PATH, checked on every call; runtimes: every one of requires.runtimes (none can be configured yet)
+                                      // binaries and runtimes: sorted, [] when nothing is missing; absent when the cache no longer holds the package's strut.yaml (not reported)
   // "provides": { "secrets": ["LINEAR_API_KEY"] },  // its strut.yaml's provides, when it has one (`git` too)
   // "git": true,                     // requires.git: its steps read the run's token for a repository's host
   // "calls": { "kind": "Call Canvas", "app": "stadeum/canvas/canvas" },  // its strut.yaml's calls, the app by its full name: what a group call records onto (absent when it has none, and once only forks of the package are left)
