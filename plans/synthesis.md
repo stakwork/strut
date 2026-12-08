@@ -9,7 +9,8 @@ at the canvas, and is the canvas package's too. On 2026-12-08 the owner
 kept Recent Jobs to the person's own jobs (decision 2), item 1 was built
 that day (stakwork/strut#1136), and item 5 became a call's action items,
 handed to Jamie from the Calls tab (decision 7), built the same day
-(stakwork/strut-canvas#5).
+(stakwork/strut-canvas#5). Item 3 was built that day too
+(stakwork/strut#1136).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -157,6 +158,19 @@ Where: `src/packages/format.ts` (the entry), `src/packages/on.ts` (an
 event's match beside `matches`), `src/createStrut.ts` (fired from the
 run-end path `wakeOnEnd` sits on), `docs/packages.md`,
 `plans/package-seams.md` ("`event:` entries are not built").
+
+*Built (2026-12-08):* as above. Where the plan was silent:
+
+- **The mark** names the event and the job: `onWrite: { package, event:
+  "job.ended", job, by, depth }`. `OnWriteMark` is that or a write's.
+- **The end is read only when an entry matches**, once, and shared with
+  the wake. Each deliverable keeps its `url` and `summary` for the event
+  (`artifactsOf`); the wake's prompt still names titles and kinds only.
+  A summary is cut at 1,000 characters.
+- **A dead job run** that boot's scan finalizes tells the entries too: the
+  scan runs after they are read.
+- **The trial guard** is the one a detached run already has (a trial's end
+  reaches nobody); a dead run's `run.start` says it was a trial.
 
 ## 4. The canvas keeps itself in step (canvas)
 
@@ -336,11 +350,11 @@ no new type, no `next` workflow, no question marked as a next step.
    one. `plans/recent-work.md` §5.
 2. **canvas:** the `Recent Initiatives` page and `stadeum/canvas/recent`,
    with a case in `package.test.ts`.
-3. **strut:** `event: job.ended` in the manifest, `on.ts` and createStrut.
-   Tests: it starts the entry as the job's person with that input; nothing
-   without a person, in a trial, on a branch, or for the package's own
-   mark; an unknown event is refused. `docs/packages.md`,
-   `plans/package-seams.md`.
+3. **strut (built 2026-12-08):** `event: job.ended` in the manifest,
+   `on.ts` and createStrut. Tests: it starts the entry as the job's
+   person with that input; nothing without a person, on a branch, for the
+   package's own mark, or past the chain's end; an unknown event is
+   refused. `docs/packages.md`, `plans/package-seams.md`, `specs/API.md`.
 4. **canvas:** `_similar.ts`, `write`'s `similar`, the `Canvas Upkeep`
    page and `tidy`; then `link`, once item 3 is on strut's `stable`. The
    code steps tested directly in `package.test.ts`, the judge with a

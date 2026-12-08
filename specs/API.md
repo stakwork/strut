@@ -4546,7 +4546,7 @@ on:
 `readPackage` refuses (`bad_package: strut.yaml: on[i]…`) a workflow the
 package does not carry, an entry with no op or two, a type that is not one
 (`graph/<Type>.yaml`'s grammar), the same entry twice, and a key it does not
-know (`event:` is not built); a bundle has none. Strut reads them at boot and
+know, and an event that is not `job.ended`; a bundle has none. Strut reads them at boot and
 after every package write, from the packages that still hold their own
 items, so an uninstall drops them.
 
@@ -4571,6 +4571,17 @@ across packages stops at three runs (a warning in the server's log). A
 failure shows on the run, and nothing retries. The store's detail says each
 on its workflow (`PackageDetail.workflows[].on`: `"when a Workspace is
 created, as the person whose run did it"`).
+
+An entry may name an event instead: `{ event: job.ended, workflow: link }`,
+a job turn's end (a run of `job` or `builder` under a job, whatever its
+status). Each match is launched detached as the job run's person (its
+actor, else its principal), with input `{ event: "job.ended", job, run,
+workflow, status, title?, text?, artifacts: [{ title, kind?, url?,
+summary? }] }` (`text` the job's reply, cut as the wake cuts it), and its
+`run.start` carries `onWrite: { package, event: "job.ended", job, by,
+depth }`. The guards are the same; a job run on a Concept branch or in a
+trial fires nothing, and a job's end on another strut fires nothing here.
+The detail says it as `"when a job's turn ends, as the job's person"`.
 
 A scheduled run of a package's workflow acts as the workflow's OWNER —
 whoever installed the package through a person's door — and reads secrets

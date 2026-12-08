@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AnyStepDef, Flow, McpServer, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
+import type { AnyStepDef, Flow, McpServer, OnNodeMark, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
 import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
@@ -128,7 +128,7 @@ import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, t
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
-import { installedTriggers, matches, ON_CHAIN_MAX, type InstalledTrigger } from "./packages/on.js";
+import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, type EventBy, type InstalledTrigger } from "./packages/on.js";
 import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
@@ -1441,6 +1441,12 @@ export async function createStrut<TServices = unknown>(
     }
     return undefined;
   };
+  /** A job turn's end, told to the packages' `on: { event: job.ended }`
+   *  entries (src/packages/on.ts, plans/synthesis.md §3) by `wakeOnEnd`:
+   *  set once the entries are read, below — before boot's scan finalizes
+   *  the runs a dead process left. `end` reads the end once, shared with
+   *  the wake. Never throws. */
+  let onJobEnded: ((end: () => Promise<WakeEnd>, by: EventBy & { job: string }) => void) | undefined;
   /** The runs that never spend credit this strut BOUGHT (plans/paid-runs.md
    *  §10, decision 16 — no ask is for this strut's own agents): a stranger's
    *  public run, a run a peer launched with no person's credential, and a
@@ -4314,6 +4320,9 @@ export async function createStrut<TServices = unknown>(
       ...(start?.actor ? { actor: start.actor } : {}),
       ...(start?.principal ? { principal: start.principal } : {}),
       ...(typeof session === "string" ? { session } : {}),
+      ...(start?.branch ? { branch: start.branch } : {}),
+      ...(start?.trial ? { trial: true } : {}),
+      ...(start?.onWrite ? { onWrite: start.onWrite } : {}),
     }));
     if (url) postRunCallback(url, name, res, Date.now() - durationMs, start?.job, start?.startedBy, wake);
     if (start?.origin === "public") await endPublicRun(name, runId);
@@ -9991,6 +10000,7 @@ export async function createStrut<TServices = unknown>(
         // What strut does about the end — a job turn's wake, decided before
         // its run.end goes out, which says so; a wake turn's end — then the
         // host hears it.
+        const onWrite = onWriteMarkOf(controller);
         const wake = await wakeOnEnd(flow.name, res, {
           ...(body.job ? { job: body.job } : {}),
           ...(extra?.startedBy ? { startedBy: extra.startedBy } : {}),
@@ -10000,6 +10010,8 @@ export async function createStrut<TServices = unknown>(
           ...(principal ? { principal } : {}),
           ...(extra?.wake ? { mark: extra.wake } : {}),
           ...(session ? { session } : {}),
+          ...(body.branch ? { branch: body.branch } : {}),
+          ...(onWrite ? { onWrite } : {}),
         });
         if (callback) postRunCallback(callback.url, flow.name, res, launchedAt, body.job, extra?.startedBy, wake);
       })
@@ -10110,12 +10122,27 @@ export async function createStrut<TServices = unknown>(
    *  wakes the conversation it names — `startedBy.session`, else the
    *  launch's `conversation` — and its run.end carries the outcome; a wake
    *  turn's end lets the next one go, and its run.end carries its mark.
-   *  Anything else: nothing, no `wake` field. Never throws: a failure is
-   *  `none`, logged. */
+   *  A job turn's end is also told to the packages' `on: job.ended`
+   *  entries, as the job run's person, unless the run is on a Concept
+   *  branch or a trial (`onWrite`: the run's own `on:` mark, for their
+   *  guards); the end is read once for both. Anything else: nothing, no
+   *  `wake` field. Never throws: a failure is `none`, logged. */
   async function wakeOnEnd(
     workflow: string,
     res: RunResult,
-    info: { job?: string; startedBy?: StartedBy; conversation?: string; asked?: boolean; actor?: string; principal?: string; mark?: WakeMark; session?: string },
+    info: {
+      job?: string;
+      startedBy?: StartedBy;
+      conversation?: string;
+      asked?: boolean;
+      actor?: string;
+      principal?: string;
+      mark?: WakeMark;
+      session?: string;
+      branch?: string;
+      trial?: boolean;
+      onWrite?: OnWriteMark;
+    },
   ): Promise<WakeOutcome | WakeMark | undefined> {
     try {
       if (info.mark) {
@@ -10123,9 +10150,15 @@ export async function createStrut<TServices = unknown>(
         return info.mark;
       }
       if (!(JOB_WORKFLOWS as readonly string[]).includes(workflow)) return undefined;
+      const job = info.job;
+      if (!job) return "none";
+      let read: Promise<WakeEnd> | undefined;
+      const endOf = () => (read ??= wakeEndOf(workflow, res, { ...info, job }));
+      const person = info.actor ?? info.principal;
+      if (!info.branch && !info.trial) onJobEnded?.(endOf, { runId: res.runId, job, ...(person ? { actor: person } : {}), ...(info.onWrite ? { mark: info.onWrite } : {}) });
       const session = info.startedBy?.session ?? info.conversation;
-      if (!session || !info.job || !wakes.enabled) return "none";
-      return await wakes.jobEnded(session, await wakeEndOf(workflow, res, { ...info, job: info.job }));
+      if (!session || !wakes.enabled) return "none";
+      return await wakes.jobEnded(session, await endOf());
     } catch (err) {
       console.error(`[wake] run ${res.runId} of ${workflow}:`, err);
       return info.mark ?? "none";
@@ -10965,7 +10998,7 @@ export async function createStrut<TServices = unknown>(
     }
   };
   await syncOn();
-  const launchOn = async (t: InstalledTrigger, mark: OnWriteMark, actor: string, job: string | undefined, node: NodeValues | undefined): Promise<void> => {
+  const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, actor: string, job: string | undefined, node: NodeValues | undefined): Promise<void> => {
     const what = `${mark.op} ${mark.type} ${mark.ref_id}`;
     try {
       await assertWorkflowEnabled(workspace, t.workflow);
@@ -10977,6 +11010,35 @@ export async function createStrut<TServices = unknown>(
       console.log(`[on] ${what} (by ${mark.by}) started ${t.workflow} run ${runId}`);
     } catch (err) {
       console.warn(`[on] ${what} (by ${mark.by}) did not start ${t.workflow}:`, err instanceof Error ? err.message : err);
+    }
+  };
+  // A JOB TURN'S END (plans/synthesis.md §3): `wakeOnEnd` tells it here;
+  // each `on: { event: job.ended }` entry it matches is launched detached,
+  // as the job run's person, with the end as the wake read it
+  // (`jobEndedInput`). The end is read only when an entry matches.
+  onJobEnded = (endOf, by) => {
+    try {
+      if (!packageTriggers.length) return;
+      const { launches, stopped } = eventMatches(packageTriggers, "job.ended", by.job, by);
+      for (const t of stopped) {
+        console.warn(`[on] run ${by.runId}: job ${by.job}'s end would start ${t.workflow}, but its chain of on: runs holds ${ON_CHAIN_MAX} already — nothing started`);
+      }
+      if (!launches.length) return;
+      void (async () => {
+        const input = jobEndedInput({ ...(await endOf()), job: by.job });
+        for (const { trigger, mark } of launches) {
+          try {
+            await assertWorkflowEnabled(workspace, trigger.workflow);
+            const flow = await workspace.getWorkflow(trigger.workflow);
+            const runId = launchDetached(flow, { input }, { actor: by.actor!, onWrite: mark });
+            console.log(`[on] job.ended ${by.job} (run ${by.runId}) started ${trigger.workflow} run ${runId}`);
+          } catch (err) {
+            console.warn(`[on] job.ended ${by.job} (run ${by.runId}) did not start ${trigger.workflow}:`, err instanceof Error ? err.message : err);
+          }
+        }
+      })().catch((err) => console.warn(`[on] job.ended ${by.job} (run ${by.runId}): its end was not read —`, err instanceof Error ? err.message : err));
+    } catch (err) {
+      console.warn(`[on] job.ended ${by.job} (run ${by.runId}):`, err instanceof Error ? err.message : err);
     }
   };
   const onWrites: OnWrites = {

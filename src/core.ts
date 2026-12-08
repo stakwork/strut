@@ -217,19 +217,33 @@ export interface RunTrial {
 
 /**
  * A run that `on:` started (plans/package-seams.md §2, src/packages/on.ts):
- * the package whose entry it is, the write that fired it — what happened to
- * which node of which type, and the run (or `proposal:<id>`) that wrote —
- * and how many `on:` runs its chain holds with this one. Set by strut's
- * dispatch alone, recorded on `run.start`, read back by a resume; its own
- * graph writes fire no entry of its package, and none past the chain's end.
+ * the package whose entry it is, what fired it, the run that did (or
+ * `proposal:<id>`), and how many `on:` runs its chain holds with this one.
+ * What fired it is a write — what happened to which node of which type — or
+ * an event: a job turn's end (`job.ended`, plans/synthesis.md §3), naming
+ * the job. Set by strut's dispatch alone, recorded on `run.start`, read
+ * back by a resume; what the run does fires no entry of its package, and
+ * none past the chain's end.
  */
-export interface OnWriteMark {
+export type OnWriteMark = OnNodeMark | OnEventMark;
+
+interface OnMarkBase {
   package: string;
+  by: string;
+  depth: number;
+}
+
+/** `on:` started the run for a node's write. */
+export interface OnNodeMark extends OnMarkBase {
   op: "created" | "updated" | "deleted";
   type: string;
   ref_id: string;
-  by: string;
-  depth: number;
+}
+
+/** `on:` started the run for an event: a job turn's end. */
+export interface OnEventMark extends OnMarkBase {
+  event: "job.ended";
+  job: string;
 }
 
 /** What a step answers in a trial instead of doing what would leave it. */
