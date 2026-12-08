@@ -32,6 +32,7 @@ import {
   serializeNode,
   splitSchema,
   titleMatchMultiplier,
+  untypedOut,
   type GraphReader,
   type Hit,
   type SearchResult,
@@ -66,6 +67,25 @@ const hit = (ref_id: string, raw_score: number, extra: Record<string, unknown> =
 });
 
 describe("search helpers (pure)", () => {
+  it("untypedOut: the types an untyped search leaves out, their own setting or their nearest ancestor's", () => {
+    const rows = [
+      { type: "Thing" },
+      { type: "*" },
+      { type: "Note", parent: "Thing", domain: "entity" },
+      { type: "Snippet", parent: "Thing", domain: "Code", untyped_search: false },
+      { type: "SubSnippet", parent: "Snippet", domain: "code" },
+      { type: "LoudSnippet", parent: "Snippet", domain: "loud", untyped_search: true },
+    ];
+    assert.equal(untypedOut(rows.filter((r) => r.type !== "Snippet" && r.type !== "SubSnippet")), null, "no type is left out: search as it always did");
+    assert.deepEqual(untypedOut(rows), { types: ["SubSnippet", "Snippet"].sort(), closed: ["code"], mixed: [], undomained: false });
+    // A domain that mixes them: read, and they are dropped after the read.
+    const mixed = untypedOut([...rows, { type: "Fragment", domain: "entity", untyped_search: false }])!;
+    assert.deepEqual([mixed.closed, mixed.mixed], [["code"], ["entity"]]);
+    // A type that stays with no domain is only in the global indexes.
+    assert.equal(untypedOut([...rows, { type: "Loose" }])!.undomained, true);
+    assert.equal(untypedOut([...rows, { type: "LooseQuiet", untyped_search: false }])!.undomained, false);
+  });
+
   it("escapes Lucene specials and builds required-term queries", () => {
     assert.equal(escapeLucene("a+b:c"), "a\\+b\\:c");
     assert.equal(buildFulltextQuery("DomainSrchEpisode_74aced4f"), "DomainSrchEpisode_74aced4f");
@@ -1097,11 +1117,131 @@ for (const tb of testBackends()) {
       assert.deepEqual((await b.reader.search({ q: "titanium", types: ["Widget"] })).nodes, [], "the type filter holds");
     });
 
-    it("keeps no keyword index per domain on Neo4j: the search-text index serves every type", { skip: tb.kind === "neo4j" ? false : "Neo4j's indexes" }, async () => {
+    it("keeps no attribute index per domain on Neo4j: the search-text index serves every type, and each domain has the same text", { skip: tb.kind === "neo4j" ? false : "Neo4j's indexes" }, async () => {
       if (b.kind !== "neo4j") return;
       const names = (await b.bolt.run(`SHOW INDEXES YIELD name RETURN name`)).map((r) => String(r["name"]));
       assert.ok(names.includes("strut_search_text_index"));
       assert.ok(!names.includes("domain_entity_attribute_index_v2"));
+      // What an untyped search reads around a type that says `untyped_search: false`.
+      for (const d of ["entity", "strut"]) assert.ok(names.includes(`domain_${d}_search_text_index`), d);
     });
   });
+}
+
+/**
+ * A type that says `untyped_search: false` (an index of code: thousands of
+ * nodes whose names are every word) is left out of a search that names no
+ * type and no domain, and found by one that names it or its domain. Its
+ * nodes are out of what the untyped search READS: on Neo4j it reads each
+ * other domain's index instead of the global ones, on a Ladybug file its
+ * vector half reads a projected graph without them.
+ */
+for (const tb of testBackends()) {
+  describe(`untyped_search: false (${tb.name})`, { skip: tb.skip }, () => {
+    let b: GraphBackend;
+    let snippet: string;
+    let sub: string;
+    let note: string;
+    before(async () => {
+      b = await tb.open({ embedder: bow });
+      await tb.wipe(b);
+      if (b.kind === "neo4j") await seedStrutDomain(b);
+      await createNodeSchema(b, b.schemas, { type: "Snippet", attributes: {}, domain: "snips", untyped_search: false });
+      await createNodeSchema(b, b.schemas, { type: "SubSnippet", parent: "Snippet", attributes: {}, domain: "subsnips" });
+      await createNodeSchema(b, b.schemas, { type: "Note", attributes: {} });
+      [snippet, sub, note] = (
+        await b.nodes.writeMany([
+          { type: "Snippet", data: { name: "zebra quartz lantern" } },
+          { type: "SubSnippet", data: { name: "zebra quartz kettle" } },
+          { type: "Note", data: { name: "zebra quartz notebook" } },
+        ])
+      ).map((r) => r.ref_id) as [string, string, string];
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+    });
+    after(async () => {
+      await tb.close(b);
+    });
+    const found = async (q: string, p: Record<string, unknown> = {}) => (await b.reader.search({ q, ...p })).nodes.map((n) => n.ref_id);
+
+    it("an untyped search finds only the type without it; a search by type or domain finds the one with it", async () => {
+      assert.deepEqual(await found("zebra quartz notebook", { limit: 1 }), [note]);
+      // The best hit for these is left out, and the search still fills its page.
+      assert.deepEqual(await found("zebra quartz lantern", { limit: 1 }), [note]);
+      assert.deepEqual(await found("zebra quartz kettle", { limit: 1 }), [note], "a subtype inherits it");
+      assert.ok(!(await found("zebra quartz")).some((r) => r === snippet || r === sub));
+      for (const p of [{ types: ["Snippet"] }, { domains: ["snips"] }]) {
+        assert.deepEqual(await found("zebra quartz lantern", { ...p, limit: 1 }), [snippet], JSON.stringify(p));
+      }
+      assert.deepEqual(await found("zebra quartz kettle", { types: ["SubSnippet"], limit: 1 }), [sub]);
+      assert.deepEqual(await found("zebra quartz kettle", { domains: ["subsnips"], limit: 1 }), [sub]);
+    });
+
+    it("reads no index that holds them", async () => {
+      const read: string[] = [];
+      const restore = spyReads(b, read);
+      try {
+        // Nodes alone: a file's fact rows (edges' sentences) have a retriever
+        // of their own, over the whole table.
+        await found("zebra quartz lantern", { facts: false });
+      } finally {
+        restore();
+      }
+      if (b.kind === "neo4j") {
+        assert.ok(read.includes("domain_entity_vector_index") && read.includes("domain_entity_search_text_index"), read.join(", "));
+        for (const i of read) assert.ok(!/^(text_embeddings_vector_index|strut_search_text_index|domain_(snips|subsnips)_)/.test(i), `read ${i}`);
+      } else {
+        assert.ok(read.some((s) => /QUERY_VECTOR_INDEX\('untyped_[0-9a-f]+'/.test(s)), read.join("\n"));
+        assert.ok(!read.some((s) => s.includes("QUERY_VECTOR_INDEX('Node'")), "the vector half never reads the whole table");
+      }
+    });
+
+    it("graph/get-ontology marks the types a search must name", async () => {
+      const { default: step } = await import("../steps/lib/graph/get-ontology.js");
+      const out = (await step.run({}, { services: { graph: b } } as never)) as { node_types: Record<string, Array<{ type: string; untyped_search?: false }>> };
+      const marked = Object.values(out.node_types).flat().filter((t) => t.untyped_search === false).map((t) => t.type).sort();
+      assert.deepEqual(marked, ["Snippet", "SubSnippet"]);
+    });
+
+    it("a type that shares a domain with types that stay is dropped after the read", async () => {
+      await createNodeSchema(b, b.schemas, { type: "Fragment", attributes: {}, untyped_search: false });
+      const fragment = (await b.nodes.write({ type: "Fragment", data: { name: "zebra quartz fragment" } }, "create")).ref_id;
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
+      assert.deepEqual(await found("zebra quartz fragment", { types: ["Fragment"], limit: 1 }), [fragment]);
+    });
+
+    it("takes effect at the next search, both ways, with nothing rewritten", async () => {
+      const r = await createNodeSchema(b, b.schemas, { type: "Snippet", attributes: {}, untyped_search: true });
+      assert.deepEqual(r.changed, ["untyped_search"]);
+      assert.deepEqual(await found("zebra quartz lantern", { limit: 1 }), [snippet]);
+      assert.deepEqual(await found("zebra quartz kettle", { limit: 1 }), [sub], "its subtype follows");
+      await createNodeSchema(b, b.schemas, { type: "Snippet", attributes: {}, untyped_search: false });
+      assert.deepEqual(await found("zebra quartz lantern", { limit: 1 }), [note]);
+    });
+  });
+}
+
+/** Record what a search reads: on Neo4j each index it queries, on a Ladybug
+ *  file each statement. Returns the undo. */
+function spyReads(b: GraphBackend, out: string[]): () => void {
+  if (b.kind === "neo4j") {
+    const bolt = b.bolt;
+    const run = bolt.run.bind(bolt);
+    bolt.run = (async (cypher: string, params?: Record<string, unknown>) => {
+      if (typeof params?.["index"] === "string") out.push(params["index"]);
+      return run(cypher, params);
+    }) as typeof bolt.run;
+    return () => {
+      bolt.run = run;
+    };
+  }
+  const h = b.lbug;
+  const query = h.query;
+  h.query = (async (cypher: string, params?: Record<string, unknown>) => {
+    out.push(cypher);
+    return query(cypher, params as never);
+  }) as typeof h.query;
+  return () => {
+    h.query = query;
+  };
 }
