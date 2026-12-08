@@ -81,6 +81,19 @@ describe("the channel fold", () => {
     assert.equal(applyChannelFrame(s, joined([])).error, undefined, "a join clears it");
   });
 
+  it("preserves error on disconnected status frames and clears it when reconnected", () => {
+    const failed = applyChannelFrame(EMPTY_CHANNEL, { op: "status", connected: false, error: "403 Forbidden" });
+    assert.equal(failed.ready, false);
+    assert.equal(failed.error, "403 Forbidden");
+
+    const stillDown = applyChannelFrame(failed, { op: "status", connected: false });
+    assert.equal(stillDown.ready, false);
+    assert.equal(stillDown.error, "403 Forbidden", "a bare disconnect does not drop the error");
+
+    const back = applyChannelFrame(stillDown, { op: "status", connected: true });
+    assert.equal(back.error, undefined, "reconnecting clears the status error");
+  });
+
   it("reads the capability only when the host put it there", () => {
     assert.deepEqual(channelsCapabilityOf({ experimental: { [CHANNELS_CAPABILITY]: { v: 1 } } }), { v: 1 });
     assert.equal(channelsCapabilityOf({ experimental: { [CHANNELS_CAPABILITY]: true } }), undefined);
