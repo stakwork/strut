@@ -6,7 +6,8 @@ canvas package and the dream. Strut's part is items 1 and 3. The canvas
 package's (stakwork/strut-canvas) is items 2 and 4. Each open question has
 a default. Item 5, next steps, was added the same day from a second look
 at the canvas. It is the canvas package's too, and it is proposed, not
-chosen.
+chosen. On 2026-12-08 the owner kept Recent Jobs to the person's own
+jobs (decision 2).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -51,29 +52,40 @@ Recent Work stays an index (items 1 and 2). The canvas gets synthesis
 | A chat about a card | The app adds a line naming the card to each message the person sends Jamie. No chat is recorded as about a card. `conversation/start` starts a chat with its job already running and keeps the node it is `about`; the canvas does not use it |
 | A job's end | createStrut's `wakeOnEnd` hears every job turn's end (`job` and `builder`) and reads its title, status, reply and deliverables for the wake (`wakeEndOf`) |
 
-## 1. Recent Jobs: everyone's, with what each delivered (strut)
+## 1. Recent Jobs: yours, with what each delivered (strut)
 
-`job/recent` fills as `app/recent` does:
+Two things Jamie does with jobs (the owner, 2026-12-08):
 
-- The person's jobs first (ones they launched a run under: `actors`),
-  newest used first. Then the box's other jobs, newest used first, up to
-  the page's 8. A launch with no person gets the box's newest.
-- `what` says whose it is and what it delivered: `yours` or `<name>'s`
-  (`people.names` on `createdBy`; `another person's` when no name is
-  kept), the id, the repositories, `working now`, and its newest
-  deliverable. A pull request reads `owner/repo#n` with its state as the
-  job last reported it (`prOf`, src/pr-checks.ts). Anything else reads as
-  its title. No call to GitHub: the step has 2 s.
+- **Help you continue your own jobs.** Recent Jobs.
+- **Tell you when someone else is working on this, or on something
+  related.** A search when work starts, not Recent Jobs.
+
+**Recent Jobs stays yours.** `job/recent` lists the same jobs as today:
+the person's own, newest used first, up to 8, none for a launch with no
+person. Each line gains what the job delivered:
+
+- `what` adds its newest deliverable. A pull request reads
+  `owner/repo#n` with its state as the job last reported it (`prOf`,
+  src/pr-checks.ts). Anything else reads as its title. No call to
+  GitHub: the step has 2 s.
 - `link` is the pull request's address when there is one.
 - `JobIndex.list` gains `artifacts: true`, which adds each row's current
   deliverables (the fold `q` already reads). `GET /jobs` is unchanged.
-- The `Recent Jobs` page's description says it lists the box's jobs, the
-  person's first.
 
-Nothing new is shown: `job/list` already lists every job here to any run.
-#886 is not deployed, so `job/recent` changes in place. This replaces
-`plans/recent-work.md` §5's Jobs row and its open question 3 ("no jobs"
-for a launch with no person); that plan is updated when this is built.
+**Someone else's work is found by a search.** The `Orchestrator` page
+gains a line: before starting a job, search `job/list { q }` with the
+work's words. When another person's job matches, working now or lately,
+tell the person whose it is (`people/names` on its `createdBy`) and what
+it delivered (`job/get`) before starting. Nothing is built for this:
+`job/list` already searches every job here, its title and what it
+delivered, and says who made it and whether it is working now. It finds
+a job described in the same words, not one in other words (as open
+question 2).
+
+Another person's job never enters Recent Work, so a job a person names
+there is always theirs, and the section changes no more often than it
+does today. `plans/recent-work.md` §5's Jobs row gains the deliverable
+when this is built.
 
 ## 2. Recent Initiatives (canvas)
 
@@ -274,7 +286,7 @@ themself and on their bill.
 | # | Question | Answer | Status |
 | --- | --- | --- | --- |
 | 1 | Scope | Items 1 to 4 | owner, 2026-11-25 |
-| 2 | Recent Jobs | The box's jobs, the person's first, each with what it delivered | owner, 2026-11-25 |
+| 2 | Recent Jobs | The person's own jobs, each with what it delivered. Another person's work on the same thing is found by a `job/list` search when work starts | owner, 2026-12-08 (was the box's jobs, the person's first, 2026-11-25) |
 | 3 | How a package hears a job's end | An `event: job.ended` entry in `on:` | owner, 2026-11-25 |
 | 4 | When the canvas is tidied | After each write and each job's end, not nightly. The dream is not used | owner, 2026-11-25 |
 | 5 | Who finds and who decides | Code finds candidates; one model call decides, only when there are some | proposed |
@@ -295,10 +307,8 @@ themself and on their bill.
 4. **Work that matches no card.** Default: nothing is created.
 5. **`job.ended` on every turn.** Default: every turn. `link` stops when
    the job is already on a card.
-6. **How often the Recent Work section changes.** With the box's jobs in
-   it, `working now` and `at` change more often, so the section is sent
-   again more often: at most once in 5 minutes per person, the steps'
-   keep. Default: as it is.
+6. **How often the Recent Work section changes.** Settled by decision 2:
+   Recent Jobs stays the person's own, so it changes as often as today.
 7. **Marking a next-step question.** Default: a `kind` on the Question,
    declared in `graph/Question.yaml`. The other way is a job record that
    has not started, which strut does not have.
@@ -310,10 +320,11 @@ themself and on their bill.
 
 ## Work items, in order
 
-1. **strut:** `job/recent` fills from the box and shows each job's
-   deliverable; `JobIndex.list { artifacts }`; tests for a person with no
-   jobs, their own first, a pull request shown, and no person. The
-   `Recent Jobs` page and `plans/recent-work.md` §5. Before #886 deploys.
+1. **strut:** `job/recent` shows each job's newest deliverable;
+   `JobIndex.list { artifacts }`; tests for a pull request shown with its
+   state and link, another deliverable shown by its title, and a job with
+   none. The `Orchestrator` page's line on searching for another
+   person's job before starting one. `plans/recent-work.md` §5.
 2. **canvas:** the `Recent Initiatives` page and `stadeum/canvas/recent`,
    with a case in `package.test.ts`.
 3. **strut:** `event: job.ended` in the manifest, `on.ts` and createStrut.
@@ -335,7 +346,8 @@ themself and on their bill.
    `implement`, whose title names a feature and which returns a pull
    request, and see it on that feature's card. Then see a next step on
    that card, press OK, and find the chat about the card and its job on
-   the card.
+   the card. As a second person, ask Jamie for work the first person's
+   job covers, and see Jamie say whose job it is before starting one.
 
 ## Not in this plan
 
