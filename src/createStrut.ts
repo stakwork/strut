@@ -157,12 +157,13 @@ import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
-import { packArchive, packTar, packZip, unpackZip } from "./packages/archive.js";
+import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
 import { originResolver, strutRepository } from "./packages/origin.js";
-import { PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore } from "./packages/publisher.js";
+import { MEMBERS_PUSH, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
+import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, createPushes } from "./packages/pushes.js";
 import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
 import { createPackageIndex, indexDir, indexRowProblem, liveRowProblem, withoutConceptDocs, type PackageIndex } from "./packages/index.js";
@@ -3513,10 +3514,10 @@ export async function createStrut<TServices = unknown>(
     if (!read) {
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
-      const personPost = scope === "peer:person" && (path === "/mcp" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places");
+      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places");
       const personDelete = scope === "peer:person" && c.req.method === "DELETE" && PERSON_PLACE.test(path);
       if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, start or join a voice call, decide the proposals it made, change or fork its conversations, and link or remove its places" }, 403);
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
       }
     }
     return next();
@@ -6943,13 +6944,21 @@ export async function createStrut<TServices = unknown>(
   // The publisher's NAME (plans/packages-ux.md §2): the first segment of
   // every package built here, set once — the UI composes package names
   // from it, and a publish under another prefix is refused below.
+  // And what a member's push does here (plans/private-registry.md §2.1):
+  // `off` (the default), `review` or `on`.
   app.put("/publisher", async (c) => {
-    const body = await c.req.json<{ name?: unknown }>().catch(() => ({}) as { name?: unknown });
-    if (typeof body.name !== "string" || !PUBLISHER_NAME.test(body.name)) {
+    const body = await c.req.json<{ name?: unknown; membersPush?: unknown }>().catch(() => ({}) as { name?: unknown; membersPush?: unknown });
+    if (body.name === undefined && body.membersPush === undefined) return c.json({ error: "name or membersPush is required" }, 400);
+    if (body.name !== undefined && (typeof body.name !== "string" || !PUBLISHER_NAME.test(body.name))) {
       return c.json({ error: "name is the publisher's prefix segment, lowercase [a-z][a-z0-9-]* (`stakwork` in `stakwork/tools`)" }, 400);
     }
+    if (body.membersPush !== undefined && !MEMBERS_PUSH.includes(body.membersPush as MembersPush)) {
+      return c.json({ error: `membersPush is what a member's push does here: ${MEMBERS_PUSH.join(", ")}` }, 400);
+    }
     try {
-      return c.json(await publisher.setName(body.name));
+      let info = body.name !== undefined ? await publisher.setName(body.name as string) : undefined;
+      if (body.membersPush !== undefined) info = await publisher.setMembersPush(body.membersPush as MembersPush);
+      return c.json(info);
     } catch (err) {
       return catalogError(c, err);
     }
@@ -7154,6 +7163,133 @@ export async function createStrut<TServices = unknown>(
       );
     })();
   };
+
+  // ── Pushes (plans/private-registry.md §2; src/packages/pushes.ts) ────────
+  // A release a linked desktop sends this box: onto `main`, or held for an
+  // admin's review, as the publisher's `membersPush` says for a person
+  // token; full scope (an admin) always onto `main`. Reviewed here: the
+  // diff, merge, decline (full scope). The record of pushes is the box's.
+  const pushes = createPushes({
+    file: join(packageStore.root, PUSHES_FILE),
+    cache: packageStore,
+    catalog: catalogDeps,
+    oneAtATime,
+    published: (file, publicBefore) => {
+      pingSubscribers(file.card.key);
+      void pingPublic(publicBefore);
+    },
+    ...(packageDeps.shell ? { shell: packageDeps.shell } : {}),
+  });
+  // The agent's doors (src/steps/lib/package/release.ts, merge.ts): each
+  // opens ONLY as the apply of an ACCEPTED proposal of its step for this
+  // very package or digest, checked against the record on disk, as
+  // package/commit's.
+  /** The accepted proposal of `step` whose input `fits`, or the refusal. */
+  const acceptedFor = async (step: string, proposal: string, fits: (input: Record<string, unknown>) => boolean, what: string) => {
+    const rec = typeof proposal === "string" ? await readProposal(proposalsDir, proposal) : null;
+    const asked = (rec?.input ?? {}) as Record<string, unknown>;
+    if (!rec || rec.step !== step || rec.status !== "accepted" || !fits(asked)) {
+      throw new Error(`${step.replace("/", "_")}_needs_person: ${what} runs only as the apply of a proposal an admin accepted for it` + (rec ? ` (proposal ${rec.id} is ${rec.status}, for ${rec.step})` : ""));
+    }
+  };
+  packagesBag["channels"] ??= async (pkg: string) => {
+    const card = (await catalogDeps.catalogs.current())?.card;
+    const entry = card?.packages[pkg];
+    if (!entry) return undefined;
+    const at = (channel: string) => {
+      const digest = card.channels?.[channel]?.[pkg];
+      const r = digest ? entry.releases.find((x) => x.digest === digest) : undefined;
+      return r ? { version: r.version, digest: r.digest } : undefined;
+    };
+    const latest = at(PUSH_CHANNEL);
+    const released = at(RELEASE_CHANNEL);
+    return {
+      ...(latest ? { latest } : {}),
+      ...(released ? { released } : {}),
+      releases: entry.releases.map((r) => ({ version: r.version, digest: r.digest, ...(r.yanked ? { yanked: r.yanked } : {}) })),
+      waiting: (await pushes.list()).filter((p) => p.package === pkg && p.state === "waiting").map((p) => ({ version: p.version, digest: p.digest, ...(p.actor ? { actor: p.actor } : {}), at: p.at })),
+    };
+  };
+  packagesBag["release"] ??= async (pkg: string, o: { proposal: string; digest?: string; actor?: string }) => {
+    await acceptedFor("package/release", o?.proposal, (a) => a["package"] === pkg && a["digest"] === o.digest, `releasing ${pkg}`);
+    const publicBefore = (await catalogDeps.publicCatalogs.current())?.digest;
+    const out = await oneAtATime(async () => {
+      const card = (await catalogDeps.catalogs.current())?.card;
+      const digest = o.digest ?? card?.channels?.[PUSH_CHANNEL]?.[pkg];
+      if (!digest) throw new Error(`catalog_no_release: nobody pushed ${pkg} to ${PUSH_CHANNEL} yet: nothing to release`);
+      const release = card?.packages[pkg]?.releases.find((r) => r.digest === digest);
+      if (release?.yanked) throw new Error(`catalog_yanked: ${pkg} ${release.version} is withdrawn here (${release.yanked}): it is not released`);
+      const file = await moveChannel(catalogDeps, { channel: RELEASE_CHANNEL, package: pkg, digest });
+      return { file, version: release?.version, digest };
+    });
+    pingSubscribers(out.file.card.key);
+    void pingPublic(publicBefore);
+    return { package: pkg, version: out.version, digest: out.digest, channel: RELEASE_CHANNEL };
+  };
+  packagesBag["pushed"] ??= async (digest: string) => {
+    const rec = (await pushes.list()).find((p) => p.digest === digest);
+    if (!rec) return undefined;
+    const changed = await pushes.diff(digest).then((d) => d.files.map((f) => f.path), () => []);
+    return { ...rec, changed };
+  };
+  packagesBag["merge"] ??= async (digest: string, o: { proposal: string; actor?: string }) => {
+    await acceptedFor("package/merge", o?.proposal, (a) => a["digest"] === digest, `merging the push ${digest}`);
+    const out = await pushes.merge(digest, { ...(o.actor ? { actor: o.actor } : {}) });
+    return { ...out.record, catalog: out.catalog };
+  };
+  /** A push refusal → its status; anything else as a catalog's. */
+  const pushError = (c: Context, err: unknown) => {
+    if (err instanceof PushRefusal) {
+      const status = ({ release_invalid: 400, release_refused: 400, release_unknown: 404, release_missing: 409, release_behind: 409, release_present: 409, release_requirement: 409, release_not_waiting: 409 } as Record<string, 400 | 404 | 409>)[err.code] ?? 400;
+      return c.json({ error: err.message, ...(err.current !== undefined ? { current: err.current } : {}) }, status);
+    }
+    return catalogError(c, err);
+  };
+  app.get("/packages/releases", async (c) => c.json({ releases: await pushes.list() }));
+  app.post("/packages/releases", async (c) => {
+    // A person token is a member's push, whatever their role here: it never
+    // says one. Full scope is the admin's. The gate keeps every other out.
+    const scope = await scopeOf(c);
+    let waiting = false;
+    if (scope === "peer:person") {
+      const mode = (await publisher.get())?.membersPush ?? "off";
+      if (mode === "off") return c.json({ error: "release_push_off: this strut server takes no pushes from its members: an admin turns \"Members can push packages\" on (PUT /publisher { membersPush })" }, 403);
+      waiting = mode === "review";
+    } else if (scope !== "full") return c.json({ error: "forbidden: a push is a person's, through their own link, or an admin's" }, 403);
+    const base = c.req.query("base");
+    const tar = Buffer.from(await c.req.arrayBuffer());
+    if (!tar.length) return c.json({ error: "release_invalid: the body is the package's plain tar (GET /packages/:publisher/:name/archive?format=tar)" }, 400);
+    if (tar.length > MAX_UNPACKED_BYTES) return c.json({ error: `release_invalid: the tar is ${tar.length} bytes, more than ${MAX_UNPACKED_BYTES}` }, 413);
+    try {
+      const actor = await resolveActor(c);
+      const out = await pushes.push(tar, { ...(base !== undefined ? { base } : {}), ...(actor ? { actor } : {}), waiting });
+      const r = out.record;
+      return c.json({ package: r.package, version: r.version, digest: r.digest, state: r.state, ...(waiting ? { waiting: true } : {}), catalog: out.catalog }, waiting ? 202 : 201);
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  app.get("/packages/releases/:digest/diff", async (c) => {
+    try {
+      return c.json(await pushes.diff(c.req.param("digest")));
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  // An admin's decision: full scope alone (the gate keeps a peer's and a
+  // member's off every POST but their own few).
+  for (const decision of ["merge", "decline"] as const) {
+    app.post(`/packages/releases/:digest/${decision}`, async (c) => {
+      if ((await scopeOf(c)) !== "full") return c.json({ error: `forbidden: only an admin ${decision}s a push` }, 403);
+      try {
+        const actor = await resolveActor(c);
+        const out = await pushes[decision](c.req.param("digest"), { ...(actor ? { actor } : {}) });
+        return c.json({ ...out.record, catalog: out.catalog });
+      } catch (err) {
+        return pushError(c, err);
+      }
+    });
+  }
 
   // ── Subscriptions (plans/marketplace.md §12.1) ──────────────────────────
   // This strut following another's catalog by its KEY, and applying each

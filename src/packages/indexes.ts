@@ -271,6 +271,29 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  ONLY as the apply of an ACCEPTED proposal of that step for this very
    *  package and message, checked against the record on disk. */
   commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }): Promise<unknown>;
+  /** A package in this box's catalog as its two channels hold it
+   *  (plans/private-registry.md §2): the latest (`main`), the released
+   *  (`stable`), every release newest first, and the pushes waiting for
+   *  review. None: the catalog has no such package. */
+  channels?(pkg: string): Promise<
+    | {
+        latest?: { version: string; digest: string };
+        released?: { version: string; digest: string };
+        releases: Array<{ version: string; digest: string; yanked?: string }>;
+        waiting: Array<{ version: string; digest: string; actor?: string; at: string }>;
+      }
+    | undefined
+  >;
+  /** `package/release`'s door: points `stable` at a release (none: what
+   *  `main` holds) ONLY as the apply of an ACCEPTED proposal of that step
+   *  for this very package and digest. */
+  release?(pkg: string, opts: { proposal: string; digest?: string; actor?: string }): Promise<unknown>;
+  /** A push this box took (src/packages/pushes.ts): its record and the
+   *  files it changed since the release it was built on. */
+  pushed?(digest: string): Promise<{ package: string; version: string; digest: string; base?: string; actor?: string; at: string; state: string; changed: string[] } | undefined>;
+  /** `package/merge`'s door: a waiting push onto `main` ONLY as the apply of
+   *  an ACCEPTED proposal of that step for this very digest. */
+  merge?(digest: string, opts: { proposal: string; actor?: string }): Promise<unknown>;
 };
 
 /** Where an index strut serves search, from its card's URL; nothing for a card that is a static file. */

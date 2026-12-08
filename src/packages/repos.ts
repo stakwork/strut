@@ -300,6 +300,20 @@ export interface Repos {
  *  ever holds it, tracking the remote's followed branch. */
 const localBranch = (pkg: string) => `repo/${pkg}`;
 const PATCH_MAX = 200_000;
+
+/** What `range` changed under `spec`, as git says it: the files, the stat
+ *  and the patch (cut at `PATCH_MAX`). `ok` runs git in the working copy.
+ *  A repo's edits (below) and a pushed release's review (./pushes.ts). */
+export async function gitDiff(ok: (args: string[]) => Promise<string>, range: string[], spec: string): Promise<RepoDiff> {
+  const names = (await ok(["diff", "--name-status", "--no-renames", ...range, "--", spec])).split("\n").filter(Boolean);
+  const files = names.map((l) => {
+    const [code, ...rest] = l.split("\t");
+    return { path: rest.join("\t"), status: (code === "A" ? "added" : code === "D" ? "deleted" : "modified") as RepoDiff["files"][number]["status"] };
+  });
+  const stat = (await ok(["diff", "--stat", "--no-renames", ...range, "--", spec])).trimEnd();
+  const full = await ok(["diff", "--no-renames", "--no-color", ...range, "--", spec]);
+  return { files, stat, patch: full.length > PATCH_MAX ? full.slice(0, PATCH_MAX) : full, ...(full.length > PATCH_MAX ? { truncated: true } : {}) };
+}
 const GIT_TIMEOUT = 600_000;
 /** A GitHub repository's `owner/name`. */
 const GITHUB_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -654,16 +668,7 @@ export function createRepos(deps: ReposDeps): Repos {
     };
   };
 
-  const diffOf = async (work: string, range: string[], spec: string): Promise<RepoDiff> => {
-    const names = (await ok(["diff", "--name-status", "--no-renames", ...range, "--", spec], work)).split("\n").filter(Boolean);
-    const files = names.map((l) => {
-      const [code, ...rest] = l.split("\t");
-      return { path: rest.join("\t"), status: (code === "A" ? "added" : code === "D" ? "deleted" : "modified") as RepoDiff["files"][number]["status"] };
-    });
-    const stat = (await ok(["diff", "--stat", "--no-renames", ...range, "--", spec], work)).trimEnd();
-    const full = await ok(["diff", "--no-renames", "--no-color", ...range, "--", spec], work);
-    return { files, stat, patch: full.length > PATCH_MAX ? full.slice(0, PATCH_MAX) : full, ...(full.length > PATCH_MAX ? { truncated: true } : {}) };
-  };
+  const diffOf = (work: string, range: string[], spec: string): Promise<RepoDiff> => gitDiff((args) => ok(args, work), range, spec);
 
   const view = async (rec: RepoRecord): Promise<RepoView> => {
     const work = workdirOf(rec.package);

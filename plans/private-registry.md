@@ -1,7 +1,9 @@
 # A box as a private package registry
 
-> **Status (2026-12-07): proposed. Step 1 (the pull, §1) is built on
-> `feature/private-registry-plan`, not merged. The push (§2, §3) is not.**
+> **Status (2026-12-07): proposed. Steps 1 (the pull, §1) and 2 (the
+> push, the box's half, §2.1–§2.4) are built on
+> `feature/private-registry-plan`, not merged. The desktop's half (§2.6,
+> §3) and Stadeum's section (§2.5) are not.**
 >
 > - **Written against:** strut `main` @bbc74126.
 > - **Builds on:** `marketplace.md` §12.1 (subscriptions to a catalog),
@@ -320,6 +322,16 @@ Concept page, type), and no text is merged. On `release_behind` the desktop:
    `POST /packages/releases` and its refusals, the gate, the record of
    pushes and `GET /packages/releases`, the review routes (diff, merge,
    decline), `package/release` and `package/merge`.
+   **Built 2026-12-07** (`src/packages/pushes.ts`, the setting and
+   `markRelease` in `publisher.ts`, the two steps in
+   `src/steps/lib/package/`; tests in `src/packages/pushes.test.ts` over a
+   box, a desktop that builds and a teammate that follows `main`). A
+   waiting push is held out of "newest release" readers by a yank,
+   `waiting for review`, which the merge clears; a declined one is yanked
+   `declined`. The diff is git's, in a repo diff's shape (`gitDiff`, moved
+   out of `repos.ts` to share it), so Stadeum can draw both alike.
+   `package/release` refuses a withdrawn release. The orchestrator alone
+   grants the two steps.
 3. **Push, the desktop's half** (§2.6, §3): the route, the stamping when a
    pushed release arrives, the behind path, and `package/push`. Tested over
    two real servers: two desktops and one box, under `on` and `review`.
