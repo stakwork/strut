@@ -362,6 +362,20 @@ class Neo4jNodes implements NodeEngine {
     const rows = await on(this.bolt, opts.tx, `MATCH (n:${q(label)} {${pattern}}) ${reason} ${tail}`, params);
     return rows.length > 0 ? { edges: Number(rows[0]!["deleted_edge_count"] ?? 0) } : null;
   }
+
+  async erase(tx: GraphTx, ref_id: string, namespace: string): Promise<SoftDeleteResult | null> {
+    // Every edge goes with the node, whatever its other end: a node cannot
+    // be removed and keep them. Its vector and search text are properties.
+    const rows = await tx.run(
+      `MATCH (n:Data_Bank {ref_id: $ref_id, namespace: $ns})
+       OPTIONAL MATCH (n)-[r]-()
+       WITH n, count(DISTINCT r) AS edges
+       DETACH DELETE n
+       RETURN edges`,
+      { ref_id, ns: namespace },
+    );
+    return rows.length > 0 ? { edges: Number(rows[0]!["edges"] ?? 0), erased: true } : null;
+  }
 }
 
 // ── Edges ───────────────────────────────────────────────────────────────────

@@ -9,7 +9,8 @@ export default defineStep({
   description:
     "Bring back a node graph/delete-node deleted (a LadybugDB graph only, where a delete hides and never erases): the node shows " +
     "again with every edge and fact it had. Find its ref_id with `include_deleted` on graph/graph-search or graph/graph-get. " +
-    "A node a merge deleted is refused: undo the merge with graph/unmerge.",
+    "A node a merge deleted is refused: undo the merge with graph/unmerge. A node whose type says `erase_on_delete` was erased by " +
+    "its delete, not hidden: there is nothing to restore.",
   graphNotes: { ladybugOnly: true },
   input: z.object({
     ref_id: z.string().describe("The ref_id of the deleted node."),
@@ -21,7 +22,12 @@ export default defineStep({
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
       const namespace = await b.reader.resolveNamespace(cfg.namespace);
       const r = await b.nodes.restoreNode(cfg.ref_id, { namespace });
-      if (r === null) return stepFailed(`graph/restore-node failed — NOT_FOUND: no node with ref_id ${cfg.ref_id} in namespace ${namespace}`);
+      if (r === null) {
+        return stepFailed(
+          `graph/restore-node failed — NOT_FOUND: no node with ref_id ${cfg.ref_id} in namespace ${namespace}. ` +
+            "A node whose type says erase_on_delete is erased by its delete: there is nothing to restore.",
+        );
+      }
       if (r === "live") return stepFailed(`graph/restore-node failed — NOT_DELETED: ${cfg.ref_id} is not deleted`);
       if (typeof r === "object") return stepFailed(`graph/restore-node failed — REFUSED: ${cfg.ref_id} was merged into ${r.merged}; undo the merge with graph/unmerge`);
       const [node] = await describeNodes(b, [cfg.ref_id]);

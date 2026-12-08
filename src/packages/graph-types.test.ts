@@ -63,6 +63,12 @@ describe("graph types in a package: the format", () => {
     assert.deepEqual(quiet.input, { type: "Snippet", domain: "code", attributes: {}, untyped_search: false });
     assert.equal(typeFileText(quiet), "domain: code\nattributes: {}\nuntyped_search: false\n");
     assert.throws(() => parseTypeFile("X", "graph/X.yaml", "untyped_search: no-thanks\n"), /untyped_search/);
+
+    // A type whose delete erases.
+    const erased = parseTypeFile("Snippet", "graph/Snippet.yaml", "erase_on_delete: true\n");
+    assert.deepEqual(erased.input, { type: "Snippet", attributes: {}, erase_on_delete: true });
+    assert.equal(typeFileText(erased), "attributes: {}\nerase_on_delete: true\n");
+    assert.throws(() => parseTypeFile("X", "graph/X.yaml", "erase_on_delete: yes-please\n"), /erase_on_delete/);
   });
 });
 
@@ -153,7 +159,7 @@ for (const tb of testBackends()) {
       // The source's ontology: a domain anchor, two types under it, one beside.
       await createNodeSchema(source, source.schemas, { type: "Legal", attributes: {}, domain: "Legal", type_description: "The legal domain" });
       await createNodeSchema(source, source.schemas, { type: "LegalParty", parent: "Legal", attributes: { capacity: "?string", description: "?string" }, domain: "Legal" });
-      await createNodeSchema(source, source.schemas, { type: "Agreement", parent: "Legal", attributes: { effective: "?string", ref: "string" }, key_spec: "ref", domain: "Legal", untyped_search: false });
+      await createNodeSchema(source, source.schemas, { type: "Agreement", parent: "Legal", attributes: { effective: "?string", ref: "string" }, key_spec: "ref", domain: "Legal", untyped_search: false, erase_on_delete: true });
       await createNodeSchema(source, source.schemas, { type: "Advocate", attributes: {} });
       // An edge rule of its own, and edges the graph holds under a wildcard
       // rule — as a Jarvis graph holds its allowlisted edges, with no rule
@@ -185,6 +191,7 @@ for (const tb of testBackends()) {
         attributes: { effective: "?string", ref: "string" },
         key_spec: "ref",
         untyped_search: false,
+        erase_on_delete: true,
         edges: [["AMENDS", "Agreement"]],
       });
       assert.deepEqual(loadYaml(await readFile(join(built.dir, "graph/Legal.yaml"), "utf-8")), { domain: "Legal", type_description: "The legal domain", attributes: {} });
@@ -207,6 +214,7 @@ for (const tb of testBackends()) {
       );
       assert.equal((await buyerGraph.schemas.schema("LegalParty"))?.parent, "Legal");
       assert.equal((await buyerGraph.reader.listSchemas()).schemas.find((s) => s.type === "Agreement")?.["untyped_search"], false, "the setting travels");
+      assert.equal((await buyerGraph.schemas.schema("Agreement"))?.erase_on_delete, true, "and so does erase_on_delete");
       const p = (await buyerGraph.nodes.write({ type: "LegalParty", data: { name: "Acme" } }, "create")).ref_id;
       const a = (await buyerGraph.nodes.write({ type: "Agreement", data: { name: "MSA", ref: "msa-1" } }, "create")).ref_id;
       await buyerGraph.edges.write({ edge: "PARTY_TO", source_ref_id: p, target_ref_id: a });

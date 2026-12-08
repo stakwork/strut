@@ -420,6 +420,23 @@ class LadybugNodes implements NodeEngine {
     return opts.tx ? go(opts.tx) : this.lbug.withWrite(go);
   }
 
+  /** The one delete that does not hide (`erase_on_delete`): the node row,
+   *  its edges and the search rows of its edges (facts) are removed. */
+  async erase(tx: GraphTx, ref_id: string, namespace: string): Promise<SoftDeleteResult | null> {
+    const ns = namespaceName(namespace, this.ns);
+    if (ns === null) return null;
+    const [hit] = await tx.run(
+      `MATCH (n:Node {ref_id: $ref_id}) WHERE n.namespace = $ns AND NOT n.node_type IN [${[SCHEMA_TYPE, EDGE_TEXT_TYPE, MERGE_TYPE].map(lit).join(", ")}]
+       OPTIONAL MATCH (n)-[r]-()
+       RETURN count(DISTINCT r) AS edges`,
+      { ref_id, ns },
+    );
+    if (!hit) return null;
+    await tx.run(`MATCH (t:Node {node_type: '${EDGE_TEXT_TYPE}'}) WHERE t.source_ref_id = $ref_id OR t.target_ref_id = $ref_id DETACH DELETE t`, { ref_id });
+    await tx.run(`MATCH (n:Node {ref_id: $ref_id}) DETACH DELETE n`, { ref_id });
+    return { edges: Number(hit["edges"] ?? 0), erased: true };
+  }
+
   /** Clear a delete: the node and the edges it kept show again. A node a
    *  merge deleted stays: its edges were moved, so unmerge brings it back. */
   async restore(ref_id: string, namespace: string): Promise<"restored" | "live" | { merged: string } | null> {
