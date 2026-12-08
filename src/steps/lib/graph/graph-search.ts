@@ -53,7 +53,8 @@ export default defineStep({
     "retriever fused into one ranked result set. " +
     "Each result includes an `edges` map ({EDGE_TYPE: count}) showing how connected the node is and " +
     "which relationship types you can traverse next with graph_graph_neighbors. " +
-    "A code result also carries where it lives — `file`, and its lines `start` and `end`, counted from 0 as the parser counts them (add 1 for the line number an editor shows) — so you can open it. " +
+    "A code result also carries where it lives, so you can open it: `repo` (the repository's address) and `path`, with lines `start` and `end` as an editor numbers them; " +
+    "or, from a code graph without `repo`, `file`, with `start` and `end` counted from 0 (add 1 for the line number an editor shows). " +
     "Call graph_get_ontology first to discover valid values for the `type` parameter. " +
     "Pass `facts: true` when you are looking for what is true about someone or something (where a person works, lives, who they know): " +
     "the search then also finds facts — sentences on edges, \"Tom works at Stakwork\" — and returns `{ nodes, facts }`, each fact with its sentence, both ends and its dates. " +
@@ -97,10 +98,10 @@ export default defineStep({
       .string()
       .optional()
       .describe(
-        "Path parts to leave out, comma-separated: a directory name (`__tests__`, `test`, `mock`) or several (`src/app/api/mock`) matches whole segments of a result's `file`; " +
+        "Path parts to leave out, comma-separated: a directory name (`__tests__`, `test`, `mock`) or several (`src/app/api/mock`) matches whole segments of a result's `path` or `file`; " +
           "a pattern with `*` (`*.test.ts`, `*_test.go`) matches the file name. " +
           "For a question about how the code works, leaving test code out is usually right — `__tests__,test,tests,spec,*.test.*,*.spec.*` — " +
-          "and add a repository's own mock or fixture directories once you see them in results. Results with no `file` are never left out.",
+          "and add a repository's own mock or fixture directories once you see them in results. Results with neither are never left out.",
       ),
     linked: z
       .string()
@@ -162,8 +163,12 @@ export default defineStep({
           // {EDGE_TYPE: count} map of this node's relationships.
           edges: (n.edges ?? {}) as Record<string, number>,
           // Where a code node lives, as the graph holds it (graph-get returns
-          // the same; stakgraph's lines count from 0): a hit named `GET` is
-          // something a caller can open.
+          // the same): a hit named `GET` is something a caller can open. A
+          // code index over git says `repo` and `path`, its lines as an
+          // editor numbers them; an older code graph says `file`, its lines
+          // from 0, as stakgraph's standalone server stores them.
+          ...(p.repo !== undefined ? { repo: p.repo } : {}),
+          ...(p.path !== undefined ? { path: p.path } : {}),
           ...(p.file !== undefined ? { file: p.file } : {}),
           ...(p.start !== undefined ? { start: p.start } : {}),
           ...(p.end !== undefined ? { end: p.end } : {}),

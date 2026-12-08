@@ -1137,6 +1137,41 @@ for (const tb of testBackends()) {
  * vector half reads a projected graph without them.
  */
 for (const tb of testBackends()) {
+  describe(`exclude reads a code index's path as well as a file (${tb.name})`, { skip: tb.skip }, () => {
+    let b: GraphBackend;
+    before(async () => {
+      b = await tb.open({ embedder: bow });
+      await tb.wipe(b);
+      if (b.kind === "neo4j") await seedStrutDomain(b);
+    });
+    after(async () => {
+      await tb.close(b);
+    });
+    const found = async (q: string, p: Record<string, unknown> = {}) => (await b.reader.search({ q, limit: 20, ...p })).nodes.map((n) => String(n.properties["name"])).sort();
+
+    it("leaves nothing out, and fails nothing, on a graph with no path to read", async () => {
+      await createNodeSchema(b, b.schemas, { type: "Memo", attributes: {} });
+      await b.nodes.writeMany([{ type: "Memo", data: { name: "quokka ledger memo" } }]);
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.deepEqual(await found("quokka ledger", { types: ["Memo"], exclude: ["__tests__", "*.test.ts"] }), ["quokka ledger memo"]);
+    });
+
+    it("leaves out a node by its `path`, as it does by `file`; one with neither stays", async () => {
+      await createNodeSchema(b, b.schemas, { type: "Unit", attributes: { path: "string", repo: "string" }, index: ["name", "path"] });
+      await b.nodes.writeMany([
+        { type: "Unit", data: { name: "quokka ledger total", path: "src/ledger.ts", repo: "https://example.test/acme/app" } },
+        { type: "Unit", data: { name: "quokka ledger total test", path: "src/__tests__/ledger.test.ts", repo: "https://example.test/acme/app" } },
+      ]);
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.deepEqual(await found("quokka ledger total", { types: ["Unit"] }), ["quokka ledger total", "quokka ledger total test"]);
+      assert.deepEqual(await found("quokka ledger total", { types: ["Unit"], exclude: ["__tests__"] }), ["quokka ledger total"], "a path part");
+      assert.deepEqual(await found("quokka ledger total", { types: ["Unit"], exclude: ["*.test.ts"] }), ["quokka ledger total"], "a file-name glob");
+      assert.deepEqual(await found("quokka ledger", { types: ["Memo", "Unit"], exclude: ["__tests__"] }), ["quokka ledger memo", "quokka ledger total"], "the memo has no path, and stays");
+    });
+  });
+}
+
+for (const tb of testBackends()) {
   describe(`untyped_search: false (${tb.name})`, { skip: tb.skip }, () => {
     let b: GraphBackend;
     let snippet: string;
