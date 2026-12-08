@@ -623,8 +623,15 @@ describe("the run archive: off, and its settings", () => {
     await assert.rejects(checkArchive(half), /STRUT_ARCHIVE_S3_ACCESS_KEY_ID and STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY are set together or not at all/);
   });
 
+  it("STRUT_ARCHIVE_S3_PROFILE: the archive signs with that profile; a key pair wins over it", async () => {
+    const missing = archiveFromEnv({ STRUT_ARCHIVE_S3_BUCKET: "b", STRUT_ARCHIVE_S3_PROFILE: "no-such-archive-profile" })!;
+    await assert.rejects(missing.objects.head("k"), /no-such-archive-profile/);
+    const keyed = archiveFromEnv({ STRUT_ARCHIVE_S3_BUCKET: "b", STRUT_ARCHIVE_S3_PROFILE: "no-such-archive-profile", STRUT_ARCHIVE_S3_ACCESS_KEY_ID: "k", STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY: "s", STRUT_ARCHIVE_S3_ENDPOINT: "http://127.0.0.1:1" })!;
+    await assert.rejects(keyed.objects.head("k"), (e: Error) => !/no-such-archive-profile/.test(String(e.message)));
+  });
+
   it("no step reads the archive's settings", () => {
-    for (const name of ["STRUT_ARCHIVE_S3_BUCKET", "STRUT_ARCHIVE_S3_ACCESS_KEY_ID", "STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY", "strut_archive_s3_endpoint"]) assert.ok(hiddenFromSteps(name), name);
+    for (const name of ["STRUT_ARCHIVE_S3_BUCKET", "STRUT_ARCHIVE_S3_ACCESS_KEY_ID", "STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY", "STRUT_ARCHIVE_S3_PROFILE", "strut_archive_s3_endpoint"]) assert.ok(hiddenFromSteps(name), name);
     assert.equal(hiddenFromSteps("STRUT_RUN_RETENTION"), false);
   });
 

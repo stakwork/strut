@@ -43,6 +43,7 @@ export function archiveFromEnv(env: NodeJS.ProcessEnv): RunArchive | undefined {
   const endpoint = get("ENDPOINT");
   const accessKeyId = get("ACCESS_KEY_ID");
   const secretAccessKey = get("SECRET_ACCESS_KEY");
+  const profile = get("PROFILE");
   const half = !accessKeyId !== !secretAccessKey;
   const objects = half
     ? refusing("STRUT_ARCHIVE_S3_ACCESS_KEY_ID and STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY are set together or not at all")
@@ -50,7 +51,7 @@ export function archiveFromEnv(env: NodeJS.ProcessEnv): RunArchive | undefined {
         bucket,
         region: get("REGION") ?? env["AWS_REGION"] ?? env["AWS_DEFAULT_REGION"] ?? "us-east-1",
         ...(endpoint ? { endpoint } : {}),
-        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
+        ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : profile ? { profile } : {}),
       });
   return { objects, prefix, label: `s3://${bucket}/${prefix}${endpoint ? ` at ${endpoint}` : ""}` };
 }

@@ -103,7 +103,7 @@ export const KEEP_ENV: readonly string[] = [
  *  other struts (plans/paid-runs.md §10), a bearer credential the
  *  `remote/*` steps present through `ctx.services.remote` and no step
  *  reads — a value of such a name set anywhere else is never a step's
- *  either. And `STRUT_ARCHIVE_S3_`: the run archive's bucket and key pair
+ *  either. And `STRUT_ARCHIVE_S3_`: the run archive's bucket, key pair and profile
  *  (plans/run-archive.md), which the server's object store alone uses; a
  *  step that read them could read every archived run log. */
 export const HIDDEN_FROM_STEPS_PREFIXES: readonly string[] = ["LIGHTNING_", "ENTITLEMENT_", "STRUT_ARCHIVE_S3_"];
