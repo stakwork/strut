@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import { gitTokens, gitVia, type HttpCapability, type StrutCapabilities } from "../../../capabilities.js";
-import { pageCall } from "../../../run-step.js";
-import { isPreviewLabel } from "../../../apps/files.js";
+import { adminClick } from "../_admin-click.js";
 import { parseGithubRepo } from "./create-pr.js";
 import { githubError } from "./pr-status.js";
 
@@ -51,21 +50,6 @@ export async function dispatchWorkflow(
   const runId = typeof run?.workflow_run_id === "number" ? run.workflow_run_id : undefined;
   const url = typeof run?.html_url === "string" ? run.html_url : `https://github.com/${name}/actions`;
   return { repo: name, workflow: a.workflow, ref: a.ref, ...(runId !== undefined ? { runId } : {}), url };
-}
-
-/**
- * An ADMIN's click on an app's page (stakwork/strut-code PLAN.md, item 6:
- * an admin promotes from the Code app): the page's own call (`pageCall`),
- * by a signed-in viewer who is an admin of this server (`AppRef.admin`, set
- * by the app door alone, never for a member, a visitor or a host), and not
- * a preview's. Strut cannot tell a click from the page's own script, as
- * with `github/merge-pr`'s Merge: what it trusts is the app, whose grants
- * name this step, in front of an admin. A call the page's step makes with
- * its context (a package's `promote`) is still the page's call.
- */
-export function adminClick(ctx: Pick<StepContext, "app" | "actor" | "nested" | "path" | "workflow"> | undefined): boolean {
-  const app = ctx?.app;
-  return !!app && app.admin === true && !!ctx.actor && !isPreviewLabel(app.version) && pageCall(ctx);
 }
 
 /**

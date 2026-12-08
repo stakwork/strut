@@ -5,7 +5,8 @@ import { secretsCapability, type HttpCapability, type HttpRequestOptions, type H
 import { defineStep, type AnyStepDef, type StepContext } from "../../../core.js";
 import { fenceStep } from "../../../packages/fence.js";
 import { RUN_STEP_FLOW } from "../../../run-step.js";
-import dispatchStep, { adminClick, dispatchWorkflow } from "./dispatch-workflow.js";
+import { adminClick } from "../_admin-click.js";
+import dispatchStep, { dispatchWorkflow } from "./dispatch-workflow.js";
 
 /** An http capability that answers `res` and records each request. */
 function fakeHttp(res: Partial<HttpResponse>) {
