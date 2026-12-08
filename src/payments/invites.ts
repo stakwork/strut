@@ -39,6 +39,7 @@ import { LightningError } from "./lightning.js";
 import { INVITE_CODE, NO_INVITES, type InviteStatus, type Payer, type WalletInvite } from "./payer.js";
 import { INVITE_SATS_MAX } from "./ledger.js";
 import { publicAppLinks } from "../public-routes.js";
+import { JOIN_LANGS, type JoinLang } from "../public-join.js";
 import { inviteToken } from "../auth.js";
 import { TASKS_APP } from "../apps/tasks-seed.js";
 
@@ -73,6 +74,8 @@ export interface InviteNote {
   label?: string;
   /** The code of its short link (`<base>/public/i/<short>`), which redirects to the full join link while the invite is open. */
   short?: string;
+  /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
+  lang?: JoinLang;
 }
 
 /** The invites' notes, by code. */
@@ -172,8 +175,10 @@ export interface InviteView {
   by?: string;
   /** The label staff gave it (a batch name), when it has one. */
   label?: string;
-  /** `<base>/public/i/<code>`: what staff send instead of `link`, which is far too long to send. It redirects to `link`, so it works only while the invite does. */
+  /** `<base>/public/i/<code>` (with `?lang=<lang>` when created with `lang`): what staff send instead of `link`, which is far too long to send. It redirects to `link`, so it works only while the invite does. */
   shortLink?: string;
+  /** The language chosen when creating the invite, if any. */
+  lang?: JoinLang;
   /** The worker who redeemed it, when `status` is `used` because Tasks
    *  granted work by it (an existing Peel account never makes the daemon
    *  say `used`). */
@@ -207,7 +212,7 @@ export interface InvitesDeps {
 
 export interface Invites {
   /** A new invite, its link opening Tasks on `type` when given. */
-  create(o: { sats?: number; type?: string; label?: string; base: string; by?: string }): Promise<InviteView>;
+  create(o: { sats?: number; type?: string; label?: string; lang?: JoinLang; base: string; by?: string }): Promise<InviteView>;
   /** Every invite the daemon keeps, newest first. */
   list(o: { base: string }): Promise<InvitesList>;
   cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
@@ -260,7 +265,10 @@ export function createInvites(deps: InvitesDeps): Invites {
       ...(Number.isFinite(Date.parse(inv.createdAt ?? "")) ? { expiresAt: new Date(Date.parse(inv.createdAt as string) + INVITE_TOKEN_DAYS * 86_400_000).toISOString() } : {}),
       ...(note?.by ? { by: note.by } : {}),
       ...(note?.label ? { label: note.label } : {}),
-      ...(link && note?.short ? { shortLink: `${base.replace(/\/+$/, "")}/public/i/${note.short}` } : {}),
+      ...(note?.lang ? { lang: note.lang } : {}),
+      ...(link && note?.short
+        ? { shortLink: `${base.replace(/\/+$/, "")}/public/i/${note.short}${note.lang ? `?lang=${encodeURIComponent(note.lang)}` : ""}` }
+        : {}),
     };
   };
   const tasksOnline = async () => (await deps.publicApps()).includes(TASKS_APP);
@@ -275,6 +283,9 @@ export function createInvites(deps: InvitesDeps): Invites {
     async create(o) {
       const sats = o.sats ?? (await deps.inviteSats());
       if (!Number.isSafeInteger(sats) || sats < 1 || sats > INVITE_SATS_MAX) throw new InviteError("bad_request", `sats is a whole number from 1 to ${INVITE_SATS_MAX}`);
+      if (o.lang !== undefined && !(JOIN_LANGS as readonly string[]).includes(o.lang)) {
+        throw new InviteError("bad_request", `lang must be one of ${JOIN_LANGS.join(", ")}`);
+      }
       const apps = await deps.publicApps();
       if (!apps.includes(TASKS_APP)) {
         throw new InviteError("no_worker_app", `the Tasks page (${TASKS_APP}) is not in the public view: put it online first, so the link has somewhere to open`);
@@ -287,7 +298,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       // Before anything is paid: the wallet that can.
       const payer = await payerOf();
       const inv = await payer.invite({ sats }).catch(fromWallet);
-      const note: InviteNote = { ...(o.type ? { type: o.type } : {}), ...(o.by ? { by: o.by } : {}), ...(o.label ? { label: o.label } : {}), short: randomBytes(8).toString("base64url") };
+      const note: InviteNote = { ...(o.type ? { type: o.type } : {}), ...(o.by ? { by: o.by } : {}), ...(o.label ? { label: o.label } : {}), ...(o.lang ? { lang: o.lang } : {}), short: randomBytes(8).toString("base64url") };
       await notes.set(inv.code, note);
       return view(inv, o.base, true, note);
     },

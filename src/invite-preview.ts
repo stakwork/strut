@@ -8,13 +8,44 @@
  * shows on links sent after it.
  */
 
-/** What the preview says: the one place to edit it. */
-export const INVITE_PREVIEW = {
-  title: "Freedom to earn",
-  description: "Complete tasks and get paid in bitcoin",
+import type { JoinLang } from "./public-join.js";
+
+/** Localized copy for the `/public/i/:code` link preview page. */
+export interface InvitePreviewWords {
+  title: string;
+  description: string;
   /** The continue link's words. */
-  continue: "Continue",
-};
+  continue: string;
+}
+
+/** What the preview says, in each language `/public/join` speaks: the one place to edit it. */
+export const INVITE_PREVIEW_WORDS = {
+  en: {
+    title: "Freedom to earn",
+    description: "Complete tasks and get paid in bitcoin",
+    continue: "Continue",
+  },
+  es: {
+    title: "Libertad para ganar",
+    description: "Completa tareas y recibe pagos en bitcoin",
+    continue: "Continuar",
+  },
+  de: {
+    title: "Freiheit zu verdienen",
+    description: "Erledige Aufgaben und werde in Bitcoin bezahlt",
+    continue: "Weiter",
+  },
+  "zh-Hans": {
+    title: "自由赚钱",
+    description: "完成任务，赚取比特币",
+    continue: "继续",
+  },
+  "zh-Hant": {
+    title: "自由賺錢",
+    description: "完成任務，賺取比特幣",
+    continue: "繼續",
+  },
+} satisfies Record<JoinLang, InvitePreviewWords>;
 
 /** Peel's icon (stakwork/peel-android, design/peel.svg) as a 512 × 512 PNG: chat apps do not draw an SVG. Served at `/public/join/peel.png`. */
 export const PEEL_ICON_PATH = "/public/join/peel.png";
@@ -136,24 +167,28 @@ const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 export const INVITE_PREVIEW_HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
+  vary: "Accept-Language",
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'",
 };
 
-/** The preview page: `link` the full join link (what it sends on to, by its path), `url` the short link as shared, `base` this server's base (the icon is on it). */
-export function invitePreviewPage(o: { link: string; url: string; base: string; siteName?: string | undefined }): string {
+/** The preview page: `link` the full join link (what it sends on to, by its path), `url` the short link as shared, `base` this server's base (the icon is on it), `lang` the resolved language, `forwardLang` when `?lang=` was explicit and should carry onto `/public/join?lang=…#…`. */
+export function invitePreviewPage(o: { link: string; url: string; base: string; siteName?: string | undefined; lang?: JoinLang | undefined; forwardLang?: boolean | undefined }): string {
+  const lang: JoinLang = o.lang ?? "en";
   // On to the join link by its path (origin-relative), so it resolves on the origin the page came from, whatever front sits before this server.
   const to = (() => {
     try {
       const u = new URL(o.link);
+      if (o.forwardLang) u.searchParams.set("lang", lang);
       return `${u.pathname}${u.search}${u.hash}`;
     } catch {
       return o.link;
     }
   })();
   const image = `${o.base.replace(/\/+$/, "")}${PEEL_ICON_PATH}`;
-  const { title, description } = INVITE_PREVIEW;
+  const words = INVITE_PREVIEW_WORDS[lang];
+  const { title, description } = words;
   const meta = [
     ["og:type", "website"],
     ...(o.siteName ? [["og:site_name", o.siteName]] : []),
@@ -168,7 +203,7 @@ export function invitePreviewPage(o: { link: string; url: string; base: string; 
     .map(([p, c]) => `<meta property="${p}" content="${esc(c!)}">`)
     .join("\n");
   return `<!doctype html>
-<html lang="en">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <title>${esc(title)}</title>
@@ -183,7 +218,7 @@ ${meta}
 <meta name="robots" content="noindex">
 <style>body{font:16px system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;text-align:center}a{color:#d9661f}</style>
 </head>
-<body><p><a href="${esc(to)}">${esc(INVITE_PREVIEW.continue)}</a></p></body>
+<body><p><a href="${esc(to)}">${esc(words.continue)}</a></p></body>
 </html>
 `;
 }

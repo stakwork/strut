@@ -1205,7 +1205,7 @@ export interface WorkerInfo {
  *  `lease_expired`, …), or undefined. */
 export function taskErrorCode(err: unknown): string | undefined {
   const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|unknown_task|type_disabled|bad_answer|bad_request|not_listed|no_file)\b:/.exec(message)?.[1];
+  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|unknown_task|type_disabled|bad_answer|bad_request|not_listed|no_file|insufficient_funds|group_done)\b:/.exec(message)?.[1];
 }
 
 /** Refusals after which the task in hand is no longer the worker's. */

@@ -20,7 +20,7 @@ import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
 
 import { setEnv } from "../test-util/public-door.js";
 import { INVITE_PRICE_SATS, startFakeSphinxDaemon, type FakeSphinxDaemon } from "../../scripts/fake-sphinx-daemon.js";
-import { INVITE_PREVIEW } from "../invite-preview.js";
+import { INVITE_PREVIEW_WORDS } from "../invite-preview.js";
 import inviteStep from "../steps/lib/staff/invite.js";
 import invitesStep from "../steps/lib/staff/invites.js";
 import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
@@ -420,11 +420,13 @@ describe("worker invites on a server (§5.8)", () => {
     const hit = await req(`/public/i/${code}`, { redirect: "manual" });
     assert.equal(hit.status, 200, "no key needed; a page for a chat app's preview, not a bare redirect");
     assert.equal(hit.headers.get("cache-control"), "no-store");
+    assert.equal(hit.headers.get("vary"), "Accept-Language");
     assert.equal(hit.headers.get("referrer-policy"), "no-referrer");
     const html = await hit.text();
     const tag = (p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
-    assert.equal(tag("og:title"), INVITE_PREVIEW.title);
-    assert.equal(tag("og:description"), INVITE_PREVIEW.description);
+    assert.match(html, /<html lang="en">/);
+    assert.equal(tag("og:title"), INVITE_PREVIEW_WORDS.en.title);
+    assert.equal(tag("og:description"), INVITE_PREVIEW_WORDS.en.description);
     assert.equal(tag("og:url"), made.shortLink);
     assert.equal(tag("og:image"), "http://strut.test/public/join/peel.png");
     assert.ok(html.includes('<meta name="twitter:card" content="summary">'));
@@ -457,6 +459,69 @@ describe("worker invites on a server (§5.8)", () => {
     const expiredEs = await req(`/public/i/${code}?lang=es`, { redirect: "manual" });
     assert.equal(expiredEs.status, 404);
     assert.equal(await expiredEs.text(), joinExpiredPage(undefined, "es"));
+  });
+
+  it("short-link preview (/public/i/:code) localizes all 5 languages, emits Vary: Accept-Language, forwards explicit ?lang=, and supports optional lang on POST /tasks/invites & staff/invite", async () => {
+    const ctx = staffCtx();
+    const decode = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    const metaOf = (html: string, p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
+
+    // 1. Optional lang on POST /tasks/invites & staff/invite: shortLink carries ?lang=<lang> and qrSvg encodes it.
+    const madeDe = (await inviteStep.run({ sats: 21, label: "DE", lang: "de" }, ctx as never)) as { code: string; link: string; shortLink: string; lang?: string; qrSvg: string };
+    assert.equal(madeDe.lang, "de");
+    assert.match(madeDe.shortLink, /^http:\/\/strut\.test\/public\/i\/[A-Za-z0-9_-]{11}\?lang=de$/);
+    assert.equal(madeDe.qrSvg, (await import("../move/link.js")).qrSvg(madeDe.shortLink), "qrSvg is generated from shortLink with ?lang=");
+    const listed = (await invitesStep.run({}, ctx as never)) as { invites: Array<{ code: string; shortLink?: string; lang?: string }> };
+    const found = listed.invites.find((i) => i.code === madeDe.code);
+    assert.equal(found?.shortLink, madeDe.shortLink);
+    assert.equal(found?.lang, "de");
+
+    // Invalid lang rejected with 400 on POST /tasks/invites.
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ lang: "fr" }) })).status, 400);
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ lang: 123 }) })).status, 400);
+
+    // 2. All 5 languages via ?lang=<lang>: localized title/description/continue, <html lang>, og:url, Vary, and ?lang= forwarded to /public/join?lang=<lang>#…
+    const shortCode = new URL(madeDe.shortLink).pathname.split("/").pop()!;
+    const fullU = new URL(madeDe.link);
+    for (const lang of JOIN_LANGS) {
+      const res = await req(`/public/i/${shortCode}?lang=${lang}`, { redirect: "manual" });
+      assert.equal(res.status, 200, lang);
+      assert.equal(res.headers.get("vary"), "Accept-Language", lang);
+      const html = await res.text();
+      const w = INVITE_PREVIEW_WORDS[lang];
+      assert.match(html, new RegExp(`<html lang="${lang}">`), lang);
+      assert.equal(metaOf(html, "og:title"), w.title, lang);
+      assert.equal(metaOf(html, "og:description"), w.description, lang);
+      assert.equal(metaOf(html, "og:url"), `http://strut.test/public/i/${shortCode}?lang=${lang}`, lang);
+      assert.ok(html.includes(`<a href="`) && html.includes(`>${w.continue}</a>`), lang);
+      const expectedTo = `${fullU.pathname}?lang=${lang}${fullU.hash}`;
+      assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), expectedTo, `${lang} meta-refresh forwards ?lang=`);
+      assert.equal(decode(/<a href="([^"]*)"/.exec(html)![1]!), expectedTo, `${lang} anchor forwards ?lang=`);
+    }
+
+    // 3. Accept-Language & cookie fallback when ?lang= is omitted: localized preview without forcing ?lang= on redirect.
+    for (const [accept, want] of [
+      ["es-MX,es;q=0.9", "es"],
+      ["de-DE,de;q=0.9", "de"],
+      ["zh-CN,zh;q=0.9", "zh-Hans"],
+      ["zh-TW,zh;q=0.9", "zh-Hant"],
+    ] as const) {
+      const res = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { "accept-language": accept } });
+      assert.equal(res.status, 200, accept);
+      assert.equal(res.headers.get("vary"), "Accept-Language", accept);
+      const html = await res.text();
+      assert.match(html, new RegExp(`<html lang="${want}">`), accept);
+      assert.equal(metaOf(html, "og:title"), INVITE_PREVIEW_WORDS[want].title, accept);
+      assert.equal(metaOf(html, "og:description"), INVITE_PREVIEW_WORDS[want].description, accept);
+      assert.equal(metaOf(html, "og:url"), `http://strut.test/public/i/${shortCode}`, accept);
+      assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), `${fullU.pathname}${fullU.search}${fullU.hash}`, `${accept} no explicit ?lang=`);
+    }
+    const viaCookie = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { cookie: "join_lang=zh-Hant", "accept-language": "en-US" } });
+    const cookieHtml = await viaCookie.text();
+    assert.match(cookieHtml, /<html lang="zh-Hant">/);
+    assert.equal(metaOf(cookieHtml, "og:title"), INVITE_PREVIEW_WORDS["zh-Hant"].title);
+
+    await cancelInviteStep.run({ code: madeDe.code }, ctx as never);
   });
 
   it("GET /public/join answers without the key: the static page, its script pinned by hash; the QR library beside it", async () => {
@@ -499,6 +564,7 @@ describe("worker invites on a server (§5.8)", () => {
     }
     // A name, escaped, in Spanish's word order.
     assert.match(joinPage("Acme & <Co>", "es"), /<h1>Acme &amp; &lt;Co&gt; te invita<\/h1>/);
+    assert.match(joinPage("Acme", "de"), /<h1>Acme lädt dich ein<\/h1>/);
     assert.match(joinPage("Acme", "zh-Hans"), /<h1>Acme 邀请你<\/h1>/);
     assert.match(joinPage("Acme", "zh-Hant"), /<h1>Acme 邀請你<\/h1>/);
   });
@@ -506,15 +572,17 @@ describe("worker invites on a server (§5.8)", () => {
   it("joinLang's order: ?lang=, then the join_lang cookie, then Accept-Language, then English", () => {
     assert.deepEqual(JOIN_LANGS, LANGS);
     assert.deepEqual(JOIN_LANG_LABELS, LANG_LABELS);
-    for (const tag of ["en", "es-MX", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
+    for (const tag of ["en", "es-MX", "de", "de-AT", "de-CH", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
       assert.equal(joinLang(tag), langOf(tag), tag);
     }
     assert.equal(joinLang("en", "es", "join_lang=es"), "en", "query beats cookie");
     assert.equal(joinLang(undefined, "en-US", "a=b; join_lang=es"), "es", "cookie beats Accept-Language");
+    assert.equal(joinLang(undefined, "en-US", "join_lang=de"), "de", "cookie supports de");
     assert.equal(joinLang(undefined, "en-US", "join_lang=zh-Hant"), "zh-Hant", "cookie supports zh-Hant");
     assert.equal(joinLang(undefined, "es-MX", "join_lang=xx"), "es", "a bad cookie is ignored");
     assert.equal(joinLang(undefined, undefined, "join_lang=constructor"), "en");
     assert.equal(joinLang(undefined, "es-MX,en;q=0.5", null), "es");
+    assert.equal(joinLang(undefined, "de-DE,en;q=0.5", null), "de");
   });
 
   it("GET /public/join honours the join_lang cookie and varies on it", async () => {
@@ -526,7 +594,7 @@ describe("worker invites on a server (§5.8)", () => {
   it("the CSP hash pins the script in every language; the script holds none of the words", () => {
     const hash = createHash("sha256").update(JOIN_SCRIPT).digest("base64");
     assert.ok(JOIN_HEADERS["content-security-policy"]!.includes(`'sha256-${hash}'`));
-    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
+    for (const lang of JOIN_LANGS) {
       const page = joinPage("Acme", lang);
       assert.equal(/<script>([\s\S]*)<\/script>/.exec(page)![1], JOIN_SCRIPT);
       const [, , ...words] = [0, 0, ...JOIN_WORD_VALUES(lang)];
@@ -535,15 +603,17 @@ describe("worker invites on a server (§5.8)", () => {
   });
 
   it("each language's page has the open and qr ids (no again) and the select switcher marking the current one", () => {
-    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
+    for (const lang of JOIN_LANGS) {
       const page = joinPage("Acme", lang);
       for (const id of ["open", "qr", "card", "bad", "lang-select"]) assert.match(page, new RegExp(`id="${id}"`));
       assert.ok(!page.includes('id="again"'), "one button only");
       assert.match(page, new RegExp(`<option value="${lang}" selected>`));
     }
     assert.match(joinPage("Acme", "es"), />Español</);
+    assert.match(joinPage("Acme", "de"), />Deutsch</);
     assert.match(joinPage("Acme", "zh-Hans"), />简体中文</);
     assert.match(joinPage("Acme", "zh-Hant"), />繁體中文</);
+    assert.match(joinExpiredPage("Acme", "de"), /Einladungslink abgelaufen/);
     assert.match(joinExpiredPage("Acme", "zh-Hans"), /邀请链接已过期/);
     assert.match(joinExpiredPage("Acme", "zh-Hant"), /邀請連結已過期/);
   });
@@ -578,14 +648,14 @@ describe("worker invites on a server (§5.8)", () => {
 
 /** Every string value of a language's words, as the page puts them in (the
  *  name-taking one by calling it). */
-const JOIN_WORD_VALUES = (lang: "en" | "es" | "zh-Hans" | "zh-Hant"): string[] => {
+const JOIN_WORD_VALUES = (lang: (typeof JOIN_LANGS)[number]): string[] => {
   const page = joinPage("Zq", lang);
   const heading = /<h1>(.*)<\/h1>/.exec(page)![1]!;
   return [heading.replace("Zq", "").trim(), ...[...page.matchAll(/>([^<>]{4,})</g)].map((m) => m[1]!).filter((t) => !t.includes("{") && !t.includes("var "))];
 };
 
 /** The join page's script in a stand-in browser: what it shows and links. */
-async function runJoin(o: { hash: string; userAgent: string; release?: unknown; noClipboard?: boolean; platform?: string; touch?: number; search?: string; lang?: string; execOk?: boolean; rejectClipboard?: boolean }) {
+async function runJoin(o: { hash: string; userAgent: string; release?: unknown; noClipboard?: boolean; platform?: string; touch?: number; search?: string; lang?: string; cookie?: string; execOk?: boolean; rejectClipboard?: boolean }) {
   const el = (id: string) => ({ id, hidden: true, href: "#", innerHTML: "" });
   const els = Object.fromEntries(["android", "ios", "elsewhere", "bad", "open", "testflight", "open-ios", "qr", "card"].map((id) => [id, el(id)]));
   const copyBtn = { id: "copy", textContent: "Copy invite", onclick: undefined as undefined | (() => void), getAttribute: (n: string) => (n === "data-copied" ? "Copied" : null) };
@@ -602,7 +672,7 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   const drawn: string[] = [];
   const copied: string[] = [];
   const href = `https://s.example/public/join${o.hash}`;
-  const doc: { cookie: string } = { cookie: "" };
+  const doc: { cookie: string } = { cookie: o.cookie ?? "" };
   const replaced: string[] = [];
   runInNewContext(JOIN_SCRIPT, {
     // What /public/join/qrcode.js defines, once the page has loaded it.
@@ -714,6 +784,20 @@ describe("the join page's script (§5.8)", () => {
     const zhApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=zh-Hant");
     const zhIos = await runJoin({ hash, userAgent: IPHONE, lang: "zh-Hant" });
     assert.equal(zhIos.els["open-ios"]!.href, `peel://join?action=i&d=${D}&c=BBBB&a=${zhApp}`);
+    const deApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=de");
+    assert.equal((await runJoin({ hash, userAgent: IPHONE, lang: "de" })).els["open-ios"]!.href, `peel://join?action=i&d=${D}&c=BBBB&a=${deApp}`);
+    // Explicit English (?lang=en or join_lang=en cookie) DOES append lang=en to a= so Peel on a non-English phone keeps English.
+    const enApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=en");
+    const enQuery = `action=i&d=${D}&c=BBBB&a=${enApp}`;
+    const enSearchAndroid = await runJoin({ hash, userAgent: ANDROID, lang: "en", search: "?lang=en" });
+    assert.match(enSearchAndroid.els["open"]!.href, new RegExp(`^intent://\\?${enQuery.replace(/[?.]/g, "\\$&")}#Intent`));
+    enSearchAndroid.copyBtn.onclick!();
+    await new Promise((x) => setImmediate(x));
+    assert.deepEqual(enSearchAndroid.copied, [`sphinx.chat://?${enQuery}`]);
+    const enSearchIos = await runJoin({ hash, userAgent: IPHONE, lang: "en", search: "?lang=en" });
+    assert.equal(enSearchIos.els["open-ios"]!.href, `peel://join?${enQuery}`);
+    const enCookieIos = await runJoin({ hash, userAgent: IPHONE, lang: "en", cookie: "join_lang=en" });
+    assert.equal(enCookieIos.els["open-ios"]!.href, `peel://join?${enQuery}`);
   });
 
   it("the switcher: sets the cookie, then replaces the page with ?lang= (others kept, an old lang replaced) and the same hash; only supported LANGS", async () => {

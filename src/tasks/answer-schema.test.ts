@@ -59,6 +59,35 @@ describe("a task type's answer schema", () => {
     assert.match(answerSchemaProblem({ type: "string", enum: ["a", 2] })!, /enum\[1\]: expected a string/);
   });
 
+  it("accepts localized LocalText maps on title, description, and enumLabels (backwards-compatible with plain strings)", () => {
+    schema({
+      type: "object",
+      title: { en: "Bird check", de: "Vogelprüfung", "zh-Hans": "鸟类判断" },
+      properties: {
+        bird: {
+          type: "boolean",
+          title: { en: "Is this a bird?", es: "¿Es un pájaro?", de: "Ist das ein Vogel?", "zh-Hans": "这是鸟吗？", "zh-Hant": "這是鳥嗎？" },
+          description: { en: "Answer yes if a bird is visible.", de: "Antworte mit Ja, wenn ein Vogel sichtbar ist." },
+        },
+        kind: {
+          type: "string",
+          enum: ["cat", "dog"],
+          enumLabels: {
+            cat: { en: "Cat", de: "Katze", "zh-Hans": "猫" },
+            dog: "Dog",
+          },
+        },
+      },
+      required: ["bird"],
+    });
+    assert.match(answerSchemaProblem({ type: "string", title: {} })!, /non-empty map/);
+    assert.match(answerSchemaProblem({ type: "string", title: { en: "   " } })!, /non-empty strings/);
+    assert.match(answerSchemaProblem({ type: "string", description: 42 })!, /string or a map/);
+    assert.match(answerSchemaProblem({ type: "string", enumLabels: { a: "A" } })!, /"enumLabels" requires "enum"/);
+    assert.match(answerSchemaProblem({ type: "string", enum: ["a"], enumLabels: "bad" })!, /"enumLabels" must be an object/);
+    assert.match(answerSchemaProblem({ type: "string", enum: ["a"], enumLabels: { a: {} } })!, /non-empty map/);
+  });
+
   it("refuses a schema nested deeper than 8", () => {
     let s: Record<string, unknown> = { type: "string" };
     for (let i = 0; i < 7; i++) s = { type: "array", items: s };

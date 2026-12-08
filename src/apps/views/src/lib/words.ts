@@ -7,10 +7,11 @@ export { WORKER_WORDS, type WorkerWords };
  *  else the server's own, its code dropped ("an admin decides who takes
  *  tasks here"; a type's check's reason, plans/human-steps.md §5.6.7 c). */
 export function refusalText(err: Error, w: WorkerWords): string {
-  const said = w.refusal(taskErrorCode(err) ?? "");
+  const code = taskErrorCode(err) ?? "";
+  const raw = err.message.replace(/^[a-z_]+:\s*/, "");
+  const said = w.refusal(code, raw);
   if (said) return said;
-  const text = err.message.replace(/^[a-z_]+:\s*/, "");
-  return text ? text.charAt(0).toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? "" : ".") : "";
+  return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) + (/[.!?]$/.test(raw) ? "" : ".") : "";
 }
 
 /** A worker app's words, in the page's language. */

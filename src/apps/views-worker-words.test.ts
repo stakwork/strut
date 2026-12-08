@@ -60,21 +60,32 @@ describe("worker words", () => {
     );
   });
 
-  it("levels mention reputation and pay info explains earnings per unit (EN, ES, zh-Hans, zh-Hant)", () => {
+  it("levels mention reputation and pay info explains earnings per unit (all 5 languages)", () => {
     assert.equal(WORKER_WORDS.en.level(2), "Reputation Level 2");
     assert.equal(WORKER_WORDS.es.level(2), "Nivel de reputación 2");
+    assert.equal(WORKER_WORDS.de.level(2), "Reputationsstufe 2");
     assert.equal(WORKER_WORDS["zh-Hans"].level(2), "信誉等级 2");
     assert.equal(WORKER_WORDS["zh-Hant"].level(2), "信譽等級 2");
     assert.equal(WORKER_WORDS.en.payPerUnit("50 sats (≈ $0.03)", "page"), "Pays 50 sats (≈ $0.03) per page.");
     assert.equal(WORKER_WORDS.es.payPerUnit("50 sats (≈ US$0.03)", "página"), "Paga 50 sats (≈ US$0.03) por página.");
+    assert.equal(WORKER_WORDS.de.payPerUnit("50 sats", "Seite"), "Zahlt 50 sats pro Seite.");
+    assert.equal(WORKER_WORDS.de.defaultPayUnit, "Antwort");
     assert.equal(WORKER_WORDS["zh-Hans"].payPerUnit("50 sats", "页"), "每页奖励 50 sats。");
     assert.equal(WORKER_WORDS["zh-Hant"].payPerUnit("50 sats", "頁"), "每頁獎勵 50 sats。");
-    assert.ok(WORKER_WORDS["zh-Hans"].refusal("lease_expired"));
-    assert.ok(WORKER_WORDS["zh-Hant"].refusal("lease_expired"));
+    for (const lang of ["es", "de", "zh-Hans", "zh-Hant"] as const) {
+      for (const code of ["lease_expired", "unknown_task", "not_listed", "insufficient_funds", "group_done", "bad_request"]) {
+        assert.ok(WORKER_WORDS[lang].refusal(code), `${lang} missing refusal for ${code}`);
+      }
+      assert.ok(WORKER_WORDS[lang].refusal("bad_answer", "an answer is required"), `${lang} bad_answer required`);
+      assert.ok(WORKER_WORDS[lang].refusal("bad_answer", 'answer.same: expected a boolean, got string'), `${lang} bad_answer boolean`);
+      assert.ok(WORKER_WORDS[lang].refusal("bad_answer", "task type x needs a file with each answer; this one has 0"), `${lang} bad_answer file`);
+      assert.equal(WORKER_WORDS[lang].refusal("bad_answer", "This is a photo of a cup, not a book page."), undefined, `${lang} custom grader reason passes through`);
+    }
   });
 
-  it("active task label reads In progress (EN + ES)", () => {
+  it("active task label reads In progress (EN + ES + DE)", () => {
     assert.equal(WORKER_WORDS.en.inProgress, "In progress");
     assert.equal(WORKER_WORDS.es.inProgress, "En curso");
+    assert.equal(WORKER_WORDS.de.inProgress, "In Arbeit");
   });
 });
