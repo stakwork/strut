@@ -186,6 +186,17 @@ export function sendRefusal(message: string): SendRefusal {
   return { kind: "error", text: message };
 }
 
+/** A turn its coding agent refused because the person is not signed in to it
+ *  (acp/prompt's `sign_in: <agent> is not signed in. Run `<command>` …`): the
+ *  agent's name and the command that signs them in, when there is one. Null
+ *  for any other error. */
+export function signInOf(error: string | undefined): { agent: string; command?: string } | null {
+  const m = /\bsign_in: (.+?) is not signed in\./.exec(error ?? "");
+  if (!m) return null;
+  const command = /`([^`]+)`/.exec(error!.slice(m.index + m[0].length))?.[1];
+  return { agent: m[1]!, ...(command ? { command } : {}) };
+}
+
 /** A turn still going: no settled status yet. */
 export function inFlight(status: string | undefined): boolean {
   return status === "running" || status === "paused" || status === "pending" || status === "cancelling";

@@ -4853,15 +4853,20 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   pointer-events: none;
   z-index: 1;
 }
-/* Transparent until the camera preview draws: the page's placeholder shows through. */
+/* Opaque black behind the camera preview so pillarboxed areas never show
+   through transparently over the iframe on iOS WKWebView. */
 .app-live-video {
   position: absolute;
   overflow: hidden;
+  background: #000;
 }
 .app-live-video video {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
 }
 /* An app handed the light theme: what shows behind it while it loads. */
 .app-host.light,

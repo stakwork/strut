@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -161,6 +161,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(readRefusal("fetch failed"), null, "any other error is shown as it is");
     assert.ok(silentReply(" [silent]\n"));
     assert.ok(!silentReply("Done."));
+  });
+
+  it("a turn its coding agent refused until the person signs in: the agent and the command, as acp/prompt words it", () => {
+    assert.deepEqual(signInOf("sign_in: Claude Code is not signed in. Run `claude auth login` in a terminal, then try again."), {
+      agent: "Claude Code",
+      command: "claude auth login",
+    });
+    assert.deepEqual(
+      signInOf("sign_in: Claude Code is not signed in. Run `npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai` in a terminal, then try again."),
+      { agent: "Claude Code", command: "npx -y @agentclientprotocol/claude-agent-acp@0.93.0 --cli auth login --claudeai" },
+    );
+    assert.deepEqual(signInOf("sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again."), { agent: "Codex" }, "no command to run");
+    assert.equal(signInOf("acp: Authentication required"), null);
+    assert.equal(signInOf("no_login: claude has no model login in a sandbox"), null);
+    assert.equal(signInOf(undefined), null);
   });
 
   it("an admin's Everyone: whose a row is, which open as a reader, and which a reader may still continue", () => {

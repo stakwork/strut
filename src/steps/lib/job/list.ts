@@ -1,17 +1,21 @@
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
+import type { JobListing } from "../../../job-index.js";
+import { PEOPLE_READ_MAX, type Names, type PeopleReader } from "../../../people.js";
 import { requireJobIndex } from "./_shared.js";
 
 /**
  * The job index's listing (plans/job-index.md §5) as a step, so a turn can
  * find an earlier job by words. `GET /jobs` is the same read over HTTP.
+ * Each row also says whose it is (`whose`), so a turn can tell the person's
+ * own job from another person's on the same work (plans/synthesis.md §1).
  */
 export default defineStep({
   type: "job/list",
   description:
-    `Earlier JOBS here, newest-used first: { jobs: [{ job, title?, createdBy?, actors?, createdAt?, usedAt, busy?, runs, holds }] }. ` +
+    `Earlier JOBS here, newest-used first: { jobs: [{ job, title?, whose?, createdBy?, actors?, createdAt?, usedAt, busy?, runs, holds }] }. ` +
     `\`q\` searches by words: every word must appear in a job's title (its id, when it has none) or in the title or summary of something it delivered — ` +
-    `so "landing page" finds the job whose plan is titled that. \`busy\` names the run working in it now. ` +
+    `so "landing page" finds the job whose plan is titled that. \`whose\` is "yours", "<name>'s" or "another person's". \`busy\` names the run working in it now. ` +
     `Then job/get for what a job produced, its files, and the thread an agent step can continue.`,
   input: z.object({
     q: z.string().optional().describe("Words to search for; all must match. Omit to list every job."),
@@ -21,6 +25,19 @@ export default defineStep({
   }),
   output: z.object({ jobs: z.array(z.any()) }),
   async run(cfg, ctx) {
-    return { jobs: await requireJobIndex(ctx.services).list(cfg) };
+    const jobs = await requireJobIndex(ctx.services).list(cfg);
+    const people = (ctx.services as { people?: PeopleReader } | undefined)?.people;
+    const others = [...new Set(jobs.filter((j) => !mine(j, ctx.actor)).flatMap((j) => (j.createdBy ? [j.createdBy] : [])))].slice(0, PEOPLE_READ_MAX);
+    const names: Names = people && others.length ? await people.names(others).catch(() => ({})) : {};
+    return {
+      jobs: jobs.map((j) => {
+        const name = j.createdBy ? names[j.createdBy]?.name : undefined;
+        const whose = mine(j, ctx.actor) ? "yours" : name ? `${name}'s` : j.createdBy ? "another person's" : undefined;
+        return whose ? { ...j, whose } : j;
+      }),
+    };
   },
 });
+
+/** The run's person launched a run under the job. */
+const mine = (j: JobListing, actor: string | undefined): boolean => !!actor && (j.actors ?? (j.createdBy ? [j.createdBy] : [])).includes(actor);
