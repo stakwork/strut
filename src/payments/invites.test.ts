@@ -519,7 +519,8 @@ describe("worker invites on a server (§5.8)", () => {
     const hit = await req(`/public/i/${code}`, { redirect: "manual" });
     assert.equal(hit.status, 200, "no key needed; a page for a chat app's preview, not a bare redirect");
     assert.equal(hit.headers.get("cache-control"), "no-store");
-    assert.equal(hit.headers.get("vary"), "Accept-Language");
+    // Among others: the compress middleware adds Accept-Encoding to a page it may compress.
+    assert.match(hit.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/);
     assert.equal(hit.headers.get("referrer-policy"), "no-referrer");
     const html = await hit.text();
     const tag = (p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
@@ -625,7 +626,7 @@ describe("worker invites on a server (§5.8)", () => {
     for (const lang of JOIN_LANGS) {
       const res = await req(`/public/i/${shortCode}?lang=${lang}`, { redirect: "manual" });
       assert.equal(res.status, 200, lang);
-      assert.equal(res.headers.get("vary"), "Accept-Language", lang);
+      assert.match(res.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/, lang);
       const html = await res.text();
       const w = INVITE_PREVIEW_WORDS[lang];
       assert.match(html, new RegExp(`<html lang="${lang}">`), lang);
@@ -647,7 +648,7 @@ describe("worker invites on a server (§5.8)", () => {
     ] as const) {
       const res = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { "accept-language": accept } });
       assert.equal(res.status, 200, accept);
-      assert.equal(res.headers.get("vary"), "Accept-Language", accept);
+      assert.match(res.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/, accept);
       const html = await res.text();
       assert.match(html, new RegExp(`<html lang="${want}">`), accept);
       assert.equal(metaOf(html, "og:title"), INVITE_PREVIEW_WORDS[want].title, accept);
