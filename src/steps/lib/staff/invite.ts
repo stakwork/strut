@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
+import { JOIN_LANGS } from "../../../public-join.js";
 import { staffCall } from "./_door.js";
 
 /** `staff/invite` (plans/human-steps.md §5.8): a worker's one link. */
@@ -14,6 +15,7 @@ export default defineStep({
     sats: z.number().int().positive().optional().describe("The worker's starting sats; the payout settings' inviteSats when left out."),
     type: z.string().min(1).optional().describe("The kind of work the invite is for: Tasks opens it, and gives it when it is invite-only. Left out: open work alone."),
     label: z.string().max(80).optional().describe("A free label (a batch name such as \"Class A\"); the Workers app lists invites sharing one together."),
+    lang: z.enum(JOIN_LANGS).optional().describe("Optional language for the invite preview card and join page (\"en\", \"es\", \"de\", \"zh-Hans\", \"zh-Hant\"). When set, shortLink carries ?lang=<lang>."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

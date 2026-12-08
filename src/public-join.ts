@@ -119,9 +119,12 @@ export const JOIN_SCRIPT = `(function () {
   var q = location.hash.slice(1).replace(/^sphinx\\.chat:\\/\\/\\?/i, "");
   if (!/^action=i&/.test(q) || !/(^|&)d=[^&]+/.test(q) || /[#\\s]/.test(q)) { document.getElementById("card").hidden = true; show("bad"); return; }
   // The page's language rides along into the worker app's link: the invite's single a= section is
-  // that app's URL, whose locale is ?lang= else the browser's. A page in en leaves it to auto-detect.
+  // that app's URL, whose locale is ?lang= else the browser's. An explicit en selection
+  // (?lang=en or join_lang=en cookie) also rides along so Peel on a non-en phone keeps en;
+  // an auto-detected en page leaves it to Peel's own locale.
   var lang = document.documentElement && document.documentElement.lang;
-  if (lang && lang !== "en") {
+  var explicitEn = lang === "en" && (/(?:^|[?&])lang=en(?:[-_][^&]*)?(?:&|$)/i.test(location.search || "") || /(?:^|;\\s*)join_lang=en(?:;|$)/.test(document.cookie || ""));
+  if (lang && (lang !== "en" || explicitEn)) {
     try {
       var parts = q.split("&");
       var at = -1, n = 0;

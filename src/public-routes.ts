@@ -435,16 +435,18 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // meta refresh, its `#…` kept. Only while the invite is open; never cached.
   app.get("/public/i/:code", async (c) => {
     const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
+    const rawLang = c.req.query("lang")?.trim();
+    const lang = joinLang(rawLang, c.req.header("accept-language"), c.req.header("cookie"));
     const [link, siteName] = await Promise.all([
       deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined),
       deps.serverName?.().catch(() => undefined),
     ]);
     if (!link) {
-      const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
       return c.body(joinExpiredPage(siteName, lang), 404, { ...JOIN_EXPIRED_HEADERS });
     }
-    const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}`;
-    return c.body(invitePreviewPage({ link, url, base, siteName }), 200, { ...INVITE_PREVIEW_HEADERS });
+    const forwardLang = Boolean(rawLang);
+    const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}${forwardLang ? `?lang=${encodeURIComponent(lang)}` : ""}`;
+    return c.body(invitePreviewPage({ link, url, base, siteName, lang, forwardLang }), 200, { ...INVITE_PREVIEW_HEADERS });
   });
   app.get(PEEL_ICON_PATH, (c) => c.body(PEEL_ICON, 200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }));
   // The brand's LOOK (src/brand.ts): the style variables strut's host hands
