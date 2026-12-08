@@ -17,6 +17,7 @@ import { jobRoot, jobsCapability, touchJob } from "../../../jobs.js";
 import { MemoryRunStore } from "../../../store.js";
 import type { WorkflowListEntry } from "../../../workspace.js";
 import appRecent from "../app/recent.js";
+import jobList from "../job/list.js";
 import jobRecent from "../job/recent.js";
 import workflowsRecent from "../meta/recent-workflows.js";
 
@@ -135,6 +136,57 @@ describe("job/recent", () => {
       assert.deepEqual((await index.list({ actor: "ann" }))[0]!.repos, ["github.com/stakwork/stadeum"], "GET /jobs names a job's repositories");
       assert.deepEqual((await jobRecent.run({}, ctxOf(services, "cat"))).items, [], "a person with no jobs: none");
       assert.deepEqual((await jobRecent.run({}, ctxOf(services))).items, [], "no person: none");
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("each job says what it delivered: its pull request with the state it reported and its link, else its newest deliverable", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "job-recent-"));
+    try {
+      const jobs = jobsCapability(dataDir);
+      const outputs: Record<string, unknown> = {
+        r1: { artifacts: [{ kind: "pull_request", title: "Add a page", url: "https://github.com/acme/site/pull/12", content: { state: "merged" } }] },
+        // A later turn's screenshot: the pull request is still what it delivered.
+        r2: { artifacts: [{ kind: "image", title: "The page", url: "https://example.com/page.png" }] },
+        r3: { artifacts: [{ kind: "markdown", title: "Plan", content: "# Plan" }, { kind: "markdown", title: "Notes", content: "# Notes" }] },
+      };
+      await jobs.recordRun("j-pr", { workflow: "job", runId: "r1", actor: "ann", title: "Site page" });
+      await jobs.recordRun("j-pr", { workflow: "job", runId: "r2", actor: "ann" });
+      await jobs.recordRun("j-plan", { workflow: "job", runId: "r3", actor: "ann", title: "A plan" });
+      await jobs.recordRun("j-none", { workflow: "job", runId: "r4", actor: "ann", title: "Nothing yet" });
+      const store = { getRunSummary: async (_wf: string, id: string) => (outputs[id] ? { status: "success", output: outputs[id] } : null) };
+      const index = createJobIndex({ dataDir, store: store as unknown as MemoryRunStore });
+
+      const items = (await jobRecent.run({}, ctxOf({ jobs: index }, "ann"))).items;
+      const byName = Object.fromEntries(items.map((i) => [i.name, i]));
+      assert.equal(byName["Site page"]!.what, "job j-pr; delivered acme/site#12 (merged)");
+      assert.equal(byName["Site page"]!.link, "https://github.com/acme/site/pull/12");
+      assert.equal(byName["A plan"]!.what, 'job j-plan; delivered "Plan"', "its newest deliverable, the run's first");
+      assert.equal(byName["A plan"]!.link, undefined);
+      assert.equal(byName["Nothing yet"]!.what, "job j-none");
+      assert.equal((await index.list({ actor: "ann" }))[0]!.artifacts, undefined, "GET /jobs is unchanged: no deliverables unless asked");
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("job/list says whose each job is, so another person's job on the same work is told apart from yours", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "job-list-"));
+    try {
+      const jobs = jobsCapability(dataDir);
+      await jobs.recordRun("j-ann", { workflow: "job", runId: "r1", actor: "ann", title: "Landing page" });
+      await jobs.recordRun("j-bob", { workflow: "job", runId: "r2", actor: "bob", title: "Landing page copy" });
+      await jobs.recordRun("j-cat", { workflow: "job", runId: "r3", actor: "cat", title: "Landing page images" });
+      // Ann went on with Cat's job: it is hers too.
+      await jobs.recordRun("j-cat", { workflow: "job", runId: "r4", actor: "ann" });
+      await jobs.recordRun("j-dan", { workflow: "job", runId: "r5", actor: "dan", title: "Landing page tests" });
+      const people = { names: async (actors: string[]) => Object.fromEntries(actors.map((a) => [a, a === "bob" ? { name: "Bob" } : {}])) };
+      const services = { jobs: createJobIndex({ dataDir, store: new MemoryRunStore() }), people };
+
+      const whose = async (actor?: string) => Object.fromEntries((await jobList.run({ q: "landing page" }, ctxOf(services, actor))).jobs.map((j: { job: string; whose?: string }) => [j.job, j.whose]));
+      assert.deepEqual(await whose("ann"), { "j-ann": "yours", "j-bob": "Bob's", "j-cat": "yours", "j-dan": "another person's" });
+      assert.equal((await whose())["j-ann"], "another person's", "a run with no person has no jobs of its own");
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
