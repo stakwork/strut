@@ -105,7 +105,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
 # (stakwork/stakgraph), one per arch, pinned by version: a bump is the line
 # below. Here with the other pinned tools, above the source, so the layer is
 # the same from one image to the next and a box pulls it once.
-ARG STAKGRAPH_VERSION=0.4.425
+ARG STAKGRAPH_VERSION=0.4.426
 RUN curl -fsSL "https://github.com/stakwork/stakgraph/releases/download/v${STAKGRAPH_VERSION}/stakgraph-$(uname -m)-unknown-linux-musl.tar.gz" \
     | tar xz --no-same-owner -C /usr/local/bin stakgraph
 
