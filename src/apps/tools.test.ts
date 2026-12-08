@@ -331,6 +331,20 @@ describe("step_run — the app door", () => {
     assert.equal((await strut.app.request("/apps/draft-app/usage", { headers: auth })).status, 404, "counted nowhere");
   });
 
+  it("a page's config is data: text holding {{ }} reaches the step as it was typed; with `input`, its templates resolve", async () => {
+    // Jamie's send: the person's message is the launched run's input.
+    const inputOf = async (runId: string) => {
+      await ok({ type: "run/get", config: { workflow: "echo-app", runId, wait: 10_000 }, app: identity });
+      return (await store.getRunEvents("echo-app", runId)).find((e) => e.type === "run.start")!.input;
+    };
+    const prompt = 'on a schedule, every hour, with { since: "{{ last }}" }, and {{ input.x }}';
+    const sent = await ok({ type: "run/launch", config: { workflow: "echo-app", input: { prompt } }, app: identity });
+    assert.deepEqual(await inputOf(sent.runId), { prompt });
+
+    const templated = await ok({ type: "run/launch", config: { workflow: "echo-app", input: { prompt: "{{ input.p }}" } }, input: { p: "hi" }, app: identity });
+    assert.deepEqual(await inputOf(templated.runId), { prompt: "hi" });
+  });
+
   it("a sealed workflow a person granted: its pages launch it, each viewer reaching only their own runs, on a thread kept per app and viewer", async () => {
     const other = buildAppTools({ apps: strut.apps, registry, services: strut.services, actor: "other", runStepDeps: { store, workspace: strut.workspace } });
     const asOther = async (args: Record<string, unknown>) =>
