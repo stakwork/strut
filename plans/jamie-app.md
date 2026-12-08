@@ -766,7 +766,10 @@ pull requests are Hive's, not later items.
   `?input=session%3D<id>`), and Share copies it — the host hands the app its
   page's address (`strut/page`; Stadeum passes `embed_page`, specs/API.md
   §14.3). The link opens a chat for others only once it is shared; on an
-  unshared one, Share is "Share and copy link".
+  unshared one, Share is "Share and copy link". On one person's strut
+  (`STRUT_SOLO=1`, the desktop's default, 2026-12-08) there is nobody to
+  share with: `conversation/list` says `solo: true`, and Jamie shows no
+  Share and no Everyone (§2.3).
 - **Attachments and Copy.** A person's files show under their message —
   an image as a thumbnail that opens large, a text file to read, the rest
   by name — read with `run/files` on the turn's run (a turn's attachments

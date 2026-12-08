@@ -19,7 +19,8 @@
 //
 // An admin also has Everyone in the list (plans/jamie-app.md §2.3): anyone's
 // conversation, opened as a reader. A link an admin may not read as
-// themselves opens that way too, so their own address to it reloads.
+// themselves opens that way too, so their own address to it reloads. On one
+// person's strut (`solo`, STRUT_SOLO) there is no one else's: neither.
 import { useEffect, useRef, useState } from "react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { cn } from "@/lib/utils";
@@ -150,7 +151,8 @@ export default function App() {
               session={session}
               draft={!!draft}
               everyone={!draft && everyone}
-              {...(list.data?.admin ? { onReadAsAdmin: () => setEveryone(true) } : {})}
+              solo={!!list.data?.solo}
+              {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
               {...(focusJob ? { focusJob } : {})}
               onStarted={(id) => {
                 setDraft(null);

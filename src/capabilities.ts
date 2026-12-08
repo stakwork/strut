@@ -790,6 +790,10 @@ export interface StrutCapabilities {
    *  (`acp/agents`), each on their own login. Never on a shared server in
    *  local mode, where an agent would run in strut's own container. */
   localAgents?: boolean;
+  /** One person's strut (`STRUT_SOLO=1`, the desktop's default):
+   *  `conversation/list` answers `solo: true`, and Jamie offers no sharing
+   *  and no Everyone. */
+  solo?: boolean;
 }
 
 /** The default standard services bag: global-fetch http + secrets + a local
