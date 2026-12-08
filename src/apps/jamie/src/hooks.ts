@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, fileData, useAppState, useStrutClient } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
-import type { AccountLink, AgentList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
+import type { AccountLinks, AgentList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -312,7 +312,7 @@ export function useLinks(waiting: boolean) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["assistant", "links"],
-    queryFn: () => client.run<{ links: AccountLink[] }>("account/links", {}),
+    queryFn: () => client.run<AccountLinks>("account/links", {}),
     refetchInterval: waiting ? 3_000 : false,
   });
 }

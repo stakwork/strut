@@ -329,7 +329,9 @@ container in the compose (strut and any service that registers steps).
   below).
 - **Peel links to a box** (plans/people-and-hosts.md §2.1, ruling 9;
   specs/API.md §13.6). The person, signed in here, opens Connect in the
-  Jamie app, whose `account/link` mints a LINK CHALLENGE naming them
+  Jamie app — or their host's own settings (Stadeum's Your settings), whose
+  server calls `POST /people/accounts/challenge` for them, below — whose
+  `account/link` mints a LINK CHALLENGE naming them
   (auth.ts "Link challenges": `strut-link.<claims>.<hmac>`, `{ host, actor,
   name?, nonce, exp }`, ten minutes, good once — its nonce remembered in
   memory until `exp`, as a visitor's challenge's). Connect shows it as a QR
@@ -1033,7 +1035,7 @@ the static check on a custom step's SOURCE — imports of child_process / fs / n
 
 ### `src/steps/lib/account/`
 
-`account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
+`account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `account/links` also answers `jamieConnect`: false when `STRUT_HOST_CONFIG` says `"jamieConnect": false` (`StrutOptions.jamieConnect`), the host linking Peel in its own settings, and Jamie then draws no Connect icon. A host reaches the same capability for its signed-in person through `GET /people/accounts`, `POST /people/accounts/challenge` and `DELETE /people/accounts/:account` (createStrut's People block, `requestAccounts`, the app door's bag too): `full` scope only (`403`), the request's actor (`resolveActor`: `x-strut-actor` beside the key, or an admin's own session; none `400`), a challenge bound to `STRUT_PUBLIC_URL`, else the request's origin; `503` when nothing signs it (the capability's `no_secret:`). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
 
 ### `src/steps/lib/secret/`
 

@@ -48,6 +48,13 @@ export interface AccountLink {
   at: number;
 }
 
+/** The viewer's links (`account/links`), and whether Jamie offers Connect
+ *  here: false when the host links Peel in its own settings. */
+export interface AccountLinks {
+  links: AccountLink[];
+  jamieConnect: boolean;
+}
+
 /** A link challenge naming the viewer, for Peel to sign (`account/link`). */
 export interface LinkOffer {
   challenge: string;

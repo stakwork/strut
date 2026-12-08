@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -658,6 +658,29 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(at("a.png", "image/png", null), "file", "a turn read before strut said where");
   });
 
+  it("Connect's icon: once account/links has answered, unless the host links Peel in its own settings", () => {
+    assert.equal(offersConnect(undefined), false, "nothing before the answer, so it never shows and then goes");
+    assert.equal(offersConnect({ jamieConnect: true }), true);
+    assert.equal(offersConnect({ jamieConnect: false }), false, "STRUT_HOST_CONFIG's \"jamieConnect\": false");
+  });
+
+  it("STRUT_HOST_CONFIG's `jamieConnect`: false or nothing, a key of its own beside `jamie`", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-jamie-connect-"));
+    const file = join(dir, "host.json");
+    try {
+      await writeFile(file, JSON.stringify({ jamieConnect: false }));
+      assert.deepEqual(hostConfigFromEnv({ STRUT_HOST_CONFIG: file }), { jamieConnect: false });
+      await writeFile(file, JSON.stringify({ knowledge: false }));
+      assert.deepEqual(hostConfigFromEnv({ STRUT_HOST_CONFIG: file }), { knowledge: false }, "absent: Jamie offers Connect");
+      for (const bad of [true, "false", 0, null, { connect: false }]) {
+        await writeFile(file, JSON.stringify({ jamieConnect: bad }));
+        assert.throws(() => hostConfigFromEnv({ STRUT_HOST_CONFIG: file }), /"jamieConnect" must be false/, JSON.stringify(bad));
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("STRUT_HOST_CONFIG's `jamie`: false or nothing", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-jamie-host-"));
     const file = join(dir, "host.json");
@@ -995,6 +1018,10 @@ describe("strut/jamie — its steps, as its viewer", () => {
     assert.equal(res.status, 200, await res.clone().text());
     assert.equal(((await res.json()) as { actor: string }).actor, "alice");
     assert.deepEqual((await alice.ok("account/links")).links.map((l: any) => [l.account, l.name]), [[`sphinx:${KEY_HEX}`, "alice on sphinx"]]);
+    assert.equal((await alice.ok("account/links")).jamieConnect, true, "no host config: Jamie offers Connect");
+    const viaDoor = await stepCall((p, i) => strut.app.request(`http://jamie.box${p}`, i), "/mcp", "account/links", {}, { authorization: `Bearer ${KEY}`, "x-strut-actor": "alice" }, appIdentity(JAMIE_APP, "v1"));
+    assert.equal(viaDoor.error, undefined, viaDoor.error);
+    assert.equal((viaDoor.result as { jamieConnect: boolean }).jamieConnect, true, "and so does the page's own call");
     assert.deepEqual((await page(JAMIE_APP, "bob").ok("account/links")).links, [], "never another's");
     assert.deepEqual(await page(JAMIE_APP, "bob").ok("account/unlink", { account: `sphinx:${KEY_HEX}` }), { removed: false });
     assert.deepEqual(await alice.ok("account/unlink", { account: `sphinx:${KEY_HEX}` }), { removed: true });

@@ -568,32 +568,42 @@ export interface LinkOffer {
   qr: string;
 }
 
-/** What the `account/*` steps reach (`ctx.services.accounts`,
- *  plans/people-and-hosts.md §2.1): a person's own links, and a challenge
- *  that links one. Strut's own app's page alone calls them (the steps check). */
+/** What the `account/*` steps and the host's `/people/accounts` routes
+ *  reach (`ctx.services.accounts`, plans/people-and-hosts.md §2.1): a
+ *  person's own links, and a challenge that links one. Strut's own app's page
+ *  alone calls the steps (they check); a host calls the routes for its
+ *  signed-in person. */
 export interface AccountsCapability {
-  /** A link challenge naming `actor`, for Peel to sign. */
+  /** A link challenge naming `actor`, for Peel to sign. `no_secret:` when
+   *  strut has nothing to sign it with. */
   challenge(actor: string): Promise<LinkOffer>;
-  links(actor: string): Promise<AccountLink[]>;
+  /** `actor`'s links, the newest first, each as a page shows it: without
+   *  whose it is, which the caller knows. */
+  links(actor: string): Promise<Omit<AccountLink, "actor">[]>;
   /** False when `actor` had no link of `account` (`<kind>:<key>`). */
   unlink(actor: string, account: string): Promise<boolean>;
+  /** Whether Jamie offers Connect: false when the host links Peel in its
+   *  own settings (`STRUT_HOST_CONFIG`'s `"jamieConnect": false`). */
+  jamieConnect: boolean;
 }
 
 /** The capability for a page reached at `box`: `base`, where Peel posts
  *  (strut's address as the request reached it, mount path included), and
  *  `host`, the box's host name a challenge is bound to. None: the challenge
- *  is refused (a run strut started itself has no address to hand Peel). */
-export function accountsCapability(people: People, box?: { base: string; host: string }): AccountsCapability {
+ *  is refused (a run strut started itself has no address to hand Peel).
+ *  `jamieConnect`: `StrutOptions.jamieConnect`, true when absent. */
+export function accountsCapability(people: People, box?: { base: string; host: string }, opts: { jamieConnect?: boolean } = {}): AccountsCapability {
   return Object.freeze({
+    jamieConnect: opts.jamieConnect !== false,
     async challenge(actor: string): Promise<LinkOffer> {
       if (!box) throw new Error("a link challenge names this strut server's address: it is made for a page a person opened here (or set STRUT_PUBLIC_URL)");
       const name = await people.nameOf(actor);
       const minted = linkChallenge({ host: box.host, actor, ...(name ? { name } : {}) });
-      if (!minted) throw new Error("a link challenge is signed with STRUT_API_KEY or STRUT_SECRET_KEY: set one");
+      if (!minted) throw new Error("no_secret: a link challenge is signed with STRUT_API_KEY or STRUT_SECRET_KEY: set one");
       const link = `${PEEL_LINK}?url=${encodeURIComponent(box.base)}&challenge=${encodeURIComponent(minted.challenge)}`;
       return { ...minted, link, qr: `data:image/svg+xml;base64,${Buffer.from(qrSvg(link)).toString("base64")}` };
     },
-    links: (actor: string) => people.accountsOf(actor),
+    links: async (actor: string) => (await people.accountsOf(actor)).map(({ actor: _actor, ...l }) => l),
     async unlink(actor: string, raw: string) {
       const account = parseAccount(raw);
       if (!account) throw new Error(`"${raw}" is not an account: <kind>:<key>, such as sphinx:<66 hex>`);
@@ -664,7 +674,7 @@ export function placesCapability(people: People, deps: { fetch?: typeof fetch; r
     const kinds = new Set(person ? (await people.accountsOf(person)).map((a) => a.kind) : []);
     if (!kinds.size || (host !== undefined && !kinds.has(host))) {
       const what = host ?? "any";
-      throw new Error(`not_linked: posting in a place here takes a person with a linked ${what} account, and this run's ${person ? `person (${person}) has none` : "has no person"} — they link one through Peel, in the Jamie app's Connect`);
+      throw new Error(`not_linked: posting in a place here takes a person with a linked ${what} account, and this run's ${person ? `person (${person}) has none` : "has no person"} — they link Peel from their settings (Jamie's Connect on a strut with no host settings)`);
     }
     return kinds;
   };
