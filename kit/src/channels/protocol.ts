@@ -143,6 +143,12 @@ export function applyChannelFrame(state: ChannelState, frame: ChannelFrame, fres
     case "error":
       return { ...state, error: frame.error };
     case "status":
-      return frame.connected ? state : { ...state, ready: false };
+      if (frame.connected) {
+        if (state.error === undefined) return state;
+        const next = { ...state };
+        delete next.error;
+        return next;
+      }
+      return { ...state, ready: false, ...(frame.error ? { error: frame.error } : {}) };
   }
 }

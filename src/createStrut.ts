@@ -3389,6 +3389,7 @@ export async function createStrut<TServices = unknown>(
   // app's `step_run` alone, as itself, the way a person token does.
   const UI_FILE = /^\/($|index\.html$|favicon\.ico$|assets\/)/;
   const PROPOSAL_DECIDE = /^\/proposals\/[^/]+\/decide$/;
+  const CHANNEL_TICKET_POST = /^\/apps\/[^/]+\/channel-ticket$/;
   const CONVERSATION_POSTS = new Set(["/conversations/update", "/conversations/fork"]);
   const PEER_POST = /^\/workflows\/[^/]+\/(?:[^/]+\/run|run|runs\/[^/]+\/(?:cancel|pause|resume))$/;
   /** What a member's session may call: the page of one app, its calls, its
@@ -3406,7 +3407,7 @@ export async function createStrut<TServices = unknown>(
     ["POST", /^\/mcp$/],
     ["GET", /^\/mcp$/],
     ["DELETE", /^\/mcp$/],
-    ["POST", /^\/apps\/[^/]+\/channel-ticket$/],
+    ["POST", CHANNEL_TICKET_POST],
     ["GET", /^\/artifacts\/[^/]+(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/files(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/urls$/],
@@ -3419,7 +3420,7 @@ export async function createStrut<TServices = unknown>(
    *  app at the version the public view serves (plans/app-repos.md §5.1). */
   const VISITOR_ROUTES: Array<[method: string, path: RegExp]> = [
     ["GET", /^\/auth\/session$/],
-    ["POST", /^\/apps\/[^/]+\/channel-ticket$/],
+    ["POST", CHANNEL_TICKET_POST],
   ];
   const visitorMay = (method: string, path: string) =>
     VISITOR_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
@@ -3521,10 +3522,10 @@ export async function createStrut<TServices = unknown>(
     if (!read) {
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
-      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places");
+      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path));
       const personDelete = scope === "peer:person" && c.req.method === "DELETE" && PERSON_PLACE.test(path);
       if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
       }
     }
     return next();
@@ -5720,7 +5721,7 @@ export async function createStrut<TServices = unknown>(
   // host opens the app's channel socket with, `GET /channels?ticket=…`. The
   // host names the app and version it is showing; the viewer is the
   // request's actor (Hive: the member, as `x-strut-actor` with the swarm
-  // key). A `full` caller only: the gate keeps every peer off this POST.
+  // key; Peel: a `peer:person` token). A server-level `peer` key is refused.
   /** The app a ticket or a socket may name: a version (or a preview) this strut holds. */
   const channelAppOf = async (name: string, version: string): Promise<ChannelApp | undefined> => {
     if (!/^v\d+$/.test(version) && !isPreviewLabel(version)) return undefined;

@@ -201,7 +201,7 @@ function Spot({ spot, onStatus }: { spot: LiveVideoSpot; onStatus: Report }) {
         top: `${rect.top}px`,
         width: `${rect.width}px`,
         height: `${rect.height}px`,
-        display: spotDrawn(spot) ? "block" : "none",
+        display: spotDrawn(spot) && hasVideo ? "block" : "none",
       }}
     >
       <video
@@ -209,7 +209,7 @@ function Spot({ spot, onStatus }: { spot: LiveVideoSpot; onStatus: Report }) {
         autoPlay
         playsInline
         muted
-        style={{ objectFit: spot.fit, display: hasVideo ? "block" : "none" }}
+        style={{ objectFit: spot.fit }}
       />
     </div>
   );
