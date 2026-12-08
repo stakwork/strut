@@ -60,7 +60,8 @@ actor the token's own whatever `x-strut-actor` says, and three things
 more: a launch of a workflow whose YAML says `peer: person`, the actor's
 own agent sessions (§3), the actor's room, `POST /mcp`, where it gets
 an app's `step_run` alone, run as the actor under the app's grants (§14.3,
-"A peer's app"), `GET` and `POST /voice/calls` and `POST /voice/calls/ticket`,
+"A peer's app"), `POST /apps/:name/channel-ticket`, a ticket for an app's
+channels as the actor (§14.11), `GET` and `POST /voice/calls` and `POST /voice/calls/ticket`,
 a call set up or joined as the actor (§15.2),
 and `POST /proposals/:id/decide` for a proposal its actor
 made — and it lists only those, but reads any proposal by id (§12). The
@@ -2870,15 +2871,16 @@ uses its host's socket):
 cannot set a header on an upgrade:
 
 ```
-POST /apps/:name/channel-ticket        { version: "v3", peer? }     (the key or a session; x-strut-actor = the viewer)
+POST /apps/:name/channel-ticket        { version: "v3", peer? }     (the key, a session or a person token; x-strut-actor = the viewer)
 → 200 { ticket: "strut-channel.<claims>.<hmac>", exp: <ms> }
 ```
 
 The host names the app and version it is showing; the viewer is the
-request's actor (Hive: the member, with the swarm key). A ticket lives a
+request's actor (Hive: the member, with the swarm key; Peel: the person
+token's own). A ticket lives a
 minute (`CHANNEL_TICKET_MS`) and opens only `GET /channels`; the socket
 outlives it. 400 without `version`, 404 for a version this strut does not
-hold, 403 for any peer credential. With no secret to sign under (dev mode,
+hold, 403 for a plain peer key. With no secret to sign under (dev mode,
 the gate open) the ticket is unsigned and taken at its word.
 
 **A peer's app** (`?app=@<peer>/<name>` in strut's UI): the ticket names
