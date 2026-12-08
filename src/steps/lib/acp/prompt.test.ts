@@ -1,9 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js";
+import { SignInRequired, signInMessage, signInRequired, terminalCommand } from "./_sign-in.js";
 
 /**
  * A fake ACP agent: a few dozen lines of node on stdio. Each prompt streams
@@ -14,7 +15,10 @@ import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js"
  * chunk echoes it (what an agent in auto mode could do with `env`); with
  * FAKE_HOLD it holds the prompt until session/cancel, counts the cancels it
  * gets, and answers "cancelled" a little later. With FAKE_ECHO the closing
- * chunk ends with the prompt it was sent.
+ * chunk ends with the prompt it was sent. With FAKE_SIGNED_OUT (prompt, new
+ * or load) that request answers ACP's auth_required, as a signed-out agent
+ * does, and initialize lists its sign-ins: one it runs itself, and one run
+ * in a terminal when the client says it runs those (unless FAKE_NO_TERMINAL).
  */
 const FAKE_AGENT = `
 const rl = require("node:readline").createInterface({ input: process.stdin });
@@ -35,7 +39,13 @@ rl.on("line", (line) => {
     }, 700);
     return;
   }
-  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  const out = process.env.FAKE_SIGNED_OUT;
+  if (out && m.method === "session/" + out) return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
+  if (m.method === "initialize") {
+    const terminal = m.params.clientCapabilities.auth?.terminal === true && !process.env.FAKE_NO_TERMINAL;
+    const authMethods = out ? [{ id: "browser", name: "Browser" }, ...(terminal ? [{ id: "term", name: "Terminal", type: "terminal", args: ["--login", "it's me"], env: { LOGIN_MODE: "web" } }] : [])] : [];
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods, agentInfo: { name: "fake", title: "Fake Agent" } } });
+  }
   if (m.method === "session/new") { const id = "s-" + Date.now(); turns[id] = 0; return send({ id: m.id, result: { sessionId: id, modes } }); }
   if (m.method === "session/load") {
     const id = m.params.sessionId;
@@ -195,6 +205,38 @@ describe("acp/prompt", () => {
     await assert.rejects(run({ agent: "definitely-not-an-acp-agent", prompt: "x" }), /could not start|exited/);
   });
 
+  it("an agent the person is not signed in to fails the turn sign_in:, with the command its terminal sign-in runs", async () => {
+    const { dir, run } = setup();
+    const err = await run({ prompt: "x" }, { FAKE_SIGNED_OUT: "prompt" }).then(
+      () => assert.fail("the turn ran"),
+      (e) => e,
+    );
+    assert.ok(err instanceof SignInRequired, String(err));
+    const line = `LOGIN_MODE=web ${process.execPath} ${join(dir, "fake-agent.cjs")} --login 'it'\\''s me'`;
+    assert.equal(err.message, `sign_in: Fake Agent is not signed in. Run \`${line}\` in a terminal, then try again.`);
+    assert.equal(err.title, "Fake Agent", "the agent's own title, for a command line");
+    assert.deepEqual(err.methods, [{ id: "browser", name: "Browser" }, { id: "term", name: "Terminal", command: line }]);
+    assert.equal(err.command, line);
+  });
+
+  it("an agent that refuses session/new names its sign-ins when none runs in a terminal", async () => {
+    const { run } = setup();
+    await assert.rejects(run({ prompt: "x" }, { FAKE_SIGNED_OUT: "new", FAKE_NO_TERMINAL: "1" }), {
+      message: "sign_in: Fake Agent is not signed in. Sign in to it (Browser), then try again.",
+    });
+  });
+
+  it("a thread the agent will not load until its person signs in is kept for the turn after", async () => {
+    const { dir, run } = setup();
+    await run({ prompt: "one", session: "kept" });
+    const record = () => JSON.parse(readFileSync(join(dir, "acp", "sessions", "kept.json"), "utf8"));
+    const before = record();
+    await assert.rejects(run({ prompt: "two", session: "kept" }, { FAKE_SIGNED_OUT: "load" }), /^Error: sign_in: Fake Agent is not signed in/);
+    assert.equal(record().sessionId, before.sessionId, "not swapped for a new thread");
+    await run({ prompt: "two", session: "kept" });
+    assert.equal(record().sessionId, before.sessionId);
+  });
+
   it("rejects a session name a missing template would produce", async () => {
     const { run } = setup();
     await assert.rejects(run({ prompt: "x", session: "/review" }), /session has an empty segment/);
@@ -215,6 +257,35 @@ describe("acp/prompt helpers", () => {
     assert.equal(strutToolOf(req({ title: "strut.final_answer" }), served), "final_answer");
     assert.equal(strutToolOf(req({ title: "mcp__other__job_list" }), served), undefined, "another server's tool of the same name");
     assert.equal(strutToolOf(req({ title: "mcp__strut__exec" }), served), undefined, "a tool strut did not serve");
+  });
+
+  it("the sign-in to show: a preset's own CLI when it is on PATH, else its first terminal method; none in a sandbox", () => {
+    const bin = mkdtempSync(join(tmpdir(), "acp-bin-"));
+    const methods = [
+      { id: "claude-ai-login", name: "Claude Subscription", type: "terminal", args: ["--cli", "auth", "login", "--claudeai"] },
+      { id: "console-login", name: "Anthropic Console", type: "terminal", args: ["--cli", "auth", "login", "--console"] },
+    ];
+    const line = parseAgent("claude");
+    const npx = `${line.join(" ")} --cli auth login --claudeai`;
+    const without = signInRequired({ agent: "claude", title: "Claude Code", line, methods, path: bin });
+    assert.equal(without.command, npx, "the adapter's own sign-in, through npx");
+    assert.equal(without.methods[1]!.command, `${line.join(" ")} --cli auth login --console`);
+    mkdirSync(join(bin, "claude"), { recursive: true });
+    assert.equal(signInRequired({ agent: "claude", title: "Claude Code", line, methods, path: bin }).command, npx, "a folder named claude is no program");
+    const claude = join(bin, "sub", "claude");
+    mkdirSync(join(bin, "sub"));
+    writeFileSync(claude, "#!/bin/sh\n");
+    chmodSync(claude, 0o755);
+    const installed = signInRequired({ agent: "claude", title: "Claude Code", line, methods, path: join(bin, "sub") });
+    assert.equal(installed.command, "claude auth login");
+    assert.equal(installed.message, "sign_in: Claude Code is not signed in. Run `claude auth login` in a terminal, then try again.");
+    const sandboxed = signInRequired({ agent: "claude", title: "Claude Code", methods, path: join(bin, "sub") });
+    assert.equal(sandboxed.command, undefined);
+    assert.deepEqual(sandboxed.methods, [{ id: "claude-ai-login", name: "Claude Subscription" }, { id: "console-login", name: "Anthropic Console" }]);
+    const codex = signInRequired({ agent: "codex", title: "Codex", line: parseAgent("codex"), methods: [{ id: "api-key", name: "API Key" }, { id: "chat-gpt", name: "ChatGPT" }], path: bin });
+    assert.equal(codex.message, "sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again.");
+    assert.equal(signInMessage("Goose", []), "sign_in: Goose is not signed in. Sign in to it, then try again.");
+    assert.equal(terminalCommand(["a b", "c"], { args: ["$x"], env: { OK: "1", "BAD-KEY": "2" } }), "OK=1 'a b' c '$x'");
   });
 
   it("decides permission by tool kind", () => {

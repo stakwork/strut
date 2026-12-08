@@ -15,7 +15,9 @@
 // may not read otherwise (plans/jamie-app.md §2.3): read as it is — not made
 // theirs, never marked read, no rename or Share, its cards deciding nothing — and
 // Continue here forks a copy that is theirs. Under it, every viewer reads
-// that admins can read conversations here.
+// that admins can read conversations here. A turn its coding agent refused
+// because the person is not signed in to it shows how to sign in, and on the
+// newest turn Try again (./SignInCard).
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Info, Loader2, MessageCircle, PanelLeftOpen, Pencil, Square, Zap } from "lucide-react";
@@ -23,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
 import { useClock, useConversation, useFork, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -34,6 +36,7 @@ import { prKey, prOf } from "../lib/pr";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
+import { SignInCard } from "./SignInCard";
 import { ProposalCard } from "./ProposalCard";
 import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
@@ -318,6 +321,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   stopping={stopping && t.runId === running?.runId}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
+                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], "")}
                 />
               ))}
             </ThreadPrs.Provider>
@@ -409,6 +413,7 @@ function Turn({
   stopping,
   onSecretStored,
   onEditPrompt,
+  onRetry,
 }: {
   turn: ConversationTurn;
   conversation: string;
@@ -422,8 +427,15 @@ function Turn({
   stopping?: boolean;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
+  /** Send this turn's message again, on the conversation's agent. */
+  onRetry?: (prompt: string) => Promise<unknown>;
 }) {
   const working = inFlight(turn.status);
+  // Its coding agent is not signed in: how to sign in, and on the newest
+  // turn the message again — its words back in the composer when it had files.
+  const signIn = turn.status === "error" ? signInOf(turn.error) : null;
+  const prompt = newest && !turn.wake ? turn.prompt : undefined;
+  const files = !!turn.attachments?.length;
   // A secret the reply asks for (its name checked by strut's `replyOf`): a
   // masked box on the newest turn only, where the viewer can reply here —
   // not someone else's read as an admin, nor a host's (a tribe's), which is
@@ -479,7 +491,16 @@ function Turn({
       )}
       {secret && onSecretStored && <SecretBox name={secret} tell={onSecretStored} />}
       {!working && <Deliverables items={delivered.filter(shownHere)} runs={runs} card={card} />}
-      {turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>}
+      {signIn ? (
+        <SignInCard
+          agent={signIn.agent}
+          {...(signIn.command ? { command: signIn.command } : {})}
+          {...(prompt && onRetry && !files ? { onRetry: () => onRetry(prompt) } : {})}
+          {...(prompt && onEditPrompt && files ? { onEdit: () => onEditPrompt(prompt) } : {})}
+        />
+      ) : (
+        turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>
+      )}
       {turn.status === "cancelled" && (
         <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
