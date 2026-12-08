@@ -8,7 +8,8 @@ a default. Item 5, next steps, was added the same day from a second look
 at the canvas, and is the canvas package's too. On 2026-12-08 the owner
 kept Recent Jobs to the person's own jobs (decision 2), item 1 was built
 that day (stakwork/strut#1136), and item 5 became a call's action items,
-handed to Jamie from the Calls tab (decision 7).
+handed to Jamie from the Calls tab (decision 7), built the same day
+(stakwork/strut-canvas#5).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -246,10 +247,12 @@ summary already lists what each person took on (`actions: [{ who, items
 transcript). They stay as written: not every one is a job ("ask Peter
 about the pricing").
 
-**Yours.** Each action item keeps its person's `identity`, from the
-people `call-facts` counted, matched by name (`who` is a first name; a
-name two people on the call share gets none). The app shows the button
-on the viewer's own items only (open question 7).
+**Yours.** A person's items are the viewer's when the summary names
+them by the viewer's first name (`people/names` on the reader) and no two
+people on the call share it. `calls` says so (`mine`), so the app shows
+the button on the viewer's own items only (open question 7). A speaker's
+`identity` cannot do it: a box mints one per join (`box_<hex>`), so it
+says nothing of who the person is.
 
 **Ask Jamie.** One button on each of your items. Pressing it opens the
 canvas's Jamie panel on a new chat and sends, as the viewer, a message
@@ -268,10 +271,13 @@ Peter…" gets an answer, not a job. Reading code, a repository or the web
 is the job's. A job for a card that Jamie's brief does not tie to it is
 put on the card at its end by `link` (item 4).
 
-**Started.** The press writes `started: { session, by, at }` beside the
-item in the call's `summary.json`, so the item reads "Started", with a
-link to the chat, for everyone who opens the call, and nobody hands it
-over twice. The jobs Jamie starts are the person's, so they show in their
+**Started.** The press first launches `hand-over` as the viewer (a
+workflow, since a page may not call a step that uses the shell), which
+keeps `{ who, item, session, by, name, at }` in `started.json` beside the
+call's `summary.json`, so a second summary keeps it. The item reads
+"Started" for everyone who opens the call ("Started by Ada" for the
+others), with a link to the chat for the one who sent it, and nobody
+hands it over twice: a second press gets the first start back. The jobs Jamie starts are the person's, so they show in their
 Recent Jobs (item 1).
 
 **For you.** The Calls tab opens on the viewer's items from recent calls
@@ -310,9 +316,11 @@ no new type, no `next` workflow, no question marked as a next step.
    the job is already on a card.
 6. **How often the Recent Work section changes.** Settled by decision 2:
    Recent Jobs stays the person's own, so it changes as often as today.
-7. **Which items are yours.** Default: the item's `identity` against the
-   viewer's. A person with no account here (a guest), or a name two
+7. **Which items are yours.** Built: the summary's first name against
+   the viewer's kept name. A person with no name kept here, or a name two
    people on the call share, gets no button, and their items stay text.
+   An actor on each transcript line (the voice service's) would make it
+   exact.
 8. **How far back For you reaches.** Default: the calls of the last 14
    days.
 9. **Another person's item.** Default: no button. A person hands over
@@ -337,12 +345,12 @@ no new type, no `next` workflow, no question marked as a next step.
    page and `tidy`; then `link`, once item 3 is on strut's `stable`. The
    code steps tested directly in `package.test.ts`, the judge with a
    scripted stand-in model.
-5. **canvas:** `identity` on each action item (`call-summary`, from
-   `call-facts`' people); the `started` write; on the Calls tab, Ask
-   Jamie on the viewer's items, its message, the Jamie panel opened on
-   the new chat, and For you. Tests: an item's identity by name, none
-   for a shared name; `started` written once and read back; the
-   message's parts.
+5. **canvas (built 2026-12-08, stakwork/strut-canvas#5):** `calls`'
+   `mine` and `started`; `hand-over` and `call-started`; on the Calls
+   tab, Ask Jamie on the viewer's items, its message, the Jamie panel
+   opened on the new chat, and For you. Tests: whose items by name, none
+   for a shared name; `started` written once, read back, kept across a
+   second summary; the message's parts.
 6. **Check with a real model** on a scratch strut with the canvas. Replay
    the 00:03 call's chunks (`call-addc3b7cc6c78da6`) and count the near
    duplicates with and without `tidy`. Start a job from a chat, not from
