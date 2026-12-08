@@ -178,11 +178,107 @@ const en = {
   issue: (i: AnswerIssue) =>
     i.kind === "required" ? `${i.fields.join(", ")} ${i.fields.length === 1 ? "is" : "are"} required` : `${i.field} is ${i.kind === "integer" ? "a whole number" : "a number"}`,
 
-  /** A task refusal (its code) in words; English says the server's own sentence, which names the type. */
-  refusal: (_code: string): string | undefined => undefined,
+  /** A task refusal (its code, and optionally its server detail message) in words;
+   *  English says the server's own sentence, which names the type. */
+  refusal: (_code: string, _message?: string): string | undefined => undefined,
 };
 
 export type WorkerWords = typeof en;
+
+type ValueKind = "boolean" | "string" | "number" | "integer" | "list" | "object" | "null";
+
+interface BadAnswerWords {
+  required: string;
+  notJson: string;
+  tooLarge: string;
+  tooDeep: string;
+  checkUnavailable: string;
+  noFiles: string;
+  needsFiles: (min: number) => string;
+  maxFiles: (max: number) => string;
+  wrongFileType: (file: string, expected: string) => string;
+  fileTooLarge: (file: string, limit: string) => string;
+  fieldRequired: (field: string) => string;
+  unknownField: (field: string) => string;
+  expectedType: (field: string | undefined, kind: ValueKind) => string;
+  minChars: (field: string | undefined, n: number) => string;
+  maxChars: (field: string | undefined, n: number) => string;
+  minValue: (field: string | undefined, n: string) => string;
+  maxValue: (field: string | undefined, n: string) => string;
+  minItems: (field: string | undefined, n: number) => string;
+  maxItems: (field: string | undefined, n: number) => string;
+  oneOf: (field: string | undefined, values: string) => string;
+}
+
+/** Localize common server-generated `bad_answer` validation messages; returns
+ *  undefined for custom grader/check messages so they pass through as written. */
+function formatBadAnswer(raw: string | undefined, b: BadAnswerWords): string | undefined {
+  const m = raw?.trim();
+  if (!m) return undefined;
+  if (m === "an answer is required") return b.required;
+  if (m === "the answer is not JSON") return b.notJson;
+  if (/^the answer is \d+ bytes as JSON; at most \d+$/.test(m)) return b.tooLarge;
+  if (/^the answer nests deeper than \d+ levels$/.test(m)) return b.tooDeep;
+  if (m === "this answer could not be checked just now: send it again in a moment") return b.checkUnavailable;
+  if (/^task type .+ takes no files/.test(m)) return b.noFiles;
+  let match: RegExpExecArray | null;
+  if ((match = /^task type .+ needs (?:a file|at least (\d+) files) with each answer/.exec(m))) {
+    return b.needsFiles(match[1] ? Number(match[1]) : 1);
+  }
+  if ((match = /^task type .+ takes at most (?:one file|(\d+) files) with an answer/.exec(m))) {
+    return b.maxFiles(match[1] ? Number(match[1]) : 1);
+  }
+  if ((match = /^task type .+ takes ([^;]+); (.+) is .+$/.exec(m))) {
+    return b.wrongFileType(match[2]!, match[1]!);
+  }
+  if ((match = /^(.+) is [\d.]+ MB; the limit is ([\d.]+ MB)$/.exec(m))) {
+    return b.fileTooLarge(match[1]!, match[2]!);
+  }
+  if ((match = /^answer(?:\.([^:]+))?: "([^"]+)" is required$/.exec(m))) {
+    return b.fieldRequired(match[2]!);
+  }
+  if ((match = /^answer(?:\.([^:]+))?: "([^"]+)" is not a field of this answer$/.exec(m))) {
+    return b.unknownField(match[2]!);
+  }
+  if ((match = /^answer(?:\.([^:]+))?: expected (null|a boolean|a string|a number|a whole number|a list|an object), got /.exec(m))) {
+    const kindMap: Record<string, ValueKind> = {
+      null: "null",
+      "a boolean": "boolean",
+      "a string": "string",
+      "a number": "number",
+      "a whole number": "integer",
+      "a list": "list",
+      "an object": "object",
+    };
+    return b.expectedType(match[1], kindMap[match[2]!]!);
+  }
+  if ((match = /^answer(?:\.([^:]+))?: at least (\d+) characters, got /.exec(m))) {
+    return b.minChars(match[1], Number(match[2]));
+  }
+  if ((match = /^answer(?:\.([^:]+))?: at most (\d+) characters, got /.exec(m))) {
+    return b.maxChars(match[1], Number(match[2]));
+  }
+  if ((match = /^answer(?:\.([^:]+))?: at least (\d+) items, got /.exec(m))) {
+    return b.minItems(match[1], Number(match[2]));
+  }
+  if ((match = /^answer(?:\.([^:]+))?: at most (\d+) items, got /.exec(m))) {
+    return b.maxItems(match[1], Number(match[2]));
+  }
+  if ((match = /^answer(?:\.([^:]+))?: at least ([^,]+), got /.exec(m))) {
+    return b.minValue(match[1], match[2]!);
+  }
+  if ((match = /^answer(?:\.([^:]+))?: at most ([^,]+), got /.exec(m))) {
+    return b.maxValue(match[1], match[2]!);
+  }
+  if ((match = /^answer(?:\.([^:]+))?: must be one of (.+)$/.exec(m))) {
+    return b.oneOf(match[1], match[2]!);
+  }
+  return undefined;
+}
+
+function makeRefusal(codes: Record<string, string>, badAnswer: BadAnswerWords): (code: string, message?: string) => string | undefined {
+  return (code, message) => (code === "bad_answer" ? formatBadAnswer(message, badAnswer) : codes[code]);
+}
 
 /** Spanish: what the server refuses for, by its code. */
 const REFUSED_ES: Record<string, string> = {
@@ -191,6 +287,7 @@ const REFUSED_ES: Record<string, string> = {
   limit_reached: "Llegaste al límite de este trabajo por ahora. Vuelve más tarde.",
   type_disabled: "Este tipo de trabajo está apagado por ahora.",
   unknown_type: "Este tipo de trabajo ya no existe aquí.",
+  unknown_task: "Esta tarea ya no existe.",
   wrong_app: "Esta tarea se hace en otra app.",
   lease_held: "Ya tienes una tarea en tus manos: termínala o suéltala primero.",
   no_lease: "Esta tarea ya no está en tus manos.",
@@ -199,6 +296,44 @@ const REFUSED_ES: Record<string, string> = {
   task_closed: "Esta tarea ya no está abierta.",
   too_many: "Demasiadas solicitudes. Espera un minuto.",
   no_file: "Ese archivo ya no está.",
+  not_listed: "Esta tarea no está disponible para elegir aquí.",
+  insufficient_funds: "Este trabajo no tiene saldo suficiente por ahora.",
+  group_done: "Este grupo ya fue enviado.",
+  bad_request: "La solicitud no fue válida. Intenta de nuevo.",
+};
+
+const BAD_ANSWER_ES: BadAnswerWords = {
+  required: "Se necesita una respuesta.",
+  notJson: "La respuesta no es válida.",
+  tooLarge: "La respuesta es demasiado grande.",
+  tooDeep: "La respuesta tiene demasiados niveles.",
+  checkUnavailable: "No se pudo revisar esta respuesta ahora mismo: envíala de nuevo en un momento.",
+  noFiles: "Este tipo de tarea no acepta archivos.",
+  needsFiles: (min) => (min === 1 ? "Se necesita un archivo con tu respuesta." : `Se necesitan al menos ${min} archivos con tu respuesta.`),
+  maxFiles: (max) => (max === 1 ? "Solo se permite 1 archivo con tu respuesta." : `Se permiten como máximo ${max} archivos con tu respuesta.`),
+  wrongFileType: (file, expected) => `El archivo ${file} no es un formato permitido (${expected}).`,
+  fileTooLarge: (file, limit) => `El archivo ${file} supera el límite de ${limit}.`,
+  fieldRequired: (field) => `Falta: ${field}.`,
+  unknownField: (field) => `«${field}» no es un campo válido de esta respuesta.`,
+  expectedType: (field, kind) => {
+    const names: Record<ValueKind, string> = {
+      boolean: "sí o no",
+      string: "texto",
+      number: "un número",
+      integer: "un número entero",
+      list: "una lista",
+      object: "un objeto",
+      null: "vacío",
+    };
+    return field ? `${field} debe ser ${names[kind]}.` : `La respuesta debe ser ${names[kind]}.`;
+  },
+  minChars: (field, n) => (field ? `${field} debe tener al menos ${n} caracteres.` : `Debe tener al menos ${n} caracteres.`),
+  maxChars: (field, n) => (field ? `${field} puede tener como máximo ${n} caracteres.` : `Puede tener como máximo ${n} caracteres.`),
+  minValue: (field, n) => (field ? `${field} debe ser al menos ${n}.` : `Debe ser al menos ${n}.`),
+  maxValue: (field, n) => (field ? `${field} debe ser como máximo ${n}.` : `Debe ser como máximo ${n}.`),
+  minItems: (field, n) => (field ? `${field} debe tener al menos ${n} elementos.` : `Debe tener al menos ${n} elementos.`),
+  maxItems: (field, n) => (field ? `${field} puede tener como máximo ${n} elementos.` : `Puede tener como máximo ${n} elementos.`),
+  oneOf: (field, values) => (field ? `${field} debe ser uno de: ${values}.` : `Debe ser uno de: ${values}.`),
 };
 
 const es: WorkerWords = {
@@ -361,7 +496,224 @@ const es: WorkerWords = {
       ? `${i.fields.length === 1 ? "Falta" : "Faltan"}: ${i.fields.join(", ")}`
       : `${i.field} debe ser ${i.kind === "integer" ? "un número entero" : "un número"}`,
 
-  refusal: (code) => REFUSED_ES[code],
+  refusal: makeRefusal(REFUSED_ES, BAD_ANSWER_ES),
+};
+
+const REFUSED_DE: Record<string, string> = {
+  not_active: "Ein Administrator entscheidet, wer hier Aufgaben bearbeitet.",
+  not_granted: "Du hast keinen Zugriff auf diese Art von Arbeit. Ein Administrator entscheidet über die Zuteilung.",
+  limit_reached: "Du hast das Limit für diese Arbeit vorerst erreicht. Schau später wieder vorbei.",
+  type_disabled: "Diese Art von Arbeit ist derzeit pausiert.",
+  unknown_type: "Diese Art von Arbeit gibt es hier nicht mehr.",
+  unknown_task: "Diese Aufgabe existiert nicht mehr.",
+  wrong_app: "Diese Aufgabe wird in einer anderen App bearbeitet.",
+  lease_held: "Du hast bereits eine Aufgabe in Arbeit: Schließe sie zuerst ab oder gib sie frei.",
+  no_lease: "Diese Aufgabe ist dir nicht mehr zugewiesen.",
+  lease_closed: "Diese Aufgabe wurde bereits beantwortet oder übersprungen.",
+  lease_expired: "Die Zeit für diese Aufgabe ist abgelaufen.",
+  task_closed: "Diese Aufgabe ist nicht mehr offen.",
+  too_many: "Zu viele Anfragen. Bitte warte eine Minute.",
+  no_file: "Diese Datei ist nicht mehr vorhanden.",
+  not_listed: "Diese Aufgabe kann hier nicht ausgewählt werden.",
+  insufficient_funds: "Für diese Arbeit ist derzeit nicht genügend Guthaben vorhanden.",
+  group_done: "Diese Gruppe wurde bereits eingereicht.",
+  bad_request: "Die Anfrage war ungültig. Bitte versuche es erneut.",
+};
+
+const BAD_ANSWER_DE: BadAnswerWords = {
+  required: "Eine Antwort ist erforderlich.",
+  notJson: "Die Antwort ist ungültig.",
+  tooLarge: "Die Antwort ist zu groß.",
+  tooDeep: "Die Antwort ist zu tief verschachtelt.",
+  checkUnavailable: "Diese Antwort konnte gerade nicht geprüft werden: Bitte sende sie gleich noch einmal.",
+  noFiles: "Dieser Aufgabentyp akzeptiert keine Dateien.",
+  needsFiles: (min) => (min === 1 ? "Für deine Antwort ist eine Datei erforderlich." : `Für deine Antwort sind mindestens ${min} Dateien erforderlich.`),
+  maxFiles: (max) => (max === 1 ? "Mit deiner Antwort ist höchstens 1 Datei erlaubt." : `Mit deiner Antwort sind höchstens ${max} Dateien erlaubt.`),
+  wrongFileType: (file, expected) => `Die Datei ${file} hat kein zulässiges Format (${expected}).`,
+  fileTooLarge: (file, limit) => `Die Datei ${file} überschreitet das Limit von ${limit}.`,
+  fieldRequired: (field) => `Erforderlich: ${field}.`,
+  unknownField: (field) => `„${field}“ ist kein gültiges Feld dieser Antwort.`,
+  expectedType: (field, kind) => {
+    const names: Record<ValueKind, string> = {
+      boolean: "Ja oder Nein",
+      string: "Text",
+      number: "eine Zahl",
+      integer: "eine ganze Zahl",
+      list: "eine Liste",
+      object: "ein Objekt",
+      null: "leer",
+    };
+    return field ? `${field} muss ${names[kind]} sein.` : `Die Antwort muss ${names[kind]} sein.`;
+  },
+  minChars: (field, n) => (field ? `${field} muss mindestens ${n} Zeichen enthalten.` : `Muss mindestens ${n} Zeichen enthalten.`),
+  maxChars: (field, n) => (field ? `${field} darf höchstens ${n} Zeichen enthalten.` : `Darf höchstens ${n} Zeichen enthalten.`),
+  minValue: (field, n) => (field ? `${field} muss mindestens ${n} sein.` : `Muss mindestens ${n} sein.`),
+  maxValue: (field, n) => (field ? `${field} darf höchstens ${n} sein.` : `Darf höchstens ${n} sein.`),
+  minItems: (field, n) => (field ? `${field} muss mindestens ${n} Einträge enthalten.` : `Muss mindestens ${n} Einträge enthalten.`),
+  maxItems: (field, n) => (field ? `${field} darf höchstens ${n} Einträge enthalten.` : `Darf höchstens ${n} Einträge enthalten.`),
+  oneOf: (field, values) => (field ? `${field} muss einer dieser Werte sein: ${values}.` : `Muss einer dieser Werte sein: ${values}.`),
+};
+
+const de: WorkerWords = {
+  title: "Aufgaben",
+  language: "Sprache",
+  oneMoment: "Einen Moment…",
+  signInHeading: "Verdiene mit kleinen Aufgaben",
+  signInText: "Melde dich an und beantworte die Aufgaben, die hier erscheinen. Jede Aufgabe zahlt den angegebenen Betrag.",
+  signIn: "Anmelden und loslegen",
+  signInClosed: "Die Anmeldung ist auf dieser Seite nicht geöffnet.",
+  signedIn: "Du bist angemeldet",
+  noWorkYet: "Es gibt hier noch keine Arbeit für dich.",
+  checksAgain: "Diese Seite prüft automatisch weiter.",
+  cantReach: "Arbeit nicht erreichbar",
+  somethingWrong: "Etwas ist schiefgelaufen.",
+  tryingAgain: "Erneuter Versuch…",
+  looking: "Suche nach Arbeit…",
+  noTasksNow: "Gerade keine Aufgaben verfügbar. Die nächste erscheint hier.",
+  backToWork: "Zurück zu deiner Arbeit",
+
+  paused: "Deine Arbeit hier ist pausiert",
+  pausedText: "Ein Administrator hat dein Konto hier pausiert. Was du verdient hast, gehört weiterhin dir.",
+  workYouCanDo: "Verfügbare Arbeit",
+  nothingRightNow: "Gerade nichts verfügbar",
+  showsWhenWork: "Wir zeigen es hier an, sobald es Arbeit gibt",
+  noWorkText: "Es gibt hier noch keine Arbeit für dich. Ein Administrator entscheidet, wer welche Arbeit übernimmt; diese Seite prüft automatisch weiter.",
+  startWorking: "Arbeit starten",
+  level: (n) => `Reputationsstufe ${n}`,
+  topLevel: "Höchste Stufe",
+  withdraw: "Auszahlen",
+  withdrawing: "Wird ausgezahlt…",
+  cancel: "Abbrechen",
+  withdrawConfirmTitle: (sats) => `${sats} auszahlen?`,
+  withdrawConfirmBody: (sats, wallet) =>
+    `Dadurch werden ${sats} direkt auf dein ${wallet || "Peel"}-Guthaben ausgezahlt.`,
+  withdrawSent: (wallet) => `An dein ${wallet || "Peel"}-Guthaben gesendet.`,
+  withdrawPending: (wallet) => `Unterwegs zu deinem ${wallet || "Peel"}-Guthaben.`,
+  withdrawSentLightning: "Gesendet.",
+  withdrawPendingLightning: "Unterwegs.",
+  withdrawOutLightning: (sats) => `${sats} sind unterwegs. Sobald sie angekommen sind, kannst du erneut auszahlen.`,
+  withdrawFailed: "Die Auszahlung ist fehlgeschlagen. Deine sats sind wieder in deinem Guthaben.",
+  withdrawOut: (sats, wallet) =>
+    `${sats} sind auf dem Weg zu deinem ${wallet || "Peel"}-Guthaben. Sobald sie angekommen sind, kannst du erneut auszahlen.`,
+  withdrawNoAddress: "Melde dich mit Peel an, um auszuzahlen: Deine Anmeldung hat keine Sphinx-Adresse übermittelt.",
+  withdrawOff: "Auszahlungen sind auf diesem Server derzeit deaktiviert.",
+  withdrawCannotPay: "Dieser Server kann derzeit nicht auszahlen.",
+  withdrawNotHere: "Dieser Server zahlt keine Einnahmen aus.",
+  withdrawDayLimit: "Du hast das heutige Auszahlungslimit erreicht. Versuche es morgen erneut.",
+  withdrawBelowMin: (total) => `Du kannst auszahlen, sobald du ${total} hast.`,
+  withdrawPaused: "Auszahlungen sind auf diesem Server bis morgen pausiert.",
+  held: "In Prüfung",
+  yourWork: "Deine Arbeit",
+  nothingYet: "Noch nichts. Erledigte Aufgaben erscheinen hier.",
+  inProgress: "In Arbeit",
+  completed: "Abgeschlossen",
+  nApproved: (n) => `${n} freigegeben`,
+  nUnderReview: (n) => `${n} in Prüfung`,
+  nSentBack: (n) => `${n} zurückgesendet`,
+  openIn: "Öffnen",
+  letGo: "Freigeben",
+  continue: "Fortsetzen",
+  letGoAsk: "Diese Aufgabe freigeben? Jemand anderes kann sie übernehmen, und du kannst andere Arbeit wählen.",
+  keepIt: "Behalten",
+  finishFirst: "Schließe zuerst deine aktuelle Aufgabe ab oder gib sie frei",
+  waiting: (n) => `${n} offen`,
+  noneNow: "Gerade keine",
+  sent: "Gesendet",
+  notPaid: "Nicht bezahlt",
+  sentBack: "Zurückgesendet",
+  takenAt: (when) => `Gestartet ${when}`,
+  sentAt: (when) => `Gesendet ${when}`,
+  heldClears: (when) => `Bezahlt · auszahlbar ${when}`,
+  cleared: "Bezahlt",
+  reply: "Nachricht",
+  seePictures: (n) => (n === 1 ? "Foto ansehen" : `Alle ${n} Fotos ansehen`),
+  seeFiles: (n) => (n === 1 ? "Datei ansehen" : `Alle ${n} Dateien ansehen`),
+  hide: "Ausblenden",
+
+  earn: (sats) => `${sats} verdienen`,
+  payInfoLabel: "Verdienstinfo",
+  payPerUnit: (pay, unit) => `Zahlt ${pay} pro ${unit}.`,
+  defaultPayUnit: "Antwort",
+  aTask: "Eine Aufgabe für dich",
+  send: "Senden",
+  addToSend: (short, min) => `Füge ${short === 1 ? (min === 1 ? "ein Foto" : "1 weiteres Foto") : `${short} weitere Fotos`} zum Senden hinzu.`,
+
+  photo: (n) => `Foto ${n}`,
+  added: (images, at, of) => (of > 1 ? `${images ? "Foto" : "Datei"} ${at} von ${of}` : images ? "Foto hinzugefügt" : "Datei hinzugefügt"),
+  retake: "Neu aufnehmen",
+  remove: (images, n) => `${images ? "Foto" : "Datei"} ${n} entfernen`,
+  show: (images, n) => `${images ? "Foto" : "Datei"} ${n} anzeigen`,
+  add: (images) => (images ? "Foto hinzufügen" : "Datei hinzufügen"),
+  fillFrame: "Fülle das Bild gut aus. Flach, scharf und bei gutem Licht.",
+  addFile: "Füge die Datei hinzu, die für deine Antwort benötigt wird.",
+  takePhoto: "Foto aufnehmen",
+  choose: (images) => (images ? "Foto auswählen" : "Datei auswählen"),
+  orChoose: "oder von diesem Gerät auswählen",
+  rule: (r, images, added) => {
+    const noun = (n: number) => (images ? (n === 1 ? "Foto" : "Fotos") : n === 1 ? "Datei" : "Dateien");
+    const many = r.min === 0 ? `Bis zu ${r.max} ${noun(r.max)}, optional` : r.min === r.max ? `${r.min} ${noun(r.min)}` : `${r.min} bis ${r.max} ${noun(r.max)}`;
+    return `${many} mit deiner Antwort${added > 0 && r.max > 1 ? ` · ${added} hinzugefügt` : ""}`;
+  },
+
+  thanks: "Gesendet. Danke!",
+  earnedHeld: "Verdient. Wird geprüft.",
+  earnedOnOk: "Wird bezahlt, sobald es geprüft und freigegeben wurde. Falls es zurückgesendet wird, siehst du warum, und diese Antwort wird nicht bezahlt.",
+  answerIn: "Deine Antwort ist eingegangen.",
+  nextTask: "Nächste Aufgabe",
+  testSent: (n, of) => (n < of ? `${n} von ${of} gesendet` : `${of} Aufgaben gesendet`),
+  testPay: (sats) => `${sats} für jede richtige Antwort`,
+  done: "Fertig",
+  yourAnswer: "Deine Antwort",
+
+  onboardingHeadlinePrefix: "Freiheit zu",
+  onboardingHeadlineAccent: "verdienen.",
+  onboardingSubline: "Verdiene beim Lernen.",
+  onboardingCta: "Starte deine erste Aufgabe",
+  onboardingFootnote: "Erst üben. Ganz unverbindlich.",
+  practiceLabel: "Übung",
+  testLabel: "Start",
+  stepLearn: "Lernen",
+  stepPractice: (done, need) => `Übung ${done}/${need}`,
+  stepPracticeOpen: "Übung",
+  stepTest: (done, need) => `Start ${done}/${need}`,
+  stepTesting: "Start",
+  stepLocked: (name) => `Gesperrt: Qualifiziere dich zuerst für ${name}`,
+  introHeading: "So machst du es richtig",
+  introStartPractice: "Übung starten",
+  introStartWork: "Verstanden, los geht's",
+  introPracticeFirst: "Erst üben",
+  practiceProgress: (current, total) => `Übung · ${current} von ${total}`,
+  qualifyingProgress: (current, total) => `Startaufgabe ${current} von ${total}`,
+  qualifyingGeneric: "Startaufgabe",
+  practiceCorrect: "Gut gemacht!",
+  practiceWrong: "Diesmal nicht",
+  practicePending: "Übung eingereicht",
+  practicePendingNote: "Deine Übungsantwort wird bewertet. Das Ergebnis siehst du in deinem Verlauf.",
+  rightAnswer: "Richtige Antwort",
+  whatWeLookFor: "Worauf wir achten",
+  whyLabel: "Warum",
+  tryAnother: "Noch eine versuchen",
+  takeTheTest: "Jetzt verdienen",
+  continueToDashboard: "Weiter",
+  goToDashboard: "Zur Übersicht",
+  practicePassedBadge: "Übung · richtig",
+  practiceFailedBadge: "Übung · verfehlt",
+  missedCheckBadge: "Nicht richtig",
+  historyRightAnswer: (ans) => `Richtige Antwort: ${ans}`,
+
+  yes: "Ja",
+  no: "Nein",
+  submit: "Absenden",
+  skip: "Überspringen",
+  chooseOne: "Auswählen…",
+  writeHere: "Hier schreiben…",
+  needsOwnUi: (problem) => `Dieser Aufgabentyp benötigt eine eigene Ansicht: ${problem}.`,
+  issue: (i) =>
+    i.kind === "required"
+      ? `Erforderlich: ${i.fields.join(", ")}`
+      : `${i.field} muss ${i.kind === "integer" ? "eine ganze Zahl" : "eine Zahl"} sein`,
+
+  refusal: makeRefusal(REFUSED_DE, BAD_ANSWER_DE),
 };
 
 const REFUSED_ZH_HANS: Record<string, string> = {
@@ -370,6 +722,7 @@ const REFUSED_ZH_HANS: Record<string, string> = {
   limit_reached: "你已达到当前此项任务的上限，请稍后再试。",
   type_disabled: "此任务类型目前已暂停。",
   unknown_type: "此任务类型已不存在。",
+  unknown_task: "此任务已不存在。",
   wrong_app: "此任务需要在另一个应用中完成。",
   lease_held: "你手头已有一项任务：请先完成或放弃它。",
   no_lease: "此任务已不在你的名下。",
@@ -378,6 +731,44 @@ const REFUSED_ZH_HANS: Record<string, string> = {
   task_closed: "此任务已关闭。",
   too_many: "请求过于频繁，请稍等一分钟。",
   no_file: "该文件已不存在。",
+  not_listed: "此任务无法在此列表中选择。",
+  insufficient_funds: "此项任务当前余额不足。",
+  group_done: "该任务组已提交。",
+  bad_request: "请求无效，请重试。",
+};
+
+const BAD_ANSWER_ZH_HANS: BadAnswerWords = {
+  required: "请填写回答。",
+  notJson: "回答格式无效。",
+  tooLarge: "回答内容过大。",
+  tooDeep: "回答嵌套层级过深。",
+  checkUnavailable: "暂时无法校验此回答，请稍后重试。",
+  noFiles: "此任务类型不接受文件。",
+  needsFiles: (min) => (min === 1 ? "提交回答时需要附带 1 个文件。" : `提交回答时至少需要附带 ${min} 个文件。`),
+  maxFiles: (max) => (max === 1 ? "每次回答最多只能附带 1 个文件。" : `每次回答最多只能附带 ${max} 个文件。`),
+  wrongFileType: (file, expected) => `文件 ${file} 的格式不受支持（仅支持 ${expected}）。`,
+  fileTooLarge: (file, limit) => `文件 ${file} 超过了 ${limit} 的大小限制。`,
+  fieldRequired: (field) => `必填项：${field}。`,
+  unknownField: (field) => `“${field}”不是此回答的有效字段。`,
+  expectedType: (field, kind) => {
+    const names: Record<ValueKind, string> = {
+      boolean: "是或否",
+      string: "文本",
+      number: "数字",
+      integer: "整数",
+      list: "列表",
+      object: "对象",
+      null: "空值",
+    };
+    return field ? `${field} 必须是${names[kind]}。` : `回答必须是${names[kind]}。`;
+  },
+  minChars: (field, n) => (field ? `${field} 至少需要 ${n} 个字符。` : `至少需要 ${n} 个字符。`),
+  maxChars: (field, n) => (field ? `${field} 最多只能有 ${n} 个字符。` : `最多只能有 ${n} 个字符。`),
+  minValue: (field, n) => (field ? `${field} 不能小于 ${n}。` : `不能小于 ${n}。`),
+  maxValue: (field, n) => (field ? `${field} 不能大于 ${n}。` : `不能大于 ${n}。`),
+  minItems: (field, n) => (field ? `${field} 至少需要 ${n} 项。` : `至少需要 ${n} 项。`),
+  maxItems: (field, n) => (field ? `${field} 最多只能有 ${n} 项。` : `最多只能有 ${n} 项。`),
+  oneOf: (field, values) => (field ? `${field} 必须是以下选项之一：${values}。` : `必须是以下选项之一：${values}。`),
 };
 
 const zhHans: WorkerWords = {
@@ -537,7 +928,7 @@ const zhHans: WorkerWords = {
       ? `必填项：${i.fields.join("、")}`
       : `${i.field} 必须是${i.kind === "integer" ? "整数" : "数字"}`,
 
-  refusal: (code) => REFUSED_ZH_HANS[code],
+  refusal: makeRefusal(REFUSED_ZH_HANS, BAD_ANSWER_ZH_HANS),
 };
 
 const REFUSED_ZH_HANT: Record<string, string> = {
@@ -546,6 +937,7 @@ const REFUSED_ZH_HANT: Record<string, string> = {
   limit_reached: "你已達到目前此項任務的上限，請稍後再試。",
   type_disabled: "此任務類型目前已暫停。",
   unknown_type: "此任務類型已不存在。",
+  unknown_task: "此任務已不存在。",
   wrong_app: "此任務需要在另一個應用程式中完成。",
   lease_held: "你手邊已有一項任務：請先完成或放棄它。",
   no_lease: "此任務已不在你的名下。",
@@ -554,6 +946,44 @@ const REFUSED_ZH_HANT: Record<string, string> = {
   task_closed: "此任務已關閉。",
   too_many: "請求過於頻繁，請稍等一分鐘。",
   no_file: "該檔案已不存在。",
+  not_listed: "此任務無法在此清單中選擇。",
+  insufficient_funds: "此項任務目前餘額不足。",
+  group_done: "該任務組已提交。",
+  bad_request: "請求無效，請重試。",
+};
+
+const BAD_ANSWER_ZH_HANT: BadAnswerWords = {
+  required: "請填寫回答。",
+  notJson: "回答格式無效。",
+  tooLarge: "回答內容過大。",
+  tooDeep: "回答巢狀層級過深。",
+  checkUnavailable: "暫時無法驗證此回答，請稍後重試。",
+  noFiles: "此任務類型不接受檔案。",
+  needsFiles: (min) => (min === 1 ? "提交回答時需要附帶 1 個檔案。" : `提交回答時至少需要附帶 ${min} 個檔案。`),
+  maxFiles: (max) => (max === 1 ? "每次回答最多只能附帶 1 個檔案。" : `每次回答最多只能附帶 ${max} 個檔案。`),
+  wrongFileType: (file, expected) => `檔案 ${file} 的格式不受支援（僅支援 ${expected}）。`,
+  fileTooLarge: (file, limit) => `檔案 ${file} 超過了 ${limit} 的大小限制。`,
+  fieldRequired: (field) => `必填項：${field}。`,
+  unknownField: (field) => `「${field}」不是此回答的有效欄位。`,
+  expectedType: (field, kind) => {
+    const names: Record<ValueKind, string> = {
+      boolean: "是或否",
+      string: "文字",
+      number: "數字",
+      integer: "整數",
+      list: "清單",
+      object: "物件",
+      null: "空值",
+    };
+    return field ? `${field} 必須是${names[kind]}。` : `回答必須是${names[kind]}。`;
+  },
+  minChars: (field, n) => (field ? `${field} 至少需要 ${n} 個字元。` : `至少需要 ${n} 個字元。`),
+  maxChars: (field, n) => (field ? `${field} 最多只能有 ${n} 個字元。` : `最多只能有 ${n} 個字元。`),
+  minValue: (field, n) => (field ? `${field} 不能小於 ${n}。` : `不能小於 ${n}。`),
+  maxValue: (field, n) => (field ? `${field} 不能大於 ${n}。` : `不能大於 ${n}。`),
+  minItems: (field, n) => (field ? `${field} 至少需要 ${n} 項。` : `至少需要 ${n} 項。`),
+  maxItems: (field, n) => (field ? `${field} 最多只能有 ${n} 項。` : `最多只能有 ${n} 項。`),
+  oneOf: (field, values) => (field ? `${field} 必須是以下選項之一：${values}。` : `必須是以下選項之一：${values}。`),
 };
 
 const zhHant: WorkerWords = {
@@ -713,8 +1143,8 @@ const zhHant: WorkerWords = {
       ? `必填項：${i.fields.join("、")}`
       : `${i.field} 必須是${i.kind === "integer" ? "整數" : "數字"}`,
 
-  refusal: (code) => REFUSED_ZH_HANT[code],
+  refusal: makeRefusal(REFUSED_ZH_HANT, BAD_ANSWER_ZH_HANT),
 };
 
 /** Every language strut speaks, each whole: one left out fails tsc. */
-export const WORKER_WORDS = { en, es, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<Lang, WorkerWords>;
+export const WORKER_WORDS = { en, es, de, "zh-Hans": zhHans, "zh-Hant": zhHant } satisfies Record<Lang, WorkerWords>;

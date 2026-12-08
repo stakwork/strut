@@ -50,4 +50,59 @@ describe("answer-form: a flat form over a JSON Schema", () => {
     assert.deepEqual(missingRequired(MATCH, { same: false }), ["rating"], "false is an answer");
     assert.deepEqual(contentToSubmit(MATCH, { same: true, note: "", marks: [], other: 1 }), { same: true });
   });
+
+  it("localizes formProblem across all 5 languages while keeping English default", () => {
+    const nested = { type: "object", properties: { where: { type: "object", properties: {} } } };
+    assert.equal(formProblem(nested), "where is a nested object");
+    assert.equal(formProblem(nested, "es-MX"), "where es un objeto anidado");
+    assert.equal(formProblem(nested, "de-DE"), "where ist ein verschachteltes Objekt");
+    assert.equal(formProblem(nested, "zh-CN"), "where 是嵌套对象");
+    assert.equal(formProblem(nested, "zh-TW"), "where 是巢狀物件");
+    assert.equal(formProblem(null, "de"), "die Antwort ist kein Objekt mit Feldern");
+    assert.equal(formProblem({ type: "object", properties: {} }, "zh-Hans"), "回答没有任何字段");
+  });
+
+  it("fieldsOf and answerOf resolve localized title, description, and enumLabels via localText", () => {
+    const localized: FormSchema = {
+      type: "object",
+      properties: {
+        bird: {
+          type: "boolean",
+          title: { en: "Is this a bird?", de: "Ist das ein Vogel?", "zh-Hans": "这是鸟吗？" },
+          description: { en: "Look closely.", de: "Schau genau hin." },
+        },
+        kind: {
+          type: "string",
+          enum: ["cat", "dog"],
+          enumLabels: {
+            cat: { en: "Cat", de: "Katze" },
+            dog: "Dog",
+          },
+        },
+        tags: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["a", "b"],
+            enumLabels: { a: { en: "Alpha", de: "Alfa" } },
+          },
+        },
+      },
+      required: ["bird"],
+    };
+    const deFields = Object.fromEntries(fieldsOf(localized, { other: false, locale: "de-AT" }).map((x) => [x.name, x]));
+    assert.equal(deFields.bird!.label, "Ist das ein Vogel?");
+    assert.equal(deFields.bird!.description, "Schau genau hin.");
+    assert.deepEqual(deFields.kind!.enumLabels, { cat: "Katze", dog: "Dog" });
+    assert.deepEqual(deFields.tags!.enumLabels, { a: "Alfa" });
+
+    const zhFields = Object.fromEntries(fieldsOf(localized, { other: false, locale: "zh-CN" }).map((x) => [x.name, x]));
+    assert.equal(zhFields.bird!.label, "这是鸟吗？");
+    assert.equal(zhFields.bird!.description, "Look closely.", "falls back to English");
+
+    assert.deepEqual(answerOf(localized, {}, "de"), {
+      problem: "bird is required",
+      issue: { kind: "required", fields: ["Ist das ein Vogel?"] },
+    });
+  });
 });

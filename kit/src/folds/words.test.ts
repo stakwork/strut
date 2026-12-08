@@ -11,12 +11,17 @@ const NOW = Date.parse("2026-11-18T12:00:00Z");
 
 describe("words: the page's language", () => {
   it("a locale's language when strut speaks it, else English", () => {
-    assert.deepEqual(LANGS, ["en", "es", "zh-Hans", "zh-Hant"]);
-    assert.deepEqual(LANG_LABELS, { en: "English", es: "Español", "zh-Hans": "简体中文", "zh-Hant": "繁體中文" });
+    assert.deepEqual(LANGS, ["en", "es", "de", "zh-Hans", "zh-Hant"]);
+    assert.deepEqual(LANG_LABELS, { en: "English", es: "Español", de: "Deutsch", "zh-Hans": "简体中文", "zh-Hant": "繁體中文" });
     for (const [tag, lang] of [
       ["es", "es"],
       ["es-MX", "es"],
       ["ES_es", "es"],
+      ["de", "de"],
+      ["de-DE", "de"],
+      ["de-AT", "de"],
+      ["de-CH", "de"],
+      ["DE_de", "de"],
       ["en-GB", "en"],
       ["zh", "zh-Hans"],
       ["zh-CN", "zh-Hans"],
@@ -43,8 +48,9 @@ describe("words: the page's language", () => {
   });
 
   it("a screen's words in that language, English when it has none there", () => {
-    const words = { en: { hi: "Hi" }, es: { hi: "Hola" }, "zh-Hans": { hi: "你好" }, "zh-Hant": { hi: "您好" } };
+    const words = { en: { hi: "Hi" }, es: { hi: "Hola" }, de: { hi: "Hallo" }, "zh-Hans": { hi: "你好" }, "zh-Hant": { hi: "您好" } };
     assert.equal(wordsFor(words, "es-419").hi, "Hola");
+    assert.equal(wordsFor(words, "de-AT").hi, "Hallo");
     assert.equal(wordsFor(words, "zh-CN").hi, "你好");
     assert.equal(wordsFor(words, "zh-TW").hi, "您好");
     assert.equal(wordsFor(words, "fr").hi, "Hi");

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Info, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
-  LANGS, LANG_LABELS, appLink, fieldsOf, fiatOfMsat, fiatText, formats, langOf, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useSetLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
+  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
   type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
@@ -828,36 +828,16 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     );
   }
 
-  const setLocale = useSetLocale();
-  const langPicker = setLocale ? (
-    <select
-      aria-label={w.language}
-      data-testid="lang-picker"
-      value={langOf(locale)}
-      onChange={(e) => void setLocale(e.target.value)}
-      className="h-7 shrink-0 rounded-md border bg-card px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      {LANGS.map((l) => (
-        <option key={l} value={l}>
-          {LANG_LABELS[l]}
-        </option>
-      ))}
-    </select>
-  ) : null;
-
   const back = signedIn && working !== undefined && !sent;
   const progress = onboarding && onboardingSegments(onboarding.total, !onboarding.started ? "welcome" : sent ? "result" : "task", onboarding.done);
-  const showHeader = Boolean(progress || back || header || langPicker);
+  const showHeader = Boolean(progress || back || header);
   return (
     <div className={cn("mx-auto flex min-h-dvh w-full max-w-xl flex-col bg-background text-foreground", className)} data-testid="worker-page">
       {progress ? (
         // First-time worker: the app's name (when header is shown) and their progress, nothing else.
         <header className="sticky top-0 z-20 flex flex-col gap-3 bg-background/95 px-5 pt-4 pb-3 backdrop-blur">
-          {(header || langPicker) && (
-            <div className={cn("flex items-center justify-between gap-2", account.available && "pr-40")}>
-              {header ? <div className="truncate text-lg font-bold tracking-tight">{title}</div> : <div />}
-              {langPicker}
-            </div>
+          {header && (
+            <div className={cn("truncate text-lg font-bold tracking-tight", account.available && "pr-40")}>{title}</div>
           )}
           <OnboardingProgressBar segments={progress.segments} filled={progress.filled} />
         </header>
@@ -874,11 +854,6 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
             <div className="truncate text-[15px] leading-tight font-semibold">{back && working ? typeLabel(working, me.data?.types.find((t) => t.name === working)?.title, locale) : title}</div>
             {(back && working ? title : subtitle) && <div className="truncate text-xs text-muted-foreground">{back && working ? title : subtitle}</div>}
           </div>
-          {langPicker}
-        </header>
-      ) : langPicker ? (
-        <header className={cn("sticky top-0 z-20 flex items-center justify-end bg-background/90 px-4 pt-3 pb-1 backdrop-blur", account.available && "pr-44")}>
-          {langPicker}
         </header>
       ) : null}
       <main className={cn("flex flex-1 flex-col px-4", showHeader ? "pt-1" : "pt-4", onboarding && "px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]")}>{body}</main>
@@ -1688,8 +1663,9 @@ function LoadingNext({ bar }: { bar: ReactNode }) {
  *  as given, and Next task. */
 function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean; onNext: () => void; onHome: () => void }) {
   const w = useWorkerWords();
+  const locale = useLocale();
   const fmt = useFormats();
-  const rows = answerRows(sent.answer, sent.schema, w);
+  const rows = answerRows(sent.answer, sent.schema, w, locale);
   const urls = useObjectUrls(sent.photos);
   const test = sent.test;
   const more = test ? test.n < test.of && next : next;
@@ -1759,8 +1735,8 @@ function SentScreen({ sent, next, onNext, onHome }: { sent: Sent; next: boolean;
 }
 
 /** An answer as label and value, in its schema's order and words. */
-function answerRows(answer: Record<string, unknown>, schema: unknown, w: WorkerWords): Array<[string, string]> {
-  const fields = formProblem(schema) ? [] : fieldsOf(schema as FormSchema, { other: false });
+function answerRows(answer: Record<string, unknown>, schema: unknown, w: WorkerWords, locale?: string | null): Array<[string, string]> {
+  const fields = formProblem(schema) ? [] : fieldsOf(schema as FormSchema, { other: false, locale });
   const out: Array<[string, string]> = [];
   for (const f of fields) {
     const v = answer[f.name];
@@ -1948,7 +1924,7 @@ function PracticeResultScreen({
   const expectedObj = fb?.expected && typeof fb.expected === "object" && !Array.isArray(fb.expected)
     ? (fb.expected as Record<string, unknown>)
     : undefined;
-  const expectedRows = expectedObj ? answerRows(expectedObj, sent.schema, w) : [];
+  const expectedRows = expectedObj ? answerRows(expectedObj, sent.schema, w, locale) : [];
   const expectedSummary = expectedRows.length === 0 ? formatExpectedSummary(fb?.expected, w) : undefined;
   const rubricFallback = !expectedRows.length && !expectedSummary && sent.hasAttachments ? localText(sent.typeIntro, locale) : undefined;
 

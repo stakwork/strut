@@ -499,6 +499,7 @@ describe("worker invites on a server (§5.8)", () => {
     }
     // A name, escaped, in Spanish's word order.
     assert.match(joinPage("Acme & <Co>", "es"), /<h1>Acme &amp; &lt;Co&gt; te invita<\/h1>/);
+    assert.match(joinPage("Acme", "de"), /<h1>Acme lädt dich ein<\/h1>/);
     assert.match(joinPage("Acme", "zh-Hans"), /<h1>Acme 邀请你<\/h1>/);
     assert.match(joinPage("Acme", "zh-Hant"), /<h1>Acme 邀請你<\/h1>/);
   });
@@ -506,15 +507,17 @@ describe("worker invites on a server (§5.8)", () => {
   it("joinLang's order: ?lang=, then the join_lang cookie, then Accept-Language, then English", () => {
     assert.deepEqual(JOIN_LANGS, LANGS);
     assert.deepEqual(JOIN_LANG_LABELS, LANG_LABELS);
-    for (const tag of ["en", "es-MX", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
+    for (const tag of ["en", "es-MX", "de", "de-AT", "de-CH", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
       assert.equal(joinLang(tag), langOf(tag), tag);
     }
     assert.equal(joinLang("en", "es", "join_lang=es"), "en", "query beats cookie");
     assert.equal(joinLang(undefined, "en-US", "a=b; join_lang=es"), "es", "cookie beats Accept-Language");
+    assert.equal(joinLang(undefined, "en-US", "join_lang=de"), "de", "cookie supports de");
     assert.equal(joinLang(undefined, "en-US", "join_lang=zh-Hant"), "zh-Hant", "cookie supports zh-Hant");
     assert.equal(joinLang(undefined, "es-MX", "join_lang=xx"), "es", "a bad cookie is ignored");
     assert.equal(joinLang(undefined, undefined, "join_lang=constructor"), "en");
     assert.equal(joinLang(undefined, "es-MX,en;q=0.5", null), "es");
+    assert.equal(joinLang(undefined, "de-DE,en;q=0.5", null), "de");
   });
 
   it("GET /public/join honours the join_lang cookie and varies on it", async () => {
@@ -526,7 +529,7 @@ describe("worker invites on a server (§5.8)", () => {
   it("the CSP hash pins the script in every language; the script holds none of the words", () => {
     const hash = createHash("sha256").update(JOIN_SCRIPT).digest("base64");
     assert.ok(JOIN_HEADERS["content-security-policy"]!.includes(`'sha256-${hash}'`));
-    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
+    for (const lang of JOIN_LANGS) {
       const page = joinPage("Acme", lang);
       assert.equal(/<script>([\s\S]*)<\/script>/.exec(page)![1], JOIN_SCRIPT);
       const [, , ...words] = [0, 0, ...JOIN_WORD_VALUES(lang)];
@@ -535,15 +538,17 @@ describe("worker invites on a server (§5.8)", () => {
   });
 
   it("each language's page has the open and qr ids (no again) and the select switcher marking the current one", () => {
-    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
+    for (const lang of JOIN_LANGS) {
       const page = joinPage("Acme", lang);
       for (const id of ["open", "qr", "card", "bad", "lang-select"]) assert.match(page, new RegExp(`id="${id}"`));
       assert.ok(!page.includes('id="again"'), "one button only");
       assert.match(page, new RegExp(`<option value="${lang}" selected>`));
     }
     assert.match(joinPage("Acme", "es"), />Español</);
+    assert.match(joinPage("Acme", "de"), />Deutsch</);
     assert.match(joinPage("Acme", "zh-Hans"), />简体中文</);
     assert.match(joinPage("Acme", "zh-Hant"), />繁體中文</);
+    assert.match(joinExpiredPage("Acme", "de"), /Einladungslink abgelaufen/);
     assert.match(joinExpiredPage("Acme", "zh-Hans"), /邀请链接已过期/);
     assert.match(joinExpiredPage("Acme", "zh-Hant"), /邀請連結已過期/);
   });
@@ -578,7 +583,7 @@ describe("worker invites on a server (§5.8)", () => {
 
 /** Every string value of a language's words, as the page puts them in (the
  *  name-taking one by calling it). */
-const JOIN_WORD_VALUES = (lang: "en" | "es" | "zh-Hans" | "zh-Hant"): string[] => {
+const JOIN_WORD_VALUES = (lang: (typeof JOIN_LANGS)[number]): string[] => {
   const page = joinPage("Zq", lang);
   const heading = /<h1>(.*)<\/h1>/.exec(page)![1]!;
   return [heading.replace("Zq", "").trim(), ...[...page.matchAll(/>([^<>]{4,})</g)].map((m) => m[1]!).filter((t) => !t.includes("{") && !t.includes("var "))];
