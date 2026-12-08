@@ -508,9 +508,10 @@ export function createMothership(opts: MothershipOptions): Mothership {
 
   const grantsUrl = opts.grantsUrl?.replace(/\/+$/, "");
   const doFetch = opts.fetch ?? globalThis.fetch;
-  /** One call to the host's grants endpoint, with the deployment key. */
+  /** One call to the host's grants endpoint, with the key the host gave
+   *  strut for it (`STRUT_MOTHERSHIP_GRANTS_TOKEN`), else the deployment key. */
   const askHost = async (method: "POST" | "DELETE", url: string, body?: unknown, actor?: string) => {
-    const key = bootEnv()["STRUT_API_KEY"];
+    const key = bootEnv()["STRUT_MOTHERSHIP_GRANTS_TOKEN"]?.trim() || bootEnv()["STRUT_API_KEY"];
     const res = await doFetch(url, {
       method,
       headers: {

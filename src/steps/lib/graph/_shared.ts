@@ -3,6 +3,7 @@ import type { RunStep } from "../../../graph/memory-checks.js";
 import { z } from "zod";
 import type { AccessedNode, StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { bootEnv } from "../../../env.js";
 import type { GraphBackend } from "../../../graph/backend.js";
 import { graphFor, type Narrowing } from "../../../graph/scope.js";
 import { StepFailure, stepFailed } from "../../../public-call.js";
@@ -141,7 +142,8 @@ export async function graphCtx(ctx?: StepContext<StrutCapabilities>, ask: Narrow
   // `bolt://<NEO4J_HOST>` (default localhost:7687), user/password defaulting
   // to neo4j/testtest. Nothing needs configuring for a local Neo4j, and a
   // deployment that already carries NEO4J_HOST/USER/PASSWORD is picked up
-  // as-is (secret store → env, per the secrets capability).
+  // as-is (secret store → env, per the secrets capability). The password is
+  // the boot env's alone: no step reads it (env.ts `hiddenFromSteps`).
   const uri = (await secrets?.get("NEO4J_URI")) || `bolt://${(await secrets?.get("NEO4J_HOST")) || "localhost:7687"}`;
   const emb = ((await secrets?.get("STRUT_GRAPH_EMBEDDINGS")) ?? "").toLowerCase();
   const { openGraphBackend } = await import("../../../graph/backend.js");
@@ -149,7 +151,7 @@ export async function graphCtx(ctx?: StepContext<StrutCapabilities>, ask: Narrow
     {
       uri,
       user: (await secrets?.get("NEO4J_USER")) || "neo4j",
-      password: (await secrets?.get("NEO4J_PASSWORD")) || "testtest",
+      password: bootEnv()["NEO4J_PASSWORD"] || "testtest",
       namespace: (await secrets?.get("STRUT_GRAPH_NAMESPACE")) || "default",
       database: (await secrets?.get("NEO4J_DATABASE")) || undefined,
     },

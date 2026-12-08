@@ -148,8 +148,8 @@ limit still gets a grant), an expiry no later than `hours` from now (at most
 24; or the person's authorization, when sooner), billed as the grant's
 `name` (written as a step's agent name is, `[A-Za-z0-9_.-]`, at most 64). Then it
 asks the host for a virtual key under the person's gateway customer:
-`POST <STRUT_MOTHERSHIP_GRANTS_URL>` with the deployment key
-(`Authorization: Bearer <STRUT_API_KEY>`) and `x-strut-actor`, body
+`POST <STRUT_MOTHERSHIP_GRANTS_URL>` with the grants key
+(`Authorization: Bearer <STRUT_MOTHERSHIP_GRANTS_TOKEN>`, else `<STRUT_API_KEY>`) and `x-strut-actor`, body
 `{ name, macaroon, max_cost_usd, expires_at }`; it answers `{ id, key,
 address }`, the key joined as `<virtual key>.<macaroon>` and the address
 the gateway's public route (`https://mothership.<box>`). `env` is the
