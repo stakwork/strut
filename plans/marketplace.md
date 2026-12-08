@@ -914,7 +914,7 @@ third needs anything new:
 | The steps need | Example | Declared as | Reached through | Provided by |
 | --- | --- | --- | --- | --- |
 | A binary on PATH | `ffmpeg`, `yt-dlp` | `requires.binaries` — ENV_SPEC §9's workflow-level `requires`, folded over the package's items | `exec`, `ctx.services.shell` | ENV_SPEC's manifest (`env_add`), the image, the host |
-| A service over the network | another team's browser grid; a vector DB; a Neo4j | `requires.secrets` — its URL and token are secrets by NAME, like any credential | `ctx.services.http`; or a service object strut has (`ctx.services.browser` for anything that speaks Playwright's protocol) | the deployment: a compose service, a SaaS, whatever answers the URL |
+| A service over the network | another team's browser grid; a vector DB; a Neo4j | `requires.secrets` — its URL and token are secrets by NAME, like any credential; or, for a container beside strut, `requires.images` (plans/package-images.md, 2026-12-08), which a host that can run one offers an admin to add | `ctx.services.http`; or a service object strut has (`ctx.services.browser` for anything that speaks Playwright's protocol) | the deployment: a compose service, a SaaS, whatever answers the URL |
 | A shell that is not the host's | a Kali box; a toolchain image; a GPU container | `requires.runtimes` (below) | `exec { runtime }`, `agent { runtime }` → `ctx.services.shell` | a named **runtime** the deployment configures |
 
 **Not a fourth folder.** A folder is an item: a file strut publishes, with

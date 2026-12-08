@@ -4142,8 +4142,10 @@ with types is refused (409).
       ]
     }
   ],
-  "missing": { "secrets": ["LINEAR_API_KEY"], "binaries": [], "runtimes": [] },  // reported, never refused
+  "missing": { "secrets": ["LINEAR_API_KEY"], "binaries": [], "runtimes": [], "images": [] },  // reported, never refused
+                                      // images: the names of requires.images that do not answer on strut's network (src/packages/images.ts)
   "warnings": []                      // a step that reaches past ctx.services; claims that did not record;
+                                      // an image's MCP server registered by this install ("Browser steps here now use the package's browser.");
                                       // each warning of an app's publish, "the app <name>: …" (a db/*.sql
                                       // changed since it was applied, which never runs again)
 }
@@ -4426,6 +4428,10 @@ has `aheadCount` 0.
                                       // secrets: the required ones (secrets less optional) the deployment has no value for: its store, then strut's environment, an empty value counting as none — read as the gate reads them too; what a host offers an admin to set
                                       // binaries: requires.binaries not an executable on the server's PATH, checked on every call; runtimes: every one of requires.runtimes (none can be configured yet)
                                       // binaries and runtimes: sorted, [] when nothing is missing; absent when the cache no longer holds the package's strut.yaml (not reported)
+                                      // images: the names of `images` that do not answer on strut's network, sorted; present when it declares any
+  // "images": [{ "name": "unblockable-browser", "image": "ghcr.io/…:0.3.0@sha256:…", "chromium": true, "settings": ["BROWSER_MCP_TOKEN"],
+  //              "mcp": { "port": 8930, "path": "/mcp", "token": "BROWSER_MCP_TOKEN", "as": "browser" } }],
+  //                                  // requires.images as its strut.yaml declares them (plans/package-images.md §1), read with `missing`: what a host that can run a container offers an admin to add
   // "provides": { "secrets": ["LINEAR_API_KEY"] },  // its strut.yaml's provides, when it has one (`git` too)
   // "git": true,                     // requires.git: its steps read the run's token for a repository's host
   // "calls": { "kind": "Call Canvas", "app": "stadeum/canvas/canvas" },  // its strut.yaml's calls, the app by its full name: what a group call records onto (absent when it has none, and once only forks of the package are left)

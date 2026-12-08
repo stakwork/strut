@@ -142,6 +142,69 @@ export const PACKAGE_NAME = /^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/;
 const packageName = z.string().regex(PACKAGE_NAME, "a package is named publisher/name: two lowercase segments, [a-z][a-z0-9-]*");
 const names = z.array(z.string().min(1));
 
+/** An image's name: its host name on strut's network, which is also what
+ *  Stadeum names the service (its `AddedImage.name`). */
+export const IMAGE_NAME = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const REF_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+/** An image a package names: `[registry/]path[:tag]@sha256:<hex>`. The
+ *  digest is required, so what an admin accepts is what runs; the tag is
+ *  only for people to read. */
+export const IMAGE_REF = new RegExp(`^(?:[a-zA-Z0-9.-]+(?::\\d+)?/)?${REF_PART}(?:/${REF_PART})*(?::\\w[\\w.-]{0,127})?@sha256:[a-f0-9]{64}$`);
+/** A setting: an environment variable's name, never one of strut's own. */
+const imageSetting = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "a setting is an environment variable's name")
+  .refine((s) => !s.startsWith("STRUT_"), "a setting is never one of strut's own (STRUT_*)");
+/** The name an MCP server is registered under (src/mcp-registry.ts). */
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** `requires.images`: what Stadeum's added images hold (an image, its
+ *  Chromium profile, a kept folder, limits, settings by name), and how
+ *  strut reaches its MCP server. Nothing else: no port published, no host
+ *  folder, no other network. */
+const imagesSchema = z
+  .array(
+    z
+      .object({
+        name: z.string().regex(IMAGE_NAME, "an image's name is its host name: lowercase letters, digits and -, at most 63"),
+        image: z.string().regex(IMAGE_REF, "an image is pinned by its digest: [registry/]path[:tag]@sha256:<64 hex>"),
+        chromium: z.boolean().optional(),
+        keep: z.string().regex(/^\/[A-Za-z0-9._/-]{0,255}$/, "keep is a folder in the container: an absolute path").optional(),
+        cpus: z.number().min(0.1).optional(),
+        memoryGb: z.number().min(0.1).optional(),
+        settings: z.array(imageSetting).optional(),
+        mcp: z
+          .object({
+            port: z.number().int().min(1).max(65535),
+            path: z.string().regex(/^\/[^\s?#]*$/, "path starts with /"),
+            token: imageSetting,
+            as: z.string().regex(MCP_SERVER_NAME, "as is the MCP server's name: 1-32 letters, digits, _ or -").optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .superRefine((img, ctx) => {
+        if (!img.mcp) return;
+        if (!img.settings?.includes(img.mcp.token)) {
+          ctx.addIssue({ code: "custom", path: ["mcp", "token"], message: `${img.mcp.token} is not in settings — the token is a setting the image and strut share` });
+        }
+        if (!img.mcp.as && !MCP_SERVER_NAME.test(img.name)) {
+          ctx.addIssue({ code: "custom", path: ["mcp", "as"], message: `${img.name} is too long to name an MCP server (32 at most): give mcp.as` });
+        }
+      }),
+  )
+  .superRefine((images, ctx) => {
+    const seen = new Set<string>();
+    images.forEach((img, i) => {
+      if (seen.has(img.name)) ctx.addIssue({ code: "custom", path: [i, "name"], message: `two images are named ${img.name}` });
+      seen.add(img.name);
+    });
+  });
+
+/** One of `requires.images`. */
+export type DeclaredImage = z.infer<typeof imagesSchema>[number];
+
 /** A schedule's `trigger`: the automations' grammar (`triggerSchema`,
  *  src/automations.ts), the one "how often" strut has. Held strict like the
  *  rest of the manifest — a key no shape has is refused, not dropped — and
@@ -205,6 +268,10 @@ const manifestSchema = z
         optional: names.optional(),
         binaries: names.optional(),
         runtimes: z.array(z.object({ name: z.string().min(1), image: z.string().optional(), binaries: names.optional() }).strict()).optional(),
+        // Containers the package needs running beside strut, each a host on
+        // strut's network (plans/package-images.md §1): strut never starts
+        // one. A host that can (Stadeum) offers it to an admin to add.
+        images: imagesSchema.optional(),
         packages: z
           .array(z.object({ package: packageName, digest: z.string().regex(PACKAGE_DIGEST, "a digest is sha256:<64 hex>"), source: z.string().min(1) }).strict())
           .optional(),
