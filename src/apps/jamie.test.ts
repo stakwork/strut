@@ -28,7 +28,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, pickedAgent, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
@@ -390,6 +390,11 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(secretPrompt("ACME_TOKEN", true), "[secret] ACME_TOKEN is already set here");
     assert.equal(secretAlreadySet("step_run: secret_set: ACME_TOKEN already has a value here"), true);
     assert.equal(secretAlreadySet("secret_name: bad"), false);
+    // A paste of several lines (a cookies file, a key) is kept whole; one
+    // line, even with a terminal's trailing newline, is left to the box.
+    assert.equal(pastedLines("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tx\n.youtube.com\tTRUE\t/\tTRUE\t0\tHSID\ty\n"), 3);
+    assert.equal(pastedLines("-----BEGIN KEY-----\r\nabc\r\n-----END KEY-----"), 3);
+    for (const one of ["sk-abc123", "sk-abc123\n", "  sk-abc123\r\n", ""]) assert.equal(pastedLines(one), 0, JSON.stringify(one));
     // A later top-level turn of the job answered it; a child run did not.
     const runs = [{ runId: "1793900000000" }, { runId: "1793900005000", parentRunId: "1793900000000" }];
     assert.equal(answeredSince(runs, "1793900000000"), false);
