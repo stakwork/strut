@@ -58,7 +58,7 @@ import { readManifest } from "../apps/manifest.js";
 import type { ClaimsAuthoring } from "../claims-authoring.js";
 import type { PageClaim } from "../claims-schemas.js";
 import { walkSteps } from "../closure.js";
-import { declaredAttributes, findConcepts, parseConceptFile, retireConcepts, seedConcepts, type ConceptFile } from "../concept-seed.js";
+import { conceptEdited, declaredAttributes, findConcepts, parseConceptFile, retireConcepts, seedConcepts, type ConceptFile } from "../concept-seed.js";
 import type { SecretsCapability, ShellCapability } from "../capabilities.js";
 import type { Step, StepRegistry } from "../core.js";
 import { hasTemplates } from "../expr.js";
@@ -158,7 +158,21 @@ export interface PackageInstallReport {
   status: "installed" | "updated" | "present";
   /** The release it was at before an update. */
   from?: { version?: string; digest?: string };
-  items: Array<{ kind: PackageItem["kind"]; name: string; status: InstallItemStatus; version?: string; reason?: string }>;
+  items: Array<{
+    kind: PackageItem["kind"];
+    name: string;
+    status: InstallItemStatus;
+    version?: string;
+    reason?: string;
+    /** A team's package (`InstallOptions.team`): the release changed this
+     *  item, which was edited here, and its version went in over the edit.
+     *  `version`: the edit, still in the item's version list (a Concept
+     *  page has none: its edit is in the workspace history). */
+    setAside?: { version?: string };
+    /** A team's package: the release changed this item and the edit here
+     *  was kept, because it is locked. A push of it replaces that change. */
+    behind?: true;
+  }>;
 }
 
 export interface InstallOptions {
@@ -194,6 +208,22 @@ export interface InstallOptions {
    *  prefix stays as it is: each reads as the repo's pending edit, which the
    *  first Commit pushes. */
   takeOver?: boolean;
+  /** The distro's door only: the set is a TEAM's (a subscription to a
+   *  peer's `main`, which this strut's people push to; plans/
+   *  private-registry.md §3, src/packages/pushes.ts). Three rules bend:
+   *   - what is here with the release's content IS the release's: an edit,
+   *     or a workflow, step or app made here under the prefix, is stamped
+   *     with it in place, so it takes the next release;
+   *   - a release that CHANGES an item edited here wins: its version is
+   *     made active and the edit is SET ASIDE, kept in the item's version
+   *     list (a Concept page's in the workspace history) and reported on
+   *     the item (`setAside`). Not when the item is `locked` (kept, and
+   *     reported `behind`), nor when the release is one this strut pushed
+   *     (`own`, by digest): the edits here were made on top of it;
+   *   - what was made here under the prefix that the release does not ship
+   *     stays as it is: the next push carries it.
+   *  `locked` names items as `kind:name`. */
+  team?: TeamInstall;
   /** A workflow with a run in flight: one the release drops refuses the update. */
   busy?(workflow: string): boolean;
   /** Drops a retired workflow's schedules. */
@@ -212,6 +242,11 @@ export interface InstallResult {
   /** What the packages need that this deployment does not provide. */
   missing: { secrets: string[]; binaries: string[]; runtimes: string[] };
   warnings: string[];
+}
+
+export interface TeamInstall {
+  own: string[];
+  locked: string[];
 }
 
 /** One package of the set an install resolves. */
@@ -281,10 +316,12 @@ type ItemPlan =
   | { action: "new" }
   /** Here as the release has it; `modified`: a fork a person's door leaves alone. */
   | { action: "present" | "modified" }
-  /** The package wrote the active version: the release's becomes active. */
-  | { action: "update"; previous: string }
-  /** A fork: the release's version is recorded beside it, not made active. */
-  | { action: "diverge" }
+  /** The package wrote the active version: the release's becomes active.
+   *  `aside`: a team's package, over an edit the release changed. */
+  | { action: "update"; previous: string; aside?: true }
+  /** A fork: the release's version is recorded beside it, not made active.
+   *  `behind`: a team's package, a locked edit the release changed. */
+  | { action: "diverge"; behind?: true }
   /** The repo's door: the commit's content is active already, recorded
    *  otherwise (a fork, an older commit) — stamped with the commit in place. */
   | { action: "stamp" };
@@ -307,7 +344,8 @@ async function installSet(
 ): Promise<InstallResult> {
   const tell = (p: InstallProgress) => opts.progress?.(p);
   tell({ phase: "checking", package: members.at(-1)!.info.manifest.package });
-  const checked = await checkSet(deps, members, registry, before, scratch, opts.door, { adoptLocal: !!opts.adoptLocal, takeOver: !!opts.takeOver });
+  const team = opts.door === "distro" ? opts.team : undefined;
+  const checked = await checkSet(deps, members, registry, before, scratch, opts.door, { adoptLocal: !!opts.adoptLocal, takeOver: !!opts.takeOver, ...(team ? { team } : {}) });
   const retiring = retirements(checked, members, opts.door, !!opts.takeOver);
   const busy = retiring.filter((i) => i.go && i.item.kind === "workflow" && opts.busy?.(i.item.name));
   if (busy.length) throw new Error(`package_busy: ${busy.map((i) => i.item.name).join(", ")} has a run in flight, and the release no longer ships it — cancel it first`);
@@ -355,7 +393,14 @@ async function installSet(
     if (plan.action === "update") wrote.push({ kind, name, previous: plan.previous });
     const status: InstallItemStatus =
       plan.action === "new" ? "installed" : plan.action === "update" ? "updated" : plan.action === "diverge" ? "diverged" : plan.action === "stamp" ? "stamped" : plan.action;
-    reports.get(m.info.manifest.package)!.push({ kind, name, status, ...(version && plan.action !== "present" && plan.action !== "modified" ? { version } : {}) });
+    reports.get(m.info.manifest.package)!.push({
+      kind,
+      name,
+      status,
+      ...(version && plan.action !== "present" && plan.action !== "modified" ? { version } : {}),
+      ...(plan.action === "update" && plan.aside ? { setAside: { version: plan.previous } } : {}),
+      ...(plan.action === "diverge" && plan.behind ? { behind: true as const } : {}),
+    });
   };
   const writes = (plan: ItemPlan) => plan.action !== "present" && plan.action !== "modified" && plan.action !== "stamp";
   /** The versions stamped in place, once everything else is in: a stamp is
@@ -467,16 +512,46 @@ async function installSet(
         // repo taking a package over, whose edits are not in it yet.
         const edited = new Set(update && (opts.door === "distro" || opts.takeOver) ? here!.items.filter((i) => i.kind === "concept" && i.modified !== false).map((i) => i.name) : []);
         const shipped = m.info.items.filter((i) => i.kind === "concept");
+        // A team's package (`InstallOptions.team`): a page edited here that
+        // has the release's text is the release's, and one whose file the
+        // release changed is set aside, the release's written over it (the
+        // workspace history keeps the edit). Not a locked page, and none in
+        // a release this strut pushed.
+        const own = !!team?.own.includes(m.info.digest);
+        const aside = new Set<string>();
+        const behind = new Set<string>();
+        if (team && edited.size) {
+          const schema = await deps.graph!.schemas.schema("Concept");
+          const now = new Map((await packageConcepts(deps.graph, pkg)).map((c) => [c.name, c.props]));
+          const prev = here!.digest ? await deps.cache.get(here!.digest).catch(() => undefined) : undefined;
+          for (const i of shipped.filter((x) => edited.has(x.name))) {
+            const text = await readFile(join(m.info.dir, i.path), "utf-8");
+            const file = parseConceptFile(i.path.slice("concepts/".length), text, conceptPrefix(pkg));
+            const props = now.get(i.name);
+            if (props && !conceptEdited(props, schema ? { ...file, attributes: declaredAttributes(schema, file.attributes).kept } : file)) {
+              edited.delete(i.name);
+              continue;
+            }
+            if (own) continue;
+            const was = prev?.items.find((x) => x.kind === "concept" && x.name === i.name);
+            if (was && (await readFile(join(prev!.dir, was.path), "utf-8").catch(() => undefined)) === text) continue;
+            if (team.locked.includes(keyOf(i))) behind.add(i.name);
+            else {
+              edited.delete(i.name);
+              aside.add(i.name);
+            }
+          }
+        }
         let dir = join(m.info.dir, "concepts");
         if (shipped.some((i) => edited.has(i.name))) {
           dir = join(scratch, "concepts", ...pkg.split("/"));
           await mkdir(dir, { recursive: true });
           for (const i of shipped) if (!edited.has(i.name)) await writeFile(join(dir, i.path.slice("concepts/".length)), await readFile(join(m.info.dir, i.path)));
         }
-        for (const i of shipped) if (edited.has(i.name)) reports.get(pkg)!.push({ kind: "concept", name: i.name, status: "modified" });
+        for (const i of shipped) if (edited.has(i.name)) reports.get(pkg)!.push({ kind: "concept", name: i.name, status: "modified", ...(behind.has(i.name) ? { behind: true as const } : {}) });
         const outcomes = shipped.every((i) => edited.has(i.name))
           ? []
-          : await seedConcepts(deps.graph, [{ dir, prefix: conceptPrefix(pkg), keepEdited: true, ...(opts.door === "repo" && (opts.adoptLocal || here?.door === "repo") ? { adopt: true } : {}) }], {
+          : await seedConcepts(deps.graph, [{ dir, prefix: conceptPrefix(pkg), keepEdited: true, ...((opts.door === "repo" && (opts.adoptLocal || here?.door === "repo")) || own ? { adopt: true } : {}) }], {
               progress: (p) => tell({ phase: p.phase === "pages" ? "concepts" : "concept-tree", package: pkg, done: p.done, total: p.total }),
             });
         const written: Array<{ name: string; file: string }> = [];
@@ -490,7 +565,7 @@ async function installSet(
             throw conflict(o.action === "skip" ? `Concept ${o.name} was taken by someone else during the install` : `Concept ${o.name}: ${o.error}`);
           }
           const status: InstallItemStatus = o.action === "keep" ? (o.edited ? "modified" : "present") : o.action === "update" && update ? "updated" : "installed";
-          reports.get(pkg)!.push({ kind: "concept", name: o.name, status });
+          reports.get(pkg)!.push({ kind: "concept", name: o.name, status, ...(aside.has(o.name) ? { setAside: {} } : {}) });
         }
       }
     }
@@ -727,7 +802,7 @@ async function checkSet(
   installed: Map<string, InstalledPackage>,
   scratch: string,
   door: PackageDoor,
-  take: { adoptLocal: boolean; takeOver: boolean } = { adoptLocal: false, takeOver: false },
+  take: { adoptLocal: boolean; takeOver: boolean; team?: TeamInstall } = { adoptLocal: false, takeOver: false },
 ): Promise<Checked & { members: Array<Member & { claims: MemberClaims[] }> }> {
   const out: Checked = { plan: new Map(), dropped: new Map(), conceptsOn: false, warnings: [], apps: [], types: { types: [], byPackage: new Map() } };
   const sealed = deps.sealed ?? sealedStepPatterns();
@@ -781,7 +856,13 @@ async function checkSet(
     // names): the commit makes them the package's, and one it does not hold
     // stays local. A first Open refuses them, as a person's door does.
     const under = (name: string) => name.startsWith(`${pkg}/`);
-    const takesLocal = door === "repo" && (here?.door === "repo" || take.adoptLocal || take.takeOver);
+    // A team's package takes what was made here under its prefix too
+    // (`InstallOptions.team`): a member adds to it, and a push carries it.
+    const team =
+      door === "distro" && take.team
+        ? { own: take.team.own.includes(m.info.digest), locked: take.team.locked, ...(here?.digest ? { prev: await deps.cache.get(here.digest).catch(() => undefined) } : {}) }
+        : undefined;
+    const takesLocal = (door === "repo" && (here?.door === "repo" || take.adoptLocal || take.takeOver)) || !!team;
     const local = new Map<string, InstalledItem>();
     for (const [kind, names] of [["workflow", [...workspaceWorkflows]], ["step", workspaceSteps], ["app", workspaceApps]] as const) {
       for (const name of names.filter(under)) {
@@ -797,7 +878,7 @@ async function checkSet(
         // Taken over, a fork stays active: the commit's version is recorded
         // beside it (the one it was forked from, stamped the commit's), so
         // the package reads as the repo's and the fork as its pending edit.
-        out.plan.set(keyOf(item), at ? (take.takeOver && at.modified ? { action: "diverge" } : await planItem(deps, m, item, at, door)) : { action: "new" });
+        out.plan.set(keyOf(item), at ? (take.takeOver && at.modified ? { action: "diverge" } : await planItem(deps, m, item, at, door, team)) : { action: "new" });
         if (item.kind === "step" && isSealedStep(item.name, undefined, sealed)) problems.push(`${item.name} is in a sealed namespace (${sealed.join(", ")}): those are strut's`);
         if (item.kind === "step" && !at && registry[item.name] && !workspaceSteps.includes(item.name)) problems.push(`${item.name} is a step strut ships`);
         if (item.kind === "app" && isFirstPartyName(item.name)) problems.push(`the app ${item.name} is under ${FIRST_PARTY_PREFIX}: those are strut's`);
@@ -972,7 +1053,7 @@ async function checkSet(
         // A repo's door takes a page made here (no stamp) as the package's —
         // for a repo already opened here (its author added it) or Create
         // repo's (it is the page the package was built from), never a first Open.
-        const adopts = door === "repo" && (take.adoptLocal || installed.get(pkg)?.door === "repo");
+        const adopts = (door === "repo" && (take.adoptLocal || installed.get(pkg)?.door === "repo")) || (door === "distro" && members.some((x) => x.info.manifest.package === pkg && take.team?.own.includes(x.info.digest)));
         if (existing && !existing.deleted && !stamp?.startsWith(conceptPrefix(pkg)) && !(adopts && !stamp)) {
           problems.push(`the Concept ${page.name} is in the graph already, ${stamp ? `stamped ${stamp.replace(/@.*$/, "")}` : "made here"}`);
         }
@@ -1017,12 +1098,21 @@ async function sameConcepts(deps: PackageDeps, m: Member, here: InstalledPackage
 /** What an install does with an item it ships that is here already (§4's
  *  table, through the distro's door). A person's door installs only what is
  *  missing, so it leaves every item that is here as it is. */
-async function planItem(deps: PackageDeps, m: Member, item: PackageItem, at: InstalledItem, door: PackageDoor): Promise<ItemPlan> {
+async function planItem(
+  deps: PackageDeps,
+  m: Member,
+  item: PackageItem,
+  at: InstalledItem,
+  door: PackageDoor,
+  /** A team's package (`InstallOptions.team`): is the release this strut's
+   *  own push, what is locked, and the release installed before (none when
+   *  the cache no longer holds it: every edit then counts as changed under). */
+  team?: { own: boolean; locked: string[]; prev?: CachedPackage | undefined },
+): Promise<ItemPlan> {
   if (door === "install") return { action: at.modified ? "modified" : "present" };
   const active = await activeVersion(deps, item.kind as Wrote["kind"], item.name);
   if (!active) return { action: "new" };
-  const path = join(m.info.dir, item.path);
-  const hash = item.kind === "app" ? await treeHash(path) : contentHash(await readFile(path, "utf-8"));
+  const hash = (await itemHash(m.info, item))!;
   if (door === "repo") {
     // The commit is the truth: its content made active, a fork's too.
     if (active.hash !== hash) return { action: "update", previous: active.label };
@@ -1034,10 +1124,27 @@ async function planItem(deps: PackageDeps, m: Member, item: PackageItem, at: Ins
   // subscription since stopped), which this one now follows: stamped with
   // it in place, so what is installed reads this release and this source —
   // and a release that changes only its strut.yaml (its `job:`, `provides`,
-  // `schedules`) is followed. A fork stays a fork.
+  // `schedules`) is followed. A fork stays a fork — but in a team's
+  // package, where an edit with the release's content IS the release's.
   const theirs = active.upstream?.digest !== m.info.digest || active.source !== door || active.upstream?.source.ref !== m.source.ref;
-  if (active.hash === hash) return !at.modified && theirs ? { action: "stamp" } : { action: "present" };
-  return at.modified ? { action: "diverge" } : { action: "update", previous: active.label };
+  if (active.hash === hash) return (!at.modified && theirs) || (at.modified && team) ? { action: "stamp" } : { action: "present" };
+  if (!at.modified) return { action: "update", previous: active.label };
+  // An edit, and the release differs from it. A team's release that
+  // CHANGED the item wins: the edit is set aside, in the item's version
+  // list. Not one this strut pushed (the edit was made on top of it), not
+  // a release that left the item as the edit found it, and not a locked edit.
+  if (!team || team.own) return { action: "diverge" };
+  if ((await itemHash(team.prev, item)) === hash) return { action: "diverge" };
+  return team.locked.includes(keyOf(item)) ? { action: "diverge", behind: true } : { action: "update", previous: active.label, aside: true };
+}
+
+/** The content hash of a workflow, step or app in a cached package, as its
+ *  version record carries it; none when the package does not hold it. */
+async function itemHash(info: CachedPackage | undefined, item: Pick<PackageItem, "kind" | "name">): Promise<string | undefined> {
+  const held = info?.items.find((i) => i.kind === item.kind && i.name === item.name);
+  if (!info || !held) return undefined;
+  const path = join(info.dir, held.path);
+  return item.kind === "app" ? treeHash(path) : contentHash(await readFile(path, "utf-8"));
 }
 
 /** An item's active version: its label and content hash. */

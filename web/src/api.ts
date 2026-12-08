@@ -2843,7 +2843,34 @@ export interface InstalledPackage {
     /** A fork: the active version is not the installed one. */
     modified?: boolean;
   }>;
+  /** A team's package: followed from another server's `main`, which its
+   *  people push to. `changes`: what is edited, made and set aside here. */
+  team?: { peer: string; subscription: string };
+  changes?: PackageChange[];
 }
+
+/** One change here to a team's package (src/packages/pushes.ts). */
+export interface PackageChange {
+  kind: "workflow" | "step" | "app" | "concept";
+  name: string;
+  /** `set-aside`: the team changed the item, and the edit here is in its history. */
+  change: "edited" | "new" | "set-aside";
+  /** The edit stays when the team changes the item. */
+  locked?: true;
+  /** A locked edit the team has since changed: pushing it replaces theirs. */
+  replaces?: true;
+  /** `set-aside`: the edit's version in the item's history. */
+  version?: string;
+  at?: string;
+}
+
+/** Lock an edit of a team's package here, or unlock it. */
+export const lockPackageItem = (pkg: string, item: { kind: string; name: string }, locked: boolean) =>
+  fetchJSON<{ package: string; items: PackageChange[] }>(`/packages/${pkg.split("/").map(encodeURIComponent).join("/")}/lock`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ ...item, locked }),
+  });
 
 export const listInstalledPackages = () =>
   fetchJSON<{ packages: InstalledPackage[] }>("/packages").then((r) => r.packages);

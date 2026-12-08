@@ -3825,7 +3825,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }` and `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |
@@ -3860,7 +3860,9 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 | GET    | `/packages/releases/:digest/diff` | What a push changed since the release it was built on, as a repo's diff is shown: `{ package, version, digest, base?, files: [{ path, status }], stat, patch, truncated? }`. 404 `release_unknown`; 409 `release_missing` when the cache lost either tree |
 | POST   | `/packages/releases/:digest/merge` | A waiting push onto `main`, behind the same check as a push → the `PushRecord` (`state: "merged"`, `by`) and `catalog`. Full scope alone. 409 `release_behind` (with `current`), `release_not_waiting` |
 | POST   | `/packages/releases/:digest/decline` | A waiting push left on no channel, its release yanked `declined` → the `PushRecord` and `catalog`. Full scope alone. 409 `release_not_waiting` |
-| —      | `package/release`, `package/merge` (steps) | The agent's doors for the team's packages (`src/steps/lib/package/release.ts`, `merge.ts`, over `ctx.services.packages.release` / `.merge`): `{ package, digest? }` points `stable` at a release (none: what `main` holds; an earlier one rolls back), `{ digest }` merges a waiting push. Each runs ONLY as a proposal an ADMIN accepted, like `package/install`. The orchestrator grants both and lists them in `approve:` |
+| POST   | `/packages/push` | `{ peer, package, version?, replace?, …picks }` (the picks as `POST /packages/build` takes them) → 201 `{ package, version, digest, state: "main", base?, caughtUp?, subscription, sync }`, or 202 `{ …, state: "waiting" }`: this strut, the person's own, taking the team's latest first, then building the package as its workspace has it and pushing it to the peer's `POST /packages/releases` with the request's person's token for it ("Pushing from your own strut" below). Full scope. 409 `release_present` (nothing changed), `release_conflict` (taking the team's latest set an edit here aside, or a locked edit the team changed is not named in `replace`; `current`), `release_behind` (the peer holds the package and nothing here follows it); 400 `release_refused` (opened as a repo, followed from elsewhere or on another channel, a `strut.yaml` key or a top-level file a build does not write), `release_invalid` (a version strut cannot count on from); 404 `peer_unknown`; 502 `release_unreachable` (the peer, or taking its latest first); a refusal of the peer's with the peer's status |
+| PUT    | `/packages/:publisher/:name/lock` | `{ name, kind?, locked? }` (`locked: false` unlocks; `kind` when two edited items share the name) → `{ package, subscription, peer, items: PackageChange[] }`: an edit of a team's package that stays active when a release changes the item. Full scope; nothing leaves this strut. 409 `lock_refused` (not a team's package here, or the item is not an edit: as the team has it, made here, or set aside) |
+| —      | `package/push`, `package/lock`, `package/release`, `package/merge` (steps) | The agent's doors for the team's packages (`src/steps/lib/package/push.ts`, `lock.ts`, `release.ts`, `merge.ts`, over `ctx.services.packages.push` / `.lock` / `.release` / `.merge`): `{ peer, package, version? }` pushes from this strut as `POST /packages/push`, `{ package, digest? }` points `stable` at a release (none: what `main` holds; an earlier one rolls back), `{ digest }` merges a waiting push. Each of those three runs ONLY as a proposal an ADMIN accepted, like `package/install`; the push's card names, in a field of its own, the locked edits it sends over the team's change, and the door sends only those. `{ package, name, kind?, locked? }` locks an edit as the route does, with no ask. The orchestrator grants all four and lists the three in `approve:` |
 | —      | `package/commit` (step) | The agent's COMMIT door for a package opened here as a git repository (`src/steps/lib/package/commit.ts`, over `ctx.services.packages.commit`): `{ package, message, branch?, pr? }`, run ONLY as a proposal an ADMIN accepted, like `package/install` — the card says where it pushes and which items changed here; the accept commits and pushes as `POST /packages/repos/:publisher/:name/commit` would ("Working on a repository" below). The same seeds grant it and list it in `approve:` |
 | POST   | `/packages/subscriptions/sync` | `{ key? }` → 202: read the catalogs now — of the subscriptions to `key`, or all; with the index role on, the index rows whose key it is are read too. What a publisher pings: a PEER may send it, since it carries nothing. It never reads a `git+` subscription: no publisher pings one |
 | GET    | `/index` | **Index role only** (`STRUT_INDEX=1`, `createStrut({ index })`; `src/packages/index.ts`). `IndexInfo`: `{ key, createdAt, urls, publishers: { "<prefix>": { key, urls, description?, url? } }, crawled: [{ prefix, key, accepted?: { seq, digest, at, url }, checkedAt?, error?, packages? }] }` — the rows as the card has them and each listed publisher's catalog as last read. Any credential; 404 before the first row |
@@ -4726,6 +4728,47 @@ reader of "newest release" takes it. An admin reads its diff, then merges it
 (the same `base` check; `main` moves, the yank is cleared) or declines it
 (yanked `declined`). The record of pushes is the box's own file, never the
 signed catalog.
+
+**Pushing from your own strut** (`plans/private-registry.md` §2.6, §3):
+the person's strut — a desktop's, with the box on file as a peer and their
+own token for it — sends the push.
+
+```jsonc
+// POST /packages/push — on the person's own strut
+{ "peer": "box", "package": "acme/tool" }   // version left out: counted on from the release it builds on (a first push: 1.0.0)
+```
+
+With no picks it carries every workflow, custom step and app under the
+package's name, the ones made here too, and the Concept pages and types the
+release it builds on carries. It takes the team's latest first, then sends
+with `base` the release the subscription to that peer installed. Once the
+box takes it, the subscription that follows the package (made,
+`{ peer, channel: "main", package }`, when none does) notes the digest and
+syncs.
+
+A package followed from a peer's `main` is a TEAM's, and what its
+subscription installs follows three rules. Nothing is merged, and no
+conflict waits:
+
+- **Same content is the team's.** An edit, or an item made here under the
+  package's name, that has the release's content becomes the release's, so
+  the next release updates it.
+- **The team's change wins.** A release that changed an item edited here is
+  made active, and the edit is SET ASIDE: still in the item's version list
+  (a Concept page's is in the workspace history), and listed on
+  `GET /packages` as `change: "set-aside"` until the item is edited here
+  again or a push from here goes in. A push whose own sync set one aside
+  stops with 409 `release_conflict` naming it. The edit comes back from the
+  item's history (`PUT /workflows/:name/active`, a step's, an app's). A
+  release this strut pushed sets nothing aside.
+- **Members add to it.** A new workflow, step or app may be published under
+  the package's name; a sync leaves it, and the next push carries it.
+
+A LOCK (`PUT /packages/:publisher/:name/lock`) keeps one edit active
+through the team's changes. A locked edit the team has since changed reads
+`replaces: true`, and its push is refused (409 `release_conflict`) unless
+`replace` names it: it replaces the team's change. Shared, an edit is the
+team's and its lock goes. A lock does not bring a set-aside edit back.
 
 **Working on a repository — the round trip** (`plans/app-repos.md` §3;
 `src/packages/repos.ts`). A strut can work ON a git repository that is a
