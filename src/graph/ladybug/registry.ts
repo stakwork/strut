@@ -268,6 +268,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   secondary_color: "STRING",
   embed: "BOOL",
   untyped_search: "BOOL",
+  erase_on_delete: "BOOL",
   exact_key: "BOOL",
   attributes: "STRING",
   aliases: "STRING[]",
