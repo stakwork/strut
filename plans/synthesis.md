@@ -12,7 +12,8 @@ handed to Jamie from the Calls tab (decision 7), built the same day
 (stakwork/strut-canvas#5). Item 3 was built that day too
 (stakwork/strut#1148). The same day, from item 4's first build, the owner
 ruled that the canvas is synthesized in passes, after each call and every
-hour, not per card or per job turn (decision 4).
+hour, not per card or per job turn (decision 4), and item 4 was built that
+way (stakwork/strut-canvas#6).
 
 Companions: `plans/recent-work.md` (the index this extends) and
 `plans/package-seams.md` §2 (the `on:` entries item 3 adds to).
@@ -215,8 +216,8 @@ them back in the same tool result, and merges them as it goes, at no
 extra cost.
 
 **`upkeep`, a pass over a scope.** Its input is `{ call }` (that call's
-cards, by `call_job`, and the jobs started from it) or `{ since }` (the
-cards a model wrote, and the jobs used, since then).
+cards, and the jobs started from it) or `{ since }` (the cards a model
+wrote, and the jobs whose newest turn ended, since then).
 
 - **Tidy.** `tidy-candidates` (code): each model-written card in scope
   against the older live cards of its type in its initiative (an
@@ -255,9 +256,13 @@ failing check shows with no further writes.
   and how many jobs linked. Merged cards keep Restore. The call then reads
   as finished: its summary, its action items, a tidy canvas, its work on
   its cards.
-- **Every hour:** a schedule in `strut.yaml`, with `{ since: "{{ last }}"
-  }`, for what changed outside calls: cards a Canvas Planning job wrote,
-  jobs that ended elsewhere.
+- **Every hour:** a schedule in `strut.yaml`, with `{ since: "{{
+  last.startedAt || today }}" }`, for what changed outside calls: cards a
+  Canvas Planning job wrote, jobs that ended elsewhere. In a schedule's
+  input `last` is the schedule's last successful run (`{ runId, startedAt,
+  finishedAt, output }`), not a time, so a failed pass moves nothing on;
+  before the first success it is `{ output: {} }`, and the pass covers
+  today.
 
 So one run per call and one an hour. The call's pass runs as the call's
 summary does; the hourly one as the workflow's owner, as every package
@@ -266,6 +271,34 @@ schedule does.
 `job.ended` (item 3) is not used. It stays strut's, for any package. If an
 hour turns out too slow for a job's work to reach its card, `link` can
 move to it.
+
+*Built (2026-12-08, stakwork/strut-canvas#6):* as above. Where the plan
+was silent:
+
+- **A job is a pass's when its newest turn ENDED in scope**, not when it
+  was used: strut stamps `usedAt` when a run starts, never when it ends,
+  so a job still running at one pass would have dropped out of every
+  later one. The end is the turn's start plus its duration (`job/get`). A
+  `since` pass reads the jobs used in the day before `since`, so a turn
+  longer than a day is missed.
+- **A call's cards** are those citing its lines (`call_job`, which only
+  stories, requirements, questions and options carry) and every
+  model-written card of a tidied type made while the call ran, a minute
+  either side: an initiative, a milestone or a feature cites no line. So
+  a call's pass also takes another job's model cards made in that time,
+  and counts their merges on the call's line.
+- **The pass starts apart from the summary:** `summarize`'s last step
+  (`upkeep-start`) launches it and does not wait, keyed by the call, so
+  the summary never depends on it. A pass that fails or does not start is
+  left to the hourly one. Cards the scribe's last turn writes after the
+  call's pass has read are the hourly pass's too.
+- **What a call's pass did** is kept in `upkeep.json` beside the summary,
+  added to by a later pass of the same call, and the Calls page reads it
+  as one line ("2 cards merged · 1 job linked").
+- **A pass judges at most 150 cards and 50 jobs.** Past that, its output
+  says the rest were not judged.
+- After a busy call the hourly pass judges some of the call's pairs again:
+  one more model call, accepted.
 
 ## 5. Next steps: a call's action items, handed to Jamie (canvas)
 
@@ -372,13 +405,15 @@ no new type, no `next` workflow, no question marked as a next step.
    person with that input; nothing without a person, on a branch, for the
    package's own mark, or past the chain's end; an unknown event is
    refused. `docs/packages.md`, `plans/package-seams.md`, `specs/API.md`.
-4. **canvas (stakwork/strut-canvas#6):** `_similar.ts`, `write`'s
-   `similar`, the `Canvas Upkeep` page, and `upkeep` (tidy and link over a
-   scope), run after each call's summary and every hour; the line on the
-   Calls page. No `on:` entries. Tests: the code steps directly; a call's
-   pass tidies only that call's cards; the scheduled pass only what
-   changed since the last; a pass with nothing to do calls no model; the
-   judges with a scripted stand-in model.
+4. **canvas (built 2026-12-08, stakwork/strut-canvas#6):** `_similar.ts`,
+   `write`'s `similar`, the `Canvas Upkeep` page, and `upkeep` (tidy and
+   link over a scope), started after each call's summary and run every
+   hour; the line on the Calls page. No `on:` entries. Tests: the code
+   steps directly; a call's pass tidies only that call's cards, its
+   initiatives too; the scheduled pass only what changed since the last; a
+   job that ends after a pass began is linked by the next; a failing pass
+   leaves the summary written; a pass with nothing to do calls no model;
+   the judges with a scripted stand-in model.
 5. **canvas (built 2026-12-08, stakwork/strut-canvas#5):** `calls`'
    `mine` and `started`; `hand-over` and `call-started`; on the Calls
    tab, Ask Jamie on the viewer's items, its message, the Jamie panel
