@@ -67,7 +67,21 @@ import { useHostWords } from "../use-host-words";
 // one look from the loading screen on (`.app-solo`). Another server's app
 // (`from`) is not this server's to brand.
 
-export function SoloApp(props: { app: string; input?: string | null; visitor?: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }) {
+// Beside the rail (./AppsPage), the page around it owns the address and
+// shows the other apps: an app asked for as the page goes to `onOpen`, and
+// this app's input in place to `onInput`, never to the address itself. A
+// new `input` from it is the app's new input, in place.
+
+export function SoloApp(props: {
+  app: string;
+  input?: string | null;
+  visitor?: boolean;
+  from?: string;
+  theme?: "light" | "dark";
+  noAccount?: boolean;
+  onOpen?: (to: { app: string; input?: string }) => void;
+  onInput?: (input: string | null) => void;
+}) {
   const words = useHostWords();
   const from = props.from;
   const visitor = !!props.visitor || !!from;
@@ -80,15 +94,19 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
     ? visitorApp ? { name: visitorApp.name, version: visitorApp.version, title: visitorApp.title, ...(from ? { from } : {}) } : null
     : listed.app;
   const [input, setInput] = useState(props.input ?? null);
+  useEffect(() => setInput(props.input ?? null), [props.input]);
   /** Where a person opens this app, which it builds its links to paste on:
    *  framed, the host's own page (`embed_page`); a member's page at strut's
-   *  own address (picked by the session, no `solo=1`), that address; alone
-   *  in a native host's web view (`solo=1`) or a visitor's, none. */
+   *  own address (picked by the session, no `solo=1`), that address — beside
+   *  the rail, the rail's (`apps=1`); alone in a native host's web view
+   *  (`solo=1`) or a visitor's, none. */
   const [page] = useState(() => {
     if (from) return undefined;
     if (window.parent !== window) return embedPage();
     if (visitor || new URLSearchParams(location.search).has("solo")) return undefined;
-    return appPageAddress(location.href, props.app);
+    const at = new URL(appPageAddress(location.href, props.app));
+    if (props.onOpen) at.searchParams.set("apps", "1");
+    return at.href;
   });
   /** The app this page was opened from (`&back=`), on a visitor's page: Back returns there.
    *  None in a native host's web view (Peel's, which has the native wallet
@@ -109,7 +127,8 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
     if (!namesApp(params["app"], shown)) {
       const to = visitor ? null : pageOpen(params);
       if (to) {
-        if (!openInHost(to)) location.assign(soloPageAddress(location.href, to));
+        if (props.onOpen) props.onOpen(to);
+        else if (!openInHost(to)) location.assign(soloPageAddress(location.href, to));
         return;
       }
       const hop = visitor && !from ? publicAppHop(params, shown.name, location.href) : null;
@@ -118,10 +137,13 @@ export function SoloApp(props: { app: string; input?: string | null; visitor?: b
       return;
     }
     const next = params["input"] ?? null;
-    const url = new URL(location.href);
-    if (next) url.searchParams.set("input", next);
-    else url.searchParams.delete("input");
-    replaceUrl(`${url.pathname}${url.search}${url.hash}`);
+    if (props.onInput) props.onInput(next);
+    else {
+      const url = new URL(location.href);
+      if (next) url.searchParams.set("input", next);
+      else url.searchParams.delete("input");
+      replaceUrl(`${url.pathname}${url.search}${url.hash}`);
+    }
     setInput(next);
   };
   const toolInput = appToolInput(input);

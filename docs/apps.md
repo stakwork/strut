@@ -132,7 +132,11 @@ index. A change in this area updates this file, not AGENTS.md.
   page itself — framed alone, the host is posted `strut:open`; specs/API.md
   §14.3), the version
   chip and its Versions flyout as the rollback, **Edit with the builder**, an app chip on the
-  runs an app launched, the Workflow flyout's "Used by" chips. **The
+  runs an app launched, the Workflow flyout's "Used by" chips. A second page of the same UI shows the apps as a person uses them,
+  with none of the shell: the apps BESIDE A RAIL (`?apps=1`,
+  `web/src/components/AppsPage.tsx`, docs/web.md) — strut/jamie first,
+  then the apps `pinned` as tabs, All apps as a grid that pins — what the
+  desktop app opens and a member gets. **The
   builder** gets the `app/*` steps as named tools (`buildTools` through
   `buildRegistryTools`, grant `app/*` — beside the package store's three
   reads, `package/search`, `package/get`, `package/concepts`, by name; app
