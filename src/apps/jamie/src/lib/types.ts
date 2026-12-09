@@ -185,7 +185,7 @@ export interface ArtifactRef {
   via?: string;
   job?: string;
   path?: string;
-  app?: { name: string; version?: string; hash?: string };
+  app?: { name: string; version?: string; hash?: string; input?: Record<string, string> };
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
 }

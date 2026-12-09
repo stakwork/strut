@@ -122,9 +122,21 @@ const KIND_WORDS: Record<string, string> = {
   code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request",
 };
 
-/** Two entries for the same thing: one id, one link, or one app. */
+/** Two app entries targeting the same app with the same deep-link input. */
+function sameApp(a: NonNullable<ArtifactRef["app"]>, b: NonNullable<ArtifactRef["app"]>): boolean {
+  if (a.name !== b.name) return false;
+  const ai = a.input ?? {};
+  const bi = b.input ?? {};
+  const ak = Object.keys(ai);
+  const bk = Object.keys(bi);
+  return ak.length === bk.length && ak.every((k) => ai[k] === bi[k]);
+}
+
+/** Two entries for the same thing: one id, one link, or one app (with the same input). */
 function same(a: ArtifactRef, b: ArtifactRef): boolean {
-  return a.id === b.id || (!!a.url && !!b.url && pathOf(a.url) === pathOf(b.url)) || (!!a.app && !!b.app && a.app.name === b.app.name);
+  if (a.id === b.id) return true;
+  if (a.app && b.app) return sameApp(a.app, b.app);
+  return !!a.url && !!b.url && pathOf(a.url) === pathOf(b.url);
 }
 
 /** A card, and the job it came from when known (a pull request's Fix asks it). */
@@ -147,7 +159,14 @@ export function turnDeliverables(turn: Pick<ConversationTurn, "artifacts" | "del
 
 /** A deep link the host follows (`ui/open-link`), relative to strut's UI. */
 export const artifactLink = (servedPath: string) => `?artifact=${encodeURIComponent(servedPath)}`;
-export const appLink = (key: string) => `?app=${encodeURIComponent(key)}`;
+/** The same link @strut/kit's `appLink` builds (kit/src/links.ts): `input`
+ *  as a query string the host hands the app as its tool-input. */
+export function appLink(key: string, input?: Record<string, string>): string {
+  const q = new URLSearchParams({ app: key });
+  const inner = new URLSearchParams(input).toString();
+  if (inner) q.set("input", inner);
+  return `?${q}`;
+}
 
 /**
  * Where `ref` shows. `runs` are the runs the turn knows, by job and by run
@@ -162,7 +181,7 @@ export function placeArtifact(
   if (ref.kind === "claims" && ref.node) return { show: "claims", node: ref.node };
   if (ref.kind === "app" || ref.app) {
     const key = appKey(ref);
-    return key ? { show: "link", href: appLink(key), external: false, what: "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };
+    return key ? { show: "link", href: appLink(key, ref.app?.input), external: false, what: ref.label || "app" } : { show: "missing", text: ref.error ?? "This app is not published here." };
   }
   // Another workspace's: its path is THAT strut's, opened through this one's read-through.
   if (ref.peer) {

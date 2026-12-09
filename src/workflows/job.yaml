@@ -148,6 +148,7 @@ steps:
                 from: { type: array, items: { type: string }, description: "The ref_ids of the graph nodes it was made from — the Concepts it follows, the excerpts it quotes — as the graph tools gave them" }
                 app: { type: string, description: "An app on this server, by name (with kind: app); its active version unless `version` names one" }
                 version: { type: string, description: "With `app`: a version to pin (v3)" }
+                input: { type: object, additionalProperties: { type: string }, description: "With `app`: what it opens on, in keys the app reads" }
           ask:
             type: object
             description: "Only when you need a decision from the person before going on: the question, in prose. The answer comes as the next turn's prompt."

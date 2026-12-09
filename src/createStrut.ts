@@ -10418,6 +10418,21 @@ export async function createStrut<TServices = unknown>(
       if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
       return { runId, callback: !!url, workflow };
     };
+    // Stop the job's run in flight (`job/cancel`): its live top-level run,
+    // else its newest turn, which `controlLiveRun` cancels where it is
+    // parked and refuses once it has ended. Only the person who launched
+    // that run stops it, the rule `run/cancel` keeps (`ownRun`).
+    launchCap.cancel = async ({ job, force, actor }) => {
+      const problem = idProblem(job);
+      if (problem) return { ok: false, error: `job "${job}" ${problem}` };
+      const live = [...controllers.values()].find((c) => c.job?.id === job && !c.parent);
+      const target = live ?? turnOf((await readJobRecord(jobRoot(dataDir, job)).catch(() => null))?.runs);
+      if (!target) return { ok: false, error: `job "${job}" has no run to stop` };
+      const start = (await store.getRunStart(target.workflow, target.runId)) ?? (live ? launchedAs.get(live) : undefined);
+      if ((start?.actor ?? "") !== (actor ?? "")) return { ok: false, error: `job "${job}" was started by someone else: only they stop it` };
+      const r = await controlLiveRun(target.workflow, target.runId, "cancel", false, force === true);
+      return r.ok ? { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.state } : { ok: false, error: `job "${job}": ${r.error}` };
+    };
   }
 
   /** Every agent session a run recorded, as links to fetch — never the
