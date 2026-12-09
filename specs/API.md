@@ -3547,12 +3547,12 @@ left out (or `""`, `null`) is unset, and `{}` resets it (`styles: null`).
 | `color` | `#rrggbb` (or `#rgb`): primary buttons, the selected item, focus rings | `--color-background-inverse`, `--color-ring-primary`, and `--color-text-inverse`: the theme's palette `background` when that reads on it (4.5:1 — dark green on lime), else near-black or white, whichever reads better |
 | `colorDark` | the color in the dark theme; `color` when unset (and the reverse) | the same, in the dark theme |
 | `radius` | a length in `px`, `rem` or `em` (`0.5rem`) | `--border-radius-md` |
-| `font` | a font-family list (`"Avenir Next", system-ui, sans-serif`). An app's page loads no font from the network, so only fonts the viewer's machine has render | `--font-sans` |
+| `font` | a font-family list (`"Avenir Next", system-ui, sans-serif`). An app's page loads no font from the network, so a face renders when the viewer's machine has it or strut ships it: Inter, Figtree and Instrument Sans (`src/fonts`, SIL OFL), named anywhere in the list | `--font-sans`; a shipped face's `@font-face` (the woff2 as a data URL) in `styles.fonts`, which strut's host sends as the host context's `styles.css.fonts` (the kit adds it once) and loads into its own frame around the app |
 | `palette` | the page's colors, `{ light?, dark? }`, each `{ background?, muted?, card?, text?, textMuted?, border?, success?, warning?, danger? }` in `#rrggbb`. A theme or color left out keeps the kit's | `background` → `--color-background-primary`; `muted` (a choice to tap, a quiet fill) → `--color-background-secondary`; `card` → `--color-background-tertiary` (`muted` without one); `text` → `--color-text-primary`; `textMuted` → `--color-text-secondary`; `border` → `--color-border-primary`; `success` / `warning` / `danger` → `--color-text-success` / `-warning` / `-danger`, in that theme only |
 | `scheme` | `"light"` or `"dark"`: every page in this one theme, whatever its host asks for — a brand whose palette is drawn for one | `styles.scheme`; strut's host hands the page that theme and its variables (`hostContextFor`, web/src/app-host.ts) |
 | `unbranded` | app names that opt out of visual brand styles (colors, palette, radius, font, forced `scheme`); deduped and sorted | `GET /brand?app=` and `GET /public/brand?app=` answer `styles: null` for opted-out apps (stripping any `@...` version/preview suffix). Never exposed on `/public/brand`; `name` still rides in their documents |
 
-`styles` is what a host sends: `{ light: { variables }, dark: { variables }, scheme? }`,
+`styles` is what a host sends: `{ light: { variables }, dark: { variables }, scheme?, fonts? }`,
 the standard names only. The MCP Apps client refuses a host context that
 carries a name the spec does not list, so `--primary` or `--chart-1` can
 never be sent this way. In the kit, the color is `bg-primary` /

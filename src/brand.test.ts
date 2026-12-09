@@ -66,6 +66,20 @@ describe("the brand record", () => {
     assert.deepEqual(brandStyles({ radius: "0" })!.dark.variables, { "--border-radius-md": "0" });
   });
 
+  it("carries the face of a font strut ships, and none for a font the viewer's machine must have", () => {
+    const s = brandStyles({ font: `"Instrument Sans", ui-sans-serif, system-ui, sans-serif` })!;
+    assert.equal(s.light.variables["--font-sans"], `"Instrument Sans", ui-sans-serif, system-ui, sans-serif`);
+    assert.match(s.fonts!, /^@font-face\{font-family:"Instrument Sans";/);
+    assert.match(s.fonts!, /font-weight:400 700;src:url\(data:font\/woff2;base64,d09GMg/, "the file itself, a woff2");
+    // Named any way the list writes it, and once.
+    const twice = brandStyles({ font: "inter, 'Inter', Figtree, sans-serif" })!.fonts!;
+    assert.equal(twice.match(/@font-face/g)!.length, 2);
+    assert.match(twice, /font-family:"Inter";/);
+    assert.match(twice, /font-family:"Figtree";/);
+    assert.equal(brandStyles({ font: `"Avenir Next", system-ui, sans-serif` })!.fonts, undefined);
+    assert.equal(brandStyles({ color: "#0f766e" })!.fonts, undefined);
+  });
+
   it("checks, keeps and sends a palette per theme", () => {
     const palette = {
       light: { background: "#F6F4EE", muted: "#ece8de", text: "#1b1a17", textMuted: "#5f5b52", border: "#e4e0d6", success: "#2f6b4f", warning: "#8a5a12", danger: "#9b3b2a" },

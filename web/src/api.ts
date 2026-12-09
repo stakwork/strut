@@ -2444,9 +2444,11 @@ export async function fetchAppDocument(name: string, version: string, token: str
 }
 
 /** The style variables strut's brand sets for each theme (`GET /brand`,
- *  src/brand.ts): MCP Apps standard names, handed to every hosted page; and
- *  `scheme`, the one theme every page is shown in when the brand holds it. */
-export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }> & { scheme?: "light" | "dark" };
+ *  src/brand.ts): MCP Apps standard names, handed to every hosted page;
+ *  `scheme`, the one theme every page is shown in when the brand holds it;
+ *  and `fonts`, the `@font-face` CSS of a font strut ships that the brand
+ *  names (Inter, Figtree, Instrument Sans). */
+export type BrandStyles = Record<"light" | "dark", { variables: Record<string, string> }> & { scheme?: "light" | "dark"; fonts?: string };
 
 const brandOnce = new Map<string, Promise<BrandStyles | null>>();
 

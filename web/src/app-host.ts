@@ -362,9 +362,11 @@ export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, pa
   // The spec types the variables as every standard name; the brand sets a
   // few, and the page reads a missing one as unset.
   const variables = brand?.[theme]?.variables as NonNullable<McpUiHostContext["styles"]>["variables"] | undefined;
+  // The brand's font when strut ships it: its `@font-face`, which the kit adds once.
+  const fonts = brand?.fonts;
   return {
     theme,
-    ...(variables ? { styles: { variables } } : {}),
+    ...(variables ? { styles: { variables, ...(fonts ? { css: { fonts } } : {}) } } : {}),
     displayMode: "fullscreen",
     availableDisplayModes: ["fullscreen"],
     // The language picked, else the link's `lang=`, else the browser's (./words): the app and

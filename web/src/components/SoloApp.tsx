@@ -187,6 +187,13 @@ export function SoloApp(props: {
       if (!on) return;
       const theme = styles?.scheme ?? props.theme ?? "dark";
       setBrand(styles?.[theme]?.variables ?? null);
+      // A font strut ships (src/brand.ts): its face here too, for the frame.
+      if (styles?.fonts && !document.getElementById(BRAND_FONTS_ID)) {
+        const face = document.createElement("style");
+        face.id = BRAND_FONTS_ID;
+        face.textContent = styles.fonts;
+        document.head.appendChild(face);
+      }
       // index.html picked the page's class from the link before the brand
       // was read: a brand held to one theme has the last word; an unbranded
       // app keeps the requested theme.
@@ -233,6 +240,9 @@ export function SoloApp(props: {
     </div>
   );
 }
+
+/** The `<style>` carrying the brand's shipped font face on this page. */
+const BRAND_FONTS_ID = "strut-brand-fonts";
 
 const hostOf = (base: string) => {
   try {

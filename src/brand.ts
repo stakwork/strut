@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { validateAppName } from "./apps/files.js";
 
 // ── The BRAND (specs/API.md §14.12) ─────────────────────────────────────────
@@ -44,9 +46,10 @@ export interface Brand {
   colorDark?: string;
   /** Corner radius, a CSS length (`0.5rem`, `6px`). */
   radius?: string;
-  /** A font-family list (`"Avenir Next", system-ui, sans-serif`). Only
-   *  fonts the viewer's machine has render: an app's page loads no font
-   *  from the network. */
+  /** A font-family list (`"Avenir Next", system-ui, sans-serif`). An app's
+   *  page loads no font from the network, so a face renders when the
+   *  viewer's machine has it or strut ships it (`SHIPPED_FONTS`: Inter,
+   *  Figtree, Instrument Sans), whose `@font-face` rides in the styles. */
   font?: string;
   /** The page's colors per theme, `#rrggbb` each; a theme or color left out
    *  keeps the kit's own. */
@@ -99,12 +102,58 @@ export interface BrandStyles {
   variables: Record<string, string>;
 }
 
-/** What a host sends: each theme's variables, and the one theme every page
- *  is shown in when the brand holds it to one. */
+/** What a host sends: each theme's variables, the one theme every page
+ *  is shown in when the brand holds it to one, and the `@font-face` CSS of
+ *  the font strut ships when the brand's font names one (`fonts`, the MCP
+ *  Apps host context's `styles.css.fonts`). */
 export interface BrandStyleSet {
   light: BrandStyles;
   dark: BrandStyles;
   scheme?: Scheme;
+  fonts?: string;
+}
+
+// ── The fonts strut ships ───────────────────────────────────────────────────
+//
+// A brand's font renders on a page only if the viewer's machine has it — an
+// app's page loads nothing from the network (`font-src data:`) — so the
+// faces most machines lack ship here, each a Latin variable woff2 from
+// Fontsource (src/fonts, SIL OFL: src/fonts/LICENSES.txt). A brand whose
+// font list names one gets its `@font-face`, the file as a data URL, in its
+// styles; strut's host hands it to every page (the kit's applyHostContext
+// adds it once) and draws its own frame in it.
+
+/** By lowercased family name: the canonical name, its file, its weights. */
+export const SHIPPED_FONTS: Record<string, { family: string; file: string; weight: string }> = {
+  inter: { family: "Inter", file: "inter.woff2", weight: "100 900" },
+  figtree: { family: "Figtree", file: "figtree.woff2", weight: "300 900" },
+  "instrument sans": { family: "Instrument Sans", file: "instrument-sans.woff2", weight: "400 700" },
+};
+
+const FONTS_DIR = fileURLToPath(new URL("./fonts/", import.meta.url));
+/** Fontsource's `latin` subset: anything else falls through the list. */
+const LATIN =
+  "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD";
+const faces = new Map<string, string>();
+
+/** The `@font-face` CSS for each face strut ships that `font` names, or
+ *  undefined when it names none. Each file is read once. */
+export function brandFontFaces(font: string | undefined): string | undefined {
+  if (!font) return undefined;
+  const names = new Set(font.split(",").map((f) => f.trim().replace(/^["']|["']$/g, "").toLowerCase()));
+  const css: string[] = [];
+  for (const name of names) {
+    const shipped = SHIPPED_FONTS[name];
+    if (!shipped) continue;
+    let face = faces.get(name);
+    if (face === undefined) {
+      const data = readFileSync(join(FONTS_DIR, shipped.file)).toString("base64");
+      face = `@font-face{font-family:"${shipped.family}";font-style:normal;font-display:swap;font-weight:${shipped.weight};src:url(data:font/woff2;base64,${data}) format("woff2");unicode-range:${LATIN}}`;
+      faces.set(name, face);
+    }
+    css.push(face);
+  }
+  return css.length ? css.join("\n") : undefined;
 }
 
 const FIELDS = ["name", "color", "colorDark", "radius", "font", "palette", "scheme", "unbranded"] as const;
@@ -251,10 +300,12 @@ export function brandStyles(brand: Brand): BrandStyleSet | null {
     if (brand.font) v["--font-sans"] = brand.font;
     return { variables: v };
   };
+  const fonts = brandFontFaces(brand.font);
   return {
     light: forTheme(brand.color ?? brand.colorDark, brand.palette?.light),
     dark: forTheme(brand.colorDark ?? brand.color, brand.palette?.dark),
     ...(brand.scheme ? { scheme: brand.scheme } : {}),
+    ...(fonts ? { fonts } : {}),
   };
 }
 
