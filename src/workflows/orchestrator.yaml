@@ -422,6 +422,7 @@ params:
     # A package installed here moved to a repo, its edits here kept as the
     # repo's pending edits: on an admin's yes — the call is a proposal.
     - package/move-to-repo
+    - package/create-repo
     # The team's packages (plans/private-registry.md §2): a package pushed
     # from here to the box this server is linked to, a member's push
     # waiting for review merged on this box, and a release put out to
@@ -462,6 +463,7 @@ params:
     - package/install
     - package/commit
     - package/move-to-repo
+    - package/create-repo
     - package/push
     - package/merge
     - package/release

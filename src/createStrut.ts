@@ -6998,6 +6998,23 @@ export async function createStrut<TServices = unknown>(
     if (registryWasInjected) throw new Error("package_unsupported: moving a package to a repo is disabled when the registry is provided at construction time");
     return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
   };
+  // `package/create-repo`'s door: a build and first push only as the apply of
+  // an ACCEPTED proposal of that step with this very request.
+  packagesBag["createRepo"] ??= async (pkg: string, o: { proposal: string; request: Record<string, unknown>; actor?: string }) => {
+    const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
+    const asked = (rec?.input ?? {}) as Record<string, unknown>;
+    if (!rec || rec.step !== "package/create-repo" || rec.status !== "accepted" || asked["package"] !== pkg || JSON.stringify(asked) !== JSON.stringify(o.request)) {
+      throw new Error(
+        `package_create_needs_person: creating a repo for ${pkg} runs only as the apply of a proposal a person accepted for it` +
+          (rec ? ` (proposal ${rec.id} is ${rec.status}, for ${rec.step}${asked["package"] ? ` ${String(asked["package"])}` : ""})` : ""),
+      );
+    }
+    if (registryWasInjected) throw new Error("package_unsupported: creating a repo is disabled when the registry is provided at construction time");
+    const { url, branch, path, ...rest } = o.request as { url: string; branch?: string; path?: string };
+    const req = buildRequestOf(rest);
+    if (typeof req === "string") throw new Error(`package_build_refused: ${req}`);
+    return oneAtATime(() => repos.create({ ...req, url, ...(branch ? { branch } : {}), ...(path ? { path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+  };
   packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; message?: unknown; branch?: unknown; pr?: unknown };

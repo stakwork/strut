@@ -76,8 +76,11 @@ How, for one opened or installed here:
    pull request. A repository that does not hold the package as
    installed here is refused: name their fork of its own repository, or
    an empty one.
-6. Made here: to put it in git, an admin uses Create repo on the
-   package's page. Items already named under the package's prefix are
+6. Made here: to put it in git, propose `package/create-repo { package,
+   url, version, workflows, apps, steps, … }` with an EMPTY repository
+   (an admin accepts on a card), or an admin uses Create repo on the
+   package's page. `package/move-to-repo` and `package/commit` refuse a
+   package that is neither installed nor opened. Items already named under the package's prefix are
    taken as they are, with no copy and no rename, so a package can start
    here as itself and move to git later.
 
