@@ -58,7 +58,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const Icon = iconOf(artifact, place);
   const word = wordOf(artifact, place);
   // A served file drawn inline also opens beside the chat, where its scripts run.
-  const beside = inline && served ? artifactLink(served) : undefined;
+  const beside = inline && served ? artifactLink(served, artifact.title) : undefined;
   const body = (
     <>
       <Inline place={place} url={artifact.url} />

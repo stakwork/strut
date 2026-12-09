@@ -524,7 +524,7 @@ describe("job/start and job/continue", () => {
     const run = await launch({ prompt: "build one" });
     await settle("orch", run);
     assert.ok(seen.orch.at(-1)!.includes('no_workflow: this strut server has no \\"builder\\" workflow'), seen.orch.at(-1));
-    assert.deepEqual(await jobs.list!(), [], "no record was written");
+    assert.deepEqual((await jobs.list!()).jobs, [], "no record was written");
   });
 
   it("the caller's MCP servers reach the turn's agent and the job it starts; the logs name them by origin only", async () => {

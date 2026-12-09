@@ -66,7 +66,7 @@ import { removeAppState } from "./state.js";
 import { checkAppGraph, registerAppGraph, type RegisteredGraph } from "./graph-types.js";
 import type { AppDatabases } from "./data.js";
 import type { Kit, KitLocation } from "./kit.js";
-import { MANIFEST_FILE, readManifest, type AppManifest } from "./manifest.js";
+import { MANIFEST_FILE, readManifest, type AppHosts, type AppManifest } from "./manifest.js";
 import { evictVersionDir, keptVersions, readTree, readTreeText, recordTree, restoreSources, type AppTree } from "./objects.js";
 import { appDiff, SUMMARY_TIMEOUT_MS, type AppSummarizer } from "./summary.js";
 import type { AppCallLog, AppMonitor, AppUsageBrief } from "./monitor.js";
@@ -79,6 +79,24 @@ export const DEFAULT_TEMPLATE = "default";
 /** Never a direct grant from a model-written manifest (§5.1): a paid or
  *  shell-shaped step runs inside a workflow the app launches. */
 export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+
+/** What `next`'s `hosts:` lets a host do that `active`'s does not: a host it
+ *  does not name, a step its entry does not list (as written, globs
+ *  included), `unlinked` where it has none. Only a person widens `hosts:`;
+ *  a model's version may keep what the active one has, or less. */
+function hostsAdded(next: AppHosts, active: AppHosts | undefined): string[] {
+  const out: string[] = [];
+  for (const [host, entry] of Object.entries(next)) {
+    const was = active?.[host];
+    if (!was) {
+      out.push(`"${host}" is a host the active version does not name`);
+      continue;
+    }
+    for (const step of entry.steps) if (!was.steps.includes(step)) out.push(`${host}: "${step}" is a step the active version does not list`);
+    if (entry.unlinked && !was.unlinked) out.push(`${host}: unlinked: true, which the active version does not have`);
+  }
+  return out;
+}
 
 /** One app as `app/get` and `GET /apps/:name` read it: the record, the
  *  version's files and build, and what has moved since. */
@@ -637,9 +655,18 @@ export function createApps(deps: AppsDeps): AppsCapability {
   const refusedGrants = async (manifest: AppManifest, name: string): Promise<string[]> => {
     const out: string[] = [];
     // Which host may call the app's tools, as whom, is a person's call (as
-    // `peer:` on a workflow): plans/people-and-hosts.md §3.
+    // `peer:` on a workflow): plans/people-and-hosts.md §3. A model's
+    // version keeps what the active version has, or less: no model ever
+    // wrote that, so a person (or strut's seed) did.
     if (manifest.hosts && Object.keys(manifest.hosts).length) {
-      out.push(`hosts: only a person lets a host call an app's tools (plans/people-and-hosts.md §3) — drop the key; over an app whose hosts: a person wrote, your version closes it to those hosts until a person publishes one with it again`);
+      const active = (await workspace.getApp(name).catch(() => null))?.manifest.hosts;
+      const added = hostsAdded(manifest.hosts, active);
+      if (added.length) {
+        out.push(
+          `hosts: only a person lets a host call an app's tools (plans/people-and-hosts.md §3) — ` +
+            (active && Object.keys(active).length ? `${added.join("; ")}. Keep the active version's hosts: as it is, or less` : `drop the key`),
+        );
+      }
     }
     const registry = deps.getRegistry?.() ?? {};
     for (const g of manifest.grants.steps) {
@@ -653,17 +680,17 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const sealed = isSealedStep(g, registry) ? g : glob ? Object.keys(registry).find((t) => re!.test(t) && isSealedStep(t, registry)) : undefined;
       if (sealed) out.push(`grants.steps: "${g}" ${sealed === g ? "is" : `reaches "${sealed}",`} sealed — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`);
     }
-    for (const key of ["workflows", "automations"] as const) {
-      for (const wf of manifest.grants[key]) {
-        const flow = await workspace.getWorkflow(wf).catch(() => null);
-        if (!flow?.sealed) continue;
-        if (key === "workflows" && (await grants.has(name, wf))) continue;
-        out.push(
-          key === "workflows"
-            ? `grants.workflows: "${wf}" is a sealed workflow — only a person may grant it to an app: say in your reply that ${name} needs "${wf}" granted (the assistant proposes app/grant { name: "${name}", workflow: "${wf}" }, a person approves it), then publish again`
-            : `grants.${key}: "${wf}" is a sealed workflow — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`,
-        );
-      }
+    // Managing schedules as the viewer is a person's grant, like a host (above):
+    // a publish through the person's door (POST /apps, a package install) carries it.
+    if (manifest.grants.automations.length) {
+      out.push(`grants.automations: only a person may let an app manage schedules (they run workflows unattended, as their owner) — drop the key and say in your reply that ${name} needs grants.automations: [${manifest.grants.automations.join(", ")}]; a person publishes it (POST /apps)`);
+    }
+    for (const wf of manifest.grants.workflows) {
+      const flow = await workspace.getWorkflow(wf).catch(() => null);
+      if (!flow?.sealed || (await grants.has(name, wf))) continue;
+      out.push(
+        `grants.workflows: "${wf}" is a sealed workflow — only a person may grant it to an app: say in your reply that ${name} needs "${wf}" granted (the assistant proposes app/grant { name: "${name}", workflow: "${wf}" }, a person approves it), then publish again`,
+      );
     }
     return out;
   };
@@ -709,7 +736,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
   const inert = async (manifest: AppManifest): Promise<string[]> => {
     const out: string[] = [];
-    for (const wf of new Set([...manifest.grants.workflows, ...manifest.grants.automations])) {
+    for (const wf of new Set([...manifest.grants.workflows, ...manifest.grants.automations.filter((g) => !g.includes("*"))])) {
       if (!(await workspace.getWorkflowMetadata(wf).catch(() => null))) out.push(wf);
     }
     return out;

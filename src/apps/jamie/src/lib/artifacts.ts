@@ -158,7 +158,11 @@ export function turnDeliverables(turn: Pick<ConversationTurn, "artifacts" | "del
 }
 
 /** A deep link the host follows (`ui/open-link`), relative to strut's UI. */
-export const artifactLink = (servedPath: string) => `?artifact=${encodeURIComponent(servedPath)}`;
+export const artifactLink = (servedPath: string, title?: string) => {
+  const q = new URLSearchParams({ artifact: servedPath });
+  if (title?.trim()) q.set("title", title.trim());
+  return `?${q}`;
+};
 /** The same link @strut/kit's `appLink` builds (kit/src/links.ts): `input`
  *  as a query string the host hands the app as its tool-input. */
 export function appLink(key: string, input?: Record<string, string>): string {
@@ -186,7 +190,7 @@ export function placeArtifact(
   // Another workspace's: its path is THAT strut's, opened through this one's read-through.
   if (ref.peer) {
     const through = peerArtifactPath(ref);
-    if (through) return { show: "link", href: artifactLink(through), external: false, what: `@${ref.peer}` };
+    if (through) return { show: "link", href: artifactLink(through, ref.title), external: false, what: `@${ref.peer}` };
     if (ref.url && /^https?:\/\//i.test(ref.url)) return { show: "link", href: ref.url, external: true, what: `@${ref.peer}` };
     return { show: "missing", text: `In @${ref.peer}: ${ref.error ?? "nothing to open here"}` };
   }
@@ -217,7 +221,7 @@ export function placeArtifact(
   const kind = inlineKind(rel, ref.kind);
   // A served file the page cannot read without a run (an `/artifacts/` path
   // of a run the turn does not know) or cannot draw: the host shows it.
-  if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url)), external: false, what: cardWord(ref, served.rel) };
+  if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url), ref.title), external: false, what: cardWord(ref, served.rel) };
   return { show: "file", kind, path: rel, ...(run ? { run } : {}), ...(job ? { job } : {}) };
 }
 

@@ -575,7 +575,9 @@ instead of baked into env at deploy time.
 
 - **Store:** `SecretStore` interface (parallel to `RunStore`/`ChatStore`).
   Default `FileSecretStore` persists `<workspace>/secrets.json`, **encrypted at
-  rest** (AES-256-GCM, key derived from `STRUT_SECRET_KEY`). `MemorySecretStore`
+  rest** (AES-256-GCM, key derived from `STRUT_SECRET_KEY` with scrypt, once
+  per file salt per process: scrypt is synchronous and slow on purpose, and
+  deriving it on every read stalled the server, 2026-12-09). `MemorySecretStore`
   for tests / in-memory deployments. The default `secrets` capability reads the
   store first, then falls back to `process.env` (so existing env-provided keys
   keep working). Injectable via `createStrut({ secretStore })`.
@@ -727,7 +729,14 @@ instead of baked into env at deploy time.
   as `x-strut-actor` (or none) and its person's own token for the peer, never
   another's (its `peers` has no `forPrincipal`), and in a run for nobody a launch is
   refused (`run_as_fenced:`), since it would run as the launched
-  workflow's owner. Its bag has no `proposals.decide` (a person decides,
+  workflow's owner.
+  An APP PAGE may manage schedules only as its viewer (src/apps/automations.ts,
+  docs/automations.md "From an app's page"): the app's `grants.automations`
+  names the workflows, a person (never the model-written surface) publishes
+  it, the viewer must be an admin (the routes' `requireApiKey`) and, to make
+  or re-time one, the owner of the workflow, since a fire runs as its owner;
+  a host's or a visitor's call, `run-now` and a `callback` are refused. The
+  fence is unchanged: a package STEP gets none of this. Its bag has no `proposals.decide` (a person decides,
   and the apply runs as the proposer), no `automations` (the scheduler's
   API: `fire` would run any workflow as its owner) and no `trials`. Each
   capability it holds is a FRESH object (`held`): the methods it does not hold

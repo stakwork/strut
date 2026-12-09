@@ -615,6 +615,8 @@ export interface VerifierDeps extends ClaimsReaderDeps {
   isLive?: (workflow: string, runId: string) => boolean;
 }
 
+/** An `always` check fires at most once this often (seconds) on one version of a subject (`alwaysFired`). */
+const DEFAULT_ALWAYS_EVERY_S = 60;
 const DEFAULT_BUDGET_USD = 10;
 const DEFAULT_BUDGET_USD_PER_DAY = 100;
 export const DEFAULT_VERIFY_CONCURRENCY = 6;
@@ -622,7 +624,7 @@ const MAX_VERIFY_CONCURRENCY = 32;
 const AI_STAMP = "ai";
 const PAID_STEP_TYPES = ["agent", "llm", "image"];
 
-const money = (raw: string | undefined, fallback: number) => {
+const nonNegative = (raw: string | undefined, fallback: number) => {
   const n = raw === undefined || raw === "" ? NaN : Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
@@ -784,9 +786,8 @@ export function createVerifier(deps: VerifierDeps) {
        *  `budgetJob`, else its `job`): its checks spend it too, so a trial's
        *  judging counts against the experiment that asked for it. */
       budgetJob: undefined as string | undefined,
-      /** True when `budgetJob` was explicitly set on the launch/options (not
-       *  inferred from a plain unbudgeted `job`). */
-      explicitBudgetJob: false,
+      /** Paid checks run one at a time in a pass (`runCheck`). */
+      paidLane: Promise.resolve() as Promise<unknown>,
       /** The bag checks run with, when not the deployment's: a pass over a
        *  work adds the work (`ctx.services.work`, src/work.ts). */
       services: undefined as unknown,
@@ -812,6 +813,25 @@ export function createVerifier(deps: VerifierDeps) {
   const registryOf = (pass: Pass): Promise<StepRegistry> => (pass.registryPromise ??= deps.getRegistry());
   const activeStepHashesOf = (pass: Pass): Promise<Record<string, string>> =>
     (pass.activeStepHashesPromise ??= workspace.getActiveStepHashes().catch(() => ({})));
+
+  /** When each `always` check last fired on a version of a subject, in this
+   *  process: it fires at most once per `STRUT_VERIFY_ALWAYS_EVERY_S` there.
+   *  A step an app page polls is verified on every read, and each firing runs
+   *  the check and writes an Evidence ABOUT that one version node; on peel
+   *  (2026-12-09) a call canvas read its transcript every 6 s per viewer, and
+   *  those writes and evidence walks took Neo4j, and every route with it.
+   *  Decided before the check's evidence is read, so a held-back pass reads none. */
+  const alwaysFired = new Map<string, number>();
+  const alwaysEveryMs = () => nonNegative(env()["STRUT_VERIFY_ALWAYS_EVERY_S"], DEFAULT_ALWAYS_EVERY_S) * 1000;
+  /** The key an `always` check is held back by, or none: another policy, an
+   *  explicit verify, a trial, or the knob at 0 fires as before. */
+  const alwaysKey = (pass: Pass, o: ObservedSubject, check: CheckRow, explicit: boolean, every: number): string | null =>
+    every > 0 && (check.policy ?? "always") === "always" && !explicit && !pass.trial ? [check.id, subjectKey(o.subject), o.version ?? "", pass.result.branch ?? ""].join("\0") : null;
+  const markFired = (key: string, every: number) => {
+    const now = Date.now();
+    if (alwaysFired.size >= 10_000) for (const [k, at] of alwaysFired) if (now - at >= every) alwaysFired.delete(k);
+    alwaysFired.set(key, now);
+  };
 
   /** Where the run's artifacts are — a step check's `cwd` of choice. */
   async function artifactsDirOf(pass: Pass): Promise<{ artifactsDir?: string }> {
@@ -1050,23 +1070,46 @@ export function createVerifier(deps: VerifierDeps) {
       if (grader) return { skipped: "denied", reason: `reaches a sealed ${grader}` };
     }
     const paidInClosure = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
-    let deferToJobBudget = false;
-    if (pass.budgetJob) {
-      const jobBudget = await deps.jobs?.budget?.(pass.budgetJob).catch(() => undefined);
+    // Paid checks run one at a time in a pass, the cap read and the spend
+    // counted under one lane: checks in parallel would each read the cap
+    // before any reported its cost, and spend past it together.
+    const go = () => spendAndRun(pass, check, subject, input, type, config, registry, paidInClosure);
+    return paidInClosure ? inPaidLane(pass, go) : go();
+  }
+
+  /** One paid check at a time in a pass (`runCheck`). */
+  function inPaidLane<T>(pass: Pass, fn: () => Promise<T>): Promise<T> {
+    const next = pass.paidLane.then(fn, fn);
+    pass.paidLane = next.catch(() => undefined);
+    return next;
+  }
+
+  async function spendAndRun(
+    pass: Pass,
+    check: CheckRow,
+    subject: SubjectRef,
+    input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject | NodeCheckSubject,
+    type: string,
+    config: Record<string, unknown>,
+    registry: StepRegistry,
+    paidInClosure: boolean,
+  ): Promise<{ skipped: SkipReason; reason?: string } | { mapped: MappedCheck; mode: EvidenceMode; checkVersion: string; model?: string; checkRun?: string }> {
+    // A paid check spends the job's budget when the run spends one and a
+    // budget was READ for it (src/jobs.ts `budgetUsd`); otherwise the fixed
+    // caps hold, failing closed: a job with no budget, or one whose budget
+    // cannot be read, is held to them like a run with no job.
+    let budgeted = false;
+    if (paidInClosure) {
+      const jobBudget = pass.budgetJob ? await deps.jobs?.budget?.(pass.budgetJob).catch(() => undefined) : undefined;
       if (jobBudget) {
-        if (paidInClosure && jobBudget.leftUsd <= 0) {
-          return { skipped: "budget", reason: budgetSpentMessage(pass.budgetJob, jobBudget) };
-        }
-        deferToJobBudget = true;
-      } else if (!deps.jobs?.budget || pass.explicitBudgetJob) {
-        deferToJobBudget = true;
+        if (jobBudget.leftUsd <= 0) return { skipped: "budget", reason: budgetSpentMessage(pass.budgetJob!, jobBudget) };
+        budgeted = true;
+      } else {
+        const perRun = nonNegative(env()["STRUT_VERIFY_BUDGET_USD"], DEFAULT_BUDGET_USD);
+        const perDay = nonNegative(env()["STRUT_VERIFY_BUDGET_USD_PER_DAY"], DEFAULT_BUDGET_USD_PER_DAY);
+        if (pass.result.costUsd >= perRun) return { skipped: "budget", reason: `this run's verify budget ($${perRun}) is spent` };
+        if ((await spentToday(pass, subject)) >= perDay) return { skipped: "budget", reason: `today's verify budget for this subject ($${perDay}) is spent` };
       }
-    }
-    if (paidInClosure && !deferToJobBudget) {
-      const perRun = money(env()["STRUT_VERIFY_BUDGET_USD"], DEFAULT_BUDGET_USD);
-      const perDay = money(env()["STRUT_VERIFY_BUDGET_USD_PER_DAY"], DEFAULT_BUDGET_USD_PER_DAY);
-      if (pass.result.costUsd >= perRun) return { skipped: "budget", reason: `this run's verify budget ($${perRun}) is spent` };
-      if ((await spentToday(pass, subject)) >= perDay) return { skipped: "budget", reason: `today's verify budget for this subject ($${perDay}) is spent` };
     }
 
     const activeStepHashes = await activeStepHashesOf(pass);
@@ -1098,9 +1141,9 @@ export function createVerifier(deps: VerifierDeps) {
     let checkRun: string | undefined;
     if (cost > 0) {
       const k = subjectKey(subject);
-      // Capture pre-pass historical spend BEFORE writing this run's spend to
-      // disk so concurrent checks never double-count or lose an increment.
-      if (!deferToJobBudget) {
+      // The day's tally before this pass is read before this run's spend is
+      // written to it, so a check running beside it never counts it twice.
+      if (!budgeted) {
         await spentTodayBase(pass, subject);
         pass.spentTodayDelta.set(k, (pass.spentTodayDelta.get(k) ?? 0) + cost);
       }
@@ -1172,6 +1215,9 @@ export function createVerifier(deps: VerifierDeps) {
     const id = evidenceId(check.id, pass.runId, path);
     const existing = await reader.evidenceStatus(claim.id, o.subject, id, { includeSealed: true });
     if (existing !== null) return existing === "planned" ? { planned: id } : { ran: true };
+    const every = alwaysEveryMs();
+    const held = alwaysKey(pass, o, check, explicit, every);
+    if (held && Date.now() - (alwaysFired.get(held) ?? -Infinity) < every) return { skipped: "policy" };
     // What this check measured on this side: the policy reads its newest, a slot retires its open ones.
     const seen = (await evidenceOf(pass, claim.id, o.subject)).filter((e) => e.check_id === check.id);
 
@@ -1197,6 +1243,7 @@ export function createVerifier(deps: VerifierDeps) {
       now: Date.now(),
     });
     if (!fires) return { skipped: "policy" };
+    if (held) markFired(held, every);
     if (isExternalCheck(check)) {
       return openSlot(pass, o, claim, check, id, seen);
     }
@@ -1319,7 +1366,6 @@ export function createVerifier(deps: VerifierDeps) {
     if (launch.origin === "verify" || key.startsWith("check:")) return { ...pass.result, skipped: "verify-origin" };
     pass.principal = launch.principal;
     pass.budgetJob = launch.budgetJob ?? launch.job;
-    pass.explicitBudgetJob = Boolean(launch.budgetJob);
     setBranch(pass, launch.branch);
     if (!events.some((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled")) return { ...pass.result, skipped: "unfinished" };
 
@@ -1421,7 +1467,6 @@ export function createVerifier(deps: VerifierDeps) {
       if (m.runId === root.runId) {
         pass.principal = start.principal;
         pass.budgetJob = start.budgetJob ?? start.job;
-        pass.explicitBudgetJob = Boolean(start.budgetJob);
         // The work is on its root's branch: every run it starts is (ruling 10).
         setBranch(pass, start.branch);
         if (start.trial) pass.trial = start.trial;
@@ -1556,7 +1601,6 @@ export function createVerifier(deps: VerifierDeps) {
       const launch = events.find((e) => e.type === "run.start");
       pass.principal = launch?.principal;
       pass.budgetJob = launch?.budgetJob ?? launch?.job ?? job;
-      pass.explicitBudgetJob = Boolean(launch?.budgetJob);
       setBranch(pass, launch?.branch);
       const output = (await store.getRunSummary(key, turn))?.output ?? [...events].reverse().find((e) => e.type === "run.end")?.output;
       const path = jobSubjectPath(job);
@@ -1775,7 +1819,6 @@ export function createVerifier(deps: VerifierDeps) {
     const pass = newPass(key, runId, explicit);
     pass.job = opts.job;
     pass.budgetJob = opts.budgetJob ?? opts.job;
-    pass.explicitBudgetJob = Boolean(opts.budgetJob);
     pass.principal = opts.principal;
 
     const done = async (skipped?: VerifyResult["skipped"], reason?: string): Promise<NodeVerifyResult> => ({

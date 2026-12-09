@@ -85,7 +85,7 @@ export const checkSpecSchema = z
       .enum(["always", "on_change", "sample", "manual"])
       .optional()
       .describe(
-        "When a run check fires. `always`: every verified run (default for free code checks — coverage comes from inputs). `on_change`: when the subject's version (or the check's own code) changed, it has no evidence yet, or its evidence is older than freshnessDays (default for llm/agent checks and external checks). `sample`: a sampleRate fraction of runs. `manual`: only on verify_run. On a JOB `manual` is the default whatever the check (the work is verified when it is said to be ready — meta/verify-job, or a person's Verify), `on_change` means once per turn, and `sample` is refused.",
+        "When a run check fires. `always`: every verified run, at most once a minute per version of the subject (default for free code checks — coverage comes from inputs). `on_change`: when the subject's version (or the check's own code) changed, it has no evidence yet, or its evidence is older than freshnessDays (default for llm/agent checks and external checks). `sample`: a sampleRate fraction of runs. `manual`: only on verify_run. On a JOB `manual` is the default whatever the check (the work is verified when it is said to be ready — meta/verify-job, or a person's Verify), `on_change` means once per turn, and `sample` is refused.",
       ),
     freshnessDays: z.number().int().positive().optional().describe("For on_change: re-run when the latest evidence is older than this (default 7) — catches environment drift."),
     sampleRate: z.number().gt(0).lte(1).optional().describe("For sample: fraction of runs, in (0, 1]."),

@@ -391,6 +391,7 @@ export {
 export {
   type JobIndex,
   type JobIndexDeps,
+  type JobList,
   type JobListing,
   type JobView,
   type JobRunView,

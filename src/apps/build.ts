@@ -510,7 +510,7 @@ export async function buildApp(dir: string, deps: BuildDeps = {}): Promise<Build
     const pkg = deps.name ? packagePrefixOf(deps.name) : undefined;
     const exists = async (wf: string) => (pkg && !wf.startsWith(`${pkg}/`) && (await deps.workflowExists!(`${pkg}/${wf}`))) || (await deps.workflowExists!(wf));
     for (const key of ["workflows", "automations"] as const) {
-      for (const wf of manifest.grants[key]) if (!(await exists(wf))) errors.push(`grants.${key}: no workflow "${wf}" — publish it first, or drop the grant`);
+      for (const wf of manifest.grants[key]) if (!(key === "automations" && wf.includes("*")) && !(await exists(wf))) errors.push(`grants.${key}: no workflow "${wf}" — publish it first, or drop the grant`);
     }
   }
   // Screenshots are files here, within the size a store serves.

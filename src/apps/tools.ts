@@ -61,6 +61,7 @@ import { appOfIdentity } from "../auth.js";
 import { globToRegExp } from "../closure.js";
 import { adminSecrets, type SecretsCapability } from "../capabilities.js";
 import type { AppRef, HostRef, StepRegistry } from "../core.js";
+import type { Automations } from "../scheduler.js";
 import type { GraphReader } from "../graph/search.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { pinnedTo } from "../graph/scope.js";
@@ -70,6 +71,7 @@ import { APP_NAMESPACE, appScoped } from "../session-store.js";
 import { baseType } from "../step-ref.js";
 import { resolveStep } from "../steps/registry.js";
 import type { AppsCapability } from "./apps.js";
+import { automationRefusal, type AppAutomationCall, isAppAutomationType, runAppAutomation } from "./automations.js";
 import { isFirstPartyName, isPreviewLabel } from "./files.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
@@ -127,9 +129,6 @@ const NOT_A_PAGES: Record<string, string> = {
   "channel/device-token": "a page that could mint a device token could put any device in any channel: a gatekeeper step the app grants calls channel/device-token and hands the token to the device it lets in (plans/app-channels.md §6)",
   "channel/revoke": "a page that could revoke could put anyone out of any channel: the app's own steps and workflows revoke (plans/app-channels.md §6)",
 };
-
-/** Families this strut does not serve to an app yet, by work item. */
-const NOT_YET: Array<[prefix: string, what: string]> = [["automation/", "schedules from an app are plans/apps.md work item 7"]];
 
 /** SQL on the app's own database (plans/apps.md §4.4). */
 const SQLITE_PREFIX = "sqlite/";
@@ -190,7 +189,8 @@ export function grantRefusal(
     return `"${type}" is a paid or shell-shaped step: a page never calls it, whatever the manifest grants — put it in a workflow and launch that (run/launch), the workflow is the unit of spend (plans/apps.md §5.1)`;
   }
   if (isSealedStep(type, registry)) return `"${type}" is sealed — nothing an app calls (plans/apps.md §9)`;
-  for (const [prefix, what] of NOT_YET) if (type === prefix || type.startsWith(prefix)) return `"${type}" is not available in this strut server yet: ${what}`;
+  // `automation/*`: `grants.automations` is the grant (./automations.ts), not `grants.steps`.
+  if (isAppAutomationType(type)) return automationRefusal(type, config, manifest);
   const never = NOT_A_PAGES[type];
   if (never) return `"${type}" is not a thing a page does: ${never}`;
   const job = config["job"];
@@ -380,6 +380,9 @@ export interface AppToolDeps {
   /** The graph's reader, for the node reads a write check needs. Default:
    *  the bag's `graph`, when the server wired one. */
   reader?: Pick<GraphReader, "getNode">;
+  /** The workspace store, for `automation/*` (./automations.ts): who owns the
+   *  workflow a schedule would run as. Without it a page manages no schedules. */
+  workspace?: AppAutomationCall["workspace"];
   /** `runStep`'s deps: the real store (kept runs), the workspace, claims, the verify trigger. */
   runStepDeps: RunStepDeps;
   /** Where every call is counted (./monitor.ts): what an app costs the server. */
@@ -512,6 +515,16 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;
     if (closed) return refuse(`step_run refused: ${closed}`);
+    // A viewer's own schedules (./automations.ts): a signed-in page's, never a host's or a visitor's.
+    if (isAppAutomationType(base)) {
+      const bag = deps.services as { automations?: { api?: Automations } } | undefined;
+      const workspace = deps.workspace;
+      if (deps.host || deps.visitor) return refuse(`step_run refused: "${base}" is a signed-in member's page's: a host or a visitor manages no schedules`);
+      if (!bag?.automations?.api || !workspace) return refuse(`step_run refused: this strut server keeps no automations to manage`);
+      const done = await runAppAutomation({ type: base, config: cfg, manifest, app: app.name, viewer: { ...(deps.actor ? { actor: deps.actor } : {}), admin: deps.admin === true }, api: bag.automations.api, workspace });
+      const text = "error" in done ? "" : JSON.stringify(done.result ?? null);
+      return "error" in done ? refuse(done.error.startsWith("step_run") ? done.error : `step_run refused: ${done.error}`) : { out: { result: JSON.parse(text) as unknown }, status: "ok", bytes: text.length };
+    }
     // A host's call: the shared bag, and nothing beside it. A package's own
     // admin app shown to an admin: the shared bag, its `secrets` bound to
     // that package's admin call.

@@ -196,6 +196,9 @@ describe("installing a package on a filesystem workspace", () => {
 
     const [listed] = await api.list();
     assert.deepEqual({ ...listed, items: undefined }, { package: "acme/linear", version: "1.4.0", digest, source: { ref: `file:${dir}` }, secrets: ["LINEAR_API_KEY"], missing: { secrets: [], binaries: [], runtimes: [] }, door: "install", items: undefined });
+    const light = (await (await api.req("/packages?light=1")).json()) as { packages: InstalledPackage[] };
+    assert.equal(light.packages[0]!.package, "acme/linear");
+    assert.equal(light.packages[0]!.missing, undefined, "?light=1 leaves out the per-package status");
     assert.deepEqual(listed!.items, [
       { kind: "workflow", name: "acme/linear/sync", installed: "v1", active: "v1", modified: false },
       { kind: "step", name: "acme/linear/_shared", helper: true, installed: "v1", active: "v1", modified: false },
@@ -797,6 +800,51 @@ for (const tb of testBackends()) {
       assert.equal((await conceptNode("Issues"))?.docs, "Edited here.");
       const under = await backend.tx(async (tx) => backend.edgeEngine.liveEdgesOf(tx, (await conceptNode("Linear"))!.ref_id, "PARENT_OF", true));
       assert.deepEqual(under?.edges.map((e) => e.other), [(await conceptNode("Issues"))!.ref_id], "still under Linear");
+    });
+
+    it("an update that changes only a check reaches the claims here: the step stamped, its check edited in place on the same claim; one that drops them retires them", async () => {
+      const claimsFile = (policy: string) => `- text: it reads its key\n  checks:\n    - { type: exec, config: { cmd: "true" }, name: reads, ${policy} }\n`;
+      const R1 = {
+        ...PACKAGE,
+        "steps/create-issue.claims.yaml": claimsFile("policy: always"),
+        "workflows/sync.yaml": `${WORKFLOW("acme/linear/sync")}claims:\n  - text: the sync creates an issue\n    checks:\n      - { description: look at Linear }\n`,
+      };
+      const R2 = { ...R1, "strut.yaml": R1["strut.yaml"]!.replace("1.4.0", "1.4.1"), "steps/create-issue.claims.yaml": claimsFile("policy: sample, sampleRate: 0.05") };
+      type Listing = { id: string; text: string; speaker?: string; checks: Array<{ id: string; name: string; policy?: string; sampleRate?: number; publisher?: string }> };
+      const claims = async (kind: string, name: string) => ((await (await api.req(`/claims?kind=${kind}&name=${encodeURIComponent(name)}`)).json()) as { claims: Listing[] }).claims;
+
+      assert.deepEqual((await strut.packages.install(`file:${await writeTree(R1, "r1")}`, { door: "distro" })).warnings, []);
+      const [before] = await claims("step", "acme/linear/create-issue");
+      const [flow] = await claims("workflow", "acme/linear/sync");
+      assert.deepEqual(before!.checks.map((k) => [k.name, k.policy, k.publisher]), [["reads", "always", "acme/linear"]]);
+
+      const dir = await writeTree(R2, "r2");
+      const r = await strut.packages.install(`file:${dir}`, { door: "distro" });
+      assert.deepEqual(r.warnings, []);
+      assert.deepEqual(r.packages[0]!.items.filter((i) => i.kind !== "concept").map((i) => [i.name, i.status]), [
+        ["acme/linear/_shared", "stamped"],
+        ["acme/linear/create-issue", "stamped"],
+        ["acme/linear/sync", "stamped"],
+      ], "no code changed: nothing written");
+      const [after] = await claims("step", "acme/linear/create-issue");
+      assert.equal(after!.id, before!.id, "the same claim");
+      assert.deepEqual(after!.checks.map((k) => [k.name, k.policy, k.sampleRate, k.publisher]), [["reads", "sample", 0.05, "acme/linear"]]);
+      assert.notEqual(after!.checks[0]!.id, before!.checks[0]!.id, "a successor");
+      assert.deepEqual(await claims("workflow", "acme/linear/sync"), [flow], "a claim the release left as it was is untouched");
+
+      // The same release again: nothing to do.
+      assert.deepEqual((await strut.packages.install(`file:${dir}`, { door: "distro" })).warnings, []);
+      assert.deepEqual(await claims("step", "acme/linear/create-issue"), [after]);
+
+      // A release with no claims file for the step and no block in the workflow: what the package said is retired.
+      const R3 = {
+        ...Object.fromEntries(Object.entries(R2).filter(([path]) => path !== "steps/create-issue.claims.yaml")),
+        "strut.yaml": R2["strut.yaml"].replace("1.4.1", "1.4.2"),
+        "workflows/sync.yaml": WORKFLOW("acme/linear/sync"),
+      };
+      assert.deepEqual((await strut.packages.install(`file:${await writeTree(R3, "r3")}`, { door: "distro" })).warnings, []);
+      assert.deepEqual(await claims("step", "acme/linear/create-issue"), []);
+      assert.deepEqual(await claims("workflow", "acme/linear/sync"), []);
     });
 
     it("records its pages' claims as its own: the checks each names, else the standard one, and its cases", async () => {

@@ -2206,9 +2206,14 @@ export async function createStrut<TServices = unknown>(
         const inv = inviteOf(token);
         return inv && { ...inv, app: renamedApp(inv.app) };
       },
+      ofPerson: async (actor) => {
+        const inv = await inviteService?.ofPerson(actor);
+        return inv && { ...inv, app: renamedApp(inv.app) };
+      },
       live: async (code) => {
-        // A grant link's code is strut's own: its signed token is the proof.
-        if (code.startsWith(GRANT_LINK_PREFIX)) return true;
+        // A grant link's code is strut's own: its signed token is the proof,
+        // until staff cancel it (a no-Peel invite's).
+        if (code.startsWith(GRANT_LINK_PREFIX)) return (await inviteService?.linkLive(code)) ?? true;
         const payer = await payments.payer();
         if (!payer?.invites) return false;
         const inv = (await payer.invites()).find((i) => i.code === code);
@@ -5956,9 +5961,13 @@ export async function createStrut<TServices = unknown>(
       if ("pending" in got) return c.json({ pending: true, exp: got.exp }, 202);
       return signVisitorIn(c, got.actor, undefined, body["name"]);
     }
+    const inviteCode = typeof body["inviteCode"] === "string" && body["inviteCode"] ? body["inviteCode"] : undefined;
+    if (inviteCode !== undefined && method !== "key") {
+      return c.json({ error: "inviteCode is only accepted with method: key" }, 400);
+    }
     if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
     if (claims.host !== host) return refuse(`this challenge was for ${claims.host}`);
-    if (!offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
+    if (!(method === "key" && inviteCode) && !offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
       return refuse(`"${method}" is not a sign-in this server offers${claims.visitorKey === "domain" && METHOD_INFO[method].rootOnly ? " where its app asks for a key per domain" : ""}`);
     }
     let actor: string | null = null;
@@ -5997,6 +6006,12 @@ export async function createStrut<TServices = unknown>(
     // Spent once its signature holds, so a challenge someone only saw
     // cannot be burned.
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    if (inviteCode) {
+      // A no-Peel invite's link is its person's key: this browser signs in as them, whichever browser it is.
+      const claimed = await inviteService?.claimKey(inviteCode, actor!);
+      if (!claimed?.ok) return refuse(claimed?.reason ?? "this invite link is no longer valid");
+      actor = claimed.person;
+    }
     if (method === "lnurl") {
       const { k1, exp } = lnurlLogins.register(challenge, host);
       return c.json({ pending: true, k1, exp, ...lnurlLogin(publicUrlOf(c), k1) }, 202);
@@ -6017,7 +6032,9 @@ export async function createStrut<TServices = unknown>(
   // page: its frame reaches only the app door, where `task/withdraw` still
   // takes an amount and nothing else (plans/human-steps.md §8.2). The
   // session says who; the signature says the holder of their key asked for
-  // this destination, so a stolen token moves no money. Then the task
+  // this destination, so a stolen token moves no money. A no-Peel invite's
+  // link is its person's key: a browser that signed in by it signs for them
+  // too, until the invite is revoked (`inviteService.holdsKey`). Then the task
   // service's own `withdraw`, as the step's: counted, checked, reserved, sent.
   const payoutHttp: HttpCapability = opts.payments?.http ?? strangerHttp({ timeoutMs: LIGHTNING_ADDRESS_TIMEOUT_MS });
   app.post(VISITOR_WITHDRAW_PATH, async (c) => {
@@ -6055,7 +6072,10 @@ export async function createStrut<TServices = unknown>(
     // holder's, whoever carries the session.
     const message = payoutMessage(challenge, invoice !== undefined ? { invoice } : { address: address!, msat: msat as number });
     const signer = await VERIFIERS["ecdsa-p256"]!(new TextEncoder().encode(message), key, sig);
-    if (!signer || signer !== actor) return refuse("the signature is not your sign-in key's over this challenge and destination");
+    // Their own key, or a browser that signed in by their no-Peel invite's link (src/payments/invites.ts).
+    if (!signer || (signer !== actor && !(await inviteService?.holdsKey(actor, signer)))) {
+      return refuse("the signature is not your sign-in key's over this challenge and destination");
+    }
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
     if (!workerTasks?.withdraw) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
     try {
@@ -6545,16 +6565,21 @@ export async function createStrut<TServices = unknown>(
   // the deployment has no value for, read as the gate reads them (its store,
   // then the environment), and the binaries not on PATH — what a host shows
   // an admin a package still needs (stadeum plans/software.md).
+  // `?light=1` leaves out the slow per-package status (`missing`, a team's
+  // `changes`) so the list answers fast; a host that wants it asks again
+  // without the flag. Without the flag nothing changes.
   app.get("/packages", async (c) => {
+    const light = c.req.query("light") === "1";
     const secrets = packageDeps.secrets;
     const get = secrets && ((name: string) => secrets.get(name));
-    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
+    const listed = await listInstalledPackages(packageDeps);
+    const installed = light ? listed : await withMissing(listed, { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
     // A team's package (one followed from a peer's `main`) with what is
     // edited, new, set aside and locked here (src/packages/pushes.ts).
     const packagesOut: InstalledPackage[] = [];
     for (const p of installed) {
       const team = p.source?.ref.startsWith("subscription:") ? await subscriptions.team(p.package) : undefined;
-      packagesOut.push(team ? { ...p, team: { peer: team.peer, subscription: team.id }, changes: (await pushSender.changes(p.package)).items } : p);
+      packagesOut.push(team ? { ...p, team: { peer: team.peer, subscription: team.id }, ...(light ? {} : { changes: (await pushSender.changes(p.package)).items }) } : p);
     }
     return c.json({ packages: packagesOut });
   });
@@ -7024,6 +7049,23 @@ export async function createStrut<TServices = unknown>(
     }
     if (registryWasInjected) throw new Error("package_unsupported: moving a package to a repo is disabled when the registry is provided at construction time");
     return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+  };
+  // `package/create-repo`'s door: a build and first push only as the apply of
+  // an ACCEPTED proposal of that step with this very request.
+  packagesBag["createRepo"] ??= async (pkg: string, o: { proposal: string; request: Record<string, unknown>; actor?: string }) => {
+    const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
+    const asked = (rec?.input ?? {}) as Record<string, unknown>;
+    if (!rec || rec.step !== "package/create-repo" || rec.status !== "accepted" || asked["package"] !== pkg || JSON.stringify(asked) !== JSON.stringify(o.request)) {
+      throw new Error(
+        `package_create_needs_person: creating a repo for ${pkg} runs only as the apply of a proposal a person accepted for it` +
+          (rec ? ` (proposal ${rec.id} is ${rec.status}, for ${rec.step}${asked["package"] ? ` ${String(asked["package"])}` : ""})` : ""),
+      );
+    }
+    if (registryWasInjected) throw new Error("package_unsupported: creating a repo is disabled when the registry is provided at construction time");
+    const { url, branch, path, ...rest } = o.request as { url: string; branch?: string; path?: string };
+    const req = buildRequestOf(rest);
+    if (typeof req === "string") throw new Error(`package_build_refused: ${req}`);
+    return oneAtATime(() => repos.create({ ...req, url, ...(branch ? { branch } : {}), ...(path ? { path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
   };
   packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
@@ -8066,10 +8108,10 @@ export async function createStrut<TServices = unknown>(
     const limit = Number(c.req.query("limit"));
     const actor = await resolveActor(c);
     const mine = c.req.query("mine") === "1";
-    const jobs = mine && !actor
-      ? []
+    const { jobs, searchedSince } = mine && !actor
+      ? { jobs: [], searchedSince: undefined }
       : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
-    return c.json({ jobs, ...(actor ? { actor } : {}) });
+    return c.json({ jobs, ...(searchedSince ? { searchedSince } : {}), ...(actor ? { actor } : {}) });
   });
 
   // `?threads=0` leaves the thread fold out (the run list and the
@@ -8690,6 +8732,7 @@ export async function createStrut<TServices = unknown>(
       publicApps: async () => (await publicSurface.get()).apps.map((a) => a.name),
       typeApp: async (name) => (await (hostTasks ?? tasks.capability).types()).find((t) => t.name === name)?.app,
       takenBy: async (code) => (await tasks.grantedBy(`invite:${code}`))[0],
+      setName: (actor, name) => people.setName(actor, name, "host").then(() => undefined),
       ...(store instanceof MemoryRunStore ? {} : { notes: fileInviteNotes(join(dataDir, "tasks", "invites.json")) }),
     })),
     // Tasks online (§5.8): the one app a Workers page puts in the public view
@@ -12707,6 +12750,7 @@ export async function createStrut<TServices = unknown>(
         services: requestServices(c),
         ...(actor ? { actor } : {}),
         admin: scope === "full",
+        workspace,
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
         // sends from the Workers app's page. A package's own admin app gets the
         // staff door and `sphinx` alone: a package's Workers app

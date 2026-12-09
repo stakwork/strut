@@ -228,6 +228,7 @@ params:
     # A package installed here moved to a repo, its edits here kept as the
     # repo's pending edits: on an admin's yes — the call is a proposal.
     - package/move-to-repo
+    - package/create-repo
     # Another strut server's public door (plans/paid-runs.md §10): what it
     # sells, and a run or a tool call there spending the credit this strut
     # already holds — no ask (decision 16). Buying credit is an admin's yes:
@@ -267,6 +268,7 @@ params:
     - package/install
     - package/commit
     - package/move-to-repo
+    - package/create-repo
     - remote/buy-credit
     - task/set-type
     - task/set-own-type

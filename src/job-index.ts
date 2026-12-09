@@ -56,6 +56,27 @@ export interface JobIndexDeps {
    *  its build, for a `{ kind: "app", app: <name> }` deliverable (the
    *  builder's); null for no such app. Absent, such an entry is an error. */
   appVersion?: (name: string, version?: string) => Promise<{ version: string; hash?: string; builtAt?: string } | null>;
+  /** How long a search (`list` with `q`) may read, in ms (default
+   *  `JOB_SEARCH_BUDGET_MS`). */
+  searchBudgetMs?: number;
+}
+
+/** How long a search reads before it answers with what it found. A search
+ *  reads every job's deliverables until it has `limit` matches, so a word
+ *  few jobs carry read every job on the server: 65–106 s on a box of a few
+ *  thousand jobs, and once 18 minutes, which held a Jamie turn that long
+ *  (2026-12-09). */
+export const JOB_SEARCH_BUDGET_MS = 5_000;
+
+/** How many jobs' search text the index keeps (`searchText`). */
+const SEARCH_TEXT_CACHE_MAX = 20_000;
+
+/** `GET /jobs`. */
+export interface JobList {
+  jobs: JobListing[];
+  /** A search that stopped on its time limit: the `usedAt` of the oldest
+   *  job it read. Jobs used before it were not searched. */
+  searchedSince?: string;
 }
 
 /** One row of `GET /jobs`. */
@@ -191,8 +212,11 @@ export interface JobIndex {
    *  launched a run of (`GET /jobs?mine=1`); `prefix` the jobs whose id
    *  starts with it (an app's own, `app/<name>/`, plans/apps.md §12),
    *  decided before a record is read. `artifacts` adds each row's current
-   *  deliverables (the fold `q` reads). */
-  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; limit?: number; artifacts?: boolean }): Promise<JobListing[]>;
+   *  deliverables (the fold `q` reads). A search stops reading after
+   *  `searchBudgetMs` and says how far back it got (`searchedSince`); a
+   *  job whose runs have all settled keeps its search text, so the next
+   *  search reads further. */
+  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; limit?: number; artifacts?: boolean }): Promise<JobList>;
   /** One job; `null` when there is neither a record nor a directory. */
   get(job: string, opts?: GetJobOptions): Promise<JobView | null>;
   /** The job's runs as its record lists them, newest first — no status,
@@ -243,6 +267,10 @@ const reposOf = (rec: JobRecord): string[] => [
       .map((m) => `${m[1]}/${m[2]}/${m[3]}`),
   ),
 ];
+
+/** A job's deliverables as a search reads them: each one's title and summary. */
+const deliverablesText = (artifacts: readonly JobArtifact[]): string =>
+  artifacts.map((a) => [a.title, a.summary].filter(Boolean).join(" — ")).join(" ");
 
 /** A record from before `actors` was kept has only its first actor. */
 const actorsOf = (rec: JobRecord): string[] => rec.actors ?? (rec.createdBy ? [rec.createdBy] : []);
@@ -362,14 +390,17 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
     return out;
   };
 
-  /** §3: the current deliverables, and the latest reply. */
-  const fold = async (rec: JobRecord, readable: (workflow: string) => Promise<boolean>): Promise<{ artifacts: JobArtifact[]; text?: string }> => {
+  /** §3: the current deliverables, and the latest reply. `settled`: every
+   *  top-level run it read has ended, so only a new run changes them. */
+  const fold = async (rec: JobRecord, readable: (workflow: string) => Promise<boolean>): Promise<{ artifacts: JobArtifact[]; text?: string; settled: boolean }> => {
     const seen = new Set<string>();
     const kept: Array<{ raw: Record<string, unknown>; runId: string }> = [];
     let text: string | undefined;
+    let settled = true;
     for (const run of [...(rec.runs ?? [])].reverse()) {
       if (run.parentRunId || !(await readable(run.workflow))) continue;
       const summary = await deps.store.getRunSummary(run.workflow, run.runId);
+      if (!summary || !SETTLED.has(summary.status)) settled = false;
       if (summary?.status !== "success") continue;
       const output = summary.output;
       if (text === undefined && isRecord(output) && typeof output["text"] === "string") text = output["text"];
@@ -396,7 +427,29 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       const path = typeof raw["path"] === "string" && ref.url ? (ref.url.startsWith(prefix) ? ref.url.slice(prefix.length) : raw["path"].replace(/^\/+/, "")) : undefined;
       artifacts.push({ ...ref, runId, ...(path ? { path } : {}) });
     }
-    return { artifacts, ...(text !== undefined ? { text } : {}) };
+    return { artifacts, ...(text !== undefined ? { text } : {}), settled };
+  };
+
+  /** What a search matches a job's deliverables by (`deliverablesText`).
+   *  Kept for a job whose runs have all ended, until a run is added, its
+   *  holds change or one of its workflows is sealed or unsealed, so the
+   *  next search reads that job's record and nothing else. */
+  const searchTexts = new Map<string, { key: string; text: string }>();
+  const searchText = async (rec: JobRecord, readable: (workflow: string) => Promise<boolean>): Promise<string> => {
+    const runs = rec.runs ?? [];
+    const sealed: string[] = [];
+    for (const w of new Set(runs.map((r) => r.workflow))) if (!(await readable(w))) sealed.push(w);
+    const key = JSON.stringify([runs.length, runs[runs.length - 1]?.runId, (rec.holds ?? []).map((h) => h.url ?? ""), sealed]);
+    const kept = searchTexts.get(rec.name);
+    if (kept?.key === key) return kept.text;
+    const { artifacts, settled } = await fold(rec, readable);
+    const text = deliverablesText(artifacts);
+    searchTexts.delete(rec.name);
+    if (settled) {
+      if (searchTexts.size >= SEARCH_TEXT_CACHE_MAX) searchTexts.delete(searchTexts.keys().next().value!);
+      searchTexts.set(rec.name, { key, text });
+    }
+    return text;
   };
 
   /** The job's record; a directory with no record beside it (the record
@@ -471,26 +524,37 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
   return {
     // Newest-used first through `jobsByUse`, one record at a time, stopping
     // at `limit`: a listing reads what it returns, plus the jobs its
-    // filters pass over on the way.
+    // filters pass over on the way. A search also stops at its time limit,
+    // and says how far back it read.
     async list(opts = {}) {
       const q = opts.q?.trim();
       const readable = readableOnce();
+      const budget = deps.searchBudgetMs ?? JOB_SEARCH_BUDGET_MS;
+      const started = Date.now();
+      let oldest: string | undefined;
+      let searchedSince: string | undefined;
       const found: Array<{ name: string; description?: string; row: JobListing }> = [];
       for await (const rec of jobsByUse(deps.dataDir, opts.prefix ? (job) => job.startsWith(opts.prefix!) : undefined)) {
+        if (q && oldest !== undefined && Date.now() - started >= budget) {
+          searchedSince = oldest;
+          break;
+        }
+        oldest = rec.usedAt;
         if (opts.workflow && !rec.runs?.some((r) => r.workflow === opts.workflow)) continue;
         if (opts.actor && !actorsOf(rec).includes(opts.actor)) continue;
         const entry = { name: rec.title ?? rec.name, row: listing(rec) };
-        const artifacts = q || opts.artifacts ? (await fold(rec, readable)).artifacts : [];
-        if (opts.artifacts) entry.row.artifacts = artifacts;
+        if (opts.artifacts) entry.row.artifacts = (await fold(rec, readable)).artifacts;
         if (q) {
-          const description = [rec.name, ...artifacts.map((a) => [a.title, a.summary].filter(Boolean).join(" — "))].join(" ");
+          const text = entry.row.artifacts ? deliverablesText(entry.row.artifacts) : await searchText(rec, readable);
+          const description = text ? `${rec.name} ${text}` : rec.name;
           if (!searchWorkflows([{ ...entry, description }], q).length) continue;
           found.push({ ...entry, description });
         } else found.push(entry);
         if (opts.limit && found.length >= opts.limit) break;
       }
       // With `q`, the newest `limit` matches, title hits first.
-      return (q ? searchWorkflows(found, q) : found).map((f) => f.row);
+      const jobs = (q ? searchWorkflows(found, q) : found).map((f) => f.row);
+      return { jobs, ...(searchedSince ? { searchedSince } : {}) };
     },
 
     async get(job, opts = {}) {
@@ -515,6 +579,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       }
       const sessions = (await sessionsOf(rec)).map((s) => ({ ...s, ...(deps.sessionHolder?.(s.id) ? { busy: true as const } : {}) }));
       const { runs: _n, holds: _h, ...head } = listing(rec);
+      const { settled: _s, ...folded } = await fold(rec, readable);
       const read = opts.threads === false ? undefined : await threadsOf(rec, sessions, opts, readable);
       // Off the logs the threads were folded from, else read for them alone.
       const concepts = read?.concepts ?? (opts.concepts ? await conceptsOf(runs, opts) : undefined);
@@ -530,7 +595,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
         files: await listJobFiles(root, rec),
         runs,
         sessions,
-        ...(await fold(rec, readable)),
+        ...folded,
         ...(read ? { threads: read.threads, ...(read.omittedRuns ? { omittedRuns: read.omittedRuns } : {}) } : {}),
       };
     },

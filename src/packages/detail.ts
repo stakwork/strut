@@ -56,7 +56,7 @@ export interface AppDetail {
   /** The manifest's `screenshots` that are files in the archive within the
    *  size limit, in its order — the store serves them by `path`. */
   screenshots?: AppScreenshotDetail[];
-  grants: { workflows: string[]; steps: string[] };
+  grants: { workflows: string[]; steps: string[]; automations: string[] };
   can: PackageCan;
   files: number;
 }
@@ -403,12 +403,12 @@ export async function derivePackageDetail(info: CachedPackage, deps: DetailDeps 
     try {
       manifestText = await text(`${item.path}/app.yaml`);
     } catch {
-      apps.push({ name, title: name, grants: { workflows: [], steps: [] }, can: { spends: false, acts: false, code: false }, files });
+      apps.push({ name, title: name, grants: { workflows: [], steps: [], automations: [] }, can: { spends: false, acts: false, code: false }, files });
       continue;
     }
     const read = parseAppManifest(manifestText);
     if (!read.ok) {
-      apps.push({ name, title: name, description: read.errors.join("; "), grants: { workflows: [], steps: [] }, can: { spends: false, acts: false, code: false }, files });
+      apps.push({ name, title: name, description: read.errors.join("; "), grants: { workflows: [], steps: [], automations: [] }, can: { spends: false, acts: false, code: false }, files });
       continue;
     }
     const m = read.manifest;
@@ -441,7 +441,7 @@ export async function derivePackageDetail(info: CachedPackage, deps: DetailDeps 
       ...(m.description ? { description: m.description } : {}),
       ...(m.icon ? { icon: m.icon } : {}),
       ...(screenshots.length ? { screenshots } : {}),
-      grants: { workflows: [...m.grants.workflows], steps: [...m.grants.steps] },
+      grants: { workflows: [...m.grants.workflows], steps: [...m.grants.steps], automations: [...m.grants.automations] },
       can,
       files,
     });

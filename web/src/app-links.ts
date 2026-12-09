@@ -12,7 +12,7 @@ import { isServedFilePath } from "@strut/kit/folds";
  *  `artifact` is a served file, and `hold` beside `job` what the job holds
  *  at an address, which the app host opens in its side panel
  *  (`panelTarget`). */
-const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact"]);
+const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact", "title"]);
 
 /** Where `ui/open-link` leads: the SPA's own navigation for a link to THIS
  *  strut (the same origin and mount, carrying strut's deep-link params —
@@ -67,7 +67,11 @@ export function appPageAddress(href: string, key: string): string {
  *  file — is the peer's to open: null. */
 export function peerAppLink(params: Record<string, string>, peer: string): Record<string, string> | null {
   const artifact = params["artifact"];
-  if (artifact) return isServedFilePath(artifact) ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}` } : null;
+  if (artifact) {
+    return isServedFilePath(artifact)
+      ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}`, ...(params["title"] ? { title: params["title"] } : {}) }
+      : null;
+  }
   const app = params["app"];
   if (!app || app.startsWith("@")) return null;
   return { app: `@${peer}/${app}`, ...(params["input"] ? { input: params["input"] } : {}), ...(params["open"] ? { open: params["open"] } : {}) };
@@ -77,7 +81,7 @@ export function peerAppLink(params: Record<string, string>, peer: string): Recor
  *  (plans/jamie-app.md §4): a served file, through the artifact viewer;
  *  another app — a peer's too — with what it is opened with; or what a job
  *  holds at an address (a pod's app), by the job and the hold's kind. */
-export type PanelTarget = { artifact: string } | { app: string; input?: string } | { job: string; hold: string };
+export type PanelTarget = { artifact: string; title?: string } | { app: string; input?: string } | { job: string; hold: string };
 
 /** Which of a hosted app's strut links open in the side panel, and with
  *  what: `?artifact=<path>` when the path is a served file
@@ -93,7 +97,7 @@ export type PanelTarget = { artifact: string } | { app: string; input?: string }
  *  page's mapped first (`peerAppLink`, which keeps no job). */
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
   const artifact = params["artifact"];
-  if (artifact && isServedFilePath(artifact)) return { artifact };
+  if (artifact && isServedFilePath(artifact)) return { artifact, ...(params["title"] ? { title: params["title"] } : {}) };
   const job = params["job"];
   const hold = params["hold"];
   if (job && hold) return { job, hold };
