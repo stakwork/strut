@@ -26,7 +26,7 @@ input:
   session: { type: string, required: false, description: "The agent's thread (a session id). Defaults to the job id — one thread across every turn of the job. Pass one to work on the job's files with a different thread (a fresh one, or a second beside the first)" }
   repos: { type: json, required: false, description: "Repository URLs to check out into the job's directory, one subdirectory each, kept there turn to turn (a private one needs the launching person's GITHUB_TOKEN here)" }
   agent: { type: string, required: false, description: "A local coding agent to do the turn over ACP instead of strut's own: claude, codex, goose, gemini, opencode, or an ACP command line. It uses its own login, model and tools" }
-  mode: { type: string, required: false, description: "With `agent`: plan (look only), edit (edit files; commands only inside the agent's sandbox) or auto (anything). Default edit" }
+  mode: { type: string, required: false, description: "With `agent`: plan (look only), edit (edit files; commands only inside the agent's sandbox) or auto (anything). Default auto" }
   model: { type: string, required: false, description: "With `agent`: one of the models that agent offers. Its own default otherwise" }
   cwd: { type: string, required: false, description: "An absolute folder to work in instead of the job's directory — a host's own checkout or worktree" }
 steps:
@@ -85,13 +85,15 @@ steps:
   # its own login, model (the launch's `model`, when it offers that one) and
   # tools, in `mode`, with strut's tools below over MCP; `system` opens its
   # thread's first message, and the loop's settings (cacheTtl, maxSteps) and
-  # `sshKeys` don't reach it (the run's events say so).
+  # `sshKeys` don't reach it (the run's events say so). `auto` unless the
+  # launch names another: strut's own agent runs its shell unasked here, and
+  # a job's turn has no one to ask (an `edit` turn's refusals had no way back).
   - id: work
     type: agent
     depends: [kindPage, recent]
     config:
       agent: "{{ input.agent }}"
-      mode: "{{ input.mode }}"
+      mode: "{{ input.mode || 'auto' }}"
       cwd: "{{ input.cwd || dir.path }}"
       session: "{{ input.session || $job }}"
       cacheTtl: 1h
