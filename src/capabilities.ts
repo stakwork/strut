@@ -59,6 +59,7 @@ import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
 import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
 import type { NodeVerifyResult } from "./verify.js";
+import type { StepContext } from "./core.js";
 
 // ── secrets ────────────────────────────────────────────────────────────────
 
@@ -607,37 +608,15 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 
 // ── standard bag ───────────────────────────────────────────────────────────
 
-/** Authoring and verifying Claims on package-owned graph nodes (`kind: "node"`,
- *  Contract §5): backing `node/add-claim` and `node/verify`. Fenced per package
- *  so a package may only author/verify Claims on types declared in its `graph/*.yaml`. */
+/** Claims on package-owned graph nodes (`kind: "node"`): what `node/add-claim`
+ *  and `node/verify` call. WHO asks is the step's context as the runner made
+ *  it, never the input: strut's admin page and a sealed harness may seal a
+ *  claim and read sealed ones (`sealedCaller`, src/sealed.ts); a package's
+ *  workflow or app is held to the graph types its package declares. A custom
+ *  step holds this bound to its own context (src/packages/fence.ts). */
 export interface NodeClaimsCapability {
-  addClaim(input: {
-    node: string;
-    text: string;
-    checks: CheckSpecInput[];
-    sealed?: boolean;
-    package?: string;
-    callerWorkflow?: string;
-    agentTool?: boolean;
-    actor?: string;
-    app?: string;
-  }): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
-  verify(input: {
-    node: string;
-    version: string;
-    input: Record<string, unknown>;
-    claims?: readonly string[];
-    explicit?: boolean;
-    key?: string;
-    runId?: string;
-    job?: string;
-    budgetJob?: string;
-    principal?: string;
-    package?: string;
-    callerWorkflow?: string;
-    app?: string;
-    includeSealed?: boolean;
-  }): Promise<NodeVerifyResult>;
+  addClaim(input: { node: string; text: string; checks: CheckSpecInput[]; sealed?: boolean }, ctx: StepContext): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
+  verify(input: { node: string; version: string; input: Record<string, unknown>; claims?: readonly string[]; explicit?: boolean }, ctx: StepContext): Promise<NodeVerifyResult>;
 }
 
 /** The standard capability shape adapters rely on. Consumers extend this with

@@ -60,9 +60,9 @@
  */
 import yaml from "js-yaml";
 import { closureIncludes, flowClosure } from "./closure.js";
-import { sealedInClosure, sealedStepPatterns } from "./sealed.js";
+import { sealedCaller, sealedInClosure, sealedStepPatterns } from "./sealed.js";
 import { validateWorkflowYaml } from "./validate.js";
-import type { StepRegistry } from "./core.js";
+import { workflowOf, type StepContext, type StepRegistry } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
 import {
   CLAIM_EDGES,
@@ -76,6 +76,7 @@ import {
   type CheckPolicy,
   type CheckRow,
   type ClaimCount,
+  type ClaimRow,
   type ClaimStatus,
   type ClaimsReaderDeps,
   type ConceptVersionScope,
@@ -86,8 +87,9 @@ import {
 } from "./graph/claims.js";
 import { ClaimsError, ClaimsWriter, boundedName, type CheckData } from "./graph/claims-writer.js";
 import { ensureJobNode } from "./graph/projector.js";
-import { claimsBlockOf, type WorkspaceStore } from "./workspace.js";
-import { latestRefs, type EvidenceLocator } from "./ledger.js";
+import { claimsBlockOf, type Upstream, type WorkspaceStore } from "./workspace.js";
+import { PAGE_CALL as RUN_STEP_FLOW } from "./graph/scope.js";
+import { latestRefs, withoutSealed, type EvidenceLocator } from "./ledger.js";
 import { bootEnv } from "./env.js";
 import type { NodeClaimsCapability } from "./capabilities.js";
 import type { Verifier } from "./verify.js";
@@ -1126,37 +1128,38 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 }
 
 /**
- * Capability behind `node/add-claim` and `node/verify` (Contract §5):
- * authors and verifies Claims on package-owned graph nodes (`<Type>/<name>`),
- * enforcing package fencing so an installed package's workflows and apps may
- * only touch graph types declared in that package's `graph/*.yaml`
- * (`upstream.graphTypes`). Custom steps of a package are additionally wrapped
- * by `fencedNodeClaims` in `src/packages/fence.ts`.
+ * Behind `node/add-claim` and `node/verify`: claims on package-owned graph
+ * nodes (`<Type>/<name>`). Who asks is read off the step's context, never
+ * the input: an installed package's workflow or app is held to the graph
+ * types its package declares (`graph/*.yaml`); an agent's call, or an
+ * AI-written workflow's, is the AI's; only `sealedCaller` seals a claim or
+ * reads the sealed ones, and anyone else's verify comes back without them.
  */
 export function nodeClaimsCapability(deps: {
   claims: ClaimsAuthoring;
   verifier: Pick<Verifier, "verifyNode">;
   workspace: Pick<WorkspaceStore, "getWorkflowMetadata" | "getApp">;
+  /** The graph types an installed release declares (`graphTypesResolver`). */
+  graphTypesOf?: (upstream: Upstream) => Promise<string[]>;
 }): NodeClaimsCapability {
-  async function checkPackageFence(
-    node: string,
-    caller: { callerWorkflow?: string; app?: string },
-  ): Promise<{ pkg?: string; isAi: boolean }> {
-    let isAi = false;
+  const typesOf = (u: Upstream) => (deps.graphTypesOf ? deps.graphTypesOf(u) : Promise.resolve(u.graphTypes ?? []));
+  async function callerOf(node: string, ctx: StepContext): Promise<{ pkg?: string; isAi: boolean }> {
+    let isAi = !!ctx.agentTool || !!ctx.aiAuthored;
     let pkg: string | undefined;
-    if (caller.callerWorkflow) {
-      const meta = await deps.workspace.getWorkflowMetadata(caller.callerWorkflow).catch(() => null);
+    const frame = ctx.frame?.workflow;
+    if (frame) {
+      const meta = await deps.workspace.getWorkflowMetadata(frame).catch(() => null);
       const active = meta?.versions?.[meta.active];
       if (meta?.publisher === AI_STAMP || active?.source === "agent" || active?.source === "builder") isAi = true;
       if (active?.upstream) {
-        assertNodeTypeInFence(node, caller.callerWorkflow, active.upstream);
+        assertNodeTypeInFence(node, frame, { package: active.upstream.package, graphTypes: await typesOf(active.upstream) });
         pkg = active.upstream.package;
       }
     }
-    if (caller.app) {
-      const app = await deps.workspace.getApp(caller.app).catch(() => null);
+    if (ctx.app) {
+      const app = await deps.workspace.getApp(ctx.app.name).catch(() => null);
       if (app?.upstream) {
-        assertNodeTypeInFence(node, caller.app, app.upstream);
+        assertNodeTypeInFence(node, ctx.app.name, { package: app.upstream.package, graphTypes: await typesOf(app.upstream) });
         pkg ??= app.upstream.package;
       }
     }
@@ -1164,33 +1167,36 @@ export function nodeClaimsCapability(deps: {
   }
 
   return Object.freeze<NodeClaimsCapability>({
-    async addClaim(input) {
-      const { pkg, isAi } = await checkPackageFence(input.node, input);
-      const publisher = input.agentTool || isAi ? AI_STAMP : pkg ?? input.package ?? input.actor ?? "person";
+    async addClaim(input, ctx) {
+      if (input.sealed && !sealedCaller(ctx)) {
+        return { error: "a sealed claim is written by a person (strut's admin page) or a sealed harness (a workflow `sealed: true`), never here" };
+      }
+      const { pkg, isAi } = await callerOf(input.node, ctx);
+      const publisher = isAi ? AI_STAMP : pkg ?? ctx.package ?? ctx.actor ?? "person";
       return deps.claims.addClaim(
-        {
-          subjects: [{ kind: "node", name: input.node }],
-          text: input.text,
-          checks: input.checks,
-          ...(input.sealed ? { sealed: true } : {}),
-        },
+        { subjects: [{ kind: "node", name: input.node }], text: input.text, checks: input.checks, ...(input.sealed ? { sealed: true } : {}) },
         { publisher, scoped: false },
       );
     },
-    async verify(input) {
-      await checkPackageFence(input.node, input);
-      return deps.verifier.verifyNode(input.node, {
+    async verify(input, ctx) {
+      await callerOf(input.node, ctx);
+      const sealed = sealedCaller(ctx);
+      // The run around the call is the evidence's source; a single step's
+      // (a page's, `meta/run-step`'s) is not on record yet, so the verify
+      // keeps one of its own.
+      const key = workflowOf(ctx);
+      const r = await deps.verifier.verifyNode(input.node, {
         version: input.version,
         input: input.input,
         ...(input.claims ? { claims: input.claims } : {}),
         ...(input.explicit !== undefined ? { explicit: input.explicit } : {}),
-        ...(input.key ? { key: input.key } : {}),
-        ...(input.runId ? { runId: input.runId } : {}),
-        ...(input.job ? { job: input.job } : {}),
-        ...(input.budgetJob ? { budgetJob: input.budgetJob } : {}),
-        ...(input.principal ? { principal: input.principal } : {}),
-        ...(input.includeSealed ? { includeSealed: true } : {}),
+        ...(key && key !== RUN_STEP_FLOW && ctx.runId ? { key, runId: ctx.runId } : {}),
+        ...(ctx.job ? { job: ctx.job } : {}),
+        ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),
+        ...(ctx.principal ? { principal: ctx.principal } : {}),
+        ...(sealed ? { includeSealed: true } : {}),
       });
+      return sealed ? r : withoutSealed(r);
     },
   });
 }

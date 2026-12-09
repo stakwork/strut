@@ -27,6 +27,7 @@ import { toSubjectRef, type ClaimActor, type ClaimsAuthoring } from "./claims-au
 import { CLAIMS_OFF, checkSpecSchema, claimSpecSchema, personSubjectSchema, readSubjectSchema } from "./claims-schemas.js";
 import { nodeOfSubject } from "./graph/claims.js";
 import type { Verifier } from "./verify.js";
+import { withoutSealed } from "./ledger.js";
 
 export interface ClaimsRoutesDeps {
   /** The claims layer, where it is on (see `StrutOptions.claims`). */
@@ -230,10 +231,18 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
     return c.json(result);
   });
 
-  // Contract §5: verify a package-owned node's claims against a given version
-  // and input. `:name{.+}` supports slashed node names like `EnvTask/banking/cert`.
+  // Verify a package-owned node's claims now, against a version and input
+  // (`node/verify` is the step's door). Every claim runs; the answer shows
+  // the sealed ones only as GET /claims does: `?includeSealed=true` with an
+  // admin's (full-scope) key. The verify is kept as a run of its own.
+  // `:name{.+}` takes slashed node names (`EnvTask/banking/cert`).
   app.post("/nodes/:type/:name{.+}/verify", requireApiKey, async (c) => {
     if (!deps.verifier) return off(c);
+    const includeSealed = wantsSealed(c);
+    if (includeSealed) {
+      const denied = await checkSealedAuth(c);
+      if (denied) return denied;
+    }
     const type = decodeURIComponent(c.req.param("type") ?? "");
     const name = decodeURIComponent(c.req.param("name") ?? "");
     const node = `${type}/${name}`;
@@ -255,9 +264,9 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
       input: body.data.input,
       ...(body.data.claims ? { claims: body.data.claims } : {}),
       ...(body.data.explicit !== undefined ? { explicit: body.data.explicit } : {}),
-      includeSealed: true,
+      ...(includeSealed ? { includeSealed: true } : {}),
     });
     if (result.skipped === "unknown-node") return c.json({ error: `No node "${node}" in the graph` }, 404);
-    return c.json(result);
+    return c.json(includeSealed ? result : withoutSealed(result));
   });
 }

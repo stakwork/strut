@@ -176,7 +176,7 @@ import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposPro
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
-import { workspaceFences } from "./packages/fence.js";
+import { graphTypesResolver, workspaceFences } from "./packages/fence.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME } from "./packages/format.js";
 import {
   installPackage,
@@ -2764,10 +2764,13 @@ export async function createStrut<TServices = unknown>(
   const reach = opts.builder ? opts.builder.reach : undefined;
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
+  /** The graph types each installed release declares (a release from before
+   *  they were recorded: read off its directory in the package cache). */
+  const graphTypesOf = graphTypesResolver(packageCache(dataDir));
   const workspaceRegistry = async () =>
     buildRegistry(await workspace.materializeCustomSteps(), {
       loadVersion: loadStepVersion,
-      fences: await workspaceFences(workspace),
+      fences: await workspaceFences(workspace, graphTypesOf),
       ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
     });
   async function rebuildRegistry(): Promise<void> {
@@ -3187,7 +3190,7 @@ export async function createStrut<TServices = unknown>(
   // Claims and verification on package-owned graph nodes (Contract §5):
   // backs `node/add-claim` and `node/verify`, fenced per package.
   if (claimsAuthoring && verifier && !(services as Record<string, unknown>)["nodeClaims"]) {
-    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace });
+    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace, graphTypesOf });
   }
   // Trials and tests (src/trials.ts, plans/claim-trials.md): a claim's
   // cases run as trials, and two wordings of a page run against the same
