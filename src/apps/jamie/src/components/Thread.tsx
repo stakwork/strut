@@ -471,6 +471,7 @@ function Turn({
               {turn.prompt}
             </div>
           )}
+          {details && turn.prompt && <CopyButton text={turn.prompt} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
           {turn.attachments?.length ? <TurnAttachments files={turn.attachments} workflow={turn.workflow} runId={turn.runId} /> : null}
         </div>
       )}
@@ -532,15 +533,18 @@ function Turn({
           <ProposalCard key={p.id} brief={p} />
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
-      {details && turn.details && <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} />}
+      {details && turn.details && (
+        <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} {...(!working && turn.text && !silent ? { text: turn.text } : {})} />
+      )}
     </div>
   );
 }
 
 /** A turn's details, one muted line: time · model · effort · duration ·
- *  tokens · cost · tool calls (by tool on hover), and on the right, given
- *  `cacheExpiresAt`, what is left of the conversation's prompt cache. */
-function DetailsLine({ details, cacheExpiresAt }: { details: TurnDetails; cacheExpiresAt?: string }) {
+ *  tokens · cost · tool calls (by tool on hover), given `text` a copy of the
+ *  whole reply, and on the right, given `cacheExpiresAt`, what is left of the
+ *  conversation's prompt cache. */
+function DetailsLine({ details, text, cacheExpiresAt }: { details: TurnDetails; text?: string; cacheExpiresAt?: string }) {
   const { timeZone } = useHost();
   const tools = toolCalls(details.tools);
   return (
@@ -556,6 +560,7 @@ function DetailsLine({ details, cacheExpiresAt }: { details: TurnDetails; cacheE
           </>
         )}
       </p>
+      {text && <CopyButton text={text} label="Copy reply" className="-my-1 size-5 self-center [&_svg]:size-3" />}
       {cacheExpiresAt && <CacheCountdown expiresAt={cacheExpiresAt} />}
     </div>
   );
