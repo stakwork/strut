@@ -8056,10 +8056,10 @@ export async function createStrut<TServices = unknown>(
     const limit = Number(c.req.query("limit"));
     const actor = await resolveActor(c);
     const mine = c.req.query("mine") === "1";
-    const jobs = mine && !actor
-      ? []
+    const { jobs, searchedSince } = mine && !actor
+      ? { jobs: [], searchedSince: undefined }
       : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
-    return c.json({ jobs, ...(actor ? { actor } : {}) });
+    return c.json({ jobs, ...(searchedSince ? { searchedSince } : {}), ...(actor ? { actor } : {}) });
   });
 
   // `?threads=0` leaves the thread fold out (the run list and the
