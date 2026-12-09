@@ -21,7 +21,7 @@ export default defineStep({
   output: recentOutput,
   async run(_cfg, ctx) {
     if (!ctx.actor) return { items: [] };
-    const jobs = await requireJobIndex(ctx.services).list({ actor: ctx.actor, limit: RECENT.pageItems, artifacts: true });
+    const { jobs } = await requireJobIndex(ctx.services).list({ actor: ctx.actor, limit: RECENT.pageItems, artifacts: true });
     return {
       // The newest used (the index's order), shown by the day each was used,
       // then by name (`newerDay`): moving between two jobs moves neither.

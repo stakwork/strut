@@ -200,6 +200,18 @@ index. A change in this area updates this file, not AGENTS.md.
   `limit` matches, all of them when nothing matches. With `q` and `limit`,
   the answer is the newest `limit` matches, title hits first, no longer the
   best-scoring `limit` of all of them.
+  **A search stops after 5 seconds** (2026-12-09, `JOB_SEARCH_BUDGET_MS`).
+  `q` reads each job's deliverables (the fold: every run's summary, each
+  deliverable resolved), so a word few jobs carry read every job on the
+  server. On peel (~60 jobs a day) that took 65–106 s, and once 18
+  minutes, while the Jamie turn that called `job/list` waited on it. A
+  search now answers with what it found once its time is up, and
+  `searchedSince` (the `usedAt` of the oldest job it read) says how far
+  back it got. A listing without `q` has no time limit. The search text
+  of a job whose runs have all ended (`searchText`: each current
+  deliverable's title and summary) is kept in memory until a run is
+  added, its holds change or one of its workflows is sealed or unsealed,
+  so the next search reads that job's record alone and gets further back.
   **An app reaches a job BY NAME** (2026-10-22): the `builder` publishes
   it and lists `{ id, kind: "app", title, app: "<name>", version?, input? }` in
   its reply, resolved to the version's document with `app: { name,

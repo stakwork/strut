@@ -133,7 +133,7 @@ describe("job/recent", () => {
       assert.equal(ann.items.length, 1);
       assert.deepEqual([ann.items[0]!.name, ann.items[0]!.what], ["Read experiments.md", "job j-ann; github.com/stakwork/stadeum"]);
       assert.ok(ann.items[0]!.at);
-      assert.deepEqual((await index.list({ actor: "ann" }))[0]!.repos, ["github.com/stakwork/stadeum"], "GET /jobs names a job's repositories");
+      assert.deepEqual((await index.list({ actor: "ann" })).jobs[0]!.repos, ["github.com/stakwork/stadeum"], "GET /jobs names a job's repositories");
       assert.deepEqual((await jobRecent.run({}, ctxOf(services, "cat"))).items, [], "a person with no jobs: none");
       assert.deepEqual((await jobRecent.run({}, ctxOf(services))).items, [], "no person: none");
     } finally {
@@ -165,7 +165,7 @@ describe("job/recent", () => {
       assert.equal(byName["A plan"]!.what, 'job j-plan; delivered "Plan"', "its newest deliverable, the run's first");
       assert.equal(byName["A plan"]!.link, undefined);
       assert.equal(byName["Nothing yet"]!.what, "job j-none");
-      assert.equal((await index.list({ actor: "ann" }))[0]!.artifacts, undefined, "GET /jobs is unchanged: no deliverables unless asked");
+      assert.equal((await index.list({ actor: "ann" })).jobs[0]!.artifacts, undefined, "GET /jobs is unchanged: no deliverables unless asked");
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
@@ -195,7 +195,7 @@ describe("job/recent", () => {
   it("the ones used the same day by name, so moving between two jobs moves neither", async () => {
     const used = (job: string, title: string, usedAt: string) => ({ job, title, usedAt, runs: 1, holds: 0 });
     const jobs = {
-      list: async () => [used("j2", "Zed", "2026-11-24T10:00:00.000Z"), used("j1", "Add a page", "2026-11-24T09:00:00.000Z"), used("j0", "Older", "2026-11-20T09:00:00.000Z")],
+      list: async () => ({ jobs: [used("j2", "Zed", "2026-11-24T10:00:00.000Z"), used("j1", "Add a page", "2026-11-24T09:00:00.000Z"), used("j0", "Older", "2026-11-20T09:00:00.000Z")] }),
       get: async () => null,
       read: async () => null,
     };
