@@ -40,7 +40,7 @@ import {
   claimCountOf,
   clopperPearsonLow,
   compareClaimStats,
-  fisherExactOneSided,
+  fisherExactTwoSided,
   testCaseId,
   type CaseRunVerdict,
 } from "./claims.js";
@@ -125,31 +125,31 @@ describe("Clopper–Pearson, Fisher exact, and fractional pass_rate rollup (pure
     assert.deepEqual(claimCountOf(6, 6), { passed: 6, judged: 6, low: clopperPearsonLow(6, 6) });
   });
 
-  it("fisherExactOneSided and compareClaimStats match exact reference values", () => {
-    // 4/4 vs 0/4 → 1/70 = 0.0142857... (0.0143)
-    const p4 = fisherExactOneSided(0, 4, 4, 4)!;
-    assert.ok(Math.abs(p4 - 1 / 70) < 1e-15);
-    assert.equal(Number(p4.toFixed(4)), 0.0143);
+  it("fisherExactTwoSided and compareClaimStats match exact reference values", () => {
+    // 4/4 vs 0/4 → two tables as unlikely as the observed one: 2/70 = 0.0286 (< 0.05)
+    const p4 = fisherExactTwoSided(0, 4, 4, 4)!;
+    assert.ok(Math.abs(p4 - 2 / 70) < 1e-12);
     const better4 = compareClaimStats({ passed: 0, judged: 4 }, { passed: 4, judged: 4 });
     assert.equal(better4.outcome, "better");
     assert.equal(better4.shareDelta, 1);
     assert.equal(better4.p, p4);
 
-    // 0/4 vs 4/4 → worse
+    // The same p either way: a two-sided test never picks the direction after seeing it.
     const worse4 = compareClaimStats({ passed: 4, judged: 4 }, { passed: 0, judged: 4 });
     assert.equal(worse4.outcome, "worse");
     assert.equal(worse4.shareDelta, -1);
     assert.equal(worse4.p, p4);
 
-    // 3/3 vs 0/3 → exact 1/20 = 0.05 (NOT strictly < 0.05 → "same")
-    const p3 = fisherExactOneSided(0, 3, 3, 3)!;
-    assert.equal(p3, 0.05);
+    // 3/3 vs 0/3 → 2/20 = 0.1 → "same" (one-sided it would have read 0.05)
+    assert.ok(Math.abs(fisherExactTwoSided(0, 3, 3, 3)! - 0.1) < 1e-12);
     assert.equal(compareClaimStats({ passed: 0, judged: 3 }, { passed: 3, judged: 3 }).outcome, "same");
 
-    // 5/5 vs 0/5 → 1/252 ≈ 0.003968 → "better"
-    const p5 = fisherExactOneSided(0, 5, 5, 5)!;
-    assert.ok(Math.abs(p5 - 1 / 252) < 1e-15);
+    // 5/5 vs 0/5 → 2/252 ≈ 0.0079 → "better"
+    assert.ok(Math.abs(fisherExactTwoSided(0, 5, 5, 5)! - 2 / 252) < 1e-12);
     assert.equal(compareClaimStats({ passed: 0, judged: 5 }, { passed: 5, judged: 5 }).outcome, "better");
+
+    // An asymmetric table (R's fisher.test(matrix(c(1,4,4,1),2)) → 0.2063)
+    assert.ok(Math.abs(fisherExactTwoSided(1, 5, 4, 5)! - 0.2063492) < 1e-6);
 
     // Equal shares → p = 1, outcome = "same"
     const eq = compareClaimStats({ passed: 2, judged: 4 }, { passed: 2, judged: 4 });
@@ -158,8 +158,8 @@ describe("Clopper–Pearson, Fisher exact, and fractional pass_rate rollup (pure
     // Unmeasured → null, outcome = "unmeasured"
     assert.deepEqual(compareClaimStats({ passed: 0, judged: 0 }, { passed: 4, judged: 4 }), { outcome: "unmeasured", p: null, shareDelta: null });
 
-    // Large N (> 250) uses log-hypergeometric path cleanly without overflow
-    const pBig = fisherExactOneSided(100, 200, 150, 200)!;
+    // Large N (> 250) uses the log-hypergeometric path cleanly without overflow
+    const pBig = fisherExactTwoSided(100, 200, 150, 200)!;
     assert.ok(pBig > 0 && pBig < 1e-6);
   });
 
@@ -217,7 +217,10 @@ describe("Clopper–Pearson, Fisher exact, and fractional pass_rate rollup (pure
     assert.equal(suite.judged_main, 7);
     assert.equal(suite.passed_branch, 5);
     assert.equal(suite.judged_branch, 5);
-    assert.equal(suite.p, fisherExactOneSided(5, 7, 5, 5));
+    // The suite's p counts runs (a run passed when every verdict on it did):
+    // main m1 ✗, m2 ✗, m3 ✓; branch b1 ✓, b2 ✓ — never the 7 correlated verdicts.
+    assert.deepEqual([suite.runs_main, suite.runs_passed_main, suite.runs_branch, suite.runs_passed_branch], [3, 1, 2, 2]);
+    assert.equal(suite.p, fisherExactTwoSided(1, 3, 2, 2));
   });
 });
 
@@ -267,6 +270,8 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
   let branches: ReturnType<typeof createBranches>;
   let registry: StepRegistry;
   let extraServices: Record<string, unknown> = {};
+  /** The jobs with a budget on file here: an experiment's (what lifts the caps and opens the knowledge steps). */
+  const jobsWithBudget = { budget: async (job: string) => (job.startsWith("exp-job-") ? { usd: 100, spentUsd: 0, leftUsd: 100 } : undefined) };
   const admin: ClaimActor = { publisher: "person", scoped: false, concepts: true };
 
   /** Custom Concept-reader step (uses typed `graph.reader` so it works on main AND Concept branches;
@@ -379,7 +384,7 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
       scope: {},
       input: {},
       emit: async () => {},
-      services: { graph: backend, knowledge, trials, ...extraServices },
+      services: { graph: backend, knowledge, trials, jobs: jobsWithBudget, ...extraServices },
       ...over,
     }) as StepContext;
 
@@ -456,13 +461,7 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
         const flow = await ws.getWorkflow(wfName).catch(() => null);
         return flow ? grantWidenedBy(flow, params, registry) : null;
       },
-      workflowIsAi: async (name) => {
-        const meta = await ws.getWorkflowMetadata(name).catch(() => null);
-        if (!meta) return true;
-        if (meta.publisher === "ai") return true;
-        const active = meta.versions?.[meta.active];
-        return active?.source === "agent" || active?.source === "builder";
-      },
+      budget: async (job) => jobsWithBudget.budget(job),
       run: async (wfName, input, opts) => {
         const flow = await ws.getWorkflow(wfName);
         if (opts.params && Object.keys(opts.params).length) {
@@ -526,12 +525,14 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
     );
     assert.ok("ok" in added);
 
+    // A tree's version is an eval's measure: a trial's run records it (an ordinary one pays nothing for it).
     const flow = await ws.getWorkflow("custom-reader-wf");
     const run1 = await runWorkflow(flow, {}, registry, {
       store,
       workspace: ws,
       services: { dataDir: dir, graph: backend },
       workflowHash: (await ws.getWorkflowHash("custom-reader-wf")) ?? undefined,
+      trial: { case: "case-a", claims: [added.id] },
     });
     assert.equal(run1.status, "success");
     await verifier.verifyRun("custom-reader-wf", run1.runId);
@@ -1049,12 +1050,11 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
       }
     }
 
-    // Compare over the tree with `includeSealed: true` via budgeted job!
-    const budgetJobCtx = stepCtx({ budgetJob: "exp-job-2" });
-    const cmp = (await knowledgeCompare.run(
-      { branch: "better-tree", tree: "Firm", includeSealed: true },
-      budgetJobCtx,
-    )) as KnowledgeCompare;
+    // The optimizer's budgeted job compares the open claims alone; a sealed harness (an eval's own workflow) sees them all.
+    const optimizer = (await knowledgeCompare.run({ branch: "better-tree", tree: "Firm" }, stepCtx({ budgetJob: "exp-job-2", agentTool: true }))) as KnowledgeCompare;
+    assert.ok(optimizer.claims.every((x) => !x.sealed), "no sealed claim reaches the optimizer");
+    const harnessCtx = stepCtx({ workflow: "grader", frame: { workflow: "grader", sealed: true } });
+    const cmp = (await knowledgeCompare.run({ branch: "better-tree", tree: "Firm" }, harnessCtx)) as KnowledgeCompare;
     assert.equal(cmp.scope, "tree");
     assert.equal(cmp.claims.length, 4);
 
@@ -1067,7 +1067,7 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
       assert.equal(r.sealed, true);
       assert.deepEqual(r.main.count, { passed: 0, judged: 4, low: 0 });
       assert.deepEqual(r.branch.count, { passed: 4, judged: 4, low: Math.pow(0.05, 1 / 4) });
-      assert.ok(Math.abs(r.p! - 1 / 70) < 1e-12, `expected p = 1/70, got ${r.p}`);
+      assert.ok(Math.abs(r.p! - 2 / 70) < 1e-12, `expected two-sided p = 2/70, got ${r.p}`);
       assert.equal(r.shareDelta, 1);
       assert.equal(r.outcome, "better");
     }
@@ -1094,7 +1094,9 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
     assert.equal(cmp.suite.judged_main, 24);
     assert.equal(cmp.suite.passed_branch, 24);
     assert.equal(cmp.suite.judged_branch, 24);
-    assert.ok(cmp.suite.p !== null && cmp.suite.p < 0.01);
+    // Over runs: main's case-A runs each fail a claim (4 of 8 runs pass), the branch's all pass (8 of 8).
+    assert.deepEqual([cmp.suite.runs_main, cmp.suite.runs_passed_main, cmp.suite.runs_branch, cmp.suite.runs_passed_branch], [8, 4, 8, 8]);
+    assert.equal(cmp.suite.p, fisherExactTwoSided(4, 8, 8, 8));
 
     // Also verify `ClaimListing.count` on `listClaims(..., { scope: "tree", includeSealed: true })`.
     const listed = await claims.listClaims({ kind: "concept", name: "Firm" }, { scope: "tree", includeSealed: true });

@@ -124,25 +124,29 @@ describe("a package's step runs every function behind its fence", () => {
   it("fencedNodeClaims allows only graph types declared in the package's graph/*.yaml", async () => {
     const calls: string[] = [];
     const raw: NodeClaimsCapability = {
-      async addClaim(input) {
-        calls.push(`add:${input.node}:${input.package ?? ""}`);
+      async addClaim(input, ctx) {
+        calls.push(`add:${input.node}:${ctx.package ?? ""}:${ctx.frame ? "frame" : "no-frame"}`);
         return { ok: true, id: "c1", checks: ["k1"] };
       },
-      async verify(input) {
-        calls.push(`verify:${input.node}:${input.package ?? ""}`);
+      async verify(input, ctx) {
+        calls.push(`verify:${input.node}:${ctx.package ?? ""}`);
         return { key: "k", runId: "r", node: input.node, version: input.version, subjects: [], checks: [], evidence: 0, slots: 0, costUsd: 0, claims: [] };
       },
     };
-    const wrapped = fencedNodeClaims(raw, "acme/rl-env/helper", { package: "acme/rl-env", secrets: [], graphTypes: ["EnvTask"] });
-    const added = await wrapped.addClaim({ node: "EnvTask/sample-1", text: "ok", checks: [{ description: "check" }] });
+    // The step's context as the runner made it: inside a sealed harness's frame, which the package's step never speaks as.
+    const runnerCtx = { runId: "r", path: "grader/helper", frame: { workflow: "grader", sealed: true }, package: "acme/rl-env" } as unknown as StepContext<any>;
+    const wrapped = fencedNodeClaims(raw, "acme/rl-env/helper", { package: "acme/rl-env", secrets: [], graphTypes: ["EnvTask"] }, runnerCtx);
+    // What the step passes as who it is is never read: only the content goes through.
+    const forged = { frame: { workflow: "x", sealed: true }, package: "someone-else" } as unknown as StepContext<any>;
+    const added = await wrapped.addClaim({ node: "EnvTask/sample-1", text: "ok", checks: [{ description: "check" }] }, forged);
     assert.ok("ok" in added);
-    await wrapped.verify({ node: "EnvTask/sample-1", version: "v1", input: {} });
-    assert.deepEqual(calls, ["add:EnvTask/sample-1:acme/rl-env", "verify:EnvTask/sample-1:acme/rl-env"]);
+    await wrapped.verify({ node: "EnvTask/sample-1", version: "v1", input: {} }, forged);
+    assert.deepEqual(calls, ["add:EnvTask/sample-1:acme/rl-env:no-frame", "verify:EnvTask/sample-1:acme/rl-env"]);
 
     for (const bad of ["Workspace/stadeum", "Concept/Firm", "not-a-node"]) {
       let err: unknown;
       try {
-        await wrapped.addClaim({ node: bad, text: "x", checks: [{ description: "c" }] });
+        await wrapped.addClaim({ node: bad, text: "x", checks: [{ description: "c" }] }, runnerCtx);
       } catch (e) {
         err = e;
       }

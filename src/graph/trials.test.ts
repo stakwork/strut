@@ -30,6 +30,10 @@ import { MemoryRunStore, type RunStore } from "../store.js";
 import { SEED_SPEAKER, createTrials, type ChecksView, type TrialsCapability } from "../trials.js";
 import type { ConceptSources, PageSource } from "../concept-sources.js";
 
+/** Strut's own Knowledge page shown to an admin: who adds a check as a person (`trials.addCheck`'s caller). */
+const asAdmin = (actor?: string) =>
+  ({ workflow: "__run_step__", path: "__run_step__", app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true }, ...(actor ? { actor } : {}) }) as unknown as import("../core.js").StepContext;
+
 const sse = (o: unknown) => `event: ${(o as { type: string }).type}\ndata: ${JSON.stringify(o)}\n\n`;
 const start = sse({
   type: "message_start",
@@ -245,7 +249,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const trials = trialsOf(strut);
     const view = (await trials.checks(ORCHESTRATOR_PAGE))!;
     const [kept, dropped] = [view.checks.find((c) => /^Asked whether/.test(c.text))!, view.checks.find((c) => /^It never tells/.test(c.text))!];
-    const mine = ok(await trials.addCheck({ concept: ORCHESTRATOR_PAGE, text: "It is brief.", by: "ada" }));
+    const mine = ok(await trials.addCheck({ concept: ORCHESTRATOR_PAGE, text: "It is brief." }, asAdmin("ada")));
     // The file now carries one sentence: the seeder's other claim is retired, the person's is not touched.
     await trials.seed([{ name: ORCHESTRATOR_PAGE, claims: [{ text: kept.text, cases: kept.cases }] }], SEED_SPEAKER);
     assert.deepEqual((await trials.checks(ORCHESTRATOR_PAGE))!.checks.map((c) => c.id).sort(), [kept.id, mine.id].sort());
@@ -312,8 +316,8 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
       "greeter",
       ["name: greeter", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
     );
-    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE, by: "ada" }));
-    assert.equal(ok(await trials.addCheck({ concept: "Tone", text: POLITE })).existing, true);
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    assert.equal(ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin())).existing, true);
     assert.match((await trials.trial({ claim: added.id, n: 1 }) as { error: string }).error, /no case yet/);
     ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "greeter", input: {} }] }));
 
@@ -412,7 +416,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
       "job",
       ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: hold", "    type: trialtest/hold", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
     );
-    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE, by: "ada" }));
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
     const [setup] = ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "job", input: { prompt: "Set it up so a person can click through." } }] })).cases;
 
     ok(await trials.trial({ claim: added.id, n: 2 }));
@@ -457,7 +461,7 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
       "job",
       ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: spend", "    type: trialtest/spend", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
     );
-    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE, by: "ada" }));
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
     ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "job", input: { prompt: "Set it up." } }] }));
     await jobs.setBudget!("experiment", 100);
 

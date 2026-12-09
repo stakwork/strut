@@ -57,6 +57,8 @@ title_key: name
 `;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Strut's own Knowledge page shown to an admin: who adds a check as a person (`trials.addCheck`'s caller). */
+const ADMIN_PAGE = { workflow: PAGE_CALL, path: PAGE_CALL, app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true }, actor: "evan" } as unknown as StepContext;
 const ok = <T extends { ok: true }>(r: T | { error: string }): T => {
   assert.ok("ok" in r, (r as { error?: string }).error);
   return r;
@@ -248,9 +250,10 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
           releaseWave = null;
         }
         try {
-          // Wait until the full first wave enters (or 1.5s safety timeout) plus a short
-          // overlap hold so any over-concurrency bug would push maxInFlight above the cap.
-          await Promise.race([wavePromise, sleep(1500)]);
+          // Hold until the whole first wave is in: the cap's worth of checks at
+          // once, whatever the machine's speed (the long bound only ends a hang,
+          // which a cap below the limit would cause, failing the count below).
+          await Promise.race([wavePromise, sleep(30_000)]);
           await sleep(cfg.delayMs);
           return { supports: true, content: `check-${cfg.idx} ok` };
         } finally {
@@ -373,13 +376,18 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
       }, admin));
     }
 
-    // 1. Unbudgeted run hits DEFAULT_BUDGET_USD ($10) and skips remaining checks for budget.
-    process.env["STRUT_VERIFY_CONCURRENCY"] = "2";
+    // Paid checks run one at a time in a pass, at the DEFAULT concurrency: the
+    // cap is read before each, so a pass spends past it by one check at most.
+    // 1. No job: the fixed $10 cap. 7 checks run ($9.00 spent when the 7th starts), 5 skip.
     const unbudgetedRun = await strut.run("budget-wf", {});
     const unbudgetedVerify = await verifier.verifyRun("budget-wf", unbudgetedRun.runId, { explicit: true });
-    const unbudgetedSkipped = unbudgetedVerify.checks.filter((c) => "skipped" in c.lastVerify && c.lastVerify.skipped === "budget");
-    assert.ok(unbudgetedSkipped.length > 0, "unbudgeted pass must trip static $10 DEFAULT_BUDGET_USD fallback");
-    assert.ok(unbudgetedVerify.evidence < 12);
+    assert.equal(unbudgetedVerify.evidence, 7, "the fixed $10 cap, never overshot by parallel checks");
+    assert.equal(unbudgetedVerify.checks.filter((c) => "skipped" in c.lastVerify && c.lastVerify.skipped === "budget").length, 5);
+
+    // 1b. A job with NO budget is held to the same fixed caps: it fails closed.
+    const noBudgetRun = await strut.run("budget-wf", {}, { budgetJob: "no-budget-job" });
+    const noBudgetVerify = await verifier.verifyRun("budget-wf", noBudgetRun.runId, { explicit: true });
+    assert.equal(noBudgetVerify.evidence, 7, "a job with no budget on file is no budgeted job");
 
     // 2. Budgeted job with $100 budget runs ALL 12 paid checks ($18 > $10) without tripping DEFAULT_BUDGET_USD.
     await jobs.setBudget!("exp-big", 100);
@@ -390,15 +398,15 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     const expBudgetAfter = await jobs.budget!("exp-big");
     assert.ok(expBudgetAfter && Math.abs(expBudgetAfter.spentUsd - 18) < 1e-9, `expected $18 on job ledger, got ${JSON.stringify(expBudgetAfter)}`);
 
-    // 3. When the job's budgetUsd IS spent (leftUsd <= 0), paid checks skip with `budget`.
-    await jobs.setBudget!("exp-big", 10); // already spent $18 >= $10
-    const spentRun = await strut.run("budget-wf", {}, { budgetJob: "exp-big" });
-    // Note: runner refused starting the run due to job_budget_spent (status=error); verifyRun checks the errored run too.
-    assert.equal(spentRun.status, "error");
-    const spentVerify = await verifier.verifyRun("budget-wf", spentRun.runId, { explicit: true });
-    assert.equal(spentVerify.evidence, 0);
-    assert.ok(spentVerify.checks.every((c) => "skipped" in c.lastVerify && c.lastVerify.skipped === "budget"));
-    delete process.env["STRUT_VERIFY_CONCURRENCY"];
+    // 3. The job's budget runs out DURING the pass: $5 left is 4 checks ($6, the
+    // 4th starting with $0.50 left), and the other 8 skip with `budget`.
+    await jobs.setBudget!("exp-small", 5);
+    const smallRun = await strut.run("budget-wf", {}, { budgetJob: "exp-small" });
+    assert.equal(smallRun.status, "success");
+    const smallVerify = await verifier.verifyRun("budget-wf", smallRun.runId, { explicit: true });
+    assert.equal(smallVerify.evidence, 4, "the pass stops when the job's budget is spent");
+    assert.equal(smallVerify.checks.filter((c) => "skipped" in c.lastVerify && c.lastVerify.skipped === "budget").length, 8);
+    assert.ok(Math.abs(((await jobs.budget!("exp-small"))?.spentUsd ?? 0) - 6) < 1e-9);
 
     // 4. Lifted CASES_MAX (20) & TRIAL_N_MAX (20) for budgeted jobs vs capped for unbudgeted admin calls.
     await backend.nodes.writeMany([{ type: "Concept", data: { name: "EvalRoot", description: "Eval root Concept", docs: "Follow rule V1." } }]);
@@ -417,12 +425,7 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
       ].join("\n"),
     );
 
-    const c = ok(await trials.addCheck({
-      concept: "EvalRoot",
-      text: "Follows eval root rule",
-      by: "evan",
-      checks: [{ type: "item3/fast-check", config: { ok: true }, policy: "always" }],
-    }));
+    const c = ok(await trials.addCheck({ concept: "EvalRoot", text: "Follows eval root rule", checks: [{ type: "item3/fast-check", config: { ok: true }, policy: "always" }] }, ADMIN_PAGE));
 
     const mkCtx = (extra: Partial<StepContext> = {}): StepContext =>
       ({
@@ -446,6 +449,14 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
       workflow: "trial-wf",
       input: { prompt: `case-${i}` },
     }));
+
+    // A job with no budget on file is no budgeted job: the knowledge steps are refused it,
+    // and the trials capability keeps the caps for it.
+    const noBudgetCtx = mkCtx({ budgetJob: "no-budget-job", job: "no-budget-job", actor: "evan" });
+    await assert.rejects(() => knowledgeCases.run({ claim: c.id, cases: twentyFiveCases }, noBudgetCtx), /admin's, or a budgeted job's/);
+    await assert.rejects(() => knowledgeTrial.run({ claim: c.id, n: 22 }, noBudgetCtx), /admin's, or a budgeted job's/);
+    const capped = await trials.trial({ claim: c.id, n: 22, budgetJob: "no-budget-job" });
+    assert.ok("error" in capped && /1 to 20/.test(capped.error), "the cap holds for a job with no budget");
 
     // Unbudgeted admin call: >20 cases refused, n > 20 refused for both trial and test.
     await assert.rejects(
@@ -589,7 +600,6 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     const added = ok(await trials.addCheck({
       concept: "DeliverableRule",
       text: "Deliverable matches the rubric",
-      by: "evan",
       checks: [
         {
           type: "item3/inspect-deliverables",
@@ -598,7 +608,7 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
           policy: "always",
         },
       ],
-    }));
+    }, ADMIN_PAGE));
     ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "job", input: { prompt: "Draft memo" } }] }));
 
     ok(await trials.trial({ claim: added.id, n: 1 }));

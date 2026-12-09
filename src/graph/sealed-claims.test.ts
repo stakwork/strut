@@ -37,8 +37,10 @@ import { createKnowledge, type KnowledgeCapability } from "../knowledge.js";
 import { createTrials, type TrialsCapability } from "../trials.js";
 import { createBranches } from "../branches.js";
 import { projectRun } from "./projector.js";
-import { SEALED_CLAIMS_NAMESPACE, CLAIM_TYPE, CHECK_TYPE, EVIDENCE_TYPE, TESTCASE_TYPE } from "./claims.js";
-import { SealedRawQueryRefused, PAGE_CALL } from "./scope.js";
+import { SEALED_CLAIMS_NAMESPACE, CLAIM_TYPE, CHECK_TYPE, EVIDENCE_TYPE, TESTCASE_TYPE, assertSealedNamespaceFree } from "./claims.js";
+import { EvalRawQueryRefused, PAGE_CALL, SEALED_NAMESPACE, mayQueryRaw, withEval } from "./scope.js";
+import { holdStep } from "../packages/fence.js";
+import { nodeClaimsCapability } from "../claims-authoring.js";
 import { readQuery } from "./query.js";
 import { findNodes } from "./find.js";
 import graphSearch from "../steps/lib/graph/graph-search.js";
@@ -54,6 +56,10 @@ import knowledgeClaims from "../steps/lib/knowledge/claims.js";
 import type { GraphBackend } from "./backend.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
+
+/** The one job with a budget on file in these tests (`jobs.budget`). */
+const BUDGETED_JOB = "exp-job-1";
+const jobsWithBudget = { budget: async (job: string) => (job === BUDGETED_JOB ? { usd: 100, spentUsd: 0, leftUsd: 100 } : undefined) };
 
 const RUBRIC_TEXT = "SECRET_RUBRIC_NEEDLE_ALPHA must cite section 9B verbatim";
 const CHECK_NAME = "SECRET_CHECK_BETA";
@@ -159,13 +165,7 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
       store,
       branches,
       hasWorkflow: async (name) => !!(await ws.getWorkflow(name).catch(() => null)),
-      workflowIsAi: async (name) => {
-        const meta = await ws.getWorkflowMetadata(name).catch(() => null);
-        if (!meta) return true;
-        if (meta.publisher === "ai") return true;
-        const active = meta.versions?.[meta.active];
-        return active?.source === "agent" || active?.source === "builder";
-      },
+      budget: async (job) => (job === BUDGETED_JOB ? { usd: 100, spentUsd: 0, leftUsd: 100 } : undefined),
       run: async (wfName, input, opts) => {
         const flow = await ws.getWorkflow(wfName);
         const hash = await ws.getWorkflowHash(wfName);
@@ -188,7 +188,7 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
       scope: {},
       input: {},
       emit: async () => {},
-      services: { dataDir: dir, graph: backend, knowledge, trials },
+      services: { dataDir: dir, graph: backend, knowledge, trials, jobs: jobsWithBudget },
       ...extra,
     }) as unknown as StepContext<any>;
 
@@ -293,15 +293,28 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
       assert.match(String(stepRes), /reserved/i);
     }
 
-    // 5. graph/query: raw Cypher is refused while sealed claims exist.
+    // 5. graph/query: raw Cypher is NOT refused for anyone outside an eval while
+    // sealed claims exist (regular users pay nothing); an eval's run (a trial, a job
+    // that runs trials) reads with raw queries off; a reader held to a list that does
+    // not name `sealed` is refused, as for any namespace it cannot read.
+    const raw = await readQuery(backend, `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.id AS id`);
+    assert.ok(raw.rowCount >= 1, "an ordinary raw query runs while sealed claims exist");
+    const ordinaryStep = await graphQuery.run({ cypher: `MATCH ${d.node("c", CLAIM_TYPE)} RETURN count(c) AS n` }, stepCtx());
+    assert.ok(typeof ordinaryStep === "object", "graph/query answers an ordinary caller");
+    await assert.rejects(() => readQuery(withEval(backend, () => true), `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.claim_text AS t`), EvalRawQueryRefused);
     await assert.rejects(
-      () => readQuery(backend, `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.claim_text AS t`),
-      SealedRawQueryRefused,
+      () => graphQuery.run({ cypher: `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.claim_text AS t` }, stepCtx({ services: { graph: withEval(backend, () => true) } })),
+      /eval/i,
+      "graph/query refuses inside an eval's run",
     );
-    await assert.rejects(
-      () => graphQuery.run({ cypher: `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.claim_text AS t` }, stepCtx()),
-      /sealed claims/i,
-    );
+    let evalNow = false;
+    const sometimes = withEval(backend, () => evalNow);
+    assert.ok((await readQuery(sometimes, `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.id AS id`)).rowCount >= 1, "a job that runs no eval queries");
+    evalNow = true;
+    await assert.rejects(() => readQuery(sometimes, `MATCH ${d.node("c", CLAIM_TYPE)} RETURN c.id AS id`), EvalRawQueryRefused, "asked at each query: once its job runs an eval");
+    assert.equal(await mayQueryRaw({ namespaces: ["default"] }, backend.reader, backend.namespace, async () => true), false, "a list that does not name sealed does not cover a graph that holds it");
+    assert.equal(await mayQueryRaw({ namespaces: ["default", SEALED_NAMESPACE] }, backend.reader, backend.namespace, async () => true), true);
+    assert.equal(SEALED_NAMESPACE, SEALED_CLAIMS_NAMESPACE, "scope.ts keeps the reserved name as text");
 
     // 6. meta/list-claims & meta/verify-run hide sealed claims.
     const authoring = buildAuthoringCapability({ workspace: ws, store, getRegistry: async () => registry, claims, verifier });
@@ -423,85 +436,221 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     assert.ok("ok" in listedSealed && listedSealed.claims.length === 1 && listedSealed.claims[0]!.id === edited.id);
   });
 
-  it("supports sealed knowledge/add-check with custom checks, keeps TestCase in default namespace, and gates includeSealed on knowledge/{checks,compare,claims}", async () => {
+  it("seals by caller identity alone: a person's admin page and a sealed workflow create and read sealed claims; an ordinary workflow, an agent, a budgeted job (the optimizer) and a trial never do", async () => {
     await backend.nodes.write({ type: "Concept", data: { name: "Firm", description: "Firm rules", docs: "Original rules." } }, "upsert");
     const wfYaml = `name: solver\nsteps:\n  - id: out\n    type: test/echo\n    config:\n      text: "{{ input.q }}"\n`;
     await ws.publishWorkflow("solver", "v1", wfYaml, "solver", undefined, "person", { source: "api" });
-    await ws.publishWorkflow("acme/rl-env/importer", "v1", wfYaml, "importer", undefined, "acme/rl-env", { source: "install" });
-    await ws.publishWorkflow("ai-wf", "v1", wfYaml, "ai wf", undefined, "ai", { source: "agent" });
 
-    // Non-AI package workflow calls knowledge/add-check with sealed: true and a sealed grader check.
-    const added = (await knowledgeAddCheck.run(
-      {
-        concept: "Firm",
-        text: RUBRIC_TEXT,
-        sealed: true,
-        checks: [{ type: "test/sealed-grader", name: CHECK_NAME, config: { verdict: true, note: EVIDENCE_REASONING } }],
-      },
-      stepCtx({ workflow: "acme/rl-env/importer", frame: { workflow: "acme/rl-env/importer" }, package: "acme/rl-env" }),
-    )) as { ok: true; id: string };
+    const adminPageCtx = stepCtx({ workflow: PAGE_CALL, path: PAGE_CALL, app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true } });
+    const harnessCtx = stepCtx({ workflow: "grader", frame: { workflow: "grader", sealed: true } });
+    const agentInHarnessCtx = stepCtx({ workflow: "grader", frame: { workflow: "grader", sealed: true }, agentTool: true });
+    const ordinaryWorkflowCtx = stepCtx({ workflow: "solver", frame: { workflow: "solver" } });
+    const budgetedJobCtx = stepCtx({ budgetJob: BUDGETED_JOB, job: BUDGETED_JOB, workflow: "job", frame: { workflow: "job" } });
+    const unbudgetedJobCtx = stepCtx({ budgetJob: "just-a-job", job: "just-a-job", workflow: "job", frame: { workflow: "job" } });
+    const trialCtx = stepCtx({ workflow: "grader", frame: { workflow: "grader", sealed: true }, trial: { case: "c", claims: [] } });
+    const sealedAdd = (text: string) => ({ concept: "Firm", text, sealed: true, checks: [{ type: "test/sealed-grader", name: CHECK_NAME, config: { verdict: true, note: EVIDENCE_REASONING } }] });
+
+    // CREATE: a sealed harness and the admin page may seal a claim.
+    const added = (await knowledgeAddCheck.run(sealedAdd(RUBRIC_TEXT), harnessCtx)) as { ok: true; id: string };
     assert.equal(added.ok, true);
+    const byAdmin = (await knowledgeAddCheck.run(sealedAdd("admin's sealed rubric"), adminPageCtx)) as { ok: true; id: string };
+    assert.equal(byAdmin.ok, true);
+    // ...nobody else: an agent inside the harness, the optimizer's budgeted job, an ordinary workflow, a job with no budget, a trial.
+    await assert.rejects(() => knowledgeAddCheck.run(sealedAdd("agent's"), agentInHarnessCtx), /sealed claim|admin/i);
+    await assert.rejects(() => knowledgeAddCheck.run(sealedAdd("optimizer's"), budgetedJobCtx), /sealed claim/i);
+    await assert.rejects(() => knowledgeAddCheck.run(sealedAdd("workflow's"), ordinaryWorkflowCtx), /admin's, or a budgeted job's/i);
+    await assert.rejects(() => knowledgeAddCheck.run(sealedAdd("no budget"), unbudgetedJobCtx), /admin's, or a budgeted job's/i, "a job is budgeted only when a budget was read");
+    await assert.rejects(() => knowledgeAddCheck.run(sealedAdd("solver's"), trialCtx), /trial/i);
+    // A budgeted job adds OPEN claims, as the AI.
+    const open = (await knowledgeAddCheck.run({ concept: "Firm", text: PUBLIC_TEXT, checks: [{ type: "test/plain-check", config: {} }] }, budgetedJobCtx)) as { ok: true; id: string };
+    assert.equal(open.ok, true);
+    assert.equal((await claims.reader.getClaim(open.id))?.speaker_name, AI_PUBLISHER);
+    // Identity is the context's, never the input's: trials.addCheck takes no publisher.
+    const viaCap = await trials.addCheck({ concept: "Firm", text: "a custom step's try", sealed: true, checks: [{ type: "test/plain-check", config: {} }] }, ordinaryWorkflowCtx);
+    assert.ok("error" in viaCap && /sealed claim/i.test(viaCap.error));
 
-    // AI-authored workflow calling knowledge/add-check is refused.
-    await assert.rejects(
-      () =>
-        knowledgeAddCheck.run(
-          { concept: "Firm", text: "ai attempt", sealed: true, checks: [{ type: "test/sealed-grader", config: {} }] },
-          stepCtx({ workflow: "ai-wf", frame: { workflow: "ai-wf" } }),
-        ),
-      /admin/i,
-    );
-
-    // Public claim on the same Concept + shared TestCase in default namespace.
-    const pubAdded = await trials.addCheck({ concept: "Firm", text: PUBLIC_TEXT, checks: [{ type: "test/plain-check", config: {} }] });
-    assert.ok("ok" in pubAdded);
+    // Shared TestCase in the default namespace, linking open and sealed claims.
     const sharedCase = { workflow: "solver", input: { q: "case-1" } };
     const sc1 = await trials.setCases({ claim: added.id, cases: [sharedCase] });
-    const sc2 = await trials.setCases({ claim: pubAdded.id, cases: [sharedCase] });
+    const sc2 = await trials.setCases({ claim: open.id, cases: [sharedCase] });
     assert.ok("ok" in sc1 && "ok" in sc2);
     assert.equal(sc1.cases[0]!.id, sc2.cases[0]!.id);
-
-    // Verify TestCase lives in default namespace (not "sealed") and links both public and sealed claims.
     const d = backend.dialect;
-    const tcRows = await backend.query(
-      `MATCH ${d.node("t", TESTCASE_TYPE, { id: "$id" })} RETURN t.namespace AS ns`,
-      { id: sc1.cases[0]!.id },
-    );
+    const tcRows = await backend.query(`MATCH ${d.node("t", TESTCASE_TYPE, { id: "$id" })} RETURN t.namespace AS ns`, { id: sc1.cases[0]!.id });
     assert.equal(tcRows[0]?.["ns"], backend.namespace, "TestCase stays in default namespace");
-    assert.deepEqual((await claims.reader.claimsOfTestCase(sc1.cases[0]!.id, { includeSealed: true })).sort(), [added.id, pubAdded.id].sort());
-    assert.deepEqual(await claims.reader.claimsOfTestCase(sc1.cases[0]!.id), [pubAdded.id]);
+    assert.deepEqual(await claims.reader.claimsOfTestCase(sc1.cases[0]!.id), [open.id]);
 
-    // knowledge/{checks,compare,claims}: default hides sealed; includeSealed refused in ctx.trial (even with budgetJob!) and for ordinary callers; allowed for admin page and budgeted job.
+    // READ: knowledge/{checks,claims,compare} show sealed claims to the admin page and a sealed harness alone.
     await branches.create({ name: "exp-1", from: "main" });
-    const adminPageCtx = stepCtx({ workflow: PAGE_CALL, path: PAGE_CALL, app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true } });
-    const budgetJobCtx = stepCtx({ budgetJob: "exp-job-1" });
-    const trialWithBudgetCtx = stepCtx({ budgetJob: "exp-job-1", trial: { case: sc1.cases[0]!.id, claims: [added.id] } });
-    const plainCtx = stepCtx();
-
-    // Default (no includeSealed) returns only the public claim.
-    const checksDef = (await knowledgeChecks.run({ concept: "Firm" }, plainCtx)) as { checks: Array<{ id: string }> };
-    assert.deepEqual(checksDef.checks.map((c) => c.id), [pubAdded.id]);
-    const claimsDef = (await knowledgeClaims.run({}, plainCtx)) as { concepts: Array<{ claims: Array<{ id: string }> }> };
-    assert.deepEqual(claimsDef.concepts[0]!.claims.map((c) => c.id), [pubAdded.id]);
-    const cmpDef = (await knowledgeCompare.run({ branch: "exp-1", concept: "Firm" }, plainCtx)) as { claims: Array<{ id: string }> };
-    assert.deepEqual(cmpDef.claims.map((c) => c.id), [pubAdded.id]);
-
-    // includeSealed: true refused for plain caller and inside ctx.trial (even when budgetJob is set).
-    for (const ctx of [plainCtx, trialWithBudgetCtx]) {
-      await assert.rejects(() => knowledgeChecks.run({ concept: "Firm", includeSealed: true }, ctx), /includeSealed/);
-      await assert.rejects(() => knowledgeClaims.run({ includeSealed: true }, ctx), /includeSealed/);
-      await assert.rejects(() => knowledgeCompare.run({ branch: "exp-1", concept: "Firm", includeSealed: true }, ctx), /includeSealed/);
+    const ids = async (ctx: StepContext<any>) => {
+      const checks = ((await knowledgeChecks.run({ concept: "Firm" }, ctx)) as { checks: Array<{ id: string }> }).checks.map((c) => c.id).sort();
+      const listed = ((await knowledgeClaims.run({}, ctx)) as { concepts: Array<{ claims: Array<{ id: string }> }> }).concepts.flatMap((c) => c.claims.map((x) => x.id)).sort();
+      const compared = ((await knowledgeCompare.run({ branch: "exp-1", concept: "Firm" }, ctx)) as { claims: Array<{ id: string }> }).claims.map((c) => c.id).sort();
+      assert.deepEqual(listed, checks);
+      assert.deepEqual(compared, checks);
+      return checks;
+    };
+    const all = [added.id, byAdmin.id, open.id].sort();
+    assert.deepEqual(await ids(adminPageCtx), all);
+    assert.deepEqual(await ids(harnessCtx), all);
+    for (const ctx of [stepCtx(), ordinaryWorkflowCtx, agentInHarnessCtx, budgetedJobCtx, unbudgetedJobCtx]) {
+      assert.deepEqual(await ids(ctx), [open.id], "the optimizer, an agent and an ordinary caller see open claims alone");
     }
+    // No parameter widens it.
+    const asked = (await knowledgeChecks.run({ concept: "Firm", includeSealed: true } as never, budgetedJobCtx)) as { checks: Array<{ id: string }> };
+    assert.deepEqual(asked.checks.map((c) => c.id), [open.id]);
+    await assert.rejects(() => knowledgeChecks.run({ concept: "Firm" }, trialCtx), /trial/i);
+  });
 
-    // includeSealed: true succeeds for admin app screen and budgeted job outside trial.
-    for (const ctx of [adminPageCtx, budgetJobCtx]) {
-      const checksAll = (await knowledgeChecks.run({ concept: "Firm", includeSealed: true }, ctx)) as { checks: Array<{ id: string }> };
-      assert.equal(checksAll.checks.length, 2);
-      assert.ok(checksAll.checks.some((c) => c.id === added.id));
-      const claimsAll = (await knowledgeClaims.run({ includeSealed: true }, ctx)) as { concepts: Array<{ claims: Array<{ id: string }> }> };
-      assert.equal(claimsAll.concepts[0]!.claims.length, 2);
-      const cmpAll = (await knowledgeCompare.run({ branch: "exp-1", concept: "Firm", includeSealed: true }, ctx)) as { claims: Array<{ id: string }> };
-      assert.equal(cmpAll.claims.length, 2);
+  it("node claims and custom steps take identity from the run, never the input: a custom step can neither seal nor read sealed, and node/verify strips sealed outcomes", async () => {
+    const { parseTypeFile } = await import("../packages/graph-types.js");
+    const { registerTypes } = await import("../apps/graph-types.js");
+    const envType = parseTypeFile("EnvTask", "graph/EnvTask.yaml", "type_description: task\nattributes:\n  name: string\nkey_spec: name\nindex: [name]\ntitle_key: name\n");
+    await registerTypes(backend, [envType.input], []);
+    backend.schemas.invalidate();
+    await backend.nodes.write({ type: "EnvTask", data: { name: "t1" } }, "upsert");
+    const nodeClaims = nodeClaimsCapability({ claims, verifier, workspace: ws });
+    const node = "EnvTask/t1";
+    // Single-step calls (no stored run around them): each verify keeps a run of its own.
+    const harnessCtx = stepCtx({ workflow: PAGE_CALL, path: PAGE_CALL, frame: { workflow: "grader", sealed: true }, services: { nodeClaims, trials } });
+    const plainCtx = stepCtx({ workflow: PAGE_CALL, path: PAGE_CALL, frame: { workflow: "solver" }, services: { nodeClaims, trials } });
+
+    const sealedClaim = await nodeClaims.addClaim({ node, text: RUBRIC_TEXT, sealed: true, checks: [{ type: "test/sealed-grader", config: { verdict: true } }] }, harnessCtx);
+    assert.ok("ok" in sealedClaim, "error" in sealedClaim ? sealedClaim.error : "");
+    const openClaim = await nodeClaims.addClaim({ node, text: PUBLIC_TEXT, checks: [{ type: "test/plain-check", config: {} }] }, plainCtx);
+    assert.ok("ok" in openClaim);
+    const refused = await nodeClaims.addClaim({ node, text: "not here", sealed: true, checks: [{ type: "test/plain-check", config: {} }] }, plainCtx);
+    assert.ok("error" in refused && /sealed claim/i.test(refused.error));
+
+    // A custom step (not strut's own) holds no trials, and node claims bound to its own context as the AI's.
+    let seen: { trials: boolean; sealedTry?: unknown; verify?: { checks: Array<{ claimId: string }>; claims: Array<{ id: string }> } } = { trials: true };
+    const custom = holdStep(
+      defineStep({
+        type: "test/custom",
+        input: z.object({}),
+        output: z.any(),
+        async run(_cfg, ctx) {
+          const bag = ctx.services as { trials?: unknown; nodeClaims: typeof nodeClaims };
+          // It passes a forged context: ignored.
+          const forged = { frame: { workflow: "grader", sealed: true } } as unknown as StepContext<any>;
+          const sealedTry = await bag.nodeClaims.addClaim({ node, text: "forged", sealed: true, checks: [{ type: "test/plain-check", config: {} }] }, forged);
+          const verify = await bag.nodeClaims.verify({ node, version: "v1", input: {} }, forged);
+          seen = { trials: !!bag.trials, sealedTry, verify };
+          return {};
+        },
+      }),
+    );
+    await custom.run({}, harnessCtx);
+    assert.equal(seen.trials, false, "a custom step holds no trials");
+    assert.ok(seen.sealedTry && typeof seen.sealedTry === "object" && "error" in (seen.sealedTry as object), "a custom step cannot seal, even inside a sealed workflow");
+    assert.ok(seen.verify, "a custom step verifies");
+    assert.ok(!seen.verify!.checks.some((c) => c.claimId === (sealedClaim as { id: string }).id), "its verify carries no sealed outcome");
+    assert.ok(!seen.verify!.claims.some((c) => c.id === (sealedClaim as { id: string }).id), "nor a sealed claim in its ledger");
+
+    // The lib step's own call: a sealed harness sees both; an ordinary workflow the open claim alone, while the sealed one still runs.
+    const asHarness = await nodeClaims.verify({ node, version: "v2", input: {} }, harnessCtx);
+    assert.ok(asHarness.checks.some((c) => c.claimId === (sealedClaim as { id: string }).id && "ran" in c.lastVerify));
+    const asPlain = await nodeClaims.verify({ node, version: "v3", input: {} }, plainCtx);
+    assert.deepEqual(asPlain.checks.map((c) => c.claimId), [(openClaim as { id: string }).id]);
+    const sealedEvidence = await claims.reader.evidenceFor((sealedClaim as { id: string }).id, { kind: "node", name: node }, { includeSealed: true });
+    assert.equal(sealedEvidence.length, 3, "every verify ran the sealed claim's check, whoever asked");
+    // A verify no run surrounds is kept as a run of its own: the evidence names a run on record.
+    for (const e of sealedEvidence) assert.ok(e.source?.run_id && (await store.getRunSummary(e.source.run_key ?? "", e.source.run_id)), "its source run is on record");
+  });
+
+  it("regular users pay nothing: a person's edit reads nothing extra, sealed claims live only in sealed things, and the reserved namespace is checked at boot", async () => {
+    // 1. A person's retire reads no claim before the writer does; the AI's reads the one it must hide sealed ones from.
+    let reads = 0;
+    const counted = new Proxy(backend, { get: (t, k) => (k === "query" ? async (c: string, p?: Record<string, unknown>) => (reads++, t.query(c, p)) : Reflect.get(t, k)) }) as GraphBackend;
+    const countedClaims = buildClaimsAuthoring({ graph: counted, workspace: ws, branches, getRegistry: async () => registry });
+    await ws.publishWorkflow("plain-wf", "v1", `name: plain-wf\nsteps:\n  - id: out\n    type: test/echo\n    config:\n      text: "x"\n`, "plain", undefined, "person", { source: "api" });
+    const mk = async (text: string) => {
+      const r = await claims.addClaim({ subjects: [{ kind: "workflow", name: "plain-wf" }], text, checks: [{ type: "test/plain-check", config: {} }] }, admin);
+      assert.ok("ok" in r);
+      return r.id;
+    };
+    const [c1, c2] = [await mk("one"), await mk("two")];
+    reads = 0;
+    assert.ok("ok" in (await countedClaims.retireClaim(c1, admin)));
+    const byPerson = reads;
+    reads = 0;
+    assert.ok("ok" in (await countedClaims.retireClaim(c2, aiUnscoped)));
+    assert.equal(byPerson, reads - 1, "a person's edit does no claim-visibility read");
+
+    // 2. A `claims:` block seals a claim only in a sealed workflow's own YAML.
+    const block = (name: string, sealed: boolean) =>
+      `name: ${name}\n${sealed ? "sealed: true\n" : ""}steps:\n  - id: out\n    type: test/echo\n    config:\n      text: "x"\nclaims:\n  - text: "${name} rubric"\n    sealed: true\n    checks:\n      - type: test/plain-check\n        config: {}\n`;
+    await ws.publishWorkflow("ordinary-wf", "v1", block("ordinary-wf", false), "ordinary", undefined, "person", { source: "api" });
+    await ws.publishWorkflow("harness-wf", "v1", block("harness-wf", true), "harness", undefined, "person", { source: "api" });
+    const outcomes = await claims.reconcileWorkflowClaims(["ordinary-wf", "harness-wf"]);
+    const ordinary = outcomes.find((x) => x.name === "ordinary-wf")!;
+    const harness = outcomes.find((x) => x.name === "harness-wf")!;
+    assert.match(ordinary.error ?? "", /sealed workflow/i, "an ordinary workflow's YAML is read by the AI: no sealed claim in it");
+    assert.equal(harness.added, 1);
+    assert.equal((await claims.reader.claimsFor({ kind: "workflow", name: "harness-wf" }, { includeSealed: true }))[0]?.sealed, true);
+    assert.equal((await claims.reader.claimsFor({ kind: "workflow", name: "ordinary-wf" }, { includeSealed: true })).length, 0);
+
+    // 3. A package's files are public: its sealed claims are never written (nor duplicated, nor made open), its open ones are.
+    await ws.publishWorkflow("acme/pkg/flow", "v1", `name: acme/pkg/flow\nsteps:\n  - id: out\n    type: test/echo\n    config:\n      text: "x"\n`, "pkg", undefined, "acme/pkg", { source: "install" });
+    const entry = {
+      subject: { kind: "workflow" as const, name: "acme/pkg/flow" },
+      claims: [
+        { text: "package rubric", sealed: true, checks: [{ type: "test/plain-check", config: {} }] },
+        { text: "package open claim", checks: [{ type: "test/plain-check", config: {} }] },
+      ],
+    };
+    for (let i = 0; i < 2; i++) {
+      const [out] = await claims.applyPackageClaims([entry], "acme/pkg");
+      assert.match(out!.error ?? "", /1 sealed claim\(s\) not written/);
+    }
+    const pkgClaims = await claims.reader.claimsFor({ kind: "workflow", name: "acme/pkg/flow" }, { includeSealed: true });
+    assert.deepEqual(pkgClaims.map((c) => [c.claim_text, !!c.sealed]), [["package open claim", false]], "written once, open, and no sealed claim from a file");
+
+    // 4. The reserved namespace is free of anything else: boot passes here.
+    await assertSealedNamespaceFree(backend);
+    if (tb.name === "ladybug") {
+      await backend.nodes.write({ type: "Concept", data: { name: "Squatter", docs: "x" } }, "create", { namespace: SEALED_CLAIMS_NAMESPACE });
+      await assert.rejects(() => assertSealedNamespaceFree(backend), /namespace named "sealed" of its own/);
+    }
+  });
+
+  it("raw Cypher is off only in an eval's runs: a trial's, and a job's once it runs trials that sealed claims judge", async () => {
+    await backend.nodes.write({ type: "Concept", data: { name: "Firm", description: "Firm rules", docs: "Original rules." } }, "upsert");
+    const solverYaml = `name: solver\nsteps:\n  - id: out\n    type: test/echo\n    config:\n      text: "{{ input.q }}"\n`;
+    await ws.publishWorkflow("solver", "v1", solverYaml, "solver", undefined, "person", { source: "api" });
+    const d = backend.dialect;
+    const rawYaml = `name: raw-reader\nsteps:\n  - id: q\n    type: graph/query\n    config:\n      cypher: "MATCH ${d.node("c", CLAIM_TYPE).replace(/"/g, '\\"')} RETURN count(c) AS n"\n`;
+    await ws.publishWorkflow("raw-reader", "v1", rawYaml, "raw", undefined, "person", { source: "api" });
+    const rawRun = async (job: string, trial?: { case: string; claims: string[] }) =>
+      runWorkflow(await ws.getWorkflow("raw-reader"), {}, registry, { store, workspace: ws, services: { dataDir: dir, graph: backend, trials, knowledge }, job, ...(trial ? { trial } : {}) });
+
+    const harnessCtx = stepCtx({ workflow: "grader", frame: { workflow: "grader", sealed: true } });
+    const sealed = (await knowledgeAddCheck.run({ concept: "Firm", text: RUBRIC_TEXT, sealed: true, checks: [{ type: "test/plain-check", config: {} }] }, harnessCtx)) as { id: string };
+    const open = (await knowledgeAddCheck.run({ concept: "Firm", text: PUBLIC_TEXT, checks: [{ type: "test/plain-check", config: {} }] }, harnessCtx)) as { id: string };
+    const shared = { workflow: "solver", input: { q: "x" } };
+    assert.ok("ok" in (await trials.setCases({ claim: sealed.id, cases: [shared] })));
+    assert.ok("ok" in (await trials.setCases({ claim: open.id, cases: [shared] })));
+
+    // Before any eval, the experiment's job reads raw like anyone.
+    assert.equal(trials.isEvalJob(BUDGETED_JOB), false);
+    assert.equal((await rawRun(BUDGETED_JOB)).status, "success");
+    // It starts a trial that a sealed claim judges: from then on its runs read through typed reads.
+    assert.ok("ok" in (await trials.trial({ claim: open.id, n: 1, budgetJob: BUDGETED_JOB })));
+    assert.equal(trials.isEvalJob(BUDGETED_JOB), true);
+    const refused = await rawRun(BUDGETED_JOB);
+    assert.equal(refused.status, "error");
+    assert.match(refused.error?.message ?? "", /eval/i);
+    // Another job, and a person, read as before; a trial's own run never does.
+    assert.equal((await rawRun("someone-elses-job")).status, "success");
+    const inTrial = await rawRun("someone-elses-job", { case: "c", claims: [] });
+    assert.equal(inTrial.status, "error");
+    // The solver's trial log names the open claims alone.
+    for (let i = 0; i < 100 && (await trials.checks("Firm"))!.running.length; i++) await new Promise((r) => setTimeout(r, 50));
+    const runIds = await store.listRuns("solver");
+    assert.ok(runIds.length >= 1, "the trial ran");
+    for (const runId of runIds) {
+      const start = (await store.getRunEvents("solver", runId)).find((e) => e.type === "run.start") as { trial?: { claims: string[] } } | undefined;
+      if (start?.trial) assert.ok(!start.trial.claims.includes(sealed.id), "a trial's log never names a sealed claim");
     }
   });
 });

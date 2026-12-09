@@ -356,9 +356,6 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
       { type: "exec", name: "manual-only", config: { cmd: "true" }, policy: "manual" },
     ]);
     process.env["STRUT_VERIFY_BUDGET_USD"] = "0.5";
-    // Test deterministic check-by-check budget cutoff sequentially (at default concurrency 6,
-    // all 3 checks enter the first wave before any reports its cost).
-    process.env["STRUT_VERIFY_CONCURRENCY"] = "1";
     const run = await strut.run("clipper", { start: 5, len: 19 });
     const auto = await verifier.verifyRun("clipper", run.runId); // what the detached trigger calls
     const byCheck = Object.fromEntries(auto.checks.map((k) => [c.checks.indexOf(k.checkId), k.lastVerify]));
