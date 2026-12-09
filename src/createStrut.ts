@@ -3062,6 +3062,8 @@ export async function createStrut<TServices = unknown>(
   // never on `workspace.graph`.
   const claimsEnabled = opts.claims ?? bootEnv()["STRUT_CLAIMS"] !== "0";
   const claimsGraph = claimsEnabled ? workspace.graph : undefined;
+  // An eval's sealed claims are kept in a reserved namespace: a graph whose own namespace has that name is refused, never hidden.
+  if (claimsGraph) await (await import("./graph/claims.js")).assertSealedNamespaceFree(claimsGraph);
   // The job index (plans/job-claims.md §1–§2): a job subject's node is
   // upserted from its record, its active version is its newest turn.
   const claimsJobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;

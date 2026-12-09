@@ -5,8 +5,9 @@ import { isAdminPage, proposerOf, requireAdminPage, requireTrials } from "./_sha
 /**
  * Apply a test's other side onto main (plans/claim-trials.md §5; Contract §2):
  * what a person does when the change did better. For a multi-Concept test,
- * applies all changes atomically (refusing before any write if a git-sourced
- * Concept lacks a writable checkout). Restricted to an admin's Knowledge screen
+ * the graph's Concepts change in one transaction (all or none), and a Concept
+ * from git becomes a proposal into its checkout (the call refused before any
+ * write when one has no writable checkout). Restricted to an admin's Knowledge screen
  * or an accepted admin proposal (`ctx.proposal`); never called directly by a
  * job or inside a trial.
  */

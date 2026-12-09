@@ -256,9 +256,10 @@ export interface TrialsCapability {
     by?: string;
     budgetJob?: string;
   }): Promise<{ ok: true; test: string; batch: Batch } | Fail>;
-  /** Apply a test's other side onto main. For multi-Concept tests, applies all
-   *  changes atomically (refusing before any write if any git-sourced Concept
-   *  lacks a writable checkout). */
+  /** Apply a test's other side onto main. For a multi-Concept test: the
+   *  graph's Concepts change in one transaction (all or none); a Concept from
+   *  git becomes a proposal into its checkout, made first — and the whole
+   *  call is refused before any write when one has no writable checkout. */
   use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[] } | Fail>;
   /** A trial run's message, reply, and retained artifact files (if any); null when the run was no trial. */
   sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string; files?: string[] } | null>;
@@ -468,8 +469,10 @@ export async function retainTrialArtifacts(
   output: unknown,
   artifacts: Pick<ArtifactsCapability, "dir">,
   env?: Record<string, string | undefined>,
+  /** Fewer bytes than the cap: what is left of a batch's (`sampleRun`). */
+  room?: number,
 ): Promise<{ files: number; bytes: number; skipped: number }> {
-  const maxBytes = trialArtifactsMaxBytes(env ?? bootEnv());
+  const maxBytes = Math.min(trialArtifactsMaxBytes(env ?? bootEnv()), room ?? Infinity);
   if (maxBytes <= 0) return { files: 0, bytes: 0, skipped: 0 };
   const srcRoot = jobRoot(dataDir, job);
   if (!existsSync(srcRoot)) return { files: 0, bytes: 0, skipped: 0 };
@@ -666,46 +669,51 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
   };
 
-  /** Apply a multi-Concept snapshot map onto a namespace (`branch-*` or main). */
+  /** Apply a multi-Concept snapshot map onto a namespace (`branch-*` or
+   *  main): read first, then every write — edits, additions, their
+   *  `PARENT_OF` links, removals (a delete through the node writer) — in ONE
+   *  transaction, so the tree takes all of it or none. */
   const applyChangesToNs = async (ns: string, changesMap: ReadonlyMap<string, SideSnapshot>) => {
     const isMain = ns === graph.namespace;
-    const refs = new Map<string, string>();
-    const toLink: Array<{ childName: string; childRef: string; parentName: string }> = [];
-    // 1. Apply edits and additions first (so newly added parents exist before edges).
+    const found = new Map<string, string | null>();
+    for (const name of changesMap.keys()) found.set(name, (await conceptIn(ns, name))?.ref_id ?? null);
+    const parents = new Map<string, string>();
     for (const [name, snap] of changesMap) {
-      if (snap === null) continue;
-      const existing = await conceptIn(ns, name);
-      if (existing) {
-        const set: Record<string, unknown> = { docs: snap.docs };
-        if (snap.description !== undefined) set["description"] = snap.description;
-        await graph.nodes.update(existing.ref_id, { set });
-        refs.set(name, existing.ref_id);
-      } else {
-        const data: Record<string, unknown> = { name, docs: snap.docs };
-        if (snap.description !== undefined) data["description"] = snap.description;
-        const [written] = await graph.nodes.writeMany([{ type: CONCEPT, data }], "upsert", isMain ? { embed: "later" } : { namespace: ns, embed: "later" });
-        refs.set(name, written!.ref_id);
-        if (snap.parent) toLink.push({ childName: name, childRef: written!.ref_id, parentName: snap.parent });
+      if (snap === null || found.get(name) || !snap.parent || parents.has(snap.parent)) continue;
+      if (changesMap.get(snap.parent)) continue; // added with it
+      const parent = (await conceptIn(ns, snap.parent))?.ref_id;
+      if (!parent) throw new Error(`parent Concept "${snap.parent}" not found`);
+      parents.set(snap.parent, parent);
+    }
+    await graph.tx(async (tx) => {
+      const refs = new Map<string, string>(parents);
+      const toLink: Array<{ childRef: string; parentName: string }> = [];
+      for (const [name, snap] of changesMap) {
+        if (snap === null) continue;
+        const existing = found.get(name);
+        if (existing) {
+          const set: Record<string, unknown> = { docs: snap.docs };
+          if (snap.description !== undefined) set["description"] = snap.description;
+          await graph.nodes.update(existing, { set }, { tx });
+          refs.set(name, existing);
+        } else {
+          const data: Record<string, unknown> = { name, docs: snap.docs };
+          if (snap.description !== undefined) data["description"] = snap.description;
+          const [written] = await graph.nodes.writeMany([{ type: CONCEPT, data }], "upsert", { ...(isMain ? {} : { namespace: ns }), tx });
+          refs.set(name, written!.ref_id);
+          if (snap.parent) toLink.push({ childRef: written!.ref_id, parentName: snap.parent });
+        }
       }
-    }
-    // 2. Wire `PARENT_OF` links for newly added Concepts.
-    for (const { childRef, parentName } of toLink) {
-      const parentRef = refs.get(parentName) ?? (await conceptIn(ns, parentName))?.ref_id;
-      if (!parentRef) throw new Error(`parent Concept "${parentName}" not found`);
-      await graph.edges.write({ edge: PARENT_OF, source_ref_id: parentRef, target_ref_id: childRef, ...(isMain ? {} : { namespace: ns }) });
-    }
-    // 3. Apply removals (`null`).
-    for (const [name, snap] of changesMap) {
-      if (snap !== null) continue;
-      const existing = await conceptIn(ns, name);
-      if (!existing) continue;
-      if (isMain) {
-        await graph.nodes.deleteNode(existing.ref_id);
-      } else {
-        const at = graph.kind === "neo4j" ? "(n:Data_Bank {namespace: $ns, ref_id: $ref})" : "(n:Node {namespace: $ns, ref_id: $ref})";
-        await graph.tx((tx) => tx.run(`MATCH ${at} DETACH DELETE n`, { ns, ref: existing.ref_id }));
+      for (const { childRef, parentName } of toLink) {
+        const parentRef = refs.get(parentName);
+        if (!parentRef) throw new Error(`parent Concept "${parentName}" not found`);
+        await graph.edges.write({ edge: PARENT_OF, source_ref_id: parentRef, target_ref_id: childRef, ...(isMain ? {} : { namespace: ns }) }, tx);
       }
-    }
+      for (const [name, snap] of changesMap) {
+        const existing = found.get(name);
+        if (snap === null && existing) await graph.nodes.deleteNode(existing, { namespace: ns, tx });
+      }
+    });
   };
 
   /** Main's Concept, whole: what a version is made of. */
@@ -789,6 +797,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const ran = new Map<string, Array<{ claims: string[]; run: string }>>();
   /** What the last batch on a page left unjudged, in a line (`ChecksView.problem`). */
   const problems = new Map<string, string>();
+  /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
+  const retained = new Map<string, number>();
 
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
@@ -820,9 +830,17 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // Retain deliverables into artifacts/<runId>/ BEFORE closing the temporary job
       // so pods/holds release immediately while regrading and inspection still read them.
       if (job && runId) {
-        await retainTrialArtifacts(deps.dataDir, job, runId, output, artifactsCap, env()).catch((err) =>
-          console.warn(`[trials] ${batch.id}: retaining deliverables for ${job}/${runId} failed: ${errorText(err)}`),
-        );
+        // A batch keeps at most TRIAL_N_MAX samples' worth, however many it
+        // runs (a budget lifts n): each sample reserves its cap from what is left.
+        const perSample = trialArtifactsMaxBytes(env());
+        const used = retained.get(batch.id) ?? 0;
+        const room = Math.max(0, Math.min(perSample, perSample * TRIAL_N_MAX - used));
+        retained.set(batch.id, used + room);
+        const kept = await retainTrialArtifacts(deps.dataDir, job, runId, output, artifactsCap, env(), room).catch((err) => {
+          console.warn(`[trials] ${batch.id}: retaining deliverables for ${job}/${runId} failed: ${errorText(err)}`);
+          return { bytes: 0 };
+        });
+        retained.set(batch.id, (retained.get(batch.id) ?? 0) - room + kept.bytes);
       }
       // A job that will not close (a hold that will not let go) is kept, and the idle sweep tries again.
       if (job) await deps.jobs!.close(job).catch((err) => console.warn(`[trials] ${batch.id}: the sample's job ${job} was not closed: ${errorText(err)}`));
@@ -875,6 +893,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         actors.delete(batch.id);
         budgets.delete(batch.id);
         ran.delete(batch.id);
+        retained.delete(batch.id);
       });
   };
 
@@ -1495,9 +1514,15 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         proposed = r.proposed;
       }
 
-      // 3. Apply all ordinary Concepts atomically (edits + additions + parent links + removals).
+      // 3. The graph's Concepts in one transaction (edits, additions, their
+      // links, removals): all of them land, or none. A proposal made above is
+      // a person's to accept, and stays whatever happens here.
       if (ordinary.size > 0) {
-        await applyChangesToNs(graph.namespace, ordinary);
+        try {
+          await applyChangesToNs(graph.namespace, ordinary);
+        } catch (err) {
+          return { error: `the graph's Concepts were not changed (none of them): ${errorText(err)}${proposed.length ? ` — the proposal(s) for the Concepts from git stand: ${proposed.flatMap((p) => p.pages.map((g) => g.name)).join(", ")}` : ""}` };
+        }
         deps.history?.touch({ cause: `test ${rec.id}: ${root} tree takes ${effective.size} change(s)`, ...(by ? { actor: by } : {}) });
       }
       return {

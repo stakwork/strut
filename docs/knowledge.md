@@ -593,8 +593,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `knowledge/test` accepts `root?`, `changes: [{ concept, docs: string | null, description?, parent? }]`,
   and `from?: string` (chaining off an earlier test's changed side) while keeping
   single-Concept `{ concept, docs }` and legacy `TestRecord` JSON backward-compatible;
-  `knowledge/use` applies all `changes` atomically, refusing before any write if any
-  git-sourced Concept lacks a writable checkout. `TestCase` gains optional `case_params`
+  `knowledge/use` changes the graph's Concepts in one transaction (all or none) and
+  turns each git-sourced Concept into a proposal into its checkout, refusing before any
+  write if one lacks a writable checkout. `TestCase` gains optional `case_params`
   (Strut-only, zero Jarvis impact), forwarded into `deps.run` respecting `grantWidenedBy`.
   STATISTICAL COMPARE & FRACTIONAL `pass_rate` ROLLUP (Contract §3, `plans/claim-trials.md` §2):
   `ClaimListing` and `CompareSide` carry `count: { passed, judged, low }` (one-sided 95%

@@ -85,6 +85,21 @@ const BRANCH_NAMESPACE_PREFIX = "branch-";
 export const SEALED_CLAIMS_NAMESPACE = "sealed";
 export const isSealedNamespace = (ns: unknown): boolean => typeof ns === "string" && ns.trim().toLowerCase() === SEALED_CLAIMS_NAMESPACE;
 
+/** Boot: the reserved namespace must be free of anything but an eval's
+ *  claims. A graph that already holds a namespace of that name (a person's,
+ *  registered before it was reserved) would have its nodes hidden from every
+ *  read: refused, saying so, rather than hidden. Neo4j: the registered
+ *  names (one record); a Ladybug file: one node of another type. */
+export async function assertSealedNamespaceFree(graph: Pick<GraphBackend, "kind" | "query">): Promise<void> {
+  const taken =
+    graph.kind === "ladybug"
+      ? (await graph.query(`MATCH (n:Node) WHERE n.namespace = $ns AND NOT n.node_type IN $types RETURN n.node_type AS type LIMIT 1`, { ns: SEALED_CLAIMS_NAMESPACE, types: [CLAIM_TYPE, CHECK_TYPE, EVIDENCE_TYPE] })).length > 0
+      : (await graph.query(`MATCH (n:NameSpace) RETURN n.data AS data`)).some((r) => JSON.stringify(r["data"] ?? "").toLowerCase().includes(`"${SEALED_CLAIMS_NAMESPACE}"`));
+  if (taken) {
+    throw new Error(`the graph holds a namespace named "${SEALED_CLAIMS_NAMESPACE}" of its own: strut keeps an eval's sealed claims there, and every read would hide what it holds. Move its nodes to another namespace (graph/set-namespace), or start strut with STRUT_CLAIMS=0.`);
+  }
+}
+
 export const CLAIM_TYPE = "Claim";
 export const CHECK_TYPE = "Check";
 export const EVIDENCE_TYPE = "Evidence";
