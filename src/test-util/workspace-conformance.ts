@@ -362,6 +362,27 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal((await ws.listStepVersions("kept")).active, v1.version);
     });
 
+    it("every workflow's and step's metadata in one read, each as its own read gives it", async () => {
+      const upstream = { package: "acme/kit", version: "1.0.0", digest: "sha256:abc", source: { ref: "file:/kit" }, secrets: [] };
+      await ws.publishWorkflow("acme/kit/flow", "v1", { steps }, "first", "exp", "acme", { upstream, source: "install", actor: "alice" });
+      await ws.publishWorkflow("acme/kit/flow", "v2", { steps, params: { greeting: "other" } });
+      await ws.publishWorkflow("plain", "v1", { steps });
+      await ws.publishStep("acme/kit/do", STEP_SRC("acme/kit/do", "one"), "one", "acme", { upstream, source: "install" });
+      await ws.publishStep("acme/kit/_help", STEP_SRC("acme/kit/_help", "help"), undefined, undefined, { upstream, source: "install" });
+      await ws.publishStep("acme/kit/do", STEP_SRC("acme/kit/do", "two"), "two");
+      const workflows = await ws.listWorkflowMetadata();
+      assert.deepEqual(Object.keys(workflows).sort(), ["acme/kit/flow", "plain"]);
+      for (const name of Object.keys(workflows)) assert.deepEqual(workflows[name], await ws.getWorkflowMetadata(name));
+      assert.deepEqual(workflows["acme/kit/flow"]?.versions["v1"]?.upstream, upstream);
+      const stepsMeta = await ws.listStepMetadata();
+      assert.deepEqual(Object.keys(stepsMeta).sort(), ["acme/kit/_help", "acme/kit/do"], "helpers included");
+      for (const type of Object.keys(stepsMeta)) assert.deepEqual(stepsMeta[type], await ws.getStepMetadata(type));
+      await ws.deleteWorkflow("plain");
+      await ws.deleteStep("acme/kit/_help");
+      assert.deepEqual(Object.keys(await ws.listWorkflowMetadata()), ["acme/kit/flow"]);
+      assert.deepEqual(Object.keys(await ws.listStepMetadata()), ["acme/kit/do"]);
+    });
+
     it("step publish → list → versions → source → active switching → delete", async () => {
       const v1 = await ws.publishStep("my-step", STEP_SRC("my-step", "one"), "one", "svc");
       const again = await ws.publishStep("my-step", STEP_SRC("my-step", "one"), "one", "svc");

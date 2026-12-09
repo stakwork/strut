@@ -218,6 +218,9 @@ const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher
 const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "upstream", "created_at"] as const;
 const STEP_FIELDS = ["ref_id", "step_type", "description", "publisher", "active_version"] as const;
 const STEP_VERSION_FIELDS = ["ref_id", "step_type", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "upstream", "created_at"] as const;
+/** A version's fields for its metadata record: all but the source. */
+const META_VERSION_FIELDS = VERSION_FIELDS.filter((f) => f !== "source");
+const META_STEP_VERSION_FIELDS = STEP_VERSION_FIELDS.filter((f) => f !== "source");
 
 const isoFromSeconds = (s: number | undefined): string =>
   new Date((s ?? 0) * 1000).toISOString();
@@ -226,6 +229,54 @@ const isoFromSeconds = (s: number | undefined): string =>
  *  `created_at` (ms), then the ref_id. */
 const byCreation = <T extends { published_at: number; created_at?: number; ref_id: string }>(a: T, b: T) =>
   a.published_at - b.published_at || (a.created_at ?? 0) - (b.created_at ?? 0) || (a.ref_id < b.ref_id ? -1 : a.ref_id > b.ref_id ? 1 : 0);
+
+function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const r of rows) {
+    const k = key(r);
+    const list = out.get(k);
+    if (list) list.push(r);
+    else out.set(k, [r]);
+  }
+  return out;
+}
+
+/** A version's entry in its metadata record (workflow or step). */
+function versionInfo(v: { published_at: number; description?: string; content_hash: string; version_source?: VersionSource; actor?: string; upstream?: string }) {
+  const upstream = parseJson<Upstream>(v.upstream);
+  return {
+    createdAt: isoFromSeconds(v.published_at),
+    ...(v.description !== undefined ? { description: v.description } : {}),
+    hash: v.content_hash,
+    ...(v.version_source ? { source: v.version_source } : {}),
+    ...(v.actor ? { actor: v.actor } : {}),
+    ...(upstream ? { upstream } : {}),
+  };
+}
+
+/** A workflow's metadata record from its row and its versions (in publish order). */
+function workflowMetadata(w: WorkflowRow, versions: VersionRow[]): WorkflowMetadata {
+  const active = versions.find((v) => v.content_hash === w.active_version);
+  const meta: WorkflowMetadata = { active: active?.version_label ?? "", versions: {} };
+  for (const v of versions) meta.versions[v.version_label] = versionInfo(v);
+  if (w.category) meta.category = w.category;
+  if (w.publisher) meta.publisher = w.publisher;
+  if (w.owner) meta.owner = w.owner;
+  if (w.max_run_cost_usd != null) meta.maxRunCostUsd = Number(w.max_run_cost_usd);
+  if (w.disabled) meta.disabled = true;
+  if (automationsOf(w).length) meta.automations = automationsOf(w);
+  return meta;
+}
+
+/** A custom step's record from its row and its versions (in publish order). */
+function stepInfo(s: StepRow, versions: StepVersionRow[]): StepInfo {
+  const out: StepInfo = { active: "", versions: {}, ...(s.publisher ? { publisher: s.publisher } : {}) };
+  for (const v of versions) {
+    out.versions[v.version_label] = versionInfo(v);
+    if (v.content_hash === s.active_version) out.active = v.version_label;
+  }
+  return out;
+}
 
 /** Drop undefined/null values so the writer sees only real attributes. */
 function compact(o: Record<string, unknown>): Record<string, unknown> {
@@ -370,28 +421,26 @@ export class GraphWorkspaceStore implements WorkspaceStore {
 
   async getWorkflowMetadata(name: string): Promise<WorkflowMetadata | null> {
     const w = await this.workflowRow(name);
-    if (!w) return null;
-    const versions = await this.versionRows(name);
-    const active = versions.find((v) => v.content_hash === w.active_version);
-    const meta: WorkflowMetadata = { active: active?.version_label ?? "", versions: {} };
-    for (const v of versions) {
-      const upstream = parseJson<Upstream>(v.upstream);
-      meta.versions[v.version_label] = {
-        createdAt: isoFromSeconds(v.published_at),
-        ...(v.description !== undefined ? { description: v.description } : {}),
-        hash: v.content_hash,
-        ...(v.version_source ? { source: v.version_source } : {}),
-        ...(v.actor ? { actor: v.actor } : {}),
-        ...(upstream ? { upstream } : {}),
-      };
-    }
-    if (w.category) meta.category = w.category;
-    if (w.publisher) meta.publisher = w.publisher;
-    if (w.owner) meta.owner = w.owner;
-    if (w.max_run_cost_usd != null) meta.maxRunCostUsd = Number(w.max_run_cost_usd);
-    if (w.disabled) meta.disabled = true;
-    if (automationsOf(w).length) meta.automations = automationsOf(w);
-    return meta;
+    return w ? workflowMetadata(w, await this.versionRows(name)) : null;
+  }
+
+  async listWorkflowMetadata(): Promise<Record<string, WorkflowMetadata>> {
+    const d = this.d;
+    const workflows = await this.rows<WorkflowRow>(
+      `MATCH ${d.node("w", "StrutWorkflow", { namespace: "$ns" })} WHERE ${d.live("w")} RETURN ${d.project("w", WORKFLOW_FIELDS)} AS p`,
+      { ns: this.ns },
+    );
+    // Every live version of the namespace in one read, matched by name as
+    // `versionRows` matches them; never the source, which metadata leaves out.
+    const versions = await this.rows<VersionRow>(
+      `MATCH ${d.node("v", "StrutWorkflowVersion", { namespace: "$ns" })} WHERE ${d.live("v")}
+       RETURN ${d.project("v", META_VERSION_FIELDS)} AS p`,
+      { ns: this.ns },
+    );
+    const byName = groupBy(versions, (v) => v.name);
+    const out: Record<string, WorkflowMetadata> = {};
+    for (const w of workflows) out[w.name] ??= workflowMetadata(w, (byName.get(w.name) ?? []).sort(byCreation));
+    return out;
   }
 
   private async versionByLabel(name: string, label: string): Promise<VersionRow | null> {
@@ -840,20 +889,23 @@ export class GraphWorkspaceStore implements WorkspaceStore {
   async getStepMetadata(name: string): Promise<StepInfo | null> {
     validateStepName(name);
     const s = await this.stepRow(name);
-    if (!s) return null;
-    const out: StepInfo = { active: "", versions: {}, ...(s.publisher ? { publisher: s.publisher } : {}) };
-    for (const v of await this.stepVersionRows(name)) {
-      const upstream = parseJson<Upstream>(v.upstream);
-      out.versions[v.version_label] = {
-        createdAt: isoFromSeconds(v.published_at),
-        ...(v.description !== undefined ? { description: v.description } : {}),
-        hash: v.content_hash,
-        ...(v.version_source ? { source: v.version_source } : {}),
-        ...(v.actor ? { actor: v.actor } : {}),
-        ...(upstream ? { upstream } : {}),
-      };
-      if (v.content_hash === s.active_version) out.active = v.version_label;
-    }
+    return s ? stepInfo(s, await this.stepVersionRows(name)) : null;
+  }
+
+  async listStepMetadata(): Promise<Record<string, StepInfo>> {
+    const d = this.d;
+    const steps = await this.rows<StepRow>(
+      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} RETURN ${d.project("s", STEP_FIELDS)} AS p`,
+      { ns: this.ns },
+    );
+    const versions = await this.rows<StepVersionRow>(
+      `MATCH ${d.node("v", "StrutStepVersion", { namespace: "$ns" })} WHERE ${d.live("v")}
+       RETURN ${d.project("v", META_STEP_VERSION_FIELDS)} AS p`,
+      { ns: this.ns },
+    );
+    const byType = groupBy(versions, (v) => v.step_type);
+    const out: Record<string, StepInfo> = {};
+    for (const s of steps) out[s.step_type] ??= stepInfo(s, (byType.get(s.step_type) ?? []).sort(byCreation));
     return out;
   }
 

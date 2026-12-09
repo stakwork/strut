@@ -344,16 +344,17 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
     p.items.push({ kind, name, ...(helper ? { helper: true as const } : {}), installed, active, modified: active !== installed });
   };
 
-  for (const w of await deps.workspace.listWorkflows()) {
-    if (!packagePrefixOf(w.name)) continue;
-    const meta = await deps.workspace.getWorkflowMetadata(w.name);
-    if (meta) note("workflow", w.name, meta.versions, meta.active);
+  // Every record in one read each, never one per item: on a graph each
+  // read is a round trip, and a box holds hundreds of packaged items.
+  const workflows = await deps.workspace.listWorkflowMetadata();
+  for (const name of Object.keys(workflows).sort()) {
+    if (packagePrefixOf(name)) note("workflow", name, workflows[name]!.versions, workflows[name]!.active);
   }
-  // Every custom step, helpers included (the listing leaves helpers out).
+  // Every custom step with an active version, helpers included (the listing leaves helpers out).
+  const steps = await deps.workspace.listStepMetadata();
   for (const type of Object.keys(await deps.workspace.getActiveStepHashes())) {
-    if (!packagePrefixOf(type)) continue;
-    const meta = await deps.workspace.getStepMetadata(type);
-    if (meta) note("step", type, meta.versions, meta.active);
+    const meta = steps[type];
+    if (meta && packagePrefixOf(type)) note("step", type, meta.versions, meta.active);
   }
   for (const a of await deps.workspace.listApps()) {
     if (!packagePrefixOf(a.name)) continue;
