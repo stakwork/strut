@@ -197,8 +197,14 @@ index. A change in this area updates this file, not AGENTS.md.
   app says who may call what in `app.yaml`'s `hosts:` — `{ <host key's
   name>: { steps: [...], unlinked?: true } }` (manifest.ts `hostsSchema`) —
   and only a person's publish and strut's seeds write it: a model's
-  (`surface: "ai"`, `app/publish`, `app/look`) is refused at
-  `refusedGrants`, as `peer:` on a workflow is. The call is checked by
+  (`surface: "ai"`, `app/publish`, `app/look`) may keep the active
+  version's `hosts:` or less, and anything it adds (a host, a step as
+  written, `unlinked: true`) is refused at `refusedGrants` (`hostsAdded`).
+  No model's version ever adds to it, so the active version's came from a
+  person or a seed; before 2026-12-09 a model's version naming `hosts:` at
+  all was refused, so a builder could not change an app a host calls
+  (Workers, which the Sphinx daemon calls) without closing it to the host.
+  The call is checked by
   `hostRefusal` (tools.ts) in place of the page's grants: the host is
   named, the type is listed (globs as `grants.steps`), an account nobody
   linked calls only where the entry says `unlinked: true`, and what no

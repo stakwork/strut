@@ -304,4 +304,32 @@ describe("a host calls an app's tools (plans/people-and-hosts.md §3)", () => {
     assert.match(errors, /a host is named as STRUT_HOST_KEYS names it/);
     assert.match(errors, /steps names at least one tool/);
   });
+
+  it("a model's version keeps the hosts: a person wrote, or less, and never adds to it", async () => {
+    const person = await publish("kept", "title: Kept\nhosts:\n  sphinx:\n    steps: [test/receive, test/re*]\n");
+    assert.ok(person.ok, person.ok ? "" : person.errors.join("\n"));
+    // The same hosts: in a model's version: published, and the host still calls it.
+    const same = await publish("kept", "title: Kept, by a model\nhosts:\n  sphinx:\n    steps: [test/receive, test/re*]\n", "ai");
+    assert.ok(same.ok && same.version === "v2", same.ok ? "" : same.errors.join("\n"));
+    const r = await call({ app: "kept", type: "test/receive" }, { account: `sphinx:${OTHER}` });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.result.app, { name: "kept", version: "v2" });
+    // Anything it adds is refused, each named.
+    const refusedFor = async (yaml: string) => {
+      const res = await publish("kept", `title: Kept\nhosts:\n${yaml}`, "ai");
+      assert.equal(res.ok, false, yaml);
+      const errors = res.ok ? "" : res.errors.join("\n");
+      assert.match(errors, /hosts: only a person lets a host call an app's tools/);
+      assert.match(errors, /Keep the active version's hosts: as it is, or less/);
+      return errors;
+    };
+    assert.match(await refusedFor("  sphinx:\n    steps: [test/receive, test/other]\n"), /sphinx: "test\/other" is a step the active version does not list/);
+    assert.match(await refusedFor("  sphinx:\n    steps: [test/*]\n"), /sphinx: "test\/\*" is a step the active version does not list/, "a wider glob");
+    assert.match(await refusedFor("  sphinx:\n    steps: [test/receive]\n    unlinked: true\n"), /sphinx: unlinked: true, which the active version does not have/);
+    assert.match(await refusedFor("  sphinx:\n    steps: [test/receive]\n  email:\n    steps: [test/receive]\n"), /"email" is a host the active version does not name/);
+    // Less is fine, and then less is what the next one is held to.
+    const less = await publish("kept", "title: Kept\nhosts:\n  sphinx:\n    steps: [test/receive]\n", "ai");
+    assert.ok(less.ok && less.version === "v3", less.ok ? "" : less.errors.join("\n"));
+    assert.match(await refusedFor("  sphinx:\n    steps: [test/receive, test/re*]\n"), /"test\/re\*" is a step the active version does not list/);
+  });
 });
