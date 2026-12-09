@@ -1,9 +1,9 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
-import { takeTicket } from "./ticket";
+import { takeParam, takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
-import { setVisitorSession } from "./visitor-signin";
+import { setVisitorSession, visitorSession } from "./visitor-signin";
 
 // Mount-path-agnostic API base. Derived at runtime from the app's own
 // script URL so the UI works whether strut is served at the root (`/`) or
@@ -420,6 +420,30 @@ function takeTicketFromUrl(): string | null {
 }
 
 const hostTicket = takeTicketFromUrl();
+
+// A NO-PEEL invite's short link (src/payments/invites.ts) lands on a public
+// app with a ticket and `invite_code=<its short code>`. This browser keeps
+// the code for that app, and once the visitor's session is gone, opens the
+// short link again: it signs the same person in with a fresh ticket while
+// the invite is not cancelled. Never right after a ticket, so a refused one
+// does not loop.
+const INVITE_CODE_KEY = "strut.inviteCode:";
+function signInAgainByInvite(): void {
+  try {
+    const app = new URLSearchParams(location.search).get("app");
+    if (!app || new URLSearchParams(location.search).get("public") !== "1") return;
+    const taken = takeParam(location.href, "invite_code");
+    if (taken) {
+      localStorage.setItem(INVITE_CODE_KEY + app, taken.value);
+      history.replaceState(history.state, "", taken.url);
+      return;
+    }
+    const code = localStorage.getItem(INVITE_CODE_KEY + app);
+    if (code && hostTicket === null && !visitorSession()) location.replace(`${BASE}/public/i/${encodeURIComponent(code)}`);
+  } catch {}
+}
+signInAgainByInvite();
+
 /** The host's sign-in, started as this module loads. */
 export const ticketSignIn: Promise<TicketSignIn> = hostTicket === null ? Promise.resolve("none") : tradeTicket(hostTicket);
 

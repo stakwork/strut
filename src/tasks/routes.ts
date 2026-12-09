@@ -341,8 +341,11 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.post("/tasks/invites", (c) =>
     inviteAnswer(c, async (i, base) => {
       const b = await body(c);
-      const extra = Object.keys(b).filter((k) => k !== "sats" && k !== "type" && k !== "types" && k !== "label" && k !== "lang");
-      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, types, label and lang; not ${extra.join(", ")}`);
+      const extra = Object.keys(b).filter((k) => !["sats", "type", "types", "label", "lang", "peel", "name", "app"].includes(k));
+      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, types, label, lang, peel, name and app; not ${extra.join(", ")}`);
+      if (b["peel"] !== undefined && typeof b["peel"] !== "boolean") throw new TaskError("bad_request", "peel is true or false");
+      if (b["name"] !== undefined && typeof b["name"] !== "string") throw new TaskError("bad_request", "name is the person a no-Peel invite signs in");
+      if (b["app"] !== undefined && (typeof b["app"] !== "string" || !b["app"])) throw new TaskError("bad_request", "app is the name of the app a no-Peel invite opens");
       if (b["sats"] !== undefined && typeof b["sats"] !== "number") throw new TaskError("bad_request", "sats is a whole number of sats");
       if (b["type"] !== undefined && b["types"] !== undefined) throw new TaskError("bad_request", "pass type or types, not both");
       if (b["type"] !== undefined && (typeof b["type"] !== "string" || !b["type"])) throw new TaskError("bad_request", "type is a task type's name");
@@ -364,6 +367,9 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
           ...(b["type"] ? { type: b["type"] as string } : {}),
           ...(b["types"] !== undefined ? { types: b["types"] as string[] } : {}),
           ...(b["lang"] ? { lang: b["lang"] as JoinLang } : {}),
+          ...(b["peel"] !== undefined ? { peel: b["peel"] as boolean } : {}),
+          ...(b["name"] !== undefined ? { name: b["name"] as string } : {}),
+          ...(b["app"] !== undefined ? { app: b["app"] as string } : {}),
         })),
       };
     }),

@@ -2207,8 +2207,9 @@ export async function createStrut<TServices = unknown>(
         return inv && { ...inv, app: renamedApp(inv.app) };
       },
       live: async (code) => {
-        // A grant link's code is strut's own: its signed token is the proof.
-        if (code.startsWith(GRANT_LINK_PREFIX)) return true;
+        // A grant link's code is strut's own: its signed token is the proof,
+        // until staff cancel it (a no-Peel invite's).
+        if (code.startsWith(GRANT_LINK_PREFIX)) return (await inviteService?.linkLive(code)) ?? true;
         const payer = await payments.payer();
         if (!payer?.invites) return false;
         const inv = (await payer.invites()).find((i) => i.code === code);
@@ -8674,6 +8675,7 @@ export async function createStrut<TServices = unknown>(
       publicApps: async () => (await publicSurface.get()).apps.map((a) => a.name),
       typeApp: async (name) => (await (hostTasks ?? tasks.capability).types()).find((t) => t.name === name)?.app,
       takenBy: async (code) => (await tasks.grantedBy(`invite:${code}`))[0],
+      setName: (actor, name) => people.setName(actor, name, "host").then(() => undefined),
       ...(store instanceof MemoryRunStore ? {} : { notes: fileInviteNotes(join(dataDir, "tasks", "invites.json")) }),
     })),
     // Tasks online (§5.8): the one app a Workers page puts in the public view

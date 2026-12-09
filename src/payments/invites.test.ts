@@ -15,7 +15,7 @@ import { runInNewContext } from "node:vm";
 import { createStrut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
-import { inProcessRequest, inviteOf, inviteToken, signInTicket } from "../auth.js";
+import { inProcessRequest, inviteOf, inviteToken, redeemSignInTicket, signInTicket } from "../auth.js";
 import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
 
 import { setEnv } from "../test-util/public-door.js";
@@ -296,6 +296,52 @@ describe("createInvites (§5.8)", () => {
     const listed = (await invites.list({ base: BASE })).invites;
     assert.equal(listed.filter((i) => i.label === "Class A").length, 1);
     assert.equal(listed.filter((i) => i.label === undefined).length, 1);
+  });
+
+  it("a no-Peel invite: no wallet, no sats; its short link signs its person in on its app with the token, until cancelled", async () => {
+    const named: Array<[string, string]> = [];
+    const invites = createInvites({ ...deps(), payer: async () => null, notes: memoryInviteNotes(), setName: async (actor, name) => void named.push([actor, name]) });
+    await assert.rejects(invites.create({ base: BASE, peel: false }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, app: "court", name: "Ana" }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", app: "drafts" }), refused("no_worker_app", 409));
+    const made = await invites.create({ base: BASE, peel: false, name: " Ana ", app: "court", types: ["court-work"], by: "secp:abc" });
+    assert.ok(made.code.startsWith(GRANT_LINK_PREFIX), made.code);
+    assert.equal(made.peel, false);
+    assert.equal(made.name, "Ana");
+    assert.equal(made.app, "court");
+    assert.equal(made.sats, 0);
+    assert.equal(made.status, "ready");
+    assert.match(made.shortLink!, /^https:\/\/s\.example\/public\/i\/[A-Za-z0-9_-]{11}$/);
+    assert.equal(made.link, made.shortLink);
+    assert.deepEqual(named, [[made.code, "Ana"]]);
+    // Listed with no wallet behind it.
+    const listed = await invites.list({ base: BASE });
+    assert.equal(listed.why, "no_pay_credential");
+    assert.deepEqual(listed.invites.map((i) => i.code), [made.code]);
+    // Its short link: the app's single-app link, the invite's token, a fresh visitor ticket for its person, the short code.
+    const short = made.shortLink!.split("/").pop()!;
+    const r = await invites.resolveShort(short, BASE);
+    assert.equal(r.status, "signIn");
+    const url = new URL((r as { link: string }).link);
+    assert.equal(url.searchParams.get("app"), "court");
+    assert.equal(url.searchParams.get("solo"), "1");
+    assert.equal(url.searchParams.get("public"), "1");
+    assert.equal(url.searchParams.get("invite_code"), short);
+    assert.deepEqual(inviteOf(new URLSearchParams(url.searchParams.get("input")!).get("invite")!), { code: made.code, app: "court", types: ["court-work"] });
+    const session = redeemSignInTicket(url.searchParams.get("ticket")!)!.session;
+    assert.equal(session.actor, made.code);
+    assert.equal(session.role, "visitor");
+    // A second visit gets a ticket of its own.
+    assert.notEqual(new URL(((await invites.resolveShort(short, BASE)) as { link: string }).link).searchParams.get("ticket"), url.searchParams.get("ticket"));
+    // Cancelled: the link stops, and so does its grant (`live`).
+    assert.equal(await invites.linkLive(made.code), true);
+    assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "cancelled" });
+    assert.equal(await invites.linkLive(made.code), false);
+    assert.deepEqual(await invites.resolveShort(short, BASE), { status: "expired" });
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "cancelled");
+    await assert.rejects(invites.cancel(`${GRANT_LINK_PREFIX}nope`), refused("unknown_invite", 404));
+    // A grant link made before notes stays live.
+    assert.equal(await invites.linkLive(`${GRANT_LINK_PREFIX}old`), true);
   });
 
   it("the notes on disk: written one after another, read back by the next process", async () => {

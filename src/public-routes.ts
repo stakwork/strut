@@ -447,6 +447,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}${forwardLang ? `?lang=${encodeURIComponent(lang)}` : ""}`;
       return c.body(invitePreviewPage({ link: resolved.link, url, base, siteName, lang, forwardLang }), 200, { ...INVITE_PREVIEW_HEADERS });
     }
+    // A no-Peel invite's: straight on to its app, signed in by the ticket the link carries.
+    if (resolved?.status === "signIn") {
+      c.header("cache-control", "no-store");
+      c.header("referrer-policy", "no-referrer");
+      return c.redirect(resolved.link, 302);
+    }
     if (resolved?.status === "claimed") {
       return c.body(joinClaimedPage(siteName, lang, resolved.peelLink), 410, { ...JOIN_EXPIRED_HEADERS });
     }
