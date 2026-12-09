@@ -64,8 +64,12 @@ export interface RunStepOptions {
   /** Held to the host's reach as a workflow the AI published is (src/reach.ts). */
   aiAuthored?: boolean;
   /** The step's config (same shape as a workflow step's `config`). Templates
-   *  like `{{ input.* }}` / `{{ params.* }}` are resolved. */
+   *  like `{{ input.* }}` / `{{ params.* }}` are resolved, unless
+   *  `literalConfig`. */
   config?: Record<string, unknown>;
+  /** The config is data, never a template (`RunOptions.literalConfig`): a
+   *  page's call with no `input`. */
+  literalConfig?: boolean;
   /** Workflow input, referenced in config via `{{ input.* }}`. */
   input?: unknown;
   /** Params knobs, referenced via `{{ params.* }}`. */
@@ -194,6 +198,7 @@ export async function runSingleStep(
     ...(opts.host ? { hostCall: opts.host } : {}),
     ...(pkg ? { package: pkg } : {}),
     ...(opts.aiAuthored ? { aiAuthored: true } : {}),
+    ...(opts.literalConfig ? { literalConfig: true } : {}),
     // Run under a job, never one of its runs: the log is not kept as one.
     offJobList: true,
     // Nothing would wake it: a single-step run is not kept to be resumed

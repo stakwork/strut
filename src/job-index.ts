@@ -84,6 +84,9 @@ export interface JobListing {
   /** The job's budget (src/jobs.ts `budgetUsd`): its cap in dollars, what
    *  it has spent and what is left. Absent with none. */
   budget?: JobBudget;
+  /** What it delivered, the newest run's first: only when `list` was
+   *  asked for them (`artifacts: true`). */
+  artifacts?: JobArtifact[];
 }
 
 export interface JobRunView extends JobRun {
@@ -175,8 +178,9 @@ export interface JobIndex {
    *  sidebar's filter when one is selected); `actor` the jobs that actor
    *  launched a run of (`GET /jobs?mine=1`); `prefix` the jobs whose id
    *  starts with it (an app's own, `app/<name>/`, plans/apps.md §12),
-   *  decided before a record is read. */
-  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; limit?: number }): Promise<JobListing[]>;
+   *  decided before a record is read. `artifacts` adds each row's current
+   *  deliverables (the fold `q` reads). */
+  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; limit?: number; artifacts?: boolean }): Promise<JobListing[]>;
   /** One job; `null` when there is neither a record nor a directory. */
   get(job: string, opts?: GetJobOptions): Promise<JobView | null>;
   /** The job's runs as its record lists them, newest first — no status,
@@ -434,8 +438,9 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
         if (opts.workflow && !rec.runs?.some((r) => r.workflow === opts.workflow)) continue;
         if (opts.actor && !actorsOf(rec).includes(opts.actor)) continue;
         const entry = { name: rec.title ?? rec.name, row: listing(rec) };
+        const artifacts = q || opts.artifacts ? (await fold(rec, readable)).artifacts : [];
+        if (opts.artifacts) entry.row.artifacts = artifacts;
         if (q) {
-          const { artifacts } = await fold(rec, readable);
           const description = [rec.name, ...artifacts.map((a) => [a.title, a.summary].filter(Boolean).join(" — "))].join(" ");
           if (!searchWorkflows([{ ...entry, description }], q).length) continue;
           found.push({ ...entry, description });

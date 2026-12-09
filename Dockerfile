@@ -5,10 +5,12 @@
 #
 # The standalone strut server: engine + web UI, plus the tools workflows call
 # through the `exec` step and the agent step's bash — ffmpeg, yt-dlp, tesseract,
-# poppler, pandoc, ripgrep, git, an agent python venv, and uv for scripts with
-# inline (PEP 723) dependencies. Mirrors stakgraph's mcp/Dockerfile (the process
-# that embeds strut today) minus the lab-only pieces. Until specs/ENV_SPEC.md
-# lands, a native binary a workflow needs goes in the apt line below.
+# poppler, pandoc, ripgrep, git, stakgraph (the code parser), an agent python
+# venv, and uv for scripts with inline (PEP 723) dependencies. Mirrors
+# stakgraph's mcp/Dockerfile (the process that embeds strut today) minus the
+# lab-only pieces. Until specs/ENV_SPEC.md lands, a native binary a workflow
+# needs goes in the apt line below, or in a pinned download of its own as
+# stakgraph does.
 #
 # A bare `docker run` defaults to the filesystem workspace backend (no Neo4j);
 # docker-compose.yml runs it on the graph backend beside a neo4j container
@@ -79,22 +81,15 @@ RUN apt-get update && apt-get install -y \
 # Agent python venv — the python that agent bash / exec `cmd: python3` see.
 # Same contents as mcp's: PDF text (pypdf, pdfplumber; pdftotext from poppler),
 # spreadsheets (openpyxl, pandas), numerics (numpy), images (pillow), scraping
-# (requests, bs4), media (yt-dlp; ffmpeg from apt), video frame OCR
-# (opencv-python-headless + pytesseract over the tesseract binary). certifi is
-# requests' CA bundle, pinned past the compromised emSign intermediates
-# (GHSA-6q48-6c7w-9gw2).
-#
-# yt-dlp needs a JavaScript runtime and its challenge-solver scripts to read
-# YouTube; without them every video warns "n challenge solving failed: Some
-# formats may be missing". `[default]` brings the scripts (yt-dlp-ejs), and
-# /etc/yt-dlp.conf turns on node, the image's own runtime (yt-dlp enables only
-# deno by default).
+# (requests, bs4), video frame OCR (opencv-python-headless + pytesseract over
+# the tesseract binary). certifi is requests' CA bundle, pinned past the
+# compromised emSign intermediates (GHSA-6q48-6c7w-9gw2). yt-dlp goes into this
+# venv near the end of the file, in a layer of its own.
 RUN python3 -m venv /usr/src/agent-venv && \
     /usr/src/agent-venv/bin/pip install --no-cache-dir \
       numpy pandas openpyxl pypdf pdfplumber pillow requests "certifi>=2026.10.19" \
-      beautifulsoup4 "yt-dlp[default]" opencv-python-headless pytesseract && \
-    /usr/src/agent-venv/bin/python -c "import numpy, pandas, openpyxl, pypdf, pdfplumber, PIL, requests, bs4, cv2, pytesseract, yt_dlp_ejs" && \
-    echo "--js-runtimes node" > /etc/yt-dlp.conf
+      beautifulsoup4 opencv-python-headless pytesseract && \
+    /usr/src/agent-venv/bin/python -c "import numpy, pandas, openpyxl, pypdf, pdfplumber, PIL, requests, bs4, cv2, pytesseract"
 ENV PATH="/usr/src/agent-venv/bin:$PATH"
 
 # uv — `cmd: uv, args: [run]` + a `# /// script` header lets an exec step use a
@@ -103,10 +98,22 @@ ENV PATH="/usr/src/agent-venv/bin:$PATH"
 # image so it touches neither python env.
 COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
 
-# Fail the build, not a workflow, if a media binary is missing, or if yt-dlp
-# can't find node (`-v` with no URL prints its JS runtimes and exits).
-RUN ffmpeg -version | head -1 && yt-dlp --version && tesseract --version 2>&1 | head -1 && uv --version && \
-    yt-dlp -v 2>&1 | grep "JS runtimes:.*node"
+# stakgraph — the parser a code index is built with: `stakgraph --json graph .`
+# prints every node and link of a checkout, with no source text. A package
+# names it in `requires.binaries` (stadeum/code-graph does), and strut reports
+# it missing when it is not on PATH. A static build from its release
+# (stakwork/stakgraph), one per arch, pinned by version: a bump is the line
+# below. Here with the other pinned tools, above the source, so the layer is
+# the same from one image to the next and a box pulls it once.
+ARG STAKGRAPH_VERSION=0.4.426
+RUN curl -fsSL "https://github.com/stakwork/stakgraph/releases/download/v${STAKGRAPH_VERSION}/stakgraph-$(uname -m)-unknown-linux-musl.tar.gz" \
+    | tar xz --no-same-owner -C /usr/local/bin stakgraph
+
+# Fail the build, not a workflow, if a media binary is missing, or if stakgraph
+# is one from before its `graph` command (it has no version to ask for: every
+# release answers `--version` with 0.1.0).
+RUN ffmpeg -version | head -1 && tesseract --version 2>&1 | head -1 && uv --version && \
+    stakgraph graph --help | grep "Usage: stakgraph graph"
 
 # Engine deps. yarn.lock is the lockfile (package-lock.json is gitignored).
 # --ignore-scripts skips the root `prepare`, so the build is explicit below and
@@ -151,6 +158,27 @@ COPY --from=kit /usr/src/strut/kit/vendor ./kit/vendor
 COPY kit/src/styles/base.css ./kit/src/styles/base.css
 COPY scripts/check-app-build.mjs ./scripts/
 RUN node scripts/check-app-build.mjs
+
+# yt-dlp, last of the tools, so it follows yt-dlp's releases: YouTube changes
+# often, and an old yt-dlp stops reading it. Installed with the venv, the build
+# cache kept the version it first got (2026-12-07: peel ran 2026.11.23 a day
+# after 2026.12.6 came out). ADD reads PyPI's feed of yt-dlp's releases on
+# every build and reuses this layer only while the feed is unchanged, so an
+# image built after a release has it, and no layer above rebuilds. The feed
+# lists the nightlies too, so this layer rebuilds about once a day; pip still
+# takes the newest stable release.
+#
+# `[default]` brings the scripts that solve YouTube's JS challenges
+# (yt-dlp-ejs), and /etc/yt-dlp.conf turns on node, the image's own runtime
+# (yt-dlp enables only deno by default). Without them every video warns "n
+# challenge solving failed: Some formats may be missing". The build fails if
+# yt-dlp can't find node (`-v` with no URL prints its JS runtimes and exits).
+ADD https://pypi.org/rss/project/yt-dlp/releases.xml /tmp/yt-dlp-releases.xml
+RUN /usr/src/agent-venv/bin/pip install --no-cache-dir "yt-dlp[default]" && \
+    rm /tmp/yt-dlp-releases.xml && \
+    echo "--js-runtimes node" > /etc/yt-dlp.conf && \
+    yt-dlp --version && \
+    yt-dlp -v 2>&1 | grep "JS runtimes:.*node"
 
 ENV STRUT_WORKSPACE_BACKEND=fs \
     STRUT_WORKSPACE=/data/workspace \

@@ -136,6 +136,7 @@ data:
     types: {}                  # node types it declares and may WRITE (below: Graph types)
 permissions: []                # motion, camera, geolocation, live-video: beyond every app's (below)
 account: { corner: top-right, style: pill }   # where strut's account widget sits on a public page (below); optional
+tasks: {}                      # the task types its page takes and answers (below: Worker apps); optional
 ```
 
 The grants are the app's whole reach, checked by the strut server on every call in
@@ -843,6 +844,15 @@ every server has one, `strut/tasks`. How to build another, and what the
 person decides first, is on the `Worker Tasks` Concept under `Workflow
 Builder`, where this server has one.
 
+A worker app declares the task types its page answers under `tasks:`, by
+name, with the fields that follow from its code: `title`, `intro`,
+`answer` (the shape its page sends), `attachments`, `pick`,
+`leaseSeconds`, `withinHours`. A publish makes a new one turned off and
+saves those fields on its own, so the app carries its types wherever its
+package is installed. Whether one is on, who takes it and what it pays
+are the server's admin's (the Workers app, or `task/set-type`): say so
+when the publish makes a type.
+
 Work a person does over hours or days and comes back to (a document scanned
 a page at a time, a long form) is ONE task of a KEPT type, never a task a
 page or a ledger of your own: save the type with `keep: true` and a
@@ -854,7 +864,12 @@ back with every file, and `submit(lease)` hands it in once: the workflow's
 `human` step then returns the answer and every file in order
 (`attachments`). The workflow says what is wrong with `task/reply {
 verdict: "rejected", why }`, and the page starts the fix with `start({
-from: item.lease })`. `payPer: "file"` on the type pays for each file.
+from: item.lease })`. A rejection from staff may also mark pages
+(`item.review.marks`): the fix's files then carry `mark: { do: "replace" |
+"remove" | "add", why? }` until each is done, so the page takes the worker
+to each marked page in turn. Replacing or removing a page ends its mark;
+send `done: [path]` with the page added after one marked `add`.
+`payPer: "file"` on the type pays for each file.
 
 ## Tasks a visitor pays for
 

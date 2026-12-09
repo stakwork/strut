@@ -17,7 +17,9 @@ import { createStrut, type Strut } from "../createStrut.js";
 import { WorkspaceManager, type WorkspaceStore } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
-import { inProcessRequest } from "../auth.js";
+import { installWorkersPackage, PACKAGE_WORKERS_APP } from "../test-util/workers-package.js";
+import { appIdentity, inProcessRequest } from "../auth.js";
+import { STEP_RUN_TOOL } from "../apps/tools.js";
 import { openCopy, type JourneySource } from "./copy.js";
 import { parseJourney } from "./journey.js";
 import { Recorder } from "./recorded.js";
@@ -154,6 +156,72 @@ describe("a journey's copy of a server that bills every run", () => {
       }
     } finally {
       delete process.env["STRUT_MOTHERSHIP_REQUIRED"];
+    }
+  });
+
+  it("preserves a package admin app's upstream provenance so admin calls reach staff/* while non-admins are denied", async () => {
+    await installWorkersPackage((path, init) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")));
+    const source: JourneySource = {
+      workspace: strut.workspace,
+      apps: strut.apps,
+      registry: () => strut.getRegistry(),
+      request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+      kit,
+    };
+    const copy = await openCopy(source, {
+      journey: parseJourney(
+        `claim: An admin reads task types in the Workers app\nas: admin\nseed:\n  task_types: [scan]\nsteps:\n  - open: ${PACKAGE_WORKERS_APP}\n`,
+        "staff-admin",
+      ),
+      apps: [{ name: PACKAGE_WORKERS_APP }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "staff-admin.json"), "free"),
+    });
+    try {
+      // Provenance survives into the throwaway copy: upstream.package is kept and GET /apps marks it as the Workers app.
+      const detail = (await (await copy.request(`/apps/${encodeURIComponent(PACKAGE_WORKERS_APP)}`)).json()) as {
+        upstream?: { package?: string };
+      };
+      assert.equal(detail.upstream?.package, "acme/staff");
+      const listed = (await (await copy.request("/apps")).json()) as { apps: Array<{ name: string; workers?: true }> };
+      assert.ok(listed.apps.some((a) => a.name === PACKAGE_WORKERS_APP && a.workers === true), JSON.stringify(listed));
+
+      const callStep = async (actor: string, type: string, config: Record<string, unknown> = {}) => {
+        const req = new Request("http://journey.local/mcp", {
+          method: "POST",
+          headers: { "x-strut-ui": "1", "content-type": "application/json", accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: STEP_RUN_TOOL, arguments: { type, config, app: appIdentity(PACKAGE_WORKERS_APP, "v1") } },
+          }),
+        });
+        const res = await copy.fetch(req, actor);
+        const text = await res.text();
+        assert.equal(res.status, 200, text);
+        const line = text.split("\n").find((l) => l.startsWith("data: "));
+        const msg = JSON.parse(line ? line.slice(6) : text) as { result?: { isError?: boolean; content: Array<{ text: string }> } };
+        assert.ok(msg.result, text);
+        const value = JSON.parse(msg.result.content[0]!.text) as Record<string, unknown>;
+        return { isError: !!msg.result.isError, value };
+      };
+
+      // As admin: packageAdminOf attaches packageAdminServices, so staff/types succeeds.
+      const asAdmin = await callStep(copy.persona("admin")!.actor, "staff/types");
+      assert.equal(asAdmin.isError, false, JSON.stringify(asAdmin.value));
+      const types = (asAdmin.value["types"] ?? []) as Array<{ name: string }>;
+      assert.ok(types.some((t) => t.name === "scan"), JSON.stringify(asAdmin.value));
+
+      // As a non-admin persona: denied both the app's files and staff/* via step_run.
+      const worker = copy.persona("worker")!.actor;
+      const filesRes = await copy.fetch(new Request(`http://journey.local/apps/${encodeURIComponent(PACKAGE_WORKERS_APP)}/v1/files`, { headers: { "x-strut-ui": "1" } }), worker);
+      assert.equal(filesRes.status, 403);
+      const asWorker = await callStep(worker, "staff/types");
+      assert.equal(asWorker.isError, true, JSON.stringify(asWorker.value));
+      assert.match(JSON.stringify(asWorker.value), /admin's app/);
+    } finally {
+      await copy.close();
     }
   });
 });

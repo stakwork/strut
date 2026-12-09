@@ -150,10 +150,20 @@ describe("the channel socket", () => {
     assert.equal((await fetch(`http://${base}/channels?ticket=${encodeURIComponent(await ticketFor("alice"))}`)).status, 426);
   });
 
-  it("who may mint a ticket: the key or a session, for an app version this strut holds; never a peer", async () => {
+  it("who may mint a ticket: the key, a session, or a person's token, for an app version this strut holds; never a server peer key", async () => {
     assert.equal((await mint({ version: "v1" }, {})).status, 401);
     assert.equal((await mint({ version: "v1" }, { authorization: "Bearer peer-key", "x-strut-actor": "alice" })).status, 403);
-    assert.equal((await mint({ version: "v1" }, { authorization: `Bearer ${person}` })).status, 403);
+    const asPerson = await mint({ version: "v1" }, { authorization: `Bearer ${person}` });
+    assert.equal(asPerson.status, 200, asPerson.body.error);
+    assert.match(asPerson.body.ticket!, /^strut-channel\./);
+    const carol = await open(socket(`ticket=${encodeURIComponent(asPerson.body.ticket!)}`));
+    try {
+      carol.send({ op: "join", channel: "person-room" });
+      const joined = await carol.until("carol's joined", (f) => f.op === "joined");
+      assert.deepEqual(joined.members.map((m: Frame) => m.actor), ["carol"]);
+    } finally {
+      carol.ws.close();
+    }
     assert.equal((await mint({})).status, 400);
     assert.equal((await mint({ version: "v9" })).status, 404);
     assert.equal((await mint({ version: "latest" })).status, 404);

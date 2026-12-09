@@ -558,7 +558,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       {
         // A first-party page's jobs are its viewer's own: never moved.
         config: app.firstParty ? cfg : scopeAppJobs(app.name, base, cfg),
-        ...(input !== undefined ? { input } : {}),
+        // With no `input` the config is the page's data, never a template:
+        // a message holding `{{ last }}` is text, not an expression.
+        ...(input !== undefined ? { input } : { literalConfig: true }),
         ...(deps.actor ? { actor: deps.actor, principal: deps.actor } : {}),
         app,
         ...(deps.host ? { host: deps.host.ref } : {}),

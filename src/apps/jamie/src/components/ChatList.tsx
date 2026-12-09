@@ -8,10 +8,11 @@
 // list ("Shared"): anyone can read it and reply, as themselves; opening it
 // makes it theirs. It copies the chat's link too, and a shared row's menu
 // copies it again (./Share). A tribe's conversation is marked with a #. Connect, in the
-// header, links the viewer's Sphinx account. An ADMIN also gets Everyone,
+// header, links the viewer's Sphinx account, where the page offers it. An ADMIN also gets Everyone,
 // folded at the end (plans/jamie-app.md §2.3): every conversation on this
 // server, whoever's, each with whose it is, searched with the rest; one
-// that is not theirs opens as a reader.
+// that is not theirs opens as a reader. On one person's strut (the list's
+// `solo`, STRUT_SOLO) there is nobody to share with: no Share, no Everyone.
 import { useRef, useState } from "react";
 import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
 import { useHost } from "@strut/kit";
@@ -34,8 +35,10 @@ export interface ChatListProps {
   onOpen: (id: string, job?: string, asReader?: boolean) => void;
   onNewChat: () => void;
   onHide?: () => void;
-  /** Open Connect: the viewer's linked accounts. */
-  onConnect: () => void;
+  /** Open Connect: the viewer's linked accounts. None: no Connect icon (the
+   *  host links Peel in its own settings, or `account/links` has not
+   *  answered yet). */
+  onConnect?: () => void;
 }
 
 export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatListProps) {
@@ -47,8 +50,11 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
   const archived = useConversationList({ archived: true, q: query, limit: 50, enabled: archivedOpen });
   const archivedCount = useConversationList({ archived: true, limit: 1, enabled: !archivedOpen });
   const viewer = useViewer();
+  // One person's strut (the list says so): nobody to share with, nobody
+  // else's to read.
+  const solo = !!open.data?.solo;
   // Everyone: an admin's alone (the list says who is one).
-  const admin = !!open.data?.admin;
+  const admin = !!open.data?.admin && !solo;
   const [everyoneOpen, setEveryoneOpen] = useState(false);
   const [everyoneLimit, setEveryoneLimit] = useState(PAGE);
   const everyone = useConversationList({ everyone: true, q: query, limit: everyoneLimit, enabled: admin && everyoneOpen });
@@ -91,9 +97,11 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
               <IconButton label="Search chats" onClick={() => setSearching(true)}>
                 <Search />
               </IconButton>
-              <IconButton label="Connect your Sphinx account" onClick={onConnect}>
-                <Link2 />
-              </IconButton>
+              {onConnect && (
+                <IconButton label="Connect your Sphinx account" onClick={onConnect}>
+                  <Link2 />
+                </IconButton>
+              )}
               <IconButton label="New chat" onClick={onNewChat}>
                 <SquarePen />
               </IconButton>
@@ -118,7 +126,7 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
                 active={item.id === active}
                 onOpen={(job) => onOpen(item.id, job)}
                 onRename={(title) => update.mutate({ session: item.id, title })}
-                share={share}
+                {...(solo ? {} : { share })}
                 action={{ label: "Archive", Icon: Archive, run: () => update.mutate({ session: item.id, archived: true }) }}
               />
             ))}
@@ -136,7 +144,7 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
                 active={item.id === active}
                 onOpen={(job) => onOpen(item.id, job)}
                 onRename={(title) => update.mutate({ session: item.id, title })}
-                share={share}
+                {...(solo ? {} : { share })}
                 action={{ label: "Archive", Icon: Archive, run: () => update.mutate({ session: item.id, archived: true }) }}
               />
             ))}
@@ -156,7 +164,7 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
                 active={item.id === active}
                 onOpen={(job) => onOpen(item.id, job)}
                 onRename={(title) => update.mutate({ session: item.id, title })}
-                share={share}
+                {...(solo ? {} : { share })}
                 action={{ label: "Restore", Icon: ArchiveRestore, run: () => update.mutate({ session: item.id, archived: false }) }}
               />
             ))}
@@ -217,7 +225,8 @@ function Row({
   active: boolean;
   onOpen: (job?: string) => void;
   onRename: (title: string) => void;
-  share: ReturnType<typeof useShareChat>;
+  /** Sharing, where there is someone to share with: none on a solo strut. */
+  share?: ReturnType<typeof useShareChat>;
   action: { label: string; Icon: typeof Archive; run: () => void };
 }) {
   const [editing, setEditing] = useState(false);
@@ -247,7 +256,7 @@ function Row({
       ) : (
         <button
           type="button"
-          title={item.shared && item.startedBy ? `${item.title} — shared, started by ${item.startedBy}` : item.title}
+          title={share && item.shared && item.startedBy ? `${item.title} — shared, started by ${item.startedBy}` : item.title}
           onClick={() => onOpen()}
           aria-current={active ? "page" : undefined}
           className={cn(
@@ -259,7 +268,7 @@ function Row({
         </button>
       )}
       {item.host && !editing && <Hash className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label={`In ${hostPlace(item.host)}`} />}
-      {item.shared && !editing && <Users className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label="Shared" />}
+      {share && item.shared && !editing && <Users className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label="Shared" />}
       {prs.length > 0 && !editing && <PrHover prs={prs} statuses={prStatuses} showCount />}
       <span className="relative z-10 flex size-5 shrink-0 items-center justify-center">
         {(item.running || unread) && (
@@ -299,25 +308,26 @@ function Row({
                 <Pencil />
                 Rename
               </DropdownMenuItem>
-              {item.shared ? (
-                <>
-                  {share.linkable && (
-                    <DropdownMenuItem onSelect={() => share.copy(item.id)}>
-                      <Link2 />
-                      Copy link
+              {share &&
+                (item.shared ? (
+                  <>
+                    {share.linkable && (
+                      <DropdownMenuItem onSelect={() => share.copy(item.id)}>
+                        <Link2 />
+                        Copy link
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem onSelect={() => share.setShared(item.id, false)}>
+                      <UserX />
+                      Stop sharing
                     </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem onSelect={() => share.setShared(item.id, false)}>
-                    <UserX />
-                    Stop sharing
+                  </>
+                ) : (
+                  <DropdownMenuItem onSelect={() => share.setShared(item.id, true)}>
+                    {share.linkable ? <Link2 /> : <Users />}
+                    {share.linkable ? "Share and copy link" : "Share with the team"}
                   </DropdownMenuItem>
-                </>
-              ) : (
-                <DropdownMenuItem onSelect={() => share.setShared(item.id, true)}>
-                  {share.linkable ? <Link2 /> : <Users />}
-                  {share.linkable ? "Share and copy link" : "Share with the team"}
-                </DropdownMenuItem>
-              )}
+                ))}
               <DropdownMenuItem onSelect={action.run}>
                 <action.Icon />
                 {action.label}

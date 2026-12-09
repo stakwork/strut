@@ -38,11 +38,12 @@
  * (`proposal/<id>/<status>`: a failed apply accepted again is heard again).
  *
  * The turn is one run of the conversation's workflow on its session, `input:
- * { prompt, session, context, agent? }`: the prompt is the workflow's own
+ * { prompt, session, context, agent?, model? }`: the prompt is the workflow's own
  * `params.wake` filled with the ends (`wakePrompt`), the context the latest
  * person's turn's `where` and `timeZone` with the time now (`wakeContext`),
  * on the coding agent that turn ran on over ACP (its `input.agent`), if any,
- * on that turn's `params.model`, as the job run's actor and principal, with
+ * and the model it picked for that agent (`input.model`), on that turn's
+ * `params.model`, as the job run's actor and principal, with
  * the callbacks of the latest person's turn that has them. The run is marked
  * `wake` (`run.start`, `ctx.wake`, and so its session turn line).
  */
@@ -83,8 +84,10 @@ export interface WakeEnd {
   text?: string;
   ask?: string;
   error?: string;
-  /** What it produced: titles and kinds. */
-  artifacts: Array<{ title: string; kind?: string }>;
+  /** What it produced: titles and kinds, and each one's link and summary
+   *  when it has them (a package's `on: job.ended` reads them; the prompt
+   *  names titles and kinds). */
+  artifacts: Array<{ title: string; kind?: string; url?: string; summary?: string }>;
   /** The strut it ran on, when not this one (the door). */
   source?: string;
   /** The turn of this conversation that started it (job/start). */
@@ -312,7 +315,9 @@ export function artifactsOf(list: unknown): WakeEnd["artifacts"] {
   if (!Array.isArray(list)) return [];
   return list.flatMap((a) => {
     const r = a && typeof a === "object" ? (a as Record<string, unknown>) : {};
-    return typeof r["title"] === "string" && r["title"] ? [{ title: r["title"], ...(typeof r["kind"] === "string" ? { kind: r["kind"] } : {}) }] : [];
+    if (typeof r["title"] !== "string" || !r["title"]) return [];
+    const has = (k: string) => typeof r[k] === "string" && !!r[k];
+    return [{ title: r["title"], ...(has("kind") ? { kind: r["kind"] as string } : {}), ...(has("url") ? { url: r["url"] as string } : {}), ...(has("summary") ? { summary: r["summary"] as string } : {}) }];
   });
 }
 
@@ -459,8 +464,10 @@ export function createWakes(deps: WakeDeps): Wakes {
       const model = (launching?.params?.["model"] ?? anchor.start?.params?.["model"]) as unknown;
       const ctx = (anchor.start?.input as Record<string, unknown> | undefined)?.["context"];
       // A conversation a coding agent holds over ACP stays on it: its thread
-      // is the agent's, and strut's own agent has none of it.
+      // is the agent's, and strut's own agent has none of it. On the model
+      // that turn picked for it, when it picked one.
       const agent = (anchor.start?.input as Record<string, unknown> | undefined)?.["agent"];
+      const agentModel = (anchor.start?.input as Record<string, unknown> | undefined)?.["model"];
       // Who asked for the job; an end from another strut names nobody here,
       // so the person's latest turn's.
       const who: { actor?: string; principal?: string } = first.actor ? first : (anchor.start ?? {});
@@ -468,7 +475,7 @@ export function createWakes(deps: WakeDeps): Wakes {
       // turn's, else (none committed yet) the job's starting turn's.
       const branch = anchor.turns.length ? anchor.turns[0]!.branch : launching?.branch;
       const runId = deps.launch(flow, {
-        input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent } : {}) },
+        input: { prompt: wakePrompt(template, ends), session, context: wakeContext(ctx, now()), ...(typeof agent === "string" && agent ? { agent, ...(typeof agentModel === "string" && agentModel ? { model: agentModel } : {}) } : {}) },
         ...(typeof model === "string" && model ? { params: { model } } : {}),
         ...(who.actor ? { actor: who.actor } : {}),
         ...(who.principal ? { principal: who.principal } : {}),

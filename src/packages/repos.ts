@@ -518,6 +518,20 @@ export function createRepos(deps: ReposDeps): Repos {
     await ok(["clean", "-fdq", "--", pathspec(rec)], work);
   };
 
+  /** A Commit is the one commit the person accepted, by them, under the
+   *  message they read: commits made in the working copy since the remote
+   *  (an agent's own `git commit`, under any name) are taken back into the
+   *  index first (`reset --soft`), so their changes land in that commit.
+   *  Left as they are when one is a merge (a pull's): those keep their
+   *  history, and their author is the pull's. */
+  const unwrapLocal = async (work: string) => {
+    const local = (await ok(["rev-list", "--reverse", "HEAD", "--not", "--remotes=origin"], work)).split("\n").filter(Boolean);
+    if (!local.length) return;
+    if ((await ok(["rev-list", "--merges", "HEAD", "--not", "--remotes=origin"], work)).trim()) return;
+    if ((await run(["rev-parse", "-q", "--verify", `${local[0]}^`], work)).code !== 0) return;
+    await ok(["reset", "--soft", `${local[0]}^`], work);
+  };
+
   /** Files a merge left unmerged. */
   const unmerged = async (work: string): Promise<string[]> => (await ok(["diff", "--name-only", "--diff-filter=U"], work)).split("\n").filter(Boolean);
   const merging = async (work: string): Promise<boolean> => {
@@ -921,6 +935,7 @@ export function createRepos(deps: ReposDeps): Repos {
           if (rec.merge || (await merging(work))) throw refusal("package_repo_merging", `a pull's merge waits in the working copy (${(await unmerged(work)).join(", ") || "resolved"}) — resolve it and Pull first`);
           await toHead(rec, work);
           const found = await writeEdits(rec);
+          await unwrapLocal(work);
           await ok(["add", "-A", "--", pathspec(rec)], work);
           const staged = await run(["diff", "--cached", "--quiet"], work);
           if (staged.code !== 0 && staged.code !== 1) throw new Error(`git diff --cached failed: ${(staged.stderr || staged.stdout).trim().slice(-2000)}`);

@@ -940,7 +940,28 @@ export interface WorkerTask {
  *  `useTaskFileUrl({ lease }, file.path)`. */
 export interface KeptSaved {
   answer?: unknown;
-  files: TaskReplyFile[];
+  files: KeptFile[];
+}
+
+/** What a rejection asks of one file of the answer (a page): `replace` it
+ *  (retake it), `remove` it, or `add` a page after it (one is missing). */
+export interface FileMark {
+  do: "replace" | "remove" | "add";
+  /** What the reviewer said of this file. */
+  why?: string;
+}
+
+/** A rejection's mark on one file of the answer, by its `path`. */
+export interface ReviewMark extends FileMark {
+  path: string;
+}
+
+/** One file of a kept task. On the fix of one that was sent back
+ *  (`useKept().start({ from })`), `mark` is what the rejection asked of it,
+ *  until it is done: replacing or removing the file ends it, and a save's
+ *  `done` takes it off (the page added after one marked `add`). */
+export interface KeptFile extends TaskReplyFile {
+  mark?: FileMark;
 }
 
 /** One task the viewer may pick (`task/list`, `useOpenTasks`). */
@@ -1114,10 +1135,12 @@ export interface WorkerHistoryItem {
   /** The group the workflow put the task in (its `task/reply`'s `group`:
    *  a book, a batch). */
   group?: string;
-  /** Staff's verdict on the answer: `rejected` with why is what to fix.
+  /** Staff's verdict on the answer: `rejected` with why is what to fix, and
+   *  `marks` which of its files (a page to retake, take off, or add one
+   *  after); a kept task's fix starts with them on its files.
    *  `byRun`: the task's own workflow gave it, with its reply (`task/reply`'s
    *  `verdict`): the reply is what it told them, its `why` the run's record. */
-  review?: { verdict: "ok" | "rejected"; why?: string; at: number; byRun?: true };
+  review?: { verdict: "ok" | "rejected"; why?: string; marks?: ReviewMark[]; at: number; byRun?: true };
   /** Practice result (with expected answer & explain) or missed hidden check
    *  feedback (explain/note only, never expected). */
   feedback?: WorkerHistoryFeedback;
@@ -1126,7 +1149,7 @@ export interface WorkerHistoryItem {
    *  saved so far or given, and the handed-in task it was started from
    *  (`from`: this one is its fix). `files`, every file in order, only when
    *  the task was asked for by its lease (`useKeptTask`). */
-  kept?: { count: number; first?: TaskReplyFile; answer?: unknown; from?: string; files?: TaskReplyFile[] };
+  kept?: { count: number; first?: KeptFile; answer?: unknown; from?: string; files?: KeptFile[] };
 }
 
 /** One of the viewer's groups (`useTaskHistory({ groups: true })`): their
@@ -1205,7 +1228,7 @@ export interface WorkerInfo {
  *  `lease_expired`, …), or undefined. */
 export function taskErrorCode(err: unknown): string | undefined {
   const message = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|unknown_task|type_disabled|bad_answer|bad_request|not_listed|no_file)\b:/.exec(message)?.[1];
+  return /\b(not_active|not_granted|limit_reached|wrong_app|lease_held|no_lease|lease_closed|lease_expired|task_closed|too_many|unknown_type|unknown_task|type_disabled|bad_answer|bad_request|not_listed|no_file|insufficient_funds|group_done)\b:/.exec(message)?.[1];
 }
 
 /** Refusals after which the task in hand is no longer the worker's. */
@@ -1504,6 +1527,9 @@ export interface KeptChange {
   answer?: Record<string, unknown>;
   add?: ReadonlyArray<File | { file: File; at?: number }>;
   remove?: readonly string[];
+  /** Files whose mark is done, by path: the mark comes off (send it with
+   *  the page added after one marked `add`). */
+  done?: readonly string[];
 }
 
 /**
@@ -1541,7 +1567,10 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
       const add = change.add?.length
         ? await Promise.all(change.add.map(async (x) => ("file" in x ? { ...(await fileData(x.file)), ...(x.at === undefined ? {} : { at: x.at }) } : fileData(x))))
         : undefined;
-      const r = await client.run<{ ok: true } & KeptSaved>(TASK_STEPS.save, compact({ lease, answer: change.answer, add, remove: change.remove?.length ? [...change.remove] : undefined }));
+      const r = await client.run<{ ok: true } & KeptSaved>(
+        TASK_STEPS.save,
+        compact({ lease, answer: change.answer, add, remove: change.remove?.length ? [...change.remove] : undefined, done: change.done?.length ? [...change.done] : undefined }),
+      );
       const saved: KeptSaved = { ...(r.answer !== undefined ? { answer: r.answer } : {}), files: r.files };
       qc.setQueryData<KeptSaved>([...KEPT_QUERY_KEY, lease], saved);
       // The list shows it too, with no read of its own: a page a second

@@ -177,9 +177,10 @@ export interface SearchParams {
   limit?: number;
   skip?: number;
   include_edge_counts?: boolean;
-  /** Leave out nodes whose `file` matches one of these (`excludeRegex`): a
-   *  path part (`__tests__`, `src/lib/mock`) or a file-name glob
-   *  (`*.test.ts`). A node with no `file` is never left out. */
+  /** Leave out nodes whose `file` or `path` matches one of these
+   *  (`excludeRegex`, `excludeClause`): a path part (`__tests__`,
+   *  `src/lib/mock`) or a file-name glob (`*.test.ts`). A node with neither
+   *  is never left out. */
   exclude?: string[];
   /** Keep only nodes with an edge of a type to a node of a type
    *  (`parseLinks`): `MODIFIES>File` leaving the node, `TOUCHES<PullRequest`
@@ -424,9 +425,22 @@ export async function overfetch<T>(cap: number, run: (k: number) => Promise<T[]>
   }
 }
 
+/** Where `exclude` reads a node's path: `file` (a code graph that counts
+ *  lines from 0, stakgraph's standalone server) or `path` (a code index
+ *  over git, as stadeum/code-graph keeps one, with `repo`). */
+export const EXCLUDE_FIELDS: readonly string[] = ["file", "path"];
+
+/** `exclude`'s clause over `alias`, for the fields the graph has: each,
+ *  when the node holds it, must not match `$exclude_re`. A node with none
+ *  of them stays. Null with no field to read. */
+export function excludeClause(alias: string, fields: readonly string[] = EXCLUDE_FIELDS): string | null {
+  if (!fields.length) return null;
+  return fields.map((f) => `(${alias}.${f} IS NULL OR NOT ${alias}.${f} =~ $exclude_re)`).join(" AND ");
+}
+
 /** `exclude` as ONE regex for Cypher's `=~` (a full match), null for none.
  *  An entry with no wildcard is a path part: it matches whole `/`-delimited
- *  segments of `file` (`test` leaves out `src/test/a.ts`, never
+ *  segments of a path (`test` leaves out `src/test/a.ts`, never
  *  `latest.ts`); one with `*` or `?` is a glob over the file name
  *  (`*.test.ts`). Case-insensitive; everything but the wildcards is
  *  literal. */
@@ -1270,11 +1284,11 @@ export class Neo4jReader implements GraphReader {
         clauses.push(`NOT ANY(t IN $untyped_out WHERE t IN labels(n))`);
         base["untyped_out"] = out.types;
       }
-      // `exclude`: one regex over `file`, on the rows an index call
-      // returned (never a scan); a node with no `file` stays.
+      // `exclude`: one regex over `file` and `path`, on the rows an index
+      // call returned (never a scan); a node with neither stays.
       const excludeRe = excludeRegex(p.exclude ?? []);
       if (excludeRe) {
-        clauses.push(`(n.file IS NULL OR NOT n.file =~ $exclude_re)`);
+        clauses.push(excludeClause("n")!);
         base["exclude_re"] = excludeRe;
       }
       // `linked`: an EXISTS per entry, on the same rows.

@@ -7,13 +7,14 @@
  *  page `words[langOf(locale)]`. Pure: `Intl` alone. */
 
 /** The languages strut writes its worker-facing screens in. */
-export const LANGS = ["en", "es", "zh-Hans", "zh-Hant"] as const;
+export const LANGS = ["en", "es", "de", "zh-Hans", "zh-Hant"] as const;
 export type Lang = (typeof LANGS)[number];
 
 /** Native display label for each supported language (single source of truth). */
 export const LANG_LABELS: Readonly<Record<Lang, string>> = {
   en: "English",
   es: "Español",
+  de: "Deutsch",
   "zh-Hans": "简体中文",
   "zh-Hant": "繁體中文",
 };
@@ -22,12 +23,13 @@ export const LANG_LABELS: Readonly<Record<Lang, string>> = {
 export type Words<W> = { en: W } & Partial<Record<Lang, W>>;
 
 /** The language of a locale (BCP 47) when strut speaks it, else English:
- *  `es-MX` → `es`, `zh-TW` / `zh-Hant` → `zh-Hant`, `zh` / `zh-CN` / `zh-Hans` → `zh-Hans`,
- *  `pt-BR` → `en`. */
+ *  `es-MX` → `es`, `de-AT` → `de`, `zh-TW` / `zh-Hant` → `zh-Hant`,
+ *  `zh` / `zh-CN` / `zh-Hans` → `zh-Hans`, `pt-BR` → `en`. */
 export function langOf(locale?: string | null): Lang {
   const parts = (locale ?? "").trim().replace(/_/g, "-").toLowerCase().split("-").filter(Boolean);
   const primary = parts[0] ?? "";
   if (primary === "es") return "es";
+  if (primary === "de") return "de";
   if (primary === "en") return "en";
   if (primary === "zh") {
     const rest = parts.slice(1);

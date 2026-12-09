@@ -4,8 +4,9 @@
  *  the host supplies one. */
 export interface StrutClient {
   /** Run one registry step: its `config` (the step's own fields) and the
-   *  `input` scope its `{{ input.* }}` templates read. Resolves to the
-   *  step's output; a refused or failed step rejects with a `StrutError`. */
+   *  `input` scope its `{{ input.* }}` templates read. With no `input` the
+   *  config is data: a `{{` in it is text. Resolves to the step's output; a
+   *  refused or failed step rejects with a `StrutError`. */
   run<T = unknown>(type: string, config?: Record<string, unknown>, input?: unknown): Promise<T>;
   /** Which app this page is, read off its identity (`appOfToken`); absent
    *  for a host's own client. */

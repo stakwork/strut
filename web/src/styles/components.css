@@ -4853,15 +4853,20 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   pointer-events: none;
   z-index: 1;
 }
-/* Transparent until the camera preview draws: the page's placeholder shows through. */
+/* Opaque black behind the camera preview so pillarboxed areas never show
+   through transparently over the iframe on iOS WKWebView. */
 .app-live-video {
   position: absolute;
   overflow: hidden;
+  background: #000;
 }
 .app-live-video video {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
 }
 /* An app handed the light theme: what shows behind it while it loads. */
 .app-host.light,
@@ -6227,77 +6232,171 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 .store-run-result .store-source { max-height: 280px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .store-source { max-height: 480px; overflow: auto; font-family: var(--font-mono); font-size: 12px; padding: var(--sp-3); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); white-space: pre; }
 
-/* A member's apps (components/MemberApps.tsx, plans/member-rights.md): the
-   page a member who opens strut directly gets instead of the shell — one
-   row per app, each opening it alone. */
-.member-apps {
-  max-width: 640px;
-  margin: 0 auto;
-  padding: var(--sp-6) var(--sp-4);
-  min-height: 100vh;
-  box-sizing: border-box;
+/* The apps beside a rail (components/AppsPage.tsx, `?apps=1` and a
+   member's page): a thin rail of app tiles (the collapsed sidebar's
+   `.app-rail-tile`) and the app it picks filling the rest, in the apps'
+   look (`.app-solo`'s variables). Every app opened stays mounted, hidden. */
+.app-solo.apps-page {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
 }
-.member-apps-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-4);
-}
-.member-apps-head h1 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-.member-apps-who {
-  color: var(--text-muted);
-  font-size: 13px;
-}
-.member-apps-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.apps-page-rail {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
+  align-items: center;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: var(--sp-3) 0;
+  border-right: 1px solid var(--solo-border);
 }
-.member-apps-list a {
+.apps-page-slot { position: relative; flex: none; display: inline-flex; }
+.apps-page-sep { flex: none; width: 20px; height: 1px; margin: 2px 0; background: var(--solo-muted); opacity: 0.4; }
+.apps-page-spacer { flex: 1; }
+.apps-page-close {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid var(--solo-border);
+  background: var(--surface-2);
+  color: var(--solo-fg);
+}
+.apps-page-slot:hover .apps-page-close,
+.apps-page-close:focus-visible { display: inline-flex; }
+.apps-page-all {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r-lg);
+  background: transparent;
+  color: var(--solo-muted);
+}
+.apps-page-all:hover { color: var(--solo-fg); background: var(--surface-2); }
+.apps-page-all.is-active { color: var(--solo-fg); background: var(--surface-2); border-color: var(--solo-border); }
+html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
+/* The app shown: its own tint, stronger, in place of the collapsed
+   sidebar's white ring. */
+.apps-page .app-rail-tile.is-active {
+  box-shadow: none;
+  background: hsl(var(--hue) 60% 60% / 0.3);
+  border-color: hsl(var(--hue) 60% 65% / 0.75);
+}
+.apps-page-main { position: relative; display: flex; min-width: 0; min-height: 0; }
+/* Each opened app over the whole area; one whose page has not started yet
+   is transparent over the loading text, then fades in. */
+.apps-page-app { position: absolute; inset: 0; display: flex; min-width: 0; transition: opacity 120ms ease-out; }
+.apps-page-app.is-loading { opacity: 0; }
+.apps-page-app[hidden] { display: none; }
+.apps-page-app > .app-solo { height: 100%; }
+.apps-page-main > .empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--solo-muted);
+  font-size: 14px;
+}
+.apps-page-grid {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--sp-6) var(--sp-5);
+}
+.apps-page-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  max-width: 960px;
+  margin: 0 auto var(--sp-4);
+}
+.apps-page-head h1 { margin: 0; font-size: 18px; font-weight: 600; }
+.apps-page-who { color: var(--solo-muted); font-size: 13px; }
+.apps-page-search {
+  margin-left: auto;
+  width: 220px;
+  max-width: 50%;
+  padding: 6px 10px;
+  border: 1px solid var(--solo-border);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--solo-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.apps-page-error { max-width: 960px; margin: 0 auto var(--sp-3); color: var(--danger); font-size: 13px; }
+.apps-page-grid > .empty { max-width: 960px; margin: 0 auto; padding: var(--sp-5) 0; color: var(--solo-muted); font-size: 14px; }
+.apps-page-cards {
+  list-style: none;
+  margin: 0 auto;
+  padding: 0;
+  max-width: 960px;
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--sp-3);
+}
+.apps-page-card { position: relative; }
+.apps-page-open {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--sp-3);
   row-gap: 2px;
   align-items: center;
+  align-content: start;
   padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--border);
+  padding-right: 40px;
+  border: 1px solid var(--solo-border);
   border-radius: var(--r-lg);
   background: var(--surface);
-  color: var(--text);
-  text-decoration: none;
+  color: var(--solo-fg);
+  text-align: left;
 }
-.member-apps-list a:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-2);
-}
-.member-apps-list svg {
-  grid-row: span 2;
-  color: var(--accent);
-}
-.member-apps-title {
-  font-weight: 500;
-}
-.member-apps-desc {
+.apps-page-open:hover { background: var(--surface-2); }
+.apps-page-open .app-rail-tile { grid-row: span 2; }
+.apps-page-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apps-page-desc {
   grid-column: 2;
-  color: var(--text-muted);
+  color: var(--solo-muted);
   font-size: 13px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.member-apps > .empty {
-  color: var(--text-muted);
-  padding: var(--sp-5) 0;
+.apps-page-pin {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--solo-muted);
+  opacity: 0.6;
 }
+.apps-page-card:hover .apps-page-pin,
+.apps-page-pin:focus-visible,
+.apps-page-pin.is-on { opacity: 1; }
+.apps-page-pin:hover { background: var(--surface-2); color: var(--solo-fg); }
+.apps-page-pin.is-on { color: var(--solo-fg); }
+.apps-page-pin.is-on svg { fill: currentColor; }
 
 /* ─── Earnings (plans/paid-runs.md §8): the Publish dialog's tab, Withdraw,
    and the one-line earnings an item shows where it is sold ─── */
@@ -6485,6 +6584,20 @@ button.store-stat:hover .store-stat-l { color: var(--accent-strong); }
 .camera-sheet {
   --cam-scrim: rgba(0, 0, 0, 0.45);
   position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: space-between; background: #000; color: #fff;
+}
+/* Alone in the window (SoloApp): the camera never shares the screen with an
+   on-screen keyboard, so it fills the full viewport even if --visual-height
+   is shrunk on iOS WKWebView. `:has(.camera-sheet)` also expands `.app-solo`
+   itself so `.app-split`'s `overflow: hidden` / `container-type` never clips it. */
+#app > .app-solo:not(.apps-page):has(.camera-sheet) {
+  height: 100vh;
+  height: 100dvh;
+}
+#app > .app-solo:not(.apps-page) > .app-host > .camera-sheet {
+  position: fixed;
+  inset: 0;
+  height: 100vh;
+  height: 100dvh;
 }
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
 /* Scan mode: a reticle says a code is expected; the code caught is outlined where it is. */

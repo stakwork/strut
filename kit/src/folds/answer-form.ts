@@ -13,21 +13,24 @@
  * type needs its own UI. Pure; the server checks every answer again.
  */
 
+import { langOf, localText, type Lang, type LocalText } from "./words.js";
+
 /** A select's option with its label. */
 export interface FormOption {
   const: string;
-  title?: string;
+  title?: LocalText;
 }
 
 /** One property of a flat form's schema. */
 export interface FormProperty {
   type: string;
-  title?: string;
-  description?: string;
+  title?: LocalText;
+  description?: LocalText;
   default?: unknown;
   enum?: readonly unknown[];
+  enumLabels?: Record<string, LocalText>;
   oneOf?: readonly FormOption[];
-  items?: { type?: string; enum?: readonly unknown[]; anyOf?: readonly FormOption[] };
+  items?: { type?: string; enum?: readonly unknown[]; enumLabels?: Record<string, LocalText>; anyOf?: readonly FormOption[] };
   minItems?: number;
   maxItems?: number;
   minLength?: number;
@@ -64,6 +67,8 @@ export interface FieldsOptions {
    *  question's options are what a model offered. Off for an answer schema,
    *  whose `enum` is what the server accepts. */
   other?: boolean;
+  /** Active BCP 47 locale for resolving localized `title`, `description`, and `enumLabels`. */
+  locale?: string | null;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -75,18 +80,71 @@ function optionsOf(p: FormProperty): FormOption[] | undefined {
   return p.oneOf ? [...p.oneOf] : undefined;
 }
 
+interface FormProblemWords {
+  notObject: string;
+  noFields: string;
+  noSchema: (name: string) => string;
+  noEnumList: (name: string) => string;
+  nestedObject: (name: string) => string;
+  ofType: (name: string, type: string) => string;
+}
+
+const FORM_PROBLEM_WORDS: Record<Lang, FormProblemWords> = {
+  en: {
+    notObject: "the answer is not an object of fields",
+    noFields: "the answer has no fields",
+    noSchema: (name) => `${name} has no schema`,
+    noEnumList: (name) => `${name} is a list of values a form cannot pick from (no enum)`,
+    nestedObject: (name) => `${name} is a nested object`,
+    ofType: (name, type) => `${name} is of type ${type}`,
+  },
+  es: {
+    notObject: "la respuesta no es un objeto con campos",
+    noFields: "la respuesta no tiene campos",
+    noSchema: (name) => `${name} no tiene esquema`,
+    noEnumList: (name) => `${name} es una lista de valores que el formulario no puede elegir (sin lista de opciones)`,
+    nestedObject: (name) => `${name} es un objeto anidado`,
+    ofType: (name, type) => `${name} es de tipo ${type}`,
+  },
+  de: {
+    notObject: "die Antwort ist kein Objekt mit Feldern",
+    noFields: "die Antwort hat keine Felder",
+    noSchema: (name) => `${name} hat kein Schema`,
+    noEnumList: (name) => `${name} ist eine Liste von Werten, die ein Formular nicht auswählen kann (kein Enum)`,
+    nestedObject: (name) => `${name} ist ein verschachteltes Objekt`,
+    ofType: (name, type) => `${name} ist vom Typ ${type}`,
+  },
+  "zh-Hans": {
+    notObject: "回答不是包含字段的对象",
+    noFields: "回答没有任何字段",
+    noSchema: (name) => `${name} 没有定义结构`,
+    noEnumList: (name) => `${name} 是一个表单无法选择的列表（未定义可选项）`,
+    nestedObject: (name) => `${name} 是嵌套对象`,
+    ofType: (name, type) => `${name} 的类型为 ${type}`,
+  },
+  "zh-Hant": {
+    notObject: "回答不是包含欄位的物件",
+    noFields: "回答沒有任何欄位",
+    noSchema: (name) => `${name} 沒有定義結構`,
+    noEnumList: (name) => `${name} 是一個表單無法選擇的清單（未定義可選項）`,
+    nestedObject: (name) => `${name} 是巢狀物件`,
+    ofType: (name, type) => `${name} 的類型為 ${type}`,
+  },
+};
+
 /** Why `schema` is not a flat form, or null when it is. */
-export function formProblem(schema: unknown): string | null {
-  if (!isRecord(schema) || schema["type"] !== "object") return "the answer is not an object of fields";
+export function formProblem(schema: unknown, locale?: string | null): string | null {
+  const w = FORM_PROBLEM_WORDS[langOf(locale)];
+  if (!isRecord(schema) || schema["type"] !== "object") return w.notObject;
   const props = schema["properties"];
-  if (!isRecord(props) || !Object.keys(props).length) return "the answer has no fields";
+  if (!isRecord(props) || !Object.keys(props).length) return w.noFields;
   for (const [name, raw] of Object.entries(props)) {
-    if (!isRecord(raw)) return `${name} has no schema`;
+    if (!isRecord(raw)) return w.noSchema(name);
     const p = raw as unknown as FormProperty;
     if (SCALARS.has(p.type)) continue;
     if (p.type === "array" && (p.items?.enum?.length || p.items?.anyOf?.length)) continue;
-    if (p.type === "array") return `${name} is a list of values a form cannot pick from (no enum)`;
-    return `${name} is ${p.type === "object" ? "a nested object" : `of type ${String(p.type)}`}`;
+    if (p.type === "array") return w.noEnumList(name);
+    return p.type === "object" ? w.nestedObject(name) : w.ofType(name, String(p.type));
   }
   return null;
 }
@@ -94,20 +152,33 @@ export function formProblem(schema: unknown): string | null {
 /** The form's fields, in schema order. */
 export function fieldsOf(schema: FormSchema, opts: FieldsOptions = {}): FormField[] {
   const other = opts.other ?? true;
+  const locale = opts.locale;
   const required = new Set(schema.required ?? []);
   return Object.entries(schema.properties ?? {}).map(([name, p]) => {
     const base: FormField = { name, kind: "json", required: required.has(name) };
-    if (p.title) base.label = p.title;
-    if (p.description) base.description = p.description;
+    const title = localText(p.title, locale);
+    if (title) base.label = title;
+    const description = localText(p.description, locale);
+    if (description) base.description = description;
     if (p.default !== undefined) base.default = p.default;
-    const opts = optionsOf(p);
-    if (opts) {
+    const options = optionsOf(p);
+    if (options) {
       const labels: Record<string, string> = {};
-      for (const o of opts) if (o.title) labels[o.const] = o.title;
+      for (const o of options) {
+        const t = localText(o.title, locale);
+        if (t) labels[o.const] = t;
+      }
+      const rawLabels = p.type === "array" ? p.items?.enumLabels : p.enumLabels;
+      if (rawLabels) {
+        for (const [k, v] of Object.entries(rawLabels)) {
+          const t = localText(v, locale);
+          if (t) labels[k] = t;
+        }
+      }
       return {
         ...base,
         kind: p.type === "array" ? "multi" : "enum",
-        enumValues: opts.map((o) => o.const),
+        enumValues: options.map((o) => o.const),
         ...(Object.keys(labels).length ? { enumLabels: labels } : {}),
         ...(other ? { other: true } : {}),
       };
@@ -152,14 +223,14 @@ export function contentToSubmit(schema: FormSchema, content: Record<string, unkn
  * answer, whose schema the server checks again. The problem comes as a
  * sentence and as an `issue`, for a page that says it in its own language.
  */
-export function answerOf(schema: FormSchema, content: Record<string, unknown>): { answer: Record<string, unknown> } | { problem: string; issue: AnswerIssue } {
+export function answerOf(schema: FormSchema, content: Record<string, unknown>, locale?: string | null): { answer: Record<string, unknown> } | { problem: string; issue: AnswerIssue } {
   const missing = missingRequired(schema, content);
-  if (missing.length) return { problem: `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} required`, issue: { kind: "required", fields: missing.map((n) => schema.properties?.[n]?.title ?? n) } };
+  if (missing.length) return { problem: `${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} required`, issue: { kind: "required", fields: missing.map((n) => localText(schema.properties?.[n]?.title, locale) ?? n) } };
   const answer: Record<string, unknown> = {};
   for (const [name, p] of Object.entries(schema.properties ?? {})) {
     const v = content[name];
     if (empty(v)) continue;
-    const label = p.title ?? name;
+    const label = localText(p.title, locale) ?? name;
     const back = (list: readonly unknown[] | undefined, text: unknown) => {
       const found = list?.find((x) => String(x) === String(text));
       return found === undefined ? text : found;

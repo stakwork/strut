@@ -240,7 +240,9 @@ on:
   run as anyone whose run writes that type.
 - **Open question 3** is left open: an `updated` entry fires on every
   update. `fields:` is not built.
-- `event:` entries are not built, so the strict manifest refuses one.
+- `event:` entries: one is built, `job.ended`, a job turn's end
+  (plans/synthesis.md §3, 2026-12-08). The strict manifest refuses any
+  other; Stadeum's `actor.removed` takes the same key when it is built.
 
 ## 3. Panels
 

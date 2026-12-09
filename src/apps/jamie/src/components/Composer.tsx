@@ -8,8 +8,11 @@ import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { EFFORTS, detectSlash, insertSlash, modelChoices, pickedAgent, turnPick, type SlashTrigger } from "../lib/chat";
-import { useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
+import { EFFORTS, agentPick, detectSlash, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
+import { isImageMediaType } from "../lib/attachments";
+import { useAgentModels, useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
+import type { AgentModelList } from "../lib/types";
+import { ImageThumbnail } from "./Attachments";
 import { IconButton } from "./bits";
 
 /** The server's caps on a run's files (src/ai/attachments.ts): checked here
@@ -38,7 +41,8 @@ export interface ComposerProps {
    *  focus, its caret after the text. */
   focusKey?: string | null;
   /** Send the text and files with the turn's pick (`turnPick`: a model, a
-   *  coding agent's `agent:<name>`, or `""`); resolves when it is launched. */
+   *  coding agent's `agent:<name>` or `agent:<name>:<model>`, or `""`);
+   *  resolves when it is launched. */
   onSend: (text: string, files: File[], pick: string) => Promise<boolean>;
   /** A turn is running: Send becomes Stop. */
   running?: { onStop: () => void; stopping: boolean } | null;
@@ -61,7 +65,15 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
   const { pick: remembered, set: setModel } = useModelPick();
   const models = useModels();
   const agents = useAgents();
-  const model = turnPick(remembered, started, models.data, agents.data);
+  // Each agent's models, read when the picker opens, or for the agent whose
+  // model the pick names: strut starts the agent to ask.
+  const [picking, setPicking] = useState(false);
+  const names = useMemo(
+    () => (started?.agent ? [started.agent] : started ? [] : (agents.data?.agents ?? []).filter((a) => a.available).map((a) => a.name)),
+    [started, agents.data],
+  );
+  const agentModels = useAgentModels(names, (n) => picking || (n === pickedAgent(remembered) && !!pickedAgentModel(remembered)));
+  const model = turnPick(remembered, started, models.data, agents.data, agentModels);
   const [slash, setSlash] = useState<SlashTrigger | null>(null);
   const [slashAt, setSlashAt] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -221,16 +233,24 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         </div>
       )}
       {files.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 px-2 pt-2">
-          {files.map((f, i) => (
-            <span key={`${f.name}-${i}`} className="inline-flex max-w-56 items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 text-xs">
-              <FileText className="size-3 shrink-0" />
-              <span className="truncate">{f.name}</span>
-              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles(files.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-foreground">
-                <X className="size-3" />
-              </button>
-            </span>
-          ))}
+        <div className="flex flex-wrap items-start gap-2 px-2.5 pt-2.5" data-testid="pending-attachments">
+          {files.map((f, i) =>
+            isImageMediaType(f.type) ? (
+              <PendingImage
+                key={`${f.name}-${f.lastModified}-${f.size}-${i}`}
+                file={f}
+                onRemove={() => setFiles((prev) => prev.filter((_, j) => j !== i))}
+              />
+            ) : (
+              <span key={`${f.name}-${f.lastModified}-${f.size}-${i}`} className="inline-flex max-w-56 items-center gap-1 rounded-md border bg-muted/40 px-1.5 py-0.5 text-xs">
+                <FileText className="size-3 shrink-0" />
+                <span className="truncate">{f.name}</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-foreground">
+                  <X className="size-3" />
+                </button>
+              </span>
+            ),
+          )}
         </div>
       )}
       <textarea
@@ -275,8 +295,9 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         <IconButton label="Attach files" onClick={() => picker.current?.click()} disabled={disabled}>
           <Paperclip />
         </IconButton>
-        <ModelPicker value={model} onChange={setModel} started={started} />
-        {effort && <EffortPicker value={effort.value} onChange={effort.onChange} />}
+        <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} />
+        {/* A coding agent thinks as it is set to: strut's effort never reaches it. */}
+        {effort && !started?.agent && !pickedAgent(model) && <EffortPicker value={effort.value} onChange={effort.onChange} />}
         {fileError && <span className="truncate text-xs text-rose-600">{fileError}</span>}
         <div className="ml-auto shrink-0">
           {running ? (
@@ -308,71 +329,96 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
   );
 }
 
+/** A pending image file in the composer: creates a blob URL for the shared
+ *  ImageThumbnail preview and revokes it when removed or sent. */
+function PendingImage({ file, onRemove }: { file: File; onRemove: () => void }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  if (!src) return null;
+  return <ImageThumbnail src={src} name={file.name} showName onRemove={onRemove} />;
+}
+
 /** The model picker (Hive's `ModelPicker`): "Default" is the assistant's own
- *  model; a coding agent takes the turn over ACP (`input.agent`); any other
- *  is the turn's `params.model`. Remembered per viewer (`useAppState`), so
- *  every conversation uses it. Once a conversation has started, its agent
- *  is shown, locked; one with none offers the models alone. */
-function ModelPicker({ value, onChange, started }: { value: string; onChange: (v: string) => void; started: { agent?: string } | null }) {
+ *  model; a coding agent takes the turn over ACP (`input.agent`), on its own
+ *  default or one of the models it offers (`input.model`); any other is the
+ *  turn's `params.model`. Remembered per viewer (`useAppState`), so every
+ *  conversation uses it. Once a conversation has started on an agent, that
+ *  agent's models alone; one on strut's own agent offers the models alone.
+ *  `onOpen` says when it is open, which is when the agents' models are read. */
+function ModelPicker({
+  value,
+  onChange,
+  started,
+  agentModels,
+  onOpen,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  started: { agent?: string } | null;
+  agentModels: Record<string, AgentModelList | undefined>;
+  onOpen: (open: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
   const models = useModels();
   const agents = useAgents();
-  const items = useMemo(() => modelChoices(models.data, agents.data, !!started), [models.data, agents.data, started]);
-  const current = items.find((i) => i.value === value);
-  // Under Agents and Models when there are agents; as one list when not.
-  const coding = items.filter((i) => pickedAgent(i.value));
-  const groups = coding.length
-    ? [
-        { heading: "Agents", items: coding },
-        { heading: "Models", items: items.filter((i) => !pickedAgent(i.value)) },
-      ]
-    : [{ heading: undefined, items }];
-  if (started?.agent) {
-    const title = agents.data?.agents.find((a) => a.name === started.agent)?.title ?? started.agent;
-    return (
-      <span data-testid="model-chip" data-locked="" title="Set when the conversation starts" className="flex max-w-48 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground">
-        <Lock className="size-3 shrink-0" />
-        <span className="truncate">{title}</span>
-      </span>
-    );
-  }
+  const groups = useMemo(() => modelChoices(models.data, agents.data, agentModels, started), [models.data, agents.data, agentModels, started]);
+  const coding = groups.some((g) => g.items.some((i) => pickedAgent(i.value)));
+  // On a conversation's agent, nothing picked is that agent's Default.
+  const current = value || (started?.agent ? agentPick(started.agent) : "");
+  const show = (o: boolean) => {
+    setOpen(o);
+    onOpen(o);
+  };
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={show}>
       <PopoverTrigger asChild>
         <button
           type="button"
           aria-label="Model"
           title="Model"
           data-testid="model-chip"
-          className="flex min-w-0 max-w-48 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex min-w-0 max-w-56 items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          <span className="truncate">{value ? (current?.name ?? (pickedAgent(value) || value)) : "Default"}</span>
+          <span className="truncate">{pickLabel(current, models.data, agents.data, agentModels)}</span>
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="w-72 p-0">
         <Command>
-          <CommandInput placeholder={coding.length ? "Search" : "Search models"} />
-          <CommandList className="max-h-56">
-            <CommandEmpty>{models.isError ? "The models could not be read." : coding.length ? "Nothing matches." : "No models match."}</CommandEmpty>
-            {groups.map((g) => (
-              <CommandGroup key={g.heading ?? "all"} heading={g.heading}>
-                {g.items.map((item) => (
-                  <CommandItem
-                    key={item.value || "default"}
-                    value={`${item.name} ${item.value}`}
-                    onSelect={() => {
-                      onChange(item.value);
-                      setOpen(false);
-                    }}
-                    className="text-xs"
-                  >
-                    <Check className={cn("size-3.5 shrink-0", value !== item.value && "invisible")} />
-                    <span className="truncate">{item.name}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ))}
+          <CommandInput placeholder={coding ? "Search" : "Search models"} />
+          <CommandList className="max-h-72">
+            <CommandEmpty>{models.isError ? "The models could not be read." : coding ? "Nothing matches." : "No models match."}</CommandEmpty>
+            {groups.map((g) => {
+              const agent = pickedAgent(g.items[0]?.value ?? "");
+              return (
+                <CommandGroup key={g.heading ?? "all"} heading={g.heading}>
+                  {g.items.map((item) => (
+                    <CommandItem
+                      key={item.value || "default"}
+                      value={`${g.heading ?? ""} ${item.name} ${item.value}`}
+                      onSelect={() => {
+                        onChange(item.value);
+                        show(false);
+                      }}
+                      className="text-xs"
+                    >
+                      <Check className={cn("size-3.5 shrink-0", current !== item.value && "invisible")} />
+                      <span className="truncate">{item.name}</span>
+                    </CommandItem>
+                  ))}
+                  {agent && !agentModels[agent] && (
+                    <CommandItem disabled value={`${g.heading ?? ""} loading`} className="text-xs text-muted-foreground">
+                      <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                      <span>Reading its models…</span>
+                    </CommandItem>
+                  )}
+                </CommandGroup>
+              );
+            })}
           </CommandList>
         </Command>
       </PopoverContent>

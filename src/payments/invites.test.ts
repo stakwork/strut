@@ -20,12 +20,12 @@ import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
 
 import { setEnv } from "../test-util/public-door.js";
 import { INVITE_PRICE_SATS, startFakeSphinxDaemon, type FakeSphinxDaemon } from "../../scripts/fake-sphinx-daemon.js";
-import { INVITE_PREVIEW } from "../invite-preview.js";
+import { INVITE_PREVIEW_WORDS } from "../invite-preview.js";
 import inviteStep from "../steps/lib/staff/invite.js";
 import invitesStep from "../steps/lib/staff/invites.js";
 import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
 import { LANGS, LANG_LABELS, langOf } from "@strut/kit/folds";
-import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_LANGS, JOIN_LANG_LABELS, JOIN_PAGE, JOIN_SCRIPT, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_LANGS, JOIN_LANG_LABELS, JOIN_PAGE, JOIN_SCRIPT, joinClaimedPage, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
 import { LightningError } from "./lightning.js";
 import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
@@ -137,8 +137,42 @@ describe("createInvites (§5.8)", () => {
     for (const type of ["pets", "court-work"]) {
       const made = await invites.create({ base: BASE, type });
       assert.equal(made.type, type);
+      assert.deepEqual(made.types, [type]);
       assert.deepEqual(opened(made.link!, BASE), { invite: { code: made.code, app: TASKS_APP, types: [type] }, type });
     }
+  });
+
+  it("an invite for multiple kinds of work: token gives all of them, Tasks opens the dashboard (no single type=), deduplicates, and stays backwards compatible with single/empty types", async () => {
+    const { payer, asked } = invitePayer();
+    const notes = memoryInviteNotes();
+    const invites = createInvites({ ...deps(), payer: async () => payer, notes });
+
+    const multi = await invites.create({ base: BASE, types: ["pets", "court-work", "pets"] });
+    assert.equal(multi.type, undefined, "no single type when several are selected");
+    assert.deepEqual(multi.types, ["pets", "court-work"]);
+    assert.deepEqual(opened(multi.link!, BASE), { invite: { code: multi.code, app: TASKS_APP, types: ["pets", "court-work"] }, type: null });
+
+    const one = await invites.create({ base: BASE, types: ["court-work"] });
+    assert.equal(one.type, "court-work");
+    assert.deepEqual(one.types, ["court-work"]);
+    assert.deepEqual(opened(one.link!, BASE), { invite: { code: one.code, app: TASKS_APP, types: ["court-work"] }, type: "court-work" });
+
+    const empty = await invites.create({ base: BASE, types: [] });
+    assert.equal(empty.type, undefined);
+    assert.equal(empty.types, undefined);
+    assert.deepEqual(opened(empty.link!, BASE), { invite: { code: empty.code, app: TASKS_APP, types: [] }, type: null });
+
+    const listed = (await invites.list({ base: BASE })).invites;
+    assert.deepEqual(listed.find((i) => i.code === multi.code)?.types, ["pets", "court-work"]);
+    assert.equal(listed.find((i) => i.code === multi.code)?.type, undefined);
+    assert.equal(listed.find((i) => i.code === multi.code)?.link, multi.link);
+
+    const beforeBad = asked.length;
+    await assert.rejects(invites.create({ base: BASE, type: "pets", types: ["court-work"] }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, types: [""] }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, types: ["pets", "nope"] }), (err) => refused("bad_request", 400)(err) && /no task type nope/.test(String(err)));
+    await assert.rejects(invites.create({ base: BASE, types: ["pets", "drafts"] }), (err) => refused("not_online", 409)(err) && /drafts is answered in drafts/.test(String(err)));
+    assert.equal(asked.length, beforeBad, "nothing refused reached the wallet");
   });
 
   it("Tasks offline, no such type, the type's app offline — each refused before the wallet is asked", async () => {
@@ -201,6 +235,44 @@ describe("createInvites (§5.8)", () => {
     assert.deepEqual(by["s".repeat(64)], ["used", "secp:si"]);
     assert.deepEqual(by["u".repeat(64)], ["used", undefined], "the daemon's used is left alone");
     assert.deepEqual(by["f".repeat(64)], ["failed", undefined]);
+  });
+
+  it("resolveShort: distinguishes active, claimed (daemon used or takenBy), and expired/cancelled/failed/unknown", async () => {
+    const { payer, made } = invitePayer();
+    const taken: Record<string, string> = {};
+    const invites = createInvites({ ...deps(), payer: async () => payer, takenBy: async (code) => taken[code] });
+    const peelLink = publicAppLinks(BASE, TASKS_APP).peelLink;
+
+    const active = await invites.create({ base: BASE });
+    const usedByDaemon = await invites.create({ base: BASE });
+    const takenExisting = await invites.create({ base: BASE });
+    const cancelled = await invites.create({ base: BASE });
+    const failed = await invites.create({ base: BASE });
+    const old = await invites.create({ base: BASE });
+
+    const shortOf = (v: { shortLink?: string }) => v.shortLink!.split("/").pop()!;
+    // Active while open and unexpired.
+    made.find((i) => i.code === active.code)!.createdAt = new Date().toISOString();
+    const activeExpected = (await invites.list({ base: BASE })).invites.find((i) => i.code === active.code)!.link!;
+    assert.deepEqual(await invites.resolveShort(shortOf(active), BASE), { status: "active", link: activeExpected });
+
+    // Daemon-used invite → claimed.
+    made.find((i) => i.code === usedByDaemon.code)!.status = "used";
+    assert.deepEqual(await invites.resolveShort(shortOf(usedByDaemon), BASE), { status: "claimed", peelLink });
+
+    // Taken by an existing Peel account (via takenBy) → claimed, even if daemon still says ready or cancelled.
+    taken[takenExisting.code] = "secp:existing";
+    assert.deepEqual(await invites.resolveShort(shortOf(takenExisting), BASE), { status: "claimed", peelLink });
+
+    // Cancelled (untaken), failed, expired, unknown, and malformed → expired.
+    await invites.cancel(cancelled.code);
+    assert.deepEqual(await invites.resolveShort(shortOf(cancelled), BASE), { status: "expired" });
+    made.find((i) => i.code === failed.code)!.status = "failed";
+    assert.deepEqual(await invites.resolveShort(shortOf(failed), BASE), { status: "expired" });
+    made.find((i) => i.code === old.code)!.createdAt = new Date(Date.now() - (INVITE_TOKEN_DAYS + 1) * 86_400_000).toISOString();
+    assert.deepEqual(await invites.resolveShort(shortOf(old), BASE), { status: "expired" });
+    assert.deepEqual(await invites.resolveShort("AAAAAAAAAAA", BASE), { status: "expired" });
+    assert.deepEqual(await invites.resolveShort("bad", BASE), { status: "expired" });
   });
 
   it("who made an invite and when its link stops: noted at create, listed; older invites show nothing", async () => {
@@ -399,6 +471,33 @@ describe("worker invites on a server (§5.8)", () => {
     const old = inviteToken(`${GRANT_LINK_PREFIX}0123456789abcdef01`, "court", Date.now() + 86_400_000)!;
     const sam = await worker.me("sam", { app: "court", invite: old });
     assert.deepEqual(sam.types.map((t) => t.name).sort(), ["court-other", "court-work"], "every invite-only type of its app, as then");
+
+    // Multi-type invite via POST /tasks/invites and staff/invite: grants all named invite-only types to the first worker and nobody after.
+    const multiRes = await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: ["court-work", "court-other"] }) });
+    assert.equal(multiRes.status, 200);
+    const multi = (await multiRes.json()) as { code: string; link: string; type?: string; types?: string[] };
+    assert.equal(multi.type, undefined);
+    assert.deepEqual(multi.types, ["court-work", "court-other"]);
+    const listedMulti = ((await (await req("/tasks/invites", { headers: keyed })).json()) as { invites: Array<{ code: string; type?: string; types?: string[] }> }).invites.find((i) => i.code === multi.code);
+    assert.equal(listedMulti?.type, undefined);
+    assert.deepEqual(listedMulti?.types, ["court-work", "court-other"]);
+    const tina = await tasksMe("tina", tokenOf(multi.link));
+    assert.deepEqual(tina.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
+    const uma = await tasksMe("uma", tokenOf(multi.link));
+    assert.deepEqual(uma.types.filter((t) => t.app === "court"), [], "one person per multi-type invite");
+
+    // staff/invite step with types
+    const ctx = staffCtx();
+    const stepMulti = (await inviteStep.run({ types: ["court-work", "court-other"] }, ctx as never)) as { code: string; link: string; type?: string; types?: string[]; qrSvg: string };
+    assert.equal(stepMulti.type, undefined);
+    assert.deepEqual(stepMulti.types, ["court-work", "court-other"]);
+    assert.match(stepMulti.qrSvg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" /);
+    assert.deepEqual(opened(stepMulti.link, "http://strut.test"), { invite: { code: stepMulti.code, app: TASKS_APP, types: ["court-work", "court-other"] }, type: null });
+
+    // Route rejects passing both type and types, or malformed types.
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "court-work", types: ["court-other"] }) })).status, 400);
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: [""] }) })).status, 400);
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: "court-work" }) })).status, 400);
   });
 
   it("POST /tasks/online refuses where there is no Tasks to put online", async () => {
@@ -420,11 +519,14 @@ describe("worker invites on a server (§5.8)", () => {
     const hit = await req(`/public/i/${code}`, { redirect: "manual" });
     assert.equal(hit.status, 200, "no key needed; a page for a chat app's preview, not a bare redirect");
     assert.equal(hit.headers.get("cache-control"), "no-store");
+    // Among others: the compress middleware adds Accept-Encoding to a page it may compress.
+    assert.match(hit.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/);
     assert.equal(hit.headers.get("referrer-policy"), "no-referrer");
     const html = await hit.text();
     const tag = (p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
-    assert.equal(tag("og:title"), INVITE_PREVIEW.title);
-    assert.equal(tag("og:description"), INVITE_PREVIEW.description);
+    assert.match(html, /<html lang="en">/);
+    assert.equal(tag("og:title"), INVITE_PREVIEW_WORDS.en.title);
+    assert.equal(tag("og:description"), INVITE_PREVIEW_WORDS.en.description);
     assert.equal(tag("og:url"), made.shortLink);
     assert.equal(tag("og:image"), "http://strut.test/public/join/peel.png");
     assert.ok(html.includes('<meta name="twitter:card" content="summary">'));
@@ -457,6 +559,109 @@ describe("worker invites on a server (§5.8)", () => {
     const expiredEs = await req(`/public/i/${code}?lang=es`, { redirect: "manual" });
     assert.equal(expiredEs.status, 404);
     assert.equal(await expiredEs.text(), joinExpiredPage(undefined, "es"));
+  });
+
+  it("a claimed short link: /public/i/<code> answers 410 with the localized 'Invite already claimed' page and an Open Peel button (both daemon-used and takenBy)", async () => {
+    const ctx = staffCtx();
+    const peelLink = publicAppLinks("http://strut.test", TASKS_APP).peelLink;
+
+    // 1) Claimed by a new Peel account (daemon marks it used).
+    const used = (await inviteStep.run({ sats: 21 }, ctx as never)) as { code: string; shortLink: string };
+    const usedShort = used.shortLink.split("/").pop()!;
+    const markUsed = await fetch(`${daemon.url}/use-invite/${used.code}`, { method: "POST" });
+    assert.equal(markUsed.status, 200);
+
+    const claimed = await req(`/public/i/${usedShort}`, { redirect: "manual" });
+    assert.equal(claimed.status, 410);
+    assert.equal(claimed.headers.get("content-type"), JOIN_EXPIRED_HEADERS["content-type"]);
+    assert.equal(claimed.headers.get("cache-control"), "no-store");
+    assert.equal(claimed.headers.get("content-security-policy"), JOIN_EXPIRED_HEADERS["content-security-policy"]);
+    const claimedHtml = await claimed.text();
+    assert.equal(claimedHtml, joinClaimedPage(undefined, "en", peelLink));
+    assert.ok(!/<script/i.test(claimedHtml));
+    assert.match(claimedHtml, /<h1>Invite already claimed<\/h1>/);
+    assert.match(claimedHtml, />Open Peel<\/a>/);
+    assert.ok(claimedHtml.includes(`href="${peelLink.replace(/&/g, "&amp;")}"`));
+
+    const claimedEs = await req(`/public/i/${usedShort}?lang=es`, { redirect: "manual" });
+    assert.equal(claimedEs.status, 410);
+    const claimedEsHtml = await claimedEs.text();
+    assert.equal(claimedEsHtml, joinClaimedPage(undefined, "es", peelLink));
+    assert.match(claimedEsHtml, /<h1>Invitación ya reclamada<\/h1>/);
+    assert.match(claimedEsHtml, />Abrir Peel<\/a>/);
+
+    // 2) Claimed by an existing Peel account (Tasks grants invite-only work via takenBy).
+    const existing = (await inviteStep.run({ type: "court-work" }, ctx as never)) as { code: string; link: string; shortLink: string };
+    const existingShort = existing.shortLink.split("/").pop()!;
+    const token = new URLSearchParams(decodeURIComponent(decodeURIComponent(existing.link.slice(existing.link.indexOf("&a=") + 3)).split("&input=")[1]!)).get("invite")!;
+    await strut.tasks.worker.me("zoe", { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: token });
+
+    const claimedExisting = await req(`/public/i/${existingShort}`, { redirect: "manual" });
+    assert.equal(claimedExisting.status, 410);
+    assert.equal(await claimedExisting.text(), joinClaimedPage(undefined, "en", peelLink));
+  });
+
+  it("short-link preview (/public/i/:code) localizes all 5 languages, emits Vary: Accept-Language, forwards explicit ?lang=, and supports optional lang on POST /tasks/invites & staff/invite", async () => {
+    const ctx = staffCtx();
+    const decode = (s: string) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    const metaOf = (html: string, p: string) => new RegExp(`<meta property="${p}" content="([^"]*)">`).exec(html)?.[1];
+
+    // 1. Optional lang on POST /tasks/invites & staff/invite: shortLink carries ?lang=<lang> and qrSvg encodes it.
+    const madeDe = (await inviteStep.run({ sats: 21, label: "DE", lang: "de" }, ctx as never)) as { code: string; link: string; shortLink: string; lang?: string; qrSvg: string };
+    assert.equal(madeDe.lang, "de");
+    assert.match(madeDe.shortLink, /^http:\/\/strut\.test\/public\/i\/[A-Za-z0-9_-]{11}\?lang=de$/);
+    assert.equal(madeDe.qrSvg, (await import("../move/link.js")).qrSvg(madeDe.shortLink), "qrSvg is generated from shortLink with ?lang=");
+    const listed = (await invitesStep.run({}, ctx as never)) as { invites: Array<{ code: string; shortLink?: string; lang?: string }> };
+    const found = listed.invites.find((i) => i.code === madeDe.code);
+    assert.equal(found?.shortLink, madeDe.shortLink);
+    assert.equal(found?.lang, "de");
+
+    // Invalid lang rejected with 400 on POST /tasks/invites.
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ lang: "fr" }) })).status, 400);
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ lang: 123 }) })).status, 400);
+
+    // 2. All 5 languages via ?lang=<lang>: localized title/description/continue, <html lang>, og:url, Vary, and ?lang= forwarded to /public/join?lang=<lang>#…
+    const shortCode = new URL(madeDe.shortLink).pathname.split("/").pop()!;
+    const fullU = new URL(madeDe.link);
+    for (const lang of JOIN_LANGS) {
+      const res = await req(`/public/i/${shortCode}?lang=${lang}`, { redirect: "manual" });
+      assert.equal(res.status, 200, lang);
+      assert.match(res.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/, lang);
+      const html = await res.text();
+      const w = INVITE_PREVIEW_WORDS[lang];
+      assert.match(html, new RegExp(`<html lang="${lang}">`), lang);
+      assert.equal(metaOf(html, "og:title"), w.title, lang);
+      assert.equal(metaOf(html, "og:description"), w.description, lang);
+      assert.equal(metaOf(html, "og:url"), `http://strut.test/public/i/${shortCode}?lang=${lang}`, lang);
+      assert.ok(html.includes(`<a href="`) && html.includes(`>${w.continue}</a>`), lang);
+      const expectedTo = `${fullU.pathname}?lang=${lang}${fullU.hash}`;
+      assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), expectedTo, `${lang} meta-refresh forwards ?lang=`);
+      assert.equal(decode(/<a href="([^"]*)"/.exec(html)![1]!), expectedTo, `${lang} anchor forwards ?lang=`);
+    }
+
+    // 3. Accept-Language & cookie fallback when ?lang= is omitted: localized preview without forcing ?lang= on redirect.
+    for (const [accept, want] of [
+      ["es-MX,es;q=0.9", "es"],
+      ["de-DE,de;q=0.9", "de"],
+      ["zh-CN,zh;q=0.9", "zh-Hans"],
+      ["zh-TW,zh;q=0.9", "zh-Hant"],
+    ] as const) {
+      const res = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { "accept-language": accept } });
+      assert.equal(res.status, 200, accept);
+      assert.match(res.headers.get("vary") ?? "", /(^|,)\s*Accept-Language\s*(,|$)/, accept);
+      const html = await res.text();
+      assert.match(html, new RegExp(`<html lang="${want}">`), accept);
+      assert.equal(metaOf(html, "og:title"), INVITE_PREVIEW_WORDS[want].title, accept);
+      assert.equal(metaOf(html, "og:description"), INVITE_PREVIEW_WORDS[want].description, accept);
+      assert.equal(metaOf(html, "og:url"), `http://strut.test/public/i/${shortCode}`, accept);
+      assert.equal(decode(/http-equiv="refresh" content="0;url=([^"]*)"/.exec(html)![1]!), `${fullU.pathname}${fullU.search}${fullU.hash}`, `${accept} no explicit ?lang=`);
+    }
+    const viaCookie = await req(`/public/i/${shortCode}`, { redirect: "manual", headers: { cookie: "join_lang=zh-Hant", "accept-language": "en-US" } });
+    const cookieHtml = await viaCookie.text();
+    assert.match(cookieHtml, /<html lang="zh-Hant">/);
+    assert.equal(metaOf(cookieHtml, "og:title"), INVITE_PREVIEW_WORDS["zh-Hant"].title);
+
+    await cancelInviteStep.run({ code: madeDe.code }, ctx as never);
   });
 
   it("GET /public/join answers without the key: the static page, its script pinned by hash; the QR library beside it", async () => {
@@ -499,6 +704,7 @@ describe("worker invites on a server (§5.8)", () => {
     }
     // A name, escaped, in Spanish's word order.
     assert.match(joinPage("Acme & <Co>", "es"), /<h1>Acme &amp; &lt;Co&gt; te invita<\/h1>/);
+    assert.match(joinPage("Acme", "de"), /<h1>Acme lädt dich ein<\/h1>/);
     assert.match(joinPage("Acme", "zh-Hans"), /<h1>Acme 邀请你<\/h1>/);
     assert.match(joinPage("Acme", "zh-Hant"), /<h1>Acme 邀請你<\/h1>/);
   });
@@ -506,15 +712,17 @@ describe("worker invites on a server (§5.8)", () => {
   it("joinLang's order: ?lang=, then the join_lang cookie, then Accept-Language, then English", () => {
     assert.deepEqual(JOIN_LANGS, LANGS);
     assert.deepEqual(JOIN_LANG_LABELS, LANG_LABELS);
-    for (const tag of ["en", "es-MX", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
+    for (const tag of ["en", "es-MX", "de", "de-AT", "de-CH", "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "fr"]) {
       assert.equal(joinLang(tag), langOf(tag), tag);
     }
     assert.equal(joinLang("en", "es", "join_lang=es"), "en", "query beats cookie");
     assert.equal(joinLang(undefined, "en-US", "a=b; join_lang=es"), "es", "cookie beats Accept-Language");
+    assert.equal(joinLang(undefined, "en-US", "join_lang=de"), "de", "cookie supports de");
     assert.equal(joinLang(undefined, "en-US", "join_lang=zh-Hant"), "zh-Hant", "cookie supports zh-Hant");
     assert.equal(joinLang(undefined, "es-MX", "join_lang=xx"), "es", "a bad cookie is ignored");
     assert.equal(joinLang(undefined, undefined, "join_lang=constructor"), "en");
     assert.equal(joinLang(undefined, "es-MX,en;q=0.5", null), "es");
+    assert.equal(joinLang(undefined, "de-DE,en;q=0.5", null), "de");
   });
 
   it("GET /public/join honours the join_lang cookie and varies on it", async () => {
@@ -526,7 +734,7 @@ describe("worker invites on a server (§5.8)", () => {
   it("the CSP hash pins the script in every language; the script holds none of the words", () => {
     const hash = createHash("sha256").update(JOIN_SCRIPT).digest("base64");
     assert.ok(JOIN_HEADERS["content-security-policy"]!.includes(`'sha256-${hash}'`));
-    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
+    for (const lang of JOIN_LANGS) {
       const page = joinPage("Acme", lang);
       assert.equal(/<script>([\s\S]*)<\/script>/.exec(page)![1], JOIN_SCRIPT);
       const [, , ...words] = [0, 0, ...JOIN_WORD_VALUES(lang)];
@@ -535,15 +743,17 @@ describe("worker invites on a server (§5.8)", () => {
   });
 
   it("each language's page has the open and qr ids (no again) and the select switcher marking the current one", () => {
-    for (const lang of ["en", "es", "zh-Hans", "zh-Hant"] as const) {
+    for (const lang of JOIN_LANGS) {
       const page = joinPage("Acme", lang);
       for (const id of ["open", "qr", "card", "bad", "lang-select"]) assert.match(page, new RegExp(`id="${id}"`));
       assert.ok(!page.includes('id="again"'), "one button only");
       assert.match(page, new RegExp(`<option value="${lang}" selected>`));
     }
     assert.match(joinPage("Acme", "es"), />Español</);
+    assert.match(joinPage("Acme", "de"), />Deutsch</);
     assert.match(joinPage("Acme", "zh-Hans"), />简体中文</);
     assert.match(joinPage("Acme", "zh-Hant"), />繁體中文</);
+    assert.match(joinExpiredPage("Acme", "de"), /Einladungslink abgelaufen/);
     assert.match(joinExpiredPage("Acme", "zh-Hans"), /邀请链接已过期/);
     assert.match(joinExpiredPage("Acme", "zh-Hant"), /邀請連結已過期/);
   });
@@ -578,14 +788,14 @@ describe("worker invites on a server (§5.8)", () => {
 
 /** Every string value of a language's words, as the page puts them in (the
  *  name-taking one by calling it). */
-const JOIN_WORD_VALUES = (lang: "en" | "es" | "zh-Hans" | "zh-Hant"): string[] => {
+const JOIN_WORD_VALUES = (lang: (typeof JOIN_LANGS)[number]): string[] => {
   const page = joinPage("Zq", lang);
   const heading = /<h1>(.*)<\/h1>/.exec(page)![1]!;
   return [heading.replace("Zq", "").trim(), ...[...page.matchAll(/>([^<>]{4,})</g)].map((m) => m[1]!).filter((t) => !t.includes("{") && !t.includes("var "))];
 };
 
 /** The join page's script in a stand-in browser: what it shows and links. */
-async function runJoin(o: { hash: string; userAgent: string; release?: unknown; noClipboard?: boolean; platform?: string; touch?: number; search?: string; lang?: string; execOk?: boolean; rejectClipboard?: boolean }) {
+async function runJoin(o: { hash: string; userAgent: string; release?: unknown; noClipboard?: boolean; platform?: string; touch?: number; search?: string; lang?: string; cookie?: string; execOk?: boolean; rejectClipboard?: boolean }) {
   const el = (id: string) => ({ id, hidden: true, href: "#", innerHTML: "" });
   const els = Object.fromEntries(["android", "ios", "elsewhere", "bad", "open", "testflight", "open-ios", "qr", "card"].map((id) => [id, el(id)]));
   const copyBtn = { id: "copy", textContent: "Copy invite", onclick: undefined as undefined | (() => void), getAttribute: (n: string) => (n === "data-copied" ? "Copied" : null) };
@@ -602,7 +812,7 @@ async function runJoin(o: { hash: string; userAgent: string; release?: unknown; 
   const drawn: string[] = [];
   const copied: string[] = [];
   const href = `https://s.example/public/join${o.hash}`;
-  const doc: { cookie: string } = { cookie: "" };
+  const doc: { cookie: string } = { cookie: o.cookie ?? "" };
   const replaced: string[] = [];
   runInNewContext(JOIN_SCRIPT, {
     // What /public/join/qrcode.js defines, once the page has loaded it.
@@ -714,6 +924,20 @@ describe("the join page's script (§5.8)", () => {
     const zhApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=zh-Hant");
     const zhIos = await runJoin({ hash, userAgent: IPHONE, lang: "zh-Hant" });
     assert.equal(zhIos.els["open-ios"]!.href, `peel://join?action=i&d=${D}&c=BBBB&a=${zhApp}`);
+    const deApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=de");
+    assert.equal((await runJoin({ hash, userAgent: IPHONE, lang: "de" })).els["open-ios"]!.href, `peel://join?action=i&d=${D}&c=BBBB&a=${deApp}`);
+    // Explicit English (?lang=en or join_lang=en cookie) DOES append lang=en to a= so Peel on a non-English phone keeps English.
+    const enApp = encodeURIComponent("https://s.example/?app=workers&solo=1&public=1&lang=en");
+    const enQuery = `action=i&d=${D}&c=BBBB&a=${enApp}`;
+    const enSearchAndroid = await runJoin({ hash, userAgent: ANDROID, lang: "en", search: "?lang=en" });
+    assert.match(enSearchAndroid.els["open"]!.href, new RegExp(`^intent://\\?${enQuery.replace(/[?.]/g, "\\$&")}#Intent`));
+    enSearchAndroid.copyBtn.onclick!();
+    await new Promise((x) => setImmediate(x));
+    assert.deepEqual(enSearchAndroid.copied, [`sphinx.chat://?${enQuery}`]);
+    const enSearchIos = await runJoin({ hash, userAgent: IPHONE, lang: "en", search: "?lang=en" });
+    assert.equal(enSearchIos.els["open-ios"]!.href, `peel://join?${enQuery}`);
+    const enCookieIos = await runJoin({ hash, userAgent: IPHONE, lang: "en", cookie: "join_lang=en" });
+    assert.equal(enCookieIos.els["open-ios"]!.href, `peel://join?${enQuery}`);
   });
 
   it("the switcher: sets the cookie, then replaces the page with ?lang= (others kept, an old lang replaced) and the same hash; only supported LANGS", async () => {

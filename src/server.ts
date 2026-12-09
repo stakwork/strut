@@ -47,6 +47,9 @@ let strutInstance: Strut | null = null;
  *  graph), and `concepts?: false | { personal?: boolean; claims?: boolean }`,
  *  the Concept pages seeded (`StrutOptions.concepts`), and `assistant?: false
  *  | { title? }`, strut's own assistant app (`StrutOptions.assistant`), and
+ *  `jamieConnect?: false`, Jamie offers no Connect because the host links
+ *  Peel in its own settings (`StrutOptions.jamieConnect`; a key of its own,
+ *  since an older strut takes `"jamie"` only as false), and
  *  `publicRuns?: { principal? }`, who pays for a stranger's run
  *  (`StrutOptions.publicRuns`, plans/paid-runs.md §6), and `tasks?: {
  *  principal? }`, who a step grader of test answers is billed to
@@ -54,7 +57,7 @@ let strutInstance: Strut | null = null;
  *  Nothing when unset.
  *  A file that cannot be read or parsed fails the boot, rather than
  *  seeding the workflows without the host's tools. */
-export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> {
+export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "jamieConnect" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> {
   const file = env["STRUT_HOST_CONFIG"];
   if (!file) return {};
   let raw: unknown;
@@ -63,7 +66,7 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   } catch (err) {
     throw new Error(`STRUT_HOST_CONFIG: could not read ${file}: ${err instanceof Error ? err.message : err}`);
   }
-  const out: Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> = {};
+  const out: Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "jamieConnect" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> = {};
   for (const key of ["job", "orchestrator", "builder"] as const) {
     const delta = (raw as Record<string, unknown> | null)?.[key];
     if (delta === undefined) continue;
@@ -106,6 +109,9 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   const jamie = (raw as Record<string, unknown> | null)?.["jamie"];
   if (jamie !== undefined && jamie !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "jamie" must be false`);
   if (jamie === false) out.jamie = false;
+  const jamieConnect = (raw as Record<string, unknown> | null)?.["jamieConnect"];
+  if (jamieConnect !== undefined && jamieConnect !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "jamieConnect" must be false`);
+  if (jamieConnect === false) out.jamieConnect = false;
   const publicRuns = (raw as Record<string, unknown> | null)?.["publicRuns"];
   if (publicRuns !== undefined) {
     const principal = (publicRuns as { principal?: unknown } | null)?.principal;

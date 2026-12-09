@@ -112,6 +112,18 @@ describe("conversations: the pure parts", () => {
     });
   });
 
+  it("turnDetails: a turn a coding agent took names the model the agent said it ran on, else the agent — never strut's model or effort", () => {
+    const ev = (e: Partial<RunEvent>) => ({ ts: "t", workflow: "orchestrator", runId: "r", ...e }) as RunEvent;
+    const summary = { runId: "r", workflow: "orchestrator", startedAt: "s", finishedAt: "f", durationMs: 5, status: "success", input: {}, stepCounts: {} } as RunSummary;
+    const start = ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { agent: "claude", model: "claude-sonnet-5-5", reasoning: "medium" } });
+    const end = (output: unknown) => ev({ type: "step.end", path: "o/turn", stepType: "agent", output });
+    const sub = ev({ type: "step.end", path: "o/turn/001-x", stepType: "agent", output: { model: { id: "x", name: "Not this" } } });
+    assert.deepEqual(turnDetails(summary, [start, sub, end({ text: "hi", model: { id: "default", name: "Opus 5.5" } })]), { startedAt: "s", finishedAt: "f", durationMs: 5, model: "Opus 5.5" });
+    assert.equal(turnDetails(summary, [start, end(JSON.stringify({ text: "hi", model: { id: "sonnet", name: "Sonnet 5.5" } }))]).model, "Sonnet 5.5", "an output kept as JSON");
+    assert.equal(turnDetails(summary, [start, end({ text: "hi" })]).model, "claude", "an agent that names no model");
+    assert.equal(turnDetails(summary, [start]).model, "claude", "a turn that failed");
+  });
+
   it("withJobs: each turn's jobs, a job seen again moved to the end", () => {
     assert.deepEqual(withJobs(["a", "b"], [[{ job: "c", runId: "1" }], [{ job: "a", runId: "2" }]]), ["b", "c", "a"]);
     assert.deepEqual(withJobs([], []), []);
@@ -142,6 +154,15 @@ describe("conversations: the pure parts", () => {
     asked.length = 0;
     const plain = await listStep.run({}, { services: { conversations }, actor: "root", app: jamie, path: "__run_step__/s" } as never);
     assert.deepEqual([plain, asked], [{ conversations: [], viewer: "root" }, [{ actor: "root", person: true }]], "a member's page: their own, and no `admin`");
+  });
+
+  it("`solo`: the list says when this strut is one person's (STRUT_SOLO, services.solo), and says nothing otherwise", async () => {
+    const conversations = { list: async () => ({ conversations: [] }) };
+    const jamie = { name: "strut/jamie", version: "v1", firstParty: true, admin: true };
+    const list = (services: Record<string, unknown>) =>
+      listStep.run({}, { services: { conversations, ...services }, actor: "root", app: jamie, path: "__run_step__/s" } as never);
+    assert.deepEqual(await list({ solo: true }), { conversations: [], viewer: "root", admin: true, solo: true });
+    assert.deepEqual(await list({}), { conversations: [], viewer: "root", admin: true });
   });
 });
 
@@ -210,6 +231,32 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.equal(await launch("alice/t4", "low"), "low");
     await older("alice/t5", 0.05, { reasoning: "high" });
     assert.equal((await c.launched("alice/t5", { runId: "r-t5", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low" })).reasoning, "high", "no lifetime known: held");
+  });
+
+  it("a turn read between its log's end and its summary is read again: its details come with the summary", async () => {
+    const store = new MemoryRunStore();
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+    });
+    await c.launched("alice/d1", { runId: "r-d1", workflow: "orchestrator", actor: "alice", prompt: "hi" });
+    const ev = (e: Partial<RunEvent>) => ({ ts: "2026-12-08T19:00:00.000Z", workflow: "orchestrator", runId: "r-d1", ...e }) as RunEvent;
+    store.events.set("orchestrator/r-d1", [
+      ev({ type: "run.start", input: { prompt: "hi" } }),
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { agent: "claude" } }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { text: "hello", model: { id: "haiku", name: "Haiku 5.5" } } }),
+      ev({ type: "run.end", output: { text: "hello" } }),
+    ]);
+    const early = (await c.get({ session: "alice/d1" }, { actor: "alice" }))!;
+    assert.equal(early.turns[0]!.status, "success", "ended, as its log says");
+    assert.equal(early.turns[0]!.details, undefined, "no summary yet");
+    await store.finalize("orchestrator", "r-d1", { runId: "r-d1", workflow: "orchestrator", startedAt: "s", finishedAt: "f", durationMs: 7, status: "success", input: {}, output: { text: "hello" } } as RunSummary);
+    assert.equal((await c.get({ session: "alice/d1" }, { actor: "alice" }))!.turns[0]!.details?.model, "Haiku 5.5");
   });
 
   it("a conversation's coding agent is its first turn's, never a later one's", async () => {

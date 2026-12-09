@@ -39,6 +39,7 @@ import { LightningError } from "./lightning.js";
 import { INVITE_CODE, NO_INVITES, type InviteStatus, type Payer, type WalletInvite } from "./payer.js";
 import { INVITE_SATS_MAX } from "./ledger.js";
 import { publicAppLinks } from "../public-routes.js";
+import { JOIN_LANGS, type JoinLang } from "../public-join.js";
 import { inviteToken } from "../auth.js";
 import { TASKS_APP } from "../apps/tasks-seed.js";
 
@@ -63,16 +64,30 @@ export function invitedAppUrl(base: string, code: string, o: { createdAt?: strin
 /** A short link's code: 8 random bytes in base64url (11 characters), so unguessable. */
 const SHORT_CODE = /^[A-Za-z0-9_-]{8,32}$/;
 
-/** What strut keeps of an invite (the daemon keeps the rest): the kind of
+/** What strut keeps of an invite (the daemon keeps the rest): the kind(s) of
  *  work it is for, none for open work alone. */
 export interface InviteNote {
   type?: string;
+  /** The kinds of work it is for (one or more); takes precedence over legacy `type`. */
+  types?: string[];
   /** The admin who made it (an actor); invites made before this have none. */
   by?: string;
   /** A free label staff gave it (a batch name, "Class A"): invites sharing one are listed together. */
   label?: string;
   /** The code of its short link (`<base>/public/i/<short>`), which redirects to the full join link while the invite is open. */
   short?: string;
+  /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
+  lang?: JoinLang;
+}
+
+/** The task types an invite note names: `undefined` when there is no note
+ *  (legacy invite before notes: all invite-only types of the app), `[]` when
+ *  open work alone, or the ordered list of type names. */
+function noteTypes(note: InviteNote | undefined): string[] | undefined {
+  if (!note) return undefined;
+  if (Array.isArray(note.types) && note.types.length > 0) return note.types;
+  if (note.type) return [note.type];
+  return [];
 }
 
 /** The invites' notes, by code. */
@@ -164,16 +179,20 @@ export interface InviteView {
   sats: number;
   status: InviteStatus;
   createdAt?: string;
-  /** The kind of work it opens (and gives, when invite-only); none: open work. */
+  /** The single kind of work it opens when there is one; kept for backwards compatibility. */
   type?: string;
+  /** The kinds of work it is for (and gives, when invite-only); absent when open work alone. */
+  types?: string[];
   /** When its link stops working: createdAt + INVITE_TOKEN_DAYS. */
   expiresAt?: string;
   /** Who made it (an actor), when known. */
   by?: string;
   /** The label staff gave it (a batch name), when it has one. */
   label?: string;
-  /** `<base>/public/i/<code>`: what staff send instead of `link`, which is far too long to send. It redirects to `link`, so it works only while the invite does. */
+  /** `<base>/public/i/<code>` (with `?lang=<lang>` when created with `lang`): what staff send instead of `link`, which is far too long to send. It redirects to `link`, so it works only while the invite does. */
   shortLink?: string;
+  /** The language chosen when creating the invite, if any. */
+  lang?: JoinLang;
   /** The worker who redeemed it, when `status` is `used` because Tasks
    *  granted work by it (an existing Peel account never makes the daemon
    *  say `used`). */
@@ -205,14 +224,20 @@ export interface InvitesDeps {
   takenBy?(code: string): Promise<string | undefined>;
 }
 
+/** What resolving a short invite code (`/public/i/:code`) yields. */
+export type ShortInviteResolution =
+  | { status: "active"; link: string }
+  | { status: "claimed"; peelLink: string }
+  | { status: "expired" };
+
 export interface Invites {
-  /** A new invite, its link opening Tasks on `type` when given. */
-  create(o: { sats?: number; type?: string; label?: string; base: string; by?: string }): Promise<InviteView>;
+  /** A new invite, its link opening Tasks on `type` (when a single type) and granting all invite-only types in `types`/`type`. */
+  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string }): Promise<InviteView>;
   /** Every invite the daemon keeps, newest first. */
   list(o: { base: string }): Promise<InvitesList>;
   cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
-  /** The full join link a short code stands for, only while its invite is still open and its link valid; undefined otherwise. Reads the daemon, so a cancelled or used invite stops at once. */
-  resolveShort(short: string, base: string): Promise<string | undefined>;
+  /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
+  resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
 
 /** A grant link's code begins so: strut's own, live without the daemon.
@@ -245,10 +270,12 @@ function fromWallet(err: unknown): never {
 export function createInvites(deps: InvitesDeps): Invites {
   const notes = deps.notes ?? memoryInviteNotes();
   const view = (inv: WalletInvite, base: string, online: boolean, note: InviteNote | undefined): InviteView => {
+    const types = noteTypes(note);
+    const singleType = types && types.length === 1 ? types[0] : undefined;
     // Tasks offline, no link: one that opened nothing after the sign-up would mislead.
     const link =
       inv.link && online
-        ? joinLink(base, inv.link, invitedAppUrl(base, inv.code, { createdAt: inv.createdAt, type: note?.type, types: note ? (note.type ? [note.type] : []) : undefined }))
+        ? joinLink(base, inv.link, invitedAppUrl(base, inv.code, { createdAt: inv.createdAt, type: singleType, types }))
         : undefined;
     return {
       code: inv.code,
@@ -256,11 +283,15 @@ export function createInvites(deps: InvitesDeps): Invites {
       sats: inv.sats,
       status: inv.status,
       ...(inv.createdAt ? { createdAt: inv.createdAt } : {}),
-      ...(note?.type ? { type: note.type } : {}),
+      ...(singleType ? { type: singleType } : {}),
+      ...(types && types.length > 0 ? { types } : {}),
       ...(Number.isFinite(Date.parse(inv.createdAt ?? "")) ? { expiresAt: new Date(Date.parse(inv.createdAt as string) + INVITE_TOKEN_DAYS * 86_400_000).toISOString() } : {}),
       ...(note?.by ? { by: note.by } : {}),
       ...(note?.label ? { label: note.label } : {}),
-      ...(link && note?.short ? { shortLink: `${base.replace(/\/+$/, "")}/public/i/${note.short}` } : {}),
+      ...(note?.lang ? { lang: note.lang } : {}),
+      ...(link && note?.short
+        ? { shortLink: `${base.replace(/\/+$/, "")}/public/i/${note.short}${note.lang ? `?lang=${encodeURIComponent(note.lang)}` : ""}` }
+        : {}),
     };
   };
   const tasksOnline = async () => (await deps.publicApps()).includes(TASKS_APP);
@@ -275,19 +306,44 @@ export function createInvites(deps: InvitesDeps): Invites {
     async create(o) {
       const sats = o.sats ?? (await deps.inviteSats());
       if (!Number.isSafeInteger(sats) || sats < 1 || sats > INVITE_SATS_MAX) throw new InviteError("bad_request", `sats is a whole number from 1 to ${INVITE_SATS_MAX}`);
+      if (o.lang !== undefined && !(JOIN_LANGS as readonly string[]).includes(o.lang)) {
+        throw new InviteError("bad_request", `lang must be one of ${JOIN_LANGS.join(", ")}`);
+      }
       const apps = await deps.publicApps();
       if (!apps.includes(TASKS_APP)) {
         throw new InviteError("no_worker_app", `the Tasks page (${TASKS_APP}) is not in the public view: put it online first, so the link has somewhere to open`);
       }
-      if (o.type !== undefined) {
-        const app = await deps.typeApp(o.type);
-        if (!app) throw new InviteError("bad_request", `no task type ${o.type}`);
-        if (!apps.includes(app)) throw new InviteError("not_online", `${o.type} is answered in ${app}, which is not in the public view: put it online first`);
+      if (o.type !== undefined && o.types !== undefined) {
+        throw new InviteError("bad_request", "pass type or types, not both");
+      }
+      let requestedTypes: string[] = [];
+      if (o.types !== undefined) {
+        if (!Array.isArray(o.types) || !o.types.every((t) => typeof t === "string" && t.length > 0)) {
+          throw new InviteError("bad_request", "types is a list of task type names");
+        }
+        requestedTypes = [...new Set(o.types)];
+      } else if (o.type !== undefined) {
+        if (typeof o.type !== "string" || !o.type) {
+          throw new InviteError("bad_request", "type is a task type's name");
+        }
+        requestedTypes = [o.type];
+      }
+      for (const t of requestedTypes) {
+        const app = await deps.typeApp(t);
+        if (!app) throw new InviteError("bad_request", `no task type ${t}`);
+        if (!apps.includes(app)) throw new InviteError("not_online", `${t} is answered in ${app}, which is not in the public view: put it online first`);
       }
       // Before anything is paid: the wallet that can.
       const payer = await payerOf();
       const inv = await payer.invite({ sats }).catch(fromWallet);
-      const note: InviteNote = { ...(o.type ? { type: o.type } : {}), ...(o.by ? { by: o.by } : {}), ...(o.label ? { label: o.label } : {}), short: randomBytes(8).toString("base64url") };
+      const note: InviteNote = {
+        ...(requestedTypes.length === 1 ? { type: requestedTypes[0] } : {}),
+        ...(requestedTypes.length > 0 ? { types: requestedTypes } : {}),
+        ...(o.by ? { by: o.by } : {}),
+        ...(o.label ? { label: o.label } : {}),
+        ...(o.lang ? { lang: o.lang } : {}),
+        short: randomBytes(8).toString("base64url"),
+      };
       await notes.set(inv.code, note);
       return view(inv, o.base, true, note);
     },
@@ -332,14 +388,19 @@ export function createInvites(deps: InvitesDeps): Invites {
     },
 
     async resolveShort(short, base) {
-      if (!SHORT_CODE.test(short)) return undefined;
+      if (!SHORT_CODE.test(short)) return { status: "expired" };
       const noted = await notes.all();
       const code = Object.keys(noted).find((k) => noted[k]?.short === short);
-      if (!code) return undefined;
+      if (!code) return { status: "expired" };
       const { invites } = await this.list({ base });
       const inv = invites.find((i) => i.code === code);
-      const open = inv && (inv.status === "ready" || inv.status === "sending");
-      return open && inv.link && (!inv.expiresAt || Date.parse(inv.expiresAt) > Date.now()) ? inv.link : undefined;
+      if (!inv) return { status: "expired" };
+      if (inv.status === "used") return { status: "claimed", peelLink: publicAppLinks(base, TASKS_APP).peelLink };
+      const open = inv.status === "ready" || inv.status === "sending";
+      if (open && inv.link && (!inv.expiresAt || Date.parse(inv.expiresAt) > Date.now())) {
+        return { status: "active", link: inv.link };
+      }
+      return { status: "expired" };
     },
 
     async cancel(code) {

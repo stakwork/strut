@@ -1,7 +1,8 @@
 // ── Which page the UI shows (plans/member-rights.md) ───────────────────────
 // What `App` renders, decided from the address and the session before any
-// of it loads: the store front, one thing alone (`?solo=1`), a MEMBER's
-// list of apps, or the operator's shell. Pure, so the root test run covers
+// of it loads: the store front, one thing alone (`?solo=1`), a person's
+// apps beside a rail (`?apps=1`, and a MEMBER's page), or the operator's
+// shell. Pure, so the root test run covers
 // it (no web/node_modules there).
 import { soloAccount, soloTheme } from "./app-links";
 import { remoteBase } from "./remote-app";
@@ -29,7 +30,10 @@ export type Page =
   /** A `from` this host does not open (./remote-app `remoteBase`): why. */
   | { kind: "refused"; message: string }
   | { kind: "artifact"; artifact: string }
-  | { kind: "member-apps" }
+  /** The apps beside a rail (./components/AppsPage): `app` the one shown
+   *  first, none for the assistant; `member` a member's session, which pins
+   *  nothing. */
+  | { kind: "apps"; app: string | null; input: string | null; member?: boolean; theme?: "light" | "dark"; noAccount?: boolean }
   | { kind: "shell" };
 
 /**
@@ -43,9 +47,11 @@ export type Page =
  *    strut server's public app, alone, with this UI as its host
  *    (./remote-app); a `from` it does not open is a page saying why.
  *  - `?solo=1` beside `?app=` or `?artifact=`: that alone, as before.
+ *  - `?apps=1`: the apps here beside a rail, `?app=` the one shown — what
+ *    the desktop app opens its window on.
  *  - A MEMBER (a host signed them in as one): an app or a file it names
  *    alone, `?solo=1` or not — a member's session opens nothing else — and
- *    otherwise the list of the apps here. Never the shell: every route it
+ *    otherwise the apps beside the rail. Never the shell: every route it
  *    reads is an admin's.
  *  - Anyone else: the shell.
  */
@@ -73,7 +79,8 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
     return { kind: "app", app: remoteApp, input: p.get("input"), visitor: true, from: r.base, ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
   }
   const member = session?.role === "member";
-  if (p.get("solo") === "1" || member) {
+  const rail = p.get("apps") === "1";
+  if (p.get("solo") === "1" || (member && !rail)) {
     const app = p.get("app");
     if (app) {
       const theme = soloTheme(p.get("theme"));
@@ -82,24 +89,28 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
     const artifact = p.get("artifact");
     if (artifact) return { kind: "artifact", artifact };
   }
-  return member ? { kind: "member-apps" } : { kind: "shell" };
+  if (!rail && !member) return { kind: "shell" };
+  const theme = soloTheme(p.get("theme"));
+  return {
+    kind: "apps",
+    app: p.get("app") || null,
+    input: p.get("input"),
+    ...(member ? { member: true } : {}),
+    ...(theme ? { theme } : {}),
+    ...(noAccount ? { noAccount: true } : {}),
+  };
 }
 
-/** strut's own assistant: first on a member's list. */
+/** strut's own assistant: first on the rail. */
 export const ASSISTANT_APP = "strut/jamie";
 /** Apps that are no page: a component library other apps import. */
 const LIBRARIES = new Set(["strut/views"]);
 
-/** A member's apps as their list shows them: no libraries; the assistant
- *  first, then the apps pinned as tabs, then the rest by title. */
-export function memberApps<T extends { name: string; title: string; pinned?: boolean }>(apps: T[]): T[] {
-  const rank = (a: T) => (a.name === ASSISTANT_APP ? 0 : a.pinned ? 1 : 2);
+/** The apps as the rail and its grid show them: no libraries; the
+ *  assistant first, then the rest by title — so a pin moves no card. */
+export function orderApps<T extends { name: string; title: string }>(apps: T[]): T[] {
+  const rank = (a: T) => (a.name === ASSISTANT_APP ? 0 : 1);
   return apps
     .filter((a) => !LIBRARIES.has(a.name))
     .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title) || a.name.localeCompare(b.name));
-}
-
-/** The link that opens an app alone. */
-export function soloAppHref(name: string): string {
-  return `?${new URLSearchParams({ app: name, solo: "1" }).toString()}`;
 }

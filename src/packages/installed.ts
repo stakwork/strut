@@ -28,7 +28,7 @@ import {
 } from "../workspace.js";
 import type { PackageCache } from "./cache.js";
 import type { PackageChange } from "./pushes.js";
-import { MANIFEST_FILE, PACKAGE_DIGEST } from "./format.js";
+import { MANIFEST_FILE, PACKAGE_DIGEST, type DeclaredImage } from "./format.js";
 
 /** The stamp prefix of a package's Concepts (`seedConcepts`' set prefix). */
 export const conceptPrefix = (pkg: string): string => `pkg/${pkg}/`;
@@ -91,8 +91,18 @@ export interface InstalledPackage {
    *  can be configured yet. Each of those two a sorted list, empty when
    *  nothing is missing, and absent when the cache no longer holds the
    *  package's `strut.yaml`. `missing` is absent when strut keeps no secrets
-   *  capability, and for a package that reads none (`secrets` absent). */
-  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[] };
+   *  capability, and for a package that reads none (`secrets` absent).
+   *  `images`: the names of `images` that do not answer on strut's network
+   *  (src/packages/images.ts), present when it declares any. `types`: the
+   *  task types its apps declare (`tasks:`, src/tasks/app-types.ts) that
+   *  are not here or not turned on, present when they declare any — and
+   *  then on a package that reads no secret too. */
+  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[]; images?: string[]; types?: string[] };
+  /** `requires.images`, as its `strut.yaml` declares them
+   *  (plans/package-images.md §1): what a host that can run a container
+   *  offers an admin to add. Read with `missing`, and absent when it
+   *  declares none. */
+  images?: DeclaredImage[];
   /** Which door wrote it: a person's install, or the distro, whose package
    *  only the distro updates or removes (plans/marketplace.md §12). Absent
    *  for a package of Concepts alone, which records no door. */
@@ -197,12 +207,12 @@ export function pathLookup(path: string | undefined): (bin: string) => Promise<b
   };
 }
 
-type ToolsRequired = { binaries: string[]; runtimes: Array<{ name: string }> };
+type ToolsRequired = { binaries: string[]; runtimes: Array<{ name: string }>; images: DeclaredImage[] };
 /** By the `strut.yaml`'s path: a digest's directory never changes. */
 const toolsRead = new Map<string, ToolsRequired>();
 
-/** `requires.binaries` and `requires.runtimes` off the package's
- *  `strut.yaml` in the cache: that file alone, never the tree's hash, read
+/** `requires.binaries`, `requires.runtimes` and `requires.images` off the
+ *  package's `strut.yaml` in the cache: that file alone, never the tree's hash, read
  *  once per digest, as `GET /packages` asks for every package on every
  *  call. Undefined when the cache does not hold it. */
 async function toolsRequired(cache: PackageCache, digest: string): Promise<ToolsRequired | undefined> {
@@ -210,23 +220,39 @@ async function toolsRequired(cache: PackageCache, digest: string): Promise<Tools
   const file = join(cache.dirOf(digest), MANIFEST_FILE);
   const known = toolsRead.get(file);
   if (known) return known;
+  const tools = await readRequired(file);
+  if (tools) toolsRead.set(file, tools);
+  return tools;
+}
+
+/** The same off the file itself, every time. */
+async function readRequired(file: string): Promise<ToolsRequired | undefined> {
   const text = await readText(file);
   if (text === undefined) return undefined;
-  let requires: { binaries?: unknown; runtimes?: unknown } | undefined;
+  let requires: { binaries?: unknown; runtimes?: unknown; images?: unknown } | undefined;
   try {
     requires = (loadYaml(text) as { requires?: typeof requires } | undefined)?.requires;
   } catch {
     return undefined;
   }
-  // What an install checked (format.ts): binaries a list of names, runtimes of { name }.
+  // What an install checked (format.ts): binaries a list of names, runtimes of { name }, images of { name, image, … }.
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
   const isName = (v: unknown): v is string => typeof v === "string";
   const tools = {
     binaries: list(requires?.binaries).filter(isName),
     runtimes: list(requires?.runtimes).map((r) => (r as { name?: unknown } | null)?.name).filter(isName).map((name) => ({ name })),
+    images: list(requires?.images).filter((i): i is DeclaredImage => isName((i as { name?: unknown } | null)?.name) && isName((i as { image?: unknown }).image)),
   };
-  toolsRead.set(file, tools);
   return tools;
+}
+
+/** `requires.images` of the release whose digest this is, off its
+ *  `strut.yaml` in the cache: empty when it declares none or the cache no
+ *  longer holds it. Read apart from `GET /packages`' memo, which keeps
+ *  only what a listing read. */
+export async function imagesOf(cache: PackageCache, digest: string | undefined): Promise<DeclaredImage[]> {
+  if (!digest || !PACKAGE_DIGEST.test(digest)) return [];
+  return (await readRequired(join(cache.dirOf(digest), MANIFEST_FILE)))?.images ?? [];
 }
 
 export interface MissingDeps {
@@ -236,11 +262,19 @@ export interface MissingDeps {
   cache: PackageCache;
   /** PATH as the server's children see it. */
   path: string | undefined;
+  /** Of these images, the names that do not answer (src/packages/images.ts);
+   *  without it, every one. */
+  imagesMissing?: (images: readonly DeclaredImage[]) => Promise<string[]>;
+  /** Of the task types these apps declare, the ones not turned on here
+   *  (src/tasks/app-types.ts); undefined when they declare none. Without
+   *  it, none is reported. */
+  typesMissing?: (apps: readonly string[]) => Promise<string[] | undefined>;
 }
 
 /** Each package with its `missing` (`InstalledPackage.missing`): the
- *  secrets it requires that `get` has no value for, and the binaries and
- *  runtimes it requires that this server lacks. Unchanged without a `get`. */
+ *  secrets it requires that `get` has no value for, the binaries and
+ *  runtimes it requires that this server lacks, and the task types its apps
+ *  declare that are not turned on. Unchanged without a `get`. */
 export async function withMissing(packages: InstalledPackage[], deps: MissingDeps): Promise<InstalledPackage[]> {
   const { get } = deps;
   if (!get) return packages;
@@ -252,16 +286,25 @@ export async function withMissing(packages: InstalledPackage[], deps: MissingDep
   const has = pathLookup(deps.path);
   const out: InstalledPackage[] = [];
   for (const p of packages) {
-    // A package of Concepts alone reads no secret: nothing to report.
+    const apps = p.items.filter((i) => i.kind === "app").map((i) => i.name);
+    const types = apps.length && deps.typesMissing ? await deps.typesMissing(apps) : undefined;
+    // A package of Concepts alone reads no secret: nothing to report but
+    // the task types its apps declare.
     if (!p.secrets) {
-      out.push(p);
+      out.push(types ? { ...p, missing: { secrets: [], types } } : p);
       continue;
     }
     const required = p.secrets.filter((s) => !p.optional?.includes(s));
     const secrets: string[] = [];
     for (const name of required) if (!(await set(name))) secrets.push(name);
     const tools = p.digest ? await toolsRequired(deps.cache, p.digest) : undefined;
-    out.push({ ...p, missing: { secrets, ...(tools ? await lackedTools(tools, has) : {}) } });
+    const images = tools?.images ?? [];
+    const lackedImages = !images.length ? undefined : deps.imagesMissing ? await deps.imagesMissing(images) : images.map((i) => i.name).sort();
+    out.push({
+      ...p,
+      ...(images.length ? { images } : {}),
+      missing: { secrets, ...(tools ? await lackedTools(tools, has) : {}), ...(lackedImages ? { images: lackedImages } : {}), ...(types ? { types } : {}) },
+    });
   }
   return out;
 }

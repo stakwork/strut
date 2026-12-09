@@ -11,6 +11,7 @@ export default defineStep({
     "Each row: id (the session), title, updatedAt, turns, the last turn's status, unread, running, shared, archived, startedBy, and — for one a package started — about (the node's ref_id) and from (the package). `next` pages on (pass it as `before`). " +
     "`viewer` is the actor the list is for: a new conversation of theirs is `<viewer>/<id>`. `admin: true` when strut's own page is shown to an admin, who may ask for `everyone`: " +
     "every conversation on this strut, whoever's, archived or not, `q` matching its title, who started it or its host. " +
+    "`solo: true` when this strut is one person's (STRUT_SOLO): there is nobody to share a conversation with, nor anyone else's to read. " +
     "`about` (a node's ref_id) lists only the chats about that node, archived or not — the ones conversation/start started about it — and may be asked from any page granted this step.",
   input: z.object({
     q: z.string().optional().describe("Every word in the title (with `everyone`: in the title, who started it or its host)."),
@@ -24,9 +25,10 @@ export default defineStep({
   async run({ everyone, ...q }, ctx: StepContext) {
     const { conversations, viewer } = requireConversations(ctx, { type: "conversation/list", everyone: !!everyone, about: !!q.about });
     // Who the list is for: the namespace a page mints a new conversation in
-    // (`<viewer>/…`), which only the server knows; and whether the page may
-    // show its admin everyone's.
+    // (`<viewer>/…`), which only the server knows; whether the page may
+    // show its admin everyone's; and whether this strut is one person's.
     const out = await conversations.list(q, viewer);
-    return { ...out, ...(viewer.actor ? { viewer: viewer.actor } : {}), ...(adminPageCall(ctx) ? { admin: true } : {}) };
+    const solo = (ctx.services as { solo?: boolean } | undefined)?.solo === true;
+    return { ...out, ...(viewer.actor ? { viewer: viewer.actor } : {}), ...(adminPageCall(ctx) ? { admin: true } : {}), ...(solo ? { solo: true } : {}) };
   },
 });

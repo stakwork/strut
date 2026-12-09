@@ -57,7 +57,8 @@ import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES
 import { parseAttachments, type Attachment } from "./ai/attachments.js";
 import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
-import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinClaimedPage, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
+import type { ShortInviteResolution } from "./payments/invites.js";
 import { renamedApp } from "./apps/renamed.js";
 
 export interface PublicRouteDeps {
@@ -98,8 +99,8 @@ export interface PublicRouteDeps {
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
-  /** A worker invite's short link (`GET /public/i/:code`): the full join link it stands for, while its invite is open; undefined otherwise. */
-  inviteLink?: (short: string, base: string) => Promise<string | undefined>;
+  /** A worker invite's short link (`GET /public/i/:code`): active with its full join link, claimed when already used, or expired otherwise. */
+  inviteLink?: (short: string, base: string) => Promise<ShortInviteResolution | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
   serverName?: () => Promise<string | undefined>;
   /** The brand's look (src/brand.ts `brandStylesFor`), for a visitor's page:
@@ -435,16 +436,21 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   // meta refresh, its `#…` kept. Only while the invite is open; never cached.
   app.get("/public/i/:code", async (c) => {
     const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
-    const [link, siteName] = await Promise.all([
+    const rawLang = c.req.query("lang")?.trim();
+    const lang = joinLang(rawLang, c.req.header("accept-language"), c.req.header("cookie"));
+    const [resolved, siteName] = await Promise.all([
       deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined),
       deps.serverName?.().catch(() => undefined),
     ]);
-    if (!link) {
-      const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
-      return c.body(joinExpiredPage(siteName, lang), 404, { ...JOIN_EXPIRED_HEADERS });
+    if (resolved?.status === "active") {
+      const forwardLang = Boolean(rawLang);
+      const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}${forwardLang ? `?lang=${encodeURIComponent(lang)}` : ""}`;
+      return c.body(invitePreviewPage({ link: resolved.link, url, base, siteName, lang, forwardLang }), 200, { ...INVITE_PREVIEW_HEADERS });
     }
-    const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}`;
-    return c.body(invitePreviewPage({ link, url, base, siteName }), 200, { ...INVITE_PREVIEW_HEADERS });
+    if (resolved?.status === "claimed") {
+      return c.body(joinClaimedPage(siteName, lang, resolved.peelLink), 410, { ...JOIN_EXPIRED_HEADERS });
+    }
+    return c.body(joinExpiredPage(siteName, lang), 404, { ...JOIN_EXPIRED_HEADERS });
   });
   app.get(PEEL_ICON_PATH, (c) => c.body(PEEL_ICON, 200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }));
   // The brand's LOOK (src/brand.ts): the style variables strut's host hands
