@@ -27,6 +27,7 @@ import type { FactTrust } from "./fact-score.js";
 import { randomUUID } from "node:crypto";
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows, type Row } from "./bolt.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
 import { EDGE_LIVE, NODE_LIVE } from "./deletion.js";
 import { typeLabelOf } from "./edge-writer.js";
 import { renderVectorField, type Embedder } from "./node-writer.js";
@@ -795,12 +796,17 @@ export function serializeEdge(type: string, props: Record<string, unknown>, sour
   return out;
 }
 
-/** A node a reader shows: live, not muted or blocked, and no record strut
- *  keeps hidden (`HIDDEN_TYPES`: dictation's `Mishearing`, the one a Neo4j
- *  graph holds), as a Ladybug file's reader leaves them out. */
+/** A node or edge not in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+const NOT_SEALED_NEO4J = (alias: string) => `(${alias}.namespace IS NULL OR ${alias}.namespace <> '${SEALED_CLAIMS_NAMESPACE}')`;
+
+/** A node a reader shows: live, not muted or blocked, not in the sealed
+ *  namespace, and no record strut keeps hidden (`HIDDEN_TYPES`: dictation's
+ *  `Mishearing`, the one a Neo4j graph holds), as a Ladybug file's reader
+ *  leaves them out. */
 function visibility(alias: string): string {
   return [
     NODE_LIVE(alias),
+    NOT_SEALED_NEO4J(alias),
     `NOT (${HIDDEN_TYPES.map((t) => `${alias}:\`${t}\``).join(" OR ")})`,
     `(${alias}.is_muted IS NULL OR ${alias}.is_muted <> true)`,
     `(${alias}.status IS NULL OR NOT ${alias}.status IN $blocked_statuses)`,
@@ -970,7 +976,7 @@ export class Neo4jReader implements GraphReader {
    *  more than one (`registerNamespace`). `default` is implicit. */
   async listNamespaces(): Promise<string[]> {
     const rows = await this.bolt.run(`MATCH (n:NameSpace) RETURN n.data AS data ORDER BY elementId(n)`);
-    return [...registeredNames(rows)].filter((ns) => !this.scope?.namespaces || this.scope.namespaces.includes(ns));
+    return [...registeredNames(rows)].filter((ns) => !isSealedNamespace(ns) && (!this.scope?.namespaces || this.scope.namespaces.includes(ns)));
   }
 
   /** Idempotent `POST /namespace`: append the lowercased name to the
@@ -983,6 +989,7 @@ export class Neo4jReader implements GraphReader {
   async registerNamespace(name: string): Promise<{ namespace: string; created: boolean }> {
     const ns = String(name).toLowerCase();
     if (!ns) throw new GraphReadError("INVALID_INPUT", "namespace is required");
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
     return this.bolt.write(async (tx) => {
       const rows = await txRows(
         tx,
@@ -1000,9 +1007,10 @@ export class Neo4jReader implements GraphReader {
   }
 
   /** `NameSpaceHelper.get_request_namespace`: `default` always resolves;
-   *  anything else must be registered. */
+   *  anything else must be registered. `SEALED_CLAIMS_NAMESPACE` is always refused. */
   async resolveNamespace(namespace: string | undefined): Promise<string> {
     const ns = namespace ?? this.bolt.namespace;
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // Lenient on the implicit partition only: agents write "DEFAULT" (jarvis
     // would 400 that); everything else must be registered, exactly as-is.
     if (ns.toLowerCase() === DEFAULT_NAMESPACE) return DEFAULT_NAMESPACE;
@@ -1028,6 +1036,7 @@ export class Neo4jReader implements GraphReader {
    *  Same envelope as `getNode`; null when absent/hidden. `type` is a
    *  resolved schema type. */
   async getNodeByKey(type: string, key: string, namespace?: string): Promise<NodeEnvelope | null> {
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {node_key: $node_key})
        WHERE $type IN labels(n) AND coalesce(n.namespace, $default_ns) = $ns AND ${visibility("n")}${this.sc("n")}
@@ -1046,6 +1055,7 @@ export class Neo4jReader implements GraphReader {
    *  `getNodeByKey`. Same visibility as every read; the backend's namespace
    *  unless one is given. */
   async namesLike(type: string, q: string, limit = 8, namespace?: string): Promise<NameHit[]> {
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const frag = q.trim().toLowerCase();
     if (!frag || !type.trim()) return [];
     const cap = Math.min(50, Math.max(1, Math.floor(Number(limit) || 8)));
@@ -1071,15 +1081,17 @@ export class Neo4jReader implements GraphReader {
    *  both directions as one; the direction is ours, so a reader can tell a
    *  node's parent from its children. */
   async connectionCounts(ref_id: string, namespace?: string): Promise<ConnectionCount[]> {
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     let ns = namespace;
     if (!ns) {
       const r = await this.bolt.run(`MATCH (n:Data_Bank {ref_id: $ref_id}) RETURN n.namespace AS ns LIMIT 1`, { ref_id });
       ns = (r[0]?.["ns"] as string | null | undefined) || DEFAULT_NAMESPACE;
     }
+    if (isSealedNamespace(ns)) return [];
     const visible = await this.visibleDomainLabels();
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
-       WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
+       WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${NOT_SEALED_NEO4J("n")} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")} AND ${NOT_SEALED_NEO4J("m")}
          AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN type(r) AS edge_type, labels(m) AS m_labels, startNode(r) = n AS out, count(*) AS cnt`,
@@ -1103,6 +1115,7 @@ export class Neo4jReader implements GraphReader {
   /** `_batch_edge_type_counts`: `{ref_id: {EDGE_TYPE: count}}`. */
   async edgeCounts(ref_ids: string[], namespace: string, pinNamespace = false, tx?: ManagedTransaction): Promise<Record<string, Record<string, number>>> {
     if (ref_ids.length === 0) return {};
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const visible = await this.visibleDomainLabels(tx);
     const nsCond = pinNamespace
       ? "coalesce(n.namespace, $default_ns) = $namespace AND coalesce(m.namespace, $default_ns) = $namespace"
@@ -1110,7 +1123,7 @@ export class Neo4jReader implements GraphReader {
     const rows = await this.rows(
       tx,
       `MATCH (n:Data_Bank)-[r]-(m)
-       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}
+       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${NOT_SEALED_NEO4J("n")} AND ${NOT_SEALED_NEO4J("m")} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN n.ref_id AS ref_id, type(r) AS edge_type, count(*) AS cnt`,
       { ref_ids, namespace, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1128,8 +1141,9 @@ export class Neo4jReader implements GraphReader {
    * node included in `nodes`, like jarvis.
    */
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
+    if (isSealedNamespace(p.namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // A deleted source shows nothing, though its soft delete may have kept its edges.
-    const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
+    const where = [NODE_LIVE("source"), NOT_SEALED_NEO4J("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
     const params: Record<string, unknown> = { ref_id, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams };
     if (p.node_types?.length) {
       params["imp_node_types"] = (await this.canonicalTypes(p.node_types)).map((n) => n.replace(/[-+/>]/g, ""));
@@ -1190,8 +1204,8 @@ export class Neo4jReader implements GraphReader {
   async edgesAmong(ref_ids: string[], among: string[] = [], limit = EDGES_AMONG_MAX): Promise<{ edges: EdgeLink[]; truncated: boolean }> {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const rows = await this.bolt.run(
-      `MATCH (a:Data_Bank) WHERE a.ref_id IN $ids AND ${NODE_LIVE("a")}${this.sc("a")}
-       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")}${this.sc("b")}
+      `MATCH (a:Data_Bank) WHERE a.ref_id IN $ids AND ${NODE_LIVE("a")} AND ${NOT_SEALED_NEO4J("a")}${this.sc("a")}
+       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")} AND ${NOT_SEALED_NEO4J("b")}${this.sc("b")}
        WITH DISTINCT startNode(r).ref_id AS source, type(r) AS edge_type, endNode(r).ref_id AS target
        RETURN source, edge_type, target LIMIT $cap`,
       { ids: ref_ids, within: [...new Set([...ref_ids, ...among])], cap: int(limit + 1), ...this.scParams },
@@ -1204,8 +1218,8 @@ export class Neo4jReader implements GraphReader {
   async incoming(ref_ids: string[], edge_type: string): Promise<Array<{ target: string; node: NodeEnvelope }>> {
     if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type)) return [];
     const rows = await this.bolt.run(
-      `MATCH (c:Data_Bank) WHERE c.ref_id IN $ids${this.sc("c")}
-       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")}${this.sc("p")}
+      `MATCH (c:Data_Bank) WHERE c.ref_id IN $ids AND ${NOT_SEALED_NEO4J("c")}${this.sc("c")}
+       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")} AND ${NOT_SEALED_NEO4J("p")}${this.sc("p")}
        RETURN c.ref_id AS target, p AS node`,
       { ids: ref_ids, ...this.scParams },
     );

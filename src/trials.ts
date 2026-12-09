@@ -38,13 +38,13 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
-import type { ClaimsAuthoring } from "./claims-authoring.js";
+import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
 import { renderConceptPage } from "./concept-seed.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
-import { CLAIM_EDGES, TESTCASE_TYPE, testCaseId, type EvidenceRow } from "./graph/claims.js";
+import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, testCaseId, type EvidenceRow } from "./graph/claims.js";
 import { conceptVersionOf } from "./graph/concept-version.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import type { Proposal } from "./proposals.js";
@@ -176,9 +176,19 @@ interface Sampled {
 
 export interface TrialsCapability {
   /** A page's checks, their verdicts and its tests; null when there is no such page. */
-  checks(concept: string): Promise<ChecksView | null>;
-  /** A claim on a page, by a person: the standard check judges it. */
-  addCheck(input: { concept: string; text: string; by?: string }): Promise<{ ok: true; id: string; existing?: true } | Fail>;
+  checks(concept: string, opts?: { includeSealed?: boolean }): Promise<ChecksView | null>;
+  /** A claim on a Concept: the standard check judges it unless custom `checks` are passed.
+   *  `sealed: true` stores the Claim, Check(s), and Evidence in `SEALED_CLAIMS_NAMESPACE`
+   *  (refused for AI publishers). */
+  addCheck(input: {
+    concept: string;
+    text: string;
+    by?: string;
+    checks?: CheckSpecInput[];
+    sealed?: boolean;
+    publisher?: string;
+    callerWorkflow?: string;
+  }): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
    *  node, linked; one taken away is unlinked from this claim alone. */
   setCases(input: { claim: string; cases: Case[] }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
@@ -218,6 +228,8 @@ export interface TrialsDeps {
   history?: { touch(t: { cause: string; actor?: string }): void };
   /** Whether a workflow of that name is published here. */
   hasWorkflow(name: string): Promise<boolean>;
+  /** Whether a workflow was authored by AI (`publisher === "ai"` or `source` is agent/builder). */
+  workflowIsAi?(name: string): Promise<boolean>;
   /** Run a workflow to its end, as a trial; `job`: as that job's turn;
    *  `budgetJob`: spending that job's budget. */
   run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string }): Promise<RunResult>;
@@ -301,11 +313,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const fileOf = (id: string) => (/^[A-Za-z0-9_-]{1,80}$/.test(id) ? `${id}.json` : null);
 
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
-  const linkedTo = (claim: string) => reader.testCasesFor(claim);
+  const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> => (await linkedTo(claim)).map(({ id, workflow, input }) => ({ id, workflow, input }));
-  /** Each case written (the same one again is the node it was) and linked to the claim; none unlinked. */
+  /** Each case written (in the default namespace; the same one again is the node it was)
+   *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
-    const row = await reader.getClaim(claim);
+    const row = await reader.getClaim(claim, { includeSealed: true });
     if (!row) throw new Error(`no claim "${claim}"`);
     const have = new Set((await linkedTo(claim)).map((t) => t.id));
     const added = cases.filter((c) => !have.has(testCaseId(c.workflow, c.input)));
@@ -314,11 +327,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       added.map((c) => ({ type: TESTCASE_TYPE, data: { id: testCaseId(c.workflow, c.input), name: labelOf(c), case_workflow: c.workflow, case_input: JSON.stringify(c.input) } })),
       "create",
     );
-    await graph.edges.writeMany(written.map((w) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: w.ref_id, target_ref_id: row.ref_id })));
+    const edgeNs = row.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
+    await graph.edges.writeMany(written.map((w) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: w.ref_id, target_ref_id: row.ref_id, ...edgeNs })));
   };
-  /** The claims a case tests, the one asked for among them. */
+  /** The claims a case tests, the one asked for among them (including sealed claims). */
   const claimsOfCase = async (id: string, claim?: string): Promise<string[]> => {
-    const all = await reader.claimsOfTestCase(id);
+    const all = await reader.claimsOfTestCase(id, { includeSealed: true });
     return claim && !all.includes(claim) ? [...all, claim] : all;
   };
 
@@ -363,20 +377,20 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   /** The Concept a claim is about, or null. */
   const conceptOf = async (claim: string): Promise<string | null> => {
-    const about = (await reader.subjectsOf(claim)).map((s) => s.subject).find((s): s is { kind: "concept"; name: string } => s.kind === "concept");
+    const about = (await reader.subjectsOf(claim, { includeSealed: true })).map((s) => s.subject).find((s): s is { kind: "concept"; name: string } => s.kind === "concept");
     return about?.name ?? null;
   };
 
-  const claimsOn = async (concept: string) => {
-    const listed = await claims.listClaims({ kind: "concept", name: concept });
+  const claimsOn = async (concept: string, opts: { includeSealed?: boolean } = {}) => {
+    const listed = await claims.listClaims({ kind: "concept", name: concept }, opts);
     return "ok" in listed ? listed.claims : [];
   };
 
   /** A claim's verdicts by the version they judged: main's works, and the
    *  works of this page's own tests. */
-  const verdictsOf = async (claim: string, concept: string, branches: ReadonlySet<string>): Promise<Map<string, Sample[]>> => {
+  const verdictsOf = async (claim: string, concept: string, branches: ReadonlySet<string>, opts: { includeSealed?: boolean } = {}): Promise<Map<string, Sample[]>> => {
     const out = new Map<string, Sample[]>();
-    for (const e of await reader.evidenceFor(claim, { kind: "concept", name: concept })) {
+    for (const e of await reader.evidenceFor(claim, { kind: "concept", name: concept }, opts)) {
       const s = sampleOf(e);
       if (!s?.version || (s.branch && !branches.has(s.branch))) continue;
       const { version, branch: _, ...sample } = s;
@@ -450,7 +464,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const runs = ran.get(batch.id) ?? [];
     const judged = new Set<string>();
     for (const claim of new Set(runs.flatMap((r) => r.claims))) {
-      for (const e of await reader.evidenceFor(claim, { kind: "concept", name: batch.concept })) if (e.source?.run_id) judged.add(e.source.run_id);
+      for (const e of await reader.evidenceFor(claim, { kind: "concept", name: batch.concept }, { includeSealed: true })) if (e.source?.run_id) judged.add(e.source.run_id);
     }
     const missing = batch.total - runs.filter((r) => judged.has(r.run)).length;
     if (!missing) return;
@@ -466,16 +480,17 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   };
 
   const cap: TrialsCapability = {
-    async checks(concept) {
+    async checks(concept, opts = {}) {
       const page = await pageOf(concept);
       if (!page) return null;
-      const [list, tests, source] = await Promise.all([claimsOn(concept), testsOf(concept), deps.sources?.fromGit([concept]).then((m) => m.get(concept))]);
+      const sealed = opts.includeSealed ? { includeSealed: true } : {};
+      const [list, tests, source] = await Promise.all([claimsOn(concept, sealed), testsOf(concept), deps.sources?.fromGit([concept]).then((m) => m.get(concept))]);
       const branches = new Set(tests.map((t) => branchOf(t.id)));
       const verdicts = new Map<string, Map<string, Sample[]>>();
       const cases = new Map<string, TestCase[]>();
       await Promise.all(
         list.map(async (c) => {
-          const [v, k] = await Promise.all([verdictsOf(c.id, concept, branches), casesOf(c.id)]);
+          const [v, k] = await Promise.all([verdictsOf(c.id, concept, branches, sealed), casesOf(c.id)]);
           verdicts.set(c.id, v);
           cases.set(c.id, k);
         }),
@@ -523,15 +538,22 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       };
     },
 
-    async addCheck({ concept, text, by }) {
+    async addCheck({ concept, text, by, checks: customChecks, sealed, publisher, callerWorkflow }) {
+      if (callerWorkflow && deps.workflowIsAi && (await deps.workflowIsAi(callerWorkflow))) {
+        return { error: "knowledge/add-check is an admin's: an AI-authored workflow may not add checks here" };
+      }
       const sentence = text?.trim() ?? "";
       if (!sentence) return { error: "text is empty: a check is ONE sentence the page's readers should hold to" };
       // The sentence is written into the check's config, which is a template.
-      if (sentence.includes("{{")) return { error: "a check's text may not contain {{ — write the rule in plain words" };
+      if (!customChecks?.length && sentence.includes("{{")) return { error: "a check's text may not contain {{ — write the rule in plain words" };
       if (!(await pageOf(concept))) return { error: `no Concept named "${concept}"` };
-      const same = (await claimsOn(concept)).find((c) => c.text.trim() === sentence);
+      const same = (await claimsOn(concept, { includeSealed: true })).find((c) => c.text.trim() === sentence && Boolean(c.sealed) === Boolean(sealed));
       if (same) return { ok: true, id: same.id, existing: true };
-      const made = await claims.addClaim({ subjects: [{ kind: "concept", name: concept }], text: sentence, checks: [conceptCheckSpec(sentence)] }, { publisher: by || "person", scoped: false, concepts: true });
+      const specChecks = customChecks?.length ? customChecks : [conceptCheckSpec(sentence)];
+      const made = await claims.addClaim(
+        { subjects: [{ kind: "concept", name: concept }], text: sentence, checks: specChecks, ...(sealed ? { sealed: true } : {}) },
+        { publisher: publisher ?? (by || "person"), scoped: false, concepts: true },
+      );
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
 
@@ -603,7 +625,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const o = orient(rec, page.version);
       if (!o.live) return { error: "neither wording of this test is the page now: test the change again against the page as it is" };
       const change = rec.sides[o.page === 0 ? 1 : 0];
-      const list = await claimsOn(concept);
+      const list = await claimsOn(concept, { includeSealed: true });
       // Every case a check on the page is tested by, once, with every claim it tests.
       const cases = new Map<string, TestCase>();
       for (const c of list) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
@@ -628,7 +650,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (!both) {
         const mine = new Set((await testsOf(concept)).map((t) => branchOf(t.id)));
         for (const c of list) {
-          for (const s of (await verdictsOf(c.id, concept, mine)).get(page.version) ?? []) {
+          for (const s of (await verdictsOf(c.id, concept, mine, { includeSealed: true })).get(page.version) ?? []) {
             if (s.case) have.set(s.case, (have.get(s.case) ?? new Set()).add(s.run));
           }
         }

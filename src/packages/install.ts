@@ -363,24 +363,32 @@ async function installSet(
 
   /** When this release went in: on every version it writes or stamps. */
   const at = new Date().toISOString();
-  const upstreamOf = (m: Member, item: Pick<PackageItem, "kind" | "name">): Upstream => ({
-    ...(m.key ? { key: m.key } : {}),
-    ...(m.commit ? { commit: m.commit } : {}),
-    package: m.info.manifest.package,
-    version: m.info.manifest.version,
-    digest: m.info.digest,
-    source: m.source,
-    secrets: readableSecrets(m.info.manifest),
-    ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
-    ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
-    // What it provides, its forge steps by their full types (format.ts `gitHosts`).
-    ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) } } : {}),
-    // What a group call records onto, its app by its full name (format.ts `calls`).
-    ...(m.info.calls ? { calls: m.info.calls } : {}),
-    // A workflow's run cap (`maxRunCostUsd:`), on its own version.
-    ...(item.kind === "workflow" && m.info.maxRunCostUsd?.[item.name] !== undefined ? { maxRunCostUsd: m.info.maxRunCostUsd[item.name] } : {}),
-    at,
-  });
+  const upstreamOf = (m: Member, item: Pick<PackageItem, "kind" | "name">): Upstream => {
+    const graphTypes = m.info.items
+      .filter((i) => i.kind === "type")
+      .map((i) => i.name)
+      .sort();
+    return {
+      ...(m.key ? { key: m.key } : {}),
+      ...(m.commit ? { commit: m.commit } : {}),
+      package: m.info.manifest.package,
+      version: m.info.manifest.version,
+      digest: m.info.digest,
+      source: m.source,
+      secrets: readableSecrets(m.info.manifest),
+      ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
+      ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
+      // What it provides, its forge steps by their full types (format.ts `gitHosts`).
+      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) } } : {}),
+      // What a group call records onto, its app by its full name (format.ts `calls`).
+      ...(m.info.calls ? { calls: m.info.calls } : {}),
+      // A workflow's run cap (`maxRunCostUsd:`), on its own version.
+      ...(item.kind === "workflow" && m.info.maxRunCostUsd?.[item.name] !== undefined ? { maxRunCostUsd: m.info.maxRunCostUsd[item.name] } : {}),
+      // The package's declared `graph/*.yaml` types (node/add-claim & node/verify fence).
+      ...(graphTypes.length ? { graphTypes } : {}),
+      at,
+    };
+  };
   const publish = { source: opts.door, ...(opts.actor ? { actor: opts.actor } : {}) };
   const reports = new Map(members.map((m) => [m.info.manifest.package, [] as PackageInstallReport["items"]]));
   const wrote: Wrote[] = [];

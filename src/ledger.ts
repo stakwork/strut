@@ -100,12 +100,15 @@ function mergeLastVerify(all: LastVerify[]): LastVerify | undefined {
 export async function buildLedger(
   reader: Pick<ClaimsReader, "statusFor">,
   subjects: readonly SubjectRef[],
-  opts: { result?: Pick<VerifyResult, "checks">; pending?: boolean; branch?: string } = {},
+  opts: { result?: Pick<VerifyResult, "checks">; pending?: boolean; branch?: string; includeSealed?: boolean } = {},
 ): Promise<Ledger> {
   const ledger: Ledger = {};
   const names = new Set<string>();
   for (const subject of subjects) {
-    const rows = await reader.statusFor(subject, opts.branch ? { branch: opts.branch } : {});
+    const rows = await reader.statusFor(subject, {
+      ...(opts.branch ? { branch: opts.branch } : {}),
+      ...(opts.includeSealed ? { includeSealed: true } : {}),
+    });
     if (rows.length === 0) continue;
     let key = subjectName(subject);
     if (names.has(key)) key = `${subject.kind}:${key}`;

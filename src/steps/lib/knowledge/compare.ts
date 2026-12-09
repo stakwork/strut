@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireKnowledge } from "./_shared.js";
+import { requireIncludeSealed, requireKnowledge } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/compare",
@@ -17,9 +17,11 @@ export default defineStep({
     concept: z.string().optional().describe("One Concept, by its exact name."),
     tree: z.string().optional().describe("A tree, by its root's exact name."),
     works: z.number().int().min(1).max(50).optional().describe("The most works listed on each side of a claim (default 10)."),
+    includeSealed: z.boolean().optional().describe("Include sealed Claims (admin app screens or budgeted jobs outside a trial only)."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
+    if (cfg.includeSealed) requireIncludeSealed(ctx, "knowledge/compare");
     const knowledge = requireKnowledge(ctx, "knowledge/compare");
     if (!knowledge.compare) throw new Error("knowledge/compare: this server's Knowledge door has no compare read");
     return knowledge.compare({
@@ -27,6 +29,7 @@ export default defineStep({
       ...(cfg.concept ? { concept: cfg.concept } : {}),
       ...(cfg.tree ? { tree: cfg.tree } : {}),
       ...(cfg.works ? { works: cfg.works } : {}),
+      ...(cfg.includeSealed ? { includeSealed: true } : {}),
     });
   },
 });

@@ -747,32 +747,56 @@ own app draws them).
 
 ### 5.9 A node's claims (`src/journeys/claims.ts`; `plans/workspace-journey-claims.md`)
 
-A NODE a package keeps (a workspace: the `Workspace` node of the package
-that keeps repositories) is a subject too, `{ kind: "node", name:
-"<Type>/<name>" }` — the live node of that graph type with that `name`;
-strut names no such type and never takes one of its own (`StrutApp`,
-`Concept`, `Claim`, …): `GET /claims` answers 400, and `journeys.web`
-refuses it before anything is played. Its claims are the journeys strut played for
-it: a package's step calls `ctx.services.journeys.web({ …, node: { type,
-name } })`, and the folder's journeys are recorded as its claims (one per
-file, its `claim:` the text, its one check external and named by the
-file, policy `manual`, the speaker `yaml`; exact, as an app's), then each
-result as its evidence. The answer is the run (`{ app, target: "web",
-commits?, results }`) with `node`, `claims` (the rows below) and, when
-they were not recorded, `notRecorded`. No door writes one: `GET
-/claims?kind=node&name=Workspace/stadeum` reads them (`ClaimListing`).
+A NODE a package keeps (e.g., `Workspace/stadeum` or `EnvTask/sample-1`) is a
+subject too, `{ kind: "node", name: "<Type>/<name>" }` — the live node of that
+graph type with that `name`; strut names no such type and never takes one of
+its own (`StrutApp`, `Concept`, `Claim`, …): `GET /claims` and `POST /claims`
+answer 400, and `journeys.web` refuses it before anything is played.
 
-A play is evidence ABOUT the node itself, sourced to the run that played
-it (`StrutRun`), with `source.context: { path: "node:<Type>/<name>/<journey>",
-version, commits?, mode, job? }`: `version` is a hash of `commits`, the
-commit each repository was at. The node's active version is the newest
-any of its evidence recorded, so status is `supported` or `refuted` on
-it, `stale` once a later play saw other commits without the claim, or
-`unknown`. A result that never reached the app (step 0) writes nothing.
+Two doors write and verify a node's claims:
+- **Journeys:** a package's step calls `ctx.services.journeys.web({ …, node: {
+  type, name } })`, recording each journey as a claim (external check named by
+  file, `manual`, `yaml`) and each result as Evidence (`recordNodePlay`).
+- **Executable node claims:** `POST /claims` (`subjects: [{ kind: "node",
+  name }]`), `POST /claims/:id/{attach,detach}`, and the `node/add-claim` step
+  dynamically register `Claim —ABOUT→ <Type>` and `Evidence —ABOUT→ <Type>` on
+  first write. `POST /nodes/:type/:name/verify` (gated; supports slashed names,
+  body `{ version, input, claims?, explicit? }`) and the `node/verify` step run
+  the node's executable Checks and record Evidence `ABOUT` the node with
+  `SourceContext.version = version` and `HAS_SOURCE → StrutRun` of the
+  verifying run. Both `node/add-claim` and `node/verify` are fenced per package
+  (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in
+  the calling package's `graph/*.yaml`.
+
+`GET /claims?kind=node&name=<Type>/<name>` reads them (`ClaimListing`; sealed
+claims require admin auth + `?includeSealed=true`, same on `GET /claims`,
+`GET /workflows/:name/evidence`, and `GET /branches/:name/compare`).
+
+A play or verification is evidence ABOUT the node itself, sourced to the run
+that played or verified it (`StrutRun`), with `source.context: { path, version,
+commits?, mode?, job?, checkVersion?, checkRun? }`. The node's active version
+is the newest any of its evidence recorded, so status is `supported` or
+`refuted` on it, `stale` once a later verification saw another version without
+the claim, or `unknown`. A result that never reached the app (step 0) writes
+nothing.
 
 Read by `journeys/claims { type, name }` → `{ node, journeys: rows }`,
 the rows of §5.8. A deliverable `{ kind: "claims", node: "<Type>/<name>" }`
 hands them over (strut's own app draws them).
+
+### 5.10 Sealed claims (`SEALED_CLAIMS_NAMESPACE = "sealed"`)
+
+Pass `sealed: true` on `POST /claims`, `knowledge/add-check` (which also accepts
+optional `checks` for non-`ai` admin/package workflows), or `node/add-claim` to
+store the `Claim`, its `Check`(s), and its `Evidence` (plus their edges) in the
+reserved `"sealed"` namespace (`ai` publishers are refused `sealed: true` and
+sealed `Check` closures; `editClaim` / `addCheck` / `editCheck` inherit the
+parent Claim's namespace; `TestCase` stays in the default namespace). Ordinary
+`graph/*` reads (`graph-search`, `graph-get`, `graph-neighbors`, `find`,
+`resolve`, `query`), `meta/list-claims`, and default `GET /claims` hide
+`"sealed"` and reject explicit `namespace: "sealed"`. Reading sealed Claims
+requires explicit `includeSealed: true` (admin-authenticated HTTP `?includeSealed=true`,
+or authorized `knowledge/{checks,compare,claims}` outside `ctx.trial`).
 
 ## 6. Control a run
 

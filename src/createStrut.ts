@@ -210,7 +210,7 @@ import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWri
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
 import type { ClaimsReader } from "./graph/claims.js";
-import { buildClaimsAuthoring, type ClaimsReconcileOutcome } from "./claims-authoring.js";
+import { buildClaimsAuthoring, nodeClaimsCapability, type ClaimsReconcileOutcome } from "./claims-authoring.js";
 import { createStt, type SttService } from "./audio/stt.js";
 import { createTts, type TtsService } from "./audio/tts.js";
 import { audioRoutes, speakRoutes } from "./audio/routes.js";
@@ -3178,6 +3178,11 @@ export async function createStrut<TServices = unknown>(
   if (claimsGraph && claimsAuthoring && verifier && !(services as Record<string, unknown>)["knowledge"]) {
     (services as Record<string, unknown>)["knowledge"] = createKnowledge({ graph: claimsGraph, claims: claimsAuthoring, verifier, store, ...(branchesCap ? { branches: branchesCap } : {}) });
   }
+  // Claims and verification on package-owned graph nodes (Contract §5):
+  // backs `node/add-claim` and `node/verify`, fenced per package.
+  if (claimsAuthoring && verifier && !(services as Record<string, unknown>)["nodeClaims"]) {
+    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace });
+  }
   // Trials and tests (src/trials.ts, plans/claim-trials.md): a claim's
   // cases run as trials, and two wordings of a page run against the same
   // checks. What the Knowledge app's checks are read and run through.
@@ -3192,6 +3197,13 @@ export async function createStrut<TServices = unknown>(
       ...(conceptSources ? { sources: conceptSources } : {}),
       ...(history ? { history } : {}),
       hasWorkflow: async (name) => !!(await workspace.getWorkflow(name).catch(() => null)),
+      workflowIsAi: async (name) => {
+        const meta = await workspace.getWorkflowMetadata(name).catch(() => null);
+        if (!meta) return true;
+        if (meta.publisher === "ai") return true;
+        const active = meta.versions?.[meta.active];
+        return active?.source === "agent" || active?.source === "builder";
+      },
       run: (workflow, input, o) => run(workflow, input, o),
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {
@@ -4880,7 +4892,7 @@ export async function createStrut<TServices = unknown>(
 
   // The Claims panel's HTTP door (plans/claims.md §2 "UI", §4.2). Before
   // the `/:version` catch-all below: it serves `/workflows/:name/evidence`.
-  claimsRoutes(app, { claims: claimsAuthoring, verifier });
+  claimsRoutes(app, { claims: claimsAuthoring, verifier, isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full" });
 
   app.get("/workflows/:name/:version", async (c) => {
     const { name, version } = c.req.param();
@@ -11353,7 +11365,19 @@ export async function createStrut<TServices = unknown>(
     if (works !== undefined && !(Number.isInteger(Number(works)) && Number(works) >= 1 && Number(works) <= 50)) return c.json({ error: "works is a whole number from 1 to 50" }, 400);
     const concept = c.req.query("concept");
     const tree = c.req.query("tree");
-    const out = await knowledge.compare({ branch: name, ...(concept ? { concept } : {}), ...(tree ? { tree } : {}), ...(works ? { works: Number(works) } : {}) });
+    const rawSealed = c.req.query("includeSealed");
+    const includeSealed = rawSealed === "true" || rawSealed === "1";
+    if (includeSealed) {
+      if (!carriesApiKey(c)) return unauthorized(c);
+      if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: includeSealed requires admin (full) scope" }, 403);
+    }
+    const out = await knowledge.compare({
+      branch: name,
+      ...(concept ? { concept } : {}),
+      ...(tree ? { tree } : {}),
+      ...(works ? { works: Number(works) } : {}),
+      ...(includeSealed ? { includeSealed: true } : {}),
+    });
     return "error" in out ? c.json(out, 400) : c.json(out);
   });
 

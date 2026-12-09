@@ -31,10 +31,15 @@ export const subjectSchema = z
  * that does not apply to the run returns no `supports`, and nothing is
  * recorded.
  */
-export const personSubjectSchema = z.object({
-  kind: z.enum(["step", "workflow", "job", "concept"]),
-  name: z.string(),
-});
+export const personSubjectSchema = z
+  .object({
+    kind: z.enum(["step", "workflow", "job", "concept", "node"]),
+    name: z.string(),
+  })
+  .refine((s) => s.kind !== "node" || nodeOfSubject(s.name) !== null, {
+    message: "a node's name is <Type>/<name>, of a package's type",
+    path: ["name"],
+  });
 
 /**
  * A subject to READ the claims of (`GET /claims`): the kinds above, an
@@ -92,6 +97,10 @@ export const claimSpecSchema = z.object({
     .string()
     .describe("ONE plain sentence about how the subject should BEHAVE — not its mechanism, and never its output schema restated. Describes the desired end state of a process. (e.g. 'The clip's audio contains the requested quote', 'Fetches only the requested caption languages', 'The file was downloaded from youtube', 'This is a valid birthday for this person')."),
   checks: z.array(checkSpecSchema).min(1).describe("At least one check. If code cannot check it, one external check saying what to look at and why."),
+  sealed: z
+    .boolean()
+    .optional()
+    .describe("Store the claim, its checks, and its evidence in the reserved sealed namespace — hidden from ordinary graph/* reads and from AI solvers. Refused for AI publishers."),
 });
 
 export const claimsArgSchema = z

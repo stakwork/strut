@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireTrials } from "./_shared.js";
+import { requireIncludeSealed, requireTrials } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/checks",
@@ -11,9 +11,13 @@ export default defineStep({
     "`tests`: each change tried against the page, newest first — { id, at, page: { version, docs, samples }, change: { version, docs, samples }, live }: two wordings, each with every claim's verdicts on it (`samples`, by claim id); `live` when one of the two is the page now. " +
     "`running`: the samples started and not yet judged — [{ id, test?, claim?, total, done, errors }]; `problem`: what the last run left with no verdict, in a line. `docs` is the page's whole text; `fromGit` says the page's text comes from git and whether a change to it can be written here. " +
     "A string when there is no Concept of that name.",
-  input: z.object({ concept: z.string().describe('The Concept\'s exact name, e.g. "Orchestrator".') }),
+  input: z.object({
+    concept: z.string().describe('The Concept\'s exact name, e.g. "Orchestrator".'),
+    includeSealed: z.boolean().optional().describe("Include sealed Claims (admin app screens or budgeted jobs outside a trial only)."),
+  }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
-    return (await requireTrials(ctx, "knowledge/checks").checks(cfg.concept)) ?? `no Concept named "${cfg.concept}": names are exact`;
+    if (cfg.includeSealed) requireIncludeSealed(ctx, "knowledge/checks");
+    return (await requireTrials(ctx, "knowledge/checks").checks(cfg.concept, cfg.includeSealed ? { includeSealed: true } : {})) ?? `no Concept named "${cfg.concept}": names are exact`;
   },
 });

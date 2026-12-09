@@ -820,8 +820,8 @@ export class NodeWriter {
   /** `softDelete` for the one non-Strut node strut retires: a stale
    *  `planned` Evidence slot (`verify.ts`). Evidence is jarvis's epistemic
    *  domain, so `softDelete`'s `Domain_strut` guard stays; this matches only
-   *  a planned slot in this namespace. */
-  async retirePlannedEvidence(ref_id: string): Promise<boolean> {
-    return (await this.engine.nodeEngine.softDelete(ref_id, this.engine.namespace, { type: EVIDENCE_TYPE, props: { evidence_status: "planned" } })) !== null;
+   *  a planned slot in this namespace (or `opts.namespace` for a sealed claim). */
+  async retirePlannedEvidence(ref_id: string, opts: { namespace?: string } = {}): Promise<boolean> {
+    return (await this.engine.nodeEngine.softDelete(ref_id, opts.namespace ?? this.engine.namespace, { type: EVIDENCE_TYPE, props: { evidence_status: "planned" } })) !== null;
   }
 }

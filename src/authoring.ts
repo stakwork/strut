@@ -1264,12 +1264,24 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       if (!claims || !deps.verifier) return claimsOff;
       const gate = await sealedGate(name, "verify its runs");
       if (gate) return { error: gate };
-      return deps.verifier.verifyRun(name, runId, { explicit: true });
+      const r = await deps.verifier.verifyRun(name, runId, { explicit: true });
+      const visible = r.checks.filter((c) => !c.sealed);
+      if (visible.length === r.checks.length) return r;
+      const hiddenEvidence = r.checks.filter((c) => c.sealed && "ran" in c.lastVerify).length;
+      const hiddenSlots = r.checks.filter((c) => c.sealed && "planned" in c.lastVerify).length;
+      return {
+        ...r,
+        checks: visible,
+        evidence: Math.max(0, r.evidence - hiddenEvidence),
+        slots: Math.max(0, r.slots - hiddenSlots),
+      };
     },
 
     async verifyJob(job, opts = {}) {
       if (!claims || !deps.verifier) return claimsOff;
-      return deps.verifier.verifyJob(job, opts);
+      const r = await deps.verifier.verifyJob(job, opts);
+      const visible = r.checks.filter((c) => !c.sealed);
+      return visible.length === r.checks.length ? r : { ...r, checks: visible };
     },
 
     async addEvidence(input, caller) {
@@ -1287,6 +1299,7 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
         ...(input.slot ? { slot: input.slot } : {}),
         by: harness ? caller!.workflow! : `${AI_PUBLISHER}${caller?.runId ? `:${caller.runId}` : ""}`,
         mode: harness ? "observed" : "asserted",
+        includeSealed: harness,
       });
     },
   };

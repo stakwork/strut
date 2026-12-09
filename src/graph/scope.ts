@@ -30,6 +30,7 @@
  * No runtime imports: the steps and the runner load this beside `graphCtx`.
  */
 import type { GraphBackend } from "./backend.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
 import type { Params, Row } from "./engine.js";
 import { branchedNamespace, isBranchNamespace, type GraphReader, type ReadScope } from "./search.js";
 
@@ -133,7 +134,7 @@ export function narrowed(list: ReaderList | undefined, n: Narrowing = {}): Reade
   if (n.exclude_domains?.length) out.exclude_domains = [...new Set([...(base.exclude_domains ?? []), ...n.exclude_domains.map((d) => d.trim().toLowerCase())])];
   if (n.namespace !== undefined) {
     const ns = n.namespace.trim().toLowerCase();
-    out.namespaces = base.namespaces.includes(ALL_NAMESPACES) || base.namespaces.includes(ns) ? [ns] : [];
+    out.namespaces = !isSealedNamespace(ns) && (base.namespaces.includes(ALL_NAMESPACES) || base.namespaces.includes(ns)) ? [ns] : [];
   }
   return out;
 }
@@ -141,12 +142,13 @@ export function narrowed(list: ReaderList | undefined, n: Narrowing = {}): Reade
 /** A list as the reader applies it: `default` as the backend's own
  *  namespace, `"*"` as no namespace filter. Undefined reads everything. On
  *  a Concept branch (`branch`, its namespace) the Concepts are its: a list
- *  that reads the backend's own namespace reads the branch too. */
+ *  that reads the backend's own namespace reads the branch too.
+ *  `SEALED_CLAIMS_NAMESPACE` is never included in any reader's list. */
 function readScope(list: ReaderList | undefined, own: string, branch?: string): ReadScope | undefined {
   if (!list) return branch ? { concepts: branch } : undefined;
   const all = list.namespaces.includes(ALL_NAMESPACES);
   if (all && !list.exclude_domains?.length && !branch) return undefined;
-  const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)))];
+  const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)).filter((n) => !isSealedNamespace(n)))];
   if (branch && namespaces?.includes(own)) namespaces.push(branch);
   return {
     ...(namespaces ? { namespaces } : {}),
@@ -221,8 +223,10 @@ export function onBranchSide(b: object, type: string, ns: string): boolean {
   return !branch || (type.trim().toLowerCase() === "concept") === (ns === branch);
 }
 
-/** Whether a list reads a namespace (`own`: the backend's, for `default`). */
+/** Whether a list reads a namespace (`own`: the backend's, for `default`).
+ *  `SEALED_CLAIMS_NAMESPACE` is never readable by any reader list. */
 export function readsNamespace(list: ReaderList, ns: string, own: string): boolean {
+  if (isSealedNamespace(ns)) return false;
   return list.namespaces.some((n) => n === ALL_NAMESPACES || (n === "default" ? own : n) === ns);
 }
 
@@ -273,11 +277,34 @@ export class BranchRawQueryRefused extends ScopeRefused {
   }
 }
 
+/** Raw Cypher carries no namespace filter, so it is refused whenever the graph
+ *  holds sealed claims (`SEALED_CLAIMS_NAMESPACE`). */
+export class SealedRawQueryRefused extends ScopeRefused {
+  constructor() {
+    super("raw graph queries are off while this graph holds sealed claims — use the typed reads (graph/graph-search, graph/graph-get, graph/graph-neighbors, graph/find)");
+  }
+}
+
+/** Whether the graph holds any node in `SEALED_CLAIMS_NAMESPACE`. */
+async function holdsSealedNodes(b: object, unscopedQuery?: GraphBackend["query"]): Promise<boolean> {
+  const backend = b as Partial<GraphBackend>;
+  const q = unscopedQuery ?? backend.query?.bind(backend);
+  if (!q || !backend.kind) return false;
+  const cypher =
+    backend.kind === "ladybug"
+      ? `MATCH (n:Node {namespace: $ns}) RETURN n.ref_id AS r LIMIT 1`
+      : `MATCH (n:Data_Bank {namespace: $ns}) RETURN n.ref_id AS r LIMIT 1`;
+  const rows = await q(cypher, { ns: SEALED_CLAIMS_NAMESPACE });
+  return rows.length > 0;
+}
+
 /** Throw `RawQueryRefused` when the backend's list may not run raw queries
- *  (`readQuery` and every view's `query` call it), and on a branch. */
+ *  (`readQuery` and every view's `query` call it), on a branch, or while the
+ *  graph holds sealed claims. */
 export async function assertRawQuery(b: object): Promise<void> {
   const info = infoOf(b);
   if (info?.branch) throw new BranchRawQueryRefused();
+  if (await holdsSealedNodes(b, info?.query)) throw new SealedRawQueryRefused();
   if (!info?.list) return;
   const own = (b as { namespace: string }).namespace;
   if (!(await mayQueryRaw(info.list, info.reader, own))) throw new RawQueryRefused();
@@ -299,6 +326,7 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
     reader: scope ? reader.withScope!(scope) : reader,
     async query(cypher: string, params?: Params): Promise<Row[]> {
       if (branch) throw new BranchRawQueryRefused();
+      if (await holdsSealedNodes(b, query)) throw new SealedRawQueryRefused();
       if (list && !(await mayQueryRaw(list, reader, b.namespace))) throw new RawQueryRefused();
       return query(cypher, params);
     },

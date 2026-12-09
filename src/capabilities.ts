@@ -57,6 +57,8 @@ import type { BranchesCapability } from "./branches.js";
 import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
+import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
+import type { NodeVerifyResult } from "./verify.js";
 
 // ── secrets ────────────────────────────────────────────────────────────────
 
@@ -605,6 +607,39 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 
 // ── standard bag ───────────────────────────────────────────────────────────
 
+/** Authoring and verifying Claims on package-owned graph nodes (`kind: "node"`,
+ *  Contract §5): backing `node/add-claim` and `node/verify`. Fenced per package
+ *  so a package may only author/verify Claims on types declared in its `graph/*.yaml`. */
+export interface NodeClaimsCapability {
+  addClaim(input: {
+    node: string;
+    text: string;
+    checks: CheckSpecInput[];
+    sealed?: boolean;
+    package?: string;
+    callerWorkflow?: string;
+    agentTool?: boolean;
+    actor?: string;
+    app?: string;
+  }): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
+  verify(input: {
+    node: string;
+    version: string;
+    input: Record<string, unknown>;
+    claims?: readonly string[];
+    explicit?: boolean;
+    key?: string;
+    runId?: string;
+    job?: string;
+    budgetJob?: string;
+    principal?: string;
+    package?: string;
+    callerWorkflow?: string;
+    app?: string;
+    includeSealed?: boolean;
+  }): Promise<NodeVerifyResult>;
+}
+
 /** The standard capability shape adapters rely on. Consumers extend this with
  *  their own typed services (graph store, llm client, …). */
 export interface StrutCapabilities {
@@ -780,6 +815,10 @@ export interface StrutCapabilities {
    *  each write recorded with its run. Set by the standard server under
    *  `<dataDir>/nodes`. */
   nodeFiles?: NodeFilesCapability;
+  /** Claims and verification on package-owned graph nodes (Contract §5):
+   *  `node/add-claim` and `node/verify`, fenced to each package's declared
+   *  `graph/*.yaml` types. Set by the standard server wherever claims are on. */
+  nodeClaims?: NodeClaimsCapability;
   /** The box's GIT HOSTS (src/git-hosts.ts): strut's own entry and each
    *  installed package's `provides.git`, with the forge steps each names —
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the

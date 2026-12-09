@@ -179,15 +179,33 @@ index. A change in this area updates this file, not AGENTS.md.
   (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact,
   one external check per journey named by its file, `manual`; the type's
   `Claim —ABOUT→` and `Evidence —ABOUT→` rules registered the first time)
-  and each play by `verifier.recordNodePlay`: strut records only what it
-  measured itself, and no door writes one. The node keeps no version node:
-  evidence is ABOUT the node and the version rides on its source, the run
-  that played it, as a Concept's (`SourceContext.version`, a hash of the
-  `commits` beside it). Strut cannot read the version of what a package
-  runs, so a node's ACTIVE version is the newest any of its evidence
-  recorded (`newestNodeVersion`): a claim reads `stale` once a later play
-  saw other commits without it. `GET /claims?kind=node` and
-  `journeys/claims` read them. docs/apps.md "WEB JOURNEYS" has the rest.
+  and each play by `verifier.recordNodePlay`. Packages and admins can also
+  author and verify executable Claims on `kind: "node"` subjects directly:
+  `POST /claims`, `POST /claims/:id/{attach,detach}`, `POST
+  /nodes/:type/:name/verify`, `verifier.verifyNode`, and the `node/add-claim`
+  and `node/verify` steps (fenced in `src/packages/fence.ts` to graph types
+  declared in the calling package's `graph/*.yaml`, stamped on
+  `upstream.graphTypes`). The node keeps no version node:
+  evidence is ABOUT the node and the version rides on its source, the
+  verifying `StrutRun`, as a Concept's (`SourceContext.version`). Strut
+  cannot read the version of what a package runs, so a node's ACTIVE version
+  is the newest any of its evidence recorded (`newestNodeVersion`): a claim
+  reads `stale` once a later verification saw another version without it.
+  **SEALED CLAIMS** (`SEALED_CLAIMS_NAMESPACE = "sealed"`): `Claim`, `Check`,
+  and `Evidence` nodes authored with `sealed: true` (`claimSpecSchema`, `POST
+  /claims`, `knowledge/add-check`, `node/add-claim`; refused for `ai`
+  publishers, along with sealed `Check` closures) and their edges live in the
+  reserved `"sealed"` namespace — zero schema changes to Jarvis-shared types,
+  while `TestCase` stays in the default namespace so one replay feeds both
+  public and sealed Claims. `editClaim` / `addCheck` / `editCheck` inherit the
+  parent Claim's namespace. Every ordinary `graph/*` read (`scope.ts`, Ladybug
+  & Neo4j readers, `graph/find`, `graph/resolve`, `graph/query` via
+  `SealedRawQueryRefused`), `meta/list-claims`, and unauthenticated or
+  non-`includeSealed` `GET /claims` hide `"sealed"` and reject explicit
+  `namespace: "sealed"`. Reading sealed Claims requires `includeSealed: true`
+  (authenticated admin `GET /claims?includeSealed=true`, verify pass, Trials,
+  and authorized `knowledge/{checks,compare,claims}` outside `ctx.trial`).
+  `GET /claims?kind=node` and `journeys/claims` read node claims. docs/apps.md "WEB JOURNEYS" has the rest.
 
 - **The dream — a tree of Concepts kept in step with what people say**
   (`src/workflows/system/dream/`, `src/knowledge.ts`, the `knowledge/*` and

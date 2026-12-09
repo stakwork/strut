@@ -50,8 +50,9 @@
  * but what the ask said the code may read is then what it can read.
  */
 import type { AnyStepDef, StepContext } from "../core.js";
-import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
+import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type NodeClaimsCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import type { AuthoringCapability } from "../authoring.js";
+import { nodeOfSubject } from "../graph/claims.js";
 import type { JobsCapability } from "../jobs.js";
 import type { PeersCapability } from "../peers.js";
 import type { PlacesCapability } from "../people.js";
@@ -60,7 +61,7 @@ import type { RunsCapability } from "../runs.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "provides">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "provides" | "graphTypes">;
 
 /** The fence of every custom step whose ACTIVE version came from a package,
  *  by type — what `buildRegistry` wraps. */
@@ -68,11 +69,49 @@ export async function workspaceFences(workspace: Pick<WorkspaceStore, "listSteps
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
-      const { package: pkg, secrets, git, provides } = s.upstream;
-      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(provides ? { provides } : {}) };
+      const { package: pkg, secrets, git, provides, graphTypes } = s.upstream;
+      out[s.type] = {
+        package: pkg,
+        secrets: secrets ?? [],
+        ...(git ? { git } : {}),
+        ...(provides ? { provides } : {}),
+        ...(graphTypes?.length ? { graphTypes } : {}),
+      };
     }
   }
   return out;
+}
+
+/** Assert that `node` (`<Type>/<name>`) belongs to a graph type declared in
+ *  `fence.graphTypes` (a package's `graph/*.yaml`). Throws `node_claims_fenced:`
+ *  when the node name is invalid or its type was not declared by the package. */
+export function assertNodeTypeInFence(node: string, caller: string, fence: Pick<Fence, "package" | "graphTypes">): void {
+  const at = nodeOfSubject(node);
+  if (!at) {
+    throw new Error(`node_claims_fenced: a node is named <Type>/<name> of a package's type, not "${node}"`);
+  }
+  const declared = fence.graphTypes ?? [];
+  if (!declared.includes(at.type)) {
+    const list = declared.length ? `declares only ${declared.join(", ")}` : "declares no graph types";
+    throw new Error(`node_claims_fenced: ${caller} came from the package ${fence.package}, which ${list} — it may not author or verify claims on ${at.type}`);
+  }
+}
+
+/** `nodeClaims` as a step from `fence.package` may use it: restricted to graph
+ *  types declared in the package's `graph/*.yaml` (`fence.graphTypes`). */
+export function fencedNodeClaims(cap: NodeClaimsCapability, type: string, fence: Fence): NodeClaimsCapability {
+  return Object.freeze<NodeClaimsCapability>({
+    addClaim(input) {
+      assertNodeTypeInFence(input.node, type, fence);
+      const { callerWorkflow: _wf, app: _app, ...rest } = input;
+      return cap.addClaim({ ...rest, package: fence.package });
+    },
+    verify(input) {
+      assertNodeTypeInFence(input.node, type, fence);
+      const { callerWorkflow: _wf, app: _app, ...rest } = input;
+      return cap.verify({ ...rest, package: fence.package });
+    },
+  });
 }
 
 /** `secrets` as a step from `fence.package` may read it — and manage what
@@ -198,6 +237,8 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     ...heldToItsRun(services, ctx, type, fence),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),
+    // Its node claims are fenced to the graph types its package declares (`graph/*.yaml`).
+    ...(services["nodeClaims"] ? { nodeClaims: fencedNodeClaims(services["nodeClaims"] as NodeClaimsCapability, type, fence) } : {}),
   };
 }
 

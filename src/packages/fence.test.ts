@@ -19,7 +19,8 @@ import { proposeCall, type ProposalsCapability } from "../proposals.js";
 import { MemorySecretStore } from "../secret-store.js";
 import { buildRegistry } from "../steps/registry.js";
 import { ensureEsmScope } from "../workspace.js";
-import { STEP_FUNCTIONS, fenceStep, type Fence } from "./fence.js";
+import { STEP_FUNCTIONS, fenceRefused, fenceStep, fencedNodeClaims, type Fence } from "./fence.js";
+import type { NodeClaimsCapability } from "../capabilities.js";
 
 const PKG = "acme/mail";
 const TYPE = "acme/mail/send";
@@ -118,6 +119,35 @@ describe("a package's step runs every function behind its fence", () => {
     // One it may read is described and proposed as ever.
     await proposeCall(TYPE, fenced, { name: "MAIL_TOKEN" }, undefined, ctx);
     assert.equal((proposed[0] as { title: string }).title, "Send with box-mail");
+  });
+
+  it("fencedNodeClaims allows only graph types declared in the package's graph/*.yaml", async () => {
+    const calls: string[] = [];
+    const raw: NodeClaimsCapability = {
+      async addClaim(input) {
+        calls.push(`add:${input.node}:${input.package ?? ""}`);
+        return { ok: true, id: "c1", checks: ["k1"] };
+      },
+      async verify(input) {
+        calls.push(`verify:${input.node}:${input.package ?? ""}`);
+        return { key: "k", runId: "r", node: input.node, version: input.version, subjects: [], checks: [], evidence: 0, slots: 0, costUsd: 0, claims: [] };
+      },
+    };
+    const wrapped = fencedNodeClaims(raw, "acme/rl-env/helper", { package: "acme/rl-env", secrets: [], graphTypes: ["EnvTask"] });
+    const added = await wrapped.addClaim({ node: "EnvTask/sample-1", text: "ok", checks: [{ description: "check" }] });
+    assert.ok("ok" in added);
+    await wrapped.verify({ node: "EnvTask/sample-1", version: "v1", input: {} });
+    assert.deepEqual(calls, ["add:EnvTask/sample-1:acme/rl-env", "verify:EnvTask/sample-1:acme/rl-env"]);
+
+    for (const bad of ["Workspace/stadeum", "Concept/Firm", "not-a-node"]) {
+      let err: unknown;
+      try {
+        await wrapped.addClaim({ node: bad, text: "x", checks: [{ description: "c" }] });
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(fenceRefused(err), `expected node_claims_fenced for ${bad}, got ${String(err)}`);
+    }
   });
 });
 

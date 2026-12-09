@@ -284,6 +284,10 @@ export interface Upstream {
    *  it may spend, in dollars, unless an admin set a cap of their own
    *  (`workflowRunCap`, src/run-cap.ts). Workflow versions only. */
   maxRunCostUsd?: number;
+  /** The graph node types declared by the package's `graph/<Type>.yaml` files,
+   *  sorted: what `node/add-claim` and `node/verify` fence its steps and
+   *  workflows to (src/packages/fence.ts). Absent when the package declares none. */
+  graphTypes?: string[];
   /** When a package's door wrote this version or, a known one, stamped it
    *  the release's again (ISO; one time for the whole release): what the
    *  installed fold reads to tell which release is here once a fork is

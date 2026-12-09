@@ -298,7 +298,7 @@ export async function runStep(
   let wanted = keep === true;
   if (!wanted && deps.claims) {
     try {
-      wanted = (await deps.claims.claimsFor({ kind: "step", type })).length > 0;
+      wanted = (await deps.claims.claimsFor({ kind: "step", type }, { includeSealed: true })).length > 0;
     } catch (err) {
       // The run's result must not depend on the graph being reachable.
       console.error(`[run-step] could not read claims for ${type} — run not kept:`, err);

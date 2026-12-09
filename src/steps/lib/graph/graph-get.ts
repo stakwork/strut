@@ -5,6 +5,7 @@ import { nodeTitle } from "../../../graph/title.js";
 import { graphCtx, errText, deriveNodeName, edgeCountMap, deletedOut, type GraphBackend } from "./_shared.js";
 import { stepFailed } from "../../../public-call.js";
 import { boundsOf } from "../../../graph/scope.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../../../graph/claims.js";
 import { readConceptVersion } from "../../../graph/concept-version.js";
 
 const CHILD_CAP = 50;
@@ -245,6 +246,9 @@ async function resolve(cfg: Lookup, ctx: unknown): Promise<unknown> {
 
 async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
   try {
+    if (isSealedNamespace(cfg.namespace)) {
+      return stepFailed(`graph/graph-get failed — INVALID_NAMESPACE: namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
+    }
     const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
     let raw;
     if (cfg.owner) {

@@ -66,11 +66,13 @@ import {
   ClaimsReader,
   DEFAULT_FRESHNESS_DAYS,
   EVIDENCE_TYPE,
+  SEALED_CLAIMS_NAMESPACE,
   activeTurnOf,
   evidenceId,
   isExternalCheck,
   newEpistemicId,
   newestFirst,
+  nodeOfSubject,
   subjectName,
   type CheckNotEvaluated,
   type CheckResult,
@@ -95,7 +97,7 @@ import { buildLedger, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
-import { RunLogUnreadableError, checkRunKey, localRuns, stepTypeOfRunKey, type RunStore } from "./store.js";
+import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import { bootEnv } from "./env.js";
 import { executedWorkflowHash } from "./journal.js";
@@ -439,14 +441,16 @@ export interface VerifiedCheck {
   claimId: string;
   checkId: string;
   lastVerify: LastVerify;
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE` (so AI-facing doors can strip it). */
+  sealed?: true;
 }
 
 export interface VerifyResult {
   key: string;
   runId: string;
   /** The whole pass was a no-op, and why. */
-  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "log-unreadable";
-  /** Why, for `log-unreadable`. */
+  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "unknown-node" | "log-unreadable";
+  /** Why, for `log-unreadable` or `unknown-node`. */
   reason?: string;
   /** Subjects the run observed that carry claims. */
   subjects: SubjectRef[];
@@ -459,6 +463,35 @@ export interface VerifyResult {
   /** The Concept branch the observed run (a work: its root) was on: where
    *  its Concepts' status is read (`ledger`). Absent: main. */
   branch?: string;
+}
+
+/** What a check on a package-owned node subject reads (`verifyNode`). */
+export interface NodeCheckSubject extends Record<string, unknown> {
+  node: string;
+  version: string;
+  runId: string;
+}
+
+/** Options to `verifier.verifyNode(node, opts)` (Contract §5). */
+export interface NodeVerifyOptions {
+  version: string;
+  input: Record<string, unknown>;
+  claims?: readonly string[];
+  explicit?: boolean;
+  /** Enclosing verifying run identity (for `HAS_SOURCE -> StrutRun`). */
+  key?: string;
+  runId?: string;
+  job?: string;
+  budgetJob?: string;
+  principal?: string;
+  includeSealed?: boolean;
+}
+
+/** What `verifyNode` returns: the pass over the node subject and its ledger. */
+export interface NodeVerifyResult extends VerifyResult {
+  node: string;
+  version: string;
+  claims: LedgerClaim[];
 }
 
 /** What `verifyJob` returns (plans/job-claims.md §5): the pass over the job
@@ -525,6 +558,8 @@ export interface AddEvidenceInput {
   /** `observed` only for an unstamped harness; everything a model or a
    *  person says is `asserted` (fixed point 3). */
   mode?: EvidenceMode;
+  /** Allow recording evidence against a sealed Claim (person/harness doors only). */
+  includeSealed?: boolean;
 }
 
 export interface VerifierDeps extends ClaimsReaderDeps {
@@ -758,11 +793,11 @@ export function createVerifier(deps: VerifierDeps) {
 
   const claimsOf = async (pass: Pass, s: SubjectRef) => {
     const k = subjectKey(s);
-    if (!pass.claims.has(k)) pass.claims.set(k, await reader.claimsFor(s));
+    if (!pass.claims.has(k)) pass.claims.set(k, await reader.claimsFor(s, { includeSealed: true }));
     return pass.claims.get(k)!;
   };
   const checksOf = async (pass: Pass, claimId: string) => {
-    if (!pass.checks.has(claimId)) pass.checks.set(claimId, await reader.checksFor(claimId));
+    if (!pass.checks.has(claimId)) pass.checks.set(claimId, await reader.checksFor(claimId, { includeSealed: true }));
     return pass.checks.get(claimId)!;
   };
   /** What a pass reads of a claim's evidence about a subject: every open
@@ -776,7 +811,7 @@ export function createVerifier(deps: VerifierDeps) {
     if (!pass.evidence.has(k)) {
       const checks = (await checksOf(pass, claimId)).map((c) => c.id);
       const side = s.kind === "concept" ? (pass.scope ??= await reader.scopeOf(pass.result.branch)) : undefined;
-      pass.evidence.set(k, await reader.statusEvidence(claimId, s, { checks, activeVersion: null, ...(side ? { side } : {}) }));
+      pass.evidence.set(k, await reader.statusEvidence(claimId, s, { checks, activeVersion: null, ...(side ? { side } : {}), includeSealed: true }));
     }
     return pass.evidence.get(k)!;
   };
@@ -791,7 +826,7 @@ export function createVerifier(deps: VerifierDeps) {
     const today = utcDay(Date.now());
     let total = 0;
     for (const claim of await claimsOf(pass, s)) {
-      for (const check of await reader.checksFor(claim.id, { includeRetired: true })) {
+      for (const check of await reader.checksFor(claim.id, { includeRetired: true, includeSealed: true })) {
         if (check.step_type) total += spentOn((await withSpend(check.id, () => tallyOf(check.id)))[k], today);
       }
     }
@@ -821,16 +856,23 @@ export function createVerifier(deps: VerifierDeps) {
   }): Promise<"written" | "unknown-version"> {
     const versionRef = await reader.versionRefId(input.version);
     if (!versionRef) return "unknown-version";
-    const node = await graph.nodes.write({ type: EVIDENCE_TYPE, data: { id: input.id, name: boundedName(input.claim.claim_text), ...input.node } }, "create");
+    const sealed = input.claim.sealed === true;
+    const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
+    const node = await graph.nodes.write(
+      { type: EVIDENCE_TYPE, data: { id: input.id, name: boundedName(input.claim.claim_text), ...input.node } },
+      "create",
+      sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined,
+    );
     const loc = input.locator ?? {};
     const context: SourceContext = { ...input.context, ...(typeof loc.path === "string" ? { file: loc.path } : {}) };
     const edges: EdgeInput[] = [
-      { edge: CLAIM_EDGES.ABOUT, source_ref_id: node.ref_id, target_ref_id: versionRef },
-      ...(input.check ? [{ edge: CLAIM_EDGES.PRODUCED_BY, source_ref_id: node.ref_id, target_ref_id: input.check.ref_id }] : []),
+      { edge: CLAIM_EDGES.ABOUT, source_ref_id: node.ref_id, target_ref_id: versionRef, ...edgeNs },
+      ...(input.check ? [{ edge: CLAIM_EDGES.PRODUCED_BY, source_ref_id: node.ref_id, target_ref_id: input.check.ref_id, ...edgeNs }] : []),
       {
         edge: CLAIM_EDGES.HAS_SOURCE,
         source_ref_id: node.ref_id,
         target_ref_id: input.sourceRef,
+        ...edgeNs,
         properties: {
           context: JSON.stringify(context),
           ...(typeof loc.start_time === "number" ? { start_time: loc.start_time } : {}),
@@ -839,10 +881,10 @@ export function createVerifier(deps: VerifierDeps) {
         },
       },
       // Last: this is the edge that makes the evidence count.
-      { edge: CLAIM_EDGES.EVIDENCED_BY, source_ref_id: input.claim.ref_id, target_ref_id: node.ref_id, ...(input.strength !== undefined ? { properties: { strength: input.strength } } : {}) },
+      { edge: CLAIM_EDGES.EVIDENCED_BY, source_ref_id: input.claim.ref_id, target_ref_id: node.ref_id, ...edgeNs, ...(input.strength !== undefined ? { properties: { strength: input.strength } } : {}) },
     ];
     await graph.edges.writeMany(edges);
-    if (input.version.kind === "job") {
+    if (input.version.kind === "job" && !sealed) {
       const planned = input.node["evidence_status"] === "planned";
       // Keyed by the evidence's own id: two checks of one claim are two things.
       deps.jobs?.notify?.(input.version.name, {
@@ -864,7 +906,7 @@ export function createVerifier(deps: VerifierDeps) {
     pass: Pass,
     check: CheckRow,
     subject: SubjectRef,
-    input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject,
+    input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject | NodeCheckSubject,
   ): Promise<{ skipped: SkipReason; reason?: string } | { mapped: MappedCheck; mode: EvidenceMode; checkVersion: string; model?: string; checkRun?: string }> {
     let config: Record<string, unknown>;
     try {
@@ -962,7 +1004,7 @@ export function createVerifier(deps: VerifierDeps) {
     // A slot about an older run is a question whose answer would be born
     // stale: retire it (the node holds no observation) — one open slot per check.
     for (const old of mine.filter((e) => e.evidence_status === "planned" && e.id !== id)) {
-      await graph.nodes.retirePlannedEvidence(old.ref_id);
+      await graph.nodes.retirePlannedEvidence(old.ref_id, claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
     }
     pass.result.slots++;
     return { planned: id };
@@ -977,9 +1019,9 @@ export function createVerifier(deps: VerifierDeps) {
     // explicit verify of the same turn APPENDS — n counts this check's
     // evidence on the turn — so a pod that answered a 500 mid-restart and is
     // up now can be measured again, and `newestFirst` picks the new one.
-    const path = job ? `${o.path}#${explicit ? await reader.evidenceCount(claim.id, o.subject, { check: check.id, version: o.version }) : 0}` : o.path;
+    const path = job ? `${o.path}#${explicit ? await reader.evidenceCount(claim.id, o.subject, { check: check.id, version: o.version, includeSealed: true }) : 0}` : o.path;
     const id = evidenceId(check.id, pass.runId, path);
-    const existing = await reader.evidenceStatus(claim.id, o.subject, id);
+    const existing = await reader.evidenceStatus(claim.id, o.subject, id, { includeSealed: true });
     if (existing !== null) return existing === "planned" ? { planned: id } : { ran: true };
     // What this check measured on this side: the policy reads its newest, a slot retires its open ones.
     const seen = (await evidenceOf(pass, claim.id, o.subject)).filter((e) => e.check_id === check.id);
@@ -1081,7 +1123,7 @@ export function createVerifier(deps: VerifierDeps) {
           // One broken check must not cost the others their evidence.
           lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
         }
-        pass.result.checks.push({ subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify });
+        pass.result.checks.push({ subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
       }
     }
   }
@@ -1130,7 +1172,7 @@ export function createVerifier(deps: VerifierDeps) {
    *  or check run. No claim on any Concept: nothing is read. */
   async function workPasses(key: string, runId: string, explicit: boolean): Promise<VerifyResult[]> {
     if (key.includes(":")) return [];
-    if (!(await reader.claimedSubjects("concept")).length) return [];
+    if (!(await reader.claimedSubjects("concept", { includeSealed: true })).length) return [];
     const ended: RunRef = { workflow: key, runId };
     const roots = await rootsOf(runsFor(explicit), ended);
     if (!roots) return [];
@@ -1184,7 +1226,7 @@ export function createVerifier(deps: VerifierDeps) {
     const runs = runsFor(explicit);
     const state = await workDone({ store: runs, dataDir: dataDir(), ...(deps.isLive ? { isLive: deps.isLive } : {}) }, members, ended);
     if (!state.done) return null;
-    const claimed = new Set(await reader.claimedSubjects("concept"));
+    const claimed = new Set(await reader.claimedSubjects("concept", { includeSealed: true }));
     const pass = newPass(root.workflow, root.runId, explicit);
     const folded: WorkMember[] = [];
     const reads = new Map<string, Array<{ ref?: string; version: string }>>();
@@ -1473,9 +1515,159 @@ export function createVerifier(deps: VerifierDeps) {
     return { ...pass.result, node, claims: (await buildLedger(reader, [subject], { result: pass.result }))[node] ?? [] };
   }
 
+  /**
+   * Verify a package-owned NODE now (Contract §5): run every executable check
+   * on the node's active claims (optionally narrowed by `opts.claims`),
+   * passing `{ ...opts.input, node, version, runId }` as the check's input.
+   * Evidence is written `ABOUT` the node with `SourceContext.version = version`
+   * and `HAS_SOURCE → StrutRun` of the verifying run, matching `recordNodePlay`'s
+   * exact graph shape. Returns the pass result and the node's ledger.
+   */
+  function verifyNode(node: string, opts: NodeVerifyOptions): Promise<NodeVerifyResult> {
+    const pass = nodePass(node, opts).finally(() => inflightApps.delete(pass));
+    inflightApps.add(pass);
+    return pass;
+  }
+
+  /** The `StrutRun` node a `verifyNode` pass sources its Evidence to: projects
+   *  the enclosing workflow run if it is in the run store, otherwise records a
+   *  minimal `StrutRun` node for this verify pass (`POST /nodes/.../verify` or
+   *  standalone step run) so `HAS_SOURCE -> StrutRun` always matches `recordNodePlay`. */
+  async function ensureNodeVerifyRunRef(pass: Pass): Promise<string | null> {
+    if (pass.runRef !== undefined) return pass.runRef;
+    const projected = await runRef(graph, store, pass.key, pass.runId).catch(() => null);
+    if (projected) {
+      pass.runRef = projected;
+      return projected;
+    }
+    const written = await graph.nodes.write(
+      {
+        type: "StrutRun",
+        data: {
+          run_id: pass.runId,
+          workflow_name: pass.key,
+          run_status: "success",
+          started_at: new Date().toISOString(),
+          ...(pass.job ? { job: pass.job } : {}),
+        },
+      },
+      "create",
+    );
+    pass.runRef = written.ref_id;
+    return written.ref_id;
+  }
+
+  async function nodePass(node: string, opts: NodeVerifyOptions): Promise<NodeVerifyResult> {
+    if (!nodeOfSubject(node)) {
+      throw new Error(`a node is named <Type>/<name> of a package's type, not "${node}"`);
+    }
+    const subject: SubjectRef = { kind: "node", name: node };
+    const key = opts.key || `node:${node}`;
+    const runId = opts.runId || generateRunId();
+    const explicit = opts.explicit ?? true;
+    const pass = newPass(key, runId, explicit);
+    pass.job = opts.job;
+    pass.budgetJob = opts.budgetJob ?? opts.job;
+    pass.principal = opts.principal;
+
+    const done = async (skipped?: VerifyResult["skipped"], reason?: string): Promise<NodeVerifyResult> => ({
+      ...pass.result,
+      ...(skipped ? { skipped } : {}),
+      ...(reason ? { reason } : {}),
+      node,
+      version: opts.version,
+      claims: (await buildLedger(reader, [subject], { result: pass.result, ...(opts.includeSealed ? { includeSealed: true } : {}) }))[node] ?? [],
+    });
+
+    if (!(await reader.subjectRefId(subject))) return done("unknown-node", `${node} is not in the graph`);
+    const claims = (await claimsOf(pass, subject)).filter((c) => !opts.claims || opts.claims.includes(c.id));
+    if (!claims.length) return done();
+
+    const checkInput: NodeCheckSubject = { ...opts.input, node, version: opts.version, runId };
+    const basePath = `node:${node}`;
+
+    for (const claim of claims) {
+      for (const check of await checksOf(pass, claim.id)) {
+        if ((check.run_when ?? "run") !== "run") continue;
+        if (!pass.result.subjects.length) pass.result.subjects.push(subject);
+        let lastVerify: LastVerify;
+        let path = basePath;
+        try {
+          if (isExternalCheck(check)) {
+            lastVerify = { skipped: "cannot-launch", reason: "external checks are answered by a person or recorded by a play" };
+          } else {
+            const seen = (await evidenceOf(pass, claim.id, subject)).filter((e) => e.check_id === check.id);
+            let config: Record<string, unknown> = {};
+            try {
+              config = check.step_config ? (JSON.parse(check.step_config) as Record<string, unknown>) : {};
+            } catch {
+              config = {};
+            }
+            pass.activeStepHashes ??= await workspace.getActiveStepHashes().catch(() => ({}));
+            const checkVersion = await resolveCheckVersion(check, config, pass.activeStepHashes);
+            const count = await reader.evidenceCount(claim.id, subject, { check: check.id, version: opts.version, includeSealed: true });
+            path = `${basePath}#${count}`;
+            const fires = policyFires({
+              check,
+              evidence: seen.filter((e) => e.evidence_status === "collected"),
+              version: opts.version,
+              checkVersion,
+              runId,
+              path,
+              explicit,
+              now: Date.now(),
+            });
+            if (!fires) {
+              lastVerify = { skipped: "policy" };
+            } else {
+              const ran = await runCheck(pass, check, subject, checkInput);
+              if ("skipped" in ran) lastVerify = ran;
+              else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
+              else {
+                const sourceRef = await ensureNodeVerifyRunRef(pass);
+                if (!sourceRef) lastVerify = { skipped: "cannot-launch", reason: "the verifying run could not be projected" };
+                else {
+                  const written = await writeEvidence({
+                    id: evidenceId(check.id, runId, path),
+                    claim,
+                    check,
+                    version: { kind: "node", name: node, content_hash: opts.version },
+                    sourceRef,
+                    node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
+                    strength: ran.mapped.supports ? 1 : -1,
+                    context: {
+                      path,
+                      version: opts.version,
+                      checkVersion: ran.checkVersion,
+                      ...(opts.job ? { job: opts.job } : {}),
+                      ...(ran.model ? { model: ran.model } : {}),
+                      ...(ran.checkRun ? { checkRun: ran.checkRun } : {}),
+                    },
+                    locator: ran.mapped.locator,
+                  });
+                  if (written === "written") {
+                    pass.result.evidence++;
+                    wrote(pass, claim.id, subject);
+                    lastVerify = { ran: true };
+                  } else {
+                    lastVerify = { skipped: "unknown-version", reason: `${node} is not in the graph` };
+                  }
+                }
+              }
+            }
+          }
+        } catch (err) {
+          lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
+        }
+        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
+      }
+    }
+    return done();
+  }
+
   /** A node's ledger alone: its claims (its journeys) and their status. */
-  async function nodeLedger(node: string): Promise<LedgerClaim[]> {
-    return (await buildLedger(reader, [{ kind: "node", name: node }]))[node] ?? [];
+  async function nodeLedger(node: string, opts: { includeSealed?: boolean } = {}): Promise<LedgerClaim[]> {
+    return (await buildLedger(reader, [{ kind: "node", name: node }], opts))[node] ?? [];
   }
 
   /** An app's ledger alone: its claims (its journeys) and their status on
@@ -1536,7 +1728,7 @@ export function createVerifier(deps: VerifierDeps) {
         const id = evidenceId(check.id, pass.runId, "publish");
         let lastVerify: LastVerify;
         try {
-          if ((await reader.evidenceStatus(claim.id, subject, id)) !== null) lastVerify = { ran: true };
+          if ((await reader.evidenceStatus(claim.id, subject, id, { includeSealed: true })) !== null) lastVerify = { ran: true };
           else if (!versionRef) lastVerify = { skipped: "unknown-version" };
           else {
             input ??= subject.kind === "step"
@@ -1564,7 +1756,7 @@ export function createVerifier(deps: VerifierDeps) {
         } catch (err) {
           lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
         }
-        pass.result.checks.push({ subject, path: "publish", claimId: claim.id, checkId: check.id, lastVerify });
+        pass.result.checks.push({ subject, path: "publish", claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
       }
     }
     return pass.result;
@@ -1580,7 +1772,8 @@ export function createVerifier(deps: VerifierDeps) {
   async function addEvidence(input: AddEvidenceInput): Promise<{ ok: true; evidence: string; filled: boolean; subject: SubjectRef } | { error: string }> {
     const content = input.content?.trim();
     if (!content) return { error: "content is empty — say WHAT you observed, and with which tool" };
-    const claim = await reader.getClaim(input.claim);
+    const includeSealed = input.includeSealed === true;
+    const claim = await reader.getClaim(input.claim, { includeSealed });
     if (!claim) return { error: `claim "${input.claim}" not found` };
     if (claim.belief_valid_to !== undefined) return { error: `claim "${input.claim}" is retired or superseded — list_claims shows the active ones` };
     // A job subject (plans/job-claims.md §7): the run is one of the job's
@@ -1606,7 +1799,7 @@ export function createVerifier(deps: VerifierDeps) {
     if (launch?.origin === "verify") return { error: "that is a check run — cite the run it verified" };
     if (input.job && launch?.job !== input.job) return { error: `run ${input.runId} does not carry job "${input.job}"` };
 
-    const about = (await reader.subjectsOf(claim.id)).map((s) => s.subject);
+    const about = (await reader.subjectsOf(claim.id, { includeSealed })).map((s) => s.subject);
     // The run's branch: a person's word about a run on a branch is that
     // branch's evidence, like every other (item d).
     const pass = newPass(name, input.runId, true);
@@ -1625,7 +1818,7 @@ export function createVerifier(deps: VerifierDeps) {
     const strength = input.supports ? 1 : -1;
     const now = new Date().toISOString();
 
-    const slot = await reader.openSlotOf(claim.id, o.subject, input.slot ? { id: input.slot } : { runId: input.runId });
+    const slot = await reader.openSlotOf(claim.id, o.subject, input.slot ? { id: input.slot } : { runId: input.runId }, { includeSealed });
     if (input.slot && !slot) return { error: `"${input.slot}" is not an open slot on this claim` };
     if (slot) {
       await graph.nodes.update(slot.ref_id, { set: { content: bound(content), evidence_status: "collected", evidence_mode: mode, observed_at: now } });
@@ -1667,8 +1860,8 @@ export function createVerifier(deps: VerifierDeps) {
   async function costOf(subject: SubjectRef): Promise<number> {
     const k = subjectKey(subject);
     let total = 0;
-    for (const claim of await reader.claimsFor(subject, { includeRetired: true })) {
-      for (const check of await reader.checksFor(claim.id, { includeRetired: true })) {
+    for (const claim of await reader.claimsFor(subject, { includeRetired: true, includeSealed: true })) {
+      for (const check of await reader.checksFor(claim.id, { includeRetired: true, includeSealed: true })) {
         if (!check.step_type) continue; // an external check runs nothing
         const spend = await readSpend(dataDir(), check.id);
         if (spend) total += spend[k]?.usd ?? 0;
@@ -1683,7 +1876,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

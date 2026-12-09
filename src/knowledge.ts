@@ -81,6 +81,8 @@ export interface KnowledgeClaim {
   status: ClaimListing["status"];
   /** Who wrote it (`ai`, `person`, a name). */
   speaker?: string;
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE`. */
+  sealed?: true;
   /** The newest evidence carrying the verdict: what was observed or said. */
   latest?: { content?: string; mode?: string; by?: string };
 }
@@ -202,6 +204,8 @@ export interface CompareClaim {
   concept: string;
   id: string;
   text: string;
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE`. */
+  sealed?: true;
   /** The branch's page reads otherwise than main's (their versions differ). */
   changed: boolean;
   main: CompareSide;
@@ -232,7 +236,7 @@ export interface KnowledgeCapability {
   /** One Concept, by its exact name; null when there is none. */
   page(name: string): Promise<KnowledgePage | null>;
   /** Every Concept of the tree's namespace that carries claims, by name. */
-  claims(): Promise<KnowledgeClaimed[]>;
+  claims(opts?: { includeSealed?: boolean }): Promise<KnowledgeClaimed[]>;
   /** The Concepts a run opened, by name; null when its log does not say. */
   opened(workflow: string, runId: string): Promise<string[] | null>;
   addClaim(input: { concept: string; text: string }, by?: { runId?: string }): Promise<{ ok: true; id: string; existing?: true } | { error: string }>;
@@ -245,7 +249,7 @@ export interface KnowledgeCapability {
    *  carries claims. Each claim's status on both sides, the verdicts on each
    *  side's current page, the works judged there (at most `works` a side).
    *  Optional: a host's own door may have none. */
-  compare?(input: { branch: string; concept?: string; tree?: string; works?: number }): Promise<KnowledgeCompare | { error: string }>;
+  compare?(input: { branch: string; concept?: string; tree?: string; works?: number; includeSealed?: boolean }): Promise<KnowledgeCompare | { error: string }>;
   /** The door as a run on a Concept branch has it (src/branches.ts): pages
    *  are the branch's (`namespace`), and so is each claim's status (item
    *  d); a claim added is main's, shared, and evidence is about the run it
@@ -284,6 +288,7 @@ export function claimOf(c: ClaimListing): KnowledgeClaim {
     text: c.text,
     status: c.status,
     ...(c.speaker ? { speaker: c.speaker } : {}),
+    ...(c.sealed ? { sealed: true as const } : {}),
     ...(l ? { latest: { ...(l.content ? { content: l.content } : {}), ...(l.mode ? { mode: l.mode } : {}), ...(l.by ? { by: l.by } : {}) } } : {}),
   };
 }
@@ -444,8 +449,9 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       };
     },
 
-    async claims() {
-      const names = await claims.reader.claimedSubjects("concept");
+    async claims(opts = {}) {
+      const sealed = opts.includeSealed ? { includeSealed: true } : {};
+      const names = await claims.reader.claimedSubjects("concept", sealed);
       const out: KnowledgeClaimed[] = [];
       for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
         const read = await Promise.all(
@@ -453,7 +459,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
             const subject = { kind: "concept" as const, name: concept };
             const [ref, listed] = await Promise.all([
               on.branch ? claims.reader.pageOn(concept, on.branch) : claims.reader.subjectRefId(toSubjectRef(subject)),
-              claims.listClaims(subject, where),
+              claims.listClaims(subject, { ...where, ...sealed }),
             ]);
             return ref && "ok" in listed && listed.claims.length ? { concept, ref_id: ref, claims: listed.claims.map(claimOf) } : null;
           }),
@@ -510,7 +516,8 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const branch = input.branch;
       if (!branch || (deps.branches && !(await deps.branches.get(branch)))) return { error: `no Concept branch "${branch}" — GET /branches lists them` };
       if (input.concept && input.tree) return { error: "name a concept or a tree, not both" };
-      const claimed = await claims.reader.claimedSubjects("concept");
+      const sealed = input.includeSealed ? { includeSealed: true } : {};
+      const claimed = await claims.reader.claimedSubjects("concept", sealed);
       let names = claimed;
       if (input.concept) names = claimed.filter((n) => n === input.concept);
       else if (input.tree) {
@@ -521,13 +528,14 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const cap = Math.max(1, Math.min(Math.trunc(input.works ?? COMPARE_WORKS), 50));
       const out: CompareClaim[] = [];
       for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
-        const read = await Promise.all(names.slice(i, i + CLAIMS_AT_ONCE).map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap).then((rows) => ({ concept, rows }))));
+        const read = await Promise.all(names.slice(i, i + CLAIMS_AT_ONCE).map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap, sealed).then((rows) => ({ concept, rows }))));
         for (const { concept, rows } of read) {
           for (const r of rows) {
             out.push({
               concept,
               id: r.claim.id,
               text: r.claim.claim_text,
+              ...(r.claim.sealed ? { sealed: true as const } : {}),
               changed: r.main.version !== r.branch.version,
               main: sideOf(r.main, cap),
               branch: sideOf(r.branch, cap),

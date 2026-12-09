@@ -530,6 +530,8 @@ export {
   CHECK_TYPE,
   EVIDENCE_TYPE,
   CLAIM_EDGES,
+  SEALED_CLAIMS_NAMESPACE,
+  isSealedNamespace,
   DEFAULT_FRESHNESS_DAYS,
   type SubjectRef,
   type VersionRef,
@@ -554,6 +556,7 @@ export { conceptVersionOf, readConceptVersion } from "./graph/concept-version.js
 export { ClaimsWriter, ClaimsError, boundedName, type CheckData, type ClaimsErrorCode } from "./graph/claims-writer.js";
 export {
   buildClaimsAuthoring,
+  nodeClaimsCapability,
   toSubjectRef,
   type ClaimsAuthoring,
   type ClaimsAuthoringDeps,
@@ -608,6 +611,9 @@ export {
   type VerifierDeps,
   type VerifyResult,
   type JobVerifyResult,
+  type NodeCheckSubject,
+  type NodeVerifyOptions,
+  type NodeVerifyResult,
   type VerifiedCheck,
   type LastVerify,
   type SkipReason,
