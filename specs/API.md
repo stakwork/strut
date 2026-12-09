@@ -3366,7 +3366,7 @@ and the app monitor keeps a call's config with those fields redacted.
 | `staff/task { id }` | `GET /tasks/:id` | `{ task, run }`; `task.reply` is the run's reply to its workers, when it made one (§22, "A run's reply") |
 | `staff/file { task, path }` | `GET /tasks/:id/files/<path>` | one file, as `run/files` answers: the task's own, an answer's, or one its reply lists |
 | `staff/take-back { task, worker?, why }` | `POST /tasks/:id/take-back` | `{ task, earnings }` |
-| `staff/review { task, worker?, verdict, why? }` | `PUT /tasks/:id/review` | `{ task, worker, lease, review, earning? }` |
+| `staff/review { task, worker?, verdict, why?, marks? }` | `PUT /tasks/:id/review` | `{ task, worker, lease, review, earning? }` |
 | `staff/groups { type?, group?, status?, limit? }` | `GET /tasks/groups` | `{ groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }] }`, the one with the newest task first |
 | `staff/review-group { group, type?, verdict, why?, adjustment?, adjustmentWhy?, key? }` | `POST /tasks/groups/review` | `{ reviewed, more, adjustments? }`: the verdict on every answer in the group with none yet, one `review` each; a verdict given stays. With `ok`, `adjustment` (`{ percent }` of the pay of the answers it marks, or `{ sats }` once per worker) pays each an adjustment (kind `bonus`) at once |
 | `staff/adjust { worker, type, sats, kind?, why?, key? }` | `POST /tasks/adjustments` | `{ adjustment }`: an adjustment with no approval, paid at once, counted in the type's spend and budget; on an owner's type charged to its account (`409 insufficient_funds` when that is short) |
@@ -6924,13 +6924,13 @@ call alone: no other step, workflow, agent tool or proposal finds them on
 | Step | Config | Answers |
 | --- | --- | --- |
 | `task/next` | `{ type?, wait?, invite?, task?, from? }` | `{ lease, type, show, files, expires, answer, payMsat, payOn?, attachments? }` or `{ none: true }`: `payOn: "ok"` when the answer earns `payMsat` only once a verdict says ok. `task`: the one task the worker picked ("Picking a task" below). A kept type's task adds `kept: true`, `saved: { answer?, files }`, `payPer?` and `from?`; `from` starts one from a handed-in task that was sent back ("Kept tasks" below) |
-| `task/save` | `{ lease, answer?, add?, remove? }` | `{ ok: true, answer?, files: [{ name, mediaType, size, path }] }`: a kept task saved as the worker goes, answered as it now stands ("Kept tasks" below) |
+| `task/save` | `{ lease, answer?, add?, remove?, done? }` | `{ ok: true, answer?, files: [{ name, mediaType, size, path, mark? }] }`: a kept task saved as the worker goes, answered as it now stands ("Kept tasks" below) |
 | `task/list` | `{ type? }` | `{ tasks: [{ task, type, show, payMsat }], more? }`: the open tasks the worker may pick from, of the app's types saved `pick` ("Picking a task" below) |
 | `task/submit` | `{ lease, answer?, attachments? }` | `{ ok: true }`. `answer` may be left out only on a kept task, whose saved answer is then the one handed in |
 | `task/skip` | `{ lease, reason?, all? }` | `{ ok: true }` |
 | `task/file` | `{ lease, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }` (`truncated: true` past 10 MB), as `run/files` answers |
 | `task/me` | `{ all?, invite? }` | `{ actor, status, types: [{ name, title?, app, payMsat, qualifying, standing, waiting }], holding?: { type, expires, lease }, balance: { heldMsat, withdrawableMsat, totalMsat, nextReleaseAt? }, pendingMsat?, payout: { on, why?, minMsat, dayLeftMsat, maxMsat, out? }, rate?: { perBtc, at, source }, xp?: { sats, level, fromSats, toSats? } }`: `xp`, their XP and level (plans/worker-progress.md, src/tasks/levels.ts) — everything they ever earned here in whole sats, accepted less taken back, which withdrawing never lowers; Level 1 at 1k sats, 2 at 2.5k, 3 at 5k, then from 10k at Level 4 round steps (12k, 15k, 20k, 25k, 30k, 40k, 50k, 60k, 80k) and ten times as much every ten levels (1 BTC at Level 44), the last level, 118, at 21M BTC; `toSats` absent at the top; absent with no ledger; `rate`, the exchange rate this server trusts (`GET /rate`'s, src/payments/rate.ts), units of each currency per bitcoin by ISO 4217 code (`perBtc.USD`, `perBtc.EUR`, …), for a page to show fiat beside sats — sats are what is paid; absent when no rate can be read (waited on at most 1.5 s; the kit's `fiatOfMsat(msat, rate, "EUR")`); `pendingMsat`, what their answers on types that pay on ok will earn once OK'd (not in `balance`; absent when nothing waits) |
-| `task/history` | `{ all?, group?, groups?, kept?, lease? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, at, byRun? }, kept?: { count, first?, answer?, from?, files? } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it); `review.byRun` when the task's own run gave the verdict (`task/reply`'s `verdict`), its reply then the message to the worker ("A run's reply", §22) |
+| `task/history` | `{ all?, group?, groups?, kept?, lease? }` | `{ items: [{ lease, type, ask?, taken, closed?, status, earned?: { msat, releases, takenBack? }, pending?: { msat }, reply?: { show?, files?, at }, group?, review?: { verdict, why?, marks?, at, byRun? }, kept?: { count, first?, answer?, from?, files? } }], groups?: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }] }`: with `group`, every answer of theirs in it (at most 1000) instead of the newest 50; `groups: true` adds their own groups, their answers alone counted, each with the status staff set (never who set it); `review.byRun` when the task's own run gave the verdict (`task/reply`'s `verdict`), its reply then the message to the worker ("A run's reply", §22) |
 | `task/group-submit` | `{ type, group, status?, why? }` | their own `TaskGroup` (no `workers`, no `statusBy`): the group moved to `submitted` (the default) or back to `open`; `404 unknown_group` unless they answered in it, `409 group_done` for a done group ("A group" in "A run's reply", §22) |
 | `task/withdraw` | `{ msat }` | `{ state, key, msat, feeMsat, maxFeeMsat, error? }` ("Withdraw" below) |
 
@@ -7073,7 +7073,7 @@ server whose task store is its host's (which answers none of them).
 | `GET /tasks/:id` | `{ task: TaskView, run }`: `run` is the task's run as it stands now, `{ status, waitingOn? }` (`running` while it runs here, `stale` when it started and never finished, else its summary's status), or `null` for a test instance or a run not on file |
 | `GET /tasks/:id/files/<path>` | one of the task's `files`, as `task/file` answers it, read by staff with no lease (§9.4): a path on the task's list, one its run's reply lists (`task.reply.files`), or one its answers carried (a lease's `attachments`, read from the run's artifacts), only; `404 not_listed` for any other whether or not it exists, `404 no_file` when it is gone. A test instance's are its test's |
 | `POST /tasks/:id/take-back` | `{ worker?, why }` → `{ task, earnings: TakeBackOutcome[] }`: what the task's answers earned (or `worker`'s alone) taken back while it is HELD; `409 released` (with `earnings`) when every earning asked for is past its hold — then it is the worker's |
-| `PUT /tasks/:id/review` | `{ worker?, verdict, why? }` → `{ task, worker, lease, review: LeaseReview, earning? }`: a person's VERDICT on one answer ("Review" below), `ok` or `rejected` (which says `why`). `worker` only when the task has several answers (`400` otherwise: say whose); `404 no_answer` when it has none (or none by `worker`); `400` for a test instance's. `409 final` to change one once the answer's hold has ended |
+| `PUT /tasks/:id/review` | `{ worker?, verdict, why?, marks? }` → `{ task, worker, lease, review: LeaseReview, earning? }`: a person's VERDICT on one answer ("Review" below), `ok` or `rejected` (which says `why`). `marks`, a rejection's alone: `[{ path, do: "replace" \| "remove" \| "add", why? }]`, one a file of the answer by its `path` (retake it, take it off, add a page after it), kept in the answer's order on `review.marks`; `400` with `ok`, for a path the answer does not hold, or a file marked twice. `worker` only when the task has several answers (`400` otherwise: say whose); `404 no_answer` when it has none (or none by `worker`); `400` for a test instance's. `409 final` to change one once the answer's hold has ended, or once its worker started a fix of it (a kept task: review the fix) |
 | `GET /tasks/groups?type=&group=&status=&limit=` | `{ groups: TaskGroup[] }`: the groups the runs named with `task/reply`'s `group`, one row a type and group, the one with the newest task first, 100 a page (`limit` at most 1,000): `{ group, type, tasks, answers, ok, rejected, unreviewed, workers, first, last, status, statusAt?, statusBy?, why? }` — its real tasks, their answers and verdicts, who answered, when its first task was made and its newest answered, and the status staff set (`open` until set; when, by whom and why from the newest change). `group` one group's rows; `status=open\|done` only those, filtered before the page. `501 not_available` on a host's own store |
 | `POST /tasks/adjustments` | `{ worker, type, sats, kind?, why?, key? }` → `{ adjustment }`: an adjustment (positive sats; `kind` its reason, `bonus` by default) to a worker, counted under `type`, paid at once with no hold and never changed: in the balance, the type's spend and budget, and `numbers`' `adjustmentSats`. The same `key` pays once. On a type with an `owner` it is charged to the owner's account from what is free, in the same ledger transaction, or refused (`409 insufficient_funds`) |
 | `GET /tasks/owners` | `{ owners: OwnerView[] }`: every OWNER's account (`plans/task-owners.md`) — `{ owner, paidMsat, spentMsat, heldMsat, freeMsat, created, createdBy?, types }`, `heldMsat` what its open tasks set aside, `types` the task types it owns |
@@ -7331,7 +7331,7 @@ goes, and handed in once.
   place of a second, so a page that asks twice makes one task. The type's
   `limits` hold as for any task handed out; suspending, banning or revoking
   a worker closes theirs, as it does any lease.
-- **`task/save { lease, answer?, add?, remove? }`** changes what is saved,
+- **`task/save { lease, answer?, add?, remove?, done? }`** changes what is saved,
   in one guarded write, and answers the task as it now stands, `{ ok,
   answer?, files }`. `add` is files in `task/submit`'s shape with an
   optional `at` — `[{ name, mediaType?, data, at? }]`, at most 10 a call,
@@ -7343,7 +7343,8 @@ goes, and handed in once.
   [old], add: [{ …, at }] }`. A file the task already holds, by its name
   and its bytes (each file keeps the start of its SHA-256), is not added
   twice, so a save sent again does nothing; the same bytes under another
-  name are another file. Refused `bad_answer` past the rule's `max`, `bad_request`
+  name are another file. `done` takes a rejection's mark off files by
+  `path` ("Sent back" below). Refused `bad_answer` past the rule's `max`, `bad_request`
   on a task of a type that is not kept, and as any call on a lease
   (`no_lease`, `lease_closed`, `wrong_app`, `not_active`).
 - **Reading it back.** `task/next`'s `saved`, `task/save`'s answer, and
@@ -7367,9 +7368,19 @@ goes, and handed in once.
   `task/next { from: <its lease> }` makes a kept task holding its answer
   and copies of its files, in its own run (`from` on the task and on its
   history item). One fix at a time: the fix already started comes back
-  while it is in progress, `lease_closed` once that was handed in;
-  `bad_request` for an answer that was not sent back, `no_lease` for a
-  lease that is not the worker's own handed-in kept one.
+  while it is in progress (to two asks at once as well), `lease_closed`
+  once that was handed in; `bad_request` for an answer that was not sent
+  back (or was marked ok while the fix's files were copied), `no_lease`
+  for a lease that is not the worker's own handed-in kept one. Once a fix
+  is started, the answer it came from keeps its verdict: `PUT
+  /tasks/:id/review` on it is `409 final` (review the fix). A rejection that
+  MARKED pages (`PUT /tasks/:id/review`'s `marks`, on the history item's
+  `review.marks`) starts the fix with each mark on its copied file,
+  `mark: { do, why? }` on the files `task/next`'s `saved`, `task/save` and
+  `task/history { lease }` give. A file replaced or removed takes its mark
+  with it; `task/save { done: [path] }` takes a mark off (the page added
+  after one marked `add`); the hand-in takes off any left, so the run
+  never reads one.
 - **Pay by the file.** `payPer: "file"` makes `paySats` what each file of
   the answer earns: the lease's stamp is the rate when the task was started
   (`task/next`'s `payMsat`, with `payPer: "file"`), and the hand-in writes
