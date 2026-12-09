@@ -154,7 +154,16 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   asked gives a verdict too, `task/reply { verdict, why }`, by
   `workflow:<name>` (`RUN_REVIEWER_PREFIX`), on the answer the task settled
   with: the same `review`, so it moves money and standing as staff's does,
-  and staff can change it until it is final ("Pay on OK" next).
+  and staff can change it until it is final ("Pay on OK" next). A
+  rejection may MARK the answer's files (`marks`, `marksOf` in tasks.ts,
+  `reviews.marks` as JSON; asked for 2026-12-08, so a worker who holds the
+  book is told which pages to redo, the same way for every task type):
+  `[{ path, do: replace | remove | add, why? }]`, one mark a file the
+  answer holds, kept in the answer's order — retake it, take it off, or add
+  a page after it. Refused with `ok`; a review written again replaces them
+  with the rest of the row. The worker reads them on `task/history`'s
+  `review.marks`, and a kept task's fix starts with them on its files
+  ("Kept tasks"). A run's `task/reply` gives none.
   `GET /tasks?review=none` is the review queue, and `GET /tasks/stats`
   counts it: each type's `toReview` is its real tasks' answers with no
   verdict, of any age (`QueueCounts.unreviewed`, one count a type in both
@@ -429,7 +438,12 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   the worker's own submitted kept lease with a rejected verdict, one fix
   at a time through `keptFrom`), its files copied into the new task's run
   (`deps.copyAttachments`, their `sha` kept) and its answer carried, the
-  lease naming it (`from`). `history { kept }` lists a worker's kept
+  lease naming it (`from`). Each file the rejection marked is copied with
+  its `mark` (`{ do, why? }` on the `KeptFile`), so the page walks the
+  worker through them: a file replaced or removed takes its mark with it,
+  `save { done: [path] }` takes one off (`keptFiles`'s `done`: the page
+  added after one marked `add`), and `submit` takes off any left before
+  the hand-in, so the run and the next review never see one. `history { kept }` lists a worker's kept
   leases (`KEPT_LIST_MAX`, open and submitted) with `kept: { count, first,
   answer, from }`, and `history { lease }` one with every file. The type:
   `keep` only with `standing`, never with `tests`, `copies`, `check` or

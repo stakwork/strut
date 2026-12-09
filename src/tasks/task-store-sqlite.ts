@@ -44,6 +44,8 @@
  * `.pay_per`, and `leases.kept` (1 on a kept lease) and `.from_lease` (the
  * handed-in lease it was started from), the same way; a kept lease still
  * open keeps what was saved so far in `leases.answer` and `.attachments`.
+ * A rejection's marks on the answer's files add `reviews.marks` (JSON, null:
+ * none) the same way.
  */
 import type { StatementSync } from "node:sqlite";
 import { opt, type Row, type TaskDb } from "./db.js";
@@ -93,6 +95,7 @@ import {
   type TaskStore,
   type TaskType,
   type NewTest,
+  type ReviewMark,
   type ReviewRecord,
   type StandingQuery,
   type StandingRow,
@@ -235,6 +238,7 @@ create table if not exists reviews (
   worker text not null,
   verdict text not null check (verdict in ('ok', 'rejected')),
   why text,
+  marks text,
   by text,
   at integer not null,
   primary key (task, worker)
@@ -282,6 +286,7 @@ const ADDED: Array<[table: string, column: string, type: string]> = [
   ["task_types", "pay_per", "text"],
   ["leases", "kept", "integer"],
   ["leases", "from_lease", "text"],
+  ["reviews", "marks", "text"],
 ];
 
 /** Every index, made once its table and columns are there (a rebuilt
@@ -658,8 +663,8 @@ export class SqliteTaskStore implements TaskStore {
            from g group by worker, type`,
       ),
       putReview: p(
-        `insert into reviews (task, worker, verdict, why, by, at) values (?, ?, ?, ?, ?, ?)
-         on conflict (task, worker) do update set verdict = excluded.verdict, why = excluded.why, by = excluded.by, at = excluded.at`,
+        `insert into reviews (task, worker, verdict, why, marks, by, at) values (?, ?, ?, ?, ?, ?, ?)
+         on conflict (task, worker) do update set verdict = excluded.verdict, why = excluded.why, marks = excluded.marks, by = excluded.by, at = excluded.at`,
       ),
       reviewOf: p("select * from reviews where task = ? and worker = ?"),
       reviewsOf: p("select * from reviews where task in (select value from json_each(?))"),
@@ -1365,7 +1370,7 @@ export class SqliteTaskStore implements TaskStore {
 
   async putReview(r: ReviewRecord): Promise<ReviewRecord> {
     return this.db.tx(() => {
-      this.s.putReview.run(r.task, r.worker, r.verdict, r.why ?? null, r.by ?? null, r.at);
+      this.s.putReview.run(r.task, r.worker, r.verdict, r.why ?? null, r.marks?.length ? JSON.stringify(r.marks) : null, r.by ?? null, r.at);
       return reviewOf(this.s.reviewOf.get(r.task, r.worker) as Row);
     }, true);
   }
@@ -1540,6 +1545,8 @@ function reviewOf(r: Row): ReviewRecord {
   const x: ReviewRecord = { task: r.task as string, worker: r.worker as string, verdict: r.verdict as ReviewRecord["verdict"], at: r.at as number };
   const why = opt<string>(r.why);
   if (why !== undefined) x.why = why;
+  const marks = opt<string>(r.marks);
+  if (marks !== undefined) x.marks = JSON.parse(marks) as ReviewMark[];
   const by = opt<string>(r.by);
   if (by !== undefined) x.by = by;
   return x;

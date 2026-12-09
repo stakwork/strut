@@ -150,6 +150,10 @@ import {
   type TestRules,
   type LimitRule,
   type KeptFile,
+  type FileMark,
+  type MarkDo,
+  type ReviewMark,
+  MARK_DOS,
 } from "./task-store.js";
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
@@ -161,11 +165,11 @@ import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant,
 
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
-export type { CopiesRule, GradeResult, GradeRule, GroupStatus, NonStaffGroupStatus, OnGroupSubmitRule, Lease, PayOn, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
+export type { CopiesRule, FileMark, GradeResult, GradeRule, GroupStatus, NonStaffGroupStatus, OnGroupSubmitRule, Lease, MarkDo, PayOn, ReviewMark, ReviewRecord, StatsWindow, TaskGroup, TaskRecord, TaskReply, TaskSettled, TaskStatus, TaskType, TestInstance, TestRecord, TestRules, Verdict, WorkerWeek } from "./task-store.js";
 export type { Adjustment, PayeeBalance } from "../payments/ledger.js";
 export type { AttachmentRule } from "./answer-files.js";
 export type { Standing } from "./task-tests.js";
-export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, NON_STAFF_GROUP_STATUSES, PAY_ON, TASK_STATUSES, VERDICTS } from "./task-store.js";
+export { DEFAULT_HOLD_HOURS, DEFAULT_TEST_RULES, GROUP_MAX, GROUP_STATUSES, MARK_DOS, NON_STAFF_GROUP_STATUSES, PAY_ON, TASK_STATUSES, VERDICTS } from "./task-store.js";
 export { COPIES_MAX, DEFAULT_COPIES_RULE } from "./task-copies.js";
 export type { Grant, WorkerRecord, WorkerStatus } from "./worker-store.js";
 export { OPEN_GRANT_BY } from "./worker-store.js";
@@ -715,8 +719,11 @@ export interface WorkerHistoryItem {
   group?: string;
   /** Staff's verdict on their answer (§9.6) and why: what to fix. Never who
    *  gave it; `byRun` when the task's own run gave it (`task/reply`'s
-   *  `verdict`), whose reply is then what it told the worker. */
-  review?: { verdict: Verdict; why?: string; at: number; byRun?: true };
+   *  `verdict`), whose reply is then what it told the worker. `marks`: a
+   *  rejection's marks on the answer's files (which pages to retake, take
+   *  off, or add one after); the fix of a kept task carries them on its
+   *  files. */
+  review?: { verdict: Verdict; why?: string; marks?: ReviewMark[]; at: number; byRun?: true };
   /** A KEPT task (`TaskType.keep`), in progress (`status: "open"`) or handed
    *  in: how many files it holds and the first of them, the answer saved so
    *  far or given, the handed-in lease it was started from — and, asked for
@@ -1014,9 +1021,11 @@ export interface TasksCapability {
    *  files off by path, `add` puts files on — `[{ name, mediaType?, data,
    *  at? }]`, the chat's shape and caps for one call, each at `at` (0 first)
    *  or at the end; a file the task already holds, by its name and bytes,
-   *  is not added twice, so a save sent again does nothing. Answers the
+   *  is not added twice, so a save sent again does nothing. `done` takes a
+   *  rejection's mark off those files (a page added after one marked
+   *  `add`; a file replaced or removed loses its mark with it). Answers the
    *  task as it now stands. */
-  save(actor: string, o: { lease: string; answer?: unknown; add?: unknown; remove?: unknown; app?: string }): Promise<{ ok: true } & KeptSaved>;
+  save(actor: string, o: { lease: string; answer?: unknown; add?: unknown; remove?: unknown; done?: unknown; app?: string }): Promise<{ ok: true } & KeptSaved>;
   /** The tasks the worker may pick from: every open task they could take
    *  (whatever they hold now) of the types `app` draws that are saved
    *  `pick` — or of the one `type` — in the order `next` hands them out, at
@@ -1160,8 +1169,13 @@ export interface TasksService {
    *  rejection takes the answer's earning back (`why` begins `review: `)
    *  and `ok` restores that take-back (the ledger's `restore`); past it no
    *  money moves. A person's act
-   *  (`PUT /tasks/:id/review`, full scope); never on a capability. */
-  review(o: { task: string; worker?: string; verdict: Verdict; why?: string; by?: string }): Promise<ReviewOutcome>;
+   *  (`PUT /tasks/:id/review`, full scope); never on a capability.
+   *  `marks` (a rejection's alone): what to do to which of the answer's
+   *  files, one mark a file, by its `path` — `replace`, `remove`, or `add`
+   *  one after it — each with an optional why; the worker reads them, and
+   *  the fix of a kept task (`next { from }`) starts with them on its
+   *  copied files. */
+  review(o: { task: string; worker?: string; verdict: Verdict; why?: string; marks?: ReviewMark[]; by?: string }): Promise<ReviewOutcome>;
   /** §9.6 over a group: the same verdict on every answer in it (of one type
    *  when asked) that has none yet, one `review` each; a verdict given
    *  stays. At most `TASK_LIST_MAX` tasks a call: `more` when there may be
@@ -2188,7 +2202,7 @@ export function createTasks(deps: TasksDeps): TasksService {
   /** §5.7: a pick-up of standing type `kind` for `actor` — the task and
    *  their lease, one write — or undefined (they hold one, or its workflow
    *  cannot be one now: logged once). */
-  const pickUp = async (s: TaskStores, actor: string, kind: TaskType, at: number, kept?: { from?: { lease: Lease; task: TaskRecord } }): Promise<Lease | undefined> => {
+  const pickUp = async (s: TaskStores, actor: string, kind: TaskType, at: number, kept?: { from?: { lease: Lease; task: TaskRecord; marks?: ReviewMark[] } }): Promise<Lease | undefined> => {
     if (!kind.standing || !deps.standing) return undefined;
     let made: StandingTask | { problem: string };
     try {
@@ -2208,14 +2222,20 @@ export function createTasks(deps: TasksDeps): TasksService {
     const base = { worker: actor, type: kind.name, lease: randomId(), task: randomId(), workflow: kind.standing.workflow, runId, path: made.path, show: made.show, now: at };
     if (!kept) return s.tasks.takeStanding(base);
     // Started from a handed-in one: its files copied into the new task's
-    // run first, so the lease is made holding them.
+    // run first, so the lease is made holding them — each with the mark its
+    // rejection put on it.
     const from = kept.from;
     const had = from?.lease.attachments ?? [];
-    let files: RunAttachment[] = [];
+    const marked = new Map((from?.marks ?? []).map(({ path, ...mark }) => [path, mark as FileMark]));
+    let files: KeptFile[] = [];
     if (had.length) {
       if (!deps.copyAttachments) throw new TaskError("bad_request", "this server keeps no files from workers");
       try {
-        files = (await deps.copyAttachments(from!.task, { id: base.task, runId }, had)).map((f, i) => ({ ...f, ...(shaOf(had[i]) ? { sha: shaOf(had[i]) } : {}) }));
+        files = (await deps.copyAttachments(from!.task, { id: base.task, runId }, had.map(({ mark: _m, ...f }: KeptFile) => f))).map((f, i) => {
+          const sha = shaOf(had[i]);
+          const mark = marked.get(had[i]!.path);
+          return { ...f, ...(sha ? { sha } : {}), ...(mark ? { mark } : {}) };
+        });
       } catch (err) {
         throw new TaskError("no_file", `its files are no longer here to start from: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -2230,16 +2250,16 @@ export function createTasks(deps: TasksDeps): TasksService {
    *  from it, while that is open); else the one they opened and put nothing
    *  in, else a new one. Its limits hold as for any task handed out. */
   const startKept = async (s: TaskStores, actor: string, kind: TaskType, from: Lease | undefined, at: number): Promise<Lease | undefined> => {
-    let source: { lease: Lease; task: TaskRecord } | undefined;
+    let source: { lease: Lease; task: TaskRecord; marks?: ReviewMark[] } | undefined;
     if (from) {
       const fix = await s.tasks.keptFrom(from.id);
       if (fix?.status === "open") return fix;
       if (fix) throw new TaskError("lease_closed", "you already handed in a fix of this one");
-      const verdict = (await s.tasks.reviewsOf([from.task])).find((r) => r.worker === actor)?.verdict;
-      if (verdict !== "rejected") throw new TaskError("bad_request", "only an answer that was sent back is started again");
+      const sentBack = (await s.tasks.reviewsOf([from.task])).find((r) => r.worker === actor);
+      if (sentBack?.verdict !== "rejected") throw new TaskError("bad_request", "only an answer that was sent back is started again");
       const task = await s.tasks.task(from.task);
       if (!task) throw new TaskError("task_closed", "this task was removed");
-      source = { lease: from, task };
+      source = { lease: from, task, ...(sentBack.marks?.length ? { marks: sentBack.marks } : {}) };
     } else {
       const [empty] = await s.tasks.keptBy(actor, { types: [kind.name], limit: 1, empty: true });
       if (empty) return empty;
@@ -2333,7 +2353,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     w: WorkerRecord,
     l: Lease,
     kind: TaskType,
-    o: { answer?: unknown; remove?: string[]; add: Attachment[]; at?: Array<number | undefined> },
+    o: { answer?: unknown; remove?: string[]; add: Attachment[]; at?: Array<number | undefined>; done?: string[] },
   ): Promise<KeptSaved> => {
     const had = l.attachments ?? [];
     const gone = new Set((o.remove ?? []).filter((p) => had.some((f) => f.path === p)));
@@ -2354,7 +2374,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       written = await deps.saveAttachments(t, fresh.map((x) => x.a));
     }
     const add = written.map((f, i) => ({ ...f, sha: fresh[i]!.sha, ...(fresh[i]!.at !== undefined ? { at: fresh[i]!.at } : {}) }));
-    const r = await s.tasks.keep({ lease: l.id, worker: w.actor, now: now(), ...(o.answer !== undefined ? { answer: o.answer } : {}), remove: [...gone], add, max: Math.max(max, had.length) });
+    const r = await s.tasks.keep({ lease: l.id, worker: w.actor, now: now(), ...(o.answer !== undefined ? { answer: o.answer } : {}), remove: [...gone], add, ...(o.done?.length ? { done: o.done } : {}), max: Math.max(max, had.length) });
     if (!r) {
       unlink(t, written.map((f) => f.path));
       return whyNot(s, w, l.id);
@@ -2665,7 +2685,10 @@ export function createTasks(deps: TasksDeps): TasksService {
       // A kept task is handed in with the files saved to it — any sent now
       // are saved first, as `save` would — and its rule counts them all.
       if (l.kept) {
-        const held = files.length ? (await keepFiles(s, w, l, kind, { add: files })).files.length : (l.attachments?.length ?? 0);
+        // A mark left on a file is done with at the hand-in: a new review
+        // marks the answer afresh, and the run never reads one.
+        const left = (l.attachments ?? []).filter((f) => (f as KeptFile).mark).map((f) => f.path);
+        const held = files.length || left.length ? (await keepFiles(s, w, l, kind, { add: files, done: left })).files.length : (l.attachments?.length ?? 0);
         const rule = kind.attachments;
         if (rule && held < rule.min) throw new TaskError("bad_answer", `task type ${l.type} needs ${rule.min === 1 ? "a file" : `at least ${rule.min} files`} with each answer; this one has ${held}`);
         files = [];
@@ -2782,6 +2805,9 @@ export function createTasks(deps: TasksDeps): TasksService {
       if (o.remove !== undefined && (!Array.isArray(o.remove) || o.remove.length > KEPT_FILES_MAX || o.remove.some((p) => typeof p !== "string" || !p))) {
         throw new TaskError("bad_request", "remove is a list of the paths of files to take off");
       }
+      if (o.done !== undefined && (!Array.isArray(o.done) || o.done.length > KEPT_FILES_MAX || o.done.some((p) => typeof p !== "string" || !p))) {
+        throw new TaskError("bad_request", "done is a list of the paths of files whose mark is done");
+      }
       let add: Attachment[];
       try {
         add = keptAttachments(l.type, kind.attachments, o.add);
@@ -2791,7 +2817,7 @@ export function createTasks(deps: TasksDeps): TasksService {
       const raw = Array.isArray(o.add) ? (o.add as Array<{ at?: unknown } | null>) : [];
       const at = add.map((_, i) => raw[i]?.at);
       if (at.some((n) => n !== undefined && (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0))) throw new TaskError("bad_request", "at is where a file goes in the list: a whole number, 0 for first");
-      const saved = await keepFiles(s, w, l, kind, { ...(o.answer !== undefined ? { answer: o.answer } : {}), remove: (o.remove as string[] | undefined) ?? [], add, at: at as Array<number | undefined> });
+      const saved = await keepFiles(s, w, l, kind, { ...(o.answer !== undefined ? { answer: o.answer } : {}), remove: (o.remove as string[] | undefined) ?? [], add, at: at as Array<number | undefined>, ...(o.done ? { done: o.done as string[] } : {}) });
       return { ok: true, ...saved };
     },
 
@@ -3021,7 +3047,7 @@ export function createTasks(deps: TasksDeps): TasksService {
           const r = l.status === "submitted" ? verdicts.get(l.task) : undefined;
           // Whether the task's own run gave it (`task/reply`'s verdict) is
           // not who gave it: the page reads that run's reply as its message.
-          const review = r ? { verdict: r.verdict, ...(r.why ? { why: r.why } : {}), at: r.at, ...(r.by?.startsWith(RUN_REVIEWER_PREFIX) ? { byRun: true as const } : {}) } : undefined;
+          const review = r ? { verdict: r.verdict, ...(r.why ? { why: r.why } : {}), ...(r.marks?.length ? { marks: r.marks } : {}), at: r.at, ...(r.by?.startsWith(RUN_REVIEWER_PREFIX) ? { byRun: true as const } : {}) } : undefined;
           let feedback: HistoryFeedback | undefined;
           if (l.status === "submitted" && t?.test !== undefined && (t.grade === "pass" || t.grade === "fail")) {
             const test = testById.get(t.test);
@@ -3468,6 +3494,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (!answers.length) throw new TaskError("no_answer", o.worker === undefined ? `task ${t.id} has no answer yet` : `${o.worker} gave no answer to task ${t.id}`);
     if (answers.length > 1) throw new TaskError("bad_request", `task ${t.id} has ${answers.length} answers: say whose (worker)`);
     const l = answers[0]!;
+    const marks = marksOf(o.marks, o.verdict, l);
     const at = now();
     const kind = await s.tasks.type(l.type);
     // A type that pays on ok books an answer when its ok comes (below);
@@ -3497,7 +3524,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         earning = (await ledger.restore({ lease: l.id, ...(o.by ? { by: o.by } : {}), at })).earning ?? earning;
       }
     }
-    const row = await s.tasks.putReview({ task: t.id, worker: l.worker, verdict: o.verdict, ...(why ? { why } : {}), ...(o.by ? { by: o.by } : {}), at });
+    const row = await s.tasks.putReview({ task: t.id, worker: l.worker, verdict: o.verdict, ...(why ? { why } : {}), ...(marks ? { marks } : {}), ...(o.by ? { by: o.by } : {}), at });
     // Paid on ok: the ok just written is what it earns by, booked now (its
     // hold from now). A booking that fails is the sweep's, never the worker's.
     if (onOk && o.verdict === "ok" && !earning && l.payMsat && deps.ledger) {
@@ -4295,6 +4322,29 @@ function groupOf(v: unknown): string {
 function actorOk(actor: unknown): asserts actor is string {
   if (typeof actor !== "string" || !actor) throw new TaskError("bad_request", "a signed-in actor is required");
   if (actor.length > ACTOR_MAX || /[\r\n]/.test(actor)) throw new TaskError("bad_request", "not an actor");
+}
+
+/** A rejection's marks on answer `l`'s files (`review`): one a file, by a
+ *  path the answer holds, in the answer's order. None for an empty list;
+ *  refused with `ok`. */
+function marksOf(raw: unknown, verdict: Verdict, l: Lease): ReviewMark[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw new TaskError("bad_request", "marks is a list of { path, do, why? }");
+  if (!raw.length) return undefined;
+  if (verdict !== "rejected") throw new TaskError("bad_request", "marks come with a rejection, never with ok");
+  const order = new Map((l.attachments ?? []).map((f, i) => [f.path, i]));
+  const seen = new Set<string>();
+  const marks = raw.map((m: unknown): ReviewMark => {
+    const x = (m && typeof m === "object" ? m : {}) as Record<string, unknown>;
+    const path = x["path"];
+    if (typeof path !== "string" || !order.has(path)) throw new TaskError("bad_request", `a mark names one of the answer's files by its path: ${typeof path === "string" ? path : "it"} is not one`);
+    if (seen.has(path)) throw new TaskError("bad_request", `one mark a file: ${path} is marked twice`);
+    seen.add(path);
+    if (!MARK_DOS.includes(x["do"] as MarkDo)) throw new TaskError("bad_request", `a mark's do is ${MARK_DOS.join(", ")}`);
+    const why = x["why"] === undefined || x["why"] === null ? undefined : text("a mark's why", x["why"]).trim() || undefined;
+    return { path, do: x["do"] as MarkDo, ...(why ? { why } : {}) };
+  });
+  return marks.sort((a, b) => order.get(a.path)! - order.get(b.path)!);
 }
 
 function text(name: string, v: unknown): string {

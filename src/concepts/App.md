@@ -854,7 +854,12 @@ back with every file, and `submit(lease)` hands it in once: the workflow's
 `human` step then returns the answer and every file in order
 (`attachments`). The workflow says what is wrong with `task/reply {
 verdict: "rejected", why }`, and the page starts the fix with `start({
-from: item.lease })`. `payPer: "file"` on the type pays for each file.
+from: item.lease })`. A rejection from staff may also mark pages
+(`item.review.marks`): the fix's files then carry `mark: { do: "replace" |
+"remove" | "add", why? }` until each is done, so the page takes the worker
+to each marked page in turn. Replacing or removing a page ends its mark;
+send `done: [path]` with the page added after one marked `add`.
+`payPer: "file"` on the type pays for each file.
 
 ## Tasks a visitor pays for
 

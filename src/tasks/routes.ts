@@ -63,11 +63,13 @@
  *   earnings the task's answers made (or `worker`'s) taken back while held
  *   (plans/human-steps.md §8.1); `409 released` when every one asked for is
  *   past its hold
- * - `PUT /tasks/:id/review { worker?, verdict, why? }` → `{ task, worker,
- *   lease, review, earning? }`: a person's verdict on one answer, `ok` or
- *   `rejected` (which says why) (plans/human-steps.md §9.6). `worker` only
- *   when the task has several answers. A mark: the run is not touched. It
- *   can change until the answer's hold ends, then `409 final`
+ * - `PUT /tasks/:id/review { worker?, verdict, why?, marks? }` → `{ task,
+ *   worker, lease, review, earning? }`: a person's verdict on one answer,
+ *   `ok` or `rejected` (which says why) (plans/human-steps.md §9.6).
+ *   `worker` only when the task has several answers. `marks`, a
+ *   rejection's alone: `[{ path, do: replace|remove|add, why? }]`, one a
+ *   file of the answer. A mark: the run is not touched. It can change until
+ *   the answer's hold ends, then `409 final`
  *
  * The TEST routes (plans/human-steps.md §7.1) — the only answers that hold
  * a test's expected answer, or what its grader said:
@@ -123,7 +125,7 @@
  *   the worker's `task/*` steps
  */
 import type { Context, Hono } from "hono";
-import { TASK_STATUSES, VERDICTS, type GroupStatus, type TaskStatus, type Verdict } from "./task-store.js";
+import { TASK_STATUSES, VERDICTS, type GroupStatus, type ReviewMark, type TaskStatus, type Verdict } from "./task-store.js";
 import { WORKER_STATUSES, type WorkerStatus } from "./worker-store.js";
 import { TaskError, type PayOn, type TaskErrorCode, type TaskTypeInput, type TasksCapability, type TasksService } from "./tasks.js";
 import { TEST_FILE_MAX_BYTES } from "./test-files.js";
@@ -838,13 +840,15 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     if (!deps.review) return c.json({ error: "this server's task store is its host's: review is not available here", code: "not_available" }, 501);
     try {
       const b = await body(c);
-      for (const k of Object.keys(b)) if (k !== "worker" && k !== "verdict" && k !== "why") throw new TaskError("bad_request", `a review is worker, verdict and why, not ${k}`);
+      for (const k of Object.keys(b)) if (k !== "worker" && k !== "verdict" && k !== "why" && k !== "marks") throw new TaskError("bad_request", `a review is worker, verdict, why and marks, not ${k}`);
       if (b["worker"] !== undefined && typeof b["worker"] !== "string") throw new TaskError("bad_request", "worker is an actor");
       if (b["why"] !== undefined && typeof b["why"] !== "string") throw new TaskError("bad_request", "why is a sentence");
       const out = await deps.review({
         task: c.req.param("id"),
         verdict: b["verdict"] as Verdict,
         ...(b["why"] !== undefined ? { why: b["why"] as string } : {}),
+        // Checked against the answer's files by the service.
+        ...(b["marks"] !== undefined ? { marks: b["marks"] as ReviewMark[] } : {}),
         ...(b["worker"] !== undefined ? { worker: b["worker"] as string } : {}),
         ...(await by(c)),
       });

@@ -456,11 +456,28 @@ export interface Lease {
  *  `Date` holds, so nothing that asks "is it past its time" ever says yes. */
 export const KEPT_UNTIL = 8_640_000_000_000_000;
 
+/** What a rejection asks of one file of the answer (a page): `replace` it
+ *  (retake it), `remove` it (it is in twice, or not part of the work), or
+ *  `add` one after it (a page is missing there). */
+export const MARK_DOS = ["replace", "remove", "add"] as const;
+export type MarkDo = (typeof MARK_DOS)[number];
+/** A mark on one file: what to do, and why (what the worker reads). */
+export interface FileMark {
+  do: MarkDo;
+  why?: string;
+}
+/** A rejection's mark on one file of the answer, by its `path`. */
+export interface ReviewMark extends FileMark {
+  path: string;
+}
+
 /** One file of a kept lease: what an answer's file records, and `sha`, the
  *  start of its bytes' SHA-256: a file of the same `name` and `sha` is the
  *  same file sent again (a save retried). The same bytes under another name
- *  are another file. */
-export type KeptFile = RunAttachment & { sha?: string };
+ *  are another file. `mark`: on the fix of an answer that was sent back,
+ *  what the rejection asked of this file, until the worker does it (the
+ *  file is replaced or removed, or the save says `done`). */
+export type KeptFile = RunAttachment & { sha?: string; mark?: FileMark };
 /** One file a kept lease is handed (`keep`): what was written, and where
  *  in the list it goes (0 first); left out, at the end. */
 export type KeptAdd = KeptFile & { at?: number };
@@ -672,6 +689,9 @@ export interface ReviewRecord {
   verdict: Verdict;
   /** Why; a rejection always says. */
   why?: string;
+  /** A rejection's marks on the answer's files, in the answer's order:
+   *  which pages to retake, take off, or add one after. */
+  marks?: ReviewMark[];
   /** Who gave it, and when it was given or last changed, epoch ms. */
   by?: string;
   at: number;
@@ -877,10 +897,10 @@ export interface TaskStore {
    *  stays); `remove` takes those paths off the list; `add` puts files on
    *  it, each at its `at` or at the end, in the order given — but a file
    *  the list already has, by its name and bytes (`sha`), is not listed
-   *  again (a retry of a save that landed). Past `max` files nothing is
-   *  written (`full`).
+   *  again (a retry of a save that landed); `done` takes the mark off those
+   *  paths. Past `max` files nothing is written (`full`).
    *  Undefined when the guard failed. */
-  keep(o: { lease: string; worker: string; now: number; answer?: unknown; remove?: string[]; add?: KeptAdd[]; max: number }): Promise<KeepResult | undefined>;
+  keep(o: { lease: string; worker: string; now: number; answer?: unknown; remove?: string[]; add?: KeptAdd[]; done?: string[]; max: number }): Promise<KeepResult | undefined>;
   /** The worker's kept leases, in progress and handed in (never one let go
    *  of), of `types` when given, newest first, at most `limit`. `empty`:
    *  only ones in progress that hold nothing yet — no file, no answer, not
@@ -963,11 +983,13 @@ export function payMsatOf(t: Pick<TaskType, "paySats"> | undefined): number | un
  *  the order given — but never a file the list has, by its name and its
  *  bytes (`sha`), which is `unlisted` with nothing listed twice: the same
  *  bytes under another name are another file, so a page retaken with a
- *  photo that happens to match one already there is never lost. `full`
- *  when the list would pass `max`: nothing changes. */
-export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly string[]; add?: readonly KeptAdd[]; max: number }): { files: KeptFile[]; unlisted: KeptFile[]; full?: true } {
+ *  photo that happens to match one already there is never lost. `done`
+ *  takes the mark off those paths (a page added after one marked `add`).
+ *  `full` when the list would pass `max`: nothing changes. */
+export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly string[]; add?: readonly KeptAdd[]; done?: readonly string[]; max: number }): { files: KeptFile[]; unlisted: KeptFile[]; full?: true } {
   const gone = new Set(o.remove ?? []);
-  const files = had.filter((f) => !gone.has(f.path));
+  const done = new Set(o.done ?? []);
+  const files = had.filter((f) => !gone.has(f.path)).map(({ mark, ...f }) => (mark && !done.has(f.path) ? { ...f, mark } : f));
   const unlisted: KeptFile[] = [];
   for (const { at, ...f } of o.add ?? []) {
     if (f.sha !== undefined && files.some((x) => x.sha === f.sha && x.name === f.name)) {
