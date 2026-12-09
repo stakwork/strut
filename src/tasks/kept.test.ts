@@ -47,6 +47,13 @@ for (const impl of ["SQLite", "memory"] as const) {
     let ledger: MemoryLedgerStore;
     let launched: TaskRecord[];
     let workflows: Record<string, StandingTask | { problem: string }>;
+    /** The removals the service started and does not wait on. */
+    let removing: Promise<void>[];
+    /** Run once at the next copy of a fix's files, or the next ledger read:
+     *  what happens meanwhile, at the worst moment. */
+    let duringCopy: (() => Promise<void>) | undefined;
+    let duringLedger: (() => Promise<void>) | undefined;
+    const once = async (hook: (() => Promise<void>) | undefined) => hook?.();
     const tasks = () => svc.capability;
 
     beforeEach(async () => {
@@ -54,6 +61,9 @@ for (const impl of ["SQLite", "memory"] as const) {
       clock = T0;
       runs = 0;
       launched = [];
+      removing = [];
+      duringCopy = undefined;
+      duringLedger = undefined;
       ledger = new MemoryLedgerStore();
       artifacts = fileArtifactsCapability(join(dir, "artifacts"));
       workflows = { [FLOW]: { path: `${FLOW}/ask`, show: SHOW }, "label-flow": { path: "label-flow/photo", show: { ask: "A label" } } };
@@ -62,14 +72,26 @@ for (const impl of ["SQLite", "memory"] as const) {
         ...(impl === "SQLite" ? { exists: () => existsSync(tasksPath(dir)) } : {}),
         now: () => clock,
         random: () => 0.999,
-        ledger: async () => ledger,
+        ledger: async () => {
+          const hook = duringLedger;
+          duringLedger = undefined;
+          await once(hook);
+          return ledger;
+        },
         ledgerIfAny: async () => ledger,
         standing: async (_type, workflow) => workflows[workflow] ?? { problem: `no workflow ${workflow} here` },
         launch: async (t) => void launched.push(t),
         runId: () => `run-${++runs}`,
         saveAttachments: (t, files) => saveAnswerAttachments(artifacts, t.runId, t.id, files),
-        removeAttachments: async (t, paths) => removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths),
+        removeAttachments: (t, paths) => {
+          const p = artifacts.dir(t.runId).then((root) => removeAnswerFiles(root, t.id, paths));
+          removing.push(p);
+          return p;
+        },
         copyAttachments: async (from, to, files) => {
+          const hook = duringCopy;
+          duringCopy = undefined;
+          await once(hook);
           const out = [];
           for (const f of files) out.push(...(await saveAnswerAttachments(artifacts, to.runId, to.id, [{ name: f.name, mediaType: f.mediaType, bytes: Buffer.from(await artifacts.read(from.runId, f.path)) }])));
           return out;
@@ -95,8 +117,9 @@ for (const impl of ["SQLite", "memory"] as const) {
       assert.ok(!("none" in got), `${actor} got nothing`);
       return got as WorkerTask;
     };
-    /** Removed files leave the disk off the answer's path: wait for them. */
-    const settled = () => new Promise((r) => setTimeout(r, 20));
+    /** Removed files leave the disk off the answer's path: wait for them,
+     *  not for a guess at how long a slow disk takes (CI, 2026-12-08). */
+    const settled = async () => void (await Promise.allSettled(removing.splice(0)));
     const onDisk = async (t: WorkerTask | { lease: string }) => {
       const view = (await tasks().list({})).find((x) => x.leases.some((l) => l.id === t.lease))!;
       return (await artifacts.list(view.runId)).filter((p) => p.startsWith(`tasks/${view.id}/`));
@@ -398,6 +421,137 @@ for (const impl of ["SQLite", "memory"] as const) {
       assert.deepEqual(retaken.files.map((f) => f.name), ["page-1.jpg", "again.jpg", "retake.jpg", "page-3.jpg"]);
     });
 
+    it("a rejection marks pages, and the fix starts with them on its pages until each is done", async () => {
+      // Paid and held, so a verdict can still change at the end.
+      await kept({ paySats: 10, holdHours: 24 });
+      const t = await start();
+      const s = await tasks().save("ann", { lease: t.lease, add: [1, 2, 3, 4].map((n) => page(`p${n}`, `page-${n}.jpg`)) });
+      await tasks().submit("ann", { lease: t.lease, answer: { title: "Marked" }, app: APP });
+      const task = (await tasks().list({ by: "ann" }))[0]!;
+      const [p1, p2, p3, p4] = s.files.map((f) => f.path) as [string, string, string, string];
+      const reject = (marks: unknown) => svc.review({ task: task.id, verdict: "rejected", why: "See the marked pages", marks: marks as never, by: "staff" });
+      await assert.rejects(svc.review({ task: task.id, verdict: "ok", marks: [{ path: p2, do: "replace" }] }), refused("bad_request", /never with ok/));
+      await assert.rejects(reject([{ path: "tasks/elsewhere.jpg", do: "replace" }]), refused("bad_request", /is not one/));
+      await assert.rejects(reject([{ path: p2, do: "replace" }, { path: p2, do: "remove" }]), refused("bad_request", /marked twice/));
+      await assert.rejects(reject([{ path: p2, do: "rotate" }]), refused("bad_request", /replace, remove, add/));
+      await assert.rejects(reject({ path: p2 }), refused("bad_request", /a list/));
+
+      // Given in any order, kept in the answer's.
+      const out = await reject([
+        { path: p4, do: "remove", why: "In twice" },
+        { path: p2, do: "replace", why: "  Blurry  " },
+        { path: p3, do: "add" },
+      ]);
+      const marks = [
+        { path: p2, do: "replace", why: "Blurry" },
+        { path: p3, do: "add" },
+        { path: p4, do: "remove", why: "In twice" },
+      ];
+      assert.deepEqual(out.review.marks, marks);
+      assert.deepEqual((await tasks().history("ann", { app: APP, lease: t.lease })).items[0]!.review?.marks, marks, "the worker reads them");
+      assert.deepEqual((await tasks().list({ by: "ann" }))[0]!.leases[0]!.review?.marks, marks, "and staff");
+
+      const fix = await start("ann", { from: t.lease });
+      const marksOn = (files: Array<{ name: string; mark?: unknown }>) => files.map((f) => [f.name, f.mark]);
+      assert.deepEqual(marksOn(fix.saved!.files), [
+        ["page-1.jpg", undefined],
+        ["page-2.jpg", { do: "replace", why: "Blurry" }],
+        ["page-3.jpg", { do: "add" }],
+        ["page-4.jpg", { do: "remove", why: "In twice" }],
+      ]);
+      assert.deepEqual(marksOn((await tasks().history("ann", { app: APP, lease: fix.lease })).items[0]!.kept!.files!), marksOn(fix.saved!.files), "read back on its lease");
+      assert.ok((await tasks().history("ann", { app: APP, lease: t.lease })).items[0]!.kept!.files!.every((f) => !("mark" in f)), "the handed-in one's files are as they were");
+      const [f1, f2, f3] = fix.saved!.files.map((f) => f.path) as [string, string, string];
+      assert.notEqual(f2, p2);
+
+      // Page 2 retaken in its place: the new photo carries no mark.
+      let now = await tasks().save("ann", { lease: fix.lease, remove: [f2], add: [{ ...page("p2 sharp", "retake.jpg"), at: 1 }] });
+      assert.deepEqual(marksOn(now.files), [
+        ["page-1.jpg", undefined],
+        ["retake.jpg", undefined],
+        ["page-3.jpg", { do: "add" }],
+        ["page-4.jpg", { do: "remove", why: "In twice" }],
+      ]);
+      // The missing page after page 3, with the mark it answers done.
+      now = await tasks().save("ann", { lease: fix.lease, add: [{ ...page("p3b", "missing.jpg"), at: 3 }], done: [f3] });
+      assert.deepEqual(marksOn(now.files), [
+        ["page-1.jpg", undefined],
+        ["retake.jpg", undefined],
+        ["page-3.jpg", undefined],
+        ["missing.jpg", undefined],
+        ["page-4.jpg", { do: "remove", why: "In twice" }],
+      ]);
+      assert.deepEqual(marksOn((await tasks().save("ann", { lease: fix.lease, done: [f1] })).files), marksOn(now.files), "done on a file with no mark changes nothing");
+      await assert.rejects(tasks().save("ann", { lease: fix.lease, done: "all" }), refused("bad_request", /done is a list/));
+
+      // Page 4 left as it is: handed in, the mark is done with, and the run reads none.
+      await tasks().submit("ann", { lease: fix.lease, answer: undefined, app: APP });
+      const after = (await tasks().history("ann", { app: APP, lease: fix.lease })).items[0]!.kept!.files!;
+      assert.deepEqual(after.map((f) => f.name), ["page-1.jpg", "retake.jpg", "page-3.jpg", "missing.jpg", "page-4.jpg"]);
+      assert.ok(after.every((f) => !("mark" in f)));
+      const answered = (await tasks().list({ by: "ann" })).find((x) => x.leases.some((l) => l.id === fix.lease))!;
+      const made = await tasks().ensure({ type: TYPE, workflow: FLOW, runId: answered.runId, path: `${FLOW}/ask`, show: SHOW });
+      assert.ok(made.attachments!.every((f) => !("mark" in f)));
+      // A verdict changed to ok carries no marks.
+      await svc.review({ task: answered.id, verdict: "rejected", why: "Still", marks: [{ path: after[4]!.path, do: "remove" }], by: "staff" });
+      assert.equal((await svc.review({ task: answered.id, verdict: "ok", by: "staff" })).review.marks, undefined);
+    });
+
+    it("a fix and a verdict never both stand: whichever is written first holds", async () => {
+      await kept({ paySats: 10, holdHours: 24 });
+      const sent = async () => {
+        const t = await start();
+        const s = await tasks().save("ann", { lease: t.lease, add: [page(`${t.lease} p1`, "page-1.jpg"), page(`${t.lease} p2`, "page-2.jpg")] });
+        await tasks().submit("ann", { lease: t.lease, answer: { title: "Raced" }, app: APP });
+        const task = (await tasks().list({ by: "ann" })).find((x) => x.leases.some((l) => l.id === t.lease))!;
+        return { t, task, paths: s.files.map((f) => f.path) };
+      };
+      const fixes = async (lease: string) => (await tasks().history("ann", { app: APP, kept: true })).items.filter((i) => i.kept?.from === lease);
+
+      // A fix started: its answer's verdict holds, ok or rejected, marks or none.
+      const a = await sent();
+      await svc.review({ task: a.task.id, verdict: "rejected", why: "Page 2", marks: [{ path: a.paths[1]!, do: "replace" }], by: "staff" });
+      const fixA = await start("ann", { from: a.t.lease });
+      await assert.rejects(svc.review({ task: a.task.id, verdict: "ok", by: "staff" }), refused("final", /started a fix/));
+      await assert.rejects(svc.review({ task: a.task.id, verdict: "rejected", why: "Page 1 too", by: "staff" }), refused("final", /started a fix/));
+      await tasks().submit("ann", { lease: fixA.lease, answer: undefined, app: APP });
+      await assert.rejects(svc.review({ task: a.task.id, verdict: "ok", by: "staff" }), refused("final"), "handed in, the fix still holds it");
+
+      // Marked ok while its pages were copied: the fix does not start.
+      const b = await sent();
+      await svc.review({ task: b.task.id, verdict: "rejected", why: "Page 2", by: "staff" });
+      duringCopy = async () => void (await svc.review({ task: b.task.id, verdict: "ok", by: "staff" }));
+      await assert.rejects(start("ann", { from: b.t.lease }), refused("bad_request", /marked ok/));
+      assert.deepEqual(await fixes(b.t.lease), []);
+      assert.ok(removing.length > 0, "and the pages it copied are taken off");
+      await settled();
+
+      // A fix started while a verdict was on its way: the verdict is refused,
+      // and the pay it would have given back stays taken back.
+      const c = await sent();
+      await svc.review({ task: c.task.id, verdict: "rejected", why: "Page 1", by: "staff" });
+      let fixC: WorkerTask | undefined;
+      duringLedger = async () => void (fixC = await start("ann", { from: c.t.lease }));
+      await assert.rejects(svc.review({ task: c.task.id, verdict: "ok", by: "staff" }), refused("final", /started a fix/));
+      assert.ok(fixC);
+      assert.equal((await tasks().history("ann", { app: APP, lease: c.t.lease })).items[0]!.review?.verdict, "rejected");
+      assert.ok((await tasks().history("ann", { app: APP, lease: c.t.lease })).items[0]!.earned?.takenBack, "nothing given back");
+
+      // Started twice at once (two taps, two phones): one fix, both get it;
+      // its marks are the verdict's as it stood when the fix was written.
+      const d = await sent();
+      await svc.review({ task: d.task.id, verdict: "rejected", why: "Page 1", marks: [{ path: d.paths[0]!, do: "replace" }], by: "staff" });
+      let second: WorkerTask | undefined;
+      duringCopy = async () => {
+        await svc.review({ task: d.task.id, verdict: "rejected", why: "Page 2, not 1", marks: [{ path: d.paths[1]!, do: "replace", why: "Blurry" }], by: "staff" });
+        second = await start("ann", { from: d.t.lease });
+      };
+      const first = await start("ann", { from: d.t.lease });
+      assert.equal(first.lease, second!.lease);
+      assert.equal((await fixes(d.t.lease)).length, 1);
+      assert.deepEqual(first.saved?.files.map((f) => f.mark), [undefined, { do: "replace", why: "Blurry" }]);
+    });
+
     it("let go of, it is gone with its files", async () => {
       await kept();
       const t = await start();
@@ -447,5 +601,12 @@ describe("keptFiles: one save to a kept task's list", () => {
     const full = keptFiles(had, { add: [f("b", "2"), f("c", "3")], max: 2 });
     assert.equal(full.full, true);
     assert.deepEqual(full.files, had);
+  });
+  it("a mark goes with its file, and done takes it off", () => {
+    const had = [{ ...f("a", "1"), mark: { do: "replace" as const } }, { ...f("b", "2"), mark: { do: "add" as const, why: "one is missing" } }, f("c", "3")];
+    const r = keptFiles(had, { remove: ["tasks/t/a"], add: [{ ...f("a2", "4"), at: 0 }], done: ["tasks/t/b", "tasks/t/c"], max: 10 });
+    assert.deepEqual(r.files.map((x) => [x.name, x.mark]), [["a2", undefined], ["b", undefined], ["c", undefined]]);
+    assert.ok(r.files.every((x) => !("mark" in x)));
+    assert.deepEqual(keptFiles(had, { max: 10 }).files, had, "kept by a save that does not name it");
   });
 });

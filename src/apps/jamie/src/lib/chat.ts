@@ -4,7 +4,7 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { ConversationListItem, ModelCatalog, TurnDetails, AgentList } from "./types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ModelCatalog, TurnDetails } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
@@ -186,6 +186,17 @@ export function sendRefusal(message: string): SendRefusal {
   return { kind: "error", text: message };
 }
 
+/** A turn its coding agent refused because the person is not signed in to it
+ *  (acp/prompt's `sign_in: <agent> is not signed in. Run `<command>` …`): the
+ *  agent's name and the command that signs them in, when there is one. Null
+ *  for any other error. */
+export function signInOf(error: string | undefined): { agent: string; command?: string } | null {
+  const m = /\bsign_in: (.+?) is not signed in\./.exec(error ?? "");
+  if (!m) return null;
+  const command = /`([^`]+)`/.exec(error!.slice(m.index + m[0].length))?.[1];
+  return { agent: m[1]!, ...(command ? { command } : {}) };
+}
+
 /** A turn still going: no settled status yet. */
 export function inFlight(status: string | undefined): boolean {
   return status === "running" || status === "paused" || status === "pending" || status === "cancelling";
@@ -225,27 +236,77 @@ export function insertSlash(text: string, trigger: SlashTrigger, name: string): 
 
 // ── the composer's model picker ────────────────────────────────────────────
 
-/** The picker's choices: each coding agent `acp/agents` says can run here
- *  (`agent:<name>`, unless `modelsOnly`), then "Default" (`""`: no
- *  `params.model`, so the turn runs on the deployment's default) and each
- *  model `llm/models` says people may pick — the deployment's own list,
- *  when it has one. The chip shows them under Agents and Models. */
-export function modelChoices(catalog: ModelCatalog | undefined, agents?: AgentList, modelsOnly = false): Array<{ value: string; name: string }> {
-  const listed = (catalog?.models ?? []).filter((m) => m.available);
-  const coding = modelsOnly ? [] : (agents?.agents ?? []).filter((a) => a.available);
-  return [
-    ...coding.map((a) => ({ value: agentPick(a.name), name: a.title })),
-    { value: "", name: "Default" },
-    ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name })),
-  ];
+/** One choice in the picker: its pick, and what a person reads in its list. */
+export interface Choice {
+  value: string;
+  name: string;
 }
 
-/** A coding agent's pick, kept beside the models' (`agent:<name>`). */
-export const agentPick = (name: string): string => `agent:${name}`;
+/** The picker's choices, in groups: each coding agent `acp/agents` says can
+ *  run here under its title — "Default" (`agent:<name>`: the agent on its
+ *  own default) and each model `acp/models` says it offers
+ *  (`agent:<name>:<id>`) — then, under Models, "Default" (`""`: no
+ *  `params.model`, so the turn runs on the deployment's default) and each
+ *  model `llm/models` says people may pick, the deployment's own list when
+ *  it has one. One group with no heading when no agent can run. Once a
+ *  conversation has started (`started`): its agent's group alone (strut
+ *  holds it to that agent; its model is the person's to change), or the
+ *  models alone for one on strut's own agent. An agent's models not read
+ *  yet are left out. */
+export function modelChoices(
+  catalog: ModelCatalog | undefined,
+  agents?: AgentList,
+  agentModels: Readonly<Record<string, AgentModelList | undefined>> = {},
+  started: { agent?: string } | null = null,
+): Array<{ heading?: string; items: Choice[] }> {
+  const ofAgent = (name: string, title: string) => ({
+    heading: title,
+    items: [{ value: agentPick(name), name: "Default" }, ...(agentModels[name]?.models ?? []).map((m) => ({ value: agentPick(name, m.id), name: m.name }))],
+  });
+  if (started?.agent) return [ofAgent(started.agent, agentTitle(started.agent, agents))];
+  const listed = (catalog?.models ?? []).filter((m) => m.available);
+  const models: Choice[] = [{ value: "", name: "Default" }, ...listed.map((m) => ({ value: m.name, name: m.alias ? `${m.alias} · ${m.provider}` : m.name }))];
+  const coding = started ? [] : (agents?.agents ?? []).filter((a) => a.available);
+  return coding.length ? [...coding.map((a) => ofAgent(a.name, a.title)), { heading: "Models", items: models }] : [{ items: models }];
+}
+
+/** What the chip says for a pick: "Claude Code", "Claude Code · Opus 5.5"
+ *  (the model's id until the agent's models are read), a model's name, or
+ *  "Default". */
+export function pickLabel(pick: string, catalog: ModelCatalog | undefined, agents?: AgentList, agentModels: Readonly<Record<string, AgentModelList | undefined>> = {}): string {
+  const agent = pickedAgent(pick);
+  if (agent) {
+    const model = pickedAgentModel(pick);
+    const name = agentModels[agent]?.models.find((m) => m.id === model)?.name ?? model;
+    return [agentTitle(agent, agents), name].filter(Boolean).join(" · ");
+  }
+  if (!pick) return "Default";
+  const m = catalog?.models.find((x) => x.name === pick);
+  return m?.alias ? `${m.alias} · ${m.provider}` : pick;
+}
+
+/** A coding agent as a person reads it: its title from `acp/agents`, else its name. */
+function agentTitle(name: string, agents: AgentList | undefined): string {
+  return agents?.agents.find((a) => a.name === name)?.title ?? name;
+}
+
+/** A coding agent's pick, kept beside the models': `agent:<name>` on its own
+ *  default, `agent:<name>:<model>` on one of the models it offers. */
+export const agentPick = (name: string, model = ""): string => `agent:${name}${model ? `:${model}` : ""}`;
 
 /** The coding agent a pick names, or `""` for a model's pick or Default. */
 export function pickedAgent(pick: string): string {
-  return pick.startsWith("agent:") ? pick.slice("agent:".length) : "";
+  if (!pick.startsWith("agent:")) return "";
+  const rest = pick.slice("agent:".length);
+  const at = rest.indexOf(":");
+  return at < 0 ? rest : rest.slice(0, at);
+}
+
+/** The agent's model a pick names (`agent:<name>:<model>`), or `""` for the
+ *  agent's own default and for any other pick. */
+export function pickedAgentModel(pick: string): string {
+  const agent = pickedAgent(pick);
+  return agent && pick.length > `agent:${agent}:`.length ? pick.slice(`agent:${agent}:`.length) : "";
 }
 
 /** What a turn the composer sends goes with, from the remembered pick:
@@ -253,16 +314,29 @@ export function pickedAgent(pick: string): string {
  *    it is still listed, else Default; and Default only when the
  *    deployment's default model can run here, else the first coding agent
  *    that can start (a server with no model key runs on the person's own);
- *  - after, nothing for a conversation on an agent (strut holds every turn
- *    of it to that one), and only a model for one that is not: another
- *    agent could not continue its thread.
+ *  - after, for a conversation on an agent, the pick when it is one of that
+ *    agent's (strut holds every turn of it to that one, on the model the
+ *    turn names), else nothing: the agent's default; for one that is not,
+ *    only a model: another agent could not continue its thread.
+ *  An agent's model it no longer offers (`agentModels`) is its default.
  *  Until the lists are read, the pick stands. */
-export function turnPick(pick: string, started: { agent?: string } | null, catalog: ModelCatalog | undefined, agents: AgentList | undefined): string {
-  if (started) return started.agent ? "" : pickedAgent(pick) ? "" : sentModel(pick, catalog);
-  if (!catalog || !agents) return pick;
+export function turnPick(
+  pick: string,
+  started: { agent?: string } | null,
+  catalog: ModelCatalog | undefined,
+  agents: AgentList | undefined,
+  agentModels: Readonly<Record<string, AgentModelList | undefined>> = {},
+): string {
   const agent = pickedAgent(pick);
+  const offered = () => {
+    const model = pickedAgentModel(pick);
+    const list = agentModels[agent];
+    return !model || !list || list.models.some((m) => m.id === model) ? pick : agentPick(agent);
+  };
+  if (started) return started.agent ? (agent === started.agent ? offered() : "") : agent ? "" : sentModel(pick, catalog);
+  if (!catalog || !agents) return pick;
   const listed = agent ? agents.agents.some((a) => a.available && a.name === agent) : sentModel(pick, catalog) === pick;
-  if (pick && listed) return pick;
+  if (pick && listed) return agent ? offered() : pick;
   if (catalog.models.some((m) => m.available && m.name === catalog.default)) return "";
   const first = agents.agents.find((a) => a.available);
   return first ? agentPick(first.name) : "";
@@ -371,4 +445,12 @@ export function toolCalls(tools: Record<string, number> | undefined): { label: s
   const total = rows.reduce((sum, [, n]) => sum + n, 0);
   if (!total) return undefined;
   return { label: `${total} tool call${total === 1 ? "" : "s"}`, byTool: rows.map(([tool, n]) => `${tool} ×${n}`).join("\n") };
+}
+
+/** Whether the list offers Connect: once `account/links` has answered, and
+ *  unless it says the host links Peel in its own settings
+ *  (`"jamieConnect": false`). Nothing before the answer, so the icon never
+ *  shows and then goes. */
+export function offersConnect(answer: Pick<AccountLinks, "jamieConnect"> | undefined): boolean {
+  return answer !== undefined && answer.jamieConnect !== false;
 }

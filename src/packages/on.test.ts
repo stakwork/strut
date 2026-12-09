@@ -22,7 +22,8 @@ import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import { derivePackageDetail } from "./detail.js";
 import { readPackage } from "./format.js";
-import { matches, ON_CHAIN_MAX, type InstalledTrigger } from "./on.js";
+import { eventMatches, jobEndedInput, matches, ON_CHAIN_MAX, type InstalledTrigger } from "./on.js";
+import { WAKE_REPLY_MAX } from "../wake.js";
 
 const PKG = "acme/devbox";
 
@@ -64,6 +65,14 @@ describe("strut.yaml's on: key (readPackage)", () => {
     assert.equal((await readPackage(await writeTree(manifest("")))).on, undefined);
   });
 
+  it("resolves an event entry (job.ended) to the event and the package's own workflow, which the install card says", async () => {
+    const dir = await writeTree(manifest("on:\n  - event: job.ended\n    workflow: setup\n"));
+    const info = await readPackage(dir);
+    assert.deepEqual(info.on, [{ event: "job.ended", workflow: `${PKG}/setup` }]);
+    const d = await derivePackageDetail({ ...info, dir });
+    assert.deepEqual(d.workflows.find((w) => w.name === "setup")?.on, ["when a job's turn ends, as the job's person"]);
+  });
+
   it("refuses a workflow not the package's, an entry with no op or two, a bad type, a key it does not know, the same entry twice", async () => {
     const refusal = async (on: string) => {
       try {
@@ -77,7 +86,9 @@ describe("strut.yaml's on: key (readPackage)", () => {
     assert.match(await refusal("on:\n  - workflow: setup\n"), /on\[0\]: an entry names one op — created, updated or deleted — and its type/);
     assert.match(await refusal("on:\n  - created: Workspace\n    updated: Workspace\n    workflow: setup\n"), /names one op .* not created and updated/);
     assert.match(await refusal("on:\n  - created: 9lives\n    workflow: setup\n"), /on\[0\]\.created: a graph type is a letter/);
-    assert.match(await refusal("on:\n  - event: actor.removed\n    workflow: setup\n"), /Unrecognized key/);
+    assert.match(await refusal("on:\n  - event: actor.removed\n    workflow: setup\n"), /on\[0\]\.event: "actor\.removed" is not an event strut sends — the one is job\.ended/);
+    assert.match(await refusal("on:\n  - event: job.ended\n    created: Workspace\n    workflow: setup\n"), /names one op .* or one event \(job\.ended\), not created and event/);
+    assert.match(await refusal("on:\n  - event: job.ended\n    workflow: setup\n  - event: job.ended\n    workflow: setup\n"), /on\[1\]: event: job\.ended runs setup twice/);
     assert.match(await refusal("on:\n  - created: Workspace\n    workflow: setup\n  - created: Workspace\n    workflow: setup\n"), /on\[1\]: created: Workspace runs setup twice/);
   });
 
@@ -168,6 +179,57 @@ describe("what a send starts (matches)", () => {
     const stopped = matches(triggers, [created], atTheEnd);
     assert.deepEqual(stopped.launches, []);
     assert.deepEqual(stopped.stopped.map((s) => s.trigger.workflow), ["acme/devbox/setup", "acme/crm/w"]);
+  });
+});
+
+describe("what a job turn's end starts (eventMatches, jobEndedInput)", () => {
+  const E = (pkg: string, workflow = "link"): InstalledTrigger => ({ package: pkg, event: "job.ended", workflow: `${pkg}/${workflow}` });
+  const triggers: InstalledTrigger[] = [E("acme/canvas"), E("acme/crm"), { package: "acme/devbox", op: "created", type: "Workspace", workflow: "acme/devbox/setup" }];
+
+  it("each entry of the event, marked with the job and the run that ended; a write's entry never", () => {
+    const { launches, stopped } = eventMatches(triggers, "job.ended", "j-1", { runId: "r1", actor: "alice" });
+    assert.deepEqual(stopped, []);
+    assert.deepEqual(
+      launches.map((l) => [l.trigger.workflow, l.mark]),
+      [
+        ["acme/canvas/link", { package: "acme/canvas", event: "job.ended", job: "j-1", by: "r1", depth: 1 }],
+        ["acme/crm/link", { package: "acme/crm", event: "job.ended", job: "j-1", by: "r1", depth: 1 }],
+      ],
+    );
+  });
+
+  it("nothing without a person; nothing of the package whose on: run the job is part of; nothing past the chain's end", () => {
+    assert.deepEqual(eventMatches(triggers, "job.ended", "j-1", { runId: "r1" }), { launches: [], stopped: [] });
+    const fromCanvas: OnWriteMark = { package: "acme/canvas", event: "job.ended", job: "j-0", by: "r0", depth: 1 };
+    const own = eventMatches(triggers, "job.ended", "j-1", { runId: "r2", actor: "alice", mark: fromCanvas });
+    assert.deepEqual(own.launches.map((l) => [l.trigger.package, l.mark.depth]), [["acme/crm", 2]]);
+    const atTheEnd = eventMatches(triggers, "job.ended", "j-1", { runId: "r3", actor: "alice", mark: { ...fromCanvas, package: "acme/other", depth: ON_CHAIN_MAX } });
+    assert.deepEqual([atTheEnd.launches, atTheEnd.stopped.map((t) => t.workflow)], [[], ["acme/canvas/link", "acme/crm/link"]]);
+  });
+
+  it("its input is the end as the wake read it: the reply cut as the wake cuts it, each deliverable's title, kind, link and summary", () => {
+    const input = jobEndedInput({
+      runId: "r1",
+      workflow: "job",
+      job: "j-1",
+      title: "Ship the pricing page",
+      status: "success",
+      text: "x".repeat(WAKE_REPLY_MAX + 50),
+      ask: "Merge it?",
+      artifacts: [{ title: "Add the page", kind: "pull_request", url: "https://github.com/acme/site/pull/12", summary: "The page" }, { title: "Notes" }],
+      actor: "alice",
+    });
+    assert.equal(String(input["text"]).length, WAKE_REPLY_MAX);
+    assert.deepEqual({ ...input, text: undefined }, {
+      event: "job.ended",
+      job: "j-1",
+      run: "r1",
+      workflow: "job",
+      status: "success",
+      title: "Ship the pricing page",
+      text: undefined,
+      artifacts: [{ title: "Add the page", kind: "pull_request", url: "https://github.com/acme/site/pull/12", summary: "The page" }, { title: "Notes" }],
+    });
   });
 });
 
@@ -453,6 +515,28 @@ describe("on: on a strut with a graph (ladybug)", { skip: lb.skip }, () => {
     assert.deepEqual((await startOf("job", job!)).onWrite, mark, "the job run carries the mark of the run that started it");
   });
 
+  it("a job's end on a Concept branch starts nothing (on: job.ended): a branch is a try", async () => {
+    await ws.publishWorkflow("job", "v1", `name: job\nsteps:\n  - { id: done, type: pack, config: { text: Done. } }\n`);
+    await strut.packages.install(
+      `file:${await writeTree({
+        "strut.yaml": `package: acme/canvas\nversion: 0.1.0\non:\n  - event: job.ended\n    workflow: link\n`,
+        "workflows/link.yaml": `name: acme/canvas/link\nsteps:\n  - { id: say, type: log, config: { message: "{{ input.job }}" } }\n`,
+      })}`,
+      { actor: "alice" },
+    );
+    const kick = flow("kick", { input: z.object({}).passthrough(), steps: [step("start", "job/start", { prompt: "Try it", title: "Try it" })] });
+    await (strut.services as { branches: { create: (i: { name: string; from?: "empty" }) => Promise<unknown> } }).branches.create({ name: "try-1", from: "empty" });
+    const tried = await strut.run(kick, {}, { actor: "bob", branch: "try-1" });
+    assert.equal(tried.status, "success", JSON.stringify(tried.error));
+    const [job] = await settled("job");
+    assert.equal((await startOf("job", job!)).branch, "try-1", "the job runs on the branch");
+    assert.deepEqual(await settled("acme/canvas/link"), []);
+    // The same job off the branch is told.
+    assert.equal((await strut.run(kick, {}, { actor: "bob" })).status, "success");
+    await settled("job");
+    assert.equal((await settled("acme/canvas/link")).length, 1);
+  });
+
   it("a chat its workflow starts (conversation/start) carries its mark to the chat's job: the job's writes start nothing of its own", async () => {
     // The box with its orchestrator (no wake: no model here).
     await strut.close();
@@ -503,5 +587,121 @@ describe("on: on a strut with a graph (ladybug)", { skip: lb.skip }, () => {
     assert.deepEqual([turnStart.actor, turnStart.onWrite], ["bob", mark], "the chat is the writer's, its turn carrying the mark");
     assert.equal((await store.getRunSummary("job", job!))!.status, "success");
     assert.deepEqual((await startOf("job", job!)).onWrite, mark, "and its job");
+  });
+});
+
+describe("on: job.ended on a strut", () => {
+  const CANVAS = "acme/canvas";
+  const LINK = `${CANVAS}/link`;
+  let strut: Strut;
+  let store: MemoryRunStore;
+  let ws: WorkspaceManager;
+  const saved: Record<string, string | undefined> = {};
+  before(() => {
+    for (const k of ["STRUT_SECRET_KEY", "STRUT_PACKAGE_INDEXES"]) saved[k] = process.env[k];
+    process.env["STRUT_SECRET_KEY"] = "on-secret";
+    process.env["STRUT_PACKAGE_INDEXES"] = "[]";
+  });
+  after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  beforeEach(async () => {
+    store = new MemoryRunStore();
+    const dir = join(root, "box");
+    ws = new WorkspaceManager(dir);
+    strut = await createStrut({
+      workspace: ws,
+      dataDir: dir,
+      store,
+      serveUi: false,
+      scheduler: false,
+      enableChat: false,
+      systemWorkflows: false,
+      browserWorkflows: false,
+      privacyWorkflows: false,
+      mediaWorkflows: false,
+      job: false,
+      orchestrator: false,
+      builder: false,
+      views: false,
+      concepts: false,
+      stt: false,
+      subscriptionPoll: false,
+    });
+    // The box's job workflow: one turn that opens a pull request.
+    await ws.publishWorkflow(
+      "job",
+      "v1",
+      `name: job\nsteps:\n  - id: done\n    type: pack\n    config:\n      text: Opened the pull request.\n      artifacts:\n        - { title: Add the pricing page, kind: pull_request, url: "https://github.com/acme/site/pull/12", summary: The page and its plans }\n`,
+    );
+  });
+  afterEach(async () => {
+    await strut.close();
+  });
+
+  /** A package whose `link` runs at every job turn's end: it logs, or (`link`) does what it is given. */
+  const install = async (link = "  - { id: say, type: log, config: { message: \"{{ input.job }}\" } }\n") =>
+    strut.packages.install(
+      `file:${await writeTree({
+        "strut.yaml": `package: ${CANVAS}\nversion: 0.1.0\non:\n  - event: job.ended\n    workflow: link\n`,
+        "workflows/link.yaml": `name: ${LINK}\nsteps:\n${link}`,
+      })}`,
+      { actor: "alice" },
+    );
+  const kick = flow("kick", { input: z.object({}).passthrough(), steps: [step("start", "job/start", { prompt: "Ship it", title: "Ship the pricing page" })] });
+  /** The runs of `workflow` once none has started for a while, each ended. */
+  const settled = async (workflow: string, quietMs = 600) => {
+    let seen = -1;
+    let since = Date.now();
+    for (;;) {
+      const ids = await store.listRuns(workflow);
+      if (ids.length !== seen) {
+        seen = ids.length;
+        since = Date.now();
+      }
+      const ended = (await Promise.all(ids.map((id) => store.getRunSummary(workflow, id)))).every(Boolean);
+      if (ended && Date.now() - since > quietMs) return ids;
+      if (Date.now() - since > 20_000) throw new Error(`${workflow}'s runs never settled`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  const startOf = async (workflow: string, runId: string): Promise<RunEvent> => (await store.getRunEvents(workflow, runId)).find((e) => e.type === "run.start")!;
+
+  it("a job turn's end starts the package's workflow as the job's person, with the end: its reply and what it delivered", async () => {
+    await install();
+    const kicked = await strut.run(kick, {}, { actor: "bob" });
+    assert.equal(kicked.status, "success", JSON.stringify(kicked.error));
+    const [jobRun] = await settled("job");
+    const [link, ...more] = await settled(LINK);
+    assert.equal(more.length, 0);
+    const jobStart = await startOf("job", jobRun!);
+    const start = await startOf(LINK, link!);
+    assert.equal(start.actor, "bob");
+    assert.deepEqual(start.input, {
+      event: "job.ended",
+      job: jobStart.job,
+      run: jobRun,
+      workflow: "job",
+      status: "success",
+      title: "Ship the pricing page",
+      text: "Opened the pull request.",
+      artifacts: [{ title: "Add the pricing page", kind: "pull_request", url: "https://github.com/acme/site/pull/12", summary: "The page and its plans" }],
+    });
+    // The run says what started it: on: job.ended, at that job's run.
+    assert.deepEqual(start.onWrite, { package: CANVAS, event: "job.ended", job: jobStart.job, by: jobRun, depth: 1 });
+  });
+
+  it("a job the package's own workflow starts ends without starting it again", async () => {
+    // link starts a job of its own: that job carries link's mark, so its end is link's own work.
+    await install(`  - { id: follow, type: job/start, config: { prompt: "Follow up", title: "Follow up" } }\n`);
+    assert.equal((await strut.run(kick, {}, { actor: "bob" })).status, "success");
+    const jobs = await settled("job");
+    const links = await settled(LINK);
+    assert.deepEqual([jobs.length, links.length], [2, 1], "the follow-up job's end started no second link");
+    const marks = await Promise.all(jobs.map(async (id) => (await startOf("job", id)).onWrite));
+    assert.deepEqual(marks.filter(Boolean).map((m) => m!.package), [CANVAS]);
   });
 });

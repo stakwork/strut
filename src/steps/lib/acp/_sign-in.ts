@@ -1,0 +1,97 @@
+import { AcpError, AUTH_REQUIRED } from "./_client.js";
+import { onPath } from "./_path.js";
+
+/**
+ * An agent the person is not signed in to (ACP's `auth_required`, -32000,
+ * on session/new, session/load or session/prompt). strut never signs anyone
+ * in and never handles a credential: the agent owns its login, and the turn
+ * fails `sign_in:` with what the person runs to sign in themself.
+ *
+ * Checked 2026-12-08 against the pinned adapters, with no login found:
+ * - Claude Code's lists its sign-ins only to a client that runs them in a
+ *   terminal (`clientCapabilities.auth.terminal`, which acp/prompt sends):
+ *   "Claude Subscription" and "Anthropic Console", each `type: "terminal"`
+ *   with `args` for its own command line (`--cli auth login --claudeai`).
+ *   Its session/new succeeds; session/prompt answers -32000.
+ * - Codex's lists "API Key" (the client hands it a key) and "ChatGPT" (on
+ *   `authenticate` it opens the browser itself), no terminal one; its
+ *   session/new answers -32000. Its own `login` runs `codex`, so the
+ *   command is Codex's CLI's.
+ */
+
+/** A preset's own sign-in in a terminal, as its makers document it: the
+ *  command shown when that program is on the agent's PATH. */
+const CLI_SIGN_IN: Record<string, string[]> = {
+  claude: ["claude", "auth", "login"],
+  codex: ["codex", "login"],
+};
+
+/** One of the agent's ACP auth methods (`initialize` → `authMethods`). A
+ *  `terminal` one is the agent's own command line plus `args`, with `env`,
+ *  run by the person in a terminal. */
+export interface AuthMethod {
+  id: string;
+  name: string;
+  description?: string | null;
+  type?: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+export interface SignInMethod {
+  id: string;
+  name: string;
+  /** What the person runs in a terminal: a terminal method's. */
+  command?: string;
+}
+
+/** The turn's agent is not signed in: `sign_in: <title> is not signed in…`. */
+export class SignInRequired extends Error {
+  constructor(
+    readonly agent: string,
+    readonly title: string,
+    readonly methods: SignInMethod[],
+    /** The one command to show: the preset's CLI sign-in, else the first terminal method's. */
+    readonly command?: string,
+  ) {
+    super(signInMessage(title, methods, command));
+  }
+}
+
+export function isAuthRequired(e: unknown): boolean {
+  return e instanceof AcpError && e.code === AUTH_REQUIRED;
+}
+
+/** The step's error: a person reads it as it is, and Jamie reads the title
+ *  and the command (between backticks) out of it. */
+export function signInMessage(title: string, methods: readonly SignInMethod[], command?: string): string {
+  if (command) return `sign_in: ${title} is not signed in. Run \`${command}\` in a terminal, then try again.`;
+  const names = methods.map((m) => m.name).filter(Boolean);
+  return `sign_in: ${title} is not signed in. Sign in to it${names.length ? ` (${names.join(" or ")})` : ""}, then try again.`;
+}
+
+/** What the person runs for each method, and the one command to show.
+ *  `line`: the agent's command line, as strut starts it; none in a sandbox,
+ *  where nothing the person runs signs the agent in. `path`: its PATH. */
+export function signInRequired(opts: { agent: string; title: string; line?: readonly string[]; methods: readonly AuthMethod[]; path?: string }): SignInRequired {
+  const methods: SignInMethod[] = opts.methods.map((m) => {
+    const command = opts.line && m.type === "terminal" ? terminalCommand(opts.line, m) : undefined;
+    return { id: m.id, name: m.name, ...(command ? { command } : {}) };
+  });
+  const cli = opts.line && Object.hasOwn(CLI_SIGN_IN, opts.agent.trim()) ? CLI_SIGN_IN[opts.agent.trim()] : undefined;
+  const command = cli && onPath(cli[0]!, opts.path) ? cli.join(" ") : methods.find((m) => m.command)?.command;
+  return new SignInRequired(opts.agent, opts.title, methods, command);
+}
+
+/** A terminal method as one line for a shell: its `env`, the agent's own
+ *  command line, its `args`. */
+export function terminalCommand(line: readonly string[], m: Pick<AuthMethod, "args" | "env">): string {
+  const env = Object.entries(m.env ?? {})
+    .filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === "string")
+    .map(([k, v]) => `${k}=${shellWord(v)}`);
+  return [...env, ...[...line, ...(m.args ?? [])].map(shellWord)].join(" ");
+}
+
+function shellWord(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}

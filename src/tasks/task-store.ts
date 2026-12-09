@@ -456,11 +456,28 @@ export interface Lease {
  *  `Date` holds, so nothing that asks "is it past its time" ever says yes. */
 export const KEPT_UNTIL = 8_640_000_000_000_000;
 
+/** What a rejection asks of one file of the answer (a page): `replace` it
+ *  (retake it), `remove` it (it is in twice, or not part of the work), or
+ *  `add` one after it (a page is missing there). */
+export const MARK_DOS = ["replace", "remove", "add"] as const;
+export type MarkDo = (typeof MARK_DOS)[number];
+/** A mark on one file: what to do, and why (what the worker reads). */
+export interface FileMark {
+  do: MarkDo;
+  why?: string;
+}
+/** A rejection's mark on one file of the answer, by its `path`. */
+export interface ReviewMark extends FileMark {
+  path: string;
+}
+
 /** One file of a kept lease: what an answer's file records, and `sha`, the
  *  start of its bytes' SHA-256: a file of the same `name` and `sha` is the
  *  same file sent again (a save retried). The same bytes under another name
- *  are another file. */
-export type KeptFile = RunAttachment & { sha?: string };
+ *  are another file. `mark`: on the fix of an answer that was sent back,
+ *  what the rejection asked of this file, until the worker does it (the
+ *  file is replaced or removed, or the save says `done`). */
+export type KeptFile = RunAttachment & { sha?: string; mark?: FileMark };
 /** One file a kept lease is handed (`keep`): what was written, and where
  *  in the list it goes (0 first); left out, at the end. */
 export type KeptAdd = KeptFile & { at?: number };
@@ -672,6 +689,9 @@ export interface ReviewRecord {
   verdict: Verdict;
   /** Why; a rejection always says. */
   why?: string;
+  /** A rejection's marks on the answer's files, in the answer's order:
+   *  which pages to retake, take off, or add one after. */
+  marks?: ReviewMark[];
   /** Who gave it, and when it was given or last changed, epoch ms. */
   by?: string;
   at: number;
@@ -856,7 +876,11 @@ export interface TaskStore {
   /** With `kept` (a type saved `keep`): whatever the worker holds, the task
    *  and its lease with no timer (`KEPT_UNTIL`), the lease marked `kept` —
    *  and, started from a handed-in one (`from`), carrying its answer and
-   *  the copies of its files. */
+   *  the copies of its files. A FIX is guarded in the same write: `from` is
+   *  the worker's own handed-in kept lease, its verdict `rejected`, and no
+   *  other fix of it is open or handed in; each copy takes the mark that
+   *  verdict puts on the file it copies, as the verdict stands then
+   *  (`fixFiles`). */
   takeStanding(o: {
     worker: string;
     type: string;
@@ -870,17 +894,17 @@ export interface TaskStore {
     kept?: boolean;
     from?: string;
     answer?: unknown;
-    attachments?: RunAttachment[];
+    attachments?: KeptFile[];
   }): Promise<Lease | undefined>;
   /** One guarded write on a KEPT lease, `worker`'s and still open: what was
    *  saved so far changes. `answer` replaces the saved answer (left out, it
    *  stays); `remove` takes those paths off the list; `add` puts files on
    *  it, each at its `at` or at the end, in the order given — but a file
    *  the list already has, by its name and bytes (`sha`), is not listed
-   *  again (a retry of a save that landed). Past `max` files nothing is
-   *  written (`full`).
+   *  again (a retry of a save that landed); `done` takes the mark off those
+   *  paths. Past `max` files nothing is written (`full`).
    *  Undefined when the guard failed. */
-  keep(o: { lease: string; worker: string; now: number; answer?: unknown; remove?: string[]; add?: KeptAdd[]; max: number }): Promise<KeepResult | undefined>;
+  keep(o: { lease: string; worker: string; now: number; answer?: unknown; remove?: string[]; add?: KeptAdd[]; done?: string[]; max: number }): Promise<KeepResult | undefined>;
   /** The worker's kept leases, in progress and handed in (never one let go
    *  of), of `types` when given, newest first, at most `limit`. `empty`:
    *  only ones in progress that hold nothing yet — no file, no answer, not
@@ -936,8 +960,10 @@ export interface TaskStore {
   ungraded(limit: number): Promise<TaskRecord[]>;
   standings(q: StandingQuery[]): Promise<StandingRow[]>;
   /** §9.6: the verdict on one answer (its task and worker), written or
-   *  replaced whole. */
-  putReview(r: ReviewRecord): Promise<ReviewRecord>;
+   *  replaced whole — undefined, nothing written, once a fix was started
+   *  from that answer (open or handed in): its verdict then holds, so a
+   *  fix and a verdict changed under it never both stand. */
+  putReview(r: ReviewRecord): Promise<ReviewRecord | undefined>;
   /** §9.6: the verdicts on these tasks' answers. */
   reviewsOf(taskIds: string[]): Promise<ReviewRecord[]>;
 }
@@ -963,11 +989,13 @@ export function payMsatOf(t: Pick<TaskType, "paySats"> | undefined): number | un
  *  the order given — but never a file the list has, by its name and its
  *  bytes (`sha`), which is `unlisted` with nothing listed twice: the same
  *  bytes under another name are another file, so a page retaken with a
- *  photo that happens to match one already there is never lost. `full`
- *  when the list would pass `max`: nothing changes. */
-export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly string[]; add?: readonly KeptAdd[]; max: number }): { files: KeptFile[]; unlisted: KeptFile[]; full?: true } {
+ *  photo that happens to match one already there is never lost. `done`
+ *  takes the mark off those paths (a page added after one marked `add`).
+ *  `full` when the list would pass `max`: nothing changes. */
+export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly string[]; add?: readonly KeptAdd[]; done?: readonly string[]; max: number }): { files: KeptFile[]; unlisted: KeptFile[]; full?: true } {
   const gone = new Set(o.remove ?? []);
-  const files = had.filter((f) => !gone.has(f.path));
+  const done = new Set(o.done ?? []);
+  const files = had.filter((f) => !gone.has(f.path)).map(({ mark, ...f }) => (mark && !done.has(f.path) ? { ...f, mark } : f));
   const unlisted: KeptFile[] = [];
   for (const { at, ...f } of o.add ?? []) {
     if (f.sha !== undefined && files.some((x) => x.sha === f.sha && x.name === f.name)) {
@@ -978,6 +1006,18 @@ export function keptFiles(had: readonly KeptFile[], o: { remove?: readonly strin
   }
   if (files.length > o.max) return { files: [...had], unlisted: [], full: true };
   return { files, unlisted };
+}
+
+/** A fix's files (`takeStanding { from }`, both stores' one rule): the
+ *  copies, in the order of the answer's files `had` they were copied from,
+ *  each with the mark the rejection put on the file it copies. */
+export function fixFiles(had: readonly KeptFile[], copies: readonly KeptFile[] | undefined, marks: readonly ReviewMark[] | undefined): KeptFile[] | undefined {
+  if (!copies) return undefined;
+  const by = new Map((marks ?? []).map(({ path, ...mark }) => [path, mark as FileMark]));
+  return copies.map(({ mark: _was, ...f }, i) => {
+    const mark = by.get(had[i]?.path ?? "");
+    return mark ? { ...f, mark } : f;
+  });
 }
 
 export function pageLimit(limit: number | undefined): number {
@@ -1503,6 +1543,16 @@ export class MemoryTaskStore implements TaskStore {
     if (!o.kept && [...this.leases.values()].some((l) => l.worker === o.worker && inHand(l, o.now))) return undefined;
     const kind = this.kinds.get(o.type);
     if (!kind?.enabled || !kind.standing || (o.kept && !kind.keep)) return undefined;
+    // A fix: of the worker's own handed-in one, sent back, and no other fix.
+    let files = o.attachments;
+    if (o.from !== undefined) {
+      const src = this.leases.get(o.from);
+      if (!src || src.worker !== o.worker || !src.kept || src.status !== "submitted") return undefined;
+      if (this.fixOf(src.id)) return undefined;
+      const verdict = this.reviewRows.get(reviewKey(src.task, o.worker));
+      if (verdict?.verdict !== "rejected") return undefined;
+      files = fixFiles(src.attachments ?? [], o.attachments, verdict.marks);
+    }
     const key = keyOf(o.workflow, o.runId, o.path);
     if (this.byKeys.has(key)) return undefined;
     const rec: TaskRecord = {
@@ -1528,9 +1578,16 @@ export class MemoryTaskStore implements TaskStore {
     if (o.kept) {
       Object.assign(lease, { expires: KEPT_UNTIL, kept: true, ...(o.from !== undefined ? { from: o.from } : {}) });
       if (o.answer !== undefined) lease.answer = clone(o.answer);
-      if (o.attachments?.length) lease.attachments = clone(o.attachments);
+      if (files?.length) lease.attachments = clone(files);
     }
     return clone(lease);
+  }
+
+  /** The fix started from kept lease `from`, open or handed in. */
+  private fixOf(from: string): Lease | undefined {
+    let found: Lease | undefined;
+    for (const l of this.leases.values()) if (l.from === from && (l.status === "open" || l.status === "submitted") && (!found || l.taken >= found.taken)) found = l;
+    return found;
   }
 
   async keep(o: Parameters<TaskStore["keep"]>[0]): Promise<KeepResult | undefined> {
@@ -1793,7 +1850,9 @@ export class MemoryTaskStore implements TaskStore {
     });
   }
 
-  async putReview(r: ReviewRecord): Promise<ReviewRecord> {
+  async putReview(r: ReviewRecord): Promise<ReviewRecord | undefined> {
+    const answer = [...this.leases.values()].find((l) => l.task === r.task && l.worker === r.worker && l.status === "submitted");
+    if (answer && this.fixOf(answer.id)) return undefined;
     const row = clone(r);
     this.reviewRows.set(reviewKey(r.task, r.worker), row);
     return clone(row);

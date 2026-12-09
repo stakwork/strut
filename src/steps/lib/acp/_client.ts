@@ -35,6 +35,17 @@ export interface AcpHandlers {
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
 
+/** An error the agent answered a request with: its JSON-RPC `code` and
+ *  `data` kept, so a caller can tell ACP's errors apart (`AUTH_REQUIRED`). */
+export class AcpError extends Error {
+  constructor(message: string, readonly code: number | undefined, readonly data: unknown) {
+    super(message);
+  }
+}
+
+/** ACP's `auth_required`: the agent needs its person signed in first. */
+export const AUTH_REQUIRED = -32000;
+
 export class AcpClient {
   private nextId = 1;
   private pending = new Map<number, Pending>();
@@ -107,7 +118,10 @@ export class AcpClient {
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);
-      if (msg.error) p.reject(new Error(`acp: ${msg.error.message ?? "error"}${msg.error.data ? ` ${JSON.stringify(msg.error.data)}` : ""}`));
+      if (msg.error) {
+        const { code, message, data } = msg.error;
+        p.reject(new AcpError(`acp: ${message ?? "error"}${data ? ` ${JSON.stringify(data)}` : ""}`, typeof code === "number" ? code : undefined, data));
+      }
       else p.resolve(msg.result);
       return;
     }

@@ -48,6 +48,13 @@ export interface AccountLink {
   at: number;
 }
 
+/** The viewer's links (`account/links`), and whether Jamie offers Connect
+ *  here: false when the host links Peel in its own settings. */
+export interface AccountLinks {
+  links: AccountLink[];
+  jamieConnect: boolean;
+}
+
 /** A link challenge naming the viewer, for Peel to sign (`account/link`). */
 export interface LinkOffer {
   challenge: string;
@@ -87,6 +94,9 @@ export interface ConversationList {
   /** The viewer is an admin here: they may list and read everyone's
    *  conversations (`everyone`, plans/jamie-app.md §2.3). */
   admin?: true;
+  /** This strut is one person's (`STRUT_SOLO`, the desktop's default):
+   *  nobody to share with, nobody else's to read — no Share, no Everyone. */
+  solo?: true;
 }
 
 export interface TurnJob {
@@ -301,6 +311,11 @@ export interface RunSummary {
 /** `acp/agents`: the coding agents a turn can run on here. */
 export interface AgentList {
   agents: Array<{ name: string; title: string; available: boolean }>;
+}
+
+/** `acp/models`: the models one coding agent offers, its own default left out. */
+export interface AgentModelList {
+  models: Array<{ id: string; name: string }>;
 }
 
 /** `llm/models`. */

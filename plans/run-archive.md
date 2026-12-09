@@ -70,6 +70,7 @@ Read through the env boundary (`bootEnv()`), by `archiveFromEnv` in
 | `STRUT_ARCHIVE_S3_REGION` | `AWS_REGION`, else `us-east-1` | the client needs one even with an endpoint |
 | `STRUT_ARCHIVE_S3_ENDPOINT` | (AWS S3) | an S3-compatible store, addressed path-style |
 | `STRUT_ARCHIVE_S3_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` | (unset) | both or neither; neither is the SDK's default chain |
+| `STRUT_ARCHIVE_S3_PROFILE` | (unset) | with no key pair, a named profile of `~/.aws/config` instead of the default chain (added 2026-12-08) |
 
 No step reads them: `STRUT_ARCHIVE_S3_` is in `HIDDEN_FROM_STEPS_PREFIXES`
 (`src/env.ts`), so `ctx.services.secrets` answers nothing for them and

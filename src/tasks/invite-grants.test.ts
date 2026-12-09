@@ -103,6 +103,9 @@ for (const impl of ["SQLite", "memory"] as const) {
       // An invite naming no work (from before invites did) gives its app's types and the starter.
       await tasks().me("bo", { app: "workers", invite: token("c2") });
       assert.deepEqual(await held("bo"), ["calls:invite:c2", "starter:invite:c2", "visits:invite:c2"]);
+      // An invite naming multiple types across apps grants every named invite-only type plus starters, and nothing unmentioned.
+      await tasks().me("di", { apps: ["workers", "other"], inviteApp: "workers", invite: token("c3", "workers", ["calls", "elsewhere", "photos"]) });
+      assert.deepEqual(await held("di"), ["calls:invite:c3", "elsewhere:invite:c3", "starter:invite:c3"]);
       // No invite: the starter is not theirs to take; with nothing else, they have no work at all.
       await assert.rejects(() => tasks().next("cy", { app: "other", type: "starter" }), (e: unknown) => e instanceof TaskError && e.code === "not_active");
       assert.deepEqual(await held("cy"), []);

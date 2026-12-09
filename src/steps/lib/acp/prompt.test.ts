@@ -1,9 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js";
+import acpStep, { ACP_PRESETS, decidePermission, parseAgent, strutToolOf } from "./prompt.js";
+import modelsStep, { readAgentModels } from "./models.js";
+import { startLocal } from "../../../shell.js";
+import { SignInRequired, signInMessage, signInRequired, terminalCommand } from "./_sign-in.js";
 
 /**
  * A fake ACP agent: a few dozen lines of node on stdio. Each prompt streams
@@ -14,7 +17,18 @@ import acpStep, { decidePermission, parseAgent, strutToolOf } from "./prompt.js"
  * chunk echoes it (what an agent in auto mode could do with `env`); with
  * FAKE_HOLD it holds the prompt until session/cancel, counts the cancels it
  * gets, and answers "cancelled" a little later. With FAKE_ECHO the closing
- * chunk ends with the prompt it was sent.
+ * chunk ends with the prompt it was sent. With FAKE_SIGNED_OUT (prompt, new
+ * or load) that request answers ACP's auth_required, as a signed-out agent
+ * does, and initialize lists its sign-ins: one it runs itself, and one run
+ * in a terminal when the client says it runs those (unless FAKE_NO_TERMINAL).
+ * With FAKE_MODELS=config its session offers models as Claude Code's adapter
+ * does, a "model" config option (its own `default` first, its description
+ * naming the model it stands for, and a group), set with
+ * session/set_config_option; with FAKE_MODELS=legacy as the older `models`,
+ * set with session/set_model. It starts on FAKE_MODEL_CURRENT (else
+ * `default`, or `big` for legacy), its closing chunk says " model=<id>",
+ * and with FAKE_SWITCH it moves to `small` during the prompt
+ * (config_option_update). Every number of starts goes to FAKE_STARTS.
  */
 const FAKE_AGENT = `
 const rl = require("node:readline").createInterface({ input: process.stdin });
@@ -25,6 +39,15 @@ let pendingPerm = null;
 const modes = { currentModeId: "default", availableModes: [{ id: "default" }, { id: "plan" }, { id: "acceptEdits" }, { id: "bypassPermissions" }] };
 let held = null;
 let cancels = 0;
+const shape = process.env.FAKE_MODELS;
+let model = process.env.FAKE_MODEL_CURRENT || (shape === "legacy" ? "big" : "default");
+const modelOptions = () => [{ id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [
+  { value: "default", name: "Default (recommended)", description: "Big 2" },
+  { value: "big", name: "Big 2", description: "For hard work" },
+  { group: "older", name: "Older", options: [{ value: "small", name: "Small 1" }] },
+] }, { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] }];
+const sessionModels = () => shape === "config" ? { configOptions: modelOptions() } : shape === "legacy" ? { models: { currentModelId: model, availableModels: [{ modelId: "big", name: "Big 2" }, { modelId: "small", name: "Small 1" }] } } : {};
+if (process.env.FAKE_STARTS) require("node:fs").appendFileSync(process.env.FAKE_STARTS, "start\\n");
 rl.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.method === "session/cancel") {
@@ -35,19 +58,29 @@ rl.on("line", (line) => {
     }, 700);
     return;
   }
-  if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
-  if (m.method === "session/new") { const id = "s-" + Date.now(); turns[id] = 0; return send({ id: m.id, result: { sessionId: id, modes } }); }
+  const out = process.env.FAKE_SIGNED_OUT;
+  if (out && m.method === "session/" + out) return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
+  if (m.method === "initialize" && process.env.FAKE_HOLD_INIT) return;
+  if (m.method === "initialize") {
+    const terminal = m.params.clientCapabilities.auth?.terminal === true && !process.env.FAKE_NO_TERMINAL;
+    const authMethods = out ? [{ id: "browser", name: "Browser" }, ...(terminal ? [{ id: "term", name: "Terminal", type: "terminal", args: ["--login", "it's me"], env: { LOGIN_MODE: "web" } }] : [])] : [];
+    return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods, agentInfo: { name: "fake", title: "Fake Agent" } } });
+  }
+  if (m.method === "session/new") { const id = "s-" + Date.now(); turns[id] = 0; return send({ id: m.id, result: { sessionId: id, modes, ...sessionModels() } }); }
   if (m.method === "session/load") {
     const id = m.params.sessionId;
     turns[id] = Number(process.env.FAKE_PRIOR_TURNS || 0);
     update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "(replayed history)" } });
-    return send({ id: m.id, result: { modes } });
+    return send({ id: m.id, result: { modes, ...sessionModels() } });
   }
+  if (m.method === "session/set_config_option" && shape === "config" && m.params.configId === "model") { model = m.params.value; return send({ id: m.id, result: { configOptions: modelOptions() } }); }
+  if (m.method === "session/set_model" && shape === "legacy") { model = m.params.modelId; return send({ id: m.id, result: {} }); }
   if (m.method === "session/set_mode") { process.stderr.write("mode=" + m.params.modeId + "\\n"); return send({ id: m.id, result: {} }); }
   if (m.method === "session/prompt") {
     const sid = m.params.sessionId;
     if (process.env.FAKE_HOLD) { held = { prompt: m.id, sid }; return; }
     turns[sid] = (turns[sid] || 0) + 1;
+    if (process.env.FAKE_SWITCH) { model = "small"; update(sid, { sessionUpdate: "config_option_update", configOptions: modelOptions() }); }
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn " + turns[sid] + ": " } });
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "looking." } });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "e1", title: "Write calc.py", kind: "edit", status: "completed", locations: [{ path: process.cwd() + "/calc.py" }] });
@@ -62,13 +95,15 @@ rl.on("line", (line) => {
       options: [{ optionId: "yes", name: "Yes", kind: "allow_once" }, { optionId: "no", name: "No", kind: "reject_once" }] } });
   }
   if (m.id === 98) return;
+  if (m.method && m.id !== undefined) return send({ id: m.id, error: { code: -32601, message: "Method not found: " + m.method } });
   if (m.id === 99 && pendingPerm) {
     const ok = m.result.outcome.optionId === "yes";
     const { sid, prompt } = pendingPerm;
     update(sid, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "3 passed" : "denied" } }] });
     const leak = process.env.ACP_TEST_LEAK ? " leak=" + process.env.ACP_TEST_LEAK : "";
     const echo = process.env.FAKE_ECHO ? " prompt=" + pendingPerm.said : "";
-    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak + echo } });
+    const ran = shape ? " model=" + model : "";
+    update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak + echo + ran } });
     update(sid, { sessionUpdate: "usage_update", used: 10, size: 100, cost: { amount: 0.01 * turns[sid], currency: "USD" } });
     pendingPerm = null;
     return send({ id: prompt, result: { stopReason: "end_turn" } });
@@ -195,9 +230,119 @@ describe("acp/prompt", () => {
     await assert.rejects(run({ agent: "definitely-not-an-acp-agent", prompt: "x" }), /could not start|exited/);
   });
 
+  it("an agent the person is not signed in to fails the turn sign_in:, with the command its terminal sign-in runs", async () => {
+    const { dir, run } = setup();
+    const err = await run({ prompt: "x" }, { FAKE_SIGNED_OUT: "prompt" }).then(
+      () => assert.fail("the turn ran"),
+      (e) => e,
+    );
+    assert.ok(err instanceof SignInRequired, String(err));
+    const line = `LOGIN_MODE=web ${process.execPath} ${join(dir, "fake-agent.cjs")} --login 'it'\\''s me'`;
+    assert.equal(err.message, `sign_in: Fake Agent is not signed in. Run \`${line}\` in a terminal, then try again.`);
+    assert.equal(err.title, "Fake Agent", "the agent's own title, for a command line");
+    assert.deepEqual(err.methods, [{ id: "browser", name: "Browser" }, { id: "term", name: "Terminal", command: line }]);
+    assert.equal(err.command, line);
+  });
+
+  it("an agent that refuses session/new names its sign-ins when none runs in a terminal", async () => {
+    const { run } = setup();
+    await assert.rejects(run({ prompt: "x" }, { FAKE_SIGNED_OUT: "new", FAKE_NO_TERMINAL: "1" }), {
+      message: "sign_in: Fake Agent is not signed in. Sign in to it (Browser), then try again.",
+    });
+  });
+
+  it("a thread the agent will not load until its person signs in is kept for the turn after", async () => {
+    const { dir, run } = setup();
+    await run({ prompt: "one", session: "kept" });
+    const record = () => JSON.parse(readFileSync(join(dir, "acp", "sessions", "kept.json"), "utf8"));
+    const before = record();
+    await assert.rejects(run({ prompt: "two", session: "kept" }, { FAKE_SIGNED_OUT: "load" }), /^Error: sign_in: Fake Agent is not signed in/);
+    assert.equal(record().sessionId, before.sessionId, "not swapped for a new thread");
+    await run({ prompt: "two", session: "kept" });
+    assert.equal(record().sessionId, before.sessionId);
+  });
+
+  it("runs on the model picked for it, through the agent's model config option, and names the model it ran on", async () => {
+    const { run } = setup();
+    const config = { FAKE_MODELS: "config" };
+    const picked = await run({ prompt: "x", mode: "auto", model: "small" }, config);
+    assert.match(picked.text, / model=small$/, "the agent ran on it");
+    assert.deepEqual(picked.model, { id: "small", name: "Small 1" }, "a model in a group of options");
+    const own = await run({ prompt: "x", mode: "auto" }, config);
+    assert.match(own.text, / model=default$/, "none picked: the agent's own default");
+    assert.deepEqual(own.model, { id: "default", name: "Big 2" }, "its default named by the model it stands for");
+    const set = await run({ prompt: "x", mode: "auto" }, { ...config, FAKE_MODEL_CURRENT: "big" });
+    assert.deepEqual(set.model, { id: "big", name: "Big 2" }, "the agent's default is what the person set it to");
+    const unknown = await run({ prompt: "x", mode: "auto", model: "claude-sonnet-5-5" }, config);
+    assert.match(unknown.text, / model=default$/, "a model it doesn't offer is ignored");
+    assert.deepEqual(unknown.model, { id: "default", name: "Big 2" });
+    const moved = await run({ prompt: "x", mode: "auto", model: "big" }, { ...config, FAKE_SWITCH: "1" });
+    assert.deepEqual(moved.model, { id: "small", name: "Small 1" }, "a change the agent reports during the turn");
+  });
+
+  it("an agent with the older `models` is set with session/set_model; one that names none has no model", async () => {
+    const { run } = setup();
+    const legacy = await run({ prompt: "x", mode: "auto", model: "small" }, { FAKE_MODELS: "legacy" });
+    assert.match(legacy.text, / model=small$/);
+    assert.deepEqual(legacy.model, { id: "small", name: "Small 1" });
+    assert.deepEqual((await run({ prompt: "x", mode: "auto" }, { FAKE_MODELS: "legacy" })).model, { id: "big", name: "Big 2" });
+    const none = await run({ prompt: "x", mode: "auto", model: "small" });
+    assert.equal(none.model, undefined);
+    assert.equal(none.text, "Turn 1: looking.\n\nAll good.");
+  });
+
   it("rejects a session name a missing template would produce", async () => {
     const { run } = setup();
     await assert.rejects(run({ prompt: "x", session: "/review" }), /session has an empty segment/);
+  });
+});
+
+describe("acp/models", () => {
+  const fake = () => {
+    const dir = mkdtempSync(join(tmpdir(), "acp-models-"));
+    writeFileSync(join(dir, "fake-agent.cjs"), FAKE_AGENT);
+    const starts = join(dir, "starts");
+    const start = (env: Record<string, string>) => (req: Parameters<typeof startLocal>[0]) => startLocal({ ...req, env: { ...env, FAKE_STARTS: starts } });
+    const count = () => readFileSync(starts, "utf8").trim().split("\n").length;
+    return { dir, line: [process.execPath, join(dir, "fake-agent.cjs")], start, count };
+  };
+
+  it("reads the models off a new session, in either shape, the agent's own default left out", async () => {
+    const { dir, line, start } = fake();
+    assert.deepEqual(await readAgentModels(line, { cwd: dir, start: start({ FAKE_MODELS: "config" }) }), [
+      { id: "big", name: "Big 2" },
+      { id: "small", name: "Small 1" },
+    ]);
+    assert.deepEqual(await readAgentModels(line, { cwd: dir, start: start({ FAKE_MODELS: "legacy" }) }), [
+      { id: "big", name: "Big 2" },
+      { id: "small", name: "Small 1" },
+    ]);
+    assert.deepEqual(await readAgentModels(line, { cwd: dir, start: start({}) }), [], "an agent that names none");
+    await assert.rejects(readAgentModels(line, { cwd: dir, start: start({ FAKE_SIGNED_OUT: "new" }) }), /Authentication required/);
+    await assert.rejects(readAgentModels(line, { cwd: dir, start: start({ FAKE_HOLD_INIT: "1" }), timeoutMs: 1 }), /did not answer in/);
+  });
+
+  it("a preset only, and only where the agent runs on this machine; a read is kept for an hour, a failed one is not", async () => {
+    await assert.rejects(modelsStep.run({ agent: "node /x.js" }, { services: { localAgents: true } } as any), /no such agent/);
+    assert.deepEqual(await modelsStep.run({ agent: "claude" }, { services: {} } as any), { models: [] }, "a shared server in local mode");
+    assert.deepEqual(await modelsStep.run({ agent: "claude" }, { services: { localAgents: true, sandboxFor: () => undefined } } as any), { models: [] }, "container mode");
+    const { dir, line, start, count } = fake();
+    // A preset whose program is on the test runner's PATH: node.
+    ACP_PRESETS["fake-kept"] = ["node", ...line.slice(1)];
+    ACP_PRESETS["fake-out"] = ["node", ...line.slice(1)];
+    try {
+      const ctx = (env: Record<string, string>) => ({ services: { localAgents: true, dataDir: dir }, startProgram: start(env) }) as any;
+      const first = await modelsStep.run({ agent: "fake-kept" }, ctx({ FAKE_MODELS: "config" }));
+      assert.deepEqual(first, { models: [{ id: "big", name: "Big 2" }, { id: "small", name: "Small 1" }] });
+      assert.deepEqual(await modelsStep.run({ agent: "fake-kept" }, ctx({ FAKE_MODELS: "config" })), first);
+      assert.equal(count(), 1, "the agent started once");
+      assert.deepEqual(await modelsStep.run({ agent: "fake-out" }, ctx({ FAKE_SIGNED_OUT: "new" })), { models: [] });
+      assert.deepEqual(await modelsStep.run({ agent: "fake-out" }, ctx({ FAKE_MODELS: "legacy" })), first, "signed in since: read again");
+      assert.equal(count(), 3);
+    } finally {
+      delete ACP_PRESETS["fake-kept"];
+      delete ACP_PRESETS["fake-out"];
+    }
   });
 });
 
@@ -215,6 +360,35 @@ describe("acp/prompt helpers", () => {
     assert.equal(strutToolOf(req({ title: "strut.final_answer" }), served), "final_answer");
     assert.equal(strutToolOf(req({ title: "mcp__other__job_list" }), served), undefined, "another server's tool of the same name");
     assert.equal(strutToolOf(req({ title: "mcp__strut__exec" }), served), undefined, "a tool strut did not serve");
+  });
+
+  it("the sign-in to show: a preset's own CLI when it is on PATH, else its first terminal method; none in a sandbox", () => {
+    const bin = mkdtempSync(join(tmpdir(), "acp-bin-"));
+    const methods = [
+      { id: "claude-ai-login", name: "Claude Subscription", type: "terminal", args: ["--cli", "auth", "login", "--claudeai"] },
+      { id: "console-login", name: "Anthropic Console", type: "terminal", args: ["--cli", "auth", "login", "--console"] },
+    ];
+    const line = parseAgent("claude");
+    const npx = `${line.join(" ")} --cli auth login --claudeai`;
+    const without = signInRequired({ agent: "claude", title: "Claude Code", line, methods, path: bin });
+    assert.equal(without.command, npx, "the adapter's own sign-in, through npx");
+    assert.equal(without.methods[1]!.command, `${line.join(" ")} --cli auth login --console`);
+    mkdirSync(join(bin, "claude"), { recursive: true });
+    assert.equal(signInRequired({ agent: "claude", title: "Claude Code", line, methods, path: bin }).command, npx, "a folder named claude is no program");
+    const claude = join(bin, "sub", "claude");
+    mkdirSync(join(bin, "sub"));
+    writeFileSync(claude, "#!/bin/sh\n");
+    chmodSync(claude, 0o755);
+    const installed = signInRequired({ agent: "claude", title: "Claude Code", line, methods, path: join(bin, "sub") });
+    assert.equal(installed.command, "claude auth login");
+    assert.equal(installed.message, "sign_in: Claude Code is not signed in. Run `claude auth login` in a terminal, then try again.");
+    const sandboxed = signInRequired({ agent: "claude", title: "Claude Code", methods, path: join(bin, "sub") });
+    assert.equal(sandboxed.command, undefined);
+    assert.deepEqual(sandboxed.methods, [{ id: "claude-ai-login", name: "Claude Subscription" }, { id: "console-login", name: "Anthropic Console" }]);
+    const codex = signInRequired({ agent: "codex", title: "Codex", line: parseAgent("codex"), methods: [{ id: "api-key", name: "API Key" }, { id: "chat-gpt", name: "ChatGPT" }], path: bin });
+    assert.equal(codex.message, "sign_in: Codex is not signed in. Sign in to it (API Key or ChatGPT), then try again.");
+    assert.equal(signInMessage("Goose", []), "sign_in: Goose is not signed in. Sign in to it, then try again.");
+    assert.equal(terminalCommand(["a b", "c"], { args: ["$x"], env: { OK: "1", "BAD-KEY": "2" } }), "OK=1 'a b' c '$x'");
   });
 
   it("decides permission by tool kind", () => {

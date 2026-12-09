@@ -58,24 +58,63 @@ function Chip({ name, onClick }: { name: string; onClick?: () => void }) {
   );
 }
 
-function ImageThumb({ file, workflow, runId }: { file: TurnAttachment; workflow: string; runId: string }) {
-  const read = useTurnFile(workflow, runId, file.path);
+/** A clickable image thumbnail that expands full-size in an overlay. Shared by
+ *  sent turn attachments and pending composer attachments. */
+export function ImageThumbnail({ src, name, showName, onRemove }: { src: string; name: string; showName?: boolean; onRemove?: () => void }) {
   const [open, setOpen] = useState(false);
-  const data = read.data;
-  if (!data?.base64 || data.truncated) return <Chip name={file.name} />;
-  const src = `data:${file.mediaType || data.mediaType};base64,${data.base64}`;
+  const button = (
+    <button
+      type="button"
+      onClick={() => setOpen(true)}
+      title={name}
+      className="block cursor-pointer overflow-hidden rounded-lg border bg-muted/40"
+      data-testid="attachment-image"
+    >
+      <img src={src} alt={name} className="h-20 max-w-40 object-cover" />
+    </button>
+  );
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} title={file.name} className="overflow-hidden rounded-lg border bg-muted/40" data-testid="attachment-image">
-        <img src={src} alt={file.name} className="h-20 max-w-40 object-cover" />
-      </button>
+      {showName || onRemove ? (
+        <div className="relative inline-flex max-w-40 flex-col gap-0.5" data-testid="attachment-image-card">
+          <div className="relative w-fit">
+            {button}
+            {onRemove && (
+              <button
+                type="button"
+                aria-label={`Remove ${name}`}
+                title={`Remove ${name}`}
+                onClick={onRemove}
+                className="absolute -right-1.5 -top-1.5 inline-flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground shadow-sm hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            )}
+          </div>
+          {showName && (
+            <span className="truncate text-[11px] text-muted-foreground" title={name}>
+              {name}
+            </span>
+          )}
+        </div>
+      ) : (
+        button
+      )}
       {open && (
-        <Overlay title={file.name} onClose={() => setOpen(false)}>
-          <img src={src} alt={file.name} className="max-h-[85vh] max-w-full rounded-md object-contain" />
+        <Overlay title={name} onClose={() => setOpen(false)}>
+          <img src={src} alt={name} className="max-h-[85vh] max-w-full rounded-md object-contain" />
         </Overlay>
       )}
     </>
   );
+}
+
+function ImageThumb({ file, workflow, runId }: { file: TurnAttachment; workflow: string; runId: string }) {
+  const read = useTurnFile(workflow, runId, file.path);
+  const data = read.data;
+  if (!data?.base64 || data.truncated) return <Chip name={file.name} />;
+  const src = `data:${file.mediaType || data.mediaType};base64,${data.base64}`;
+  return <ImageThumbnail src={src} name={file.name} />;
 }
 
 function TextChip({ file, workflow, runId }: { file: TurnAttachment; workflow: string; runId: string }) {

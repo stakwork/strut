@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AnyStepDef, Flow, McpServer, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
+import type { AnyStepDef, Flow, McpServer, OnNodeMark, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
 import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
@@ -78,6 +78,7 @@ import { ledgerPath, openLedger, priceOf, usdToMicros, type LedgerStore } from "
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { taskAppProblem } from "./tasks/answer-schema.js";
 import { createTaskTypes } from "./tasks/set-type.js";
+import { appTaskTypeProblems, appTypesMissing, declareAppTaskTypes } from "./tasks/app-types.js";
 import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { createTasks, memoryTaskStores, openTaskDb, openTaskStores, TaskError, TASKS_IN_MEMORY, tasksPath, TASK_PARK_PREFIX, TASK_REQUESTS_PER_MINUTE, type TasksCapability, type TasksService, type WorkerTasksCapability } from "./tasks/tasks.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
@@ -128,7 +129,7 @@ import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, t
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
-import { installedTriggers, matches, ON_CHAIN_MAX, type InstalledTrigger } from "./packages/on.js";
+import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, type EventBy, type InstalledTrigger } from "./packages/on.js";
 import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
@@ -188,7 +189,7 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
+import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
@@ -255,7 +256,8 @@ import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/
 import { BrowserService } from "./browser/service.js";
 import { createJourneys, type JourneyClaimsDeps, type JourneysCapability } from "./journeys/runner.js";
 import { seedJourneyWorkflows } from "./journeys/seed.js";
-import { RunBrowser, adoptBrowserBeside, browserFromEnv, playwrightOf, registeredBrowserIn, releaseBrowserBeside } from "./browser/mcp.js";
+import { BROWSER_MCP_SERVER, RunBrowser, browserFromEnv, playwrightOf, registeredBrowserIn } from "./browser/mcp.js";
+import { watchImages } from "./packages/images.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
 import { openHistory, type History, type HistoryCapability, type HistoryTouch } from "./history.js";
 import "./privacy/register.js";
@@ -482,6 +484,10 @@ export interface StrutOptions<TServices = unknown> {
    *  (`StrutCapabilities.localAgents`): the coding agents installed here
    *  are offered to its person. */
   localAgents?: boolean;
+  /** One person's strut, as `STRUT_SOLO=1` (`StrutCapabilities.solo`, the
+   *  desktop's default): `conversation/list` says so, and Jamie offers no
+   *  sharing and no Everyone. */
+  solo?: boolean;
   /** Public runs (plans/paid-runs.md §6): `principal`, the ONE principal
    *  every public run is billed to — a Mothership delegation of its own (say
    *  `public-runs`), so strangers' runs draw on a budget apart from any
@@ -648,6 +654,13 @@ export interface StrutOptions<TServices = unknown> {
    *  seeded at boot after `strut/views` (it imports it; none without it).
    *  `false` seeds nothing. */
   jamie?: false;
+  /** `false`: Jamie offers no Connect (its "Connect your Sphinx account"
+   *  icon), because the host links Peel in its own settings through the
+   *  `/people/accounts` routes (plans/people-and-hosts.md §2.1). `account/links`
+   *  answers it as `jamieConnect`. From `STRUT_HOST_CONFIG`'s top-level
+   *  `"jamieConnect": false`; `STRUT_JAMIE_CONNECT=0` turns it off too.
+   *  Absent: Jamie offers Connect. */
+  jamieConnect?: false;
   /** `strut/knowledge` (`src/apps/knowledge-seed.ts`, plans/knowledge-app.md):
    *  the organisation's Concept tree and graph, as a first-party app, seeded
    *  at boot after `strut/views` (it imports it; none without it). `false`
@@ -1431,6 +1444,12 @@ export async function createStrut<TServices = unknown>(
     }
     return undefined;
   };
+  /** A job turn's end, told to the packages' `on: { event: job.ended }`
+   *  entries (src/packages/on.ts, plans/synthesis.md §3) by `wakeOnEnd`:
+   *  set once the entries are read, below — before boot's scan finalizes
+   *  the runs a dead process left. `end` reads the end once, shared with
+   *  the wake. Never throws. */
+  let onJobEnded: ((end: () => Promise<WakeEnd>, by: EventBy & { job: string }) => void) | undefined;
   /** The runs that never spend credit this strut BOUGHT (plans/paid-runs.md
    *  §10, decision 16 — no ask is for this strut's own agents): a stranger's
    *  public run, a run a peer launched with no person's credential, and a
@@ -1747,6 +1766,12 @@ export async function createStrut<TServices = unknown>(
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
   // One person's own machine: the coding agents installed here are offered.
   const localAgents = opts.localAgents ?? bootEnv()["STRUT_LOCAL_AGENTS"] === "1";
+  // One person's strut: nobody else to share a conversation with.
+  const solo = opts.solo ?? bootEnv()["STRUT_SOLO"] === "1";
+  // Jamie's Connect (linking Peel): off when the host links it in its own
+  // settings (`jamieConnect: false`), or where Peel cannot reach this strut
+  // to link (`STRUT_JAMIE_CONNECT=0`: the desktop's default, on loopback).
+  const jamieConnect = opts.jamieConnect !== false && bootEnv()["STRUT_JAMIE_CONNECT"] !== "0";
   /** Who ran one of a job's runs, and where its end went: its `run.start`
    *  — the conversation its end woke (`startedBy.session`, else the
    *  launch's `conversation`), its actor and principal, its `params.model`.
@@ -1929,7 +1954,7 @@ export async function createStrut<TServices = unknown>(
     // alone. A challenge names strut's address, so the app door hands each
     // request one bound to where it reached strut (`requestServices`); this
     // one has only `STRUT_PUBLIC_URL`.
-    accounts: accountsCapability(people, opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, ""), host: hostOfRequest({ url: opts.publicUrl }) } : undefined),
+    accounts: accountsCapability(people, opts.publicUrl ? { base: opts.publicUrl.replace(/\/+$/, ""), host: hostOfRequest({ url: opts.publicUrl }) } : undefined, { jamieConnect }),
     // Posts in linked places (`place/*`, plans/place-posts.md): the places
     // here, and a post handed to its place's host on the hook it named
     // (`PUT /hosts/me`), as the run's person. `place/post` runs only as a
@@ -1951,6 +1976,7 @@ export async function createStrut<TServices = unknown>(
     // last package write left them.
     gitHosts: { hosts: () => boxHosts } satisfies GitHostsCapability,
     ...(localAgents ? { localAgents } : {}),
+    ...(solo ? { solo } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
     // package's through its fence, and each run's writes name it (runner.ts).
     nodeFiles: nodeFilesCapability(nodeFiles),
@@ -2542,16 +2568,17 @@ export async function createStrut<TServices = unknown>(
   const visitorOnly = (c: Context) => !carriesApiKey(c) && !carriesPeerKey(c) && !personOf(c) && !hostOf(c) && !memberOf(c) && visitorOf(c) !== undefined;
   // And a HOST key (plans/jamie-in-tribes.md §5.1): strut's own, `host`,
   // whatever a host's hook maps — and never the deployment key's equal.
-  const resolveScope = (c: Context) =>
-    inProcessOf(c)
-      ? ("full" as const)
-      : hostOf(c)
-        ? ("host" as const)
-        : memberOnly(c)
-          ? ("member" as const)
-          : visitorOnly(c)
-            ? ("visitor" as const)
-            : hostScope(c);
+  const resolveScope = (c: Context) => {
+    const own = inProcessOf(c);
+    if (own) return own.scope ?? ("full" as const);
+    return hostOf(c)
+      ? ("host" as const)
+      : memberOnly(c)
+        ? ("member" as const)
+        : visitorOnly(c)
+          ? ("visitor" as const)
+          : hostScope(c);
+  };
   const scopeOf = async (c: Context): Promise<Scope> => (await resolveScope(c)) ?? "full";
   const isPeer = async (c: Context) => isPeerScope(await scopeOf(c));
   const principalFor = async (workflow: string, actor?: string): Promise<string | undefined> => {
@@ -2681,6 +2708,11 @@ export async function createStrut<TServices = unknown>(
       summarize: llmSummarizer({ ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) }),
       // An app's declared graph types are registered here, on Neo4j.
       ...(graph ? { graph } : {}),
+      // The task types it answers (`tasks:`): checked at build, made or updated at publish.
+      taskTypes: {
+        check: async (manifest, app) => appTaskTypeProblems(manifest, await (hostTasks ?? tasks.capability).types(), app),
+        declare: (app, manifest, by) => declareAppTaskTypes(hostTasks ?? tasks.capability, app, manifest, by),
+      },
     });
   (services as Record<string, unknown>)["apps"] = apps;
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
@@ -3382,6 +3414,7 @@ export async function createStrut<TServices = unknown>(
   // app's `step_run` alone, as itself, the way a person token does.
   const UI_FILE = /^\/($|index\.html$|favicon\.ico$|assets\/)/;
   const PROPOSAL_DECIDE = /^\/proposals\/[^/]+\/decide$/;
+  const CHANNEL_TICKET_POST = /^\/apps\/[^/]+\/channel-ticket$/;
   const CONVERSATION_POSTS = new Set(["/conversations/update", "/conversations/fork"]);
   const PEER_POST = /^\/workflows\/[^/]+\/(?:[^/]+\/run|run|runs\/[^/]+\/(?:cancel|pause|resume))$/;
   /** What a member's session may call: the page of one app, its calls, its
@@ -3399,7 +3432,7 @@ export async function createStrut<TServices = unknown>(
     ["POST", /^\/mcp$/],
     ["GET", /^\/mcp$/],
     ["DELETE", /^\/mcp$/],
-    ["POST", /^\/apps\/[^/]+\/channel-ticket$/],
+    ["POST", CHANNEL_TICKET_POST],
     ["GET", /^\/artifacts\/[^/]+(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/files(?:\/.+)?$/],
     ["GET", /^\/jobs\/[^/]+\/urls$/],
@@ -3412,7 +3445,7 @@ export async function createStrut<TServices = unknown>(
    *  app at the version the public view serves (plans/app-repos.md §5.1). */
   const VISITOR_ROUTES: Array<[method: string, path: RegExp]> = [
     ["GET", /^\/auth\/session$/],
-    ["POST", /^\/apps\/[^/]+\/channel-ticket$/],
+    ["POST", CHANNEL_TICKET_POST],
   ];
   const visitorMay = (method: string, path: string) =>
     VISITOR_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
@@ -3502,7 +3535,7 @@ export async function createStrut<TServices = unknown>(
       }
       return next();
     }
-    if (memberOnly(c)) {
+    if (memberOnly(c) || inProcessOf(c)?.scope === "member") {
       if (memberMay(c.req.method, path)) return next();
       return c.json({ error: "forbidden: a member's session opens the apps here and nothing else; ask an admin for the rest" }, 403);
     }
@@ -3514,10 +3547,10 @@ export async function createStrut<TServices = unknown>(
     if (!read) {
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
-      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places");
+      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path));
       const personDelete = scope === "peer:person" && c.req.method === "DELETE" && PERSON_PLACE.test(path);
       if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
       }
     }
     return next();
@@ -3613,6 +3646,47 @@ export async function createStrut<TServices = unknown>(
     if (actors.length > PEOPLE_READ_MAX) return c.json({ error: `at most ${PEOPLE_READ_MAX} actors at a time (?actor=…&actor=…), not ${actors.length}` }, 400);
     if (actors.some((a) => !a || a.length > 512)) return c.json({ error: "each actor is 1 to 512 characters" }, 400);
     return c.json({ people: await people.names(actors) });
+  });
+
+  // A person's linked accounts (plans/people-and-hosts.md §2.1), for a host
+  // that links Peel in its own settings (Stadeum's Your settings): list,
+  // a challenge for Peel to sign, and unlink, over the capability Jamie's
+  // Connect reaches through `account/*`. For the request's actor:
+  // `x-strut-actor` beside the key, or an admin's own session. Full scope
+  // alone, as `GET /people`. No `:actor` segment: it would collide with
+  // `/people/places/:host/:key`.
+  /** The `accounts` capability for this request: a challenge names strut's
+   *  address as the request reached it (`STRUT_PUBLIC_URL`, else its origin),
+   *  for Peel to post to. The app door's bag carries the same. */
+  const requestAccounts = (c: Context) => accountsCapability(people, { base: baseOfRequest(c), host: boxHost(c) }, { jamieConnect });
+  /** The person a `/people/accounts` route answers for, or the refusal. */
+  const accountsActor = async (c: Context): Promise<string | Response> => {
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: a person's linked accounts are a host's call with the key, or an admin's own" }, 403);
+    return (await resolveActor(c)) ?? c.json({ error: "no actor: name the person with x-strut-actor beside the key" }, 400);
+  };
+  app.get("/people/accounts", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    return c.json({ links: await requestAccounts(c).links(actor) });
+  });
+  app.post("/people/accounts/challenge", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    try {
+      const offer = await requestAccounts(c).challenge(actor);
+      c.header("cache-control", "no-store");
+      return c.json(offer);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("no_secret:")) return c.json({ error: err.message }, 503);
+      throw err;
+    }
+  });
+  app.delete("/people/accounts/:account", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    const account = c.req.param("account");
+    if (!parseAccount(account)) return c.json({ error: `"${account}" is not an account: <kind>:<key>, such as sphinx:<66 hex>` }, 400);
+    return c.json({ removed: await requestAccounts(c).unlink(actor, account) });
   });
 
   // ── Hosts: places (plans/jamie-in-tribes.md §5.4; src/people.ts) ───────
@@ -4259,6 +4333,9 @@ export async function createStrut<TServices = unknown>(
       ...(start?.actor ? { actor: start.actor } : {}),
       ...(start?.principal ? { principal: start.principal } : {}),
       ...(typeof session === "string" ? { session } : {}),
+      ...(start?.branch ? { branch: start.branch } : {}),
+      ...(start?.trial ? { trial: true } : {}),
+      ...(start?.onWrite ? { onWrite: start.onWrite } : {}),
     }));
     if (url) postRunCallback(url, name, res, Date.now() - durationMs, start?.job, start?.startedBy, wake);
     if (start?.origin === "public") await endPublicRun(name, runId);
@@ -5713,7 +5790,7 @@ export async function createStrut<TServices = unknown>(
   // host opens the app's channel socket with, `GET /channels?ticket=…`. The
   // host names the app and version it is showing; the viewer is the
   // request's actor (Hive: the member, as `x-strut-actor` with the swarm
-  // key). A `full` caller only: the gate keeps every peer off this POST.
+  // key; Peel: a `peer:person` token). A server-level `peer` key is refused.
   /** The app a ticket or a socket may name: a version (or a preview) this strut holds. */
   const channelAppOf = async (name: string, version: string): Promise<ChannelApp | undefined> => {
     if (!/^v\d+$/.test(version) && !isPreviewLabel(version)) return undefined;
@@ -6062,12 +6139,12 @@ export async function createStrut<TServices = unknown>(
     const { claims, account } = signed;
     if (!claims.actor) {
       console.warn(`[people/link] 401 reason=links_nobody host=${boxHost(c)} nonce=${claims.nonce.slice(0, 8)}`);
-      return c.json({ error: "unauthorized: this challenge links nobody — it renews a token (POST /people/token); a link starts in the Jamie app's Connect" }, 401);
+      return c.json({ error: "unauthorized: this challenge links nobody — it renews a token (POST /people/token); a link starts from your settings (Jamie's Connect on a strut with no host settings)" }, 401);
     }
     const was = await people.linkOf(account);
     if (was && was.actor !== claims.actor) {
       console.log(`[people/link] 409 reason=linked_elsewhere host=${boxHost(c)} key=${account.key.slice(0, 8)}`);
-      return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it in Connect first` }, 409);
+      return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
     }
     await people.link(account, claims.actor, { name: body["name"], address: body["address"] });
     return peelToken(c, claims.actor, account);
@@ -6090,7 +6167,7 @@ export async function createStrut<TServices = unknown>(
     const signed = await peelSigned(c, body);
     if (signed instanceof Response) return signed;
     const link = await people.linkOf(signed.account);
-    if (!link) return c.json({ error: `not_linked: ${accountText(signed.account)} is not linked to a person here — link it from the Jamie app's Connect` }, 403);
+    if (!link) return c.json({ error: `not_linked: ${accountText(signed.account)} is not linked to a person here — link Peel from your settings (Jamie's Connect on a strut with no host settings)` }, 403);
     return peelToken(c, link.actor, signed.account);
   });
 
@@ -6102,7 +6179,7 @@ export async function createStrut<TServices = unknown>(
   const placeLinker = (c: Context): { actor: string; account: Account } | Response => {
     const person = personOf(c);
     const account = person?.account ? parseAccount(person.account) : undefined;
-    if (!person || !account) return c.json({ error: "forbidden: a place is linked with the token Peel holds for this box, which names your account — link Peel in the Jamie app's Connect" }, 403);
+    if (!person || !account) return c.json({ error: "forbidden: a place is linked with the token Peel holds for this box, which names your account — link Peel from your settings (Jamie's Connect on a strut with no host settings)" }, 403);
     return { actor: person.actor, account };
   };
   /** A host that may take a place: a key here, and it said who it is. */
@@ -6222,6 +6299,12 @@ export async function createStrut<TServices = unknown>(
     return c.json({ package: pkg, version: info.manifest.version, digest, items });
   });
 
+  // A package's own images (src/packages/images.ts): whether each answers,
+  // and its MCP server registered once it does.
+  const packageImages = watchImages({ registry: mcpRegistry, secrets: () => secretsCap });
+  /** Every installed package's images taken up at boot (below). */
+  let imagesBooted: Promise<void> = Promise.resolve();
+
   // What is INSTALLED — a fold over the workspace's version stamps and the
   // graph's Concept stamps, never a store (src/packages/installed.ts) — and
   // the two writes (src/packages/install.ts, §3). Installing is a person's
@@ -6243,6 +6326,9 @@ export async function createStrut<TServices = unknown>(
     gitSecret,
     gitLocal,
     path: bootEnv()["PATH"] ?? "",
+    imagesMissing: (images) => packageImages.missing(images),
+    // The task types its apps declare that are not turned on here (src/tasks/app-types.ts).
+    typesMissing: async (names) => appTypesMissing(await Promise.all(names.map(async (n) => (await apps.manifestOf(n).catch(() => null))?.manifest)), await (hostTasks ?? tasks.capability).types()),
     apps,
     dataDir,
     ...((services as Record<string, unknown>)["shell"] ? { shell: (services as Record<string, unknown>)["shell"] as ShellCapability } : {}),
@@ -6315,14 +6401,16 @@ export async function createStrut<TServices = unknown>(
     concepts: (q, o) => indexes.concepts(q, o),
     concept: (n, o) => indexes.concept(n, o),
   } satisfies PackagesCapability) as Record<string, unknown>;
-  /** A package installed beside a browser container of its own name brings
-   *  that browser (browser/mcp.ts `adoptBrowserBeside`): the install's
-   *  warnings say so. Only where strut built the browser a run is given. */
-  const withItsBrowser = async (res: InstallResult): Promise<InstallResult> => {
-    if (!ownBrowser) return res;
+  /** Each package's images (`requires.images`, src/packages/images.ts): an
+   *  MCP server that answers is registered now, the rest once they do; the
+   *  install's warnings say what was registered. */
+  const withItsImages = async (res: InstallResult): Promise<InstallResult> => {
     for (const p of res.packages) {
-      const host = await adoptBrowserBeside(p.package, { registry: mcpRegistry, secrets: secretsCap }).catch(() => undefined);
-      if (host) res.warnings.push(`Browser steps here now use the ${host} container.`);
+      const images = await imagesOf(packageStore, p.digest);
+      const registered = await packageImages.adopt(p.package, images).catch(() => [] as string[]);
+      for (const name of registered) {
+        res.warnings.push(name === BROWSER_MCP_SERVER ? "Browser steps here now use the package's browser." : `The package's MCP server is registered as ${name}.`);
+      }
     }
     return res;
   };
@@ -6337,7 +6425,7 @@ export async function createStrut<TServices = unknown>(
           () => installPackage(packageDeps, r, { ...o, busy: busyWorkflow, forget: forgetWorkflow }),
           (res) => ({ cause: res ? `install ${res.package}@${res.digest}` : `install ${r}`, ...(o.actor ? { actor: o.actor } : {}) }),
         ),
-      ).then(withItsBrowser);
+      ).then(withItsImages);
     if (!PACKAGE_NAME.test(ref)) return run(ref, rest);
     if (rest.url) throw new Error(`package_source_invalid: ${ref} is a name, looked up in an index; a url goes with a pk: ref`);
     const named = await indexes.resolveName(ref, which ? { index: which } : {});
@@ -6383,8 +6471,8 @@ export async function createStrut<TServices = unknown>(
             if (await packages.repos.isOpen(pkg)) throw repoOwned(pkg);
             const out = await uninstallPackage(packageDeps, pkg, { ...opts, busy: busyWorkflow, forget: forgetWorkflow });
             await rebuildRegistry();
-            // The browser it brought by name goes with it.
-            if (ownBrowser) await releaseBrowserBeside(pkg, mcpRegistry).catch(() => false);
+            // What its images registered goes with it.
+            await packageImages.release(pkg).catch(() => {});
             return out;
           },
           () => ({ cause: `uninstall ${pkg}` }),
@@ -6433,7 +6521,7 @@ export async function createStrut<TServices = unknown>(
   app.get("/packages", async (c) => {
     const secrets = packageDeps.secrets;
     const get = secrets && ((name: string) => secrets.get(name));
-    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path });
+    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
     // A team's package (one followed from a peer's `main`) with what is
     // edited, new, set aside and locked here (src/packages/pushes.ts).
     const packagesOut: InstalledPackage[] = [];
@@ -6619,7 +6707,7 @@ export async function createStrut<TServices = unknown>(
             ...(o.takeOver ? { takeOver: true } : {}),
           }),
         (res) => ({ cause: res ? `repo ${res.package}@${o.commit.slice(0, 12)}` : `repo ${ref}`, ...(o.actor ? { actor: o.actor } : {}) }),
-      ).then(withItsBrowser),
+      ).then(withItsImages),
     ).done;
   const repos = createRepos({
     dataDir,
@@ -9936,6 +10024,7 @@ export async function createStrut<TServices = unknown>(
         // What strut does about the end — a job turn's wake, decided before
         // its run.end goes out, which says so; a wake turn's end — then the
         // host hears it.
+        const onWrite = onWriteMarkOf(controller);
         const wake = await wakeOnEnd(flow.name, res, {
           ...(body.job ? { job: body.job } : {}),
           ...(extra?.startedBy ? { startedBy: extra.startedBy } : {}),
@@ -9945,6 +10034,8 @@ export async function createStrut<TServices = unknown>(
           ...(principal ? { principal } : {}),
           ...(extra?.wake ? { mark: extra.wake } : {}),
           ...(session ? { session } : {}),
+          ...(body.branch ? { branch: body.branch } : {}),
+          ...(onWrite ? { onWrite } : {}),
         });
         if (callback) postRunCallback(callback.url, flow.name, res, launchedAt, body.job, extra?.startedBy, wake);
       })
@@ -10055,12 +10146,27 @@ export async function createStrut<TServices = unknown>(
    *  wakes the conversation it names — `startedBy.session`, else the
    *  launch's `conversation` — and its run.end carries the outcome; a wake
    *  turn's end lets the next one go, and its run.end carries its mark.
-   *  Anything else: nothing, no `wake` field. Never throws: a failure is
-   *  `none`, logged. */
+   *  A job turn's end is also told to the packages' `on: job.ended`
+   *  entries, as the job run's person, unless the run is on a Concept
+   *  branch or a trial (`onWrite`: the run's own `on:` mark, for their
+   *  guards); the end is read once for both. Anything else: nothing, no
+   *  `wake` field. Never throws: a failure is `none`, logged. */
   async function wakeOnEnd(
     workflow: string,
     res: RunResult,
-    info: { job?: string; startedBy?: StartedBy; conversation?: string; asked?: boolean; actor?: string; principal?: string; mark?: WakeMark; session?: string },
+    info: {
+      job?: string;
+      startedBy?: StartedBy;
+      conversation?: string;
+      asked?: boolean;
+      actor?: string;
+      principal?: string;
+      mark?: WakeMark;
+      session?: string;
+      branch?: string;
+      trial?: boolean;
+      onWrite?: OnWriteMark;
+    },
   ): Promise<WakeOutcome | WakeMark | undefined> {
     try {
       if (info.mark) {
@@ -10068,9 +10174,15 @@ export async function createStrut<TServices = unknown>(
         return info.mark;
       }
       if (!(JOB_WORKFLOWS as readonly string[]).includes(workflow)) return undefined;
+      const job = info.job;
+      if (!job) return "none";
+      let read: Promise<WakeEnd> | undefined;
+      const endOf = () => (read ??= wakeEndOf(workflow, res, { ...info, job }));
+      const person = info.actor ?? info.principal;
+      if (!info.branch && !info.trial) onJobEnded?.(endOf, { runId: res.runId, job, ...(person ? { actor: person } : {}), ...(info.onWrite ? { mark: info.onWrite } : {}) });
       const session = info.startedBy?.session ?? info.conversation;
-      if (!session || !info.job || !wakes.enabled) return "none";
-      return await wakes.jobEnded(session, await wakeEndOf(workflow, res, { ...info, job: info.job }));
+      if (!session || !wakes.enabled) return "none";
+      return await wakes.jobEnded(session, await endOf());
     } catch (err) {
       console.error(`[wake] run ${res.runId} of ${workflow}:`, err);
       return info.mark ?? "none";
@@ -10910,7 +11022,7 @@ export async function createStrut<TServices = unknown>(
     }
   };
   await syncOn();
-  const launchOn = async (t: InstalledTrigger, mark: OnWriteMark, actor: string, job: string | undefined, node: NodeValues | undefined): Promise<void> => {
+  const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, actor: string, job: string | undefined, node: NodeValues | undefined): Promise<void> => {
     const what = `${mark.op} ${mark.type} ${mark.ref_id}`;
     try {
       await assertWorkflowEnabled(workspace, t.workflow);
@@ -10922,6 +11034,35 @@ export async function createStrut<TServices = unknown>(
       console.log(`[on] ${what} (by ${mark.by}) started ${t.workflow} run ${runId}`);
     } catch (err) {
       console.warn(`[on] ${what} (by ${mark.by}) did not start ${t.workflow}:`, err instanceof Error ? err.message : err);
+    }
+  };
+  // A JOB TURN'S END (plans/synthesis.md §3): `wakeOnEnd` tells it here;
+  // each `on: { event: job.ended }` entry it matches is launched detached,
+  // as the job run's person, with the end as the wake read it
+  // (`jobEndedInput`). The end is read only when an entry matches.
+  onJobEnded = (endOf, by) => {
+    try {
+      if (!packageTriggers.length) return;
+      const { launches, stopped } = eventMatches(packageTriggers, "job.ended", by.job, by);
+      for (const t of stopped) {
+        console.warn(`[on] run ${by.runId}: job ${by.job}'s end would start ${t.workflow}, but its chain of on: runs holds ${ON_CHAIN_MAX} already — nothing started`);
+      }
+      if (!launches.length) return;
+      void (async () => {
+        const input = jobEndedInput({ ...(await endOf()), job: by.job });
+        for (const { trigger, mark } of launches) {
+          try {
+            await assertWorkflowEnabled(workspace, trigger.workflow);
+            const flow = await workspace.getWorkflow(trigger.workflow);
+            const runId = launchDetached(flow, { input }, { actor: by.actor!, onWrite: mark });
+            console.log(`[on] job.ended ${by.job} (run ${by.runId}) started ${trigger.workflow} run ${runId}`);
+          } catch (err) {
+            console.warn(`[on] job.ended ${by.job} (run ${by.runId}) did not start ${trigger.workflow}:`, err instanceof Error ? err.message : err);
+          }
+        }
+      })().catch((err) => console.warn(`[on] job.ended ${by.job} (run ${by.runId}): its end was not read —`, err instanceof Error ? err.message : err));
+    } catch (err) {
+      console.warn(`[on] job.ended ${by.job} (run ${by.runId}):`, err instanceof Error ? err.message : err);
     }
   };
   const onWrites: OnWrites = {
@@ -12490,7 +12631,7 @@ export async function createStrut<TServices = unknown>(
     /** The shared bag, with the `account/*` steps' capability bound to
      *  strut's address as this request reached it: the link challenge a
      *  page shows names where Peel posts it (plans/people-and-hosts.md §2.1). */
-    const requestServices = (c: Context) => ({ ...services, accounts: accountsCapability(people, { base: baseOfRequest(c), host: boxHost(c) }) });
+    const requestServices = (c: Context) => ({ ...services, accounts: requestAccounts(c) });
     /** The app door (src/apps/tools.ts): `step_run`, app-only, on BOTH
      *  doors — hidden from a model, callable by a page whose host relays
      *  its tools/call here. The viewer is the connection's actor, an ADMIN
@@ -13153,6 +13294,8 @@ export async function createStrut<TServices = unknown>(
     await remote.stop();
     await bootScan;
     await packages.booted;
+    await imagesBooted;
+    packageImages.close();
     // What the history still has waiting is committed before the stores go.
     await history?.close();
     automations.stop();
@@ -13260,6 +13403,19 @@ export async function createStrut<TServices = unknown>(
         install: (ref, o) => packages.install(ref, o),
       });
   }
+  // Each installed package's images (src/packages/images.ts), once the
+  // first-boot installs are done and in the background: a server that
+  // answers is registered, the rest are asked for each minute. `close()`
+  // waits for it.
+  imagesBooted = packages.booted
+    .catch(() => undefined)
+    .then(async () => {
+      for (const p of await listInstalledPackages(packageDeps)) {
+        const images = holdsItsOwn(p) ? await imagesOf(packageStore, p.digest) : [];
+        if (images.length) await packageImages.adopt(p.package, images);
+      }
+    })
+    .catch((err) => console.warn("[packages] the packages' images:", err instanceof Error ? err.message : err));
   // The first deploy of the served ref (src/packages/serve.ts), in the
   // background for the same reasons: a catalog that does not answer leaves
   // the previous deploy serving. `close()` waits for it.

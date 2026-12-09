@@ -1,7 +1,8 @@
 // The app's reads and writes, each one step through the kit's client: the
 // conversation index (`conversation/*`), a conversation followed live
 // (`conversation/get { wait, since }`), the model catalog (`llm/models`)
-// and the coding agents beside it (`acp/agents`),
+// and the coding agents beside it (`acp/agents`) with each one's models
+// (`acp/models`),
 // the Concepts a "/" offers (`graph/find`), and a turn sent
 // (`run/launch` of `orchestrator`) or stopped (`run/cancel`); a tribe's
 // conversation forked (`conversation/fork`); the viewer's linked accounts
@@ -12,7 +13,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { APP_STATE_STEP, eventsSettled, fileData, useAppState, useStrutClient, type RunEvent } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
 import { conversationJobIds, conversationRuns, runKey } from "./lib/trace";
-import type { AccountLink, AgentList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -154,6 +155,24 @@ export function useAgents() {
   });
 }
 
+/** The models each of the coding agents `names` offers (`acp/models`), by
+ *  name: each read once `read(name)` says so (the picker is open, or the
+ *  pick names one of its models), since strut starts the agent to ask, a
+ *  second or more. Absent until read. */
+export function useAgentModels(names: readonly string[], read: (name: string) => boolean): Record<string, AgentModelList | undefined> {
+  const client = useStrutClient();
+  const results = useQueries({
+    queries: names.map((agent) => ({
+      queryKey: ["assistant", "agent-models", agent],
+      queryFn: () => client.run<AgentModelList>("acp/models", { agent }),
+      staleTime: Infinity,
+      retry: false,
+      enabled: read(agent),
+    })),
+  });
+  return Object.fromEntries(names.map((name, i) => [name, results[i]?.data]));
+}
+
 /** The viewer's model pick, remembered across their conversations
  *  (`useAppState`), and the model a turn sends with it now (`sentModel`).
  *  The composer's picker sets it; every turn the page launches — a message,
@@ -275,11 +294,12 @@ export function useConceptPage(name: string | undefined) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; effort?: string; files?: readonly File[] }) => {
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; files?: readonly File[] }) => {
       const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
-        input: { prompt: v.prompt, session: v.session, context: v.context, ...(v.agent ? { agent: v.agent } : {}) },
+        // A coding agent's model is the turn's `input.model`; strut's own is `params.model`.
+        input: { prompt: v.prompt, session: v.session, context: v.context, ...(v.agent ? { agent: v.agent, ...(v.agentModel ? { model: v.agentModel } : {}) } : {}) },
         ...modelParams(v.model ?? "", v.effort ?? ""),
         ...(attachments ? { attachments } : {}),
       });
@@ -313,7 +333,7 @@ export function useLinks(waiting: boolean) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["assistant", "links"],
-    queryFn: () => client.run<{ links: AccountLink[] }>("account/links", {}),
+    queryFn: () => client.run<AccountLinks>("account/links", {}),
     refetchInterval: waiting ? 3_000 : false,
   });
 }

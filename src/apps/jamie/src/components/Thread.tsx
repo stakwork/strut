@@ -9,13 +9,15 @@
 // turn in it, so in place of the composer a line says where to reply, and
 // Continue here forks it into the viewer's own. In the header, a click on the
 // title renames it in place, and Share puts it in the team's list and copies
-// its link (./Share). A link to one the viewer
+// its link (./Share) — none on one person's strut (`solo`). A link to one the viewer
 // may not read says so, with no composer: there is nothing to reply to. So
 // is someone else's that an admin opened from Everyone, or by a link they
 // may not read otherwise (plans/jamie-app.md §2.3): read as it is — not made
 // theirs, never marked read, no rename or Share, its cards deciding nothing — and
 // Continue here forks a copy that is theirs. Under it, every viewer reads
-// that admins can read conversations here.
+// that admins can read conversations here. A turn its coding agent refused
+// because the person is not signed in to it shows how to sign in, and on the
+// newest turn Try again (./SignInCard).
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Info, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
@@ -23,11 +25,11 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, readRefusal, sendRefusal, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
 import { conversationDeliverables, foldConversationConcepts, type ConceptPill } from "../lib/trace";
 import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
-import { useClock, useConversation, useConversationEvents, useConversationJobs, useFork, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useClock, useConversation, useConversationEvents, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import type { SelectedConcept } from "./ConceptReader";
 import { ConceptStrip } from "./ConceptStrip";
@@ -38,6 +40,7 @@ import { prKey, prOf } from "../lib/pr";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
+import { SignInCard } from "./SignInCard";
 import { ProposalCard } from "./ProposalCard";
 import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
@@ -54,6 +57,9 @@ export interface ThreadProps {
   /** The viewer is an admin: a link they may not read as themselves is read
    *  again as a reader. */
   onReadAsAdmin?: () => void;
+  /** One person's strut (`conversation/list`'s `solo`): nobody to share with,
+   *  so no Share. */
+  solo?: boolean;
   /** The draft's first turn was sent: it is a conversation now. */
   onStarted: (id: string) => void;
   /** Open another conversation (a fork of this one). */
@@ -63,7 +69,7 @@ export interface ThreadProps {
   focusJob?: { job: string; at: number };
 }
 
-export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo = false, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
@@ -109,6 +115,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
   const begun = effortLocked(draft, conv.view?.conversation.turns);
   const startedAgent = begun && conv.view ? (conv.view.conversation.agent ?? "") : null;
   const started = useMemo(() => (startedAgent === null ? null : startedAgent ? { agent: startedAgent } : {}), [startedAgent]);
+  // Try again after a sign-in runs on the model the viewer picked for that agent.
+  const { pick: remembered } = useModelPick();
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
@@ -223,6 +231,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
 
   const onSend = async (text: string, files: File[], pick: string): Promise<boolean> => {
     const agent = pickedAgent(pick);
+    const agentModel = pickedAgentModel(pick);
     if (!session) return false;
     setRefusal(null);
     stop.reset();
@@ -231,7 +240,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         session,
         prompt: text || (files.length ? "See the attached files." : ""),
         context: turnContext(new Date(), host.timeZone),
-        ...(agent ? { agent } : pick ? { model: pick } : {}),
+        ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(effortFixed ? {} : { effort }),
         files,
       });
@@ -302,7 +311,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
         ) : (
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
         )}
-        {session && !draft && conv.view && !reading && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
+        {session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
         {turns.length > 0 && (
@@ -370,6 +379,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, onStar
                   onOpenConcepts={() => setPanel("concepts")}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
+                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent && pickedAgent(remembered) === startedAgent ? remembered : "")}
                 />
               ))}
             </ThreadPrs.Provider>
@@ -482,6 +492,7 @@ function Turn({
   onOpenConcepts,
   onSecretStored,
   onEditPrompt,
+  onRetry,
 }: {
   turn: ConversationTurn;
   conversation: string;
@@ -500,8 +511,15 @@ function Turn({
   onOpenConcepts: () => void;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
+  /** Send this turn's message again, on the conversation's agent. */
+  onRetry?: (prompt: string) => Promise<unknown>;
 }) {
   const working = inFlight(turn.status);
+  // Its coding agent is not signed in: how to sign in, and on the newest
+  // turn the message again — its words back in the composer when it had files.
+  const signIn = turn.status === "error" ? signInOf(turn.error) : null;
+  const prompt = newest && !turn.wake ? turn.prompt : undefined;
+  const files = !!turn.attachments?.length;
   // A secret the reply asks for (its name checked by strut's `replyOf`): a
   // masked box on the newest turn only, where the viewer can reply here —
   // not someone else's read as an admin, nor a host's (a tribe's), which is
@@ -534,6 +552,7 @@ function Turn({
               {turn.prompt}
             </div>
           )}
+          {details && turn.prompt && <CopyButton text={turn.prompt} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
           {turn.attachments?.length ? <TurnAttachments files={turn.attachments} workflow={turn.workflow} runId={turn.runId} /> : null}
         </div>
       )}
@@ -557,7 +576,16 @@ function Turn({
       )}
       {secret && onSecretStored && <SecretBox name={secret} tell={onSecretStored} />}
       {!working && <Deliverables items={delivered.filter(shownHere)} runs={runs} card={card} />}
-      {turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>}
+      {signIn ? (
+        <SignInCard
+          agent={signIn.agent}
+          {...(signIn.command ? { command: signIn.command } : {})}
+          {...(prompt && onRetry && !files ? { onRetry: () => onRetry(prompt) } : {})}
+          {...(prompt && onEditPrompt && files ? { onEdit: () => onEditPrompt(prompt) } : {})}
+        />
+      ) : (
+        turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>
+      )}
       {turn.status === "cancelled" && (
         <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
@@ -596,15 +624,18 @@ function Turn({
           <ProposalCard key={p.id} brief={p} />
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
-      {details && turn.details && <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} />}
+      {details && turn.details && (
+        <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} {...(!working && turn.text && !silent ? { text: turn.text } : {})} />
+      )}
     </div>
   );
 }
 
 /** A turn's details, one muted line: time · model · effort · duration ·
- *  tokens · cost · tool calls (by tool on hover), and on the right, given
- *  `cacheExpiresAt`, what is left of the conversation's prompt cache. */
-function DetailsLine({ details, cacheExpiresAt }: { details: TurnDetails; cacheExpiresAt?: string }) {
+ *  tokens · cost · tool calls (by tool on hover), given `text` a copy of the
+ *  whole reply, and on the right, given `cacheExpiresAt`, what is left of the
+ *  conversation's prompt cache. */
+function DetailsLine({ details, text, cacheExpiresAt }: { details: TurnDetails; text?: string; cacheExpiresAt?: string }) {
   const { timeZone } = useHost();
   const tools = toolCalls(details.tools);
   return (
@@ -620,6 +651,7 @@ function DetailsLine({ details, cacheExpiresAt }: { details: TurnDetails; cacheE
           </>
         )}
       </p>
+      {text && <CopyButton text={text} label="Copy reply" className="-my-1 size-5 self-center [&_svg]:size-3" />}
       {cacheExpiresAt && <CacheCountdown expiresAt={cacheExpiresAt} />}
     </div>
   );

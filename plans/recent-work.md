@@ -173,7 +173,7 @@ and a deployment may have a page of its own called `Apps`.
 | --- | --- | --- | --- |
 | Recent Apps | `app/recent` | Apps the person opened in the last hour (the monitor's call log keeps an hour, `plans/app-calls.md`), then the ones they made (`owner`), then the rest by name. An `admin: true` app only when it is theirs. `what` is its title, whose it is and its description, so "the knowledge app" and "the app with the trials" match | `app/list`, `app/get`; `app/look` to see one |
 | Recent Workflows | `meta/recent-workflows` | Workflows the person owns, then the rest, newest run first. Strut's own seeds are left out. Who ran a workflow is not indexed, so "ran" is not a signal of its own | `meta/list-workflows` |
-| Recent Jobs | `job/recent` | The person's recent jobs: title, id, repositories (`host/owner/name`, now on `GET /jobs` too), whether it is working now. Never another person's, so a new person's list is empty | `job/list { q }`, `job/get`, `git/checkout` |
+| Recent Jobs | `job/recent` | The person's recent jobs: title, id, repositories (`host/owner/name`, now on `GET /jobs` too), whether it is working now, what it delivered (its pull request with the state the job reported, and its link; plans/synthesis.md §1). Never another person's, so a new person's list is empty | `job/list { q }`, `job/get`, `git/checkout` |
 
 The Jobs page also covers repositories worked on through strut, since a
 job records its `repos`. Work done anywhere else comes from a package's

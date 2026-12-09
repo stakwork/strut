@@ -218,6 +218,24 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
     assert.deepEqual(["file", "start", "end"].filter((k) => k in wf), [], JSON.stringify(wf));
   });
 
+  it("graph-search: a hit from a code index over git carries its repo and path, with its lines as stored", async () => {
+    const schema = await run("graph/create-schema", {
+      type: "IndexedFunction",
+      attributes: { name: "string", repo: "string", path: "string", start: "?int", end: "?int" },
+      index: ["name", "path"],
+    });
+    assert.equal(schema.status, "Success", JSON.stringify(schema));
+    const repo = "https://github.com/acme/app";
+    const node = await run("graph/create-node", { node_type: "IndexedFunction", namespace: NS, node_data: { name: "subscriptionIdOf", repo, path: "ui/src/lib/packages.ts", start: 437, end: 440 } });
+    assert.equal(node.status, "Success", JSON.stringify(node));
+    const bolt = new Bolt(cfg!);
+    await bolt.run(`CALL db.awaitIndexes(60)`);
+    await bolt.close();
+    const [hit] = await run("graph/graph-search", { q: "subscriptionIdOf", namespace: NS, type: "IndexedFunction" });
+    assert.deepEqual([hit.name, hit.repo, hit.path, hit.start, hit.end], ["subscriptionIdOf", repo, "ui/src/lib/packages.ts", 437, 440], JSON.stringify(hit));
+    assert.equal("file" in hit, false);
+  });
+
   it("create-triplet: inline side, idempotent edge, registry gate", async () => {
     let out = await run("graph/create-triplet", {
       source_type: "StrutWorkflowVersion",

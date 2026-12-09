@@ -66,8 +66,11 @@
  * type is created, updated or deleted (plans/package-seams.md §2): each
  * entry one op, one graph type and one of the package's OWN workflows, by
  * its name inside the package (`{ created: Workspace, workflow: setup }`).
- * `readPackage` resolves them and refuses a workflow the package does not
- * carry; strut matches them at each graph write it hears (./on.ts).
+ * An entry may name an EVENT instead (plans/synthesis.md §3): `job.ended`,
+ * a job turn's end (`{ event: job.ended, workflow: link }`), the one event
+ * strut sends. `readPackage` resolves them and refuses a workflow the
+ * package does not carry; strut matches them at each graph write and job
+ * turn's end it hears (./on.ts).
  *
  * Its `calls:` says what a group call on the box records onto (stadeum
  * plans/call-canvas.md §8): `kind`, the scribe's job kind, the name of a
@@ -139,6 +142,69 @@ export const PACKAGE_NAME = /^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/;
 const packageName = z.string().regex(PACKAGE_NAME, "a package is named publisher/name: two lowercase segments, [a-z][a-z0-9-]*");
 const names = z.array(z.string().min(1));
 
+/** An image's name: its host name on strut's network, which is also what
+ *  Stadeum names the service (its `AddedImage.name`). */
+export const IMAGE_NAME = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const REF_PART = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+/** An image a package names: `[registry/]path[:tag]@sha256:<hex>`. The
+ *  digest is required, so what an admin accepts is what runs; the tag is
+ *  only for people to read. */
+export const IMAGE_REF = new RegExp(`^(?:[a-zA-Z0-9.-]+(?::\\d+)?/)?${REF_PART}(?:/${REF_PART})*(?::\\w[\\w.-]{0,127})?@sha256:[a-f0-9]{64}$`);
+/** A setting: an environment variable's name, never one of strut's own. */
+const imageSetting = z
+  .string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/, "a setting is an environment variable's name")
+  .refine((s) => !s.startsWith("STRUT_"), "a setting is never one of strut's own (STRUT_*)");
+/** The name an MCP server is registered under (src/mcp-registry.ts). */
+const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** `requires.images`: what Stadeum's added images hold (an image, its
+ *  Chromium profile, a kept folder, limits, settings by name), and how
+ *  strut reaches its MCP server. Nothing else: no port published, no host
+ *  folder, no other network. */
+const imagesSchema = z
+  .array(
+    z
+      .object({
+        name: z.string().regex(IMAGE_NAME, "an image's name is its host name: lowercase letters, digits and -, at most 63"),
+        image: z.string().regex(IMAGE_REF, "an image is pinned by its digest: [registry/]path[:tag]@sha256:<64 hex>"),
+        chromium: z.boolean().optional(),
+        keep: z.string().regex(/^\/[A-Za-z0-9._/-]{0,255}$/, "keep is a folder in the container: an absolute path").optional(),
+        cpus: z.number().min(0.1).optional(),
+        memoryGb: z.number().min(0.1).optional(),
+        settings: z.array(imageSetting).optional(),
+        mcp: z
+          .object({
+            port: z.number().int().min(1).max(65535),
+            path: z.string().regex(/^\/[^\s?#]*$/, "path starts with /"),
+            token: imageSetting,
+            as: z.string().regex(MCP_SERVER_NAME, "as is the MCP server's name: 1-32 letters, digits, _ or -").optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .superRefine((img, ctx) => {
+        if (!img.mcp) return;
+        if (!img.settings?.includes(img.mcp.token)) {
+          ctx.addIssue({ code: "custom", path: ["mcp", "token"], message: `${img.mcp.token} is not in settings — the token is a setting the image and strut share` });
+        }
+        if (!img.mcp.as && !MCP_SERVER_NAME.test(img.name)) {
+          ctx.addIssue({ code: "custom", path: ["mcp", "as"], message: `${img.name} is too long to name an MCP server (32 at most): give mcp.as` });
+        }
+      }),
+  )
+  .superRefine((images, ctx) => {
+    const seen = new Set<string>();
+    images.forEach((img, i) => {
+      if (seen.has(img.name)) ctx.addIssue({ code: "custom", path: [i, "name"], message: `two images are named ${img.name}` });
+      seen.add(img.name);
+    });
+  });
+
+/** One of `requires.images`. */
+export type DeclaredImage = z.infer<typeof imagesSchema>[number];
+
 /** A schedule's `trigger`: the automations' grammar (`triggerSchema`,
  *  src/automations.ts), the one "how often" strut has. Held strict like the
  *  rest of the manifest — a key no shape has is refused, not dropped — and
@@ -159,20 +225,30 @@ const scheduleTrigger = z.unknown().transform((raw, ctx): TriggerDraft => {
 export const ON_OPS = ["created", "updated", "deleted"] as const;
 export type OnOp = (typeof ON_OPS)[number];
 
+/** The events an `on:` entry may name instead: a job turn's end. */
+export const ON_EVENTS = ["job.ended"] as const;
+export type OnEvent = (typeof ON_EVENTS)[number];
+
 const graphTypeName = z.string().regex(GRAPH_TYPE_NAME, "a graph type is a letter then letters, digits or _ (Workspace)");
 
-/** One `on:` entry: exactly one op naming a type, and the workflow. */
+/** One `on:` entry: exactly one op naming a type, or one event, and the workflow. */
 const onEntry = z
   .object({
     created: graphTypeName.optional(),
     updated: graphTypeName.optional(),
     deleted: graphTypeName.optional(),
+    event: z.string().optional(),
     workflow: z.string().min(1),
   })
   .strict()
   .superRefine((e, ctx) => {
-    const ops = ON_OPS.filter((op) => e[op] !== undefined);
-    if (ops.length !== 1) ctx.addIssue({ code: "custom", message: `an entry names one op — created, updated or deleted — and its type${ops.length ? `, not ${ops.join(" and ")}` : ""}` });
+    const named = [...ON_OPS.filter((op) => e[op] !== undefined), ...(e.event !== undefined ? ["event"] : [])];
+    if (named.length !== 1) {
+      ctx.addIssue({ code: "custom", message: `an entry names one op — created, updated or deleted — and its type, or one event (${ON_EVENTS.join(", ")})${named.length ? `, not ${named.join(" and ")}` : ""}` });
+    }
+    if (e.event !== undefined && !(ON_EVENTS as readonly string[]).includes(e.event)) {
+      ctx.addIssue({ code: "custom", path: ["event"], message: `${JSON.stringify(e.event)} is not an event strut sends — the one is ${ON_EVENTS.join(", ")}` });
+    }
   });
 
 const manifestSchema = z
@@ -192,6 +268,10 @@ const manifestSchema = z
         optional: names.optional(),
         binaries: names.optional(),
         runtimes: z.array(z.object({ name: z.string().min(1), image: z.string().optional(), binaries: names.optional() }).strict()).optional(),
+        // Containers the package needs running beside strut, each a host on
+        // strut's network (plans/package-images.md §1): strut never starts
+        // one. A host that can (Stadeum) offers it to an admin to add.
+        images: imagesSchema.optional(),
         packages: z
           .array(z.object({ package: packageName, digest: z.string().regex(PACKAGE_DIGEST, "a digest is sha256:<64 hex>"), source: z.string().min(1) }).strict())
           .optional(),
@@ -271,8 +351,9 @@ const manifestSchema = z
       .optional(),
     // The package's own workflows strut runs when a node of a type is
     // created, updated or deleted (plans/package-seams.md §2, ./on.ts): one
-    // op, one type, one workflow an entry. Strict like the rest: an older
-    // strut refuses the package instead of installing it without them.
+    // op, one type, one workflow an entry; or an event, a job turn's end
+    // (`event: job.ended`). Strict like the rest: an older strut refuses the
+    // package instead of installing it without them.
     on: z.array(onEntry).optional(),
     // What a group call on the box records onto (stadeum
     // plans/call-canvas.md §8): `kind`, the scribe's job kind, a Concept
@@ -344,12 +425,9 @@ export interface PackageCalls {
 }
 
 /** A workflow of the package strut runs when a node of `type` is `op`
- *  (plans/package-seams.md §2): on the workflow's full name. */
-export interface PackageTrigger {
-  op: OnOp;
-  type: string;
-  workflow: string;
-}
+ *  (plans/package-seams.md §2), or at `event` (plans/synthesis.md §3): on
+ *  the workflow's full name. */
+export type PackageTrigger = { op: OnOp; type: string; workflow: string } | { event: OnEvent; workflow: string };
 
 /** A workflow of the package strut runs on a schedule: an automation's
  *  draft, named for the package (its `name` unique in it, the workflow's
@@ -622,17 +700,16 @@ function resolveCaps(pkg: string, caps: Record<string, number>, items: PackageIt
 function resolveOn(pkg: string, entries: NonNullable<PackageManifest["on"]>, items: PackageItem[], problems: string[]): PackageTrigger[] {
   const own = new Set(items.filter((i) => i.kind === "workflow").map((i) => i.name));
   const seen = new Set<string>();
-  return entries.map((e, i) => {
-    const op = ON_OPS.find((o) => e[o] !== undefined)!;
-    const type = e[op]!;
+  return entries.map((e, i): PackageTrigger => {
     const at = `${MANIFEST_FILE}: on[${i}]`;
     if (!own.has(`${pkg}/${e.workflow}`)) {
       problems.push(`${at}.workflow: ${JSON.stringify(e.workflow)} is not a workflow of the package — an entry names one of the package's own workflows (workflows/<name>.yaml) by <name>`);
     }
-    const key = `${op} ${type} ${e.workflow}`;
-    if (seen.has(key)) problems.push(`${at}: ${op}: ${type} runs ${e.workflow} twice`);
-    seen.add(key);
-    return { op, type, workflow: `${pkg}/${e.workflow}` };
+    const op = ON_OPS.find((o) => e[o] !== undefined);
+    const what = op ? `${op}: ${e[op]}` : `event: ${e.event}`;
+    if (seen.has(`${what} ${e.workflow}`)) problems.push(`${at}: ${what} runs ${e.workflow} twice`);
+    seen.add(`${what} ${e.workflow}`);
+    return op ? { op, type: e[op]!, workflow: `${pkg}/${e.workflow}` } : { event: e.event as OnEvent, workflow: `${pkg}/${e.workflow}` };
   });
 }
 

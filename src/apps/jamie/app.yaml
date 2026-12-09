@@ -21,6 +21,7 @@ grants:
     - account/unlink
     - llm/models
     - acp/agents
+    - acp/models
     - graph/find
     - graph/graph-get-batched
     - graph/graph-edges

@@ -333,6 +333,14 @@ export function secretPrompt(name: string, already = false): string {
   return already ? `[secret] ${name} is already set here` : `[secret] ${name} stored`;
 }
 
+/** How many lines a pasted secret has when it has more than one (a cookies
+ *  file, a key, JSON), which the one-line box would run together; else 0. A
+ *  copy that ends in a newline, as from a terminal, is still one line. */
+export function pastedLines(text: string): number {
+  const lines = text.trim().split(/\r\n|\r|\n/);
+  return lines.length > 1 ? lines.length : 0;
+}
+
 /** Did `secret/add` refuse because the name already has a value? */
 export function secretAlreadySet(message: string): boolean {
   return /\bsecret_set:/.test(message);

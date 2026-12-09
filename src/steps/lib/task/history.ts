@@ -1,10 +1,13 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { GROUP_MAX, GROUP_STATUSES, LEASE_STATUSES, VERDICTS } from "../../../tasks/task-store.js";
+import { GROUP_MAX, GROUP_STATUSES, LEASE_STATUSES, MARK_DOS, VERDICTS } from "../../../tasks/task-store.js";
 import { appsOf, workerCall } from "./_shared.js";
 
-/** One file of a kept task, as its worker reads it. */
-const KEPT_FILE = z.object({ name: z.string(), mediaType: z.string(), size: z.number(), path: z.string() });
+/** What a rejection asks of one file: `replace`, `remove`, or `add` one after it. */
+const MARK = { do: z.enum(MARK_DOS), why: z.string().optional() };
+/** One file of a kept task, as its worker reads it: on a fix, the mark its
+ *  rejection put on it, until it is done. */
+const KEPT_FILE = z.object({ name: z.string(), mediaType: z.string(), size: z.number(), path: z.string(), mark: z.object(MARK).optional() });
 
 /**
  * The worker's own tasks here, newest first (plans/human-steps.md §5.1):
@@ -28,11 +31,11 @@ export default defineStep({
     "A WORKER's page lists its viewer's own tasks here, newest first (the kit's useTaskHistory): { items: [{ lease, type, ask?, taken, closed?, status, earned? }] } — ask: what the task asked, as they saw it; " +
     "status open (in hand) | submitted (answered) | skipped | expired (ran out or closed); earned { msat, releases, takenBack? } on a paid answer: what it earned, when its hold ends (then it can be withdrawn), and takenBack when it was taken back; " +
     "reply { show?, files?, at } on an answer the workflow replied to (its task/reply step): what it told them, and files [{ name, mediaType, size, path }] they open with task/file { lease, path } — poll it after an answer to wait for one. " +
-    "group: the group the workflow put the task in (task/reply's group: a book, a batch); review { verdict: ok | rejected, why?, at, byRun? } on an answer staff reviewed — a rejection's why is what to fix; byRun: true when the task's own workflow gave the verdict with its reply (task/reply's verdict), whose reply is then the message to the worker. " +
+    "group: the group the workflow put the task in (task/reply's group: a book, a batch); review { verdict: ok | rejected, why?, marks?, at, byRun? } on an answer staff reviewed — a rejection's why is what to fix, and its marks [{ path, do: replace | remove | add, why? }] which of the answer's files to retake, take off, or add a page after; byRun: true when the task's own workflow gave the verdict with its reply (task/reply's verdict), whose reply is then the message to the worker. " +
     "Only the task types this app draws — with all: true, those of every app the viewer can open here — at most the 50 newest; with group, every answer of theirs in that group instead (at most 1000). " +
     "groups: true adds groups: [{ group, type, tasks, answers, ok, rejected, unreviewed, first, last, status, statusAt?, why? }], their own groups (only their own answers counted), the one with the newest task first; status open | done as staff set it, when and why. " +
-    "kept: true lists their KEPT tasks instead (a task type saved keep; the kit's useKept), in progress (status open) and handed in, newest first, at most 200 — each with kept { count, first?, answer?, from? }: how many files it holds and the first of them, the answer saved so far or given, the handed-in lease it was started from. " +
-    "lease: one task of theirs by its lease, a kept one with kept.files, every file in order [{ name, mediaType, size, path }], read with task/file { lease, path }. Only an app page's own call, as its viewer.",
+    "kept: true lists their KEPT tasks instead (a task type saved keep; the kit's useKept), in progress (status open) and handed in, newest first, at most 200 — each with kept { count, first?, answer?, from? }: how many files it holds and the first of them, the answer saved so far or given, the handed-in lease it was started from (this one is its fix). " +
+    "lease: one task of theirs by its lease, a kept one with kept.files, every file in order [{ name, mediaType, size, path, mark? }], read with task/file { lease, path } — on a fix, mark { do, why? } is what the rejection asked of that file, until it is replaced or removed or a save says done. Only an app page's own call, as its viewer.",
   input: z.object({
     all: z.boolean().optional(),
     group: z.string().min(1).max(GROUP_MAX).optional(),
@@ -59,7 +62,9 @@ export default defineStep({
           })
           .optional(),
         group: z.string().optional(),
-        review: z.object({ verdict: z.enum(VERDICTS), why: z.string().optional(), at: z.number(), byRun: z.literal(true).optional() }).optional(),
+        review: z
+          .object({ verdict: z.enum(VERDICTS), why: z.string().optional(), marks: z.array(z.object({ path: z.string(), ...MARK })).optional(), at: z.number(), byRun: z.literal(true).optional() })
+          .optional(),
         feedback: z
           .object({
             kind: z.enum(["practice", "check"]),

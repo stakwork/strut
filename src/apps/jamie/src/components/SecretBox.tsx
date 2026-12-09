@@ -6,15 +6,19 @@
 // conversation so strut wakes it when that turn ends, or the next message in
 // the thread (`tell`). The value goes to strut once and is dropped here: it
 // reaches no model, no run log, no transcript.
-import { useState, type FormEvent } from "react";
-import { Check, KeyRound } from "lucide-react";
+//
+// The box is one line, which runs a pasted cookies file or key together, so
+// a paste of several lines and a chosen file are kept whole, as they came,
+// and the box shows the file's name or the line count in their place.
+import { useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import { Check, FileText, KeyRound, Paperclip, X } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { secretAlreadySet, secretPrompt } from "../lib/jobs";
+import { pastedLines, secretAlreadySet, secretPrompt } from "../lib/jobs";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { useModelPick } from "../hooks";
-import { Notice, errorText } from "./bits";
+import { IconButton, Notice, errorText } from "./bits";
 
 type State = { kind: "idle" | "busy" | "sent" } | { kind: "failed"; error: string; already?: boolean };
 
@@ -22,7 +26,39 @@ export function SecretBox({ name, job, workflow, conversation, tell: tellChat }:
   const client = useStrutClient();
   const { sent: model } = useModelPick();
   const [value, setValue] = useState("");
+  // A value kept whole: the file's name or "N lines pasted", shown in the box's place.
+  const [whole, setWhole] = useState<string | null>(null);
   const [state, setState] = useState<State>({ kind: "idle" });
+  const picker = useRef<HTMLInputElement>(null);
+
+  const keep = (text: string, label: string) => {
+    setValue(text);
+    setWhole(label);
+    if (state.kind === "failed") setState({ kind: "idle" });
+  };
+  const clear = () => {
+    setValue("");
+    setWhole(null);
+  };
+
+  const paste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const text = e.clipboardData.getData("text");
+    const lines = pastedLines(text);
+    if (!lines) return;
+    e.preventDefault();
+    keep(text, `${lines} lines pasted`);
+  };
+
+  const choose = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      if (!text.trim()) setState({ kind: "failed", error: `${file.name} is empty.` });
+      else keep(text, file.name);
+    } catch (err) {
+      setState({ kind: "failed", error: errorText(err) });
+    }
+  };
 
   const tell = async (already: boolean) => {
     try {
@@ -51,7 +87,7 @@ export function SecretBox({ name, job, workflow, conversation, tell: tellChat }:
     if (!value || state.kind === "busy") return;
     setState({ kind: "busy" });
     const typed = value;
-    setValue("");
+    clear();
     try {
       await client.run("secret/add", { name, value: typed });
     } catch (err) {
@@ -78,17 +114,32 @@ export function SecretBox({ name, job, workflow, conversation, tell: tellChat }:
         <span className="font-mono">{name}</span>
       </label>
       <div className="flex items-center gap-2">
-        <Input
-          id={`secret-${job ?? "chat"}-${name}`}
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          placeholder="Paste the value"
-          className="h-8 flex-1"
-          disabled={state.kind === "busy"}
-        />
+        {whole ? (
+          <span className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-background pl-2 text-sm" data-testid="secret-whole">
+            <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{whole}</span>
+            <IconButton label="Clear" onClick={clear} disabled={state.kind === "busy"} className="ml-auto">
+              <X />
+            </IconButton>
+          </span>
+        ) : (
+          <Input
+            id={`secret-${job ?? "chat"}-${name}`}
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            onPaste={paste}
+            placeholder="Paste the value"
+            className="h-8 flex-1"
+            disabled={state.kind === "busy"}
+          />
+        )}
+        <input ref={picker} type="file" hidden onChange={(e) => (void choose(e.target.files?.[0]), (e.target.value = ""))} />
+        <IconButton label="Choose a file" onClick={() => picker.current?.click()} disabled={state.kind === "busy"}>
+          <Paperclip />
+        </IconButton>
         <Button type="submit" size="sm" disabled={!value || state.kind === "busy"}>
           {state.kind === "busy" ? "Saving…" : "Save"}
         </Button>

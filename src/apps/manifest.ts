@@ -27,7 +27,9 @@
  * what a game needs (fullscreen, pointer lock, the gamepad, the wake lock).
  * `screenshots` are images in the app's own directory that the package
  * store shows beside its title (src/packages/detail.ts): never loaded by
- * the app, never part of the document. Nothing else is declared: an app has
+ * the app, never part of the document. `tasks` are the task types the app
+ * answers, each with the part of it that is the app's (`appTasksSchema`).
+ * Nothing else is declared: an app has
  * no `connectDomains` — it talks to the world through a workflow (a
  * `live-video` app's room servers are its `resourceDomains`).
  */
@@ -246,6 +248,47 @@ export const screenshotsSchema = z
   });
 export type AppScreenshot = { file: string; caption?: string };
 
+/** What an app declares of a task type: the fields that are its own — the
+ *  words workers read, the answer and files its page sends, how its page
+ *  takes a task, how long a lease and a task last. The rest of a type (on or
+ *  off, who may take it, its pay, limits, tests, copies) is an admin's. */
+export const APP_TASK_FIELDS = ["title", "intro", "answer", "attachments", "pick", "leaseSeconds", "withinHours"] as const;
+
+/** Text in one language, or `{ en, es }` — a task type's title and intro. */
+const localText = z.union([z.string(), z.record(z.string(), z.string())]);
+
+/**
+ * `tasks:` — the task types the app answers, by name (src/tasks/app-types.ts).
+ * Each holds only `APP_TASK_FIELDS`; their checks are the task store's, run
+ * at every build. A publish makes a new type turned off and invite-only, and
+ * sets these fields on one this app's type already holds, leaving the
+ * admin's alone. A name another app's type holds does not build.
+ */
+export const appTasksSchema = z.record(
+  z.string(),
+  z.strictObject(
+    {
+      title: localText.optional(),
+      intro: localText.optional(),
+      /** The answer's shape, a JSON Schema in the subset strut checks. */
+      answer: z.record(z.string(), z.unknown()).optional(),
+      /** The files a worker sends with an answer: `{ max, min, types }`. */
+      attachments: z.record(z.string(), z.unknown()).optional(),
+      /** Workers pick their task from a list (the page calls `task/next { task }`). */
+      pick: z.boolean().optional(),
+      leaseSeconds: z.number().optional(),
+      withinHours: z.number().optional(),
+    },
+    {
+      error: (iss) =>
+        iss.code === "unrecognized_keys"
+          ? `${iss.keys.join(", ")}: an app declares a task type's ${APP_TASK_FIELDS.join(", ")} — whether it is on, who takes it and what it pays are an admin's, in the Workers app`
+          : undefined,
+    },
+  ),
+);
+export type AppTasks = z.infer<typeof appTasksSchema>;
+
 export const manifestSchema = z
   .object({
     title: z.string().min(1),
@@ -297,6 +340,8 @@ export const manifestSchema = z
       })
       .strict()
       .optional(),
+    /** The task types the app answers (`appTasksSchema`). */
+    tasks: appTasksSchema.optional(),
   })
   .strict();
 

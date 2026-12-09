@@ -6,13 +6,14 @@
     <link rel="icon" href="./favicon.ico" />
     <title>strut</title>
     <script>
-      // `?app=…&solo=1` (SoloApp, alone in a host's frame or web view): the
-      // app's neutral look from the first paint (`theme=light`: light),
-      // before the bundle loads and a ticket is traded.
+      // `?app=…&solo=1` (SoloApp, alone in a host's frame or web view) and
+      // `?apps=1` (AppsPage, the apps beside a rail): the apps' neutral look
+      // from the first paint (`theme=light`: light), before the bundle loads
+      // and a ticket is traded.
       // A served box's `/` (its `strut-serve` meta, written above) the same.
       (function () {
         var p = new URLSearchParams(location.search);
-        var alone = (p.get("solo") === "1" && p.get("app")) || document.querySelector('meta[name="strut-serve"]');
+        var alone = (p.get("solo") === "1" && p.get("app")) || p.get("apps") === "1" || document.querySelector('meta[name="strut-serve"]');
         if (alone) document.documentElement.classList.add(p.get("theme") === "light" ? "solo-light" : "solo");
       })();
     </script>

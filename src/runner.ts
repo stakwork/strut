@@ -157,6 +157,11 @@ export interface RunOptions<TServices = unknown> {
    *  whose log stays in memory, so the line would name a run nobody can
    *  open. It still runs under the job. */
   offJobList?: boolean;
+  /** The root flow's step configs are DATA, never templates: nothing in
+   *  them is evaluated. A page's single-step call with no `input`
+   *  (src/apps/tools.ts), so a message holding `{{ last }}` reaches the step
+   *  as text. A subflow's own steps are templates as ever. */
+  literalConfig?: boolean;
   /** The job whose BUDGET the run spends (`StepContext.budgetJob`), when
    *  not `job`: a trial's sample a job's run started spends that job's
    *  (src/trials.ts). Defaults to `job`. Children inherit it, `run.start`
@@ -517,6 +522,9 @@ interface Exec {
   /** This frame is a workflow the AI published, or runs under one
    *  (`StepContext.aiAuthored`, src/reach.ts). */
   aiAuthored?: boolean;
+  /** This frame's step configs are data (`RunOptions.literalConfig`): the
+   *  root frame's alone, never a subflow's. */
+  literalConfig?: boolean;
   /** Run-scoped disposers registered through `ctx.onRunEnd` — ONE list per
    *  run, shared by every frame (subflow, loop body, an agent's tool-call
    *  steps), drained newest-first in `runWorkflow`'s `finally`. */
@@ -952,6 +960,7 @@ async function executeRun<TServices = unknown>(
     ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
     ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
     ...(opts?.aiAuthored || (await aiAuthored(services, wfName, opts?.workflowHash ? { hash: opts.workflowHash } : undefined)) ? { aiAuthored: true } : {}),
+    ...(opts?.literalConfig ? { literalConfig: true } : {}),
     disposers: [],
     park: parkFor(refusePark),
     parkRefusal: (prefix: string) => refusePark(`${prefix}:_`),
@@ -1360,7 +1369,7 @@ async function executeStep(
       // Control flow steps handle their own config resolution
       // (e.g. loop needs to re-resolve `until` each iteration,
       //  and may reference $current which doesn't exist yet).
-      const resolvedConfig = SELF_RESOLVING_STEPS.has(step.type)
+      const resolvedConfig = SELF_RESOLVING_STEPS.has(step.type) || exec.literalConfig
         ? step.config
         : (resolveConfig(step.config, scope) as Record<string, unknown>);
 
@@ -1999,6 +2008,7 @@ async function executeSubflow(
   };
   if (childPackage) childExec.package = childPackage;
   else delete childExec.package;
+  delete childExec.literalConfig;
   return executeFlow(childFlow, validatedInput, childExec, path, params, (scope["$settings"] as Record<string, unknown> | undefined) ?? {});
 }
 

@@ -499,6 +499,79 @@ index. A change in this area updates this file, not AGENTS.md.
   step's does. Tests: `src/steps/lib/acp/tools.test.ts` (a stand-in agent
   calls the tools over HTTP).
 
+- **An ACP agent its person is not signed in to** (`acp/prompt`,
+  src/steps/lib/acp/_sign-in.ts). The agent owns its login, as in Zed and
+  T3 Code: strut never runs a sign-in and never handles a credential. ACP's
+  `auth_required` (JSON-RPC -32000, `AcpError.code`, `AUTH_REQUIRED`) on
+  session/new, session/load or session/prompt fails the turn with
+  `SignInRequired`, whose message is `sign_in: <title> is not signed in.
+  Run `<command>` in a terminal, then try again.` (with no command: `Sign
+  in to it (<method names>), then try again.`), and which carries `agent`,
+  `title`, `methods` ({ id, name, command? }) and `command`. A load refused
+  that way fails the turn too, so the thread is not swapped for a new one;
+  a failed turn commits no turn line, and the next turn after the person
+  signs in starts the agent afresh, which reads its login again.
+  `initialize` sends `clientCapabilities.auth.terminal: true`, so an agent
+  lists the sign-ins a person runs in a terminal: a `type: "terminal"`
+  method is the agent's own command line plus its `args` (and `env`),
+  which is that method's `command`. The command shown: the preset's own
+  CLI sign-in when that program is on the agent's PATH (the step's `env`
+  PATH, else the boot PATH) — `claude auth login`, `codex login` — else
+  the first terminal method's; in a sandbox none, since the person runs
+  nothing there. The title: the preset's (`AGENT_TITLES`, also acp/agents'),
+  else the agent's `agentInfo.title`, else its program's name. Jamie shows
+  it as a card with Try again (docs/apps.md, `strut/jamie`). What the
+  pinned adapters do with no login (checked 2026-12-08, a scratch HOME):
+  Claude Code's lists "Claude Subscription" (`--cli auth login --claudeai`)
+  and "Anthropic Console" (`--cli auth login --console`), both terminal,
+  only to a client that runs terminal sign-ins (none otherwise); its
+  session/new succeeds and session/prompt answers -32000. Codex's lists
+  "API Key" (the client hands it a key) and "ChatGPT" (on `authenticate`
+  it opens the browser itself and waits), no terminal one; its session/new
+  answers -32000, and its own `login` runs `codex`. strut calls no
+  `authenticate`: an in-app sign-in for an agent that runs its own (Codex's
+  ChatGPT) would need a step that starts the agent just to sign in, on the
+  person's own machine only, held open while they finish in the browser.
+  Tests: `src/steps/lib/acp/prompt.test.ts` (the stand-in signed out on
+  session/prompt, session/new and session/load; the command to show) and
+  `tools.test.ts` (an orchestrator turn fails `sign_in:` and commits
+  nothing; signed in, the same message goes through).
+
+- **An ACP agent's model** (`acp/prompt`'s `model`, `acp/models`,
+  src/steps/lib/acp/_models.ts). The models are the agent's login's, so
+  strut reads them from the agent. What a session/new or session/load
+  answer says: a `configOptions` select whose `category` is "model"
+  (ACP's session config options), set with session/set_config_option,
+  whose answer is the options after; else the older `models`
+  (`availableModels`, `currentModelId`), set with session/set_model.
+  Checked 2026-12-08 on the pinned adapters: Claude Code's has only the
+  option (it answers session/set_model "Method not found"), lists its own
+  `default` first ("Default (recommended)", its description the model it
+  stands for, "Opus 5.5"), and starts on what the person set in Claude
+  Code (`sonnet` with `"model": "sonnet"` in its settings); Codex's sends
+  both, and its option's values are model ids. `model` (by id) is set
+  before the prompt when the agent offers it, and ignored when it doesn't,
+  so a pick the agent dropped runs on its default. The turn follows a
+  `config_option_update` the agent sends during the turn. The output's
+  `model: { id, name }` is what the session was on at the end, as the
+  agent said: `name` is the option's, and for an agent's own `default`
+  the model its description names; absent when the agent names none.
+  `acp/models { agent }` lists what a person picks from (`{ models: [{ id,
+  name }] }`, the agent's own `default` left out: a turn that names no
+  model runs on what the agent is set to): it starts a PRESET (never a
+  command line: an app's page asks) where acp/agents says it runs on this
+  machine, asks for a session in `<dataDir>/acp/models/` with no prompt,
+  and stops it; kept per agent for an hour in the process, a read that
+  failed (not signed in, no answer in 30 s) not kept. In container mode,
+  and on a shared server in local mode, it is empty. Jamie's composer
+  offers them under each agent (docs/apps.md); the conversation's details
+  line names the model the turn ran on (docs/jobs.md, a conversation's
+  coding agent). Tests: `src/steps/lib/acp/prompt.test.ts` (the stand-in
+  in both shapes, a group of options, a model not offered, a change during
+  the turn, the read and what is kept) and `tools.test.ts` (an
+  orchestrator turn on a picked model and on the default, a later turn's
+  pick, a wake on the anchor turn's).
+
 - **An ACP agent in a run's sandbox** (container mode,
   plans/agent-containers.md §4, §6). When the run has a sandbox
   (`ctx.sandbox`), `acp/prompt` starts the agent there, through the run's
@@ -536,7 +609,9 @@ index. A change in this area updates this file, not AGENTS.md.
   (the files on the prompt, picked as for strut's own agent and sent as
   acp/prompt sends them, below), `agentTools`, `approve`, `mcp`, `schema`
   (as `final_answer`; `object` is its last call's input), `session`, the
-  working directory, `model` (set when the agent offers that id) and
+  working directory, `model` (one the agent offers, set as acp/prompt sets
+  it, "An ACP agent's model" above; a workflow hands an agent its own pick,
+  never strut's `params.model`) and
   `mode` (plan | edit | auto, as acp/prompt's, default edit; strut's own
   agent has no use for it). `system` is acp/prompt's `system`: an
   agent that takes a system prompt (Claude's adapter advertises
@@ -554,7 +629,7 @@ index. A change in this area updates this file, not AGENTS.md.
   step was given (anything but its default) is named in one `note` event,
   `<path>/000-note`, before the turn's own events. The output is
   acp/prompt's (`text`, `object?`, `stopReason`, `artifacts`, `denied`,
-  `ask?`, `toolCalls`, `cost?`) with `result` (the object's JSON, else the
+  `ask?`, `toolCalls`, `cost?`, `model?`) with `result` (the object's JSON, else the
   text) and `session: { id }` as the step's own, so a workflow reads one
   step either way; no `usage`. With `session`, the turn holds strut's
   thread of that name, as strut's own agent does (a second turn on it is
@@ -578,18 +653,21 @@ index. A change in this area updates this file, not AGENTS.md.
   the record of such a turn (its tool calls and prose), not a model
   transcript. A job's next turn that strut launches (`job/continue`, a
   follow-up, a PR fix) keeps the agent (`CARRIED_INPUTS`, docs/jobs.md),
-  a job the turn starts runs on its agent too, through its `job_start`
-  tool (acp/prompt sets `ctx.acpAgent` on its tools; `grantTools` clears
-  it, so a sub-agent's tools are strut's own) or its reply's `start`
-  (orchestrator.yaml passes `agent: "{{ input.agent }}"` to the job/start
-  step), and a wake runs on the agent the person's latest turn ran on. Tests:
+  a job the turn starts runs on its agent and the model picked for it too,
+  through its `job_start` tool (acp/prompt sets `ctx.acpAgent` on its
+  tools, and `ctx.acpModel` when the turn has a `model`; `grantTools`
+  clears both, so a sub-agent's tools are strut's own) or its reply's
+  `start` (orchestrator.yaml passes `agent: "{{ input.agent }}"` and
+  `model: "{{ input.model }}"` to the job/start step), and a wake runs on
+  the agent the person's latest turn ran on. Tests:
   `src/steps/lib/acp/tools.test.ts` (the step against the stand-in agents,
   the job and the orchestrator launched with and without `input.agent`, a
   job continued by a conversation, a file from an earlier turn handed on
-  to a job, and a job an ACP conversation starts, by tool and by its
-  reply, on its agent, waking it); `src/job-launch.test.ts` (job/start
-  with and without `ctx.acpAgent`, on a peer, `agent` from a workflow's
-  step, and refused from a tool call).
+  to a job on the agent's own default, and a job an ACP conversation
+  starts, by tool and by its reply, on its agent and picked model, waking
+  it); `src/job-launch.test.ts` (job/start with and without
+  `ctx.acpAgent` and `ctx.acpModel`, on a peer, `agent` and `model` from a
+  workflow's step, and either refused from a tool call).
 
 ## Files
 
@@ -613,6 +691,8 @@ the SSH agent behind the agent step's `sshKeys` (draft-miller-ssh-agent): `serve
 
 ### `src/steps/lib/acp/`
 
-acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, at the pins of src/agent-launcher/agents.ts; goose acp, gemini --acp, opencode acp, as the person installed them) or any ACP command line; in a run's sandbox a pinned preset starts from the agent programs volume, on a gateway grant ("An ACP agent in a run's sandbox", above); the agent brings its own login, model and tools, and the client advertises no fs or terminal. `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. `agentTools`, `approve` and `schema`: strut's tools and the reply's shape over MCP for the turn ("An ACP agent gets strut's tools over MCP", above); with `session`, the tools' context also holds the files strut's thread of that name carried in earlier turns, after this run's (`threadAttachments`), so job/start can hand one on; and `acpAgent`, the turn's `agent`, so a job job/start launches runs on it. `system`: the thread's system prompt — to an agent whose `initialize` says `agentCapabilities.sessionCapabilities.systemPrompt`, `systemPrompt: { mode: "append", content: [text] }` on session/new and on every session/load (the thread's first, kept in the session record as `system`; a record from before that takes the turn's), never on the message; to any other, the head of the thread's first message, before the opening. `opening`: text before the prompt on a thread's first turn (a session the agent starts afresh; every turn without `session`), and again when `openingKey` differs from the one the session record keeps. Output { text, object? (final_answer's last input), session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session) }. Cancel sends session/cancel. `mcp` (default true): the run's MCP servers among the tools, as the agent step's. `attachments` (default true): the files after the prompt's text, picked as the agent step's are (the run's launch files, or the run's files it lists, at the same caps; none for the step called as a tool), each a `resource_link` with the `file://` URL of where strut saved it (every ACP agent takes one: Claude's adapter turns it into an `@name` mention its model opens with Claude Code's Read tool), and an image an `image` block (base64) before its link when the agent takes images (`initialize` → `agentCapabilities.promptCapabilities.image`; Claude's does), so its model sees it. A listed file that is not the run's fails the step before the agent starts. The `agent` step runs this step's `run` when it is handed an `agent` ("Any agent turn on an ACP agent", above): that is how a workflow's turn reaches one (docs/jobs.md)
+acp/prompt: one turn of a LOCAL coding agent over the Agent Client Protocol (JSON-RPC 2.0, one line per message, over the program's stdin and stdout; _client.ts, no SDK) — the step starts the agent through the run's `ctx.startProgram` (`shell.ts` `StartProgram`, `startLocal` when the run has none; docs/engine.md "Shell") with the step's `env` on top of the shell basics, and `AcpClient` speaks ACP over the `Program` it is handed: it starts nothing, and no step config says where the agent runs. `agent` is a preset (claude and codex through their pinned @agentclientprotocol adapters via npx, at the pins of src/agent-launcher/agents.ts; goose acp, gemini --acp, opencode acp, as the person installed them) or any ACP command line; in a run's sandbox a pinned preset starts from the agent programs volume, on a gateway grant ("An ACP agent in a run's sandbox", above); the agent brings its own login, model and tools, and the client advertises no fs or terminal, and `auth.terminal` (it is told the sign-ins a person runs in a terminal; it runs none). An agent the person is not signed in to (ACP's auth_required on session/new, load or prompt) fails the turn `sign_in:` with the command that signs them in (_sign-in.ts `SignInRequired`; "An ACP agent its person is not signed in to", above); _client.ts keeps an answered error's JSON-RPC `code` and `data` (`AcpError`). `session` is strut's name for the thread, mapped to the agent's own session id in <dataDir>/acp/sessions/<id>.json and resumed with session/load (its replayed history is ignored); another agent on the same name starts fresh. `mode` plan | edit | auto: set as the agent's own session mode when it offers a matching id, AND enforced on every session/request_permission by tool kind (plan: read/search/think/fetch; edit: + edit/delete/move; auto: all) — refusals come back as `denied` plus an `ask`, so a host can rerun the turn with more room; a refused switch_mode (an agent leaving plan mode) keeps its `plan`, and the ask leads with it. Each tool call is a step.start/step.end (step.error when it failed) at <path>/NNN-<kind> with stepType tool:<kind> and the ACP toolCallId (step.end's output is { title, input, output } — the final title and input, which adapters fill in after the call starts); each stretch of prose a `message` pair. `agentTools`, `approve` and `schema`: strut's tools and the reply's shape over MCP for the turn ("An ACP agent gets strut's tools over MCP", above); with `session`, the tools' context also holds the files strut's thread of that name carried in earlier turns, after this run's (`threadAttachments`), so job/start can hand one on; and `acpAgent`, the turn's `agent`, and `acpModel`, its `model` when it has one, so a job job/start launches runs on them. `system`: the thread's system prompt — to an agent whose `initialize` says `agentCapabilities.sessionCapabilities.systemPrompt`, `systemPrompt: { mode: "append", content: [text] }` on session/new and on every session/load (the thread's first, kept in the session record as `system`; a record from before that takes the turn's), never on the message; to any other, the head of the thread's first message, before the opening. `opening`: text before the prompt on a thread's first turn (a session the agent starts afresh; every turn without `session`), and again when `openingKey` differs from the one the session record keeps. `model`: one of the models the agent offers, by id, set before the prompt through its model config option or session/set_model (_models.ts, "An ACP agent's model", above), ignored when it doesn't offer it. Output { text, object? (final_answer's last input), session?, stopReason, artifacts (files its edit calls changed, relative to cwd), denied, ask?, toolCalls, cost? (this turn's, from the cumulative usage_update total kept with the session), model? ({ id, name }: what the turn ran on, as the agent last said) }. Cancel sends session/cancel. `mcp` (default true): the run's MCP servers among the tools, as the agent step's. `attachments` (default true): the files after the prompt's text, picked as the agent step's are (the run's launch files, or the run's files it lists, at the same caps; none for the step called as a tool), each a `resource_link` with the `file://` URL of where strut saved it (every ACP agent takes one: Claude's adapter turns it into an `@name` mention its model opens with Claude Code's Read tool), and an image an `image` block (base64) before its link when the agent takes images (`initialize` → `agentCapabilities.promptCapabilities.image`; Claude's does), so its model sees it. A listed file that is not the run's fails the step before the agent starts. The `agent` step runs this step's `run` when it is handed an `agent` ("Any agent turn on an ACP agent", above): that is how a workflow's turn reaches one (docs/jobs.md)
 
-acp/agents: the coding agents a turn can run on here, `{ agents: [{ name, title, available }] }`: each preset of acp/prompt (claude, codex, goose, gemini, opencode) with the title a person reads, `available` when it can run for a person here: on one person's own machine (`STRUT_LOCAL_AGENTS=1`, `services.localAgents`, the desktop's default) its program (`npx` for the npx presets) on strut's PATH (`onPath` over the boot PATH), on their own login; in container mode the pinned ones (src/agent-launcher/agents.ts), when the server can grant a turn the gateway (`services.llm`); on a shared server in local mode none, since the agent would run in strut's own container. Whether the person is signed in is the agent's own to say on its first turn. Jamie's composer offers the available ones under Agents, beside Models (docs/jobs.md, a conversation's coding agent).
+acp/agents: the coding agents a turn can run on here, `{ agents: [{ name, title, available }] }`: each preset of acp/prompt (claude, codex, goose, gemini, opencode) with the title a person reads, `available` when it can run for a person here: on one person's own machine (`STRUT_LOCAL_AGENTS=1`, `services.localAgents`, the desktop's default) its program (`npx` for the npx presets) on strut's PATH (`onPath` over the boot PATH), on their own login; in container mode the pinned ones (src/agent-launcher/agents.ts), when the server can grant a turn the gateway (`services.llm`); on a shared server in local mode none, since the agent would run in strut's own container. Whether the person is signed in is the agent's own to say on its first turn: acp/prompt fails it `sign_in:` with the command that signs them in. `onPath` is _path.ts's, shared with acp/prompt's choice of that command; the titles are acp/prompt's `AGENT_TITLES`. Jamie's composer offers the available ones, each with the models acp/models reads, beside Models (docs/jobs.md, a conversation's coding agent).
+
+acp/models: the models one coding agent offers its person, `{ models: [{ id, name }] }`, read from the agent (a preset, where acp/agents says it runs on this machine) off a new session and kept an hour; `readAgentModels(line, { cwd, start?, timeoutMs? })` is the read. _models.ts: `readModels` (an answer's model config option, else its older `models`), `pickModel` (session/set_config_option or session/set_model), `currentModel` (the model a session is on, as a person reads it), `pickable` (what a picker lists). "An ACP agent's model", above.

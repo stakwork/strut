@@ -85,7 +85,7 @@ Built 2026-11-09. A member may ask Jamie for a package, but only an admin instal
 - **The ticket.** `POST /auth/ticket { actor, role?: "admin" | "member" }`, using stadeum's own words. With no role, the person is a member. Stadeum is the only caller, so its one-line change lands the same day.
 - **The session.** The cookie gains `role`. The key login (`POST /auth/session { key }`) has none and stays full. `GET /auth/session` answers `{ actor?, exp, role? }`.
 - **The gate.** A member session passes only the routes above. `carriesApiKey` stops counting it as the key, which also covers the per-route checks and the dictation socket (`src/audio/ws.ts:57`).
-- **Strut's UI.** A member who opens strut directly gets a list of their apps (links to `?app=<name>&solo=1`, Jamie first), not the console. `?app=…&solo=1` and `?artifact=…&solo=1` work as now.
+- **Strut's UI.** A member who opens strut directly gets a list of their apps (links to `?app=<name>&solo=1`, Jamie first), not the console. `?app=…&solo=1` and `?artifact=…&solo=1` work as now. (2026-12-08: the list became the apps beside a rail, `web/src/components/AppsPage.tsx`, the page the desktop app opens too.)
 
 ## What this is not
 

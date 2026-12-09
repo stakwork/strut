@@ -484,7 +484,10 @@ export async function grantTools(
   const toolCtx: StepContext | undefined = ctx && { ...(!cfg.mcp && ctx.mcp ? withoutMcp(ctx) : ctx) };
   // The agent whose turn it is says so itself (acp/prompt): a sub-agent's
   // tools are strut's own agent's, not an ACP turn's above it.
-  if (toolCtx) delete toolCtx.acpAgent;
+  if (toolCtx) {
+    delete toolCtx.acpAgent;
+    delete toolCtx.acpModel;
+  }
   // The gate (plans/proposals.md §1): `approve` names types among the
   // grants; one that is not granted has nothing to gate (a warning).
   // `mcp/<server>/<tool>` entries name a registered MCP server's tools

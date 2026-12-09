@@ -63,11 +63,13 @@
  *   earnings the task's answers made (or `worker`'s) taken back while held
  *   (plans/human-steps.md §8.1); `409 released` when every one asked for is
  *   past its hold
- * - `PUT /tasks/:id/review { worker?, verdict, why? }` → `{ task, worker,
- *   lease, review, earning? }`: a person's verdict on one answer, `ok` or
- *   `rejected` (which says why) (plans/human-steps.md §9.6). `worker` only
- *   when the task has several answers. A mark: the run is not touched. It
- *   can change until the answer's hold ends, then `409 final`
+ * - `PUT /tasks/:id/review { worker?, verdict, why?, marks? }` → `{ task,
+ *   worker, lease, review, earning? }`: a person's verdict on one answer,
+ *   `ok` or `rejected` (which says why) (plans/human-steps.md §9.6).
+ *   `worker` only when the task has several answers. `marks`, a
+ *   rejection's alone: `[{ path, do: replace|remove|add, why? }]`, one a
+ *   file of the answer. A mark: the run is not touched. It can change until
+ *   the answer's hold ends, then `409 final`
  *
  * The TEST routes (plans/human-steps.md §7.1) — the only answers that hold
  * a test's expected answer, or what its grader said:
@@ -106,15 +108,15 @@
  * through the payer (the daemon pays the mixer for an invite), opening
  * TASKS (`strut/tasks`), the server's one work page.
  *
- * - `POST /tasks/invites { sats?, type?, label?, lang? }` → `{ code, link, sats, status,
- *   type? }`: `link` is `https://<public view>/public/join#<the invite>&a=<
- *   Tasks' URL>`, which opens `type` when given (and gives it, when it is
- *   invite-only); `sats` the worker's starting balance (the payout
+ * - `POST /tasks/invites { sats?, type?, types?, label?, lang? }` → `{ code, link, sats, status,
+ *   type?, types? }`: `link` is `https://<public view>/public/join#<the invite>&a=<
+ *   Tasks' URL>`, which opens `type` when a single kind of work is given and
+ *   grants every invite-only type in `types` (or `type`); `sats` the worker's starting balance (the payout
  *   settings' `inviteSats` when left out). Tasks not in the public view:
- *   `409 no_worker_app`; the app that draws `type` not in it: `409
+ *   `409 no_worker_app`; any app that draws a requested type not in it: `409
  *   not_online`; no such type: `400`
  * - `GET /tasks/invites` → `{ invites, sats, why? }`: the daemon's invites
- *   newest first, each with the link it was sent with and its `type`;
+ *   newest first, each with the link it was sent with and its `type`/`types`;
  *   `why` says the server cannot invite (`no_pay_credential`, `no_invites`)
  * - `POST /tasks/invites/:code/cancel` → `{ code, status }`
  * - `POST /tasks/online` → `{ app, public: true }`: puts Tasks in the public
@@ -123,7 +125,7 @@
  *   the worker's `task/*` steps
  */
 import type { Context, Hono } from "hono";
-import { TASK_STATUSES, VERDICTS, type GroupStatus, type TaskStatus, type Verdict } from "./task-store.js";
+import { TASK_STATUSES, VERDICTS, type GroupStatus, type ReviewMark, type TaskStatus, type Verdict } from "./task-store.js";
 import { WORKER_STATUSES, type WorkerStatus } from "./worker-store.js";
 import { TaskError, type PayOn, type TaskErrorCode, type TaskTypeInput, type TasksCapability, type TasksService } from "./tasks.js";
 import { TEST_FILE_MAX_BYTES } from "./test-files.js";
@@ -339,17 +341,31 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.post("/tasks/invites", (c) =>
     inviteAnswer(c, async (i, base) => {
       const b = await body(c);
-      const extra = Object.keys(b).filter((k) => k !== "sats" && k !== "type" && k !== "label" && k !== "lang");
-      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, label and lang; not ${extra.join(", ")}`);
+      const extra = Object.keys(b).filter((k) => k !== "sats" && k !== "type" && k !== "types" && k !== "label" && k !== "lang");
+      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, types, label and lang; not ${extra.join(", ")}`);
       if (b["sats"] !== undefined && typeof b["sats"] !== "number") throw new TaskError("bad_request", "sats is a whole number of sats");
+      if (b["type"] !== undefined && b["types"] !== undefined) throw new TaskError("bad_request", "pass type or types, not both");
       if (b["type"] !== undefined && (typeof b["type"] !== "string" || !b["type"])) throw new TaskError("bad_request", "type is a task type's name");
+      if (b["types"] !== undefined && (!Array.isArray(b["types"]) || !b["types"].every((t) => typeof t === "string" && t.length > 0))) {
+        throw new TaskError("bad_request", "types is a list of task type names");
+      }
       if (b["label"] !== undefined && (typeof b["label"] !== "string" || b["label"].length > 80)) throw new TaskError("bad_request", "label is a text of at most 80 characters");
       if (b["lang"] !== undefined && (typeof b["lang"] !== "string" || !(JOIN_LANGS as readonly string[]).includes(b["lang"]))) {
         throw new TaskError("bad_request", `lang must be one of ${JOIN_LANGS.join(", ")}`);
       }
       const label = typeof b["label"] === "string" ? b["label"].trim() : "";
       const maker = (await by(c)).by;
-      return { ...(await i.create({ base, ...(label ? { label } : {}), ...(maker ? { by: maker } : {}), ...(b["sats"] !== undefined ? { sats: b["sats"] as number } : {}), ...(b["type"] ? { type: b["type"] as string } : {}), ...(b["lang"] ? { lang: b["lang"] as JoinLang } : {}) })) };
+      return {
+        ...(await i.create({
+          base,
+          ...(label ? { label } : {}),
+          ...(maker ? { by: maker } : {}),
+          ...(b["sats"] !== undefined ? { sats: b["sats"] as number } : {}),
+          ...(b["type"] ? { type: b["type"] as string } : {}),
+          ...(b["types"] !== undefined ? { types: b["types"] as string[] } : {}),
+          ...(b["lang"] ? { lang: b["lang"] as JoinLang } : {}),
+        })),
+      };
     }),
   );
 
@@ -824,13 +840,15 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
     if (!deps.review) return c.json({ error: "this server's task store is its host's: review is not available here", code: "not_available" }, 501);
     try {
       const b = await body(c);
-      for (const k of Object.keys(b)) if (k !== "worker" && k !== "verdict" && k !== "why") throw new TaskError("bad_request", `a review is worker, verdict and why, not ${k}`);
+      for (const k of Object.keys(b)) if (k !== "worker" && k !== "verdict" && k !== "why" && k !== "marks") throw new TaskError("bad_request", `a review is worker, verdict, why and marks, not ${k}`);
       if (b["worker"] !== undefined && typeof b["worker"] !== "string") throw new TaskError("bad_request", "worker is an actor");
       if (b["why"] !== undefined && typeof b["why"] !== "string") throw new TaskError("bad_request", "why is a sentence");
       const out = await deps.review({
         task: c.req.param("id"),
         verdict: b["verdict"] as Verdict,
         ...(b["why"] !== undefined ? { why: b["why"] as string } : {}),
+        // Checked against the answer's files by the service.
+        ...(b["marks"] !== undefined ? { marks: b["marks"] as ReviewMark[] } : {}),
         ...(b["worker"] !== undefined ? { worker: b["worker"] as string } : {}),
         ...(await by(c)),
       });

@@ -880,14 +880,20 @@ describe("the worker's door (plans/human-steps.md §5, §6)", () => {
     assert.deepEqual([me.pendingMsat, me.holding], [20_000, undefined]);
 
     // Sent back: the worker reads why, and fixes it in a task started from it.
-    const sent = await staff("PUT", `/tasks/${first.task.id}/review`, { verdict: "rejected", why: "Page 1 is cut off" });
+    // Its marks name the page.
+    const marks = [{ path: two.files[0]!.path, do: "replace", why: "Cut off" }];
+    assert.equal((await staff("PUT", `/tasks/${first.task.id}/review`, { verdict: "rejected", why: "Page 1 is cut off", mark: marks })).status, 400, "worker, verdict, why and marks alone");
+    const sent = await staff("PUT", `/tasks/${first.task.id}/review`, { verdict: "rejected", why: "Page 1 is cut off", marks });
     assert.equal(sent.status, 200, await sent.clone().text());
-    const list = (await call(w.token, "task/history", { kept: true }, otherIdentity)).result as { items: Array<{ lease: string; status: string; review?: { verdict: string; why?: string }; kept?: { count: number; files?: unknown } }> };
-    assert.deepEqual(list.items.map((i) => [i.lease, i.status, i.review?.verdict, i.review?.why, i.kept?.count, i.kept?.files]), [[got.lease, "submitted", "rejected", "Page 1 is cut off", 2, undefined]]);
+    const list = (await call(w.token, "task/history", { kept: true }, otherIdentity)).result as {
+      items: Array<{ lease: string; status: string; review?: { verdict: string; why?: string; marks?: unknown }; kept?: { count: number; files?: unknown } }>;
+    };
+    assert.deepEqual(list.items.map((i) => [i.lease, i.status, i.review?.verdict, i.review?.why, i.review?.marks, i.kept?.count, i.kept?.files]), [[got.lease, "submitted", "rejected", "Page 1 is cut off", marks, 2, undefined]]);
     const fix = (await call(w.token, "task/next", { from: got.lease }, otherIdentity)).result as Kept;
     assert.deepEqual([fix.from, fix.saved?.answer, fix.saved?.files.map((f) => f.size)], [got.lease, { title: "On Scanning" }, [2000, 2100]]);
-    const retaken = (await call(w.token, "task/save", { lease: fix.lease, remove: [fix.saved!.files[0]!.path], add: [{ ...photo(2050), at: 0 }] }, otherIdentity)).result as { files: Array<{ size: number }> };
-    assert.deepEqual(retaken.files.map((f) => f.size), [2050, 2100]);
+    assert.deepEqual(fix.saved?.files.map((f) => (f as { mark?: unknown }).mark), [{ do: "replace", why: "Cut off" }, undefined], "the fix starts with the mark on its page");
+    const retaken = (await call(w.token, "task/save", { lease: fix.lease, remove: [fix.saved!.files[0]!.path], add: [{ ...photo(2050), at: 0 }] }, otherIdentity)).result as { files: Array<{ size: number; mark?: unknown }> };
+    assert.deepEqual(retaken.files.map((f) => [f.size, f.mark]), [[2050, undefined], [2100, undefined]], "retaken, the page's mark is gone");
     const one = (await call(w.token, "task/history", { lease: fix.lease }, otherIdentity)).result as { items: Array<{ kept?: { files?: Array<{ size: number }>; from?: string } }> };
     assert.deepEqual([one.items[0]!.kept?.from, one.items[0]!.kept?.files?.map((f) => f.size)], [got.lease, [2050, 2100]]);
     assert.deepEqual(await call(w.token, "task/submit", { lease: fix.lease }, otherIdentity), { result: { ok: true } });

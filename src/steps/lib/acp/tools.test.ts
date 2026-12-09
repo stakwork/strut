@@ -18,6 +18,8 @@ import acpStep from "./prompt.js";
 import agentStep from "../../core/agent.js";
 import { jobRoot, readJobRecord } from "../../../jobs.js";
 import { trailingWakes } from "../../../wake.js";
+import { turnDetails } from "../../../conversations.js";
+import type { RunEvent } from "../../../core.js";
 
 // strut's tools for an ACP agent (plans/agent-containers.md §8): built as
 // the agent step builds them, served over MCP at a door for the turn, opened
@@ -450,7 +452,9 @@ rl.on("line", (line) => {
  * on each prompt lists strut's tools, starts a job when the prompt says
  * "START A JOB" (handing it the file a "HAND ON <name>" names), answers
  * through final_answer (a reply that starts a job when it says "REPLY
- * START"), and appends what it was sent to the file its command line names.
+ * START"), and appends what it was sent to the file its command line names,
+ * with the model it ran on: it offers "big" and "small" as a model config
+ * option, as Claude Code's adapter does, and starts on its own "default".
  */
 const JOB_AGENT = `
 const fs = require("node:fs");
@@ -458,6 +462,10 @@ const OUT = process.argv[2];
 const rl = require("node:readline").createInterface({ input: process.stdin });
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
 let servers = [];
+let model = "default";
+const configOptions = () => [{ id: "model", name: "Model", category: "model", type: "select", currentValue: model, options: [
+  { value: "default", name: "Default (recommended)", description: "Big 2" }, { value: "big", name: "Big 2" }, { value: "small", name: "Small 1" },
+] }];
 async function mcp(method, params) {
   const s = servers[0];
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
@@ -468,16 +476,19 @@ async function mcp(method, params) {
 rl.on("line", async (line) => {
   const m = JSON.parse(line);
   if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { image: true } } } });
-  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "job-thread" } }); }
-  if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: {} }); }
+  if (m.method === "session/new") { servers = m.params.mcpServers; return send({ id: m.id, result: { sessionId: "job-thread", configOptions: configOptions() } }); }
+  if (m.method === "session/load") { servers = m.params.mcpServers; return send({ id: m.id, result: { configOptions: configOptions() } }); }
+  if (m.method === "session/set_config_option") { model = m.params.value; return send({ id: m.id, result: { configOptions: configOptions() } }); }
   if (m.method === "session/prompt") {
+    // Signed out (OUT + ".signed-out" exists): ACP's auth_required, as Claude Code's adapter answers.
+    if (fs.existsSync(OUT + ".signed-out")) return send({ id: m.id, error: { code: -32000, message: "Authentication required" } });
     const tools = (await mcp("tools/list", {})).tools.map((t) => t.name);
     const text = m.params.prompt[0].text;
     const handed = (text.match(/HAND ON (\\S+)/) || [])[1];
     const start = text.includes("START A JOB") ? await mcp("tools/call", { name: "job_start", arguments: { prompt: "Look into it", title: "Look", ...(handed ? { attachments: [handed] } : {}) } }) : undefined;
     const reply = text.includes("REPLY START") ? { start: { brief: "Look into it", title: "Look" } } : {};
     const answer = await mcp("tools/call", { name: "final_answer", arguments: { text: "Fixed it.", artifacts: [{ id: "notes", title: "Notes" }], ...reply } });
-    fs.appendFileSync(OUT, JSON.stringify({ prompt: text, blocks: m.params.prompt.map((b) => b.type), tools, answered: !answer.isError, ...(start ? { started: start.isError ? start.content[0].text : "ok" } : {}) }) + "\\n");
+    fs.appendFileSync(OUT, JSON.stringify({ prompt: text, blocks: m.params.prompt.map((b) => b.type), tools, model, answered: !answer.isError, ...(start ? { started: start.isError ? start.content[0].text : "ok" } : {}) }) + "\\n");
     return send({ id: m.id, result: { stopReason: "end_turn" } });
   }
 });
@@ -627,6 +638,24 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(one.blocks, ["text", "image", "resource_link"], "the person's screenshot, shown and linked");
   });
 
+  it("an agent turn runs on the model picked for it (`input.model`), else its own default, never strut's `params.model`; the turn's details name what it ran on", async () => {
+    const picked = await launch("orchestrator", { prompt: "on big", session: "alice/chat-model", agent: agent("model.jsonl"), model: "big" });
+    assert.equal(picked.summary.status, "success", JSON.stringify(picked.summary.error));
+    const own = await launch("orchestrator", { prompt: "on its own", session: "alice/chat-default", agent: agent("model.jsonl") });
+    assert.equal(own.summary.status, "success", JSON.stringify(own.summary.error));
+    assert.deepEqual((await sent("model.jsonl")).map((t) => t.model), ["big", "default"]);
+    const config = (events: RunEvent[]) => events.find((e) => e.type === "step.start" && e.stepType === "agent")?.input as Record<string, unknown>;
+    assert.equal(config(picked.events)["model"], "big");
+    assert.equal(config(own.events)["model"], undefined, "strut's own default model is not handed to the agent");
+    assert.equal(turnDetails(picked.summary, picked.events).model, "Big 2");
+    assert.equal(turnDetails(own.summary, own.events).model, "Big 2", "the default the agent said it stands for");
+    assert.equal(turnDetails(own.summary, own.events).reasoning, undefined, "strut's effort never reached it");
+    // The conversation's next turn may pick another of its agent's models.
+    const next = await launch("orchestrator", { prompt: "now small", session: "alice/chat-model", model: "small" });
+    assert.equal(turnDetails(next.summary, next.events).model, "Small 1");
+    assert.deepEqual((await sent("model.jsonl")).map((t) => t.model), ["big", "default", "small"]);
+  });
+
   it("a conversation keeps its first turn's agent: a later turn that names none, or another, runs on it", async () => {
     const first = await launch("orchestrator", { prompt: "start", session: "alice/chat-lock", agent: agent("lock.jsonl") });
     assert.equal(first.summary.status, "success", JSON.stringify(first.summary.error));
@@ -636,6 +665,20 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(other.summary.status, "success", JSON.stringify(other.summary.error));
     assert.deepEqual((await sent("lock.jsonl")).map((t) => t.prompt.split("\n").pop()), ["start", "go on", "and now"]);
     await assert.rejects(readFile(join(dir, "other.jsonl")), "the other agent never started");
+  });
+
+  it("a turn on an agent its person is not signed in to fails sign_in: and commits nothing; signed in, the same message goes through on it", async () => {
+    await writeFile(join(dir, "signin.jsonl.signed-out"), "");
+    const failed = await launch("orchestrator", { prompt: "hello", session: "alice/chat-signin", agent: agent("signin.jsonl") });
+    assert.equal(failed.summary.status, "error");
+    assert.equal(failed.summary.error?.message, "sign_in: node is not signed in. Sign in to it, then try again.");
+    await assert.rejects(lines("alice/chat-signin"), "no turn line: the turn never happened");
+    await rm(join(dir, "signin.jsonl.signed-out"));
+    // Try again: the message alone, on the conversation's agent.
+    const again = await launch("orchestrator", { prompt: "hello", session: "alice/chat-signin" });
+    assert.equal(again.summary.status, "success", JSON.stringify(again.summary.error));
+    assert.deepEqual((await sent("signin.jsonl")).map((t) => t.prompt.split("\n").pop()), ["hello"]);
+    assert.equal((await lines("alice/chat-signin")).length, 1);
   });
 
   it("a job's next turn keeps its agent: job/continue carries the agent, its mode and model, and the agent's thread goes on", async () => {
@@ -684,24 +727,28 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(second.blocks, ["text"], "not on the next prompt: the agent's thread has it");
     assert.equal(second.started, "ok", "job_start took the earlier turn's file by name");
     assert.deepEqual(job.blocks, ["text", "image", "resource_link"], "the job got the file");
+    assert.equal(job.model, "default", "no model picked for the conversation: the job runs on the agent's own, as its turns do");
   });
 
-  it("a job the reply of an ACP conversation starts (`start`) runs on its agent too: the workflow's own job/start step passes the launch's", async () => {
-    const turn = await launch("orchestrator", { prompt: "REPLY START for it", session: "fay/chat-1", agent: agent("reply.jsonl") });
+  it("a job the reply of an ACP conversation starts (`start`) runs on its agent and the model picked for it too: the workflow's own job/start step passes the launch's", async () => {
+    const turn = await launch("orchestrator", { prompt: "REPLY START for it", session: "fay/chat-1", agent: agent("reply.jsonl"), model: "big" });
     assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
     const got = await until("the job's turn", async () => {
       const all = await sent("reply.jsonl");
       return all.length === 2 ? all : undefined;
     });
-    assert.ok(got.some((g) => /Look into it/.test(g.prompt)), "the job's turn went to the conversation's agent");
+    const job = got.find((g) => /Look into it/.test(g.prompt));
+    assert.ok(job, "the job's turn went to the conversation's agent");
     const out = turn.events.find((e) => e.type === "step.end" && e.stepType === "job/start")?.output;
     const started = (typeof out === "string" ? JSON.parse(out) : out) as { runId: string };
     const jobStart = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "run.start");
     assert.equal(jobStart?.input?.["agent"], agent("reply.jsonl"));
+    assert.equal(jobStart?.input?.["model"], "big", "launched on the model the person picked");
+    assert.equal(job.model, "big", "and the agent ran the job on it");
   });
 
-  it("a job an ACP conversation starts runs on its agent, and the job's end wakes the conversation on it, its line counting toward the wake's cap", async () => {
-    const turn = await launch("orchestrator", { prompt: "START A JOB to look into it", session: "dave/chat-1", agent: agent("wake.jsonl") }, undefined, { wake: true });
+  it("a job an ACP conversation starts runs on its agent and the model picked for it, and the job's end wakes the conversation on it, its line counting toward the wake's cap", async () => {
+    const turn = await launch("orchestrator", { prompt: "START A JOB to look into it", session: "dave/chat-1", agent: agent("wake.jsonl"), model: "small" }, undefined, { wake: true });
     assert.equal(turn.summary.status, "success", JSON.stringify(turn.summary.error));
     // The person's turn, the job's turn and the wake's, all on the one agent.
     const got = await until("the wake's turn", async () => {
@@ -715,7 +762,11 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     const started = JSON.parse(String(turn.events.find((e) => e.type === "step.end" && e.stepType === "tool:job_start")?.output)) as { runId: string };
     const jobStart = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "run.start");
     assert.equal(jobStart?.input?.["agent"], agent("wake.jsonl"), "launched with the conversation's agent");
-    assert.equal(jobStart?.input?.["mode"], undefined, "not its mode: a job edits");
+    assert.equal(jobStart?.input?.["model"], "small", "on the model the person picked for it");
+    assert.equal(job.model, "small", "and the agent ran the job on it");
+    assert.equal(jobStart?.input?.["mode"], undefined, "not the conversation's mode");
+    const work = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "step.start" && e.stepType === "agent");
+    assert.equal((work?.input as Record<string, unknown>)?.["mode"], "auto", "a job's turn runs commands: auto, its default");
     assert.match(two.prompt, /Fixed it\./, "the job's reply reached the conversation's agent");
     const turns = await until("the wake's line", async () => {
       const got = await lines("dave/chat-1");
@@ -725,6 +776,8 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(trailingWakes(turns), 1, "what the wake's cap counts");
     const wake = await store.getRunEvents("orchestrator", turns[1].runId);
     assert.equal(wake.find((e) => e.type === "run.start")?.input?.["agent"], agent("wake.jsonl"));
+    assert.equal(wake.find((e) => e.type === "run.start")?.input?.["model"], "small", "on the model the person's turn picked for it");
+    assert.equal(two.model, "small");
     // The wake is done with once its turn ends: nothing queued, none in flight.
     await until("the wake's turn to end", async () => {
       const f = JSON.parse(await readFile(join(dir, "wakes", `${encodeURIComponent("dave/chat-1")}.json`), "utf8"));
