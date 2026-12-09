@@ -190,8 +190,8 @@ const HOST_NAME = /^[a-z][a-z0-9-]{0,31}$/;
  * this app's tools, as the person who spoke: `step_run { app, type, config }`
  * on `POST /mcp`, at the app's live version. `unlinked: true` lets an
  * account nobody linked be the caller, as its key's own actor. Only a
- * person's publish and strut's seeds may write it, never a model's (as
- * `peer:` on a workflow): ./apps.ts `refusedGrants`.
+ * person's publish and strut's seeds may write it; a model's keeps the
+ * active version's or less: ./apps.ts `refusedGrants`.
  */
 export const hostsSchema = z
   .record(

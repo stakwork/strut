@@ -2163,8 +2163,9 @@ hosts:
 ```
 
 Only a person's publish (`POST /apps`, a package a person installs) and
-strut's own seeded apps write `hosts:`: a model's (`app/publish`,
-`app/look`) is refused naming it, as `peer:` on a workflow is.
+strut's own seeded apps write `hosts:`. A model's (`app/publish`,
+`app/look`) may keep the active version's `hosts:` or less, and is refused
+naming what it adds (a host, a step, `unlinked: true`).
 
 The door is `POST /mcp` with the host key and `x-strut-account` (none:
 `400`), JSON-RPC as §11, with ONE tool:

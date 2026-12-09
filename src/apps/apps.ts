@@ -66,7 +66,7 @@ import { removeAppState } from "./state.js";
 import { checkAppGraph, registerAppGraph, type RegisteredGraph } from "./graph-types.js";
 import type { AppDatabases } from "./data.js";
 import type { Kit, KitLocation } from "./kit.js";
-import { MANIFEST_FILE, readManifest, type AppManifest } from "./manifest.js";
+import { MANIFEST_FILE, readManifest, type AppHosts, type AppManifest } from "./manifest.js";
 import { evictVersionDir, keptVersions, readTree, readTreeText, recordTree, restoreSources, type AppTree } from "./objects.js";
 import { appDiff, SUMMARY_TIMEOUT_MS, type AppSummarizer } from "./summary.js";
 import type { AppCallLog, AppMonitor, AppUsageBrief } from "./monitor.js";
@@ -79,6 +79,24 @@ export const DEFAULT_TEMPLATE = "default";
 /** Never a direct grant from a model-written manifest (§5.1): a paid or
  *  shell-shaped step runs inside a workflow the app launches. */
 export const PAID_OR_SHELL_STEPS: readonly string[] = ["llm", "agent", "image", "exec", "remote/run-workflow", "remote/call", "remote/buy-credit"];
+
+/** What `next`'s `hosts:` lets a host do that `active`'s does not: a host it
+ *  does not name, a step its entry does not list (as written, globs
+ *  included), `unlinked` where it has none. Only a person widens `hosts:`;
+ *  a model's version may keep what the active one has, or less. */
+function hostsAdded(next: AppHosts, active: AppHosts | undefined): string[] {
+  const out: string[] = [];
+  for (const [host, entry] of Object.entries(next)) {
+    const was = active?.[host];
+    if (!was) {
+      out.push(`"${host}" is a host the active version does not name`);
+      continue;
+    }
+    for (const step of entry.steps) if (!was.steps.includes(step)) out.push(`${host}: "${step}" is a step the active version does not list`);
+    if (entry.unlinked && !was.unlinked) out.push(`${host}: unlinked: true, which the active version does not have`);
+  }
+  return out;
+}
 
 /** One app as `app/get` and `GET /apps/:name` read it: the record, the
  *  version's files and build, and what has moved since. */
@@ -637,9 +655,18 @@ export function createApps(deps: AppsDeps): AppsCapability {
   const refusedGrants = async (manifest: AppManifest, name: string): Promise<string[]> => {
     const out: string[] = [];
     // Which host may call the app's tools, as whom, is a person's call (as
-    // `peer:` on a workflow): plans/people-and-hosts.md §3.
+    // `peer:` on a workflow): plans/people-and-hosts.md §3. A model's
+    // version keeps what the active version has, or less: no model ever
+    // wrote that, so a person (or strut's seed) did.
     if (manifest.hosts && Object.keys(manifest.hosts).length) {
-      out.push(`hosts: only a person lets a host call an app's tools (plans/people-and-hosts.md §3) — drop the key; over an app whose hosts: a person wrote, your version closes it to those hosts until a person publishes one with it again`);
+      const active = (await workspace.getApp(name).catch(() => null))?.manifest.hosts;
+      const added = hostsAdded(manifest.hosts, active);
+      if (added.length) {
+        out.push(
+          `hosts: only a person lets a host call an app's tools (plans/people-and-hosts.md §3) — ` +
+            (active && Object.keys(active).length ? `${added.join("; ")}. Keep the active version's hosts: as it is, or less` : `drop the key`),
+        );
+      }
     }
     const registry = deps.getRegistry?.() ?? {};
     for (const g of manifest.grants.steps) {
