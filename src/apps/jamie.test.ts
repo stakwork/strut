@@ -587,8 +587,11 @@ describe("strut/jamie — the pure parts", () => {
       open: rec.url,
       manifest: "walkthroughs/001/walkthrough.json",
       picture: "walkthroughs/001/02.png",
-      caption: "Signed in",
+      frame: { caption: "Signed in" },
     });
+    // A journey's frame carries its step, drawn under the picture as the player draws it.
+    const journey = JSON.stringify({ status: "stopped", frames: [{ file: "01.png", caption: 'expect: {"text":["Under review"]}', step: { expect: { text: ["Under review"] } }, failed: "not on the page" }] });
+    assert.deepEqual(livePicture(rec, "j", journey)?.frame, { caption: 'expect: {"text":["Under review"]}', step: { expect: { text: ["Under review"] } }, failed: "not on the page" });
     assert.deepEqual(livePicture(rec, "j", "not json"), { open: rec.url, manifest: "walkthroughs/001/walkthrough.json" });
     assert.equal(livePicture({ kind: "image", at, url: "/jobs/other/files/shots/001.png" }, "j"), null, "another job's file");
     assert.equal(livePicture({ kind: "image", at, url: "/artifacts/r1/shots/001.png" }, "j"), null, "a run's own artifacts");

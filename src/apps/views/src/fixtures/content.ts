@@ -118,6 +118,8 @@ export const FILES: Record<string, RunFile> = {
         ["../walkthrough/frame-3.svg", { tap: "Save" }, 2300],
         ["../walkthrough/frame-3.svg", { wait: { text: "Saved", ms: 10000 } }, 5400],
         ["../walkthrough/frame-3.svg", { expect: { text: ["Saved"], no_text: ["Error"] } }, 5550],
+        // A check longer than the line: it wraps, nothing cut off.
+        ["../walkthrough/frame-3.svg", { expect: { text: ["You'll get a notification when someone replies to you"], selector: ["[data-testid=toggle] >> nth=0"], no_text: ["Something went wrong"], debug: { "settings.notify": true } } }, 5700],
       ]),
     }),
   },

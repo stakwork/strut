@@ -6,7 +6,7 @@
 // that one step, a frame as a `data:` URL. Frames are read when wanted —
 // the one shown and its neighbours first, a filmstrip thumbnail once it
 // scrolls into view — and each is read once (react-query keeps it).
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import {
   AppWindow, ArrowDownUp, ArrowLeft, Camera, CircleCheck, CircleX, Clock, Keyboard, MousePointerClick, Pause, Play, RotateCw, SquareDashed, Upload, UserRound, WifiOff, type LucideIcon,
 } from "lucide-react";
@@ -257,38 +257,55 @@ const STEP_ICONS: Record<StepIcon, LucideIcon> = {
   back: ArrowLeft, person: UserRound, reload: RotateCw, network: WifiOff, upload: Upload,
 };
 
-/** A journey's step under its frame, on one line: its icon (a check's tick,
- *  a cross where the recording stopped), its words and its chips. Hovered,
- *  it gives the step as the journey file writes it. */
-function StepLineView({ line, failed, caption }: { line: StepLine; failed: boolean; caption: string }) {
+/** A recording's frame in words, as the player draws it under the frame:
+ *  its journey step, else its caption. For a picture of one frame shown on
+ *  its own (Jamie's live tile); `className` sets how many lines it may take. */
+export function WalkthroughStep({ frame, className }: { frame: Pick<WalkthroughFrame, "caption" | "step" | "failed">; className?: string }) {
+  const line = stepLine(frame.step, { failed: !!frame.failed });
+  if (line) return <StepLineView line={line} failed={!!frame.failed} caption={frame.caption} className={className} />;
+  return (
+    <span title={frame.caption} className={cn("min-w-0 font-medium leading-5", className)}>
+      {frame.caption}
+    </span>
+  );
+}
+
+/** A journey's step under its frame: its icon (a check's tick, a cross where
+ *  the recording stopped), its words and its chips, flowing onto more lines
+ *  when they do not fit, so nothing is cut off. Hovered, it gives the step as
+ *  the journey file writes it. */
+function StepLineView({ line, failed, caption, className }: { line: StepLine; failed: boolean; caption: string; className?: string }) {
   const Icon = failed ? CircleX : STEP_ICONS[line.icon];
   return (
-    <span data-testid="walkthrough-step" title={caption} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap">
-      <Icon aria-hidden className={cn("size-3.5 shrink-0", failed ? "text-destructive" : line.check ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")} />
-      <span className={cn("shrink-0 font-medium", failed ? "text-destructive" : line.check && "text-emerald-700 dark:text-emerald-300")}>{line.lead}</span>
+    <span data-testid="walkthrough-step" title={caption} className={cn("min-w-0 flex-1 leading-5 wrap-anywhere", className)}>
+      <Icon aria-hidden className={cn("mr-1.5 inline size-3.5 align-[-3px]", failed ? "text-destructive" : line.check ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")} />
+      <span className={cn("font-medium", failed ? "text-destructive" : line.check && "text-emerald-700 dark:text-emerald-300")}>{line.lead}</span>
       {line.chips.map((c, n) => (
-        <Chip key={n} chip={c} />
+        <Fragment key={n}>
+          {" "}
+          <Chip chip={c} />
+        </Fragment>
       ))}
-      {line.note && <span className="shrink-0 text-muted-foreground">{line.note}</span>}
+      {line.note && <span className="text-muted-foreground"> {line.note}</span>}
     </span>
   );
 }
 
 function Chip({ chip }: { chip: StepChip }) {
-  if (chip.kind === "word") return <span className="shrink-0 text-muted-foreground">{chip.text}</span>;
+  if (chip.kind === "word") return <span className="text-muted-foreground">{chip.text}</span>;
   if (chip.kind === "quote") {
-    return <span className="min-w-0 truncate rounded border border-blue-500/30 bg-blue-500/10 px-1.5 text-foreground">“{chip.text}”</span>;
+    return <span className="rounded border border-blue-500/30 bg-blue-500/10 px-1.5 text-foreground box-decoration-clone">“{chip.text}”</span>;
   }
   if (chip.kind === "element") {
     return (
-      <span className="inline-flex min-w-0 items-center gap-1 rounded border bg-muted px-1.5">
-        <SquareDashed aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-        <span className="truncate font-mono text-[11px]">{chip.text}</span>
-        {chip.nth && <span className="shrink-0 text-muted-foreground">{chip.nth}</span>}
+      <span className="rounded border bg-muted px-1.5 box-decoration-clone">
+        <SquareDashed aria-hidden className="mr-1 inline size-3 align-[-2px] text-muted-foreground" />
+        <span className="font-mono text-[11px] leading-none">{chip.text}</span>
+        {chip.nth && <span className="text-muted-foreground"> {chip.nth}</span>}
       </span>
     );
   }
-  return <span className="min-w-0 truncate rounded border bg-muted px-1.5">{chip.text}</span>;
+  return <span className="rounded border bg-muted px-1.5 box-decoration-clone">{chip.text}</span>;
 }
 
 /** True once the element has come into view, and from then on. */
