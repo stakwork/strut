@@ -133,7 +133,7 @@ import { PAYOUT_STATES, type PayoutState } from "../payments/ledger.js";
 import { PayoutError, type PayoutErrorCode, type Payouts } from "../payments/payouts.js";
 import { WithdrawError } from "../payments/withdrawals.js";
 import { entryView } from "../payments/earnings-routes.js";
-import { InviteError, type Invites } from "../payments/invites.js";
+import { INVITE_CHANNELS, InviteError, type AnyInviteStatus, type InviteChannel, type Invites } from "../payments/invites.js";
 import { JOIN_LANGS, type JoinLang } from "../public-join.js";
 import { DepositError, type DepositAnswer, type Deposits } from "../payments/deposits.js";
 import type { RoundItems } from "./round.js";
@@ -341,8 +341,12 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   app.post("/tasks/invites", (c) =>
     inviteAnswer(c, async (i, base) => {
       const b = await body(c);
-      const extra = Object.keys(b).filter((k) => k !== "sats" && k !== "type" && k !== "types" && k !== "label" && k !== "lang");
-      if (extra.length) throw new TaskError("bad_request", `an invite takes sats, type, types, label and lang; not ${extra.join(", ")}`);
+      const allowed = new Set(["channel", "sats", "type", "types", "label", "lang", "maxUses", "expiresInHours", "expiresAt"]);
+      const extra = Object.keys(b).filter((k) => !allowed.has(k));
+      if (extra.length) throw new TaskError("bad_request", `an invite takes channel, sats, type, types, label, lang, maxUses, expiresInHours and expiresAt; not ${extra.join(", ")}`);
+      if (b["channel"] !== undefined && (typeof b["channel"] !== "string" || !(INVITE_CHANNELS as readonly string[]).includes(b["channel"]))) {
+        throw new TaskError("bad_request", `channel must be one of ${INVITE_CHANNELS.join(", ")}`);
+      }
       if (b["sats"] !== undefined && typeof b["sats"] !== "number") throw new TaskError("bad_request", "sats is a whole number of sats");
       if (b["type"] !== undefined && b["types"] !== undefined) throw new TaskError("bad_request", "pass type or types, not both");
       if (b["type"] !== undefined && (typeof b["type"] !== "string" || !b["type"])) throw new TaskError("bad_request", "type is a task type's name");
@@ -353,25 +357,53 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
       if (b["lang"] !== undefined && (typeof b["lang"] !== "string" || !(JOIN_LANGS as readonly string[]).includes(b["lang"]))) {
         throw new TaskError("bad_request", `lang must be one of ${JOIN_LANGS.join(", ")}`);
       }
+      if (b["maxUses"] !== undefined && typeof b["maxUses"] !== "number") throw new TaskError("bad_request", "maxUses is a positive integer");
+      if (b["expiresInHours"] !== undefined && typeof b["expiresInHours"] !== "number") throw new TaskError("bad_request", "expiresInHours is a positive number");
+      if (b["expiresAt"] !== undefined && typeof b["expiresAt"] !== "string") throw new TaskError("bad_request", "expiresAt is an ISO timestamp");
       const label = typeof b["label"] === "string" ? b["label"].trim() : "";
       const maker = (await by(c)).by;
       return {
         ...(await i.create({
           base,
+          ...(b["channel"] ? { channel: b["channel"] as InviteChannel } : {}),
           ...(label ? { label } : {}),
           ...(maker ? { by: maker } : {}),
           ...(b["sats"] !== undefined ? { sats: b["sats"] as number } : {}),
           ...(b["type"] ? { type: b["type"] as string } : {}),
           ...(b["types"] !== undefined ? { types: b["types"] as string[] } : {}),
           ...(b["lang"] ? { lang: b["lang"] as JoinLang } : {}),
+          ...(b["maxUses"] !== undefined ? { maxUses: b["maxUses"] as number } : {}),
+          ...(b["expiresInHours"] !== undefined ? { expiresInHours: b["expiresInHours"] as number } : {}),
+          ...(b["expiresAt"] !== undefined ? { expiresAt: b["expiresAt"] as string } : {}),
         })),
       };
     }),
   );
 
-  app.get("/tasks/invites", (c) => inviteAnswer(c, async (i, base) => ({ ...(await i.list({ base })) })));
+  app.get("/tasks/invites", (c) =>
+    inviteAnswer(c, async (i, base) => {
+      const channel = c.req.query("channel");
+      if (channel !== undefined && !(INVITE_CHANNELS as readonly string[]).includes(channel)) {
+        throw new TaskError("bad_request", `channel must be one of ${INVITE_CHANNELS.join(", ")}`);
+      }
+      const status = c.req.query("status");
+      return {
+        ...(await i.list({
+          base,
+          ...(channel ? { channel: channel as InviteChannel } : {}),
+          ...(status ? { status: status as AnyInviteStatus } : {}),
+        })),
+      };
+    }),
+  );
 
-  app.post("/tasks/invites/:code/cancel", (c) => inviteAnswer(c, async (i) => ({ ...(await i.cancel(c.req.param("code") ?? "")) })));
+  app.post("/tasks/invites/:code/cancel", (c) =>
+    inviteAnswer(c, async (i) => ({ ...(await i.cancel(c.req.param("code") ?? "", (await by(c)).by)) })),
+  );
+
+  app.post("/tasks/invites/:code/revoke", (c) =>
+    inviteAnswer(c, async (i) => ({ ...(await i.revoke(c.req.param("code") ?? "", (await by(c)).by)) })),
+  );
 
   // Tasks online (§5.8): before `/tasks/:id`.
   app.post("/tasks/online", (c) =>

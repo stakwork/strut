@@ -3481,6 +3481,9 @@ export async function createStrut<TServices = unknown>(
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
   const PEEL_CHALLENGE_PATH = "/people/challenge";
+  /** Strut-native PWA invite short links (`GET /i/:code`): open to anyone so a
+   *  custom-domain invite link redirects straight to the Tasks PWA. */
+  const INVITE_SHORT_PATH = /^\/i\/[^/]+$/;
   app.use("*", async (c, next) => {
     const path = c.req.path;
     const read = c.req.method === "GET" || c.req.method === "HEAD";
@@ -3488,7 +3491,7 @@ export async function createStrut<TServices = unknown>(
     // from the surface alone, so open to anyone — reads and a browser's
     // preflight for them.
     const open = read
-      ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
+      ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || INVITE_SHORT_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
       : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
@@ -5172,7 +5175,7 @@ export async function createStrut<TServices = unknown>(
   // The invites service (made with the task routes below), for a short link's redirect.
   let inviteService: ReturnType<typeof createInvites> | undefined;
   const publicDoors = publicRoutes(app, {
-    inviteLink: async (short, base) => inviteService?.resolveShort(short, base),
+    inviteLink: async (short, base, o) => inviteService?.resolveShort(short, base, o),
     surface: publicSurface,
     baseOf: (c) => baseOfRequest(c),
     visitorAddress,
@@ -8672,8 +8675,10 @@ export async function createStrut<TServices = unknown>(
       payer: () => payments.payer(),
       inviteSats: async () => (await payouts.settings()).inviteSats,
       publicApps: async () => (await publicSurface.get()).apps.map((a) => a.name),
+      tasksDomain: async () => (await publicSurface.get()).apps.find((a) => a.name === TASKS_APP)?.domains?.[0],
       typeApp: async (name) => (await (hostTasks ?? tasks.capability).types()).find((t) => t.name === name)?.app,
       takenBy: async (code) => (await tasks.grantedBy(`invite:${code}`))[0],
+      store: (create) => tasks.inviteStore(create),
       ...(store instanceof MemoryRunStore ? {} : { notes: fileInviteNotes(join(dataDir, "tasks", "invites.json")) }),
     })),
     // Tasks online (§5.8): the one app a Workers page puts in the public view

@@ -161,6 +161,10 @@ import { answerAttachments, attachmentRuleOf, keptAttachments, KEPT_FILES_MAX, s
 import { levelOf, type Level } from "./levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
 import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant, type WorkerRecord, type WorkerStatus, type WorkerStore } from "./worker-store.js";
+import { MemoryInviteStore, type InviteChannel, type InviteRedemption, type InviteStore, type NewStoredInvite, type RedeemResult, type RevokeResult, type StoredInvite, type StoredInviteStatus } from "./invite-store.js";
+
+export type { InviteChannel, InviteRedemption, InviteStore, NewStoredInvite, RedeemResult, RevokeResult, StoredInvite, StoredInviteStatus } from "./invite-store.js";
+export { effectiveInviteStatus, INVITE_CHANNELS, MemoryInviteStore, STORED_INVITE_STATUSES } from "./invite-store.js";
 
 export type { AnswerSchema } from "./answer-schema.js";
 export type { LimitRule, LeaseTotals } from "./task-store.js";
@@ -262,6 +266,7 @@ const TEXT_MAX = 2000;
 export interface TaskStores {
   tasks: TaskStore;
   workers: WorkerStore;
+  invites: InviteStore;
   /** Folds the file's WAL into it. */
   close(): Promise<void>;
 }
@@ -274,12 +279,13 @@ export function tasksPath(dataDir: string): string {
 /** Both sides on one file, its folder owner-only. `node:sqlite` is imported
  *  here, on first use, never at boot. */
 export async function openTaskStores(o: { dataDir: string } | { file: string }): Promise<TaskStores> {
-  const [db, { SqliteTaskStore }, { SqliteWorkerStore }] = await Promise.all([
+  const [db, { SqliteTaskStore }, { SqliteWorkerStore }, { SqliteInviteStore }] = await Promise.all([
     openTaskDb("file" in o ? o.file : tasksPath(o.dataDir)),
     import("./task-store-sqlite.js"),
     import("./worker-store-sqlite.js"),
+    import("./invite-store-sqlite.js"),
   ]);
-  return { tasks: new SqliteTaskStore(db), workers: new SqliteWorkerStore(db), close: async () => db.close() };
+  return { tasks: new SqliteTaskStore(db), workers: new SqliteWorkerStore(db), invites: new SqliteInviteStore(db), close: async () => db.close() };
 }
 
 /** A task store file in memory (`openTaskDb`, `TaskDb.open`). */
@@ -295,12 +301,18 @@ export const DROPPED_SUPPORT_TABLES = ["support_messages", "support_conversation
  *  made, or an older file's brought to version 2, in one transaction
  *  (plans/human-steps.md §7.7): both sides'. */
 export async function openTaskDb(file: string): Promise<TaskDb> {
-  const [{ TaskDb }, { taskSchema }, { workerSchema }] = await Promise.all([import("./db.js"), import("./task-store-sqlite.js"), import("./worker-store-sqlite.js")]);
+  const [{ TaskDb }, { taskSchema }, { workerSchema }, { inviteSchema }] = await Promise.all([
+    import("./db.js"),
+    import("./task-store-sqlite.js"),
+    import("./worker-store-sqlite.js"),
+    import("./invite-store-sqlite.js"),
+  ]);
   const db = TaskDb.open(file);
   try {
     db.migrate(() => {
       taskSchema(db);
       workerSchema(db);
+      inviteSchema(db);
       for (const t of DROPPED_SUPPORT_TABLES) db.exec(`DROP TABLE IF EXISTS ${t}`);
     });
   } catch (err) {
@@ -311,7 +323,7 @@ export async function openTaskDb(file: string): Promise<TaskDb> {
 }
 
 export function memoryTaskStores(): TaskStores {
-  return { tasks: new MemoryTaskStore(), workers: new MemoryWorkerStore(), close: async () => {} };
+  return { tasks: new MemoryTaskStore(), workers: new MemoryWorkerStore(), invites: new MemoryInviteStore(), close: async () => {} };
 }
 
 // ── errors ──────────────────────────────────────────────────────────────────
@@ -1124,6 +1136,9 @@ export interface TasksService {
    *  first; none when the store was never opened. The invites list's "who
    *  took it", read without the staff worker view's cost. Never on a bag. */
   grantedBy(by: string): Promise<string[]>;
+  /** The Strut-native invite store (`task_invites` in `tasks.db`). When
+   *  `create` is false, returns `undefined` if the store has not been created yet. */
+  inviteStore(create?: boolean): Promise<InviteStore | undefined>;
   /** Every task type drawn by app `from`, drawn by `to`, nothing else
    *  changed: a renamed app's boot step (src/apps/renamed-boot.ts). The
    *  names of the types changed; none when the store was never opened. */
@@ -1814,16 +1829,12 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (!token || !app || !deps.invite || w.status === "suspended" || w.status === "banned") return w;
     const inv = deps.invite.read(token);
     if (!inv || inv.app !== app) return w;
-    const known = new Set(w.grants.map((g) => g.type));
-    // The work the invite is for, and every starter type: the first-time run comes with any invite.
-    const named = (k: TaskType) => k.starter === true || (inv.types ? inv.types.includes(k.name) : k.app === app);
-    const todo = (await s.tasks.types()).filter((k) => named(k) && !k.open && k.enabled && !known.has(k.name));
-    if (!todo.length) return w;
     const by = `invite:${inv.code}`;
-    const before = redeeming.get(inv.code) ?? Promise.resolve();
-    const turn = before.then(async () => {
-      if ((await s.workers.grantedBy(by)).some((a) => a !== w.actor)) return w;
-      if (!(await deps.invite!.live(inv.code).catch(() => false))) return w;
+    const known = new Set(w.grants.map((g) => g.type));
+    const grantTodo = async (types: string[] | undefined): Promise<WorkerRecord> => {
+      // The work the invite is for, and every starter type: the first-time run comes with any invite.
+      const named = (k: TaskType) => k.starter === true || (types ? types.includes(k.name) : k.app === app);
+      const todo = (await s.tasks.types()).filter((k) => named(k) && !k.open && k.enabled && !known.has(k.name));
       let after = w;
       for (const k of todo) {
         // §7.5, as a staff grant: the type's K when it has that many ready tests.
@@ -1831,6 +1842,27 @@ export function createTasks(deps: TasksDeps): TasksService {
         const ready = want > 0 ? await s.tasks.readyTests(k.name) : 0;
         after = note(await s.workers.grant(w.actor, k.name, by, now(), ready >= want ? want : 0));
       }
+      return after;
+    };
+
+    // Strut-native invite in `task_invites`: atomic server-side single-use (or capped multi-use)
+    // enforcement with no Sphinx daemon call.
+    const stored = await s.invites.get(inv.code, now());
+    if (stored) {
+      const redeemed = await s.invites.redeem(inv.code, w.actor, now());
+      if (!redeemed.ok) return w;
+      return grantTodo(stored.types ?? inv.types ?? []);
+    }
+
+    // Legacy / Sphinx daemon invite: single-worker grant gated by `grantedBy` and daemon liveness.
+    const named = (k: TaskType) => k.starter === true || (inv.types ? inv.types.includes(k.name) : k.app === app);
+    const todo = (await s.tasks.types()).filter((k) => named(k) && !k.open && k.enabled && !known.has(k.name));
+    if (!todo.length) return w;
+    const before = redeeming.get(inv.code) ?? Promise.resolve();
+    const turn = before.then(async () => {
+      if ((await s.workers.grantedBy(by)).some((a) => a !== w.actor)) return w;
+      if (!(await deps.invite!.live(inv.code).catch(() => false))) return w;
+      const after = await grantTodo(inv.types);
       // Not waited for: the host's cancel can take the daemon's 20 s, and this is the worker's
       // first look at Tasks. The grant is written, so a second ask finds it (`grantedBy`), and
       // a failed cancel never undoes it.
@@ -4203,6 +4235,10 @@ export function createTasks(deps: TasksDeps): TasksService {
     grantedBy: async (by) => {
       const s = await storesIfAny();
       return s ? s.workers.grantedBy(by) : [];
+    },
+    inviteStore: async (create = true) => {
+      const s = create ? await stores() : await storesIfAny();
+      return s?.invites;
     },
     retypeApp: async (from, to) => {
       const s = await storesIfAny();

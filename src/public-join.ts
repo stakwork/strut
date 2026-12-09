@@ -276,6 +276,8 @@ const en = {
   claimed: "Invite already claimed",
   claimedHint: "This invite has already been used. If you already accepted it, open Peel to continue. Otherwise, ask whoever sent it for a new invite.",
   openPeel: "Open Peel",
+  pwaClaimedHint: "This invite has already been used. If you already accepted it, open Tasks to continue. Otherwise, ask whoever sent it for a new invite.",
+  openTasks: "Open Tasks",
   language: "Language",
   noCamera: "No camera?",
   copyLink: "Copy link",
@@ -306,6 +308,8 @@ const es: JoinWords = {
   claimed: "Invitación ya reclamada",
   claimedHint: "Esta invitación ya fue usada. Si ya la aceptaste, abre Peel para continuar. Si no, pídele una nueva invitación a quien te la envió.",
   openPeel: "Abrir Peel",
+  pwaClaimedHint: "Esta invitación ya fue usada. Si ya la aceptaste, abre Tasks para continuar. Si no, pídele una nueva invitación a quien te la envió.",
+  openTasks: "Abrir Tasks",
   language: "Idioma",
   noCamera: "¿Sin cámara?",
   copyLink: "Copiar enlace",
@@ -334,6 +338,8 @@ const zhHans: JoinWords = {
   claimed: "邀请已被领取",
   claimedHint: "此邀请已被使用。如果你已接受，请打开 Peel 继续。否则，请向发送者索要新邀请。",
   openPeel: "打开 Peel",
+  pwaClaimedHint: "此邀请已被使用。如果你已接受，请打开 Tasks 继续。否则，请向发送者索要新邀请。",
+  openTasks: "打开 Tasks",
   language: "语言",
   noCamera: "没有相机？",
   copyLink: "复制链接",
@@ -362,6 +368,8 @@ const zhHant: JoinWords = {
   claimed: "邀請已被領取",
   claimedHint: "此邀請已被使用。如果你已接受，請開啟 Peel 繼續。否則，請向發送者索取新邀請。",
   openPeel: "開啟 Peel",
+  pwaClaimedHint: "此邀請已被使用。如果你已接受，請開啟 Tasks 繼續。否則，請向發送者索取新邀請。",
+  openTasks: "開啟 Tasks",
   language: "語言",
   noCamera: "沒有相機？",
   copyLink: "複製連結",
@@ -390,6 +398,8 @@ const de: JoinWords = {
   claimed: "Einladung bereits eingelöst",
   claimedHint: "Diese Einladung wurde bereits verwendet. Falls du sie schon angenommen hast, öffne Peel, um fortzufahren. Andernfalls bitte die Person, die sie dir geschickt hat, um eine neue Einladung.",
   openPeel: "Peel öffnen",
+  pwaClaimedHint: "Diese Einladung wurde bereits verwendet. Falls du sie schon angenommen hast, öffne Tasks, um fortzufahren. Andernfalls bitte die Person, die sie dir geschickt hat, um eine neue Einladung.",
+  openTasks: "Tasks öffnen",
   language: "Sprache",
   noCamera: "Keine Kamera?",
   copyLink: "Link kopieren",
@@ -521,6 +531,13 @@ export function joinExpiredPage(name?: string, lang: JoinLang = "en"): string {
 export function joinClaimedPage(name?: string, lang: JoinLang = "en", peelLink = "peel://"): string {
   const w = JOIN_WORDS[lang];
   return joinStatusPage({ name, lang, title: w.claimed, hint: w.claimedHint, cta: { href: peelLink, label: w.openPeel } });
+}
+
+/** The page for an already-claimed PWA invite link (`GET /i/:code`):
+ *  tells the worker the invite was used and links directly to Tasks. */
+export function joinPwaClaimedPage(name?: string, lang: JoinLang = "en", tasksLink = "/"): string {
+  const w = JOIN_WORDS[lang];
+  return joinStatusPage({ name, lang, title: w.claimed, hint: w.pwaClaimedHint, cta: { href: tasksLink, label: w.openTasks } });
 }
 
 /** Headers for `joinExpiredPage`: never cached, no script, language varies on Accept-Language and cookie. */
