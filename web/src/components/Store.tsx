@@ -740,6 +740,13 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
                         <div>{a.grants.workflows.map((w) => <code key={w} class="badge">{w}</code>)}</div>
                       </div>
                     )}
+                    {!!a.grants.automations?.length && (
+                      <div class="store-app-show-runs">
+                        <h3>Manages the schedules of</h3>
+                        <div>{a.grants.automations.map((w) => <code key={w} class="badge">{w}</code>)}</div>
+                        <p class="auto-meta">Lists, pauses, resumes and re-times them as whoever opens the app (an admin, on workflows they own).</p>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -757,6 +764,7 @@ function PackagePage(props: { pkg: string; target: string | null; link: (pkg: st
                     <div class="store-card-foot">
                       <CanChips can={a.can} />
                       {a.grants.workflows.length > 0 && <span class="auto-meta">over {a.grants.workflows.map((w) => <code key={w}>{w} </code>)}</span>}
+                      {!!a.grants.automations?.length && <span class="auto-meta">schedules of {a.grants.automations.map((w) => <code key={w}>{w} </code>)}</span>}
                     </div>
                   </div>
                 ))}

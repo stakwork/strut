@@ -122,6 +122,33 @@ index. A change in this area updates this file, not AGENTS.md.
   runs at once, and needs no owner. Nothing here names a domain: a Calendar,
   Outlook or Slack package uses the same key.
 
+- **From an app's page** (`src/apps/automations.ts`; `grants.automations` in
+  app.yaml). A page calls `automation/list`, `preview`, `create`, `update`
+  (`enabled: false` pauses, `true` resumes, `trigger` re-times) and `delete`
+  through `step_run`, on the SAME policy layer as the routes, as the VIEWER —
+  never as the package or the app's owner. `grants.automations` lists the
+  workflows (a name, bare for a package's own app, or a `*` glob such as
+  `acme/ops/*`) whose schedules the app may touch; one outside it, and any
+  sealed workflow, is refused, and so is every call with no `grants.automations`
+  (`grants.steps` does not grant it). The door's rules: no actor, nothing;
+  `list` and `preview` are what `GET /automations` shows any signed-in person
+  (a `list` with no `workflow` is held to the granted ones); `create`, `update`
+  and `delete` are what the routes gate behind `requireApiKey`, an admin's
+  (`AppToolDeps.admin`, the connection holding full scope), so a member's
+  session changes nothing. A fire runs as the workflow's OWNER (see below), so
+  `create`, and an `update` that changes `name`, `trigger` or `input`, are
+  refused unless the viewer owns the workflow (an ownerless one is adopted by
+  the viewer, as `POST …/automations` does): a page never makes a schedule
+  that runs as someone else. Pause and resume change on or off alone and keep
+  whom it runs as. A package's schedule takes pause and resume only, a delete
+  or edit is the layer's own refusal. Never served: `automation/run-now` (a
+  fire off-schedule), a `callback` (its URL is a credential, HTTP only) and a
+  chosen `id`. A host's or a visitor's call is refused, and a model-written
+  publish (`surface: "ai"`) is refused a `grants.automations`: a person
+  publishes it (POST /apps, a package install), and the store's app card shows
+  it ("Manages the schedules of"). A package's STEPS still get no
+  `automations` (src/packages/fence.ts).
+
 ## Files
 
 What each file and folder in this area is, in the order of the tree.
@@ -133,6 +160,10 @@ automations, the PURE half (plans/automations.md): the record, the closed trigge
 ### `src/scheduler.ts`
 
 automations, the STATEFUL half: createAutomations(deps) — the policy layer behind BOTH doors (list / create / update / remove / preview / fire, and `syncPackageSchedules`, the packages' schedules made exactly) + the in-process tick loop; whom a fire runs as is `runsAs` (src/workspace.ts), through `personFor`, and the list shows it (`runsAs`, `nobodyToRunAs`); a schedule for each person (`each`) fires once for each holder of its secret (`deps.holders`, `fireEach`), each with their own `last`, and the list shows how many (`people`). `nextRunAt` is memory-only (computed from now → missed runs are skipped, never replayed); the `last` cursor and "previous run still in flight" are read from the run store. `strut.automations`
+
+### `src/apps/automations.ts`
+
+`automation/*` from an app's page: `automationRefusal` (the pure grant check, called by `grantRefusal`) and `runAppAutomation` (the viewer's rights over the policy layer); see "From an app's page" above
 
 ### `src/automations-routes.ts`
 

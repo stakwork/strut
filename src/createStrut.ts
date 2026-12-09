@@ -12659,6 +12659,7 @@ export async function createStrut<TServices = unknown>(
         services: requestServices(c),
         ...(actor ? { actor } : {}),
         admin: scope === "full",
+        workspace,
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's
         // sends from the Workers app's page. A package's own admin app gets the
         // staff door and `sphinx` alone: a package's Workers app

@@ -106,7 +106,7 @@ describe("a package's detail", () => {
       const issues = d.apps[1]!;
       assert.equal(issues.title, "Linear Issues");
       assert.equal(issues.icon, "list-checks");
-      assert.deepEqual(issues.grants, { workflows: ["sync", "triage"], steps: ["update-issue"] });
+      assert.deepEqual(issues.grants, { workflows: ["sync", "triage"], steps: ["update-issue"], automations: [] });
       assert.deepEqual(issues.can, { spends: true, acts: true, code: true }, "triage spends (an agent) and runs the package's steps; update-issue acts");
       assert.deepEqual(d.apps[0]!.can, { spends: false, acts: false, code: false });
       assert.equal(issues.files, 3);

@@ -3114,7 +3114,7 @@ export interface AppDetail {
   description?: string;
   icon?: string;
   screenshots?: AppScreenshot[];
-  grants: { workflows: string[]; steps: string[] };
+  grants: { workflows: string[]; steps: string[]; automations?: string[] };
   can: PackageCan;
   files: number;
 }

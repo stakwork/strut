@@ -383,7 +383,8 @@ describe("the apps capability", () => {
       ["grants:\n  steps: [grader/judge]\n", /"grader\/judge" is sealed/],
       ["grants:\n  steps: [grader/*]\n", /"grader\/\*" reaches "grader\/judge", sealed/],
       ["grants:\n  workflows: [plain, grader-run]\n", /grants\.workflows: "grader-run" is a sealed workflow/],
-      ["grants:\n  automations: [grader-run]\n", /grants\.automations: "grader-run" is a sealed workflow/],
+      ["grants:\n  automations: ['acme/ops/*']\n", /grants\.automations: only a person may let an app manage schedules .*acme\/ops\/\*/],
+      ["grants:\n  automations: [grader-run]\n", /grants\.automations: only a person may let an app manage schedules/],
     ];
     for (const [grants, re] of cases) {
       const dir = await writeApp(fresh(), app(`title: G\n${grants}`));
