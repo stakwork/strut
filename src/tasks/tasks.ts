@@ -150,7 +150,6 @@ import {
   type TestRules,
   type LimitRule,
   type KeptFile,
-  type FileMark,
   type MarkDo,
   type ReviewMark,
   MARK_DOS,
@@ -2202,7 +2201,7 @@ export function createTasks(deps: TasksDeps): TasksService {
   /** §5.7: a pick-up of standing type `kind` for `actor` — the task and
    *  their lease, one write — or undefined (they hold one, or its workflow
    *  cannot be one now: logged once). */
-  const pickUp = async (s: TaskStores, actor: string, kind: TaskType, at: number, kept?: { from?: { lease: Lease; task: TaskRecord; marks?: ReviewMark[] } }): Promise<Lease | undefined> => {
+  const pickUp = async (s: TaskStores, actor: string, kind: TaskType, at: number, kept?: { from?: { lease: Lease; task: TaskRecord } }): Promise<Lease | undefined> => {
     if (!kind.standing || !deps.standing) return undefined;
     let made: StandingTask | { problem: string };
     try {
@@ -2222,20 +2221,15 @@ export function createTasks(deps: TasksDeps): TasksService {
     const base = { worker: actor, type: kind.name, lease: randomId(), task: randomId(), workflow: kind.standing.workflow, runId, path: made.path, show: made.show, now: at };
     if (!kept) return s.tasks.takeStanding(base);
     // Started from a handed-in one: its files copied into the new task's
-    // run first, so the lease is made holding them — each with the mark its
-    // rejection put on it.
+    // run first, so the lease is made holding them; the store puts on each
+    // the mark its rejection gave the file it copies, as it writes the fix.
     const from = kept.from;
     const had = from?.lease.attachments ?? [];
-    const marked = new Map((from?.marks ?? []).map(({ path, ...mark }) => [path, mark as FileMark]));
     let files: KeptFile[] = [];
     if (had.length) {
       if (!deps.copyAttachments) throw new TaskError("bad_request", "this server keeps no files from workers");
       try {
-        files = (await deps.copyAttachments(from!.task, { id: base.task, runId }, had.map(({ mark: _m, ...f }: KeptFile) => f))).map((f, i) => {
-          const sha = shaOf(had[i]);
-          const mark = marked.get(had[i]!.path);
-          return { ...f, ...(sha ? { sha } : {}), ...(mark ? { mark } : {}) };
-        });
+        files = (await deps.copyAttachments(from!.task, { id: base.task, runId }, had.map(({ mark: _m, ...f }: KeptFile) => f))).map((f, i) => ({ ...f, ...(shaOf(had[i]) ? { sha: shaOf(had[i]) } : {}) }));
       } catch (err) {
         throw new TaskError("no_file", `its files are no longer here to start from: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -2250,23 +2244,35 @@ export function createTasks(deps: TasksDeps): TasksService {
    *  from it, while that is open); else the one they opened and put nothing
    *  in, else a new one. Its limits hold as for any task handed out. */
   const startKept = async (s: TaskStores, actor: string, kind: TaskType, from: Lease | undefined, at: number): Promise<Lease | undefined> => {
-    let source: { lease: Lease; task: TaskRecord; marks?: ReviewMark[] } | undefined;
-    if (from) {
+    /** Where a fix of `from` stands: the one open (it comes back), or why
+     *  none starts; nothing when one may. */
+    const fixOf = async (from: Lease): Promise<Lease | undefined> => {
       const fix = await s.tasks.keptFrom(from.id);
       if (fix?.status === "open") return fix;
       if (fix) throw new TaskError("lease_closed", "you already handed in a fix of this one");
-      const sentBack = (await s.tasks.reviewsOf([from.task])).find((r) => r.worker === actor);
-      if (sentBack?.verdict !== "rejected") throw new TaskError("bad_request", "only an answer that was sent back is started again");
+      const verdict = (await s.tasks.reviewsOf([from.task])).find((r) => r.worker === actor)?.verdict;
+      if (verdict !== "rejected") throw new TaskError("bad_request", verdict === "ok" ? "this one was marked ok: there is nothing to fix" : "only an answer that was sent back is started again");
+      return undefined;
+    };
+    let source: { lease: Lease; task: TaskRecord } | undefined;
+    if (from) {
+      const open = await fixOf(from);
+      if (open) return open;
       const task = await s.tasks.task(from.task);
       if (!task) throw new TaskError("task_closed", "this task was removed");
-      source = { lease: from, task, ...(sentBack.marks?.length ? { marks: sentBack.marks } : {}) };
+      source = { lease: from, task };
     } else {
       const [empty] = await s.tasks.keptBy(actor, { types: [kind.name], limit: 1, empty: true });
       if (empty) return empty;
     }
     const limited = await limitsReached(s, actor, [kind], at);
     if (limited.size) throw new TaskError("limit_reached", [...limited.values()][0]!);
-    return pickUp(s, actor, kind, at, source ? { from: source } : {});
+    const got = await pickUp(s, actor, kind, at, source ? { from: source } : {});
+    // The store checks a fix again as it writes it: what changed while its
+    // files were copied — the same fix started twice at once, a verdict
+    // changed to ok — is why this one did not start.
+    if (!got && from) return fixOf(from);
+    return got;
   };
   /** Standing tasks whose launch is in flight, and those whose launch
    *  failed (logged once each). */
@@ -3495,6 +3501,11 @@ export function createTasks(deps: TasksDeps): TasksService {
     if (answers.length > 1) throw new TaskError("bad_request", `task ${t.id} has ${answers.length} answers: say whose (worker)`);
     const l = answers[0]!;
     const marks = marksOf(o.marks, o.verdict, l);
+    // A fix started from it (open or handed in): its verdict holds, so the
+    // fix is never paid beside an answer changed to ok. The store refuses
+    // it again as it writes, for a fix started meanwhile.
+    const fixing = () => new TaskError("final", `final: ${l.worker} started a fix of this answer to task ${t.id}, so its verdict can no longer change; review the fix`);
+    if (l.kept && (await s.tasks.keptFrom(l.id))) throw fixing();
     const at = now();
     const kind = await s.tasks.type(l.type);
     // A type that pays on ok books an answer when its ok comes (below);
@@ -3516,15 +3527,18 @@ export function createTasks(deps: TasksDeps): TasksService {
     // rejection takes the earning back, and `ok` undoes a take-back a
     // rejection made (its why begins `REVIEW_TAKE_BACK`), never a staff or a
     // grading one. Past the hold nothing moves: paid money never moves back.
-    if (earning && until !== undefined && at < until && deps.ledger) {
-      const ledger = await deps.ledger();
-      if (o.verdict === "rejected") {
-        earning = (await ledger.takeBack({ lease: l.id, why: `${REVIEW_TAKE_BACK}${why}`, ...(o.by ? { by: o.by } : {}), at })).earning ?? earning;
-      } else if (earning.takenBack !== undefined && earning.takenBackWhy?.startsWith(REVIEW_TAKE_BACK)) {
-        earning = (await ledger.restore({ lease: l.id, ...(o.by ? { by: o.by } : {}), at })).earning ?? earning;
-      }
+    // An ok restores only once it is written: a write refused (a fix was
+    // started meanwhile) gives nothing back. A retried ok restores what is
+    // still taken back.
+    const inHold = !!earning && until !== undefined && at < until && !!deps.ledger;
+    if (inHold && o.verdict === "rejected") {
+      earning = (await (await deps.ledger!()).takeBack({ lease: l.id, why: `${REVIEW_TAKE_BACK}${why}`, ...(o.by ? { by: o.by } : {}), at })).earning ?? earning;
     }
     const row = await s.tasks.putReview({ task: t.id, worker: l.worker, verdict: o.verdict, ...(why ? { why } : {}), ...(marks ? { marks } : {}), ...(o.by ? { by: o.by } : {}), at });
+    if (!row) throw fixing();
+    if (inHold && o.verdict === "ok" && earning!.takenBack !== undefined && earning!.takenBackWhy?.startsWith(REVIEW_TAKE_BACK)) {
+      earning = (await (await deps.ledger!()).restore({ lease: l.id, ...(o.by ? { by: o.by } : {}), at })).earning ?? earning;
+    }
     // Paid on ok: the ok just written is what it earns by, booked now (its
     // hold from now). A booking that fails is the sweep's, never the worker's.
     if (onOk && o.verdict === "ok" && !earning && l.payMsat && deps.ledger) {

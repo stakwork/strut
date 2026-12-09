@@ -49,6 +49,11 @@ for (const impl of ["SQLite", "memory"] as const) {
     let workflows: Record<string, StandingTask | { problem: string }>;
     /** The removals the service started and does not wait on. */
     let removing: Promise<void>[];
+    /** Run once at the next copy of a fix's files, or the next ledger read:
+     *  what happens meanwhile, at the worst moment. */
+    let duringCopy: (() => Promise<void>) | undefined;
+    let duringLedger: (() => Promise<void>) | undefined;
+    const once = async (hook: (() => Promise<void>) | undefined) => hook?.();
     const tasks = () => svc.capability;
 
     beforeEach(async () => {
@@ -57,6 +62,8 @@ for (const impl of ["SQLite", "memory"] as const) {
       runs = 0;
       launched = [];
       removing = [];
+      duringCopy = undefined;
+      duringLedger = undefined;
       ledger = new MemoryLedgerStore();
       artifacts = fileArtifactsCapability(join(dir, "artifacts"));
       workflows = { [FLOW]: { path: `${FLOW}/ask`, show: SHOW }, "label-flow": { path: "label-flow/photo", show: { ask: "A label" } } };
@@ -65,7 +72,12 @@ for (const impl of ["SQLite", "memory"] as const) {
         ...(impl === "SQLite" ? { exists: () => existsSync(tasksPath(dir)) } : {}),
         now: () => clock,
         random: () => 0.999,
-        ledger: async () => ledger,
+        ledger: async () => {
+          const hook = duringLedger;
+          duringLedger = undefined;
+          await once(hook);
+          return ledger;
+        },
         ledgerIfAny: async () => ledger,
         standing: async (_type, workflow) => workflows[workflow] ?? { problem: `no workflow ${workflow} here` },
         launch: async (t) => void launched.push(t),
@@ -77,6 +89,9 @@ for (const impl of ["SQLite", "memory"] as const) {
           return p;
         },
         copyAttachments: async (from, to, files) => {
+          const hook = duringCopy;
+          duringCopy = undefined;
+          await once(hook);
           const out = [];
           for (const f of files) out.push(...(await saveAnswerAttachments(artifacts, to.runId, to.id, [{ name: f.name, mediaType: f.mediaType, bytes: Buffer.from(await artifacts.read(from.runId, f.path)) }])));
           return out;
@@ -480,6 +495,61 @@ for (const impl of ["SQLite", "memory"] as const) {
       // A verdict changed to ok carries no marks.
       await svc.review({ task: answered.id, verdict: "rejected", why: "Still", marks: [{ path: after[4]!.path, do: "remove" }], by: "staff" });
       assert.equal((await svc.review({ task: answered.id, verdict: "ok", by: "staff" })).review.marks, undefined);
+    });
+
+    it("a fix and a verdict never both stand: whichever is written first holds", async () => {
+      await kept({ paySats: 10, holdHours: 24 });
+      const sent = async () => {
+        const t = await start();
+        const s = await tasks().save("ann", { lease: t.lease, add: [page(`${t.lease} p1`, "page-1.jpg"), page(`${t.lease} p2`, "page-2.jpg")] });
+        await tasks().submit("ann", { lease: t.lease, answer: { title: "Raced" }, app: APP });
+        const task = (await tasks().list({ by: "ann" })).find((x) => x.leases.some((l) => l.id === t.lease))!;
+        return { t, task, paths: s.files.map((f) => f.path) };
+      };
+      const fixes = async (lease: string) => (await tasks().history("ann", { app: APP, kept: true })).items.filter((i) => i.kept?.from === lease);
+
+      // A fix started: its answer's verdict holds, ok or rejected, marks or none.
+      const a = await sent();
+      await svc.review({ task: a.task.id, verdict: "rejected", why: "Page 2", marks: [{ path: a.paths[1]!, do: "replace" }], by: "staff" });
+      const fixA = await start("ann", { from: a.t.lease });
+      await assert.rejects(svc.review({ task: a.task.id, verdict: "ok", by: "staff" }), refused("final", /started a fix/));
+      await assert.rejects(svc.review({ task: a.task.id, verdict: "rejected", why: "Page 1 too", by: "staff" }), refused("final", /started a fix/));
+      await tasks().submit("ann", { lease: fixA.lease, answer: undefined, app: APP });
+      await assert.rejects(svc.review({ task: a.task.id, verdict: "ok", by: "staff" }), refused("final"), "handed in, the fix still holds it");
+
+      // Marked ok while its pages were copied: the fix does not start.
+      const b = await sent();
+      await svc.review({ task: b.task.id, verdict: "rejected", why: "Page 2", by: "staff" });
+      duringCopy = async () => void (await svc.review({ task: b.task.id, verdict: "ok", by: "staff" }));
+      await assert.rejects(start("ann", { from: b.t.lease }), refused("bad_request", /marked ok/));
+      assert.deepEqual(await fixes(b.t.lease), []);
+      assert.ok(removing.length > 0, "and the pages it copied are taken off");
+      await settled();
+
+      // A fix started while a verdict was on its way: the verdict is refused,
+      // and the pay it would have given back stays taken back.
+      const c = await sent();
+      await svc.review({ task: c.task.id, verdict: "rejected", why: "Page 1", by: "staff" });
+      let fixC: WorkerTask | undefined;
+      duringLedger = async () => void (fixC = await start("ann", { from: c.t.lease }));
+      await assert.rejects(svc.review({ task: c.task.id, verdict: "ok", by: "staff" }), refused("final", /started a fix/));
+      assert.ok(fixC);
+      assert.equal((await tasks().history("ann", { app: APP, lease: c.t.lease })).items[0]!.review?.verdict, "rejected");
+      assert.ok((await tasks().history("ann", { app: APP, lease: c.t.lease })).items[0]!.earned?.takenBack, "nothing given back");
+
+      // Started twice at once (two taps, two phones): one fix, both get it;
+      // its marks are the verdict's as it stood when the fix was written.
+      const d = await sent();
+      await svc.review({ task: d.task.id, verdict: "rejected", why: "Page 1", marks: [{ path: d.paths[0]!, do: "replace" }], by: "staff" });
+      let second: WorkerTask | undefined;
+      duringCopy = async () => {
+        await svc.review({ task: d.task.id, verdict: "rejected", why: "Page 2, not 1", marks: [{ path: d.paths[1]!, do: "replace", why: "Blurry" }], by: "staff" });
+        second = await start("ann", { from: d.t.lease });
+      };
+      const first = await start("ann", { from: d.t.lease });
+      assert.equal(first.lease, second!.lease);
+      assert.equal((await fixes(d.t.lease)).length, 1);
+      assert.deepEqual(first.saved?.files.map((f) => f.mark), [undefined, { do: "replace", why: "Blurry" }]);
     });
 
     it("let go of, it is gone with its files", async () => {

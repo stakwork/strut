@@ -443,7 +443,20 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   worker through them: a file replaced or removed takes its mark with it,
   `save { done: [path] }` takes one off (`keptFiles`'s `done`: the page
   added after one marked `add`), and `submit` takes off any left before
-  the hand-in, so the run and the next review never see one. `history { kept }` lists a worker's kept
+  the hand-in, so the run and the next review never see one.
+  A FIX AND A VERDICT NEVER BOTH STAND (2026-12-08; the store's write, so
+  it holds for a second process on the file too). The fix is checked again
+  as `takeStanding` writes it — `from` the worker's own handed-in kept
+  lease, its verdict still `rejected`, no other fix of it open or handed in
+  — and takes its marks from the verdict as it stands then (`fixFiles`):
+  the pages are copied first and a copy of a long document takes seconds,
+  in which a second tap or another device starts the same fix (both get
+  the one written first) or staff change the verdict (an ok: none starts,
+  `bad_request`). Once a fix is started, `putReview` refuses any verdict on
+  the answer it came from (`review` says `409 final`: review the fix), so
+  an answer changed to ok is never paid beside its fix. `review` gives
+  back a rejection's take-back only after its ok is written, so a refused
+  ok gives nothing back. `history { kept }` lists a worker's kept
   leases (`KEPT_LIST_MAX`, open and submitted) with `kept: { count, first,
   answer, from }`, and `history { lease }` one with every file. The type:
   `keep` only with `standing`, never with `tests`, `copies`, `check` or

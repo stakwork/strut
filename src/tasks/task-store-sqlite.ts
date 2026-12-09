@@ -58,6 +58,7 @@ import {
   DUE_SOON_MS,
   KEPT_UNTIL,
   keptFiles,
+  fixFiles,
   type KeepResult,
   GRADE_NOTE_MAX,
   STATS_SAMPLE,
@@ -617,6 +618,11 @@ export class SqliteTaskStore implements TaskStore {
           order by taken desc, rowid desc limit ?3`,
       ),
       keptFrom: p("select * from leases where from_lease = ? and status in ('open', 'submitted') order by taken desc, rowid desc limit 1"),
+      // The fix started from an answer (its task and worker), open or handed in.
+      fixOfAnswer: p(
+        `select f.id from leases a join leases f on f.from_lease = a.id
+          where a.task = ? and a.worker = ? and a.status = 'submitted' and f.status in ('open', 'submitted') limit 1`,
+      ),
       served: p("update tests set served = served + 1 where id = ?"),
       insertTest: p(
         `insert into tests (id, type, kind, show, files, expected, explain, grade, from_task, from_worker, ready, created, created_by)
@@ -1089,6 +1095,17 @@ export class SqliteTaskStore implements TaskStore {
       if (!o.kept && this.s.heldBy.get(o.worker, o.now)) return undefined;
       const kind = this.s.type.get(o.type) as Row | undefined;
       if (!kind || kind.enabled !== 1 || opt<string>(kind.standing) === undefined || (o.kept && !opt<number>(kind.keep))) return undefined;
+      // A fix: of the worker's own handed-in one, sent back, and no other fix.
+      let files = o.attachments;
+      if (o.from !== undefined) {
+        const row = this.s.lease.get(o.from) as Row | undefined;
+        const src = row && leaseOf(row);
+        if (!src || src.worker !== o.worker || !src.kept || src.status !== "submitted") return undefined;
+        if (this.s.keptFrom.get(src.id)) return undefined;
+        const verdict = this.s.reviewOf.get(src.task, o.worker) as Row | undefined;
+        if (verdict?.verdict !== "rejected") return undefined;
+        files = fixFiles(src.attachments ?? [], o.attachments, reviewOf(verdict).marks);
+      }
       // It lives as long as its one lease: a kept one, until it is handed in or let go.
       const expires = o.kept ? KEPT_UNTIL : o.now + (kind.lease_seconds as number) * 1000;
       const made = this.s.insertStanding.run(o.task, o.type, o.workflow, o.runId, o.path, JSON.stringify(o.show ?? null), o.now, expires).changes;
@@ -1096,7 +1113,7 @@ export class SqliteTaskStore implements TaskStore {
       const pay = opt<number>(kind.pay_msat);
       const stamp = pay !== undefined && pay > 0 ? pay : null;
       if (o.kept) {
-        this.s.insertKept.run(o.lease, o.task, o.worker, o.type, o.now, expires, stamp, o.from ?? null, o.answer === undefined ? null : JSON.stringify(o.answer), o.attachments?.length ? JSON.stringify(o.attachments) : null);
+        this.s.insertKept.run(o.lease, o.task, o.worker, o.type, o.now, expires, stamp, o.from ?? null, o.answer === undefined ? null : JSON.stringify(o.answer), files?.length ? JSON.stringify(files) : null);
       } else this.s.insertLease.run(o.lease, o.task, o.worker, o.type, o.now, expires, stamp);
       return leaseOf(this.s.lease.get(o.lease) as Row);
     });
@@ -1368,8 +1385,9 @@ export class SqliteTaskStore implements TaskStore {
     });
   }
 
-  async putReview(r: ReviewRecord): Promise<ReviewRecord> {
+  async putReview(r: ReviewRecord): Promise<ReviewRecord | undefined> {
     return this.db.tx(() => {
+      if (this.s.fixOfAnswer.get(r.task, r.worker)) return undefined;
       this.s.putReview.run(r.task, r.worker, r.verdict, r.why ?? null, r.marks?.length ? JSON.stringify(r.marks) : null, r.by ?? null, r.at);
       return reviewOf(this.s.reviewOf.get(r.task, r.worker) as Row);
     }, true);
