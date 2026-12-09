@@ -802,6 +802,41 @@ for (const tb of testBackends()) {
       assert.deepEqual(under?.edges.map((e) => e.other), [(await conceptNode("Issues"))!.ref_id], "still under Linear");
     });
 
+    it("an update that changes only a check reaches the claims here: the step stamped, its check edited in place on the same claim", async () => {
+      const claimsFile = (policy: string) => `- text: it reads its key\n  checks:\n    - { type: exec, config: { cmd: "true" }, name: reads, ${policy} }\n`;
+      const R1 = {
+        ...PACKAGE,
+        "steps/create-issue.claims.yaml": claimsFile("policy: always"),
+        "workflows/sync.yaml": `${WORKFLOW("acme/linear/sync")}claims:\n  - text: the sync creates an issue\n    checks:\n      - { description: look at Linear }\n`,
+      };
+      const R2 = { ...R1, "strut.yaml": R1["strut.yaml"]!.replace("1.4.0", "1.4.1"), "steps/create-issue.claims.yaml": claimsFile("policy: sample, sampleRate: 0.05") };
+      type Listing = { id: string; text: string; speaker?: string; checks: Array<{ id: string; name: string; policy?: string; sampleRate?: number; publisher?: string }> };
+      const claims = async (kind: string, name: string) => ((await (await api.req(`/claims?kind=${kind}&name=${encodeURIComponent(name)}`)).json()) as { claims: Listing[] }).claims;
+
+      assert.deepEqual((await strut.packages.install(`file:${await writeTree(R1, "r1")}`, { door: "distro" })).warnings, []);
+      const [before] = await claims("step", "acme/linear/create-issue");
+      const [flow] = await claims("workflow", "acme/linear/sync");
+      assert.deepEqual(before!.checks.map((k) => [k.name, k.policy, k.publisher]), [["reads", "always", "acme/linear"]]);
+
+      const dir = await writeTree(R2, "r2");
+      const r = await strut.packages.install(`file:${dir}`, { door: "distro" });
+      assert.deepEqual(r.warnings, []);
+      assert.deepEqual(r.packages[0]!.items.filter((i) => i.kind !== "concept").map((i) => [i.name, i.status]), [
+        ["acme/linear/_shared", "stamped"],
+        ["acme/linear/create-issue", "stamped"],
+        ["acme/linear/sync", "stamped"],
+      ], "no code changed: nothing written");
+      const [after] = await claims("step", "acme/linear/create-issue");
+      assert.equal(after!.id, before!.id, "the same claim");
+      assert.deepEqual(after!.checks.map((k) => [k.name, k.policy, k.sampleRate, k.publisher]), [["reads", "sample", 0.05, "acme/linear"]]);
+      assert.notEqual(after!.checks[0]!.id, before!.checks[0]!.id, "a successor");
+      assert.deepEqual(await claims("workflow", "acme/linear/sync"), [flow], "a claim the release left as it was is untouched");
+
+      // The same release again: nothing to do.
+      assert.deepEqual((await strut.packages.install(`file:${dir}`, { door: "distro" })).warnings, []);
+      assert.deepEqual(await claims("step", "acme/linear/create-issue"), [after]);
+    });
+
     it("records its pages' claims as its own: the checks each names, else the standard one, and its cases", async () => {
       // The standard check is the `concept-check` system workflow: this strut seeds it.
       await strut.close?.();

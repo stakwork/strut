@@ -339,6 +339,92 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     assert.match(errOf(await claims.retireCheck(k1, chat)), /retired or superseded/);
   });
 
+  it("a package's claims follow its files at every install: a changed check is edited in place, a new one added; what anyone else wrote stays", async () => {
+    const PKG = "acme/clip";
+    const BOUNDS = "computes start/end inside the video's duration";
+    const LOUD = "fails loudly on a private video";
+    const sampled = { policy: "sample" as const, sampleRate: 0.05 };
+    const release = (o: { policy?: typeof sampled; extra?: boolean; loud?: { name?: string; description: string } } = {}) => [
+      {
+        text: BOUNDS,
+        checks: [
+          { type: "exec", config: { cmd: "true" }, name: "bounds hold", ...o.policy },
+          // Two unnamed checks of one step: each is the step's name.
+          { type: "exec", config: { cmd: "test", args: ["-n", "a"] }, ...o.policy },
+          { type: "exec", config: { cmd: "test", args: ["-n", "b"] }, ...o.policy },
+          ...(o.extra ? [{ type: "exec", config: { cmd: "true" }, name: "never empty" }] : []),
+        ],
+      },
+      { text: LOUD, checks: [o.loud ?? { description: "open a private video and look" }] },
+    ];
+    const apply = async (claimSpecs: ReturnType<typeof release>) => {
+      const [o] = await claims.applyPackageClaims([{ subject: STEP, claims: claimSpecs }], PKG);
+      assert.equal(o!.error, undefined, o!.error);
+      return o!;
+    };
+    const claimOf = async (text: string) => (await listed(STEP)).find((c) => c.text === text)!;
+    const supersedes = async (next: string, old: string) =>
+      Number((await backend.query(`MATCH ${d().node("x", "Check", { id: "$a" })}-[:SUPERSEDES]->${d().node("y", "Check", { id: "$b" })} RETURN count(*) AS c`, { a: next, b: old }))[0]!["c"]);
+
+    // The first install writes each claim, spoken by the package; again, nothing.
+    assert.deepEqual(await apply(release()), { name: STEP.name, added: 2, existing: 0 });
+    const v1 = await claimOf(BOUNDS);
+    const loud1 = await claimOf(LOUD);
+    assert.deepEqual([v1.speaker, ...v1.checks.map((k) => `${k.name} ${k.policy} ${k.publisher}`).sort()], [PKG, "bounds hold always acme/clip", "exec always acme/clip", "exec always acme/clip"]);
+    assert.deepEqual(await apply(release()), { name: STEP.name, added: 0, existing: 2 });
+    assert.deepEqual((await claimOf(BOUNDS)).checks.map((k) => k.id).sort(), v1.checks.map((k) => k.id).sort());
+
+    // A release that samples every check, renames the external one, and adds one: each edited in place on
+    // the same claim (the same step and config, whatever the name; the external by its place), the new one added.
+    const next = release({ policy: sampled, extra: true, loud: { name: "private video", description: "open a private video and read the error" } });
+    assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2, checks: { added: 1, edited: 4 } });
+    const v2 = await claimOf(BOUNDS);
+    assert.equal(v2.id, v1.id, "the same claim");
+    assert.deepEqual(v2.checks.map((k) => [k.name, k.policy, k.sampleRate ?? null, k.publisher]).sort(), [
+      ["bounds hold", "sample", 0.05, PKG],
+      ["exec", "sample", 0.05, PKG],
+      ["exec", "sample", 0.05, PKG],
+      ["never empty", "always", null, PKG],
+    ]);
+    const argsOf = (k: { config?: unknown }) => JSON.stringify((k.config as { args?: unknown })?.args ?? null);
+    for (const old of v1.checks) {
+      const successor = v2.checks.find((k) => k.name === old.name && argsOf(k) === argsOf(old))!;
+      assert.equal(await supersedes(successor.id, old.id), 1, `${old.name} ${argsOf(old)}: its own successor`);
+      assert.equal(typeof (await claims.reader.getCheck(old.id))!.retired_at, "number");
+    }
+    const loud2 = await claimOf(LOUD);
+    assert.equal(loud2.id, loud1.id);
+    assert.deepEqual(loud2.checks.map((k) => [k.name, k.description]), [["private video", "open a private video and read the error"]]);
+    assert.equal(await supersedes(loud2.checks[0]!.id, loud1.checks[0]!.id), 1);
+    // The same release again edits nothing, though a successor is listed after the checks it was written beside.
+    assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2 });
+
+    // What anyone else wrote stays: a person's edit of the package's check, a check of their own on its claim,
+    // and their claim of a sentence the package then ships. A check the release drops stays as well.
+    const bounds = v2.checks.find((k) => k.name === "bounds hold")!;
+    const edited = idOf(await claims.editCheck(bounds.id, { policy: "always" }, human));
+    const theirs = idOf(await claims.addCheck(v1.id, { description: "watch one clip" }, human));
+    const KEEPS = "keeps the cut under a minute";
+    idOf(await claims.addClaim({ subjects: [STEP], text: KEEPS, checks: [EXEC] }, human));
+    const third = [{ ...next[0]!, checks: next[0]!.checks.filter((k) => k.name !== "never empty") }, next[1]!, { text: KEEPS, checks: [{ type: "exec", config: { cmd: "false" } }] }];
+    assert.deepEqual(await apply(third), { name: STEP.name, added: 0, existing: 3 });
+    const v3 = await claimOf(BOUNDS);
+    assert.deepEqual(v3.checks.map((k) => k.id).sort(), [...v2.checks.filter((k) => k.id !== bounds.id).map((k) => k.id), edited, theirs].sort());
+    assert.deepEqual(v3.checks.find((k) => k.id === edited)!.policy, "always", "the person's edit holds");
+    assert.deepEqual((await claimOf(KEEPS)).checks.map((k) => [k.config, k.publisher]), [[{ cmd: "true" }, "evan"]]);
+
+    // One subject's claims that cannot be written are its outcome; the next subject's are written.
+    const out = await claims.applyPackageClaims(
+      [
+        { subject: STEP, claims: [{ text: "names a step nobody has", checks: [{ type: "acme/clip/missing" }] }] },
+        { subject: SEEDED, claims: [{ text: "answers", checks: [EXEC] }] },
+      ],
+      PKG,
+    );
+    assert.match(out[0]!.error!, /step type "acme\/clip\/missing" not found/);
+    assert.deepEqual(out[1], { name: SEEDED.name, added: 1, existing: 0 });
+  });
+
   it("attach / detach: one node shared across subjects, idempotent, re-attachable, and never orphaned", async () => {
     const id = idOf(await claims.addClaim({ subjects: [SEEDED], text: "answer is a bare string", checks: [EXEC] }, human));
     assert.deepEqual(await claims.attachClaim(id, CANDIDATE, chat), { ok: true, id, attached: true });

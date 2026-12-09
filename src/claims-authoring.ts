@@ -182,14 +182,38 @@ export function mergeClaimSpecs(
 }
 
 /** What `reconcileWorkflowClaims` did for one workflow (and
- *  `reconcileAppClaims` for one app: `retired` too). */
+ *  `reconcileAppClaims` for one app: `retired` too; `applyPackageClaims`
+ *  for one step or workflow: `checks` too, what it did to the checks of
+ *  the claims that were there, when it did anything). */
 export interface ClaimsReconcileOutcome {
   name: string;
   added: number;
   existing: number;
   retired?: number;
+  checks?: { added: number; edited: number };
   error?: string;
 }
+
+/** What makes one check another: an edit that changes none of these is no edit. */
+const CHECK_FIELDS = ["name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days", "sample_rate"] as const;
+type CheckFields = { [F in (typeof CHECK_FIELDS)[number]]?: unknown };
+const sameCheck = (a: CheckFields, b: CheckFields): boolean => CHECK_FIELDS.every((f) => (a[f] ?? undefined) === (b[f] ?? undefined));
+
+/** The same instrument: the same step and config, or an external check's description. */
+const sameInstrument = (w: CheckData, k: CheckRow): boolean =>
+  (w.step_type ?? undefined) === (k.step_type ?? undefined) && (w.step_type ? w.step_config === (k.step_config ?? undefined) : w.description === (k.description ?? undefined));
+
+/** Which check a claim has is the one a package's file now describes, tried
+ *  in turn: the same check; the same name and instrument, whatever its
+ *  policy; the same instrument; the same name. `applyPackageClaims` then
+ *  takes the package's own checks left over, in the order the claim lists
+ *  them. */
+const CHECK_MATCHES: ReadonlyArray<(want: CheckData, have: CheckRow) => boolean> = [
+  sameCheck,
+  (w, k) => w.name === k.name && sameInstrument(w, k),
+  sameInstrument,
+  (w, k) => w.name === k.name,
+];
 
 /** The step that plays a journey: an app claim's one check (plans/journey-claims.md). */
 export const JOURNEY_CHECK_STEP = "app/journey";
@@ -544,6 +568,86 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     };
   }
 
+  /**
+   * A package's claims about its steps and workflows (a step's
+   * `<name>.claims.yaml`, a workflow's `claims:` block), as the release has
+   * them, applied at every install and update of the package, whether or not
+   * the item's code changed: a release that changes only a check reaches
+   * every box that follows the package. Matched by text, as `applyClaimsArg`
+   * matches: a claim the file adds is written, spoken by the package.
+   *
+   * A claim of that text the PACKAGE spoke has its checks matched to the
+   * file's (`CHECK_MATCHES`, against every active check on it): a match the
+   * package wrote and the file changed is edited in place, a successor as
+   * `editCheck` writes; a match someone else wrote is left as it is (a
+   * person who edited the package's check owns the successor, and keeps
+   * their edit); a check the file names that matches none is added, or takes
+   * the place of one of the package's own left over, in the order the claim
+   * lists them. Nothing anyone else wrote is touched: a claim of the same
+   * text a person or `ai` spoke stays as it is. A check the file no longer
+   * names, and a claim, stays as well.
+   *
+   * An outcome per subject, in order, never a throw. The registry is built
+   * once, and only when there is a claim to read.
+   */
+  async function applyPackageClaims(
+    entries: ReadonlyArray<{ subject: SubjectInput; claims: readonly ClaimSpecInput[] }>,
+    publisher: string,
+  ): Promise<ClaimsReconcileOutcome[]> {
+    const out: ClaimsReconcileOutcome[] = [];
+    const actor: ClaimActor = { publisher, scoped: false };
+    let ctx: NormalizeCtx | undefined;
+    for (const { subject, claims } of entries) {
+      const ref = toSubjectRef(subject);
+      let added = 0;
+      let existing = 0;
+      const checks = { added: 0, edited: 0 };
+      const outcome = () => ({ name: subjectName(ref), added, existing, ...(checks.added || checks.edited ? { checks: { ...checks } } : {}) });
+      try {
+        if (claims.length) ctx ??= await normalizeCtx();
+        const have = claims.length ? await reader.claimsFor(ref) : [];
+        for (const c of await normalizeClaims(claims, actor, ctx)) {
+          const same = have.filter((h) => h.claim_text === c.text);
+          if (!same.length) {
+            await writer.addClaim({ subjects: [ref], text: c.text, speaker: publisher, checks: c.checks });
+            added++;
+            continue;
+          }
+          existing++;
+          const own = same.find((h) => h.speaker_name === publisher);
+          if (!own) continue;
+          // The package's own first: where one of its checks and someone else's match alike, it is the package's.
+          const pool = (await reader.checksFor(own.id)).sort((a, b) => Number(b.publisher === publisher) - Number(a.publisher === publisher));
+          const pairs: Array<[CheckData, CheckRow]> = [];
+          let left = c.checks;
+          const take = (match: (w: CheckData, k: CheckRow) => boolean) => {
+            left = left.filter((w) => {
+              const i = pool.findIndex((k) => match(w, k));
+              if (i < 0) return true;
+              pairs.push([w, pool.splice(i, 1)[0]!]);
+              return false;
+            });
+          };
+          for (const match of CHECK_MATCHES) take(match);
+          take((_, k) => k.publisher === publisher);
+          for (const [w, k] of pairs) {
+            if (k.publisher !== publisher || sameCheck(w, k)) continue;
+            await writer.editCheck(k.id, w);
+            checks.edited++;
+          }
+          for (const w of left) {
+            await writer.addCheck(own.id, w);
+            checks.added++;
+          }
+        }
+        out.push(outcome());
+      } catch (e) {
+        out.push({ ...outcome(), error: fail(e).error });
+      }
+    }
+    return out;
+  }
+
   /** Did `actor` publish this subject? (The meta surface's ownership rule.)
    *  A job is nobody's template: the agent working it states what it must
    *  deliver, so a job subject is always its author's to claim about. */
@@ -722,6 +826,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     /** Door one, part 2 — after the publish (see `applyClaimsArg` above). */
     applyClaimsArg: (subject: SubjectInput, claims: readonly ClaimSpecInput[] | undefined, actor: ClaimActor) => applyClaimsArg(subject, claims, actor),
 
+    /** A package's claims about its steps and workflows, at every install (see `applyPackageClaims` above). */
+    applyPackageClaims,
+
     async addClaim(input: { subjects: SubjectInput[]; text: string; checks: CheckSpecInput[] }, actor: ClaimActor): Promise<ClaimsResult<{ id: string; checks: string[] }>> {
       try {
         const subjects = (input.subjects ?? []).map(toSubjectRef);
@@ -815,10 +922,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         const subjects: SubjectRef[] = [];
         for (const c of tested) subjects.push(...(await subjectsOfClaim(c.id)));
         const next = await normalizeCheck(merged, actor, "check", await normalizeCtx(), onOf(subjects));
-        const same = (["name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days", "sample_rate"] as const).every(
-          (f) => (next[f] ?? undefined) === (old[f] ?? undefined),
-        );
-        if (same) return { ok: true, id, unchanged: true };
+        if (sameCheck(next, old)) return { ok: true, id, unchanged: true };
         return { ok: true, ...(await writer.editCheck(id, next)) };
       } catch (e) {
         return fail(e);

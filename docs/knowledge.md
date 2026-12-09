@@ -31,7 +31,24 @@ index. A change in this area updates this file, not AGENTS.md.
   `publisher`, else `yaml`) and `strut.reconcileClaims()` re-runs it, so a
   seeder that writes YAML straight into the store needs no claims code. The
   block is content: it rides in the version hash, and a claim retired in
-  the UI comes back at the next boot until the YAML drops it. Evidence: every top-level run is verified,
+  the UI comes back at the next boot until the YAML drops it. A PACKAGE's
+  claims about its steps and workflows (a step's `<name>.claims.yaml`, a
+  workflow's block) are applied at every install and update of it, whether
+  or not the item's code changed (`applyPackageClaims`, speaker the
+  package; src/packages/install.ts): a claim is matched by its text; on a
+  claim the PACKAGE spoke, each check of the file is matched to one the
+  claim has (the same check, then the same name and step + config, the same
+  step + config, the same name, else the package's own left over in the
+  claim's order), and one the package wrote that the file changed is
+  edited in place (a successor, as `editCheck` writes), one matching none
+  is added. What anyone else wrote is never touched: a claim of the same
+  text a person or `ai` spoke, or a check on the package's claim the
+  package did not write (a person who edits the package's check owns the
+  successor, so their edit holds at the next release). A check or a claim
+  the release drops stays (whether it should be retired is not ruled).
+  Before 2026-12-09 an install read only the claims of an item it wrote,
+  additively, so a release that changed a check (stadeum/canvas sampling
+  its polled checks) never reached a box that had it. Evidence: every top-level run is verified,
   detached, by `src/verify.ts`, hooked where `services.onRunEnd` fires (a
   run `launchDetached` started: once strut has decided whether its end
   wakes a conversation); check runs carry `origin: "verify"` and are never
@@ -658,7 +675,7 @@ What each file and folder in this area is, in the order of the tree.
 
 ### `src/claims-authoring.ts`
 
-the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg, publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
+the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg, a package's claims at every install (`applyPackageClaims`: the package's own checks follow its files, edited in place; nothing anyone else wrote touched), publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
 
 ### `src/claims-schemas.ts`
 
