@@ -30,6 +30,22 @@
  * the link the worker was sent, and the task store keeps the grant an
  * invite made (`by: invite:<code>`).
  *
+ * A NO-PEEL invite (`peel: false`) is strut's own: a `link_` code (as the
+ * old grant links were), no Sphinx invite, no sats, no daemon. Its note keeps
+ * the app it opens and the person's name (`signIn`). Its short link redirects
+ * to the app's single-app link with the invite's token and `invite_code=<short>`.
+ * The page signs in automatically with this browser's own P-256 key
+ * (`POST /visitors/session { method: "key", inviteCode }`, web/src/api.ts)
+ * and keeps the code in localStorage so it signs in again once its 30-day
+ * session ends. The first browser to sign in binds its `p256:…` key to the
+ * invite (`claimKey`, `firstUsedAt`), gets the invited name and task type
+ * grants, and can withdraw pay directly with that key (`POST /visitors/withdraw`).
+ * A second browser with a different key is refused. The invite has no expiry
+ * and lasts until staff revoke it (`cancel`): revoking stops the link and
+ * further sign-ins by it; a session already started lasts its 30 days. Its
+ * status is `unused` until a browser first claims it, then `active`, then
+ * `revoked` (`revokedAt`).
+ *
  * Never on a services bag: only the staff's `/tasks/invites` routes hold it.
  */
 import { randomBytes } from "node:crypto";
@@ -53,13 +69,17 @@ export const INVITE_TOKEN_DAYS = 90;
  *  named their work, every invite-only type Tasks draws. Fixed by the
  *  invite's code, creation time and note, so a listing shows the link the
  *  worker was sent. */
-export function invitedAppUrl(base: string, code: string, o: { createdAt?: string | undefined; type?: string | undefined; types?: string[] | undefined } = {}): string {
-  const link = publicAppLinks(base, TASKS_APP).link;
+export function invitedAppUrl(base: string, code: string, o: { createdAt?: string | undefined; type?: string | undefined; types?: string[] | undefined; app?: string | undefined } = {}): string {
+  const app = o.app ?? TASKS_APP;
+  const link = publicAppLinks(base, app).link;
   const made = o.createdAt ? Date.parse(o.createdAt) : NaN;
-  const token = inviteToken(code, TASKS_APP, (Number.isFinite(made) ? made : Date.now()) + INVITE_TOKEN_DAYS * 86_400_000, o.types);
+  const token = inviteToken(code, app, (Number.isFinite(made) ? made : Date.now()) + INVITE_TOKEN_DAYS * 86_400_000, o.types);
   const input = new URLSearchParams({ ...(token ? { invite: token } : {}), ...(o.type ? { type: o.type } : {}) }).toString();
   return input ? `${link}&input=${encodeURIComponent(input)}` : link;
 }
+
+/** The query param a no-Peel invite's redirect hands the page its short code in (web/src/api.ts keeps it). */
+export const INVITE_CODE_PARAM = "invite_code";
 
 /** A short link's code: 8 random bytes in base64url (11 characters), so unguessable. */
 const SHORT_CODE = /^[A-Za-z0-9_-]{8,32}$/;
@@ -78,7 +98,23 @@ export interface InviteNote {
   short?: string;
   /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
   lang?: JoinLang;
+  /** A no-Peel invite's: the app its link opens, the person's `name`, and the `p256:…` browser key bound on first sign-in (`actor`). */
+  signIn?: { app: string; actor?: string; name: string };
+  /** When a no-Peel invite was made (the daemon keeps a Sphinx invite's). */
+  createdAt?: string;
+  /** A no-Peel invite's free note from staff (at most NOTE_MAX characters). */
+  note?: string;
+  /** When a browser first signed in by a no-Peel invite. */
+  firstUsedAt?: string;
+  /** When staff revoked a no-Peel invite: its link stops working. */
+  revokedAt?: string;
 }
+
+/** A no-Peel invite's `note`: at most this many characters. */
+export const NOTE_MAX = 200;
+
+/** A no-Peel invite's status: `unused` until a browser first signs in by it, then `active`, `revoked` once staff revoke it. */
+export type SignInInviteStatus = "unused" | "active" | "revoked";
 
 /** The task types an invite note names: `undefined` when there is no note
  *  (legacy invite before notes: all invite-only types of the app), `[]` when
@@ -177,7 +213,8 @@ export interface InviteView {
    *  and Tasks is in the public view. */
   link?: string;
   sats: number;
-  status: InviteStatus;
+  /** The daemon's for a Sphinx invite; a no-Peel invite's `unused`, `active` or `revoked`. */
+  status: InviteStatus | SignInInviteStatus;
   createdAt?: string;
   /** The single kind of work it opens when there is one; kept for backwards compatibility. */
   type?: string;
@@ -197,6 +234,13 @@ export interface InviteView {
    *  granted work by it (an existing Peel account never makes the daemon
    *  say `used`). */
   takenBy?: string;
+  /** A no-Peel invite: `false`, with the person it signs in (`name`), the app it opens, staff's `note`, when a browser first signed in by it and when it was revoked. It never expires (no `expiresAt`). */
+  peel?: false;
+  name?: string;
+  app?: string;
+  note?: string;
+  firstUsedAt?: string;
+  revokedAt?: string;
 }
 
 export interface InvitesList {
@@ -219,6 +263,8 @@ export interface InvitesDeps {
   typeApp(name: string): Promise<string | undefined>;
   /** What each invite is for. Left out: kept in memory. */
   notes?: InviteNotes;
+  /** Keep the name of the person a no-Peel invite signs in (people's names, as a host's). */
+  setName?(actor: string, name: string): Promise<void>;
   /** The worker whose grants came by this invite (the task store's
    *  `grantedBy("invite:"+code)`, the first), if any. Left out: no one. */
   takenBy?(code: string): Promise<string | undefined>;
@@ -228,14 +274,22 @@ export interface InvitesDeps {
 export type ShortInviteResolution =
   | { status: "active"; link: string }
   | { status: "claimed"; peelLink: string }
+  /** A no-Peel invite's: its app's single-app link, carrying the invite token and `invite_code`. */
+  | { status: "signIn"; link: string }
   | { status: "expired" };
 
 export interface Invites {
   /** A new invite, its link opening Tasks on `type` (when a single type) and granting all invite-only types in `types`/`type`. */
-  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string }): Promise<InviteView>;
+  /** `peel: false`: a no-Peel invite, signing in `name` on `app` (Tasks when left out), with no Sphinx invite and no sats. */
+  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string; peel?: boolean; name?: string; app?: string; note?: string }): Promise<InviteView>;
   /** Every invite the daemon keeps, newest first. */
   list(o: { base: string }): Promise<InvitesList>;
-  cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
+  /** Cancel a Sphinx invite at the daemon, or revoke a no-Peel invite (`revoked`). */
+  cancel(code: string): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
+  /** A `link_` code's: false once staff revoked it (a grant link made before notes: true). */
+  linkLive(code: string): Promise<boolean>;
+  /** Claim or re-authenticate a no-Peel invite by its `short` code with a browser's verified `p256:…` `actor`. Binds the first browser's key (setting `firstUsedAt` and the person's name); refuses if revoked or already claimed by a different key. */
+  claimKey(short: string, actor: string): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
   resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
@@ -294,6 +348,29 @@ export function createInvites(deps: InvitesDeps): Invites {
         : {}),
     };
   };
+  /** A no-Peel invite as staff see it: its short link is the one to send. */
+  const signInView = (code: string, note: InviteNote & { signIn: NonNullable<InviteNote["signIn"]> }, base: string): InviteView => {
+    const types = noteTypes(note);
+    const shortLink = `${base.replace(/\/+$/, "")}/public/i/${note.short}`;
+    return {
+      code,
+      link: shortLink,
+      shortLink,
+      sats: 0,
+      status: note.revokedAt ? "revoked" : note.firstUsedAt ? "active" : "unused",
+      ...(note.createdAt ? { createdAt: note.createdAt } : {}),
+      ...(types && types.length === 1 ? { type: types[0] } : {}),
+      ...(types && types.length > 0 ? { types } : {}),
+      ...(note.by ? { by: note.by } : {}),
+      ...(note.label ? { label: note.label } : {}),
+      peel: false,
+      name: note.signIn.name,
+      app: note.signIn.app,
+      ...(note.note ? { note: note.note } : {}),
+      ...(note.firstUsedAt ? { firstUsedAt: note.firstUsedAt } : {}),
+      ...(note.revokedAt ? { revokedAt: note.revokedAt } : {}),
+    };
+  };
   const tasksOnline = async () => (await deps.publicApps()).includes(TASKS_APP);
   const payerOf = async (): Promise<Payer & Required<Pick<Payer, "invite" | "invites" | "cancelInvite">>> => {
     const payer = await deps.payer();
@@ -310,8 +387,11 @@ export function createInvites(deps: InvitesDeps): Invites {
         throw new InviteError("bad_request", `lang must be one of ${JOIN_LANGS.join(", ")}`);
       }
       const apps = await deps.publicApps();
-      if (!apps.includes(TASKS_APP)) {
-        throw new InviteError("no_worker_app", `the Tasks page (${TASKS_APP}) is not in the public view: put it online first, so the link has somewhere to open`);
+      const noPeel = o.peel === false;
+      if (!noPeel && (o.app !== undefined || o.note !== undefined)) throw new InviteError("bad_request", "app and note are a no-Peel invite's (peel: false): a Sphinx invite opens Tasks");
+      const opens = noPeel ? (o.app ?? TASKS_APP) : TASKS_APP;
+      if (!apps.includes(opens)) {
+        throw new InviteError("no_worker_app", `${opens === TASKS_APP ? `the Tasks page (${TASKS_APP})` : opens} is not in the public view: put it online first, so the link has somewhere to open`);
       }
       if (o.type !== undefined && o.types !== undefined) {
         throw new InviteError("bad_request", "pass type or types, not both");
@@ -333,6 +413,25 @@ export function createInvites(deps: InvitesDeps): Invites {
         if (!app) throw new InviteError("bad_request", `no task type ${t}`);
         if (!apps.includes(app)) throw new InviteError("not_online", `${t} is answered in ${app}, which is not in the public view: put it online first`);
       }
+      if (noPeel) {
+        const name = typeof o.name === "string" ? o.name.trim() : "";
+        if (!name || name.length > 80 || /[\r\n]/.test(name)) throw new InviteError("bad_request", "a no-Peel invite names the person it signs in: name, one line of at most 80 characters");
+        const text = typeof o.note === "string" ? o.note.trim() : "";
+        if (o.note !== undefined && (typeof o.note !== "string" || text.length > NOTE_MAX)) throw new InviteError("bad_request", `note is a text of at most ${NOTE_MAX} characters`);
+        const code = `${GRANT_LINK_PREFIX}${randomBytes(9).toString("hex")}`;
+        const note = {
+          ...(requestedTypes.length === 1 ? { type: requestedTypes[0] } : {}),
+          ...(requestedTypes.length > 0 ? { types: requestedTypes } : {}),
+          ...(o.by ? { by: o.by } : {}),
+          ...(o.label ? { label: o.label } : {}),
+          short: randomBytes(8).toString("base64url"),
+          signIn: { app: opens, name },
+          ...(text ? { note: text } : {}),
+          createdAt: new Date().toISOString(),
+        };
+        await notes.set(code, note);
+        return signInView(code, note, o.base);
+      }
       // Before anything is paid: the wallet that can.
       const payer = await payerOf();
       const inv = await payer.invite({ sats }).catch(fromWallet);
@@ -349,23 +448,26 @@ export function createInvites(deps: InvitesDeps): Invites {
     },
 
     async list(o) {
-      const [online, sats] = await Promise.all([tasksOnline(), deps.inviteSats()]);
+      const [online, sats, noted] = await Promise.all([tasksOnline(), deps.inviteSats(), notes.all()]);
+      // No-Peel invites are strut's own: listed whatever the wallet can do.
+      const own = Object.entries(noted).flatMap(([code, n]) => (n.signIn ? [signInView(code, { ...n, signIn: n.signIn }, o.base)] : []));
       const head = { sats };
+      const newest = (list: InviteView[]) =>
+        list.map((v, i) => ({ v, i })).sort((a, b) => (b.v.createdAt ?? "").localeCompare(a.v.createdAt ?? "") || a.i - b.i).map(({ v }) => v);
       let payer: Awaited<ReturnType<typeof payerOf>>;
       try {
         payer = await payerOf();
       } catch (err) {
-        if (err instanceof InviteError && (err.code === "no_pay_credential" || err.code === "no_invites")) return { invites: [], ...head, why: err.code };
+        if (err instanceof InviteError && (err.code === "no_pay_credential" || err.code === "no_invites")) return { invites: newest(own), ...head, why: err.code };
         throw err;
       }
       let invites: WalletInvite[];
       try {
         invites = await payer.invites();
       } catch (err) {
-        if (err instanceof LightningError && err.walletCode === NO_INVITES) return { invites: [], ...head, why: "no_invites" };
+        if (err instanceof LightningError && err.walletCode === NO_INVITES) return { invites: newest(own), ...head, why: "no_invites" };
         return fromWallet(err);
       }
-      const noted = await notes.all();
       // An invite that has made a grant is used, whatever the daemon says: an
       // existing account redeems it in Tasks and the daemon never hears (it
       // marks `used` only for a new sign-up). Only those the daemon still
@@ -380,11 +482,12 @@ export function createInvites(deps: InvitesDeps): Invites {
       }
       // Newest first; one with no time keeps the daemon's order, last.
       const sorted = invites.map((inv, i) => ({ inv, i })).sort((a, b) => (b.inv.createdAt ?? "").localeCompare(a.inv.createdAt ?? "") || a.i - b.i);
-      return { invites: sorted.map(({ inv }) => {
+      const daemon = sorted.map(({ inv }) => {
         const v = view(inv, o.base, online, noted[inv.code]);
         const who = taken.get(inv.code);
         return who ? { ...v, status: "used" as const, takenBy: who } : v;
-      }), ...head };
+      });
+      return { invites: own.length ? newest([...own, ...daemon]) : daemon, ...head };
     },
 
     async resolveShort(short, base) {
@@ -392,6 +495,16 @@ export function createInvites(deps: InvitesDeps): Invites {
       const noted = await notes.all();
       const code = Object.keys(noted).find((k) => noted[k]?.short === short);
       if (!code) return { status: "expired" };
+      const signIn = noted[code]?.signIn;
+      if (signIn) {
+        // A no-Peel invite: redirect to the app with a fresh invite token and its short code, until revoked, while its app is online.
+        const note = noted[code]!;
+        if (note.revokedAt) return { status: "expired" };
+        if (!(await deps.publicApps()).includes(signIn.app)) return { status: "expired" };
+        const types = noteTypes(note);
+        const url = invitedAppUrl(base, code, { app: signIn.app, type: types?.length === 1 ? types[0] : undefined, types });
+        return { status: "signIn", link: `${url}&${INVITE_CODE_PARAM}=${short}` };
+      }
       const { invites } = await this.list({ base });
       const inv = invites.find((i) => i.code === code);
       if (!inv) return { status: "expired" };
@@ -405,8 +518,39 @@ export function createInvites(deps: InvitesDeps): Invites {
 
     async cancel(code) {
       if (typeof code !== "string" || !INVITE_CODE.test(code)) throw new InviteError("bad_request", "an invite's code is 1 to 128 letters, digits, - or _");
+      if (code.startsWith(GRANT_LINK_PREFIX)) {
+        const note = (await notes.all())[code];
+        if (!note?.signIn) throw new InviteError("unknown_invite", `no invite ${code}`);
+        if (!note.revokedAt) await notes.set(code, { ...note, revokedAt: new Date().toISOString() });
+        return { code, status: "revoked" };
+      }
       const payer = await payerOf();
       return payer.cancelInvite({ code }).catch(fromWallet);
+    },
+
+    async linkLive(code) {
+      return !(await notes.all())[code]?.revokedAt;
+    },
+
+    async claimKey(short, actor) {
+      if (!SHORT_CODE.test(short)) return { ok: false, reason: "this invite link is not valid" };
+      const noted = await notes.all();
+      const code = Object.keys(noted).find((k) => noted[k]?.short === short);
+      const note = code ? noted[code] : undefined;
+      if (!code || !note?.signIn) return { ok: false, reason: "this invite link is not valid" };
+      if (note.revokedAt) return { ok: false, reason: "this invite link has been revoked" };
+      if (note.signIn.actor && note.signIn.actor !== actor) {
+        return { ok: false, reason: "this invite link was already claimed by another browser" };
+      }
+      if (!note.signIn.actor || !note.firstUsedAt) {
+        await notes.set(code, {
+          ...note,
+          signIn: { ...note.signIn, actor },
+          firstUsedAt: note.firstUsedAt ?? new Date().toISOString(),
+        });
+      }
+      await deps.setName?.(actor, note.signIn.name).catch(() => undefined);
+      return { ok: true };
     },
   };
 }

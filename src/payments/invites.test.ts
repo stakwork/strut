@@ -7,7 +7,7 @@
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ import cancelInviteStep from "../steps/lib/staff/cancel-invite.js";
 import { LANGS, LANG_LABELS, langOf } from "@strut/kit/folds";
 import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_LANGS, JOIN_LANG_LABELS, JOIN_PAGE, JOIN_SCRIPT, joinClaimedPage, joinExpiredPage, joinLang, joinPage, PEEL_ANDROID_RELEASES, PEEL_IOS_TESTFLIGHT } from "../public-join.js";
 import { LightningError } from "./lightning.js";
+import { payoutMessage } from "./payouts.js";
 import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
 import { publicAppLinks } from "../public-routes.js";
@@ -298,6 +299,82 @@ describe("createInvites (§5.8)", () => {
     assert.equal(listed.filter((i) => i.label === undefined).length, 1);
   });
 
+  it("a no-Peel invite: no wallet, no sats, several kinds of work, a note; binds to the first browser's key until revoked, and never expires", async () => {
+    const named: Array<[string, string]> = [];
+    const notesOf = memoryInviteNotes();
+    const invites = createInvites({ ...deps(), payer: async () => null, notes: notesOf, setName: async (actor, name) => void named.push([actor, name]) });
+    await assert.rejects(invites.create({ base: BASE, peel: false }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, app: "court", name: "Ana" }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", app: "drafts" }), refused("no_worker_app", 409));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", note: "x".repeat(201) }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, note: "a Sphinx invite takes none" }), refused("bad_request", 400));
+    const made = await invites.create({ base: BASE, peel: false, name: " Ana ", app: "court", types: ["court-work", "pets"], by: "secp:abc", note: " Night shift " });
+    assert.deepEqual(made.types, ["court-work", "pets"]);
+    assert.equal(made.type, undefined);
+    assert.equal(made.note, "Night shift");
+    assert.equal(made.expiresAt, undefined);
+    assert.ok(made.code.startsWith(GRANT_LINK_PREFIX), made.code);
+    assert.equal(made.peel, false);
+    assert.equal(made.name, "Ana");
+    assert.equal(made.app, "court");
+    assert.equal(made.sats, 0);
+    assert.equal(made.status, "unused");
+    assert.match(made.shortLink!, /^https:\/\/s\.example\/public\/i\/[A-Za-z0-9_-]{11}$/);
+    assert.equal(made.link, made.shortLink);
+    assert.deepEqual(named, [], "name is bound to the first browser's key on claim");
+    // Listed with no wallet behind it.
+    const listed = await invites.list({ base: BASE });
+    assert.equal(listed.why, "no_pay_credential");
+    assert.deepEqual(listed.invites.map((i) => i.code), [made.code]);
+    // Its short link: the app's single-app link, the invite's token, and the short code (no ticket).
+    const short = made.shortLink!.split("/").pop()!;
+    const r = await invites.resolveShort(short, BASE);
+    assert.equal(r.status, "signIn");
+    const url = new URL((r as { link: string }).link);
+    assert.equal(url.searchParams.get("app"), "court");
+    assert.equal(url.searchParams.get("solo"), "1");
+    assert.equal(url.searchParams.get("public"), "1");
+    assert.equal(url.searchParams.get("invite_code"), short);
+    assert.equal(url.searchParams.get("ticket"), null);
+    const input = new URLSearchParams(url.searchParams.get("input")!);
+    assert.deepEqual(inviteOf(input.get("invite")!), { code: made.code, app: "court", types: ["court-work", "pets"] });
+    assert.equal(input.get("type"), null, "several kinds of work: Tasks opens none of them");
+    // Resolving the short link is not a use (chat previews follow links): claiming with a browser key is.
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "unused");
+    const browser1 = `p256:02${"11".repeat(32)}`;
+    const browser2 = `p256:02${"22".repeat(32)}`;
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true });
+    assert.deepEqual(named, [[browser1, "Ana"]]);
+    const active = (await invites.list({ base: BASE })).invites[0]!;
+    assert.equal(active.status, "active");
+    assert.ok(Date.parse(active.firstUsedAt!) > 0);
+    // Same browser key can sign in again and keeps firstUsedAt.
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true });
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.firstUsedAt, active.firstUsedAt, "the first use is kept");
+    // A second browser's key is refused.
+    const second = await invites.claimKey(short, browser2);
+    assert.equal(second.ok, false);
+    assert.match((second as { reason: string }).reason, /another browser/);
+    // No expiry: a year on, it still resolves and re-authenticates the bound browser.
+    const note = (await notesOf.all())[made.code]!;
+    await notesOf.set(made.code, { ...note, createdAt: new Date(Date.now() - 400 * 86_400_000).toISOString() });
+    assert.equal((await invites.resolveShort(short, BASE)).status, "signIn");
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true });
+    // Revoked: the link, key claim, and grant (`live`) all stop.
+    assert.equal(await invites.linkLive(made.code), true);
+    assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "revoked" });
+    assert.equal(await invites.linkLive(made.code), false);
+    assert.deepEqual(await invites.resolveShort(short, BASE), { status: "expired" });
+    assert.equal((await invites.claimKey(short, browser1)).ok, false);
+    const revoked = (await invites.list({ base: BASE })).invites[0]!;
+    assert.equal(revoked.status, "revoked");
+    assert.ok(Date.parse(revoked.revokedAt!) > 0);
+    assert.equal(revoked.firstUsedAt, active.firstUsedAt);
+    await assert.rejects(invites.cancel(`${GRANT_LINK_PREFIX}nope`), refused("unknown_invite", 404));
+    // A grant link made before notes stays live.
+    assert.equal(await invites.linkLive(`${GRANT_LINK_PREFIX}old`), true);
+  });
+
   it("the notes on disk: written one after another, read back by the next process", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-invite-notes-"));
     try {
@@ -498,6 +575,105 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "court-work", types: ["court-other"] }) })).status, 400);
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: [""] }) })).status, 400);
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: "court-work" }) })).status, 400);
+  });
+
+  it("a no-Peel invite through the staff steps: browser-key sign-in binds the first browser, grants every task type, sets its name, passes withdrawal auth, refuses a second browser, and stops on revoke", async () => {
+    const ctx = staffCtx();
+    const worker = strut.tasks.worker;
+    const hex = (b: ArrayBuffer) => Buffer.from(b).toString("hex");
+    const makeBrowserKey = async () => {
+      const pair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+      const pub = hex(await webcrypto.subtle.exportKey("raw", pair.publicKey));
+      const sign = async (msg: string) => hex(await webcrypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(msg)));
+      return { pub, sign };
+    };
+    const getChallenge = async () => ((await (await req("/visitors/challenge")).json()) as { challenge: string }).challenge;
+    const signInBrowser = async (bk: { pub: string; sign: (m: string) => Promise<string> }, inviteCode: string) => {
+      const c = await getChallenge();
+      return req("/visitors/session", {
+        method: "POST",
+        headers: { ...json, "x-strut-ui": "1" },
+        body: JSON.stringify({ challenge: c, method: "key", key: bk.pub, sig: await bk.sign(c), inviteCode }),
+      });
+    };
+
+    await assert.rejects(inviteStep.run({ peel: false, name: "Ana", note: "x".repeat(201) }, ctx as never));
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ peel: false, name: "Ana", note: "x".repeat(201) }) })).status, 400);
+    const made = (await inviteStep.run({ peel: false, name: "Ana", types: ["court-work", "court-other"], note: "Night shift" }, ctx as never)) as Record<string, unknown> & { code: string; shortLink: string };
+    assert.deepEqual([made.status, made.peel, made.name, made.app, made.note, made.types, made.sats], ["unused", false, "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], 0]);
+    assert.equal(made.expiresAt, undefined);
+    assert.match(made.qrSvg as string, /^<svg /);
+
+    // The short link: a 302 to Tasks with the invite token and invite_code (no ticket).
+    const short = made.shortLink.split("/").pop()!;
+    const res = await req(`/public/i/${short}`);
+    assert.equal(res.status, 302);
+    const to = new URL(res.headers.get("location")!, "http://strut.test");
+    assert.equal(to.searchParams.get("invite_code"), short);
+    assert.equal(to.searchParams.get("ticket"), null);
+
+    // Browser 1 signs in with its P-256 key + inviteCode: bound to the invite, named "Ana", granted both types.
+    const browser1 = await makeBrowserKey();
+    const s1Res = await signInBrowser(browser1, short);
+    assert.equal(s1Res.status, 200, await s1Res.clone().text());
+    const s1 = (await s1Res.json()) as { actor: string; token: string; exp: number };
+    assert.match(s1.actor, /^p256:0[23][0-9a-f]{64}$/);
+    const named = (await (await req(`/people?actor=${encodeURIComponent(s1.actor)}`, { headers: keyed })).json()) as { people: Record<string, { name?: string }> };
+    assert.equal(named.people[s1.actor]?.name, "Ana");
+    const me = await worker.me(s1.actor, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: new URLSearchParams(to.searchParams.get("input")!).get("invite")! });
+    assert.deepEqual(me.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
+
+    // Browser 2 with a different P-256 key is refused on the same invite.
+    const browser2 = await makeBrowserKey();
+    const s2Res = await signInBrowser(browser2, short);
+    assert.equal(s2Res.status, 401);
+    assert.match(((await s2Res.json()) as { error: string }).error, /another browser/);
+
+    // Browser 1 can sign in again with the same key (e.g. after session expires).
+    const s1Again = await signInBrowser(browser1, short);
+    assert.equal(s1Again.status, 200);
+    assert.equal(((await s1Again.json()) as { actor: string }).actor, s1.actor);
+
+    // Withdrawal/payout auth: payouts.view recognizes browser1's p256 key (`to: "lightning"`),
+    // and POST /visitors/withdraw accepts browser1's signed destination (passes auth + browserKeyOf,
+    // reaching the balance/invoice check) while refusing browser2's signature with 401.
+    assert.equal((await req("/tasks/payouts/settings", { method: "PUT", headers: keyed, body: JSON.stringify({ on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, inviteSats: 250 }) })).status, 200);
+    const mePayout = await worker.me(s1.actor, {});
+    assert.equal(mePayout.payout?.on, true);
+    assert.equal(mePayout.payout?.to, "lightning");
+    const wcWrong = await getChallenge();
+    const wrongWithdraw = await req("/visitors/withdraw", {
+      method: "POST",
+      headers: { ...json, authorization: `Bearer ${s1.token}` },
+      body: JSON.stringify({ challenge: wcWrong, key: browser2.pub, sig: await browser2.sign(payoutMessage(wcWrong, { address: "ana@wallet.example", msat: 1_000_000 })), address: "ana@wallet.example", msat: 1_000_000 }),
+    });
+    assert.equal(wrongWithdraw.status, 401);
+    const wcOk = await getChallenge();
+    const okWithdraw = await req("/visitors/withdraw", {
+      method: "POST",
+      headers: { ...json, authorization: `Bearer ${s1.token}` },
+      body: JSON.stringify({ challenge: wcOk, key: browser1.pub, sig: await browser1.sign(payoutMessage(wcOk, { address: "ana@wallet.example", msat: 1_000_000 })), address: "ana@wallet.example", msat: 1_000_000 }),
+    });
+    // Passed 401 and `no_address`; reaches over_balance (0 earned sats in this test).
+    assert.equal(okWithdraw.status, 409);
+    assert.equal(((await okWithdraw.json()) as { code: string }).code, "over_balance");
+
+    type Listed = Record<string, unknown> & { code: string };
+    const listed = async () => ((await invitesStep.run({}, ctx as never)) as { invites: Listed[] }).invites.find((i) => i.code === made.code)!;
+    const active = await listed();
+    assert.deepEqual([active.status, active.name, active.app, active.note, active.types, active.shortLink], ["active", "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], made.shortLink]);
+    assert.ok(Date.parse(active.firstUsedAt as string) > 0);
+    assert.equal(active.revokedAt, undefined);
+    assert.match(active.qrSvg as string, /^<svg /);
+
+    // Revoking stops /public/i/<short> and future key sign-ins by inviteCode.
+    assert.deepEqual(await cancelInviteStep.run({ code: made.code }, ctx as never), { code: made.code, status: "revoked" });
+    const revoked = await listed();
+    assert.equal(revoked.status, "revoked");
+    assert.ok(Date.parse(revoked.revokedAt as string) > 0);
+    assert.equal(revoked.firstUsedAt, active.firstUsedAt);
+    assert.equal((await req(`/public/i/${short}`)).status, 404);
+    assert.equal((await signInBrowser(browser1, short)).status, 401);
   });
 
   it("POST /tasks/online refuses where there is no Tasks to put online", async () => {
