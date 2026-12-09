@@ -239,7 +239,8 @@ export interface InviteView {
   lang?: JoinLang;
   /** The worker who redeemed it, when `status` is `used` because Tasks
    *  granted work by it (an existing Peel account never makes the daemon
-   *  say `used`). */
+   *  say `used`). A no-Peel invite's: the person it signs in, once a browser
+   *  has (so a worker's page can show their link again). */
   takenBy?: string;
   /** A no-Peel invite: `false`, with the person it signs in (`name`), the app it opens, staff's `note`, when a browser first signed in by it and when it was revoked. It never expires (no `expiresAt`). */
   peel?: false;
@@ -378,6 +379,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       ...(note.note ? { note: note.note } : {}),
       ...(note.firstUsedAt ? { firstUsedAt: note.firstUsedAt } : {}),
       ...(note.revokedAt ? { revokedAt: note.revokedAt } : {}),
+      ...(note.signIn.actor ? { takenBy: note.signIn.actor } : {}),
     };
   };
   const tasksOnline = async () => (await deps.publicApps()).includes(TASKS_APP);

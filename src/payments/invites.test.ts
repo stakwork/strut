@@ -341,12 +341,14 @@ describe("createInvites (§5.8)", () => {
     assert.equal(input.get("type"), null, "several kinds of work: Tasks opens none of them");
     // Resolving the short link is not a use (chat previews follow links): claiming with a browser key is.
     assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "unused");
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.takenBy, undefined, "no person before a browser signs in");
     const browser1 = `p256:02${"11".repeat(32)}`;
     const browser2 = `p256:02${"22".repeat(32)}`;
     assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
     assert.deepEqual(named, [[browser1, "Ana"]]);
     const active = (await invites.list({ base: BASE })).invites[0]!;
     assert.equal(active.status, "active");
+    assert.equal(active.takenBy, browser1, "the person it signs in");
     assert.ok(Date.parse(active.firstUsedAt!) > 0);
     // Same browser key can sign in again and keeps firstUsedAt.
     assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
@@ -680,6 +682,7 @@ describe("worker invites on a server (§5.8)", () => {
     assert.deepEqual([active.status, active.name, active.app, active.note, active.types, active.shortLink], ["active", "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], made.shortLink]);
     assert.ok(Date.parse(active.firstUsedAt as string) > 0);
     assert.equal(active.revokedAt, undefined);
+    assert.equal(active.takenBy, s1.actor, "the worker it signs in, for their page");
     assert.match(active.qrSvg as string, /^<svg /);
 
     // Revoking stops /public/i/<short> and future key sign-ins by inviteCode.
