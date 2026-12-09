@@ -118,8 +118,11 @@ index. A change in this area updates this file, not AGENTS.md.
   `input.agent` (Claude Code, Codex, goose, any ACP command): the one
   `work` step takes `agent: "{{ input.agent }}"` and hands the turn to it
   (the `agent` step's switch, docs/agent-step.md, plans/agent-containers.md
-  §9.1), with `mode: input.mode` and the launch's `model` (strut's
-  `params.model` otherwise). Everything else is the step's as for strut's
+  §9.1), with `mode: input.mode`, `auto` when the launch names none
+  (2026-12-08: in `edit` it could run no command, and its refusals' ask had
+  no way back — nothing sets a job's mode, so a "go ahead" ran in `edit`
+  again; strut's own agent runs its shell unasked here), and the launch's
+  `model` (strut's `params.model` otherwise). Everything else is the step's as for strut's
   own agent: the same `params.tools` and `params.approve`, served to it over
   MCP for the turn, so a gated call is a proposal there too; the same reply
   shape, as the `final_answer` tool; the same prompt, the Recent Work

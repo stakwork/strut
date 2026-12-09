@@ -764,7 +764,9 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.equal(jobStart?.input?.["agent"], agent("wake.jsonl"), "launched with the conversation's agent");
     assert.equal(jobStart?.input?.["model"], "small", "on the model the person picked for it");
     assert.equal(job.model, "small", "and the agent ran the job on it");
-    assert.equal(jobStart?.input?.["mode"], undefined, "not its mode: a job edits");
+    assert.equal(jobStart?.input?.["mode"], undefined, "not the conversation's mode");
+    const work = (await store.getRunEvents("job", started.runId)).find((e) => e.type === "step.start" && e.stepType === "agent");
+    assert.equal((work?.input as Record<string, unknown>)?.["mode"], "auto", "a job's turn runs commands: auto, its default");
     assert.match(two.prompt, /Fixed it\./, "the job's reply reached the conversation's agent");
     const turns = await until("the wake's line", async () => {
       const got = await lines("dave/chat-1");
