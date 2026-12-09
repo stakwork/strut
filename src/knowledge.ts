@@ -45,7 +45,7 @@ import { toSubjectRef, type ClaimActor, type ClaimListing, type ClaimsAuthoring 
 import type { GraphBackend } from "./graph/backend.js";
 import {
   compareClaimStats,
-  fisherExactOneSided,
+  fisherExactTwoSided,
   type CaseRunVerdict,
   type ClaimCount,
   type ClaimSide,
@@ -224,9 +224,9 @@ export interface CompareClaim {
   main: CompareSide;
   branch: CompareSide;
   /** The branch against main on this claim: `better` or `worse` only when
-   *  one-sided Fisher exact `p < 0.05` (Contract §3); `unmeasured` when either side has none. */
+   *  two-sided Fisher exact `p < 0.05` (Contract §3); `unmeasured` when either side has none. */
   outcome: CompareOutcome;
-  /** One-sided Fisher exact p-value comparing branch vs main; null when unmeasured. */
+  /** Two-sided Fisher exact p-value comparing branch vs main; null when unmeasured. */
   p: number | null;
   /** Raw pass-rate difference (`branchShare - mainShare`); null when unmeasured. */
   shareDelta: number | null;
@@ -259,7 +259,13 @@ export interface CompareSuite {
   judged_main: number;
   passed_branch: number;
   judged_branch: number;
-  /** Pooled one-sided Fisher exact p-value across all judged criteria. */
+  /** The case runs on each side, and those every verdict on supported. */
+  runs_main: number;
+  runs_passed_main: number;
+  runs_branch: number;
+  runs_passed_branch: number;
+  /** Two-sided Fisher exact p over the RUNS above (verdicts on one run are
+   *  not independent); over the verdicts only when no case ran. */
   p: number | null;
 }
 
@@ -372,7 +378,7 @@ function sideOf(side: ClaimSide, cap: number, scope: ConceptVersionScope = "node
 }
 
 /** The branch against main on one claim: `better` or `worse` only when a
- *  one-sided Fisher exact test on the two sides' current counts is under 0.05
+ *  two-sided Fisher exact test on the two sides' current counts is under 0.05
  *  (`plans/claim-trials.md` §2; Contract §3). Either side with none: `unmeasured`. */
 export function outcomeOf(main: Pick<ClaimSide, "supports" | "refutes">, branch: Pick<ClaimSide, "supports" | "refutes">): CompareClaim["outcome"] {
   return compareClaimStats(
@@ -450,7 +456,20 @@ export function rollupCasesAndSuite(input: {
         ? passed_branch / judged_branch
         : null;
   const delta = main_pass_rate !== null && branch_pass_rate !== null ? branch_pass_rate - main_pass_rate : null;
-  const p = fisherExactOneSided(passed_main, judged_main, passed_branch, judged_branch);
+  // The suite's p counts RUNS, not verdicts: the claims that judge one run
+  // judge the same work, so their verdicts are not independent trials. A run
+  // passed when every verdict on it did. Verdicts only when no case was run.
+  const runsOf = (verdicts: readonly CaseRunVerdict[]) => {
+    const byRun = new Map<string, boolean>();
+    for (const v of verdicts) byRun.set(v.runId, (byRun.get(v.runId) ?? true) && v.supports);
+    return { runs: byRun.size, passed: [...byRun.values()].filter(Boolean).length };
+  };
+  const mainRuns = runsOf(input.mainVerdicts);
+  const branchRuns = runsOf(input.branchVerdicts);
+  const p =
+    mainRuns.runs && branchRuns.runs
+      ? fisherExactTwoSided(mainRuns.passed, mainRuns.runs, branchRuns.passed, branchRuns.runs)
+      : fisherExactTwoSided(passed_main, judged_main, passed_branch, judged_branch);
 
   return {
     cases,
@@ -462,6 +481,10 @@ export function rollupCasesAndSuite(input: {
       judged_main,
       passed_branch,
       judged_branch,
+      runs_main: mainRuns.runs,
+      runs_passed_main: mainRuns.passed,
+      runs_branch: branchRuns.runs,
+      runs_passed_branch: branchRuns.passed,
       p,
     },
   };

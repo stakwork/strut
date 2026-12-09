@@ -66,7 +66,7 @@ import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js
 import { claimCountOf, type ClaimCount } from "./claim-stats.js";
 import type { WorkSubject } from "../work.js";
 
-export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactOneSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
+export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactTwoSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
 
 /** Which version of a Concept to match Evidence against (Contract §2):
  *  - `"node"` (default): single-Concept version (`readConceptVersion`, `SourceContext.version`).

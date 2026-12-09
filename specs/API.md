@@ -678,15 +678,17 @@ text, sealed?, changed, main, branch, outcome, p, shareDelta }`: `changed`
 when the branch's version differs from main's; `main` and `branch` are each
 `{ version?, status, supports, refutes, count: { passed, judged, low },
 works }` (`low` is the one-sided 95% Clopper–Pearson lower bound, `null`
-when `judged === 0`); `outcome` is `better | worse` only when one-sided
+when `judged === 0`); `outcome` is `better | worse` only when two-sided
 Fisher exact `p < 0.05`, `same` when both sides are measured and `p >= 0.05`,
 `unmeasured` while a side has none. `totals` is `{ better, worse, same,
 unmeasured, main: { supports, refutes }, branch: { supports, refutes } }`.
 `cases` reports per-`TestCase` fractional `pass_rate` (`{ caseId, workflow,
 name?, main: { runs, passed, judged, mean_pass_rate }, branch: { … } }`)
 and `suite` reports `{ main_pass_rate, branch_pass_rate, delta, passed_main,
-judged_main, passed_branch, judged_branch, p }` (unweighted mean across
-measured cases and pooled one-sided Fisher exact `p`). 404 for no such branch,
+judged_main, passed_branch, judged_branch, runs_main, runs_passed_main,
+runs_branch, runs_passed_branch, p }` (unweighted mean across measured cases;
+`p` the two-sided Fisher exact over the case runs, a run passing when every
+verdict on it did). 404 for no such branch,
 400 for an invalid `scope` or a tree main has no root of, 409 where the claims
 layer is off. The same read is the `knowledge/compare` step.
 
@@ -792,17 +794,23 @@ hands them over (strut's own app draws them).
 
 ### 5.10 Sealed claims (`SEALED_CLAIMS_NAMESPACE = "sealed"`)
 
-Pass `sealed: true` on `POST /claims`, `knowledge/add-check` (which also accepts
-optional `checks` for non-`ai` admin/package workflows), or `node/add-claim` to
-store the `Claim`, its `Check`(s), and its `Evidence` (plus their edges) in the
-reserved `"sealed"` namespace (`ai` publishers are refused `sealed: true` and
-sealed `Check` closures; `editClaim` / `addCheck` / `editCheck` inherit the
-parent Claim's namespace; `TestCase` stays in the default namespace). Ordinary
-`graph/*` reads (`graph-search`, `graph-get`, `graph-neighbors`, `find`,
-`resolve`, `query`), `meta/list-claims`, and default `GET /claims` hide
-`"sealed"` and reject explicit `namespace: "sealed"`. Reading sealed Claims
-requires explicit `includeSealed: true` (admin-authenticated HTTP `?includeSealed=true`,
-or authorized `knowledge/{checks,compare,claims}` outside `ctx.trial`).
+An eval's claims. `sealed: true` stores the `Claim`, its `Check`(s), and its
+`Evidence` (plus their edges) in the reserved `"sealed"` namespace (`editClaim` /
+`addCheck` / `editCheck` inherit it; `TestCase` stays in the default namespace).
+Who decides is the caller, never a parameter or a budget: `POST /claims` takes
+`sealed: true` with a full-scope key; `knowledge/add-check` and `node/add-claim`
+take it from strut's admin page or a step of a workflow `sealed: true` (a
+harness), and a `claims:` block only in such a workflow's own YAML — never from
+an agent's tool call, a trial's run, an ordinary workflow, a package's files or
+the meta surface's tools. The same callers read them: `GET /claims`,
+`GET /workflows/:name/evidence`, `GET /branches/:name/compare` and
+`POST /nodes/:type/:name/verify` with `?includeSealed=true` and a full-scope key,
+and `knowledge/{checks,compare,claims}` and `node/verify` for the admin page or a
+sealed harness; every other caller's answer leaves them out (a verify still runs
+them). Ordinary `graph/*` reads leave the `"sealed"` namespace out and refuse it
+named. Raw Cypher (`graph/query`) is refused only in an eval's runs (a trial, a
+job that runs trials on claims sealed ones judge) and to a reader whose
+`graphReaders` list does not name `"sealed"`.
 
 ## 6. Control a run
 

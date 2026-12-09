@@ -538,7 +538,7 @@ export {
   claimCountOf,
   clopperPearsonLow,
   compareClaimStats,
-  fisherExactOneSided,
+  fisherExactTwoSided,
   canonicalParams,
   testCaseId,
   type ClaimCount,

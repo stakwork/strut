@@ -2,7 +2,7 @@
  * Pure statistical helpers for Claim counts and branch comparison
  * (`plans/claim-trials.md` §2; Contract §3):
  *   - One-sided 95% Clopper–Pearson lower bound on a Claim's pass rate;
- *   - One-sided Fisher exact test comparing branch vs main on `(passed, judged)`;
+ *   - Two-sided Fisher exact test comparing branch vs main on `(passed, judged)`;
  *   - Outcome decision (`better` / `worse` only when `p < 0.05`).
  *
  * Zero external dependencies.
@@ -125,54 +125,53 @@ function logChoose(n: number, k: number): number {
 }
 
 /**
- * One-sided Fisher exact test comparing branch (`branchPassed / branchJudged`)
- * against main (`mainPassed / mainJudged`) in the observed direction:
- *   - `branchShare > mainShare`: upper tail $P(X \ge \text{branchPassed})$
- *   - `branchShare < mainShare`: lower tail $P(X \le \text{branchPassed})$
- *   - `branchShare === mainShare`: `1`
- *   - either side `judged <= 0`: `null`
- *
- * Uses exact `BigInt` binomials for $N \le 250$ so boundary values (like
- * 3/3 vs 0/3 = 1/20 = 0.05) are bit-exact with no floating-point drift.
+ * Two-sided Fisher exact test of branch (`branchPassed / branchJudged`)
+ * against main (`mainPassed / mainJudged`): the probability, with the
+ * margins fixed, of a table no more likely than the one observed — so a
+ * difference counts the same whichever way it goes, never the direction
+ * picked after seeing it. `1` when the shares are equal; `null` when either
+ * side judged nothing. Exact (`BigInt`) up to 250 verdicts, so a boundary
+ * value is bit-exact; past that, in logs with R's relative tolerance.
  */
-export function fisherExactOneSided(mainPassed: number, mainJudged: number, branchPassed: number, branchJudged: number): number | null {
+export function fisherExactTwoSided(mainPassed: number, mainJudged: number, branchPassed: number, branchJudged: number): number | null {
   const n1 = Math.trunc(mainJudged);
   const n2 = Math.trunc(branchJudged);
   if (n1 <= 0 || n2 <= 0) return null;
   const a = Math.max(0, Math.min(Math.trunc(mainPassed), n1));
   const c = Math.max(0, Math.min(Math.trunc(branchPassed), n2));
-  const diff = c * n1 - a * n2;
-  if (diff === 0) return 1;
+  if (c * n1 === a * n2) return 1;
   const K = a + c;
   const N = n1 + n2;
-  const xMin = Math.max(0, K - n1);
-  const xMax = Math.min(n2, K);
-  const from = diff > 0 ? c : xMin;
-  const to = diff > 0 ? xMax : c;
-
+  const lo = Math.max(0, K - n1);
+  const hi = Math.min(n2, K);
   if (N <= 250) {
+    // Every table's probability over the same denominator: compare numerators.
+    const num = (x: number) => binomBig(n2, x) * binomBig(n1, K - x);
+    const observed = num(c);
+    let sum = 0n;
+    for (let x = lo; x <= hi; x++) {
+      const n = num(x);
+      if (n <= observed) sum += n;
+    }
     const den = binomBig(N, K);
-    let num = 0n;
-    for (let x = from; x <= to; x++) num += binomBig(n2, x) * binomBig(n1, K - x);
-    if (num >= den) return 1;
-    if (den <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(num) / Number(den);
-    // Preserve full 53-bit precision when BigInt denominator exceeds MAX_SAFE_INTEGER.
-    const SCALE = 1_000_000_000_000_000n;
-    const scaled = (num * SCALE) / den;
-    if (scaled > 0n) return Math.min(1, Number(scaled) / 1e15);
+    return Math.min(1, Number((sum * 1_000_000_000_000_000n) / den) / 1e15);
   }
-
-  const logDen = logChoose(N, K);
+  const logP = (x: number) => logChoose(n2, x) + logChoose(n1, K - x) - logChoose(N, K);
+  const observed = logP(c);
   let p = 0;
-  for (let x = from; x <= to; x++) p += Math.exp(logChoose(n2, x) + logChoose(n1, K - x) - logDen);
+  for (let x = lo; x <= hi; x++) {
+    const l = logP(x);
+    if (l <= observed + 1e-7) p += Math.exp(l);
+  }
   return Math.min(1, Math.max(0, p));
 }
 
 export const COMPARE_ALPHA = 0.05;
 
 /**
- * Compare a branch side against main on a single Claim (or pooled suite)
- * using the one-sided Fisher exact test at significance level `alpha` (0.05).
+ * Compare a branch side against main on one Claim with the two-sided Fisher
+ * exact test at `alpha` (0.05): `better` or `worse` (by the direction of the
+ * shares) only when `p < alpha`, `same` otherwise.
  */
 export function compareClaimStats(
   main: { passed: number; judged: number },
@@ -183,7 +182,7 @@ export function compareClaimStats(
   const mainShare = main.passed / main.judged;
   const branchShare = branch.passed / branch.judged;
   const shareDelta = branchShare - mainShare;
-  const p = fisherExactOneSided(main.passed, main.judged, branch.passed, branch.judged);
+  const p = fisherExactTwoSided(main.passed, main.judged, branch.passed, branch.judged);
   let outcome: CompareOutcome = "same";
   if (p !== null && p < alpha) {
     if (branchShare > mainShare) outcome = "better";

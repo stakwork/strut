@@ -214,20 +214,28 @@ index. A change in this area updates this file, not AGENTS.md.
   cannot read the version of what a package runs, so a node's ACTIVE version
   is the newest any of its evidence recorded (`newestNodeVersion`): a claim
   reads `stale` once a later verification saw another version without it.
-  **SEALED CLAIMS** (`SEALED_CLAIMS_NAMESPACE = "sealed"`): `Claim`, `Check`,
-  and `Evidence` nodes authored with `sealed: true` (`claimSpecSchema`, `POST
-  /claims`, `knowledge/add-check`, `node/add-claim`; refused for `ai`
-  publishers, along with sealed `Check` closures) and their edges live in the
-  reserved `"sealed"` namespace — zero schema changes to Jarvis-shared types,
-  while `TestCase` stays in the default namespace so one replay feeds both
-  public and sealed Claims. `editClaim` / `addCheck` / `editCheck` inherit the
-  parent Claim's namespace. Every ordinary `graph/*` read (`scope.ts`, Ladybug
-  & Neo4j readers, `graph/find`, `graph/resolve`, `graph/query` via
-  `SealedRawQueryRefused`), `meta/list-claims`, and unauthenticated or
-  non-`includeSealed` `GET /claims` hide `"sealed"` and reject explicit
-  `namespace: "sealed"`. Reading sealed Claims requires `includeSealed: true`
-  (authenticated admin `GET /claims?includeSealed=true`, verify pass, Trials,
-  and authorized `knowledge/{checks,compare,claims}` outside `ctx.trial`).
+  **SEALED CLAIMS** (`SEALED_CLAIMS_NAMESPACE = "sealed"`): an EVAL's claims —
+  strut's sealed rule (src/sealed.ts: what the meta surface and a candidate
+  never touch) applied to claims. The `Claim`, its `Check`s, their
+  `Evidence` and their edges live in the reserved `"sealed"` namespace (no
+  schema change; `TestCase` stays in the default namespace so one replay
+  feeds open and sealed claims alike; `editClaim` / `addCheck` / `editCheck`
+  inherit it). WHO decides, never a parameter or a budget (`sealedCaller`):
+  only a person — strut's admin page, or `POST /claims` with a full-scope
+  key — or a sealed harness (a step in a workflow `sealed: true`, which the
+  meta surface never publishes) writes one (`knowledge/add-check`,
+  `node/add-claim`, or a sealed workflow's own `claims:` block; refused in a
+  package's files and an ordinary workflow's YAML, which the AI reads). Only
+  those two, the verifier, and `?includeSealed=true` with a full-scope key
+  read them: never a trial's run (the solver), an agent's tool call (the
+  optimizer), an ordinary workflow, an app or a peer — `knowledge/*`,
+  `node/verify` and `meta/*` leave them out. Regular users pay nothing: the
+  default read scope leaves `"sealed"` out (one predicate in every typed
+  read, no query), and raw Cypher is refused only in an eval's runs — a
+  trial's, or a run of a job that started a trial on claims sealed ones judge
+  (`withEval`, src/graph/scope.ts) — and to a reader held to a `graphReaders`
+  list that does not name `"sealed"`. A graph whose own namespace is named
+  `"sealed"` is refused at boot.
   `GET /claims?kind=node` and `journeys/claims` read node claims. docs/apps.md "WEB JOURNEYS" has the rest.
 
 - **The dream — a tree of Concepts kept in step with what people say**
@@ -571,12 +579,13 @@ index. A change in this area updates this file, not AGENTS.md.
   used), and the app draws a piece as added whichever side the page is
   (lib/checks.ts `drawnOf`, docs/apps.md).
   THE DOORS are seven steps, thin over the capability, none sealed:
-  `knowledge/checks` (the read, for whoever may read the tree; `includeSealed`
-  requires admin page or budgeted job outside a trial; refused inside `ctx.trial`),
-  `knowledge/cases`, `knowledge/trial`, `knowledge/test`, `knowledge/sample`
-  (`requireAdminOrBudgetedJob`: strut's own admin page or a budgeted job outside
-  `ctx.trial`), `knowledge/add-check` (admin page, non-AI admin/package workflow,
-  or budgeted job outside a trial adding non-sealed checks stamped `ai`), and
+  `knowledge/checks` (the read, for whoever may read the tree, sealed claims
+  only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
+  `knowledge/trial`, `knowledge/test`, `knowledge/sample` (`requireAdminOrBudget`:
+  strut's own admin page, or a run whose job has a budget that was READ —
+  `ctx.budgetJob` alone names every job's run; a budget also lifts `CASES_MAX` /
+  `TRIAL_N_MAX`), `knowledge/add-check` (admin page or sealed harness, as
+  themselves; a budgeted job's run, open checks stamped `ai`), and
   `knowledge/use` (restricted to admin page or accepted admin proposal `ctx.proposal`).
   MULTI-CONCEPT TESTS & WHOLE-TREE VERSIONING (Contract §2):
   `readConceptTreeVersion(graph, rootRef)` (`src/graph/concept-version.ts`) computes
@@ -599,10 +608,12 @@ index. A change in this area updates this file, not AGENTS.md.
   (Strut-only, zero Jarvis impact), forwarded into `deps.run` respecting `grantWidenedBy`.
   STATISTICAL COMPARE & FRACTIONAL `pass_rate` ROLLUP (Contract §3, `plans/claim-trials.md` §2):
   `ClaimListing` and `CompareSide` carry `count: { passed, judged, low }` (one-sided 95%
-  Clopper–Pearson lower bound in `src/graph/claim-stats.ts`). `CompareClaim` adds one-sided
+  Clopper–Pearson lower bound in `src/graph/claim-stats.ts`). `CompareClaim` adds two-sided
   Fisher exact `p` and `shareDelta`, deciding `better` / `worse` only when `p < 0.05`.
   `KnowledgeCompare` adds pure read-side `cases` (per-`TestCase` `mean_pass_rate`, per-run
-  `n_passed / n_judged`) and `suite` (`main_pass_rate`, `branch_pass_rate`, `delta`, pooled `p`).
+  `n_passed / n_judged`) and `suite` (`main_pass_rate`, `branch_pass_rate`, `delta`, and a
+  two-sided `p` over RUNS — a run passed when every verdict on it did — since the claims
+  judging one run are not independent trials).
   A TURN ON A KEPT PROMPT OBSERVES LESS: a conversation keeps its first
   turn's system prompt, so when the agent step ran on it and was handed
   another (`session.keptSystem` on its output), the Concepts `context/concept`
