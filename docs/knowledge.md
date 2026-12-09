@@ -658,7 +658,7 @@ What each file and folder in this area is, in the order of the tree.
 
 ### `src/claims-authoring.ts`
 
-the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg, publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
+the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg (the result's `claims` is `{ count, added, existing }`; zero claims is an answer, never a warning: until 2026-12-09 zero carried "This step has NO claims…", and agents claimed steps that only read, like the call canvas's transcript, whose checks on every page read flooded peel's graph), publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
 
 ### `src/claims-schemas.ts`
 
