@@ -243,7 +243,7 @@ function IndexGroup({ label, count, job, children }: { label: string; count?: nu
   );
 }
 
-/** One line of the index: icon, title, then "word · summary". */
+/** One line of the index: icon, title, then "word · summary" (either alone when the other is empty). */
 function IndexRow({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
   const { Icon } = entry;
   return (
@@ -261,7 +261,7 @@ function IndexRow({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
             {entry.live && <LiveDot />}
           </span>
           <span className="block truncate text-xs text-muted-foreground">
-            {entry.summary ? `${entry.word} · ${entry.summary}` : entry.word}
+            {[entry.word, entry.summary].filter(Boolean).join(" · ")}
           </span>
         </span>
       </button>

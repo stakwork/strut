@@ -10,7 +10,7 @@
 // (plans/jamie-app.md §2.3) is the same list, read and fork with `everyone`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { APP_STATE_STEP, eventsSettled, fileData, useAppState, useStrutClient, type RunEvent } from "@strut/kit";
+import { APP_STATE_STEP, eventsSettled, fileData, runEventsQuery, useAppState, useStrutClient, type RunEvent } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
 import { conversationJobIds, conversationRuns, runKey } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
@@ -386,19 +386,38 @@ export function useReached(at: string | undefined): boolean {
   return reached;
 }
 
-const LIVE_EVENTS_POLL_MS = 5_000;
+/** How often a live run's log is read again: each read is only what was
+ *  appended, but the server reads the whole log to answer it (the kit's
+ *  `useRunEvents` asks every ~10 s over a long run). */
+const LIVE_EVENTS_POLL_MS = 10_000;
 
 /** Read `run/events` for every orchestrator turn and child job run in the
- *  conversation. Settled runs are cached forever; in-flight runs poll until
- *  they settle. Shared by the per-turn Concept line and "Concepts read"
- *  panel so nothing is fetched twice. */
+ *  conversation: once, then only what a live run appended (the kit's
+ *  `runEventsQuery`, `skip`), until it settles. A run's log shares its cache
+ *  with every other reader of that run. Shared by the per-turn Concept line
+ *  and "Concepts read". */
 export function useConversationEvents(turns: readonly ConversationTurn[], enabled = true) {
   const client = useStrutClient();
+  const qc = useQueryClient();
   const runs = useMemo(() => (enabled ? conversationRuns(turns) : []), [turns, enabled]);
-  const results = useQueries({
+  // Folded only when a read lands: `useQueries` hands back a new array every
+  // render, and the thread renders every second while a turn's cache counts down.
+  const combine = useCallback(
+    (results: ReadonlyArray<{ data?: RunEvent[]; isLoading: boolean }>) => {
+      const eventsByRun = new Map<string, RunEvent[]>();
+      let anyLive = false;
+      results.forEach((q, i) => {
+        const r = runs[i]!;
+        if (q.data) eventsByRun.set(runKey(r.workflow, r.runId), q.data);
+        if (q.data ? !eventsSettled(q.data) : r.turnLive) anyLive = true;
+      });
+      return { eventsByRun, anyLive, loading: results.some((q) => q.isLoading) };
+    },
+    [runs],
+  );
+  const read = useQueries({
     queries: runs.map((r) => ({
-      queryKey: ["assistant", "run-events", r.workflow, r.runId] as const,
-      queryFn: () => client.run<RunEvent[]>("run/events", { workflow: r.workflow, runId: r.runId }),
+      ...runEventsQuery(client, qc, r.workflow, r.runId),
       staleTime: Infinity,
       retry: false,
       refetchInterval: (q: { state: { data?: RunEvent[]; status: string } }) => {
@@ -408,25 +427,9 @@ export function useConversationEvents(turns: readonly ConversationTurn[], enable
         return eventsSettled(data) ? false : LIVE_EVENTS_POLL_MS;
       },
     })),
+    combine,
   });
-
-  const eventsByRun = useMemo(() => {
-    const map = new Map<string, RunEvent[]>();
-    for (let i = 0; i < runs.length; i++) {
-      const data = results[i]?.data;
-      if (data) map.set(runKey(runs[i]!.workflow, runs[i]!.runId), data);
-    }
-    return map;
-  }, [runs, results]);
-
-  const anyLive = runs.some((r, i) => {
-    const data = results[i]?.data;
-    if (data) return !eventsSettled(data);
-    return r.turnLive;
-  });
-
-  const loading = results.some((r) => r.isLoading);
-  return { runs, eventsByRun, anyLive, loading };
+  return { runs, ...read };
 }
 
 /** Read `job/get` for every job in the conversation, sharing the exact same
@@ -440,23 +443,25 @@ export function useConversationJobs(
 ) {
   const client = useStrutClient();
   const jobIds = useMemo(() => (enabled ? conversationJobIds(turns) : []), [turns, enabled]);
-  const results = useQueries({
+  const combine = useCallback(
+    (results: ReadonlyArray<{ data?: JobView }>) => {
+      const map = new Map<string, JobView>();
+      results.forEach((q, i) => {
+        if (q.data) map.set(jobIds[i]!, q.data);
+      });
+      return map;
+    },
+    [jobIds],
+  );
+  const jobsById = useQueries({
     queries: jobIds.map((job) => ({
       queryKey: ["assistant", "job-view", job] as const,
       queryFn: () => client.run<JobView>("job/get", { job }),
       staleTime: 5_000,
       retry: false,
     })),
+    combine,
   });
-
-  const jobsById = useMemo(() => {
-    const map = new Map<string, JobView>();
-    for (let i = 0; i < jobIds.length; i++) {
-      const data = results[i]?.data;
-      if (data) map.set(jobIds[i]!, data);
-    }
-    return map;
-  }, [jobIds, results]);
 
   const jobTitles = useMemo(() => {
     const map = new Map<string, string>();

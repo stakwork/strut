@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   useMutation, useQueries, useQuery, useQueryClient,
-  type QueryKey, type UseQueryResult,
+  type QueryClient, type QueryKey, type UseQueryResult,
 } from "@tanstack/react-query";
 import { StrutError, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
 import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
@@ -206,6 +206,24 @@ async function readEventsFrom(client: StrutClient, workflow: string, runId: stri
   }
 }
 
+/** `run/events` as a query: the key, a read of only what was appended
+ *  (`skip`, paged past the cap) and no structural sharing, the log only
+ *  growing. `useRunEvents` is this for one run; `useQueries` over it reads
+ *  many runs, each sharing its cache with every other reader of that run. */
+export function runEventsQuery(client: StrutClient, qc: QueryClient, workflow: string, runId: string) {
+  const key: QueryKey = runKeys.events(workflow, runId);
+  return {
+    queryKey: key,
+    queryFn: async (): Promise<RunEvent[]> => {
+      const have = qc.getQueryData<RunEvent[]>(key) ?? [];
+      const added = await readEventsFrom(client, workflow, runId, have.length);
+      return added.length ? have.concat(added) : have;
+    },
+    // The log only grows: the new array is the old one with events after it.
+    structuralSharing: false,
+  };
+}
+
 /** `run/events`: a run's event log (transcripts as links). Read once, then
  *  only what was appended (`skip`) — so following a long run costs what it
  *  adds, not the whole log each time; a log over `RUN_EVENTS_MAX` is read
@@ -213,18 +231,10 @@ async function readEventsFrom(client: StrutClient, workflow: string, runId: stri
 export function useRunEvents(workflow: string, runId: string | undefined, opts: UseRunEventsOptions = {}): UseQueryResult<RunEvent[]> {
   const client = useStrutClient();
   const qc = useQueryClient();
-  const key: QueryKey = runKeys.events(workflow, runId ?? "");
   const interval = opts.intervalMs ?? LIVE_INTERVAL_MS;
   return useQuery({
-    queryKey: key,
-    queryFn: async () => {
-      const have = qc.getQueryData<RunEvent[]>(key) ?? [];
-      const added = await readEventsFrom(client, workflow, runId!, have.length);
-      return added.length ? have.concat(added) : have;
-    },
+    ...runEventsQuery(client, qc, workflow, runId ?? ""),
     enabled: (opts.enabled ?? true) && !!workflow && !!runId,
-    // The log only grows: the new array is the old one with events after it.
-    structuralSharing: false,
     refetchInterval: opts.live ? (q) => (eventsSettled(q.state.data) ? false : interval) : false,
   });
 }
