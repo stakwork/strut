@@ -1480,7 +1480,7 @@ export async function createStrut<TServices = unknown>(
    *  will record them — known from the launch, so a run a caller has just
    *  been handed the id of is theirs before its first event lands (`ownRun`).
    *  A dead run is judged by its log. */
-  const launchedAs = new WeakMap<RunController, { app?: AppRef; actor?: string; principal?: string; visitor?: string }>();
+  const launchedAs = new WeakMap<RunController, { app?: AppRef; actor?: string; visitor?: string }>();
   /** Register a run as in-flight, creating its controller (attached to the
    *  launching run's controller when `parentRunId` resolves — controls apply
    *  to whole subtrees). Every launch path must register: HTTP
@@ -9840,7 +9840,6 @@ export async function createStrut<TServices = unknown>(
     launchedAs.set(controller, {
       ...(extra?.app ? { app: extra.app } : {}),
       ...(extra?.actor ? { actor: extra.actor } : {}),
-      ...(extra?.principal ? { principal: extra.principal } : {}),
       ...(extra?.origin === "public" && extra.visitor ? { visitor: extra.visitor } : {}),
     });
     const launchedAt = Date.now();
@@ -10419,45 +10418,20 @@ export async function createStrut<TServices = unknown>(
       if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
       return { runId, callback: !!url, workflow };
     };
-    launchCap.cancel = async ({ job, force, actor, principal }) => {
+    // Stop the job's run in flight (`job/cancel`): its live top-level run,
+    // else its newest turn, which `controlLiveRun` cancels where it is
+    // parked and refuses once it has ended. Only the person who launched
+    // that run stops it, the rule `run/cancel` keeps (`ownRun`).
+    launchCap.cancel = async ({ job, force, actor }) => {
       const problem = idProblem(job);
       if (problem) return { ok: false, error: `job "${job}" ${problem}` };
-      const rec = await readJobRecord(jobRoot(dataDir, job)).catch(() => null);
-      const live =
-        [...controllers.values()].find((c) => c.job?.id === job && !c.parent) ??
-        [...controllers.values()].find((c) => c.job?.id === job);
-      if (!rec && !live) return { ok: false, error: `No job "${job}"` };
-      let target: { workflow: string; runId: string } | null = live ? { workflow: live.workflow, runId: live.runId } : null;
-      if (!target) {
-        const newest = turnOf(rec?.runs);
-        if (newest) {
-          const summary = await store.getRunSummary(newest.workflow, newest.runId);
-          if (summary?.status === "waiting") {
-            target = { workflow: newest.workflow, runId: newest.runId };
-          } else {
-            return {
-              ok: false,
-              error: summary
-                ? `Job "${job}" has no run in flight (latest run ${newest.runId} is ${summary.status})`
-                : `Job "${job}" has no run in flight`,
-            };
-          }
-        } else {
-          return { ok: false, error: `Job "${job}" has no run in flight` };
-        }
-      }
-      const flow = await workspace.getWorkflow(target.workflow).catch(() => null);
-      if (flow?.sealed) {
-        return { ok: false, error: `Workflow "${target.workflow}" is sealed — cannot cancel its runs` };
-      }
+      const live = [...controllers.values()].find((c) => c.job?.id === job && !c.parent);
+      const target = live ?? turnOf((await readJobRecord(jobRoot(dataDir, job)).catch(() => null))?.runs);
+      if (!target) return { ok: false, error: `job "${job}" has no run to stop` };
       const start = (await store.getRunStart(target.workflow, target.runId)) ?? (live ? launchedAs.get(live) : undefined);
-      const payer = start?.principal ?? start?.actor;
-      const caller = principal ?? actor;
-      if (payer && payer !== caller) {
-        return { ok: false, error: `Job "${job}" (run ${target.runId}) is billed to ${payer}, not to this run's caller — only they cancel it` };
-      }
+      if ((start?.actor ?? "") !== (actor ?? "")) return { ok: false, error: `job "${job}" was started by someone else: only they stop it` };
       const r = await controlLiveRun(target.workflow, target.runId, "cancel", false, force === true);
-      return r.ok ? { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.state } : { ok: false, error: r.error };
+      return r.ok ? { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.state } : { ok: false, error: `job "${job}": ${r.error}` };
     };
   }
 

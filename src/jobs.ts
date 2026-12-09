@@ -860,8 +860,8 @@ export interface JobsCapability extends Partial<JobIndex> {
    *  continue. */
   launch?(opts: JobLaunch): Promise<{ runId: string; callback: boolean; workflow: string }>;
   /** Cancel the job's live (or waiting) run (`job/cancel`): cooperative
-   *  unless `force` is true. Refused for a sealed workflow or a run billed
-   *  to someone other than the caller. Set by the server; absent on a bare bag. */
+   *  unless `force` is true. Refused for a run another person launched.
+   *  Set by the server; absent on a bare bag. */
   cancel?(opts: JobCancel): Promise<JobCancelResult>;
   /** Look at something again later and wake the job once it settles
    *  (plans/job-follow-ups.md): strut runs `look` every `everySeconds`, as
@@ -912,8 +912,8 @@ export interface JobCancel {
   job: string;
   /** Abandon any step still executing, for a run stuck `cancelling`. */
   force?: boolean;
+  /** Who asks: only the person who launched the run stops it. */
   actor?: string;
-  principal?: string;
 }
 
 export type JobCancelResult =

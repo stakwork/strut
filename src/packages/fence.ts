@@ -292,7 +292,7 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
         ? {
             cancel: (opts: Parameters<typeof cancel>[0]) => {
               someone();
-              const { actor: _a, principal: _p, ...rest } = opts;
+              const { actor: _a, ...rest } = opts;
               return cancel({ ...rest, ...person });
             },
           }

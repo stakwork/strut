@@ -537,6 +537,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(jobLook("success"), { label: "Done", tone: "ok" });
     assert.deepEqual(jobLook("running"), { label: "Running", tone: "running" });
     assert.deepEqual(jobLook("error"), { label: "Failed", tone: "failed" });
+    assert.deepEqual(jobLook("cancelling"), { label: "Stopping", tone: "running" });
+    // Stop: a run in flight, its workflow known, a thread the viewer may act in.
+    assert.equal(canStopJob("running", "job", false), true);
+    assert.equal(canStopJob("cancelling", "job", false), true, "still shown, as Stopping");
+    assert.equal(canStopJob("running", "job", true), false, "a read-only thread");
+    assert.equal(canStopJob("running", undefined, false), false, "no workflow to cancel");
+    assert.equal(canStopJob("success", "job", false), false);
     const at = "2026-11-04T10:00:00Z";
     const strip = liveStrip(
       [

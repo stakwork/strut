@@ -928,10 +928,10 @@ describe("job/cancel", () => {
     const baseCtx = { runId: "orch-1", workflow: "orchestrator", path: "orch/cancel", services: strut.services } as unknown as StepContext;
 
     // Refused for unknown job
-    await assert.rejects(jobCancel.run({ job: "no-such-job" }, { ...baseCtx, actor: "alice" }), /No job "no-such-job"/);
+    await assert.rejects(jobCancel.run({ job: "no-such-job" }, { ...baseCtx, actor: "alice" }), /job "no-such-job" has no run to stop/);
 
     // Refused for another caller
-    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "bob" }), /billed to alice/);
+    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "bob" }), /started by someone else/);
 
     // Refused for self-cancel
     await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice", job: "j-live" }), /Cannot cancel your own job/);
@@ -952,7 +952,7 @@ describe("job/cancel", () => {
     assert.equal(summary.status, "cancelled");
 
     // Refused once no longer in flight
-    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice" }), /has no run in flight.*cancelled/);
+    await assert.rejects(jobCancel.run({ job: "j-live" }, { ...baseCtx, actor: "alice" }), /already terminal \(cancelled\)/);
     assert.ok(jobsCap.cancel);
   });
 
@@ -991,6 +991,8 @@ describe("job/cancel", () => {
     await inStep;
 
     const ctx = { runId: "orch-2", workflow: "orchestrator", path: "orch/cancel", services: strut.services } as unknown as StepContext;
+    // A run nobody launched by name is not anybody's to stop.
+    await assert.rejects(jobCancel.run({ job: "j-stuck" }, { ...ctx, actor: "mallory" }), /started by someone else/);
     const res = await jobCancel.run({ job: "j-stuck", force: true }, ctx);
     assert.equal(res.ok, true);
     assert.equal(res.runId, runId);

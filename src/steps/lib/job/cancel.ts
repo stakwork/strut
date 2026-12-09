@@ -4,21 +4,20 @@ import { appScoped } from "../../../session-store.js";
 import { requireJobCancel } from "./_shared.js";
 
 /**
- * Stop a running (or waiting) JOB (`job/cancel`): finds the job's live
- * top-level run (or parked waiting run) and cancels it through strut's
- * existing run-control machinery (`controlLiveRun`). Cooperative by default
- * (aborts in-flight model calls and kills shell subprocesses); `force: true`
+ * Stop a running (or waiting) JOB (`job/cancel`): the job's live top-level
+ * run, else its newest turn where it is parked, cancelled as `run/cancel`
+ * cancels a run (`controlLiveRun`). Cooperative by default; `force: true`
  * also abandons a step body that never returns. Refused for the caller's own
- * job, for a sealed workflow, or for a run billed to someone else.
+ * job and for a run another person launched.
  */
 export default defineStep({
   type: "job/cancel",
   effect: "write",
   description:
-    "Stop a JOB that is currently running (or waiting) — when the person asks to cancel it, or when the wrong run was started. " +
+    "Stop a JOB that is currently running (or waiting). " +
     "Cancellation is cooperative: the job stops at its next step boundary (aborting an in-flight model call or shell command) and finalizes as cancelled, along with any child runs it launched. " +
     "Set force: true if a job stays cancelling because a step is stuck and never returns. " +
-    "Refused for your own job, for a job billed to someone else, or when the job has no run in flight.",
+    "Refused for your own job, for a job someone else started, or when the job has no run in flight.",
   input: z.object({
     job: z.string().min(1).describe("The job id, from job/start, job/continue or job/list."),
     force: z
@@ -45,12 +44,7 @@ export default defineStep({
     if (ctx.trial) {
       return { ok: true as const, job, workflow: "job", runId: "", state: "cancelled", held: true as const };
     }
-    const r = await cancel({
-      job,
-      ...(cfg.force ? { force: true } : {}),
-      ...(ctx.actor ? { actor: ctx.actor } : {}),
-      ...(ctx.principal ? { principal: ctx.principal } : {}),
-    });
+    const r = await cancel({ job, ...(cfg.force ? { force: true } : {}), ...(ctx.actor ? { actor: ctx.actor } : {}) });
     if (!r.ok) throw new Error(r.error);
     return r;
   },
