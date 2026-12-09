@@ -270,7 +270,7 @@ export type SignInMethod = PublicVisitors["signIn"][number];
  *  as the tab says them. */
 export const SIGN_IN_METHODS: ReadonlyArray<{ method: SignInMethod; label: string; short: string; note: string }> = [
   { method: "sphinx", label: "The Sphinx app", short: "Sphinx", note: "They sign in with the Sphinx (Peel) app on their phone, and are the same person on every app you share." },
-  { method: "key", label: "Automatically, in their browser", short: "browser", note: "Nothing to do: the browser remembers them. Clearing its data or switching device makes them a new visitor." },
+  { method: "key", label: "Any browser, no invite needed", short: "any browser", note: "Anyone can sign up from a browser. Invite links work either way." },
   { method: "lnurl", label: "Any Lightning wallet", short: "Lightning wallet", note: "They scan a QR code with a Lightning wallet app (LNURL-auth)." },
   { method: "nostr", label: "A Nostr browser extension", short: "Nostr", note: "For people who use Nostr. Not offered with a separate identity per domain." },
   { method: "ticket", label: "Your own website, for developers", short: "your website", note: "Another server of yours vouches for people it already knows (POST /auth/ticket, role visitor)." },

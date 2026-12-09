@@ -326,7 +326,7 @@ describe("createInvites (§5.8)", () => {
     const listed = await invites.list({ base: BASE });
     assert.equal(listed.why, "no_pay_credential");
     assert.deepEqual(listed.invites.map((i) => i.code), [made.code]);
-    // Its short link: the app's single-app link, the invite's token, and the short code (no ticket).
+    // Its short link: the app's single-app link and the short code (no token, no ticket).
     const short = made.shortLink!.split("/").pop()!;
     const r = await invites.resolveShort(short, BASE);
     assert.equal(r.status, "signIn");
@@ -336,23 +336,27 @@ describe("createInvites (§5.8)", () => {
     assert.equal(url.searchParams.get("public"), "1");
     assert.equal(url.searchParams.get("invite_code"), short);
     assert.equal(url.searchParams.get("ticket"), null);
-    const input = new URLSearchParams(url.searchParams.get("input")!);
-    assert.deepEqual(inviteOf(input.get("invite")!), { code: made.code, app: "court", types: ["court-work", "pets"] });
-    assert.equal(input.get("type"), null, "several kinds of work: Tasks opens none of them");
+    assert.equal(url.searchParams.get("input"), null, "no token (its person's sign-in gives the work), and several kinds of work: Tasks opens none of them");
+    // One kind of work: the page opens it.
+    const one = await invites.create({ base: BASE, peel: false, name: "Bo", app: "court", type: "court-work" });
+    const oneUrl = new URL(((await invites.resolveShort(one.shortLink!.split("/").pop()!, BASE)) as { link: string }).link);
+    assert.equal(oneUrl.searchParams.get("input"), "type=court-work");
     // Resolving the short link is not a use (chat previews follow links): claiming with a browser key is.
-    assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "unused");
-    assert.equal((await invites.list({ base: BASE })).invites[0]!.takenBy, undefined, "no person before a browser signs in");
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.status, "unused");
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.takenBy, undefined, "no person before a browser signs in");
     const browser1 = `p256:02${"11".repeat(32)}`;
     const browser2 = `p256:02${"22".repeat(32)}`;
+    assert.equal(await invites.ofPerson(browser1), undefined, "nobody's invite before a browser signs in");
     assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
     assert.deepEqual(named, [[browser1, "Ana"]]);
-    const active = (await invites.list({ base: BASE })).invites[0]!;
+    assert.deepEqual(await invites.ofPerson(browser1), { code: made.code, app: "court", types: ["court-work", "pets"] }, "what its token named, for the work its person gets");
+    const active = (await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!;
     assert.equal(active.status, "active");
     assert.equal(active.takenBy, browser1, "the person it signs in");
     assert.ok(Date.parse(active.firstUsedAt!) > 0);
     // Same browser key can sign in again and keeps firstUsedAt.
     assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
-    assert.equal((await invites.list({ base: BASE })).invites[0]!.firstUsedAt, active.firstUsedAt, "the first use is kept");
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.firstUsedAt, active.firstUsedAt, "the first use is kept");
     // The link is the person's key: a second browser signs in as the same person, and its key signs for them.
     assert.equal(await invites.holdsKey(browser1, browser2), false);
     assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
@@ -362,7 +366,7 @@ describe("createInvites (§5.8)", () => {
     assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, [browser2]);
     assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
     assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, [browser2], "a key is kept once");
-    assert.equal((await invites.list({ base: BASE })).invites[0]!.firstUsedAt, active.firstUsedAt);
+    assert.equal((await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!.firstUsedAt, active.firstUsedAt);
     // At most SIGN_IN_KEYS_MAX other keys: the newest.
     const many = Array.from({ length: SIGN_IN_KEYS_MAX + 1 }, (_, i) => `p256:03${i.toString(16).padStart(64, "0")}`);
     for (const k of many) await invites.claimKey(short, k);
@@ -379,10 +383,11 @@ describe("createInvites (§5.8)", () => {
     assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "revoked" });
     assert.equal(await invites.linkLive(made.code), false);
     assert.deepEqual(await invites.resolveShort(short, BASE), { status: "expired" });
+    assert.equal(await invites.ofPerson(browser1), undefined, "a revoked invite gives no more work");
     assert.equal((await invites.claimKey(short, browser1)).ok, false);
     assert.equal((await invites.claimKey(short, browser2)).ok, false);
     assert.equal(await invites.holdsKey(browser1, browser2), false);
-    const revoked = (await invites.list({ base: BASE })).invites[0]!;
+    const revoked = (await invites.list({ base: BASE })).invites.find((i) => i.code === made.code)!;
     assert.equal(revoked.status, "revoked");
     assert.ok(Date.parse(revoked.revokedAt!) > 0);
     assert.equal(revoked.firstUsedAt, active.firstUsedAt);
@@ -620,13 +625,14 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal(made.expiresAt, undefined);
     assert.match(made.qrSvg as string, /^<svg /);
 
-    // The short link: a 302 to Tasks with the invite token and invite_code (no ticket).
+    // The short link: a 302 to Tasks with invite_code, and no token (no ticket either).
     const short = made.shortLink.split("/").pop()!;
     const res = await req(`/public/i/${short}`);
     assert.equal(res.status, 302);
     const to = new URL(res.headers.get("location")!, "http://strut.test");
     assert.equal(to.searchParams.get("invite_code"), short);
     assert.equal(to.searchParams.get("ticket"), null);
+    assert.equal(to.searchParams.get("input"), null);
 
     // Browser 1 signs in with its P-256 key + inviteCode: bound to the invite, named "Ana", granted both types.
     const browser1 = await makeBrowserKey();
@@ -636,8 +642,11 @@ describe("worker invites on a server (§5.8)", () => {
     assert.match(s1.actor, /^p256:0[23][0-9a-f]{64}$/);
     const named = (await (await req(`/people?actor=${encodeURIComponent(s1.actor)}`, { headers: keyed })).json()) as { people: Record<string, { name?: string }> };
     assert.equal(named.people[s1.actor]?.name, "Ana");
-    const me = await worker.me(s1.actor, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: new URLSearchParams(to.searchParams.get("input")!).get("invite")! });
+    // Her work comes with no token in hand: the invite that signs her in gives it.
+    const me = await worker.me(s1.actor, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP });
     assert.deepEqual(me.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
+    const nobody = await worker.me(`p256:02${"33".repeat(32)}`, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP });
+    assert.deepEqual(nobody.types.filter((t) => t.app === "court").map((t) => t.name), [], "a browser no invite signs in gets none of it");
 
     // The link is Ana's key: browser 2, with a key of its own, signs in as Ana too.
     const browser2 = await makeBrowserKey();
