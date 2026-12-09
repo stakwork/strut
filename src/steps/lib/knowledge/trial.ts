@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { TRIAL_N_MAX } from "../../../trials.js";
 import { requireAdminOrBudgetedJob, requireTrials } from "./_shared.js";
 
 /**
@@ -19,7 +18,7 @@ export default defineStep({
     "Only strut's own admin page or a budgeted job outside a trial may call it.",
   input: z.object({
     claim: z.string().describe("The check, by its claim id."),
-    n: z.number().int().min(1).max(TRIAL_N_MAX).default(4).describe("Samples of each case."),
+    n: z.number().int().min(1).default(4).describe("Samples of each case (capped at 20 for unbudgeted calls; lifted when budgetJob is set)."),
     root: z.string().optional().describe("Optional target Concept root for routing-miss observation during the trial."),
   }),
   output: z.any(),

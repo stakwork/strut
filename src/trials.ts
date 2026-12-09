@@ -35,28 +35,35 @@
  * `sweep` drops the branch they left.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
+import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
 import { renderConceptPage } from "./concept-seed.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial } from "./core.js";
+import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
+import { jobRoot, readJobRecord } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
+import { pathInside } from "./links.js";
 import type { Proposal } from "./proposals.js";
 import type { RunStore } from "./store.js";
 
 const CONCEPT = "Concept";
 const PARENT_OF = "PARENT_OF";
 
-/** The most samples of one case one call starts. */
+/** The most samples of one case one unbudgeted call starts (lifted when `budgetJob` is set). */
 export const TRIAL_N_MAX = 20;
-/** The most cases one claim is tested by. */
+/** The most cases one claim is tested by for unbudgeted calls (lifted when `budgetJob` is set). */
 export const CASES_MAX = 20;
+/** Default byte cap on retained deliverable files copied from a closed trial sample job (`STRUT_TRIAL_ARTIFACTS_MAX_BYTES`). */
+export const DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES = 50 * 1024 * 1024;
 /** Trial runs in flight at once, across every batch. */
 const CONCURRENCY = 4;
 /** Who a claim strut's own page files carry is by. */
@@ -229,8 +236,8 @@ export interface TrialsCapability {
     budgetedJob?: boolean;
   }): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
-   *  node, linked; one taken away is unlinked from this claim alone. */
-  setCases(input: { claim: string; cases: Case[] }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+   *  node, linked; one taken away is unlinked from this claim alone. `budgetJob` lifts `CASES_MAX`. */
+  setCases(input: { claim: string; cases: Case[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
@@ -255,8 +262,8 @@ export interface TrialsCapability {
    *  changes atomically (refusing before any write if any git-sourced Concept
    *  lacks a writable checkout). */
   use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[] } | Fail>;
-  /** A trial run's message and reply; null when the run was no trial. */
-  sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string } | null>;
+  /** A trial run's message, reply, and retained artifact files (if any); null when the run was no trial. */
+  sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string; files?: string[] } | null>;
   /** The claims and cases a seeded Concept's file carries, recorded, so the Concept's checks match its file: a sentence
    *  the file no longer carries is retired, when `speaker` wrote it (never a person's or the dream's); a new one is
    *  written with the checks it names, or the standard check; cases are only added. `speaker` is strut for its own
@@ -288,6 +295,10 @@ export interface TrialsDeps {
   /** A case whose workflow is one of `workflows` IS a job: each sample runs as a job of its own, and
    *  `close` lets the job go once the sample is judged (what it held, its directory, its record). */
   jobs?: { workflows: readonly string[]; close(id: string): Promise<void> };
+  /** Per-run artifacts storage where trial job deliverables are retained before `jobs.close`.
+   *  Defaults to `<dataDir>/artifacts`. */
+  artifacts?: Pick<ArtifactsCapability, "dir" | "list">;
+  env?: Record<string, string | undefined>;
   now?: () => Date;
 }
 
@@ -352,10 +363,169 @@ function pool(n: number) {
   };
 }
 
+/** Byte cap for trial artifact retention (`STRUT_TRIAL_ARTIFACTS_MAX_BYTES`, default 50 MB). */
+export function trialArtifactsMaxBytes(env: Record<string, string | undefined> = bootEnv()): number {
+  const raw = env["STRUT_TRIAL_ARTIFACTS_MAX_BYTES"];
+  if (raw === undefined || raw === "") return DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES;
+}
+
+/** Extract relative deliverable paths (`path`, `render`) from a run's output artifacts list. */
+function declaredArtifactPaths(output: unknown): string[] {
+  const o = output && typeof output === "object" ? (output as Record<string, unknown>) : undefined;
+  const list = Array.isArray(o?.["artifacts"])
+    ? o!["artifacts"]
+    : Array.isArray((o?.["object"] as Record<string, unknown> | undefined)?.["artifacts"])
+      ? (o!["object"] as Record<string, unknown>)["artifacts"]
+      : undefined;
+  if (!Array.isArray(list)) return [];
+  const out: string[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const isWalkthrough = rec["kind"] === "walkthrough";
+    for (const k of ["path", "render"] as const) {
+      const p = rec[k];
+      if (typeof p !== "string") continue;
+      const trimmed = p.trim();
+      if (!trimmed || trimmed.startsWith("/") || /^[a-zA-Z]+:\/\//.test(trimmed)) continue;
+      out.push(trimmed);
+      if (isWalkthrough && k === "path") {
+        const parent = dirname(trimmed);
+        if (parent && parent !== ".") out.push(parent);
+      }
+    }
+  }
+  return out;
+}
+
+async function collectJobFiles(
+  srcRoot: string,
+  realSrcRoot: string,
+  relBase: string,
+  repoDirs: ReadonlySet<string>,
+): Promise<Array<{ rel: string; abs: string; size: number }>> {
+  let safeBase: string;
+  try {
+    safeBase = pathInside(srcRoot, relBase);
+  } catch {
+    return [];
+  }
+  if (safeBase === realSrcRoot) return [];
+  // Reject symlinks directly at the named path too (never copy links or escape srcRoot).
+  const rawAbs = resolve(srcRoot, relBase);
+  const rawStat = await lstat(rawAbs).catch(() => null);
+  if (!rawStat || rawStat.isSymbolicLink()) return [];
+  const st = await lstat(safeBase).catch(() => null);
+  if (!st || st.isSymbolicLink()) return [];
+
+  const relOf = (p: string) => relative(realSrcRoot, p).split(sep).join("/");
+  const out: Array<{ rel: string; abs: string; size: number }> = [];
+  if (st.isFile()) {
+    const rel = relOf(safeBase);
+    const top = rel.split("/")[0] ?? "";
+    if (!rel || top === ".git" || repoDirs.has(top)) return [];
+    out.push({ rel, abs: safeBase, size: st.size });
+    return out;
+  }
+  if (!st.isDirectory()) return [];
+
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (e.name === ".git" || e.isSymbolicLink()) continue;
+      const full = join(dir, e.name);
+      const rel = relOf(full);
+      const top = rel.split("/")[0] ?? "";
+      if (!rel || top === ".git" || repoDirs.has(top)) continue;
+      if (e.isDirectory()) {
+        await walk(full);
+      } else if (e.isFile()) {
+        const fst = await lstat(full).catch(() => null);
+        if (fst && fst.isFile() && !fst.isSymbolicLink()) out.push({ rel, abs: full, size: fst.size });
+      }
+    }
+  };
+  await walk(safeBase);
+  return out;
+}
+
+/**
+ * Copy retained deliverables (`_extracted/`, declared artifact paths, and `output/`)
+ * from a temporary trial sample job directory into the run's standard `artifacts.dir(runId)`
+ * before `jobs.close(job)` deletes the job directory and releases holds (Contract §4).
+ * Enforces `STRUT_TRIAL_ARTIFACTS_MAX_BYTES` (default 50 MB), skips symlinks and git repos.
+ */
+export async function retainTrialArtifacts(
+  dataDir: string,
+  job: string,
+  runId: string,
+  output: unknown,
+  artifacts: Pick<ArtifactsCapability, "dir">,
+  env?: Record<string, string | undefined>,
+): Promise<{ files: number; bytes: number; skipped: number }> {
+  const maxBytes = trialArtifactsMaxBytes(env ?? bootEnv());
+  if (maxBytes <= 0) return { files: 0, bytes: 0, skipped: 0 };
+  const srcRoot = jobRoot(dataDir, job);
+  if (!existsSync(srcRoot)) return { files: 0, bytes: 0, skipped: 0 };
+  let realSrcRoot: string;
+  try {
+    realSrcRoot = await realpath(srcRoot);
+  } catch {
+    return { files: 0, bytes: 0, skipped: 0 };
+  }
+  const rec = await readJobRecord(srcRoot).catch(() => null);
+  const repoDirs = new Set(Object.keys(rec?.repos ?? {}));
+
+  // Priority order: compact `_extracted/` text first, then declared artifact paths, then `output/`.
+  const targets = ["_extracted", ...declaredArtifactPaths(output), "output"];
+  const seen = new Set<string>();
+  const candidates: Array<{ rel: string; abs: string; size: number }> = [];
+  for (const target of targets) {
+    for (const file of await collectJobFiles(srcRoot, realSrcRoot, target, repoDirs)) {
+      if (seen.has(file.rel)) continue;
+      seen.add(file.rel);
+      candidates.push(file);
+    }
+  }
+  if (!candidates.length) return { files: 0, bytes: 0, skipped: 0 };
+
+  let destRoot: string | undefined;
+  let files = 0;
+  let bytes = 0;
+  let skipped = 0;
+  for (const c of candidates) {
+    if (bytes + c.size > maxBytes) {
+      skipped++;
+      continue;
+    }
+    destRoot ??= await artifacts.dir(runId);
+    let dest: string;
+    try {
+      dest = pathInside(destRoot, c.rel);
+    } catch {
+      skipped++;
+      continue;
+    }
+    await mkdir(dirname(dest), { recursive: true });
+    await copyFile(c.abs, dest);
+    files++;
+    bytes += c.size;
+  }
+  if (skipped > 0) {
+    console.warn(`[trials] ${job}/${runId}: skipped ${skipped} deliverable file(s) exceeding STRUT_TRIAL_ARTIFACTS_MAX_BYTES (${maxBytes} bytes)`);
+  }
+  return { files, bytes, skipped };
+}
+
 export function createTrials(deps: TrialsDeps): TrialsCapability {
   const { graph, claims } = deps;
   const reader = claims.reader;
   const testsDir = join(deps.dataDir, "trials", "tests");
+  const artifactsCap: Pick<ArtifactsCapability, "dir" | "list"> = deps.artifacts ?? fileArtifactsCapability(join(deps.dataDir, "artifacts"));
+  const env = () => deps.env ?? bootEnv();
   const limit = pool(CONCURRENCY);
   const batches = new Map<string, Batch>();
   const newId = () => `t${randomBytes(5).toString("hex")}`;
@@ -590,8 +760,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return out;
   };
 
-  const validCases = async (cases: Case[]): Promise<string | null> => {
-    if (cases.length > CASES_MAX) return `a claim keeps at most ${CASES_MAX} cases`;
+  const validCases = async (cases: Case[], budgetJob?: string): Promise<string | null> => {
+    if (!budgetJob && cases.length > CASES_MAX) return `a claim keeps at most ${CASES_MAX} cases`;
     for (const c of cases) {
       if (!(await deps.hasWorkflow(c.workflow))) return `no workflow "${c.workflow}" here: a case is a workflow and one input to it`;
       if (c.params && Object.keys(c.params).length && deps.validateParams) {
@@ -602,7 +772,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return null;
   };
 
-  const nOf = (n: number): number | null => (Number.isInteger(n) && n >= 1 && n <= TRIAL_N_MAX ? n : null);
+  const nOf = (n: number, budgetJob?: string): number | null =>
+    Number.isInteger(n) && n >= 1 && (budgetJob || n <= TRIAL_N_MAX) ? n : null;
 
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
@@ -613,9 +784,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** What the last batch on a page left unjudged, in a line (`ChecksView.problem`). */
   const problems = new Map<string, string>();
 
-  /** One sample: the case run as a trial (a job's case as a job of its own), judged, then its job closed. */
+  /** One sample: the case run as a trial (a job's case as a job of its own), judged,
+   *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
   const sampleRun = async (batch: Batch, s: Sampled) => {
     const job = deps.jobs?.workflows.includes(s.c.workflow) ? `trial-${batch.id}-${randomBytes(4).toString("hex")}` : undefined;
+    let runId: string | undefined;
+    let output: unknown;
     try {
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
@@ -625,12 +799,21 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(job ? { job } : {}),
         ...(budgets.get(batch.id) ? { budgetJob: budgets.get(batch.id)! } : {}),
       });
+      runId = res.runId;
+      output = res.output;
       ran.get(batch.id)?.push({ claims: s.claims, run: res.runId });
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
       await deps.verifier.verifyRun(s.c.workflow, res.runId);
     } catch (err) {
       batch.errors.push(errorText(err));
     } finally {
+      // Retain deliverables into artifacts/<runId>/ BEFORE closing the temporary job
+      // so pods/holds release immediately while regrading and inspection still read them.
+      if (job && runId) {
+        await retainTrialArtifacts(deps.dataDir, job, runId, output, artifactsCap, env()).catch((err) =>
+          console.warn(`[trials] ${batch.id}: retaining deliverables for ${job}/${runId} failed: ${errorText(err)}`),
+        );
+      }
       // A job that will not close (a hold that will not let go) is kept, and the idle sweep tries again.
       if (job) await deps.jobs!.close(job).catch((err) => console.warn(`[trials] ${batch.id}: the sample's job ${job} was not closed: ${errorText(err)}`));
       batch.done++;
@@ -797,14 +980,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
 
-    async setCases({ claim, cases }) {
+    async setCases({ claim, cases, budgetJob }) {
       if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a Concept` };
       const parsed = caseSchema.array().safeParse(cases);
       if (!parsed.success) return { error: "cases is a list of { workflow, input, params? }" };
       const kept = parsed.data.filter(
         (c, i, all) => all.findIndex((x) => testCaseId(x.workflow, x.input, x.params) === testCaseId(c.workflow, c.input, c.params)) === i,
       );
-      const problem = await validCases(kept);
+      const problem = await validCases(kept, budgetJob);
       if (problem) return { error: problem };
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.
       const wanted = new Set(kept.map((c) => testCaseId(c.workflow, c.input, c.params)));
@@ -814,8 +997,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     },
 
     async trial({ claim, n, root, by, budgetJob }) {
-      const each = nOf(n);
-      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
+      const each = nOf(n, budgetJob);
+      if (!each) return { error: budgetJob ? "n is a whole number of at least 1: the samples of each case" : `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
       const concept = await conceptOf(claim);
       if (!concept) return { error: `claim "${claim}" is not about a Concept` };
       const cases = await casesOf(claim);
@@ -831,8 +1014,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     },
 
     async test(input) {
-      const each = nOf(input.n);
-      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
+      const each = nOf(input.n, input.budgetJob);
+      if (!each) return { error: input.budgetJob ? "n is a whole number of at least 1: the samples of each case" : `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
       if (!deps.branches) return { error: "a test needs the Concept branches (a graph): the other wording is read on one" };
 
       // Decide single-Concept vs multi-Concept path.
@@ -1289,7 +1472,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     async sample({ workflow, run }) {
       const s = await deps.store.getRunSummary(workflow, run).catch(() => null);
       if (!s?.trial) return null;
-      return { status: s.status, input: s.input, ...(s.output !== undefined ? { output: s.output } : {}), ...(s.error?.message ? { error: s.error.message } : {}) };
+      const files = await artifactsCap.list(run).catch(() => [] as string[]);
+      return {
+        status: s.status,
+        input: s.input,
+        ...(s.output !== undefined ? { output: s.output } : {}),
+        ...(s.error?.message ? { error: s.error.message } : {}),
+        ...(files.length ? { files } : {}),
+      };
     },
 
     async seed(pages, speaker) {

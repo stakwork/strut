@@ -17,7 +17,11 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext) {
     requireAdminOrBudgetedJob(ctx, "knowledge/cases");
-    const r = await requireTrials(ctx, "knowledge/cases").setCases({ claim: cfg.claim, cases: cfg.cases });
+    const r = await requireTrials(ctx, "knowledge/cases").setCases({
+      claim: cfg.claim,
+      cases: cfg.cases,
+      ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),
+    });
     if (!("ok" in r)) throw new Error(r.error);
     return r;
   },

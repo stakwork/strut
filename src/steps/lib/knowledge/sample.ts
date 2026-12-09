@@ -6,7 +6,7 @@ export default defineStep({
   type: "knowledge/sample",
   effect: "read",
   description:
-    "One sample of a check, opened: the run's input (the case: the message) and its output (the reply), { status, input, output?, error? }. Only a TRIAL's run is read this way, never a person's own. " +
+    "One sample of a check, opened: the run's input (the case: the message), its output (the reply), and retained artifact file paths when present, { status, input, output?, error?, files? }. Only a TRIAL's run is read this way, never a person's own. " +
     "A string when the run was no trial. Only strut's own admin page or a budgeted job outside a trial may call it.",
   input: z.object({
     workflow: z.string().describe("The workflow the sample ran, as knowledge/checks gives it."),

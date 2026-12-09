@@ -86,7 +86,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     // seeds them at open.
     await seedStrutDomain(backend);
     backend.schemas.invalidate();
-    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY"]) savedEnv[k] = process.env[k];
+    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_VERIFY_CONCURRENCY"]) savedEnv[k] = process.env[k];
   });
   after(async () => {
     for (const [k, v] of Object.entries(savedEnv)) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -104,6 +104,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     await tb.clear(backend);
     delete process.env["STRUT_VERIFY_BUDGET_USD"];
     delete process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"];
+    delete process.env["STRUT_VERIFY_CONCURRENCY"];
     judged = 0;
     ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
     store = new MemoryRunStore();
@@ -330,6 +331,9 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
       { type: "exec", name: "manual-only", config: { cmd: "true" }, policy: "manual" },
     ]);
     process.env["STRUT_VERIFY_BUDGET_USD"] = "0.5";
+    // Test deterministic check-by-check budget cutoff sequentially (at default concurrency 6,
+    // all 3 checks enter the first wave before any reports its cost).
+    process.env["STRUT_VERIFY_CONCURRENCY"] = "1";
     const run = await strut.run("clipper", { start: 5, len: 19 });
     const auto = await verifier.verifyRun("clipper", run.runId); // what the detached trigger calls
     const byCheck = Object.fromEntries(auto.checks.map((k) => [c.checks.indexOf(k.checkId), k.lastVerify]));

@@ -93,7 +93,7 @@ import type { EdgeInput } from "./graph/edge-writer.js";
 import { buildJobSubject, type JobCheckSubject } from "./job-subject.js";
 import type { AppCheckSubject } from "./journeys/claims.js";
 import { journeyOfCheck } from "./claims-authoring.js";
-import { jobRoot, type JobsCapability } from "./jobs.js";
+import { budgetSpentMessage, jobRoot, type JobsCapability } from "./jobs.js";
 import { buildLedger, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
@@ -400,13 +400,15 @@ export function mapCheckResult(stepType: string, result: Pick<RunStepResult, "st
 }
 
 /** Cost a check run reported: `agent` / `llm`-style steps put `cost` in their
- *  OUTPUT (`RunEvent` has no cost field). Containers and tool calls are
- *  skipped — a subflow's output is its last step's, which would double count. */
+ *  OUTPUT, and custom steps using `withUsage` emit `cost` on `step.end`.
+ *  Containers and tool calls are skipped — a subflow's output is its last
+ *  step's, which would double count. */
 export function reportedCost(events: readonly RunEvent[]): number {
   let total = 0;
   for (const e of events) {
     if (e.type !== "step.end" || isToolEvent(e) || CONTAINER_STEPS.has(e.stepType ?? "")) continue;
-    const cost = (e.output as { cost?: unknown } | null | undefined)?.cost;
+    const outputCost = (e.output as { cost?: unknown } | null | undefined)?.cost;
+    const cost = typeof outputCost === "number" && Number.isFinite(outputCost) && outputCost > 0 ? outputCost : e.cost;
     if (typeof cost === "number" && Number.isFinite(cost) && cost > 0) total += cost;
   }
   return total;
@@ -589,10 +591,11 @@ export interface AddEvidenceInput {
 }
 
 export interface VerifierDeps extends ClaimsReaderDeps {
-  /** The job index the reader needs, and `notify`: evidence written about a
-   *  job, and a job's pass ending, reach the job's host as they happen
-   *  (plans/live-artifacts.md §3). */
-  jobs?: Pick<JobsCapability, "get" | "runs" | "notify">;
+  /** The job index the reader needs, `budget` (when a job's own `budgetUsd`
+   *  governs spend instead of the static fallback caps), and `notify`:
+   *  evidence written about a job, and a job's pass ending, reach the job's
+   *  host as they happen (plans/live-artifacts.md §3). */
+  jobs?: Pick<JobsCapability, "get" | "runs" | "notify" | "budget">;
   graph: GraphBackend;
   store: RunStore;
   workspace: WorkspaceStore;
@@ -614,6 +617,8 @@ export interface VerifierDeps extends ClaimsReaderDeps {
 
 const DEFAULT_BUDGET_USD = 10;
 const DEFAULT_BUDGET_USD_PER_DAY = 100;
+export const DEFAULT_VERIFY_CONCURRENCY = 6;
+const MAX_VERIFY_CONCURRENCY = 32;
 const AI_STAMP = "ai";
 const PAID_STEP_TYPES = ["agent", "llm", "image"];
 
@@ -621,6 +626,28 @@ const money = (raw: string | undefined, fallback: number) => {
   const n = raw === undefined || raw === "" ? NaN : Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
+
+/** Bounded concurrency for parallel check execution (`STRUT_VERIFY_CONCURRENCY`:
+ *  integer 1..32, default 6; positive integers > 32 clamp to 32). */
+export function verifyConcurrency(raw: string | undefined): number {
+  const n = raw === undefined || raw === "" ? NaN : Number(raw);
+  return Number.isInteger(n) && n >= 1 ? Math.min(MAX_VERIFY_CONCURRENCY, n) : DEFAULT_VERIFY_CONCURRENCY;
+}
+
+/** `Promise.all(items.map(fn))` with at most `limit` in flight, preserving item order. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  const cap = Math.max(1, Math.min(limit, items.length));
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: cap }, worker));
+  return out;
+}
 const sameSubject = (a: SubjectRef, b: SubjectRef) => a.kind === b.kind && subjectName(a) === subjectName(b);
 const subjectKey = (s: SubjectRef) => `${s.kind}:${subjectName(s)}`;
 
@@ -710,7 +737,8 @@ export function createVerifier(deps: VerifierDeps) {
     return stepHashes[type] ? `${type}@${stepHashes[type]}` : type;
   }
 
-  /** One pass's shared state. */
+  /** One pass's shared state. Lazy reads cache their in-flight Promise so
+   *  concurrent checks share one lookup without duplicate writes or races. */
   function newPass(key: string, runId: string, explicit: boolean) {
     return {
       key,
@@ -721,18 +749,22 @@ export function createVerifier(deps: VerifierDeps) {
        *  explicit verify says "this run", never "the job"). */
       explicitJob: false,
       result: { key, runId, subjects: [], checks: [], evidence: 0, slots: 0, costUsd: 0 } as VerifyResult,
-      claims: new Map<string, ClaimRow[]>(),
-      checks: new Map<string, CheckRow[]>(),
-      evidence: new Map<string, EvidenceRow[]>(),
-      spentToday: new Map<string, number>(),
-      runRef: undefined as string | null | undefined,
+      claims: new Map<string, Promise<ClaimRow[]>>(),
+      checks: new Map<string, Promise<CheckRow[]>>(),
+      evidence: new Map<string, Promise<EvidenceRow[]>>(),
+      /** Historical UTC-day spend per subject, single-flighted before any
+       *  `keepPaidRun` in this pass writes to disk. */
+      spentTodayBase: new Map<string, Promise<number>>(),
+      /** Spend incurred by THIS pass per subject (synchronous increments). */
+      spentTodayDelta: new Map<string, number>(),
+      runRefPromise: undefined as Promise<string | null> | undefined,
       /** `null` once looked up and absent. */
-      artifactsDir: undefined as string | null | undefined,
+      artifactsDirPromise: undefined as Promise<string | null> | undefined,
       /** A job check's input, built once per pass; `null` = not on file. */
-      jobInput: new Map<string, JobCheckSubject | null>(),
-      activeTurn: new Map<string, string | null>(),
-      activeStepHashes: undefined as Record<string, string> | undefined,
-      registry: undefined as StepRegistry | undefined,
+      jobInput: new Map<string, Promise<JobCheckSubject | null>>(),
+      activeTurn: new Map<string, Promise<string | null>>(),
+      activeStepHashesPromise: undefined as Promise<Record<string, string>> | undefined,
+      registryPromise: undefined as Promise<StepRegistry> | undefined,
       // The source run's principal: its checks are billed to the same person
       // (plans/mothership-cost-control.md §2).
       principal: undefined as string | undefined,
@@ -740,6 +772,9 @@ export function createVerifier(deps: VerifierDeps) {
        *  `budgetJob`, else its `job`): its checks spend it too, so a trial's
        *  judging counts against the experiment that asked for it. */
       budgetJob: undefined as string | undefined,
+      /** True when `budgetJob` was explicitly set on the launch/options (not
+       *  inferred from a plain unbudgeted `job`). */
+      explicitBudgetJob: false,
       /** The bag checks run with, when not the deployment's: a pass over a
        *  work adds the work (`ctx.services.work`, src/work.ts). */
       services: undefined as unknown,
@@ -748,8 +783,8 @@ export function createVerifier(deps: VerifierDeps) {
       job: undefined as string | undefined,
       /** Where a Concept is read on the run's branch: its page's ref_id and
        *  when the branch was made (`reader.scopeOf`), by name. */
-      pages: new Map<string, string | null>(),
-      scope: undefined as { branch?: string; since?: number } | undefined,
+      pages: new Map<string, Promise<string | null>>(),
+      scopePromise: undefined as Promise<{ branch?: string; since?: number }> | undefined,
       /** The work's root is a TRIAL (`RunTrial`, src/trials.ts): every claim
        *  its case tests judges it whatever its checks' policy, and every
        *  evidence the work is the source of says so. */
@@ -762,13 +797,18 @@ export function createVerifier(deps: VerifierDeps) {
   };
   type Pass = ReturnType<typeof newPass>;
 
+  const registryOf = (pass: Pass): Promise<StepRegistry> => (pass.registryPromise ??= deps.getRegistry());
+  const activeStepHashesOf = (pass: Pass): Promise<Record<string, string>> =>
+    (pass.activeStepHashesPromise ??= workspace.getActiveStepHashes().catch(() => ({})));
+
   /** Where the run's artifacts are — a step check's `cwd` of choice. */
   async function artifactsDirOf(pass: Pass): Promise<{ artifactsDir?: string }> {
-    if (pass.artifactsDir === undefined) {
+    if (!pass.artifactsDirPromise) {
       const artifacts = (deps.services() as { artifacts?: { dir(runId: string): Promise<string> } } | undefined)?.artifacts;
-      pass.artifactsDir = artifacts ? ((await artifacts.dir(pass.runId).catch(() => undefined)) ?? null) : null;
+      pass.artifactsDirPromise = artifacts ? artifacts.dir(pass.runId).catch(() => null) : Promise.resolve(null);
     }
-    return pass.artifactsDir ? { artifactsDir: pass.artifactsDir } : {};
+    const dir = await pass.artifactsDirPromise;
+    return dir ? { artifactsDir: dir } : {};
   }
 
   /** A job check's input (plans/job-claims.md §3): the job's STATE from the
@@ -776,17 +816,25 @@ export function createVerifier(deps: VerifierDeps) {
    *  urls, the turn's output — about the turn the pass verifies. Null when
    *  the job is not on file (or there is no index). */
   async function jobInputOf(pass: Pass, job: string, output: unknown): Promise<JobCheckSubject | null> {
-    if (!pass.jobInput.has(job)) {
-      const view = await deps.jobs?.get?.(job, { threads: false });
-      pass.jobInput.set(job, view ? buildJobSubject(view, { runId: pass.runId, dir: jobRoot(dataDir(), job), ...(output !== undefined ? { output } : {}) }) : null);
+    let p = pass.jobInput.get(job);
+    if (!p) {
+      p = (async () => {
+        const view = await deps.jobs?.get?.(job, { threads: false });
+        return view ? buildJobSubject(view, { runId: pass.runId, dir: jobRoot(dataDir(), job), ...(output !== undefined ? { output } : {}) }) : null;
+      })();
+      pass.jobInput.set(job, p);
     }
-    return pass.jobInput.get(job)!;
+    return p;
   }
 
   /** The job's active turn — once per pass. */
   async function activeTurn(pass: Pass, job: string): Promise<string | null> {
-    if (!pass.activeTurn.has(job)) pass.activeTurn.set(job, await reader.activeVersion({ kind: "job", id: job }));
-    return pass.activeTurn.get(job)!;
+    let p = pass.activeTurn.get(job);
+    if (!p) {
+      p = reader.activeVersion({ kind: "job", id: job });
+      pass.activeTurn.set(job, p);
+    }
+    return p;
   }
 
   /** `HAS_SOURCE.context` for a subject: a step's path (and cassette); a
@@ -815,8 +863,12 @@ export function createVerifier(deps: VerifierDeps) {
    *  name: main's own, or the branch's of that name. Once per pass. */
   const pageOf = async (pass: Pass, name: string, branch: string | undefined): Promise<string | null> => {
     const k = `${branch ?? ""}|${name}`;
-    if (!pass.pages.has(k)) pass.pages.set(k, branch ? await reader.pageOn(name, branch) : await reader.subjectRefId({ kind: "concept", name }));
-    return pass.pages.get(k)!;
+    let p = pass.pages.get(k);
+    if (!p) {
+      p = branch ? reader.pageOn(name, branch) : reader.subjectRefId({ kind: "concept", name });
+      pass.pages.set(k, p);
+    }
+    return p;
   };
 
   /** Is the Concept a run opened the page a claim is about, where the run
@@ -827,14 +879,22 @@ export function createVerifier(deps: VerifierDeps) {
   const ours = async (pass: Pass, o: ObservedSubject, branch: string | undefined): Promise<boolean> =>
     o.subject.kind !== "concept" || (!!o.ref && o.ref === (await pageOf(pass, subjectName(o.subject), branch)));
 
-  const claimsOf = async (pass: Pass, s: SubjectRef) => {
+  const claimsOf = (pass: Pass, s: SubjectRef): Promise<ClaimRow[]> => {
     const k = subjectKey(s);
-    if (!pass.claims.has(k)) pass.claims.set(k, await reader.claimsFor(s, { includeSealed: true }));
-    return pass.claims.get(k)!;
+    let p = pass.claims.get(k);
+    if (!p) {
+      p = reader.claimsFor(s, { includeSealed: true });
+      pass.claims.set(k, p);
+    }
+    return p;
   };
-  const checksOf = async (pass: Pass, claimId: string) => {
-    if (!pass.checks.has(claimId)) pass.checks.set(claimId, await reader.checksFor(claimId, { includeSealed: true }));
-    return pass.checks.get(claimId)!;
+  const checksOf = (pass: Pass, claimId: string): Promise<CheckRow[]> => {
+    let p = pass.checks.get(claimId);
+    if (!p) {
+      p = reader.checksFor(claimId, { includeSealed: true });
+      pass.checks.set(claimId, p);
+    }
+    return p;
   };
   /** What a pass reads of a claim's evidence about a subject: every open
    *  slot and each check's newest measurement (`statusEvidence`), never the
@@ -842,41 +902,56 @@ export function createVerifier(deps: VerifierDeps) {
    *  branch's on it since it was made — so `on_change` asks about THIS
    *  side's page, and a branch copy at main's version is still measured.
    *  Once per pass, and again after a write (`wrote`). */
-  const evidenceOf = async (pass: Pass, claimId: string, s: SubjectRef) => {
+  const evidenceOf = (pass: Pass, claimId: string, s: SubjectRef): Promise<EvidenceRow[]> => {
     const k = `${claimId}|${subjectKey(s)}`;
-    if (!pass.evidence.has(k)) {
-      const checks = (await checksOf(pass, claimId)).map((c) => c.id);
-      const side = s.kind === "concept" ? (pass.scope ??= await reader.scopeOf(pass.result.branch)) : undefined;
-      pass.evidence.set(k, await reader.statusEvidence(claimId, s, { checks, activeVersion: null, ...(side ? { side } : {}), includeSealed: true }));
+    let p = pass.evidence.get(k);
+    if (!p) {
+      p = (async () => {
+        const checks = (await checksOf(pass, claimId)).map((c) => c.id);
+        const side = s.kind === "concept" ? await (pass.scopePromise ??= reader.scopeOf(pass.result.branch)) : undefined;
+        return reader.statusEvidence(claimId, s, { checks, activeVersion: null, ...(side ? { side } : {}), includeSealed: true });
+      })();
+      pass.evidence.set(k, p);
     }
-    return pass.evidence.get(k)!;
+    return p;
   };
   const wrote = (pass: Pass, claimId: string, s: SubjectRef) => pass.evidence.delete(`${claimId}|${subjectKey(s)}`);
 
-  /** A subject's verify spend so far today (UTC): what the tallies of the
-   *  checks on its claims say it spent today. A pass is not a request: a
-   *  check with no tally yet is recounted here, once. */
-  async function spentToday(pass: Pass, s: SubjectRef): Promise<number> {
+  /** Historical UTC-day verify spend for `s`, single-flighted once per subject
+   *  per pass BEFORE any `keepPaidRun` in this pass writes to disk. */
+  function spentTodayBase(pass: Pass, s: SubjectRef): Promise<number> {
     const k = subjectKey(s);
-    if (pass.spentToday.has(k)) return pass.spentToday.get(k)!;
-    const today = utcDay(Date.now());
-    let total = 0;
-    for (const claim of await claimsOf(pass, s)) {
-      for (const check of await reader.checksFor(claim.id, { includeRetired: true, includeSealed: true })) {
-        if (check.step_type) total += spentOn((await withSpend(check.id, () => tallyOf(check.id)))[k], today);
-      }
+    let p = pass.spentTodayBase.get(k);
+    if (!p) {
+      p = (async () => {
+        const today = utcDay(Date.now());
+        let total = 0;
+        for (const claim of await claimsOf(pass, s)) {
+          for (const check of await reader.checksFor(claim.id, { includeRetired: true, includeSealed: true })) {
+            if (check.step_type) total += spentOn((await withSpend(check.id, () => tallyOf(check.id)))[k], today);
+          }
+        }
+        return total;
+      })();
+      pass.spentTodayBase.set(k, p);
     }
-    pass.spentToday.set(k, total);
-    return total;
+    return p;
+  }
+
+  /** A subject's verify spend so far today (UTC): its pre-pass tally baseline
+   *  plus every dollar spent by checks in this pass. Race-free under parallel
+   *  check execution. */
+  async function spentToday(pass: Pass, s: SubjectRef): Promise<number> {
+    return (await spentTodayBase(pass, s)) + (pass.spentTodayDelta.get(subjectKey(s)) ?? 0);
   }
 
   /** The `StrutRun` evidence points at. A workflow run is projected when it
    *  ends (createStrut), so this finds its node; a kept STEP run is
    *  projected here, on first need — one that produced no evidence never
-   *  reaches the graph. */
+   *  reaches the graph. Single-flighted across concurrent checks. */
   async function runRefOf(pass: Pass): Promise<string | null> {
-    if (pass.runRef === undefined) pass.runRef = await runRef(graph, store, pass.key, pass.runId);
-    return pass.runRef;
+    pass.runRefPromise ??= runRef(graph, store, pass.key, pass.runId);
+    return pass.runRefPromise;
   }
 
   async function writeEvidence(input: {
@@ -950,27 +1025,39 @@ export function createVerifier(deps: VerifierDeps) {
     } catch {
       return { skipped: "cannot-launch", reason: "step_config is not JSON" };
     }
-    pass.registry ??= await deps.getRegistry();
+    const registry = await registryOf(pass);
     const type = check.step_type!;
-    if (!pass.registry[type]) return { skipped: "cannot-launch", reason: `step type "${type}" is not in the registry` };
+    if (!registry[type]) return { skipped: "cannot-launch", reason: `step type "${type}" is not in the registry` };
 
     const closure = await flowClosure({ steps: [{ id: "check", type, config }] }, workspace);
     if (check.publisher === AI_STAMP) {
       if (!closure.resolvable) return { skipped: "denied", reason: "the check's closure cannot be resolved" };
-      const grader = sealedInClosure(closure, pass.registry, sealedStepPatterns(env()));
+      const grader = sealedInClosure(closure, registry, sealedStepPatterns(env()));
       if (grader) return { skipped: "denied", reason: `reaches a sealed ${grader}` };
     }
     const paidInClosure = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
-    if (paidInClosure) {
+    let deferToJobBudget = false;
+    if (pass.budgetJob) {
+      const jobBudget = await deps.jobs?.budget?.(pass.budgetJob).catch(() => undefined);
+      if (jobBudget) {
+        if (paidInClosure && jobBudget.leftUsd <= 0) {
+          return { skipped: "budget", reason: budgetSpentMessage(pass.budgetJob, jobBudget) };
+        }
+        deferToJobBudget = true;
+      } else if (!deps.jobs?.budget || pass.explicitBudgetJob) {
+        deferToJobBudget = true;
+      }
+    }
+    if (paidInClosure && !deferToJobBudget) {
       const perRun = money(env()["STRUT_VERIFY_BUDGET_USD"], DEFAULT_BUDGET_USD);
       const perDay = money(env()["STRUT_VERIFY_BUDGET_USD_PER_DAY"], DEFAULT_BUDGET_USD_PER_DAY);
       if (pass.result.costUsd >= perRun) return { skipped: "budget", reason: `this run's verify budget ($${perRun}) is spent` };
       if ((await spentToday(pass, subject)) >= perDay) return { skipped: "budget", reason: `today's verify budget for this subject ($${perDay}) is spent` };
     }
 
-    pass.activeStepHashes ??= await workspace.getActiveStepHashes().catch(() => ({}));
-    const checkVersion = await resolveCheckVersion(check, config, pass.activeStepHashes);
-    const run = await runSingleStep(type, pass.registry, pass.services ?? deps.services(), {
+    const activeStepHashes = await activeStepHashesOf(pass);
+    const checkVersion = await resolveCheckVersion(check, config, activeStepHashes);
+    const run = await runSingleStep(type, registry, pass.services ?? deps.services(), {
       // A failed assertion is a result, not a crash: let `exec` return its exit code.
       config: type === "exec" && config["allowFailure"] === undefined ? { ...config, allowFailure: true } : config,
       input,
@@ -984,7 +1071,7 @@ export function createVerifier(deps: VerifierDeps) {
       // there is one: a journey's walkthrough is that job's file.
       ...(subject.kind === "job" ? { job: subject.id } : subject.kind === "app" && pass.job ? { job: pass.job } : {}),
       ...(pass.budgetJob ? { budgetJob: pass.budgetJob } : {}),
-      ...(pass.activeStepHashes[type] ? { stepHashes: { [type]: pass.activeStepHashes[type]! } } : {}),
+      ...(activeStepHashes[type] ? { stepHashes: { [type]: activeStepHashes[type]! } } : {}),
       ...(pass.principal ? { principal: pass.principal } : {}),
     });
     const mapped = mapCheckResult(type, run);
@@ -995,15 +1082,22 @@ export function createVerifier(deps: VerifierDeps) {
     // app's: a journey's walkthrough is in its job's files, or its own.
     const leftFiles = (subject.kind === "job" || subject.kind === "app") && mapped.kind === "evidence" && typeof mapped.locator?.path === "string";
     let checkRun: string | undefined;
-    if (cost > 0) await keepPaidRun(check.id, subjectKey(subject), run, cost);
-    else if (leftFiles) await persistRunUnder(store, checkRunKey(check.id), run);
-    if (cost > 0 || leftFiles) checkRun = run.runId;
     if (cost > 0) {
+      const k = subjectKey(subject);
+      // Capture pre-pass historical spend BEFORE writing this run's spend to
+      // disk so concurrent checks never double-count or lose an increment.
+      if (!deferToJobBudget) {
+        await spentTodayBase(pass, subject);
+        pass.spentTodayDelta.set(k, (pass.spentTodayDelta.get(k) ?? 0) + cost);
+      }
       // On record exactly like any agent step — and counted against the caps,
       // which is how a presumed-free check that turns out to cost money is caught.
       pass.result.costUsd += cost;
-      pass.spentToday.set(subjectKey(subject), (pass.spentToday.get(subjectKey(subject)) ?? 0) + cost);
+      await keepPaidRun(check.id, k, run, cost);
+    } else if (leftFiles) {
+      await persistRunUnder(store, checkRunKey(check.id), run);
     }
+    if (cost > 0 || leftFiles) checkRun = run.runId;
     const model = typeof config["model"] === "string" && !config["model"].includes("{{") ? (config["model"] as string) : undefined;
     return {
       mapped,
@@ -1069,7 +1163,7 @@ export function createVerifier(deps: VerifierDeps) {
         return {};
       }
     })();
-    pass.activeStepHashes ??= await workspace.getActiveStepHashes().catch(() => ({}));
+    const activeStepHashes = await activeStepHashesOf(pass);
     // A trial is judged by every claim its case tests, every sample (src/trials.ts).
     const replayed = (pass.trial?.claims ?? []).includes(claim.id);
     const forced = o.subject.kind === "concept" && replayed;
@@ -1077,7 +1171,7 @@ export function createVerifier(deps: VerifierDeps) {
       check,
       evidence: seen.filter((e) => e.evidence_status === "collected"),
       version: o.version,
-      checkVersion: isExternalCheck(check) ? "external" : await resolveCheckVersion(check, config, pass.activeStepHashes),
+      checkVersion: isExternalCheck(check) ? "external" : await resolveCheckVersion(check, config, activeStepHashes),
       runId: pass.runId,
       path,
       explicit,
@@ -1140,28 +1234,45 @@ export function createVerifier(deps: VerifierDeps) {
         if (!input) skip = { skipped: "cannot-launch", reason: "the job could not be read from the index" };
       }
     } else if (o.subject.kind === "concept") {
-      // The run's files: its job's directory when it had one, as job/dir
-      // hands a job's agent; else its artifacts.
+      // The run's files: its job's directory while it still exists, as job/dir
+      // hands a job's agent; else its retained artifacts (e.g. after a trial
+      // job closed and copied its deliverables into `artifacts/<runId>/`).
       const files = await artifactsDirOf(pass);
-      const dir = o.check.job ? jobRoot(dataDir(), o.check.job) : files.artifactsDir;
+      const jobDir = o.check.job ? jobRoot(dataDir(), o.check.job) : undefined;
+      const dir = jobDir && existsSync(jobDir) ? jobDir : files.artifactsDir;
       input = { ...o.check, ...files, ...(dir ? { dir } : {}) };
     } else {
       input = { ...o.check, ...(await artifactsDirOf(pass)) };
     }
 
+    const items: Array<{ claim: ClaimRow; check: CheckRow }> = [];
     for (const claim of claims) {
       for (const check of await checksOf(pass, claim.id)) {
         if ((check.run_when ?? "run") !== "run") continue;
-        let lastVerify: LastVerify;
-        try {
-          lastVerify = skip ?? (await verifyOne(pass, o, claim, check, input!));
-        } catch (err) {
-          // One broken check must not cost the others their evidence.
-          lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
-        }
-        pass.result.checks.push({ subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
+        items.push({ claim, check });
       }
     }
+    if (!items.length) return;
+
+    if (skip) {
+      for (const { claim, check } of items) {
+        pass.result.checks.push({ subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify: skip, ...(claim.sealed ? { sealed: true as const } : {}) });
+      }
+      return;
+    }
+
+    const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
+    const outcomes = await mapLimit(items, concurrency, async ({ claim, check }) => {
+      let lastVerify: LastVerify;
+      try {
+        lastVerify = await verifyOne(pass, o, claim, check, input!);
+      } catch (err) {
+        // One broken check must not cost the others their evidence.
+        lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
+      }
+      return { subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) };
+    });
+    pass.result.checks.push(...outcomes);
   }
 
   /** The runs a pass reads. One someone asked for reads the store, which
@@ -1185,6 +1296,7 @@ export function createVerifier(deps: VerifierDeps) {
     if (launch.origin === "verify" || key.startsWith("check:")) return { ...pass.result, skipped: "verify-origin" };
     pass.principal = launch.principal;
     pass.budgetJob = launch.budgetJob ?? launch.job;
+    pass.explicitBudgetJob = Boolean(launch.budgetJob);
     setBranch(pass, launch.branch);
     if (!events.some((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled")) return { ...pass.result, skipped: "unfinished" };
 
@@ -1235,12 +1347,12 @@ export function createVerifier(deps: VerifierDeps) {
     return promise;
   }
 
-  /** Where a run's files are: its job's directory, else its own artifacts
-   *  when it left any. */
+  /** Where a run's files are: its job's directory while it still exists, else
+   *  its own retained artifacts when it left any (e.g. after a trial job closed). */
   async function filesDirOf(runId: string, job: string | undefined): Promise<string | undefined> {
     if (job) {
       const dir = jobRoot(dataDir(), job);
-      return existsSync(dir) ? dir : undefined;
+      if (existsSync(dir)) return dir;
     }
     const artifacts = (deps.services() as { artifacts?: ArtifactsCapability } | undefined)?.artifacts;
     if (!artifacts) return undefined;
@@ -1286,6 +1398,7 @@ export function createVerifier(deps: VerifierDeps) {
       if (m.runId === root.runId) {
         pass.principal = start.principal;
         pass.budgetJob = start.budgetJob ?? start.job;
+        pass.explicitBudgetJob = Boolean(start.budgetJob);
         // The work is on its root's branch: every run it starts is (ruling 10).
         setBranch(pass, start.branch);
         if (start.trial) pass.trial = start.trial;
@@ -1420,6 +1533,7 @@ export function createVerifier(deps: VerifierDeps) {
       const launch = events.find((e) => e.type === "run.start");
       pass.principal = launch?.principal;
       pass.budgetJob = launch?.budgetJob ?? launch?.job ?? job;
+      pass.explicitBudgetJob = Boolean(launch?.budgetJob);
       setBranch(pass, launch?.branch);
       const output = (await store.getRunSummary(key, turn))?.output ?? [...events].reverse().find((e) => e.type === "run.end")?.output;
       const path = jobSubjectPath(job);
@@ -1601,29 +1715,28 @@ export function createVerifier(deps: VerifierDeps) {
   /** The `StrutRun` node a `verifyNode` pass sources its Evidence to: projects
    *  the enclosing workflow run if it is in the run store, otherwise records a
    *  minimal `StrutRun` node for this verify pass (`POST /nodes/.../verify` or
-   *  standalone step run) so `HAS_SOURCE -> StrutRun` always matches `recordNodePlay`. */
+   *  standalone step run) so `HAS_SOURCE -> StrutRun` always matches `recordNodePlay`.
+   *  Single-flighted across concurrent checks in `nodePass`. */
   async function ensureNodeVerifyRunRef(pass: Pass): Promise<string | null> {
-    if (pass.runRef !== undefined) return pass.runRef;
-    const projected = await runRef(graph, store, pass.key, pass.runId).catch(() => null);
-    if (projected) {
-      pass.runRef = projected;
-      return projected;
-    }
-    const written = await graph.nodes.write(
-      {
-        type: "StrutRun",
-        data: {
-          run_id: pass.runId,
-          workflow_name: pass.key,
-          run_status: "success",
-          started_at: new Date().toISOString(),
-          ...(pass.job ? { job: pass.job } : {}),
+    pass.runRefPromise ??= (async () => {
+      const projected = await runRef(graph, store, pass.key, pass.runId).catch(() => null);
+      if (projected) return projected;
+      const written = await graph.nodes.write(
+        {
+          type: "StrutRun",
+          data: {
+            run_id: pass.runId,
+            workflow_name: pass.key,
+            run_status: "success",
+            started_at: new Date().toISOString(),
+            ...(pass.job ? { job: pass.job } : {}),
+          },
         },
-      },
-      "create",
-    );
-    pass.runRef = written.ref_id;
-    return written.ref_id;
+        "create",
+      );
+      return written.ref_id;
+    })();
+    return pass.runRefPromise;
   }
 
   async function nodePass(node: string, opts: NodeVerifyOptions): Promise<NodeVerifyResult> {
@@ -1637,6 +1750,7 @@ export function createVerifier(deps: VerifierDeps) {
     const pass = newPass(key, runId, explicit);
     pass.job = opts.job;
     pass.budgetJob = opts.budgetJob ?? opts.job;
+    pass.explicitBudgetJob = Boolean(opts.budgetJob);
     pass.principal = opts.principal;
 
     const done = async (skipped?: VerifyResult["skipped"], reason?: string): Promise<NodeVerifyResult> => ({
@@ -1655,82 +1769,90 @@ export function createVerifier(deps: VerifierDeps) {
     const checkInput: NodeCheckSubject = { ...opts.input, node, version: opts.version, runId };
     const basePath = `node:${node}`;
 
+    const items: Array<{ claim: ClaimRow; check: CheckRow }> = [];
     for (const claim of claims) {
       for (const check of await checksOf(pass, claim.id)) {
         if ((check.run_when ?? "run") !== "run") continue;
-        if (!pass.result.subjects.length) pass.result.subjects.push(subject);
-        let lastVerify: LastVerify;
-        let path = basePath;
-        try {
-          if (isExternalCheck(check)) {
-            lastVerify = { skipped: "cannot-launch", reason: "external checks are answered by a person or recorded by a play" };
+        items.push({ claim, check });
+      }
+    }
+    if (!items.length) return done();
+    if (!pass.result.subjects.length) pass.result.subjects.push(subject);
+
+    const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
+    const outcomes = await mapLimit(items, concurrency, async ({ claim, check }) => {
+      let lastVerify: LastVerify;
+      let path = basePath;
+      try {
+        if (isExternalCheck(check)) {
+          lastVerify = { skipped: "cannot-launch", reason: "external checks are answered by a person or recorded by a play" };
+        } else {
+          const seen = (await evidenceOf(pass, claim.id, subject)).filter((e) => e.check_id === check.id);
+          let config: Record<string, unknown> = {};
+          try {
+            config = check.step_config ? (JSON.parse(check.step_config) as Record<string, unknown>) : {};
+          } catch {
+            config = {};
+          }
+          const activeStepHashes = await activeStepHashesOf(pass);
+          const checkVersion = await resolveCheckVersion(check, config, activeStepHashes);
+          const count = await reader.evidenceCount(claim.id, subject, { check: check.id, version: opts.version, includeSealed: true });
+          path = `${basePath}#${count}`;
+          const fires = policyFires({
+            check,
+            evidence: seen.filter((e) => e.evidence_status === "collected"),
+            version: opts.version,
+            checkVersion,
+            runId,
+            path,
+            explicit,
+            now: Date.now(),
+          });
+          if (!fires) {
+            lastVerify = { skipped: "policy" };
           } else {
-            const seen = (await evidenceOf(pass, claim.id, subject)).filter((e) => e.check_id === check.id);
-            let config: Record<string, unknown> = {};
-            try {
-              config = check.step_config ? (JSON.parse(check.step_config) as Record<string, unknown>) : {};
-            } catch {
-              config = {};
-            }
-            pass.activeStepHashes ??= await workspace.getActiveStepHashes().catch(() => ({}));
-            const checkVersion = await resolveCheckVersion(check, config, pass.activeStepHashes);
-            const count = await reader.evidenceCount(claim.id, subject, { check: check.id, version: opts.version, includeSealed: true });
-            path = `${basePath}#${count}`;
-            const fires = policyFires({
-              check,
-              evidence: seen.filter((e) => e.evidence_status === "collected"),
-              version: opts.version,
-              checkVersion,
-              runId,
-              path,
-              explicit,
-              now: Date.now(),
-            });
-            if (!fires) {
-              lastVerify = { skipped: "policy" };
-            } else {
-              const ran = await runCheck(pass, check, subject, checkInput);
-              if ("skipped" in ran) lastVerify = ran;
-              else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
+            const ran = await runCheck(pass, check, subject, checkInput);
+            if ("skipped" in ran) lastVerify = ran;
+            else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
+            else {
+              const sourceRef = await ensureNodeVerifyRunRef(pass);
+              if (!sourceRef) lastVerify = { skipped: "cannot-launch", reason: "the verifying run could not be projected" };
               else {
-                const sourceRef = await ensureNodeVerifyRunRef(pass);
-                if (!sourceRef) lastVerify = { skipped: "cannot-launch", reason: "the verifying run could not be projected" };
-                else {
-                  const written = await writeEvidence({
-                    id: evidenceId(check.id, runId, path),
-                    claim,
-                    check,
-                    version: { kind: "node", name: node, content_hash: opts.version },
-                    sourceRef,
-                    node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
-                    strength: ran.mapped.supports ? 1 : -1,
-                    context: {
-                      path,
-                      version: opts.version,
-                      checkVersion: ran.checkVersion,
-                      ...(opts.job ? { job: opts.job } : {}),
-                      ...(ran.model ? { model: ran.model } : {}),
-                      ...(ran.checkRun ? { checkRun: ran.checkRun } : {}),
-                    },
-                    locator: ran.mapped.locator,
-                  });
-                  if (written === "written") {
-                    pass.result.evidence++;
-                    wrote(pass, claim.id, subject);
-                    lastVerify = { ran: true };
-                  } else {
-                    lastVerify = { skipped: "unknown-version", reason: `${node} is not in the graph` };
-                  }
+                const written = await writeEvidence({
+                  id: evidenceId(check.id, runId, path),
+                  claim,
+                  check,
+                  version: { kind: "node", name: node, content_hash: opts.version },
+                  sourceRef,
+                  node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
+                  strength: ran.mapped.supports ? 1 : -1,
+                  context: {
+                    path,
+                    version: opts.version,
+                    checkVersion: ran.checkVersion,
+                    ...(opts.job ? { job: opts.job } : {}),
+                    ...(ran.model ? { model: ran.model } : {}),
+                    ...(ran.checkRun ? { checkRun: ran.checkRun } : {}),
+                  },
+                  locator: ran.mapped.locator,
+                });
+                if (written === "written") {
+                  pass.result.evidence++;
+                  wrote(pass, claim.id, subject);
+                  lastVerify = { ran: true };
+                } else {
+                  lastVerify = { skipped: "unknown-version", reason: `${node} is not in the graph` };
                 }
               }
             }
           }
-        } catch (err) {
-          lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
         }
-        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
+      } catch (err) {
+        lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
       }
-    }
+      return { subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) };
+    });
+    pass.result.checks.push(...outcomes);
     return done();
   }
 

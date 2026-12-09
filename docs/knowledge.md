@@ -426,7 +426,8 @@ index. A change in this area updates this file, not AGENTS.md.
   keys in any order (`testCaseId`, src/graph/claims.ts), so the same
   message under two claims, in a page's file or typed twice, is ONE node
   with two edges, and writing it again writes nothing. A claim lists its
-  cases first written first (`reader.testCasesFor`), at most 20, replaced
+  cases first written first (`reader.testCasesFor`), at most 20 for unbudgeted
+  calls (lifted when `budgetJob` is set, along with `TRIAL_N_MAX`), replaced
   whole by `setCases`: one taken away loses this claim's edge alone, and
   the node, its other claims and every verdict on it stay. A reworded
   claim's successor gains a `TESTS` edge from each of its cases, as from
@@ -434,15 +435,27 @@ index. A change in this area updates this file, not AGENTS.md.
   swarm's graph shares that type and strut does not extend it. A TRIAL
   runs a claim's cases as fresh runs, and EVERY claim a case tests judges
   each run of it (`reader.claimsOfTestCase`), so a dear run (a job that
-  sets a workspace up) feeds all its claims at once.
+  sets a workspace up) feeds all its claims at once. Within each subject
+  verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
+  `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
+  `STRUT_VERIFY_CONCURRENCY` (integer 1–32, default 6) while keeping check
+  order, spend accounting, and `Evidence` writes deterministic; when
+  `budgetJob` is set on the pass, paid checks defer spend enforcement to the
+  job's `budgetUsd` instead of the static `STRUT_VERIFY_BUDGET_USD` /
+  `STRUT_VERIFY_BUDGET_USD_PER_DAY` fallbacks.
   A case whose workflow is a job's (`JOB_WORKFLOWS`, src/jobs.ts: `job`,
   `builder`) RUNS AS A JOB OF ITS OWN: each sample a new job id
   (`trial-<batch>-<hex>`), so a tool that needs a job (a pod's `claim`)
-  has one, and once the sample is judged the job is closed as `DELETE
-  /jobs/:id` closes one (`deleteJob`: its holds released through their
-  steps, then its repositories, directory and record), so a pod a sample
-  held is let go and strut knows nothing about pods (the deps' `jobs: {
-  workflows, close }`). A job that will not close (a hold that will not
+  has one, and once the sample is judged its retained deliverables
+  (`_extracted/`, declared artifact paths, and `output/`, capped by
+  `STRUT_TRIAL_ARTIFACTS_MAX_BYTES`, default 50 MB) are copied into
+  `artifacts/<runId>/` (`retainTrialArtifacts`) BEFORE the job is closed as
+  `DELETE /jobs/:id` closes one (`deleteJob`: its holds released through
+  their steps, then its repositories, directory and record), so a pod a
+  sample held is let go immediately while `verifyRun(..., { explicit: true })`,
+  `knowledge/sample` (`files`), and `context/work-file` fall back to
+  `artifacts/<runId>/` when the job directory is gone and regrade or inspect
+  deliverables with zero solver re-execution. A job that will not close (a hold that will not
   release) is kept with a warning, and the idle sweep tries again. What
   the job would start is held like any trial's.
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,

@@ -3226,6 +3226,9 @@ export async function createStrut<TServices = unknown>(
           await deleteJob(shell, jobRoot(dataDir, id), id, releaseWith(registry, services));
         },
       },
+      ...((services as Record<string, unknown>)["artifacts"]
+        ? { artifacts: (services as Record<string, unknown>)["artifacts"] as { dir(runId: string): Promise<string>; list(runId: string): Promise<string[]> } }
+        : {}),
     });
     (services as Record<string, unknown>)["trials"] = trials;
     // The pages strut ships carry their claims and cases; a test branch a restart left goes.
