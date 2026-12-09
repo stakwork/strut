@@ -193,7 +193,25 @@ import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type Install
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
-import { createServe, lucideIconSvg, SERVE_FILE, SERVE_IMAGE_PATH, SERVE_POLL_MINUTES, serveRefOf, servedHtml, type ServeRef, type ServeService } from "./packages/serve.js";
+import {
+  createServe,
+  lucideIconSvg,
+  pwaColorsFromBrand,
+  pwaIconPng,
+  pwaManifest,
+  PWA_ICON_SPECS,
+  PWA_MANIFEST_PATH,
+  PWA_SW_PATH,
+  PWA_SW_SCRIPT,
+  SERVE_FILE,
+  SERVE_IMAGE_PATH,
+  SERVE_POLL_MINUTES,
+  serveRefOf,
+  servedHtml,
+  type ServePage,
+  type ServeRef,
+  type ServeService,
+} from "./packages/serve.js";
 import type { AppRelease, Upstream } from "./workspace.js";
 import type { CassetteMode } from "./cassette.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
@@ -3412,7 +3430,7 @@ export async function createStrut<TServices = unknown>(
   // (`?app=<name>&solo=1`), `MEMBER_ROUTES`, and every other route is 403 —
   // reads included, and a route a host mounts later. On `/mcp` it gets an
   // app's `step_run` alone, as itself, the way a person token does.
-  const UI_FILE = /^\/($|index\.html$|favicon\.ico$|assets\/)/;
+  const UI_FILE = /^\/($|index\.html$|favicon\.ico$|manifest\.webmanifest$|sw\.js$|pwa-icon-(?:180|192|512(?:-maskable)?)\.png$|assets\/)/;
   const PROPOSAL_DECIDE = /^\/proposals\/[^/]+\/decide$/;
   const CHANNEL_TICKET_POST = /^\/apps\/[^/]+\/channel-ticket$/;
   const CONVERSATION_POSTS = new Set(["/conversations/update", "/conversations/fork"]);
@@ -13107,6 +13125,69 @@ export async function createStrut<TServices = unknown>(
       });
     }
 
+    /** Resolve the served app page (a served box or a custom domain) with
+     *  brand-aware PWA colors; returns `undefined` when this host is not a
+     *  served box or custom domain, and `null` when it is one whose app is
+     *  unavailable. */
+    const servedPageOf = async (c: Context): Promise<{ page: ServePage | null; base: string } | undefined> => {
+      if (serveRef) {
+        const base = publicUrlOf(c);
+        const raw = served?.page() ?? null;
+        if (!raw) return { page: null, base };
+        const brand = await readBrand(dataDir).catch(() => undefined);
+        return { page: { ...raw, ...pwaColorsFromBrand(brand, raw.app) }, base };
+      }
+      const host = requestHost(c);
+      const domainApp = appOfDomain(await publicSurface.get(), host);
+      if (!domainApp) return undefined;
+      const info = await publicAppInfo(domainApp).catch(() => null);
+      const base = `${requestProto(c)}://${host}`;
+      if (!info) return { page: null, base };
+      const icon = info.icon ? lucideIconSvg(opts.kit ?? {}, info.icon) : undefined;
+      const brand = await readBrand(dataDir).catch(() => undefined);
+      const page: ServePage = {
+        app: domainApp,
+        title: info.title,
+        ...(info.description ? { description: info.description } : {}),
+        ...(icon ? { icon } : {}),
+        ...pwaColorsFromBrand(brand, domainApp),
+      };
+      return { page, base };
+    };
+
+    // Custom-domain / served-box PWA assets: dynamic manifest, generated PNG
+    // icons (180/192/512/maskable), and a minimal network-first service worker.
+    app.get(PWA_MANIFEST_PATH, async (c) => {
+      const target = await servedPageOf(c);
+      if (!target?.page) return c.text("Not Found", 404);
+      return c.body(JSON.stringify(pwaManifest(target.page), null, 2), 200, {
+        "content-type": "application/manifest+json; charset=utf-8",
+        "cache-control": "no-cache",
+      });
+    });
+
+    app.get(PWA_SW_PATH, async (c) => {
+      const target = await servedPageOf(c);
+      if (!target?.page) return c.text("Not Found", 404);
+      return c.body(PWA_SW_SCRIPT, 200, {
+        "content-type": "application/javascript; charset=utf-8",
+        "cache-control": "no-cache",
+        "service-worker-allowed": "/",
+      });
+    });
+
+    for (const [iconPath, spec] of Object.entries(PWA_ICON_SPECS)) {
+      app.get(iconPath, async (c) => {
+        const target = await servedPageOf(c);
+        if (!target?.page) return c.text("Not Found", 404);
+        const png = await pwaIconPng(target.page, spec.size, spec.maskable);
+        return c.body(new Uint8Array(png), 200, {
+          "content-type": "image/png",
+          "cache-control": "public, max-age=3600",
+        });
+      });
+    }
+
     app.get("*", async (c, next) => {
       const path = c.req.path;
       // API prefixes fall through — to a route a host mounted after
@@ -13123,21 +13204,13 @@ export async function createStrut<TServices = unknown>(
       }
       try {
         const html = await readFile(join(webDist, "index.html"), "utf-8");
-        // On a served box every page is the app's (plans/app-repos.md §4.2):
-        // its meta, title, icon and link preview — `pickPage` reads the meta
-        // and draws the app alone. `?shell=1` with the key is strut's own UI.
-        if (serveRef && !(c.req.query("shell") === "1" && carriesApiKey(c))) return c.html(servedHtml(html, served?.page() ?? null, publicUrlOf(c)));
-        // A custom domain (plans/public-surface.md §9): a host a public app
-        // lists answers with that app alone, as a served box's `/` does. Its
-        // links name the domain, never STRUT_PUBLIC_URL; an app that cannot
-        // be read is "nothing served here", never strut's own UI.
-        const host = requestHost(c);
-        const domainApp = appOfDomain(await publicSurface.get(), host);
-        if (domainApp && !(c.req.query("shell") === "1" && carriesApiKey(c))) {
-          const info = await publicAppInfo(domainApp).catch(() => null);
-          const icon = info?.icon ? lucideIconSvg(opts.kit ?? {}, info.icon) : undefined;
-          const page = info ? { app: domainApp, title: info.title, ...(info.description ? { description: info.description } : {}), ...(icon ? { icon } : {}) } : null;
-          return c.html(servedHtml(html, page, `${requestProto(c)}://${host}`));
+        // Served box (plans/app-repos.md §4.2) or custom domain
+        // (plans/public-surface.md §9): answers with that app alone — its meta,
+        // title, icon, PWA manifest/icons/SW, and link preview. `?shell=1` with
+        // the key is strut's own UI.
+        if (!(c.req.query("shell") === "1" && carriesApiKey(c))) {
+          const target = await servedPageOf(c);
+          if (target) return c.html(servedHtml(html, target.page, target.base));
         }
         // Framed only by a host strut trusts (auth.ts "The host that frames
         // it"): with a key of its own, the page tells the browser so —

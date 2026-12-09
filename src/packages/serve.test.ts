@@ -16,7 +16,7 @@ import { WorkspaceManager } from "../workspace.js";
 import { STEP_RUN_TOOL } from "../apps/tools.js";
 import type { KitLocation } from "../apps/kit.js";
 import { kitForTests } from "../test-util/app-kit.js";
-import { lucideIconSvg, parseServeFile, planServe, serveRefOf, servedHtml, type ServeStatus } from "./serve.js";
+import { lucideIconSvg, parseServeFile, planServe, pwaColorsFromBrand, pwaIconPng, pwaManifest, serveRefOf, servedHtml, type ServeStatus } from "./serve.js";
 import { signInOf } from "../public-surface.js";
 import type { StepContext } from "../core.js";
 import type { Proposal } from "../proposals.js";
@@ -152,9 +152,65 @@ describe("serve.yaml", () => {
     assert.match(html, /<meta property="og:description" content="Land &quot;softly&quot;" \/>/);
     assert.match(html, /<meta property="og:image" content="https:\/\/moon.example\/serve\/image" \/>/);
     assert.match(html, /<meta property="og:url" content="https:\/\/moon.example\/" \/>/);
+    assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest" \/>/);
+    assert.match(html, /<link rel="apple-touch-icon" sizes="180x180" href="\/pwa-icon-180\.png" \/>/);
+    assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes" \/>/);
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="Moon &lt;Lander&gt;" \/>/);
+    assert.match(html, /<meta name="theme-color" content="#0a0a0a" \/>/);
+    assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1\.0, viewport-fit=cover" \/>/);
+    assert.match(html, /navigator\.serviceWorker\.register\("\/sw\.js",\{scope:"\/"\}\)/);
+    // Existing viewport meta gets viewport-fit=cover appended rather than duplicated.
+    const withVp = servedHtml(
+      INDEX_HTML.replace("<head>", '<head>\n    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />'),
+      { app: "acme/moon/game", title: "Moon" },
+      "https://moon.example",
+    );
+    assert.match(withVp, /<meta name="viewport" content="width=device-width, initial-scale=1\.0, interactive-widget=resizes-content, viewport-fit=cover" \/>/);
+    assert.equal(withVp.match(/name="viewport"/g)?.length, 1);
     const before = servedHtml(INDEX_HTML, null, "https://moon.example");
     assert.match(before, /<meta name="strut-serve" content="" \/>/, "nothing deployed yet: the page says so");
     assert.match(before, /<title>strut<\/title>/);
+    assert.doesNotMatch(before, /manifest\.webmanifest|apple-touch-icon|serviceWorker/);
+  });
+
+  it("PWA manifest, brand colors, and PNG icons (180/192/512/maskable)", async () => {
+    const manifest = pwaManifest({ app: "strut/tasks", title: "Tasks", description: "Answer tasks.", themeColor: "#123456", backgroundColor: "#123456" });
+    assert.equal(manifest.name, "Tasks");
+    assert.equal(manifest.short_name, "Tasks");
+    assert.equal(manifest.description, "Answer tasks.");
+    assert.equal(manifest.start_url, "/");
+    assert.equal(manifest.scope, "/");
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.theme_color, "#123456");
+    assert.equal(manifest.background_color, "#123456");
+    assert.deepEqual(manifest.icons, [
+      { src: "/pwa-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: "/pwa-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: "/pwa-icon-512-maskable.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+    ]);
+
+    assert.deepEqual(pwaColorsFromBrand({ scheme: "light", color: "#2563eb", palette: { light: { background: "#f8fafc" } } }, "strut/tasks"), {
+      themeColor: "#f8fafc",
+      backgroundColor: "#f8fafc",
+      iconColor: "#2563eb",
+    });
+    assert.deepEqual(pwaColorsFromBrand({ scheme: "light", color: "#2563eb", unbranded: ["strut/tasks"] }, "strut/tasks"), {});
+
+    const { default: sharp } = await import("sharp");
+    const icon = lucideIconSvg(await kitForTests(), "list-checks");
+    assert.ok(icon);
+    for (const [size, maskable] of [[180, false], [192, false], [512, false], [512, true]] as const) {
+      const png = await pwaIconPng({ title: "Tasks", icon }, size, maskable);
+      const meta = await sharp(png).metadata();
+      assert.equal(meta.format, "png");
+      assert.equal(meta.width, size);
+      assert.equal(meta.height, size);
+    }
+    const fallback = await pwaIconPng({ title: "Bench" }, 192, false);
+    const fallbackMeta = await sharp(fallback).metadata();
+    assert.equal(fallbackMeta.format, "png");
+    assert.equal(fallbackMeta.width, 192);
+    assert.equal(fallbackMeta.height, 192);
   });
 
   it("the app's lucide icon from the kit, as a favicon", async () => {
