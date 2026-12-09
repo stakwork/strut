@@ -33,7 +33,7 @@ import { baseType } from "../step-ref.js";
 import yaml from "js-yaml";
 import { inProcessRequest } from "../auth.js";
 import type { StrutFetch } from "../browser/service.js";
-import type { WorkspaceStore } from "../workspace.js";
+import type { Upstream, WorkspaceStore } from "../workspace.js";
 import type { TaskTypeInput } from "../tasks/tasks.js";
 import { pathInside } from "../links.js";
 import { PERSONAS, type Journey, type Persona } from "./journey.js";
@@ -156,7 +156,12 @@ export async function openCopy(
       // this build (app/build checks journey files).
       const tests = join(app.from, "journeys");
       await cp(app.from, dir, { recursive: true, filter: (f) => f !== tests && !/(^|\/)(node_modules|\.state|\.usage|data\.db.*)$/.test(f) });
-      const published = await copy.apps.publish(dir, app.name, { surface: "person", actor: admin, source: "seed" });
+      const published = await copy.apps.publish(dir, app.name, {
+        surface: "person",
+        actor: admin,
+        source: "seed",
+        ...(app.upstream ? { upstream: app.upstream } : {}),
+      });
       if (!published.ok) throw new Error(`journey copy: ${app.name} did not build: ${published.errors.join("; ")}`);
     }
 
@@ -182,7 +187,7 @@ export async function openCopy(
     if (seed.graph?.length) throw new Error("journey copy: seed.graph needs a graph, and a throwaway strut has none yet");
 
     return {
-      fetch: async (req, actor) => copy.app.fetch(inProcessRequest(req, actor)),
+      fetch: async (req, actor) => copy.app.fetch(inProcessRequest(req, actor, actor === admin ? "full" : "member")),
       request,
       dataDir: copy.dataDir,
       persona: (name) => personas[name],
@@ -211,7 +216,7 @@ export async function openCopy(
 /** What a journey's copy holds, read off the server. */
 interface CopyClosure {
   /** Apps to publish in the copy, from these files. */
-  apps: Array<{ name: string; from: string }>;
+  apps: Array<{ name: string; from: string; upstream?: Upstream }>;
   /** Workflows at the versions the server runs (the release lock). */
   workflows: Map<string, string>;
   /** Custom steps the workflows reach: the server's, run as they are now. */
@@ -240,8 +245,9 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
     const from = app.dir ?? (await source.apps.versionDir(app.name, app.version))?.path;
     if (!from) throw new Error(`journey copy: no app "${app.name}"${app.version ? ` at ${app.version}` : ""} on this server`);
     const manifest = app.dir ? (await source.apps.getDir(app.dir)).manifest : (await source.apps.manifestOf(app.name, app.version))?.manifest;
+    const upstream = (await source.workspace.getApp(app.name, app.version))?.upstream;
     await lockOf([...(manifest?.grants?.workflows ?? [])], app.name);
-    out.apps.push({ name: app.name, from });
+    out.apps.push({ name: app.name, from, ...(upstream ? { upstream } : {}) });
   }
   const wanted = journey.seed?.task_types ?? [];
   let types: Array<Record<string, unknown>> | undefined;

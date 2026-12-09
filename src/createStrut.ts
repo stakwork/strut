@@ -2568,16 +2568,17 @@ export async function createStrut<TServices = unknown>(
   const visitorOnly = (c: Context) => !carriesApiKey(c) && !carriesPeerKey(c) && !personOf(c) && !hostOf(c) && !memberOf(c) && visitorOf(c) !== undefined;
   // And a HOST key (plans/jamie-in-tribes.md §5.1): strut's own, `host`,
   // whatever a host's hook maps — and never the deployment key's equal.
-  const resolveScope = (c: Context) =>
-    inProcessOf(c)
-      ? ("full" as const)
-      : hostOf(c)
-        ? ("host" as const)
-        : memberOnly(c)
-          ? ("member" as const)
-          : visitorOnly(c)
-            ? ("visitor" as const)
-            : hostScope(c);
+  const resolveScope = (c: Context) => {
+    const own = inProcessOf(c);
+    if (own) return own.scope ?? ("full" as const);
+    return hostOf(c)
+      ? ("host" as const)
+      : memberOnly(c)
+        ? ("member" as const)
+        : visitorOnly(c)
+          ? ("visitor" as const)
+          : hostScope(c);
+  };
   const scopeOf = async (c: Context): Promise<Scope> => (await resolveScope(c)) ?? "full";
   const isPeer = async (c: Context) => isPeerScope(await scopeOf(c));
   const principalFor = async (workflow: string, actor?: string): Promise<string | undefined> => {
@@ -3534,7 +3535,7 @@ export async function createStrut<TServices = unknown>(
       }
       return next();
     }
-    if (memberOnly(c)) {
+    if (memberOnly(c) || inProcessOf(c)?.scope === "member") {
       if (memberMay(c.req.method, path)) return next();
       return c.json({ error: "forbidden: a member's session opens the apps here and nothing else; ask an admin for the rest" }, 403);
     }
