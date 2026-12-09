@@ -86,7 +86,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     // seeds them at open.
     await seedStrutDomain(backend);
     backend.schemas.invalidate();
-    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY"]) savedEnv[k] = process.env[k];
+    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_VERIFY_ALWAYS_EVERY_S"]) savedEnv[k] = process.env[k];
   });
   after(async () => {
     for (const [k, v] of Object.entries(savedEnv)) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -104,6 +104,8 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     await tb.clear(backend);
     delete process.env["STRUT_VERIFY_BUDGET_USD"];
     delete process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"];
+    // Every pass of an `always` check fires here; the cap's own test turns it back on.
+    process.env["STRUT_VERIFY_ALWAYS_EVERY_S"] = "0";
     judged = 0;
     ws = new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") });
     store = new MemoryRunStore();
@@ -209,6 +211,29 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     await strut.run("clipper", { start: 5, len: 19 });
     for (let i = 0; i < 100 && (await statusOf(STEP))[0]![1] !== "supported"; i++) await new Promise((r) => setTimeout(r, 50));
     assert.equal((await statusOf(STEP))[0]![1], "supported");
+  });
+
+  it("an `always` check fires at most once a minute on one version: a polled step's later passes run nothing; an explicit verify and a new version still fire", async () => {
+    delete process.env["STRUT_VERIFY_ALWAYS_EVERY_S"];
+    const c = await addClaim(STEP, "end is after start", [compare("{{ input.output.end }}", "-gt", "{{ input.output.start }}", { name: "bounds" })]);
+    const evidence = async () => (await rows(`MATCH ${n("c", "Claim", { id: "$c" })}-[:EVIDENCED_BY]->${n("e", "Evidence")} RETURN e.id AS id`, { c: c.id })).length;
+    const step = (r: VerifyResult) => outcomes(r).filter(([path]) => path === "clipper/times").map(([, v]) => v);
+
+    const first = await strut.run("clipper", { start: 1, len: 5 });
+    assert.deepEqual(step(await verifier.verifyRun("clipper", first.runId)), [{ ran: true }]);
+    const polled = await strut.run("clipper", { start: 2, len: 5 });
+    assert.deepEqual(step(await verifier.verifyRun("clipper", polled.runId)), [{ skipped: "policy" }], "the same version within the minute");
+    assert.equal(await evidence(), 1);
+
+    // A person's (or an agent's) verify is never held back.
+    assert.deepEqual(step(await verify("clipper", polled.runId)), [{ ran: true }]);
+    assert.equal(await evidence(), 2);
+
+    // A new version is a new subject: its first run fires.
+    await ws.publishStep("clip/compute-times", SRC("clip/compute-times", "v2"), "v2");
+    const fixed = await strut.run("clipper", { start: 3, len: 5 });
+    assert.deepEqual(step(await verifier.verifyRun("clipper", fixed.runId)), [{ ran: true }]);
+    assert.equal(await evidence(), 3);
   });
 
   it("a foreach yields one Evidence per iteration, and one failing iteration refutes the run; an errored step is checkable", async () => {
