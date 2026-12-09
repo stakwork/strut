@@ -339,7 +339,7 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     assert.match(errOf(await claims.retireCheck(k1, chat)), /retired or superseded/);
   });
 
-  it("a package's claims follow its files at every install: a changed check is edited in place, a new one added; what anyone else wrote stays", async () => {
+  it("a package's claims follow its files at every install: a changed check edited in place, a new one added, a dropped check or claim retired; what anyone else wrote stays", async () => {
     const PKG = "acme/clip";
     const BOUNDS = "computes start/end inside the video's duration";
     const LOUD = "fails loudly on a private video";
@@ -415,7 +415,17 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     assert.deepEqual(v3.checks.find((k) => k.id === edited)!.policy, "always", "the person's edit holds");
     assert.deepEqual((await claimOf(KEEPS)).checks.map((k) => [k.config, k.publisher]), [[{ cmd: "true" }, "evan"]]);
 
-    // One subject's claims that cannot be written are its outcome; the next subject's are written.
+    // A claim the release rewords or drops is retired, and every one when the file is gone. A person's claim
+    // stays, and so does one of the package's that someone attached to another subject too.
+    idOf(await claims.attachClaim(loud2.id, CANDIDATE, human));
+    const WITHIN = "computes start/end within the video's duration";
+    assert.deepEqual(await apply([{ ...third[0]!, text: WITHIN }]), { name: STEP.name, added: 1, existing: 0, retired: 1 });
+    assert.deepEqual((await listed(STEP)).map((c) => `${c.text} ${c.speaker}`).sort(), [`${KEEPS} evan`, `${LOUD} ${PKG}`, `${WITHIN} ${PKG}`].sort());
+    assert.equal(typeof (await claims.reader.getClaim(v1.id))!.belief_valid_to, "number");
+    assert.deepEqual(await apply([]), { name: STEP.name, added: 0, existing: 0, retired: 1 });
+    assert.deepEqual((await listed(STEP)).map((c) => c.text).sort(), [KEEPS, LOUD].sort());
+
+    // One subject's claims that cannot be written are its outcome, retiring nothing; the next subject's are written.
     const out = await claims.applyPackageClaims(
       [
         { subject: STEP, claims: [{ text: "names a step nobody has", checks: [{ type: "acme/clip/missing" }] }] },
@@ -424,6 +434,7 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
       PKG,
     );
     assert.match(out[0]!.error!, /step type "acme\/clip\/missing" not found/);
+    assert.deepEqual((await listed(STEP)).map((c) => c.text).sort(), [KEEPS, LOUD].sort());
     assert.deepEqual(out[1], { name: SEEDED.name, added: 1, existing: 0 });
   });
 

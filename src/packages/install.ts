@@ -646,16 +646,17 @@ async function installSet(
   // about its steps and workflows, as the release has them, whether or not
   // the install wrote the item — so a release that changes only a check
   // reaches every box that follows it (`applyPackageClaims`: what the
-  // package wrote follows its files; what anyone else wrote stays). A claim
+  // package wrote follows its files, a claim or check they drop retired;
+  // what anyone else wrote stays). A claim
   // that will not write is said, never a reason to take the install back:
   // the code is in.
   const published = new Set(wrote.map((w) => `${w.kind}:${w.name}`));
-  if (checked.members.some((m) => m.claims.length)) tell({ phase: "claims" });
+  if (checked.members.some((m) => m.claims.some((c) => c.claims.length))) tell({ phase: "claims" });
   for (const m of checked.members) {
     if (!m.claims.length) continue;
     if (!deps.claims) {
       for (const c of m.claims) {
-        if (published.has(`${c.subject.kind}:${c.subject.name}`)) warnings.push(`the claims of ${c.subject.name} were not recorded: this server keeps no claims (they need a graph)`);
+        if (c.claims.length && published.has(`${c.subject.kind}:${c.subject.name}`)) warnings.push(`the claims of ${c.subject.name} were not recorded: this server keeps no claims (they need a graph)`);
       }
       continue;
     }
@@ -809,6 +810,8 @@ interface Checked {
   types: CheckedTypes;
 }
 
+/** A step or workflow a member ships, with its claims: none when its file
+ *  carries none, and what the package said about it is then retired. */
 interface MemberClaims {
   subject: { kind: "workflow" | "step"; name: string };
   claims: NonNullable<ReturnType<typeof readClaimsBlock>>;
@@ -969,19 +972,20 @@ async function checkSet(
         }
         bad.push(...namesIn(parsed.steps as Step[], stepHere, workflowHere).map((p) => `${item.path} ${p}`));
         const block = readClaimsBlock(parsed);
-        if (block) {
-          bad.push(...checkTypes(block, stepHere).map((p) => `${item.path} claims: ${p}`));
-          claims.push({ subject: { kind: "workflow", name: item.name }, claims: own(block) });
-        }
+        if (block) bad.push(...checkTypes(block, stepHere).map((p) => `${item.path} claims: ${p}`));
+        claims.push({ subject: { kind: "workflow", name: item.name }, claims: block ? own(block) : [] });
       } else if (item.kind === "step" && !isHelper(item)) {
         const findings = lintStepSource(await readFile(join(m.info.dir, item.path), "utf-8"));
         if (findings.length) out.warnings.push(`${item.name} reaches past ctx.services:\n${formatStepLint(findings)}`);
-        if (!item.claims) continue;
+        const subject = { kind: "step" as const, name: item.name };
+        if (!item.claims) {
+          claims.push({ subject, claims: [] });
+          continue;
+        }
         try {
           const block = readClaimsBlock({ claims: loadYaml(await readFile(join(m.info.dir, item.claims), "utf-8")) });
-          if (!block) continue;
-          bad.push(...checkTypes(block, stepHere).map((p) => `${item.claims}: ${p}`));
-          claims.push({ subject: { kind: "step", name: item.name }, claims: own(block) });
+          if (block) bad.push(...checkTypes(block, stepHere).map((p) => `${item.claims}: ${p}`));
+          claims.push({ subject, claims: block ? own(block) : [] });
         } catch (err) {
           bad.push(`${item.claims}: ${(err instanceof Error ? err.message : String(err)).replace("Workflow YAML has an invalid `claims:` block", "not a list of claims")}`);
         }

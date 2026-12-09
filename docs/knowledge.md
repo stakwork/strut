@@ -47,7 +47,11 @@ index. A change in this area updates this file, not AGENTS.md.
   text a person or `ai` spoke, or a check on the package's claim the
   package did not write (a person who edits the package's check owns the
   successor, so their edit holds at the next release). A claim the
-  release drops stays (whether it should be retired is not ruled).
+  package spoke that the file no longer carries (dropped, reworded, or the
+  claims file or block gone) is retired, unless someone attached it to
+  another subject too. The file is the truth, as a workflow's block is at
+  boot: a claim of the package's that someone retired or reworded is
+  written again.
   Before 2026-12-09 an install read only the claims of an item it wrote,
   additively, so a release that changed a check (stadeum/canvas sampling
   its polled checks) never reached a box that had it. Evidence: every top-level run is verified,
@@ -677,7 +681,7 @@ What each file and folder in this area is, in the order of the tree.
 
 ### `src/claims-authoring.ts`
 
-the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg, a package's claims at every install (`applyPackageClaims`: the package's own checks follow its files, edited in place, added and retired; nothing anyone else wrote touched), publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
+the policy layer behind BOTH claim doors (chat tools + meta/* twins): check-spec validation + write-time defaults (presumed-paid → on_change; on a JOB subject `manual`, `sample` refused), the additive `claims` publish arg, a package's claims at every install (`applyPackageClaims`: the package's own claims and checks follow its files, added, edited in place and retired; nothing anyone else wrote touched), publisher scoping (fixed point 1; a job is nobody's template, so any author may claim about it, and on a job an `ai` author may add a check to a PERSON's claim — plans/job-claims.md §1, ruled), the sealed check over the check closure (fixed point 2; sealed.ts), `ensureJobNode` before a claim about a job is written
 
 ### `src/claims-schemas.ts`
 

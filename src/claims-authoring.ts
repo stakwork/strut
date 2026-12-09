@@ -584,9 +584,13 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * their edit); a check the file names that matches none is added, or takes
    * the place of one of the package's own left over, in the order the claim
    * lists them; a check the package wrote that the file no longer names is
-   * retired (its evidence stays with it). Nothing anyone else wrote is
-   * touched: a claim of the same text a person or `ai` spoke stays as it is.
-   * A claim the file no longer carries stays too.
+   * retired (its evidence stays with it). A claim the package spoke that
+   * the file no longer carries (dropped, reworded, or the file gone: an entry
+   * with no claims) is retired, unless someone attached it to another
+   * subject too. Nothing anyone else wrote is touched: a claim of the same
+   * text a person or `ai` spoke stays as it is. The file is the truth, as a
+   * workflow's block is at boot: a claim of the package's that someone
+   * retired or reworded is written again.
    *
    * An outcome per subject, in order, never a throw. The registry is built
    * once, and only when there is a claim to read.
@@ -602,12 +606,20 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       const ref = toSubjectRef(subject);
       let added = 0;
       let existing = 0;
+      let retired = 0;
       const checks = { added: 0, edited: 0, retired: 0 };
-      const outcome = () => ({ name: subjectName(ref), added, existing, ...(checks.added || checks.edited || checks.retired ? { checks: { ...checks } } : {}) });
+      const outcome = () => ({
+        name: subjectName(ref),
+        added,
+        existing,
+        ...(retired ? { retired } : {}),
+        ...(checks.added || checks.edited || checks.retired ? { checks: { ...checks } } : {}),
+      });
       try {
         if (claims.length) ctx ??= await normalizeCtx();
-        const have = claims.length ? await reader.claimsFor(ref) : [];
-        for (const c of await normalizeClaims(claims, actor, ctx)) {
+        const have = await reader.claimsFor(ref);
+        const want = await normalizeClaims(claims, actor, ctx);
+        for (const c of want) {
           const same = have.filter((h) => h.claim_text === c.text);
           if (!same.length) {
             await writer.addClaim({ subjects: [ref], text: c.text, speaker: publisher, checks: c.checks });
@@ -647,6 +659,15 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
             await writer.retireCheck(k.id);
             checks.retired++;
           }
+        }
+        // What the package said that the file no longer does: retired. Not one
+        // someone attached to another subject too: that use of it is theirs.
+        const texts = new Set(want.map((c) => c.text));
+        for (const h of have) {
+          if (h.speaker_name !== publisher || texts.has(h.claim_text)) continue;
+          if ((await reader.subjectsOf(h.id)).length > 1) continue;
+          await writer.retireClaim(h.id);
+          retired++;
         }
         out.push(outcome());
       } catch (e) {
