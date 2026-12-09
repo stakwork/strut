@@ -253,17 +253,24 @@ function LiveShot({ shot, job, workflow, runId }: { shot: LiveUpdate; job: strin
   }, [shot.at, first?.manifest]);
   const where = first?.manifest ? livePicture(shot, job, manifest.data?.text) : first;
   const image = useRunFileUrl(workflow, runId, where?.picture);
-  if (!where || !image.url) return null;
-  const caption = where.caption;
+  // The picture in sight stays until the next one is read, so a new frame
+  // (or a new recording) replaces it in place and the card never jumps. Its
+  // blob: URL is let go of by then, but an <img> keeps what it drew while its
+  // src stays; the caption and the click go with the picture shown.
+  const shown = useRef<{ url: string; open: string; caption?: string } | null>(null);
+  if (!where) shown.current = null;
+  else if (image.url) shown.current = { url: image.url, open: where.open, ...(where.caption ? { caption: where.caption } : {}) };
+  if (!shown.current) return null;
+  const { url, open, caption } = shown.current;
   return (
     <button
       type="button"
-      onClick={() => void host.openLink(artifactLink(where.open))}
+      onClick={() => void host.openLink(artifactLink(open))}
       title="Open beside the chat"
       className="block cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="job-live-shot"
     >
-      <img src={image.url} alt={caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
+      <img src={url} alt={caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
       {caption && <span className="mt-0.5 block truncate text-left text-xs text-muted-foreground">{caption}</span>}
     </button>
   );
