@@ -2206,6 +2206,10 @@ export async function createStrut<TServices = unknown>(
         const inv = inviteOf(token);
         return inv && { ...inv, app: renamedApp(inv.app) };
       },
+      ofPerson: async (actor) => {
+        const inv = await inviteService?.ofPerson(actor);
+        return inv && { ...inv, app: renamedApp(inv.app) };
+      },
       live: async (code) => {
         // A grant link's code is strut's own: its signed token is the proof,
         // until staff cancel it (a no-Peel invite's).

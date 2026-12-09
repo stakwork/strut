@@ -33,11 +33,14 @@
  * A NO-PEEL invite (`peel: false`) is strut's own: a `link_` code (as the
  * old grant links were), no Sphinx invite, no sats, no daemon. Its note keeps
  * the app it opens and the person's name (`signIn`). Its short link redirects
- * to the app's single-app link with the invite's token and `invite_code=<short>`.
+ * to the app's single-app link with `invite_code=<short>` (and `input=type=…`
+ * for one kind of work), and no token: the page keeps `invite_code` in the
+ * address bar, so a page the person bookmarks or copies is their key too.
  * The page signs in automatically with this browser's own P-256 key
  * (`POST /visitors/session { method: "key", inviteCode }`, web/src/api.ts)
  * and keeps the code in localStorage so it signs in again once its 30-day
- * session ends. THE LINK IS THE PERSON'S KEY (Evan, 2026-12-09): every
+ * session ends. Its person's invite-only work needs no token either: the
+ * task service asks `ofPerson` for the invite that signs them in. THE LINK IS THE PERSON'S KEY (Evan, 2026-12-09): every
  * browser that opens it signs in as the same person, with the same balance
  * and tasks. The first browser's `p256:…` key becomes the person (`claimKey`,
  * `firstUsedAt`), who gets the invited name and task type grants. A browser
@@ -282,7 +285,7 @@ export interface InvitesDeps {
 export type ShortInviteResolution =
   | { status: "active"; link: string }
   | { status: "claimed"; peelLink: string }
-  /** A no-Peel invite's: its app's single-app link, carrying the invite token and `invite_code`. */
+  /** A no-Peel invite's: its app's single-app link with `invite_code` (no token: `ofPerson` gives its work). */
   | { status: "signIn"; link: string }
   | { status: "expired" };
 
@@ -300,6 +303,8 @@ export interface Invites {
   claimKey(short: string, key: string): Promise<{ ok: true; person: string } | { ok: false; reason: string }>;
   /** Whether `key` signed in by a live no-Peel invite whose person is `person`, so it signs that person's withdrawals. */
   holdsKey(person: string, key: string): Promise<boolean>;
+  /** The live no-Peel invite that signs in `person`, as its token would name it (`code`, the `app` it opens, the `types` it gives): the task service's `enterInvite` with no token. */
+  ofPerson(person: string): Promise<{ code: string; app: string; types?: string[] } | undefined>;
   /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
   resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
@@ -508,13 +513,14 @@ export function createInvites(deps: InvitesDeps): Invites {
       if (!code) return { status: "expired" };
       const signIn = noted[code]?.signIn;
       if (signIn) {
-        // A no-Peel invite: redirect to the app with a fresh invite token and its short code, until revoked, while its app is online.
+        // A no-Peel invite: redirect to the app with its short code, until revoked, while its app is online.
+        // No token: the code is the person's key, and their sign-in gives the invite's work (`ofPerson`).
         const note = noted[code]!;
         if (note.revokedAt) return { status: "expired" };
         if (!(await deps.publicApps()).includes(signIn.app)) return { status: "expired" };
         const types = noteTypes(note);
-        const url = invitedAppUrl(base, code, { app: signIn.app, type: types?.length === 1 ? types[0] : undefined, types });
-        return { status: "signIn", link: `${url}&${INVITE_CODE_PARAM}=${short}` };
+        const input = types?.length === 1 ? `&input=${encodeURIComponent(new URLSearchParams({ type: types[0]! }).toString())}` : "";
+        return { status: "signIn", link: `${publicAppLinks(base, signIn.app).link}${input}&${INVITE_CODE_PARAM}=${short}` };
       }
       const { invites } = await this.list({ base });
       const inv = invites.find((i) => i.code === code);
@@ -566,6 +572,15 @@ export function createInvites(deps: InvitesDeps): Invites {
 
     async holdsKey(person, key) {
       return Object.values(await notes.all()).some((n) => n.signIn?.actor === person && !n.revokedAt && !!n.signIn.keys?.includes(key));
+    },
+
+    async ofPerson(person) {
+      const noted = await notes.all();
+      const code = Object.keys(noted).find((k) => noted[k]?.signIn?.actor === person && !noted[k]?.revokedAt);
+      const note = code ? noted[code] : undefined;
+      if (!code || !note?.signIn) return undefined;
+      const types = noteTypes(note);
+      return { code, app: note.signIn.app, ...(types ? { types } : {}) };
     },
   };
 }
