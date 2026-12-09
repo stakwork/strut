@@ -172,11 +172,11 @@ async function browserKey(make = true): Promise<CryptoKeyPair | undefined> {
   return made;
 }
 
-export async function signInWithKey(from?: string): Promise<VisitorSession> {
+export async function signInWithKey(from?: string, inviteCode?: string): Promise<VisitorSession> {
   const [c, key] = await Promise.all([challenge(from), browserKey()]);
   const pub = await crypto.subtle.exportKey("raw", key.publicKey);
   const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(c));
-  return (await postSession(JSON.stringify({ challenge: c, method: "key", key: hex(pub), sig: hex(sig) }), {}, from)) as VisitorSession;
+  return (await postSession(JSON.stringify({ challenge: c, method: "key", key: hex(pub), sig: hex(sig), ...(inviteCode ? { inviteCode } : {}) }), {}, from)) as VisitorSession;
 }
 
 // ── A withdrawal, signed by this browser's key (plans/browser-workers.md) ──

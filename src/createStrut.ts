@@ -3578,9 +3578,6 @@ export async function createStrut<TServices = unknown>(
       // the token, which a page framed by another site keeps and sends as a
       // bearer (ruled 4).
       if (redeemed.session.role === "visitor") {
-        // A no-Peel invite's person (its actor is the invite's code): its first use, for the Workers list.
-        const invited = redeemed.session.actor;
-        if (invited?.startsWith(GRANT_LINK_PREFIX)) await inviteService?.used(invited).catch(() => undefined);
         c.header("set-cookie", visitorSessionCookie(redeemed.token, redeemed.session.exp, isSecureRequest(c)));
         return c.json({ ...redeemed.session, token: redeemed.token });
       }
@@ -5933,9 +5930,13 @@ export async function createStrut<TServices = unknown>(
       if ("pending" in got) return c.json({ pending: true, exp: got.exp }, 202);
       return signVisitorIn(c, got.actor, undefined, body["name"]);
     }
+    const inviteCode = typeof body["inviteCode"] === "string" && body["inviteCode"] ? body["inviteCode"] : undefined;
+    if (inviteCode !== undefined && method !== "key") {
+      return c.json({ error: "inviteCode is only accepted with method: key" }, 400);
+    }
     if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
     if (claims.host !== host) return refuse(`this challenge was for ${claims.host}`);
-    if (!offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
+    if (!(method === "key" && inviteCode) && !offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
       return refuse(`"${method}" is not a sign-in this server offers${claims.visitorKey === "domain" && METHOD_INFO[method].rootOnly ? " where its app asks for a key per domain" : ""}`);
     }
     let actor: string | null = null;
@@ -5974,6 +5975,10 @@ export async function createStrut<TServices = unknown>(
     // Spent once its signature holds, so a challenge someone only saw
     // cannot be burned.
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    if (inviteCode) {
+      const claimed = await inviteService?.claimKey(inviteCode, actor!);
+      if (!claimed?.ok) return refuse(claimed?.reason ?? "this invite link is no longer valid");
+    }
     if (method === "lnurl") {
       const { k1, exp } = lnurlLogins.register(challenge, host);
       return c.json({ pending: true, k1, exp, ...lnurlLogin(publicUrlOf(c), k1) }, 202);
