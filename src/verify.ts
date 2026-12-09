@@ -682,6 +682,18 @@ export function createVerifier(deps: VerifierDeps) {
     void tail.then(() => spendQueue.get(checkId) === tail && spendQueue.delete(checkId));
     return next;
   }
+
+  /** Serialize Evidence graph writes (node + edges + planned-slot retirement)
+   *  while check execution (`runCheck`) runs in full parallel up to
+   *  `STRUT_VERIFY_CONCURRENCY`: prevents Neo4j `NODE_RELATIONSHIP_GROUP_DELETE`
+   *  deadlocks when concurrent checks attach/retire edges on the same Claim,
+   *  subject, and StrutRun (LadybugDB already serializes writes). */
+  let graphWriteTail: Promise<unknown> = Promise.resolve();
+  function withGraphWrite<T>(fn: () => Promise<T>): Promise<T> {
+    const next = graphWriteTail.then(fn, fn);
+    graphWriteTail = next.catch(() => {});
+    return next;
+  }
   /** A check's tally, from its run bucket: each kept run's `reportedCost`,
    *  by the subject its `run.start` names, on the day it ran. Read run by
    *  run (restoring an archived log), once per check: its first tally. */
@@ -969,32 +981,34 @@ export function createVerifier(deps: VerifierDeps) {
     if (!versionRef) return "unknown-version";
     const sealed = input.claim.sealed === true;
     const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
-    const node = await graph.nodes.write(
-      { type: EVIDENCE_TYPE, data: { id: input.id, name: boundedName(input.claim.claim_text), ...input.node } },
-      "create",
-      sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined,
-    );
     const loc = input.locator ?? {};
     const context: SourceContext = { ...input.context, ...(typeof loc.path === "string" ? { file: loc.path } : {}) };
-    const edges: EdgeInput[] = [
-      { edge: CLAIM_EDGES.ABOUT, source_ref_id: node.ref_id, target_ref_id: versionRef, ...edgeNs },
-      ...(input.check ? [{ edge: CLAIM_EDGES.PRODUCED_BY, source_ref_id: node.ref_id, target_ref_id: input.check.ref_id, ...edgeNs }] : []),
-      {
-        edge: CLAIM_EDGES.HAS_SOURCE,
-        source_ref_id: node.ref_id,
-        target_ref_id: input.sourceRef,
-        ...edgeNs,
-        properties: {
-          context: JSON.stringify(context),
-          ...(typeof loc.start_time === "number" ? { start_time: loc.start_time } : {}),
-          ...(typeof loc.end_time === "number" ? { end_time: loc.end_time } : {}),
-          ...(typeof loc.url === "string" ? { post_url: loc.url } : {}),
+    await withGraphWrite(async () => {
+      const node = await graph.nodes.write(
+        { type: EVIDENCE_TYPE, data: { id: input.id, name: boundedName(input.claim.claim_text), ...input.node } },
+        "create",
+        sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : undefined,
+      );
+      const edges: EdgeInput[] = [
+        { edge: CLAIM_EDGES.ABOUT, source_ref_id: node.ref_id, target_ref_id: versionRef, ...edgeNs },
+        ...(input.check ? [{ edge: CLAIM_EDGES.PRODUCED_BY, source_ref_id: node.ref_id, target_ref_id: input.check.ref_id, ...edgeNs }] : []),
+        {
+          edge: CLAIM_EDGES.HAS_SOURCE,
+          source_ref_id: node.ref_id,
+          target_ref_id: input.sourceRef,
+          ...edgeNs,
+          properties: {
+            context: JSON.stringify(context),
+            ...(typeof loc.start_time === "number" ? { start_time: loc.start_time } : {}),
+            ...(typeof loc.end_time === "number" ? { end_time: loc.end_time } : {}),
+            ...(typeof loc.url === "string" ? { post_url: loc.url } : {}),
+          },
         },
-      },
-      // Last: this is the edge that makes the evidence count.
-      { edge: CLAIM_EDGES.EVIDENCED_BY, source_ref_id: input.claim.ref_id, target_ref_id: node.ref_id, ...edgeNs, ...(input.strength !== undefined ? { properties: { strength: input.strength } } : {}) },
-    ];
-    await graph.edges.writeMany(edges);
+        // Last: this is the edge that makes the evidence count.
+        { edge: CLAIM_EDGES.EVIDENCED_BY, source_ref_id: input.claim.ref_id, target_ref_id: node.ref_id, ...edgeNs, ...(input.strength !== undefined ? { properties: { strength: input.strength } } : {}) },
+      ];
+      await graph.edges.writeMany(edges);
+    });
     if (input.version.kind === "job" && !sealed) {
       const planned = input.node["evidence_status"] === "planned";
       // Keyed by the evidence's own id: two checks of one claim are two things.
@@ -1133,8 +1147,13 @@ export function createVerifier(deps: VerifierDeps) {
     if (written !== "written") return { skipped: "unknown-version" };
     // A slot about an older run is a question whose answer would be born
     // stale: retire it (the node holds no observation) — one open slot per check.
-    for (const old of mine.filter((e) => e.evidence_status === "planned" && e.id !== id)) {
-      await graph.nodes.retirePlannedEvidence(old.ref_id, claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
+    const oldSlots = mine.filter((e) => e.evidence_status === "planned" && e.id !== id);
+    if (oldSlots.length) {
+      await withGraphWrite(async () => {
+        for (const old of oldSlots) {
+          await graph.nodes.retirePlannedEvidence(old.ref_id, claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
+        }
+      });
     }
     pass.result.slots++;
     return { planned: id };
@@ -1179,9 +1198,7 @@ export function createVerifier(deps: VerifierDeps) {
     });
     if (!fires) return { skipped: "policy" };
     if (isExternalCheck(check)) {
-      const slot = await openSlot(pass, o, claim, check, id, seen);
-      wrote(pass, claim.id, o.subject);
-      return slot;
+      return openSlot(pass, o, claim, check, id, seen);
     }
 
     const ran = await runCheck(pass, check, o.subject, input);
@@ -1208,7 +1225,6 @@ export function createVerifier(deps: VerifierDeps) {
     });
     if (written !== "written") return { skipped: "unknown-version" };
     pass.result.evidence++;
-    wrote(pass, claim.id, o.subject);
     return { ran: true };
   }
 
@@ -1262,16 +1278,23 @@ export function createVerifier(deps: VerifierDeps) {
     }
 
     const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
+    const dirtied = new Set<string>();
     const outcomes = await mapLimit(items, concurrency, async ({ claim, check }) => {
       let lastVerify: LastVerify;
       try {
         lastVerify = await verifyOne(pass, o, claim, check, input!);
+        if ("ran" in lastVerify || "planned" in lastVerify) dirtied.add(claim.id);
       } catch (err) {
         // One broken check must not cost the others their evidence.
         lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
       }
       return { subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) };
     });
+    // Invalidate `pass.evidence` AFTER the concurrent wave finishes so sibling
+    // checks on the same claim share one deterministic `statusEvidence` read
+    // while a subsequent `verifySubject` in the same pass (e.g. a later foreach
+    // iteration) sees the newly written evidence.
+    for (const claimId of dirtied) wrote(pass, claimId, o.subject);
     pass.result.checks.push(...outcomes);
   }
 
@@ -1721,18 +1744,20 @@ export function createVerifier(deps: VerifierDeps) {
     pass.runRefPromise ??= (async () => {
       const projected = await runRef(graph, store, pass.key, pass.runId).catch(() => null);
       if (projected) return projected;
-      const written = await graph.nodes.write(
-        {
-          type: "StrutRun",
-          data: {
-            run_id: pass.runId,
-            workflow_name: pass.key,
-            run_status: "success",
-            started_at: new Date().toISOString(),
-            ...(pass.job ? { job: pass.job } : {}),
+      const written = await withGraphWrite(() =>
+        graph.nodes.write(
+          {
+            type: "StrutRun",
+            data: {
+              run_id: pass.runId,
+              workflow_name: pass.key,
+              run_status: "success",
+              started_at: new Date().toISOString(),
+              ...(pass.job ? { job: pass.job } : {}),
+            },
           },
-        },
-        "create",
+          "create",
+        ),
       );
       return written.ref_id;
     })();
@@ -1780,6 +1805,7 @@ export function createVerifier(deps: VerifierDeps) {
     if (!pass.result.subjects.length) pass.result.subjects.push(subject);
 
     const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
+    const dirtied = new Set<string>();
     const outcomes = await mapLimit(items, concurrency, async ({ claim, check }) => {
       let lastVerify: LastVerify;
       let path = basePath;
@@ -1838,7 +1864,7 @@ export function createVerifier(deps: VerifierDeps) {
                 });
                 if (written === "written") {
                   pass.result.evidence++;
-                  wrote(pass, claim.id, subject);
+                  dirtied.add(claim.id);
                   lastVerify = { ran: true };
                 } else {
                   lastVerify = { skipped: "unknown-version", reason: `${node} is not in the graph` };
@@ -1852,6 +1878,7 @@ export function createVerifier(deps: VerifierDeps) {
       }
       return { subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) };
     });
+    for (const claimId of dirtied) wrote(pass, claimId, subject);
     pass.result.checks.push(...outcomes);
     return done();
   }
