@@ -10,6 +10,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, LoaderCircle, Monitor } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
+import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
@@ -256,12 +257,12 @@ function LiveShot({ shot, job, workflow, runId }: { shot: LiveUpdate; job: strin
   // The picture in sight stays until the next one is read, so a new frame
   // (or a new recording) replaces it in place and the card never jumps. Its
   // blob: URL is let go of by then, but an <img> keeps what it drew while its
-  // src stays; the caption and the click go with the picture shown.
-  const shown = useRef<{ url: string; open: string; caption?: string } | null>(null);
+  // src stays; the frame's words and the click go with the picture shown.
+  const shown = useRef<{ url: string; open: string; frame?: NonNullable<typeof where>["frame"] } | null>(null);
   if (!where) shown.current = null;
-  else if (image.url) shown.current = { url: image.url, open: where.open, ...(where.caption ? { caption: where.caption } : {}) };
+  else if (image.url) shown.current = { url: image.url, open: where.open, ...(where.frame ? { frame: where.frame } : {}) };
   if (!shown.current) return null;
-  const { url, open, caption } = shown.current;
+  const { url, open, frame } = shown.current;
   return (
     <button
       type="button"
@@ -270,8 +271,9 @@ function LiveShot({ shot, job, workflow, runId }: { shot: LiveUpdate; job: strin
       className="block cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="job-live-shot"
     >
-      <img src={url} alt={caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
-      {caption && <span className="mt-0.5 block truncate text-left text-xs text-muted-foreground">{caption}</span>}
+      <img src={url} alt={frame?.caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
+      {/* Two lines kept for it, so a step of one line after one of two moves nothing under the card. */}
+      {frame && <WalkthroughStep frame={frame} className="mt-0.5 line-clamp-2 min-h-10 text-left text-xs text-muted-foreground" />}
     </button>
   );
 }

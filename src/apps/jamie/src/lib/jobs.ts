@@ -4,7 +4,7 @@
 // viewer), and a captcha's manifest, taps and answer (strut's
 // src/browser/captcha.ts, the job's `[captcha-answer]` turn).
 
-import { parseWalkthrough } from "@strut/kit/folds";
+import { parseWalkthrough, type WalkthroughFrame } from "@strut/kit/folds";
 import { servedFile } from "./artifacts";
 import type { JobHold, JobView, LastVerify, LedgerClaim } from "./types";
 
@@ -156,14 +156,16 @@ export function liveStrip(updates: readonly LiveUpdate[], runId?: string, holds?
 /** The live strip's tile for `liveStrip`'s `shot`, from the job's own
  *  files only. A shot is its own picture. A recording's picture is its
  *  newest frame, named in its manifest (`manifest`, read again at each of
- *  its updates, since it grows frame by frame). `open` is what a click
- *  opens beside the chat: the shot, or the recording to scrub. Paths are
- *  relative to the job's directory, as `run/files` reads them. */
+ *  its updates, since it grows frame by frame), with that frame's caption,
+ *  journey step and whether it stopped there (`frame`, drawn under it as the
+ *  player draws it). `open` is what a click opens beside the chat: the shot,
+ *  or the recording to scrub. Paths are relative to the job's directory, as
+ *  `run/files` reads them. */
 export function livePicture(
   shot: LiveUpdate,
   job: string,
   manifest?: string | null,
-): { open: string; manifest?: string; picture?: string; caption?: string } | null {
+): { open: string; manifest?: string; picture?: string; frame?: Pick<WalkthroughFrame, "caption" | "step" | "failed"> } | null {
   const url = (shot.url ?? "").split(/[?#]/, 1)[0]!;
   const served = servedFile(url);
   if (!served || !("job" in served) || served.job !== job) return null;
@@ -175,7 +177,7 @@ export function livePicture(
     open: url,
     manifest: served.rel,
     ...(at && "job" in at && at.job === job ? { picture: at.rel } : {}),
-    ...(frame?.caption ? { caption: frame.caption } : {}),
+    ...(frame ? { frame: { caption: frame.caption, ...(frame.step ? { step: frame.step } : {}), ...(frame.failed ? { failed: frame.failed } : {}) } } : {}),
   };
 }
 
