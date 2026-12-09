@@ -190,7 +190,7 @@ export interface ClaimsReconcileOutcome {
   added: number;
   existing: number;
   retired?: number;
-  checks?: { added: number; edited: number };
+  checks?: { added: number; edited: number; retired: number };
   error?: string;
 }
 
@@ -583,9 +583,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * person who edited the package's check owns the successor, and keeps
    * their edit); a check the file names that matches none is added, or takes
    * the place of one of the package's own left over, in the order the claim
-   * lists them. Nothing anyone else wrote is touched: a claim of the same
-   * text a person or `ai` spoke stays as it is. A check the file no longer
-   * names, and a claim, stays as well.
+   * lists them; a check the package wrote that the file no longer names is
+   * retired (its evidence stays with it). Nothing anyone else wrote is
+   * touched: a claim of the same text a person or `ai` spoke stays as it is.
+   * A claim the file no longer carries stays too.
    *
    * An outcome per subject, in order, never a throw. The registry is built
    * once, and only when there is a claim to read.
@@ -601,8 +602,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       const ref = toSubjectRef(subject);
       let added = 0;
       let existing = 0;
-      const checks = { added: 0, edited: 0 };
-      const outcome = () => ({ name: subjectName(ref), added, existing, ...(checks.added || checks.edited ? { checks: { ...checks } } : {}) });
+      const checks = { added: 0, edited: 0, retired: 0 };
+      const outcome = () => ({ name: subjectName(ref), added, existing, ...(checks.added || checks.edited || checks.retired ? { checks: { ...checks } } : {}) });
       try {
         if (claims.length) ctx ??= await normalizeCtx();
         const have = claims.length ? await reader.claimsFor(ref) : [];
@@ -638,6 +639,13 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           for (const w of left) {
             await writer.addCheck(own.id, w);
             checks.added++;
+          }
+          // What the package wrote that the file no longer names: retired, after the
+          // file's are in, so the claim is never left without a check.
+          for (const k of pool) {
+            if (k.publisher !== publisher) continue;
+            await writer.retireCheck(k.id);
+            checks.retired++;
           }
         }
         out.push(outcome());

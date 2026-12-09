@@ -377,7 +377,7 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     // A release that samples every check, renames the external one, and adds one: each edited in place on
     // the same claim (the same step and config, whatever the name; the external by its place), the new one added.
     const next = release({ policy: sampled, extra: true, loud: { name: "private video", description: "open a private video and read the error" } });
-    assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2, checks: { added: 1, edited: 4 } });
+    assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2, checks: { added: 1, edited: 4, retired: 0 } });
     const v2 = await claimOf(BOUNDS);
     assert.equal(v2.id, v1.id, "the same claim");
     assert.deepEqual(v2.checks.map((k) => [k.name, k.policy, k.sampleRate ?? null, k.publisher]).sort(), [
@@ -399,17 +399,19 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     // The same release again edits nothing, though a successor is listed after the checks it was written beside.
     assert.deepEqual(await apply(next), { name: STEP.name, added: 0, existing: 2 });
 
-    // What anyone else wrote stays: a person's edit of the package's check, a check of their own on its claim,
-    // and their claim of a sentence the package then ships. A check the release drops stays as well.
+    // A check the release drops is retired, when the package wrote it. What anyone else wrote stays: a person's
+    // edit of the package's check, a check of their own on its claim, and their claim of a sentence the package then ships.
     const bounds = v2.checks.find((k) => k.name === "bounds hold")!;
+    const dropped = v2.checks.find((k) => k.name === "never empty")!;
     const edited = idOf(await claims.editCheck(bounds.id, { policy: "always" }, human));
     const theirs = idOf(await claims.addCheck(v1.id, { description: "watch one clip" }, human));
     const KEEPS = "keeps the cut under a minute";
     idOf(await claims.addClaim({ subjects: [STEP], text: KEEPS, checks: [EXEC] }, human));
     const third = [{ ...next[0]!, checks: next[0]!.checks.filter((k) => k.name !== "never empty") }, next[1]!, { text: KEEPS, checks: [{ type: "exec", config: { cmd: "false" } }] }];
-    assert.deepEqual(await apply(third), { name: STEP.name, added: 0, existing: 3 });
+    assert.deepEqual(await apply(third), { name: STEP.name, added: 0, existing: 3, checks: { added: 0, edited: 0, retired: 1 } });
     const v3 = await claimOf(BOUNDS);
-    assert.deepEqual(v3.checks.map((k) => k.id).sort(), [...v2.checks.filter((k) => k.id !== bounds.id).map((k) => k.id), edited, theirs].sort());
+    assert.deepEqual(v3.checks.map((k) => k.id).sort(), [...v2.checks.filter((k) => k.id !== bounds.id && k.id !== dropped.id).map((k) => k.id), edited, theirs].sort());
+    assert.equal(typeof (await claims.reader.getCheck(dropped.id))!.retired_at, "number");
     assert.deepEqual(v3.checks.find((k) => k.id === edited)!.policy, "always", "the person's edit holds");
     assert.deepEqual((await claimOf(KEEPS)).checks.map((k) => [k.config, k.publisher]), [[{ cmd: "true" }, "evan"]]);
 
