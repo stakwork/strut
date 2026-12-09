@@ -321,7 +321,7 @@ describe("a repo", () => {
     assert.deepEqual(repo.deleted, [{ kind: "workflow", name: "acme/moon/gone" }]);
     const done = (await (await req("/packages/repos/acme/moon/commit", json({ message: "Drop gone", branch: "drop-gone" }))).json()) as CommitResult;
     assert.equal(done.branch, "drop-gone");
-    assert.match(done.prSkipped ?? "", /not on GitHub/);
+    assert.match(done.prSkipped ?? "", /^nothing here opens a pull request on this repository's host — open it on file:.* from the branch drop-gone$/);
     assert.equal(git(remote.dir, "ls-tree", "--name-only", "drop-gone", "workflows/").includes("gone.yaml"), false);
     assert.match(git(remote.dir, "ls-tree", "--name-only", "main", "workflows/"), /gone\.yaml/, "main is untouched");
     // The box runs a commit main does not hold yet, and says on which branch it is.
@@ -519,6 +519,53 @@ describe("a repo", () => {
     }
   });
 
+  it("off GitHub, a Commit's pull request is the one its host's forge step opens, as the person; with none, the branch is pushed and the pull request not opened", async () => {
+    // The repository is on "git.acme.test" (its git reads the local remote).
+    const remote = await moonRemote();
+    const url = "https://git.acme.test/team/moon";
+    await strut.close?.();
+    strut = await boot(join(root, "ws"), {
+      services: { shell: insteadOf({ [url]: remote.url }) },
+      resolveActor: (c: { req: { header(n: string): string | undefined } }) => c.req.header("x-test-actor"),
+    });
+    const commit = (message: string, branch: string) =>
+      req("/packages/repos/acme/moon/commit", { ...json({ message, branch }), headers: { "content-type": "application/json", "x-test-actor": "alice" } }).then(async (r) => (await r.json()) as CommitResult);
+    assert.equal((await req("/packages/repos", json({ url }))).status, 201);
+
+    // Nothing here serves git.acme.test yet.
+    await editScore('"one"', '"two"');
+    const none = await commit("Say two", "say-two");
+    assert.deepEqual([none.committed, none.pushed, none.pr], [true, true, undefined]);
+    assert.equal(none.prSkipped, `nothing here opens a pull request on git.acme.test — open it on ${url} from the branch say-two`);
+    assert.match(remoteFile(remote.dir, "say-two", "workflows/score.yaml"), /"two"/);
+
+    // A forge package names its pull_request step for the host.
+    const forge = join(root, "forge");
+    await write(forge, {
+      "strut.yaml": "package: acme/forge\nversion: 0.1.0\nrequires:\n  optional: [FORGE_TOKEN]\nprovides:\n  git:\n    - { host: git.acme.test, secret: FORGE_TOKEN, pull_request: pr }\n",
+      "steps/pr.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/forge/pr",
+  input: z.object({ url: z.string(), head: z.string(), base: z.string(), title: z.string(), body: z.string().optional() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    const token = await ctx.services.secrets.get("FORGE_TOKEN");
+    return { url: cfg.url + "/pulls/7", number: 7, created: true, head: cfg.head, base: cfg.base, title: cfg.title, token: (token ?? "").length };
+  },
+});
+`,
+    });
+    const installed = await req("/packages/install", json({ ref: `file:${forge}` }));
+    assert.equal(installed.status, 201, await installed.clone().text());
+    assert.equal((await req("/actors/alice/secrets/FORGE_TOKEN", json({ value: "alice-token" }, "PUT"))).status, 200);
+
+    await editScore('"two"', '"three"');
+    const done = await commit("Say three", "say-three");
+    assert.equal(done.prSkipped, undefined);
+    assert.deepEqual(done.pr, { url: `${url}/pulls/7`, number: 7, created: true, head: "say-three", base: "main", title: "Say three", token: "alice-token".length });
+    assert.match(remoteFile(remote.dir, "say-three", "workflows/score.yaml"), /"three"/);
+  });
+
   it("keeps the commit message an agent saved for the edits until a commit, or a pull's commit of them, takes it", async () => {
     const remote = await moonRemote();
     const view = (await (await req("/packages/repos", json({ url: remote.url }))).json()) as RepoView;
@@ -600,15 +647,20 @@ describe("a repo", () => {
     const two = await accept((await propose({ package: "acme/moon", message: "Say three" })).id);
     assert.equal(two.out.protectedBranch, "main");
     assert.match(two.out.branch ?? "", /^strut\/moon-[0-9a-f]{8}$/);
-    assert.match(two.out.prSkipped ?? "", /is not on GitHub/, "a file:// remote has no pull request to open");
+    assert.match(two.out.prSkipped ?? "", /^nothing here opens a pull request on this repository's host/, "a file:// remote has no pull request to open");
     assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"two"/, "main is untouched");
     assert.match(remoteFile(remote.dir, two.out.branch!, "workflows/score.yaml"), /"three"/);
-    assert.match(two.p.result?.outcome ?? "", /^main is protected\. Pushed to the branch strut\/moon-[0-9a-f]{8}, not merged yet\. No pull request: .*is not on GitHub/);
+    assert.match(two.p.result?.outcome ?? "", /^main is protected\. Pushed to the branch strut\/moon-[0-9a-f]{8}, not merged yet\. No pull request: nothing here opens a pull request on this repository's host — /);
 
     // On GitHub the line is the pull request to merge.
     assert.equal(
       commitStep.outcome!({ committed: true, commit: "2b98dd7cfebd", branch: "strut/teleop-ecf506be", pushed: true, pr: { url: "https://github.com/acme/moon/pull/1", number: 1, created: true } }),
       "Not merged yet: [pull request #1](https://github.com/acme/moon/pull/1).",
+    );
+    // A forge that answers no number.
+    assert.equal(
+      commitStep.outcome!({ committed: true, commit: "2b98dd7cfebd", branch: "say-two", pushed: true, pr: { url: "https://git.acme.test/team/moon/pulls/7" } }),
+      "Not merged yet: [pull request](https://git.acme.test/team/moon/pulls/7).",
     );
   });
 

@@ -2744,7 +2744,7 @@ export interface RepoCommitResult {
   commit: string;
   branch?: string;
   pushed?: boolean;
-  pr?: { url: string; number: number; created: boolean };
+  pr?: { url: string; number?: number; created?: boolean };
   prSkipped?: string;
   diff: RepoDiff;
   stamped: RepoItem[];

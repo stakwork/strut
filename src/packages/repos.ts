@@ -29,7 +29,9 @@
  *           copy, its package folder first put back to HEAD
  *           (`packageFiles(…, { under })`), committed with the actor's
  *           identity and pushed: a new branch and a pull request, or the
- *           followed branch when asked. A GitHub FORK's pull request goes
+ *           followed branch when asked. Off GitHub the pull request is the
+ *           `pull_request` step the host names (src/git-hosts.ts), or none
+ *           when nothing here names one. A GitHub FORK's pull request goes
  *           to the repository it was forked from (`forkOf`, read at Open):
  *           the branch is the fork's, so a person with no right to push to
  *           a repository still sends it a change. Then the commit is
@@ -178,6 +180,11 @@ export interface ReposDeps {
   retire?(item: RepoItem): Promise<void>;
   /** Open a pull request on GitHub (default: Octokit, as github/create-pr). */
   pullRequest?(a: PullRequestArgs, token: string): Promise<{ url: string; number: number; created: boolean }>;
+  /** Open a pull request on any other forge, as `actor`: the `pull_request`
+   *  step the URL's host names (src/git-hosts.ts; createStrut runs
+   *  git/pull-request). Throws `pr_no_provider:` when nothing here opens one
+   *  on that host. None: a Commit off GitHub opens no pull request. */
+  forgePullRequest?(a: { url: string; head: string; base: string; title: string; body?: string }, actor: string | undefined): Promise<{ url: string; number?: number; created?: boolean }>;
   now?(): Date;
 }
 
@@ -243,7 +250,8 @@ export interface CommitResult {
   commit: string;
   branch?: string;
   pushed?: boolean;
-  pr?: { url: string; number: number; created: boolean };
+  /** A forge other than GitHub may answer no number. */
+  pr?: { url: string; number?: number; created?: boolean };
   /** Why no pull request was opened for a new branch. */
   prSkipped?: string;
   /** The followed branch, when the remote refused a push straight to it as
@@ -974,11 +982,25 @@ export function createRepos(deps: ReposDeps): Repos {
         let pr: CommitResult["pr"];
         let prSkipped: string | undefined;
         if (done.pushed && (!straight || done.protectedBranch) && input.pr !== false) {
-          if (parsed.repo.host !== "github.com") prSkipped = `${rec.url} is not on GitHub: open the pull request there`;
-          else if (!auth) prSkipped = `no token in ${secret ?? "a secret that serves github.com"} to open a pull request with`;
+          const a = { head: done.target!, base: rec.branch, title: message.split("\n")[0]!, body: message.split("\n").slice(1).join("\n").trim() || `From ${pkg}, committed in strut.` };
+          if (parsed.repo.host !== "github.com") {
+            // Any other forge: the `pull_request` step its host names
+            // (src/git-hosts.ts), as the person. The branch is pushed either
+            // way, so no step for the host, or one that fails, is a pull
+            // request not opened, never a commit that failed.
+            try {
+              if (!deps.forgePullRequest) throw new Error("pr_no_provider: no forge steps here");
+              pr = await deps.forgePullRequest({ url: parsed.repo.url, ...a }, input.actor);
+            } catch (err) {
+              const text = err instanceof Error ? err.message : String(err);
+              const why = /^pr_(no_provider|bad_url):/.test(text)
+                ? `nothing here opens a pull request on ${tokenHost(parsed.repo.url) ?? "this repository's host"}`
+                : (auth ? text.split(auth.token).join("***") : text).replace(/^[a-z_]+: /, "");
+              prSkipped = `${why} — open it on ${parsed.repo.url} from the branch ${done.target}`;
+            }
+          } else if (!auth) prSkipped = `no token in ${secret ?? "a secret that serves github.com"} to open a pull request with`;
           else {
             const open = deps.pullRequest ?? githubPullRequest;
-            const a = { head: done.target!, base: rec.branch, title: message.split("\n")[0]!, body: message.split("\n").slice(1).join("\n").trim() || `From ${pkg}, committed in strut.` };
             if (!rec.forkOf) pr = await open({ owner: parsed.repo.owner, repo: parsed.repo.name, ...a }, auth.token);
             else {
               // A fork's pull request goes to the repository it was forked
