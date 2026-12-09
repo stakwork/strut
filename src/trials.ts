@@ -44,8 +44,8 @@ import { renderConceptPage } from "./concept-seed.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
-import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, testCaseId, type EvidenceRow } from "./graph/claims.js";
-import { conceptVersionOf } from "./graph/concept-version.js";
+import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow } from "./graph/claims.js";
+import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import type { Proposal } from "./proposals.js";
 import type { RunStore } from "./store.js";
@@ -99,23 +99,45 @@ export interface CheckView extends KnowledgeClaim {
   samples: Sample[];
 }
 
-/** One wording of a test, with each claim's verdicts on it. */
+/** One Concept change in a multi-Concept `knowledge/test` (Contract §2):
+ *  edit an existing Concept, add a new one (`parent` required), or remove one (`docs: null`). */
+export interface ConceptChange {
+  concept: string;
+  /** New whole docs text; `null` removes the Concept on the branch. */
+  docs: string | null;
+  /** Optional description (for a new Concept, or updating an existing one). */
+  description?: string;
+  /** Parent Concept name (required when adding a new Concept). */
+  parent?: string;
+}
+
+/** Snapshot of one Concept on a side of a multi-Concept test (`null` = absent/removed). */
+export type SideSnapshot = { docs: string; description?: string; parent?: string } | null;
+
+/** One wording (or tree state) of a test, with each claim's verdicts on it. */
 export interface TestSide {
   version: string;
   docs: string;
+  /** Whole-tree version of `root` on this side (multi-Concept tests). */
+  treeVersion?: string;
+  /** Per-Concept snapshots on this side (multi-Concept tests). */
+  changes?: Record<string, SideSnapshot>;
   samples: Record<string, Sample[]>;
 }
 
-/** A test as the page reads it: the page's wording against the other one. */
+/** A test as the Concept reads it: the Concept's (or tree's) base against the other side. */
 export interface TestView {
   id: string;
   at: string;
   by?: string;
-  /** The page's side: its wording now when `live`, else what it was when the test was made. */
+  root?: string;
+  from?: string;
+  changes?: ConceptChange[];
+  /** The base side: the Concept's wording now when `live`, else what it was when the test was made. */
   page: TestSide;
-  /** The other wording. */
+  /** The other wording (or changed tree). */
   change: TestSide;
-  /** One of the two is the page now, so it can be run again and the other used. */
+  /** One of the two is live now (or chained off unmodified main), so it can be run again and the other used. */
   live: boolean;
   /** Which side is the wording the test tried, the other being what it was
    *  tried against: `change` until it is used, then `page`. A rewording is
@@ -139,10 +161,12 @@ export interface Batch {
 export interface ChecksView {
   concept: string;
   ref_id: string;
-  /** The page's wording now, whole, and its version. */
+  /** The Concept's wording now, whole, and its version. */
   version: string;
+  /** Whole-tree version (`readConceptTreeVersion`) of this Concept's subtree now. */
+  treeVersion?: string;
   docs: string;
-  /** The page's text comes from git (a seed, a package): `checkout` is where
+  /** The Concept's text comes from git (a seed, a package): `checkout` is where
    *  a change to it is written here, `why` why there is none. */
   fromGit?: { set: string; checkout?: string; why?: string };
   checks: CheckView[];
@@ -155,27 +179,41 @@ export interface ChecksView {
   problem?: string;
 }
 
-/** A test on disk: the two wordings, in the order they were when it was made. */
+interface TestSideRecord {
+  version: string;
+  docs: string;
+  treeVersion?: string;
+  changes?: Record<string, SideSnapshot>;
+}
+
+/** A test on disk: the two wordings (or multi-Concept tree states), in the order they were made.
+ *  Backward-compatible with legacy single-Concept `{ id, concept, createdAt, sides: [{ version, docs }, ...] }` records. */
 interface TestRecord {
   id: string;
   concept: string;
   createdAt: string;
   by?: string;
-  /** The page then, and the change. */
-  sides: [{ version: string; docs: string }, { version: string; docs: string }];
+  root?: string;
+  from?: string;
+  /** Main's subtree version when the climb chain began (for `from:` liveness). */
+  originTreeVersion?: string;
+  changes?: ConceptChange[];
+  /** The base side then, and the changed side. */
+  sides: [TestSideRecord, TestSideRecord];
 }
 
 type Fail = { error: string };
 
-/** One sample to run: the case, the claims that judge it, and the branch it reads the page on. */
+/** One sample to run: the case, the claims that judge it, optional branch and routing-miss `root`. */
 interface Sampled {
   c: TestCase;
   claims: string[];
   branch?: string;
+  root?: string;
 }
 
 export interface TrialsCapability {
-  /** A page's checks, their verdicts and its tests; null when there is no such page. */
+  /** A Concept's checks, their verdicts and its tests; null when there is no such Concept. */
   checks(concept: string, opts?: { includeSealed?: boolean }): Promise<ChecksView | null>;
   /** A claim on a Concept: the standard check judges it unless custom `checks` are passed.
    *  `sealed: true` stores the Claim, Check(s), and Evidence in `SEALED_CLAIMS_NAMESPACE`
@@ -188,29 +226,41 @@ export interface TrialsCapability {
     sealed?: boolean;
     publisher?: string;
     callerWorkflow?: string;
+    budgetedJob?: boolean;
   }): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
    *  node, linked; one taken away is unlinked from this claim alone. */
   setCases(input: { claim: string; cases: Case[] }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
-  /** Run a claim's cases `n` times each on the page as it is. Returns at once.
+  /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
    *  budget (src/jobs.ts `budgetUsd`). */
-  trial(input: { claim: string; n: number; by?: string; budgetJob?: string }): Promise<{ ok: true; batch: Batch } | Fail>;
-  /** Test a change: every check on the page, `n` samples a case on the
-   *  change and the page topped up to as many. `docs` makes a new test;
-   *  `test` runs an existing one again, `n` more on both. Returns at once.
-   *  `budgetJob` as `trial`'s. */
-  test(input: { concept?: string; docs?: string; test?: string; n: number; by?: string; budgetJob?: string }): Promise<{ ok: true; test: string; batch: Batch } | Fail>;
-  /** The page takes a test's other wording. A page from git becomes a
-   *  proposal into its checkout, or is refused where there is none. */
-  use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout } | Fail>;
+  trial(input: { claim: string; n: number; root?: string; by?: string; budgetJob?: string }): Promise<{ ok: true; batch: Batch } | Fail>;
+  /** Test a change: every check on the Concept (or tree), `n` samples a case on the
+   *  changed side and the base topped up to as many. Supports single-Concept
+   *  `{ concept, docs }`, multi-Concept `{ root?, changes, from? }`, or re-running
+   *  an existing test `{ test }`. Returns at once. `budgetJob` as `trial`'s. */
+  test(input: {
+    concept?: string;
+    docs?: string;
+    root?: string;
+    changes?: ConceptChange[];
+    from?: string;
+    test?: string;
+    n: number;
+    by?: string;
+    budgetJob?: string;
+  }): Promise<{ ok: true; test: string; batch: Batch } | Fail>;
+  /** Apply a test's other side onto main. For multi-Concept tests, applies all
+   *  changes atomically (refusing before any write if any git-sourced Concept
+   *  lacks a writable checkout). */
+  use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[] } | Fail>;
   /** A trial run's message and reply; null when the run was no trial. */
   sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string } | null>;
-  /** The claims and cases a seeded page's file carries, recorded, so the page's checks match its file: a sentence
+  /** The claims and cases a seeded Concept's file carries, recorded, so the Concept's checks match its file: a sentence
    *  the file no longer carries is retired, when `speaker` wrote it (never a person's or the dream's); a new one is
    *  written with the checks it names, or the standard check; cases are only added. `speaker` is strut for its own
-   *  pages, a package's name for its. What was not recorded, a line each. */
+   *  Concepts, a package's name for its. What was not recorded, a line each. */
   seed(pages: ReadonlyArray<{ name: string; claims: PageClaim[] }>, speaker: string): Promise<string[]>;
   /** Boot: the test branches a restart left, dropped. */
   sweep(): Promise<void>;
@@ -228,11 +278,13 @@ export interface TrialsDeps {
   history?: { touch(t: { cause: string; actor?: string }): void };
   /** Whether a workflow of that name is published here. */
   hasWorkflow(name: string): Promise<boolean>;
+  /** Optional validator for `TestCase.params` against a workflow's grants (`grantWidenedBy`). Returns refusal message or null. */
+  validateParams?(workflow: string, params: Record<string, unknown>): Promise<string | null>;
   /** Whether a workflow was authored by AI (`publisher === "ai"` or `source` is agent/builder). */
   workflowIsAi?(name: string): Promise<boolean>;
   /** Run a workflow to its end, as a trial; `job`: as that job's turn;
-   *  `budgetJob`: spending that job's budget. */
-  run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string }): Promise<RunResult>;
+   *  `budgetJob`: spending that job's budget; `params`: param overrides. */
+  run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string; params?: Record<string, unknown> }): Promise<RunResult>;
   /** A case whose workflow is one of `workflows` IS a job: each sample runs as a job of its own, and
    *  `close` lets the job go once the sample is judged (what it held, its directory, its record). */
   jobs?: { workflows: readonly string[]; close(id: string): Promise<void> };
@@ -249,7 +301,7 @@ const labelOf = (c: Case): string => {
 };
 
 /** Pure: an evidence row as a sample, or null when it is no verdict of a check. */
-export function sampleOf(e: EvidenceRow): (Sample & { version?: string; branch?: string }) | null {
+export function sampleOf(e: EvidenceRow): (Sample & { version?: string; treeVersion?: string; branch?: string }) | null {
   if (e.evidence_status !== "collected" || typeof e.strength !== "number" || !e.check_id || !e.source?.run_id) return null;
   const c = e.source.context ?? {};
   return {
@@ -261,14 +313,27 @@ export function sampleOf(e: EvidenceRow): (Sample & { version?: string; branch?:
     ...(typeof c.case === "string" && c.case ? { case: c.case } : {}),
     ...(c.trial === true ? { trial: true as const } : {}),
     ...(typeof c.version === "string" ? { version: c.version } : {}),
+    ...(typeof c.treeVersion === "string" ? { treeVersion: c.treeVersion } : {}),
     ...(typeof c.branch === "string" && c.branch ? { branch: c.branch } : {}),
   };
 }
 
-/** Pure: a test as the page reads it now (`version`: the page's). */
+const isMultiTest = (rec: Pick<TestRecord, "root" | "changes">): boolean => Boolean(rec.root || rec.changes?.length);
+
+/** Pure: a single-Concept test as the Concept reads it now (`version`: the Concept's). */
 export function orient(rec: Pick<TestRecord, "sides">, version: string): { page: 0 | 1; live: boolean } {
   if (rec.sides[1].version === version) return { page: 1, live: true };
   return { page: 0, live: rec.sides[0].version === version };
+}
+
+/** Pure: single- or multi-Concept test orientation against current `(version, treeVersion)`. */
+function orientTest(rec: TestRecord, version: string, treeVersion: string | null): { page: 0 | 1; live: boolean } {
+  if (!isMultiTest(rec)) return orient(rec, version);
+  if (treeVersion && rec.sides[1].treeVersion === treeVersion) return { page: 1, live: true };
+  if (treeVersion && rec.sides[0].treeVersion === treeVersion) return { page: 0, live: true };
+  // A chained `from:` test remains live while main's tree has not drifted since the climb began.
+  if (rec.from && treeVersion && rec.originTreeVersion && rec.originTreeVersion === treeVersion) return { page: 0, live: true };
+  return { page: 0, live: false };
 }
 
 /** At most `n` at once, in the order asked. */
@@ -295,6 +360,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const batches = new Map<string, Batch>();
   const newId = () => `t${randomBytes(5).toString("hex")}`;
   const branchOf = (test: string) => `${TEST_BRANCH}${test}`;
+  const baseBranchOf = (test: string) => `${TEST_BRANCH}${test}-base`;
 
   const readJson = async <T>(path: string): Promise<T | null> => {
     try {
@@ -314,17 +380,30 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
-  const casesOf = async (claim: string): Promise<TestCase[]> => (await linkedTo(claim)).map(({ id, workflow, input }) => ({ id, workflow, input }));
+  const casesOf = async (claim: string): Promise<TestCase[]> =>
+    (await linkedTo(claim)).map(({ id, workflow, input, params }) => ({ id, workflow, input, ...(params ? { params } : {}) }));
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
     const row = await reader.getClaim(claim, { includeSealed: true });
     if (!row) throw new Error(`no claim "${claim}"`);
     const have = new Set((await linkedTo(claim)).map((t) => t.id));
-    const added = cases.filter((c) => !have.has(testCaseId(c.workflow, c.input)));
+    const added = cases.filter((c) => !have.has(testCaseId(c.workflow, c.input, c.params)));
     if (!added.length) return;
     const written = await graph.nodes.writeMany(
-      added.map((c) => ({ type: TESTCASE_TYPE, data: { id: testCaseId(c.workflow, c.input), name: labelOf(c), case_workflow: c.workflow, case_input: JSON.stringify(c.input) } })),
+      added.map((c) => {
+        const p = canonicalParams(c.params);
+        return {
+          type: TESTCASE_TYPE,
+          data: {
+            id: testCaseId(c.workflow, c.input, c.params),
+            name: labelOf(c),
+            case_workflow: c.workflow,
+            case_input: JSON.stringify(c.input),
+            ...(p ? { case_params: p } : {}),
+          },
+        };
+      }),
       "create",
     );
     const edgeNs = row.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
@@ -349,10 +428,114 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return [];
     }
     const all = await Promise.all(files.map((f) => readTest(f.slice(0, -5))));
-    return all.filter((t): t is TestRecord => t !== null && t.concept === concept).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return all.filter((t): t is TestRecord => t !== null && (t.concept === concept || t.root === concept)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   };
 
-  /** Main's page, whole: what a version is made of. */
+  /** One Concept in namespace `ns`, or null when missing/deleted. */
+  const conceptIn = async (ns: string, name: string): Promise<{ ref_id: string; name: string; description: string; docs: string } | null> => {
+    const d = graph.dialect;
+    const [node] = await graph.query(
+      `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")}
+       RETURN p.ref_id AS ref_id, p.name AS name, p.description AS description, p.docs AS docs LIMIT 1`,
+      { ns, name },
+    );
+    if (!node || typeof node["ref_id"] !== "string") return null;
+    return { ref_id: node["ref_id"], name: str(node["name"]), description: str(node["description"]), docs: str(node["docs"]) };
+  };
+
+  /** All live Concept names in the subtree rooted at `rootName` on main (root + `PARENT_OF` descendants). */
+  const treeNamesOf = async (rootName: string): Promise<string[]> => {
+    const d = graph.dialect;
+    const top = await conceptIn(graph.namespace, rootName);
+    if (!top) return [];
+    const out: string[] = [rootName];
+    const seen = new Set<string>([top.ref_id]);
+    for (let level = [top.ref_id]; level.length; ) {
+      const rows = await graph.query(
+        `MATCH ${d.node("p", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
+         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")}
+         RETURN c.ref_id AS ref, c.name AS name`,
+        { ns: graph.namespace, refs: level },
+      );
+      const next: string[] = [];
+      for (const r of rows) {
+        const ref = typeof r["ref"] === "string" ? (r["ref"] as string) : "";
+        if (!ref || seen.has(ref)) continue;
+        seen.add(ref);
+        out.push(str(r["name"]));
+        next.push(ref);
+      }
+      level = next;
+    }
+    return out;
+  };
+
+  /** Walk upward along live `PARENT_OF` edges on main to find a Concept's tree root. */
+  const rootAncestorOf = async (name: string): Promise<string | null> => {
+    const d = graph.dialect;
+    let cur = await conceptIn(graph.namespace, name);
+    if (!cur) return null;
+    const seen = new Set<string>([cur.ref_id]);
+    for (;;) {
+      const parents = await graph.query(
+        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { ref_id: "$ref" })}
+         WHERE ${d.edgeLive("r")} AND ${d.live("p")}
+         RETURN p.ref_id AS ref_id, p.name AS name`,
+        { ns: graph.namespace, ref: cur.ref_id },
+      );
+      const next = parents
+        .map((r) => ({ ref_id: str(r["ref_id"]), name: str(r["name"]) }))
+        .filter((p) => p.ref_id && p.name && !seen.has(p.ref_id))
+        .sort((a, b) => a.name.localeCompare(b.name))[0];
+      if (!next) return cur.name;
+      seen.add(next.ref_id);
+      cur = { ref_id: next.ref_id, name: next.name, description: "", docs: "" };
+    }
+  };
+
+  /** Apply a multi-Concept snapshot map onto a namespace (`branch-*` or main). */
+  const applyChangesToNs = async (ns: string, changesMap: ReadonlyMap<string, SideSnapshot>) => {
+    const isMain = ns === graph.namespace;
+    const refs = new Map<string, string>();
+    const toLink: Array<{ childName: string; childRef: string; parentName: string }> = [];
+    // 1. Apply edits and additions first (so newly added parents exist before edges).
+    for (const [name, snap] of changesMap) {
+      if (snap === null) continue;
+      const existing = await conceptIn(ns, name);
+      if (existing) {
+        const set: Record<string, unknown> = { docs: snap.docs };
+        if (snap.description !== undefined) set["description"] = snap.description;
+        await graph.nodes.update(existing.ref_id, { set });
+        refs.set(name, existing.ref_id);
+      } else {
+        const data: Record<string, unknown> = { name, docs: snap.docs };
+        if (snap.description !== undefined) data["description"] = snap.description;
+        const [written] = await graph.nodes.writeMany([{ type: CONCEPT, data }], "upsert", isMain ? { embed: "later" } : { namespace: ns, embed: "later" });
+        refs.set(name, written!.ref_id);
+        if (snap.parent) toLink.push({ childName: name, childRef: written!.ref_id, parentName: snap.parent });
+      }
+    }
+    // 2. Wire `PARENT_OF` links for newly added Concepts.
+    for (const { childRef, parentName } of toLink) {
+      const parentRef = refs.get(parentName) ?? (await conceptIn(ns, parentName))?.ref_id;
+      if (!parentRef) throw new Error(`parent Concept "${parentName}" not found`);
+      await graph.edges.write({ edge: PARENT_OF, source_ref_id: parentRef, target_ref_id: childRef, ...(isMain ? {} : { namespace: ns }) });
+    }
+    // 3. Apply removals (`null`).
+    for (const [name, snap] of changesMap) {
+      if (snap !== null) continue;
+      const existing = await conceptIn(ns, name);
+      if (!existing) continue;
+      if (isMain) {
+        await graph.nodes.deleteNode(existing.ref_id);
+      } else {
+        const at = graph.kind === "neo4j" ? "(n:Data_Bank {namespace: $ns, ref_id: $ref})" : "(n:Node {namespace: $ns, ref_id: $ref})";
+        await graph.tx((tx) => tx.run(`MATCH ${at} DETACH DELETE n`, { ns, ref: existing.ref_id }));
+      }
+    }
+  };
+
+  /** Main's Concept, whole: what a version is made of. */
   const pageOf = async (name: string) => {
     const d = graph.dialect;
     const [node] = await graph.query(
@@ -381,20 +564,27 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return about?.name ?? null;
   };
 
-  const claimsOn = async (concept: string, opts: { includeSealed?: boolean } = {}) => {
+  const claimsOn = async (concept: string, opts: { includeSealed?: boolean; scope?: ConceptVersionScope } = {}) => {
     const listed = await claims.listClaims({ kind: "concept", name: concept }, opts);
     return "ok" in listed ? listed.claims : [];
   };
 
-  /** A claim's verdicts by the version they judged: main's works, and the
-   *  works of this page's own tests. */
-  const verdictsOf = async (claim: string, concept: string, branches: ReadonlySet<string>, opts: { includeSealed?: boolean } = {}): Promise<Map<string, Sample[]>> => {
+  /** A claim's verdicts keyed by the version (or `treeVersion` when `scope === "tree"`)
+   *  they judged: main's works, and the works of this Concept's own tests. */
+  const verdictsOf = async (
+    claim: string,
+    concept: string,
+    branches: ReadonlySet<string>,
+    opts: { includeSealed?: boolean; scope?: ConceptVersionScope } = {},
+  ): Promise<Map<string, Sample[]>> => {
     const out = new Map<string, Sample[]>();
+    const useTree = opts.scope === "tree";
     for (const e of await reader.evidenceFor(claim, { kind: "concept", name: concept }, opts)) {
       const s = sampleOf(e);
-      if (!s?.version || (s.branch && !branches.has(s.branch))) continue;
-      const { version, branch: _, ...sample } = s;
-      out.set(version, [...(out.get(version) ?? []), sample]);
+      const key = useTree ? s?.treeVersion : s?.version;
+      if (!s || !key || (s.branch && !branches.has(s.branch))) continue;
+      const { version: _v, treeVersion: _tv, branch: _b, ...sample } = s;
+      out.set(key, [...(out.get(key) ?? []), sample]);
     }
     for (const list of out.values()) list.sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.run.localeCompare(b.run));
     return out;
@@ -402,7 +592,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   const validCases = async (cases: Case[]): Promise<string | null> => {
     if (cases.length > CASES_MAX) return `a claim keeps at most ${CASES_MAX} cases`;
-    for (const c of cases) if (!(await deps.hasWorkflow(c.workflow))) return `no workflow "${c.workflow}" here: a case is a workflow and one input to it`;
+    for (const c of cases) {
+      if (!(await deps.hasWorkflow(c.workflow))) return `no workflow "${c.workflow}" here: a case is a workflow and one input to it`;
+      if (c.params && Object.keys(c.params).length && deps.validateParams) {
+        const widened = await deps.validateParams(c.workflow, c.params);
+        if (widened) return `params may not widen what the workflow "${c.workflow}" allows — more tools, or fewer approvals: ${widened}`;
+      }
+    }
     return null;
   };
 
@@ -424,7 +620,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims },
+        trial: { case: s.c.id, claims: s.claims, ...(s.root ? { root: s.root } : {}) },
+        ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
         ...(budgets.get(batch.id) ? { budgetJob: budgets.get(batch.id)! } : {}),
       });
@@ -459,12 +656,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       });
   };
 
-  /** A batch that ended with samples no verdict came of says so on the page, until the next one starts. */
+  /** A batch that ended with samples no verdict came of says so on the Concept, until the next one starts. */
   const unjudged = async (batch: Batch) => {
     const runs = ran.get(batch.id) ?? [];
     const judged = new Set<string>();
     for (const claim of new Set(runs.flatMap((r) => r.claims))) {
-      for (const e of await reader.evidenceFor(claim, { kind: "concept", name: batch.concept }, { includeSealed: true })) if (e.source?.run_id) judged.add(e.source.run_id);
+      for (const e of await reader.evidenceFor(claim, undefined, { includeSealed: true })) if (e.source?.run_id) judged.add(e.source.run_id);
     }
     const missing = batch.total - runs.filter((r) => judged.has(r.run)).length;
     if (!missing) return;
@@ -484,15 +681,27 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const page = await pageOf(concept);
       if (!page) return null;
       const sealed = opts.includeSealed ? { includeSealed: true } : {};
-      const [list, tests, source] = await Promise.all([claimsOn(concept, sealed), testsOf(concept), deps.sources?.fromGit([concept]).then((m) => m.get(concept))]);
-      const branches = new Set(tests.map((t) => branchOf(t.id)));
+      const [list, tests, source, treeVersion] = await Promise.all([
+        claimsOn(concept, sealed),
+        testsOf(concept),
+        deps.sources?.fromGit([concept]).then((m) => m.get(concept)),
+        readConceptTreeVersion(graph, page.ref_id),
+      ]);
+      const branches = new Set(tests.flatMap((t) => [branchOf(t.id), baseBranchOf(t.id)]));
+      const hasMulti = tests.some((t) => isMultiTest(t));
       const verdicts = new Map<string, Map<string, Sample[]>>();
+      const treeVerdicts = new Map<string, Map<string, Sample[]>>();
       const cases = new Map<string, TestCase[]>();
       await Promise.all(
         list.map(async (c) => {
-          const [v, k] = await Promise.all([verdictsOf(c.id, concept, branches, sealed), casesOf(c.id)]);
+          const [v, k, tv] = await Promise.all([
+            verdictsOf(c.id, concept, branches, sealed),
+            casesOf(c.id),
+            hasMulti ? verdictsOf(c.id, concept, branches, { ...sealed, scope: "tree" }) : Promise.resolve(new Map<string, Sample[]>()),
+          ]);
           verdicts.set(c.id, v);
           cases.set(c.id, k);
+          if (hasMulti) treeVerdicts.set(c.id, tv);
         }),
       );
       // A trial's time and cost, from its run's summary: read once a run,
@@ -511,17 +720,30 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         }
         return spend.get(k)!;
       };
-      const trialSamples = [...verdicts.values()].flatMap((m) => [...m.values()].flat()).filter((s) => s.trial && s.workflow);
-      await Promise.all(trialSamples.map(async (s) => Object.assign(s, await spentBy(s.workflow!, s.run))));
-      const side = (s: { version: string; docs: string }): TestSide => ({
+      const allSamples = [
+        ...[...verdicts.values()].flatMap((m) => [...m.values()].flat()),
+        ...[...treeVerdicts.values()].flatMap((m) => [...m.values()].flat()),
+      ].filter((s) => s.trial && s.workflow);
+      await Promise.all(allSamples.map(async (s) => Object.assign(s, await spentBy(s.workflow!, s.run))));
+      const side = (s: TestSideRecord, multi: boolean): TestSide => ({
         version: s.version,
         docs: s.docs,
-        samples: Object.fromEntries(list.map((c) => [c.id, verdicts.get(c.id)?.get(s.version) ?? []])),
+        ...(s.treeVersion ? { treeVersion: s.treeVersion } : {}),
+        ...(s.changes ? { changes: s.changes } : {}),
+        samples: Object.fromEntries(
+          list.map((c) => [
+            c.id,
+            multi && s.treeVersion
+              ? (treeVerdicts.get(c.id)?.get(s.treeVersion) ?? [])
+              : (verdicts.get(c.id)?.get(s.version) ?? []),
+          ]),
+        ),
       });
       return {
         concept,
         ref_id: page.ref_id,
         version: page.version,
+        ...(treeVersion ? { treeVersion } : {}),
         docs: page.docs,
         ...(source ? { fromGit: { set: source.set, ...(source.checkout ? { checkout: source.checkout } : {}), ...(source.why ? { why: source.why } : {}) } } : {}),
         checks: list.map((c) => ({
@@ -530,20 +752,38 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           samples: verdicts.get(c.id)?.get(page.version) ?? [],
         })),
         tests: tests.map((t) => {
-          const o = orient(t, page.version);
-          return { id: t.id, at: t.createdAt, ...(t.by ? { by: t.by } : {}), page: side(t.sides[o.page]), change: side(t.sides[o.page === 0 ? 1 : 0]), live: o.live, tried: o.page === 1 ? "page" : "change" };
+          const multi = isMultiTest(t);
+          const o = orientTest(t, page.version, treeVersion);
+          return {
+            id: t.id,
+            at: t.createdAt,
+            ...(t.by ? { by: t.by } : {}),
+            ...(t.root ? { root: t.root } : {}),
+            ...(t.from ? { from: t.from } : {}),
+            ...(t.changes ? { changes: t.changes } : {}),
+            page: side(t.sides[o.page], multi),
+            change: side(t.sides[o.page === 0 ? 1 : 0], multi),
+            live: o.live,
+            tried: o.page === 1 ? "page" : "change",
+          };
         }),
         running: [...batches.values()].filter((b) => b.concept === concept).map((b) => ({ ...b, errors: [...b.errors] })),
         ...(problems.has(concept) ? { problem: problems.get(concept)! } : {}),
       };
     },
 
-    async addCheck({ concept, text, by, checks: customChecks, sealed, publisher, callerWorkflow }) {
+    async addCheck({ concept, text, by, checks: customChecks, sealed, publisher, callerWorkflow, budgetedJob }) {
+      let effectivePublisher = publisher ?? (by || "person");
       if (callerWorkflow && deps.workflowIsAi && (await deps.workflowIsAi(callerWorkflow))) {
-        return { error: "knowledge/add-check is an admin's: an AI-authored workflow may not add checks here" };
+        if (!budgetedJob) {
+          return { error: "knowledge/add-check is an admin's: an AI-authored workflow may not add checks here" };
+        }
+        // Budgeted jobs running AI-authored workflows stay AI-published so
+        // `sealed: true` and sealed Check closures remain refused.
+        effectivePublisher = "ai";
       }
       const sentence = text?.trim() ?? "";
-      if (!sentence) return { error: "text is empty: a check is ONE sentence the page's readers should hold to" };
+      if (!sentence) return { error: "text is empty: a check is ONE sentence the Concept's readers should hold to" };
       // The sentence is written into the check's config, which is a template.
       if (!customChecks?.length && sentence.includes("{{")) return { error: "a check's text may not contain {{ — write the rule in plain words" };
       if (!(await pageOf(concept))) return { error: `no Concept named "${concept}"` };
@@ -552,26 +792,28 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const specChecks = customChecks?.length ? customChecks : [conceptCheckSpec(sentence)];
       const made = await claims.addClaim(
         { subjects: [{ kind: "concept", name: concept }], text: sentence, checks: specChecks, ...(sealed ? { sealed: true } : {}) },
-        { publisher: publisher ?? (by || "person"), scoped: false, concepts: true },
+        { publisher: effectivePublisher, scoped: false, concepts: true },
       );
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
 
     async setCases({ claim, cases }) {
-      if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a page` };
+      if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a Concept` };
       const parsed = caseSchema.array().safeParse(cases);
-      if (!parsed.success) return { error: "cases is a list of { workflow, input }" };
-      const kept = parsed.data.filter((c, i, all) => all.findIndex((x) => testCaseId(x.workflow, x.input) === testCaseId(c.workflow, c.input)) === i);
+      if (!parsed.success) return { error: "cases is a list of { workflow, input, params? }" };
+      const kept = parsed.data.filter(
+        (c, i, all) => all.findIndex((x) => testCaseId(x.workflow, x.input, x.params) === testCaseId(c.workflow, c.input, c.params)) === i,
+      );
       const problem = await validCases(kept);
       if (problem) return { error: problem };
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.
-      const wanted = new Set(kept.map((c) => testCaseId(c.workflow, c.input)));
+      const wanted = new Set(kept.map((c) => testCaseId(c.workflow, c.input, c.params)));
       for (const t of await linkedTo(claim)) if (!wanted.has(t.id)) await graph.edges.delete({ ref_id: t.edge_ref_id, edge: CLAIM_EDGES.TESTS });
       await link(claim, kept);
       return { ok: true, cases: await casesOf(claim) };
     },
 
-    async trial({ claim, n, by, budgetJob }) {
+    async trial({ claim, n, root, by, budgetJob }) {
       const each = nOf(n);
       if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
       const concept = await conceptOf(claim);
@@ -582,7 +824,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const samples: Sampled[] = [];
       for (const c of cases) {
         const judges = await claimsOfCase(c.id, claim);
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges });
+        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(root ? { root } : {}) });
       }
       start(batch, { by, budgetJob }, samples);
       return { ok: true, batch };
@@ -592,78 +834,340 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const each = nOf(input.n);
       if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
       if (!deps.branches) return { error: "a test needs the Concept branches (a graph): the other wording is read on one" };
-      let rec: TestRecord;
-      let both = false;
+
+      // Decide single-Concept vs multi-Concept path.
+      let existingMulti: TestRecord | null = null;
       if (input.test) {
         const found = await readTest(input.test);
         if (!found) return { error: `no test "${input.test}"` };
-        rec = found;
-        both = true;
-      } else {
-        const concept = input.concept ?? "";
-        const page = concept ? await pageOf(concept) : null;
-        if (!page) return { error: `no Concept named "${concept}"` };
-        const docs = (input.docs ?? "").trim();
-        if (!docs) return { error: "the page needs some text" };
-        if (docs === page.docs.trim()) return { error: "that is the page as it is: change something first" };
-        const other = { version: page.versionWith(docs), docs };
-        // The same two wordings again are the same test.
-        const same = (await testsOf(concept)).find((t) => t.sides.some((s) => s.version === page.version) && t.sides.some((s) => s.version === other.version));
-        rec = same ?? {
-          id: newId(),
-          concept,
-          createdAt: (deps.now?.() ?? new Date()).toISOString(),
-          ...(input.by ? { by: input.by } : {}),
-          sides: [{ version: page.version, docs: page.docs }, other],
-        };
-        if (!same) await writeJson(testsDir, `${rec.id}.json`, rec);
+        if (isMultiTest(found)) existingMulti = found;
       }
-      const concept = rec.concept;
-      if ([...batches.values()].some((b) => b.test === rec.id)) return { error: "this test is running: its samples are still coming in" };
-      const page = await pageOf(concept);
-      if (!page) return { error: `no Concept named "${concept}"` };
-      const o = orient(rec, page.version);
-      if (!o.live) return { error: "neither wording of this test is the page now: test the change again against the page as it is" };
-      const change = rec.sides[o.page === 0 ? 1 : 0];
-      const list = await claimsOn(concept, { includeSealed: true });
-      // Every case a check on the page is tested by, once, with every claim it tests.
-      const cases = new Map<string, TestCase>();
-      for (const c of list) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
-      if (!cases.size) return { error: "no check on this page has a case yet: add a message to one first" };
+      const wantsMulti = Boolean(existingMulti || input.changes?.length || input.root || input.from);
 
-      const branch = branchOf(rec.id);
-      // What a restart, or a run cut off, left under the name.
-      await dropBranch(branch);
-      await deps.branches.create({ name: branch, from: "main", ...(input.by ? { by: input.by } : {}) });
-      try {
-        await graph.nodes.writeMany([{ type: CONCEPT, data: { name: concept, docs: change.docs } }], "upsert", { namespace: branchNamespace(branch), embed: "later" });
-        const on = await reader.activeVersion({ kind: "concept", name: concept }, branch);
-        if (on !== change.version) throw new Error(`the branch's page reads as version ${on ?? "none"}, not the change's ${change.version}`);
-      } catch (err) {
+      if (!wantsMulti) {
+        // ── Legacy single-Concept path (100% backward-compatible) ──────────
+        let rec: TestRecord;
+        let both = false;
+        if (input.test) {
+          rec = (await readTest(input.test))!;
+          both = true;
+        } else {
+          const concept = input.concept ?? "";
+          const page = concept ? await pageOf(concept) : null;
+          if (!page) return { error: `no Concept named "${concept}"` };
+          const docs = (input.docs ?? "").trim();
+          if (!docs) return { error: "the Concept needs some text" };
+          if (docs === page.docs.trim()) return { error: "that is the Concept as it is: change something first" };
+          const other = { version: page.versionWith(docs), docs };
+          // The same two wordings again are the same test.
+          const same = (await testsOf(concept)).find(
+            (t) => !isMultiTest(t) && t.sides.some((s) => s.version === page.version) && t.sides.some((s) => s.version === other.version),
+          );
+          rec = same ?? {
+            id: newId(),
+            concept,
+            createdAt: (deps.now?.() ?? new Date()).toISOString(),
+            ...(input.by ? { by: input.by } : {}),
+            sides: [{ version: page.version, docs: page.docs }, other],
+          };
+          if (!same) await writeJson(testsDir, `${rec.id}.json`, rec);
+        }
+        const concept = rec.concept;
+        if ([...batches.values()].some((b) => b.test === rec.id)) return { error: "this test is running: its samples are still coming in" };
+        const page = await pageOf(concept);
+        if (!page) return { error: `no Concept named "${concept}"` };
+        const o = orient(rec, page.version);
+        if (!o.live) return { error: "neither wording of this test is the Concept now: test the change again against the Concept as it is" };
+        const change = rec.sides[o.page === 0 ? 1 : 0];
+        const list = await claimsOn(concept, { includeSealed: true });
+        // Every case a check on the Concept is tested by, once, with every claim it tests.
+        const cases = new Map<string, TestCase>();
+        for (const c of list) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+        if (!cases.size) return { error: "no check on this Concept has a case yet: add a message to one first" };
+
+        const branch = branchOf(rec.id);
         await dropBranch(branch);
+        await deps.branches.create({ name: branch, from: "main", ...(input.by ? { by: input.by } : {}) });
+        try {
+          await graph.nodes.writeMany([{ type: CONCEPT, data: { name: concept, docs: change.docs } }], "upsert", { namespace: branchNamespace(branch), embed: "later" });
+          const on = await reader.activeVersion({ kind: "concept", name: concept }, branch);
+          if (on !== change.version) throw new Error(`the branch's Concept reads as version ${on ?? "none"}, not the change's ${change.version}`);
+        } catch (err) {
+          await dropBranch(branch);
+          return { error: `the change could not be set up to run: ${errorText(err)}` };
+        }
+
+        const have = new Map<string, Set<string>>();
+        if (!both) {
+          const mine = new Set((await testsOf(concept)).flatMap((t) => [branchOf(t.id), baseBranchOf(t.id)]));
+          for (const c of list) {
+            for (const s of (await verdictsOf(c.id, concept, mine, { includeSealed: true })).get(page.version) ?? []) {
+              if (s.case) have.set(s.case, (have.get(s.case) ?? new Set()).add(s.run));
+            }
+          }
+        }
+        const samples: Sampled[] = [];
+        for (const c of cases.values()) {
+          const judges = await claimsOfCase(c.id);
+          const missing = both ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
+          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch });
+        }
+        const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
+        start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
+        return { ok: true, test: rec.id, batch };
+      }
+
+      // ── Multi-Concept path (`root?`, `changes`, `from?`, or existing multi-Concept `test`) ──
+      const cleanup = async (names: string[]) => {
+        for (const b of names) await dropBranch(b);
+      };
+
+      if (existingMulti) {
+        const rec = existingMulti;
+        const root = rec.root ?? rec.concept;
+        if ([...batches.values()].some((b) => b.test === rec.id)) return { error: "this test is running: its samples are still coming in" };
+        const rootPage = await pageOf(root);
+        if (!rootPage) return { error: `no Concept named "${root}"` };
+        const mainTreeVersion = await readConceptTreeVersion(graph, rootPage.ref_id);
+        const o = orientTest(rec, rootPage.version, mainTreeVersion);
+        if (!o.live) return { error: "neither side of this test matches the Concept tree now: test the change again against the tree as it is" };
+        const baseSide = rec.sides[o.page];
+        const changeSide = rec.sides[o.page === 0 ? 1 : 0];
+        const treeNames = await treeNamesOf(root);
+        const allClaims = (await Promise.all(treeNames.map((n) => claimsOn(n, { includeSealed: true })))).flat();
+        const cases = new Map<string, TestCase>();
+        for (const c of allClaims) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+        if (!cases.size) return { error: "no check on this Concept tree has a case yet: add a message to one first" };
+
+        const createdBranches: string[] = [];
+        let baseBranch: string | undefined;
+        const changedBranch = branchOf(rec.id);
+        try {
+          if (baseSide.treeVersion !== mainTreeVersion && baseSide.changes) {
+            baseBranch = baseBranchOf(rec.id);
+            await dropBranch(baseBranch);
+            await deps.branches.create({ name: baseBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
+            createdBranches.push(baseBranch);
+            await applyChangesToNs(branchNamespace(baseBranch), new Map(Object.entries(baseSide.changes)));
+          }
+          await dropBranch(changedBranch);
+          await deps.branches.create({ name: changedBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
+          createdBranches.push(changedBranch);
+          await applyChangesToNs(branchNamespace(changedBranch), new Map(Object.entries(changeSide.changes ?? {})));
+        } catch (err) {
+          await cleanup(createdBranches);
+          return { error: `the change could not be set up to run: ${errorText(err)}` };
+        }
+
+        const samples: Sampled[] = [];
+        for (const c of cases.values()) {
+          const judges = await claimsOfCase(c.id);
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+        }
+        const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
+        start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
+        return { ok: true, test: rec.id, batch };
+      }
+
+      // New multi-Concept test (`changes` or single-Concept `{ concept, docs }` with `from`/`root`).
+      const rawChanges: ConceptChange[] = input.changes?.length
+        ? input.changes
+        : input.concept && input.docs !== undefined
+          ? [{ concept: input.concept, docs: input.docs }]
+          : [];
+      if (!rawChanges.length) return { error: "knowledge/test: provide `changes` (or `concept` + `docs`)" };
+      const seenNames = new Set<string>();
+      for (const ch of rawChanges) {
+        const name = ch.concept?.trim();
+        if (!name) return { error: "each change needs a non-empty `concept` name" };
+        if (seenNames.has(name)) return { error: `duplicate Concept "${name}" in changes` };
+        seenNames.add(name);
+        if (ch.docs !== null && !ch.docs.trim()) return { error: `Concept "${name}" needs some text, or pass docs: null to remove it` };
+      }
+
+      let baseRec: TestRecord | null = null;
+      const baseOverrides = new Map<string, SideSnapshot>();
+      if (input.from) {
+        baseRec = await readTest(input.from);
+        if (!baseRec) return { error: `no base test "${input.from}"` };
+        if (baseRec.sides[1].changes) {
+          for (const [k, v] of Object.entries(baseRec.sides[1].changes)) baseOverrides.set(k, v);
+        } else {
+          baseOverrides.set(baseRec.concept, { docs: baseRec.sides[1].docs });
+        }
+      }
+
+      // Resolve `root`: explicit > `from` test's root > top ancestor of first changed Concept.
+      let root = input.root?.trim() || baseRec?.root || baseRec?.concept || "";
+      if (!root) {
+        const first = rawChanges[0]!;
+        root = (await rootAncestorOf(first.concept)) ?? (first.parent ? await rootAncestorOf(first.parent) : null) ?? "";
+      }
+      if (!root) return { error: `could not determine root Concept for "${rawChanges[0]!.concept}" — pass \`root\` explicitly` };
+      const rootPage = await pageOf(root);
+      if (!rootPage) return { error: `no Concept named "${root}"` };
+      const mainTreeVersion = await readConceptTreeVersion(graph, rootPage.ref_id);
+      if (!mainTreeVersion) return { error: `could not read Concept tree version for "${root}"` };
+
+      // Build symmetric base & changed snapshot maps for every touched Concept.
+      const baseSnapshots = new Map<string, SideSnapshot>(baseOverrides);
+      const changedOverrides = new Map<string, SideSnapshot>(baseOverrides);
+      for (const ch of rawChanges) {
+        const name = ch.concept.trim();
+        if (name === root && ch.docs === null) return { error: `cannot remove the root Concept "${root}"` };
+        const mainNode = await conceptIn(graph.namespace, name);
+        if (!baseSnapshots.has(name)) {
+          baseSnapshots.set(name, mainNode ? { docs: mainNode.docs, ...(mainNode.description ? { description: mainNode.description } : {}) } : null);
+        }
+        const onBase = baseSnapshots.get(name) ?? null;
+        if (ch.docs === null) {
+          if (!onBase) return { error: `cannot remove "${name}": no such Concept on the base side` };
+          changedOverrides.set(name, null);
+        } else {
+          const docs = ch.docs.trim();
+          const description = ch.description !== undefined ? ch.description : onBase?.description;
+          const parent = ch.parent !== undefined ? ch.parent : onBase?.parent;
+          if (!mainNode && !parent) return { error: `"${name}" does not exist yet — provide \`parent\` to add a new Concept` };
+          changedOverrides.set(name, { docs, ...(description !== undefined ? { description } : {}), ...(parent !== undefined ? { parent } : {}) });
+        }
+      }
+
+      // Collect all claims & cases across the `root` subtree on main.
+      const treeNames = await treeNamesOf(root);
+      const allClaims = (await Promise.all(treeNames.map((n) => claimsOn(n, { includeSealed: true })))).flat();
+      const cases = new Map<string, TestCase>();
+      for (const c of allClaims) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+      if (!cases.size) return { error: "no check on this Concept tree has a case yet: add a message to one first" };
+
+      const candId = newId();
+      const createdBranches: string[] = [];
+      let baseBranch: string | undefined;
+      let changedBranch = branchOf(candId);
+      let baseVersion = rootPage.version;
+      let baseTreeVersion = mainTreeVersion;
+      let baseDocs = rootPage.docs;
+      let changedVersion = "";
+      let changedTreeVersion = "";
+      let changedDocs = "";
+
+      try {
+        if (baseOverrides.size > 0) {
+          baseBranch = baseBranchOf(candId);
+          await dropBranch(baseBranch);
+          await deps.branches.create({ name: baseBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
+          createdBranches.push(baseBranch);
+          await applyChangesToNs(branchNamespace(baseBranch), baseOverrides);
+          const baseRootRef = await reader.pageOn(root, baseBranch);
+          if (!baseRootRef) throw new Error(`root Concept "${root}" missing on base branch`);
+          const baseRootNode = await conceptIn(branchNamespace(baseBranch), root);
+          baseVersion = (await readConceptVersion(graph, baseRootRef)) ?? rootPage.version;
+          baseTreeVersion = (await readConceptTreeVersion(graph, baseRootRef)) ?? mainTreeVersion;
+          baseDocs = baseRootNode?.docs ?? rootPage.docs;
+        }
+        await dropBranch(changedBranch);
+        await deps.branches.create({ name: changedBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
+        createdBranches.push(changedBranch);
+        await applyChangesToNs(branchNamespace(changedBranch), changedOverrides);
+        const changedRootRef = await reader.pageOn(root, changedBranch);
+        if (!changedRootRef) throw new Error(`root Concept "${root}" missing on changed branch`);
+        const changedRootNode = await conceptIn(branchNamespace(changedBranch), root);
+        changedVersion = (await readConceptVersion(graph, changedRootRef)) ?? "";
+        changedTreeVersion = (await readConceptTreeVersion(graph, changedRootRef)) ?? "";
+        changedDocs = changedRootNode?.docs ?? "";
+      } catch (err) {
+        await cleanup(createdBranches);
         return { error: `the change could not be set up to run: ${errorText(err)}` };
       }
 
-      // The page is topped up to `each` runs a case (again: `each` more), so the two rows are measured
-      // alike: a run of a case on the page's wording counts once, whichever of its claims judged it.
-      const have = new Map<string, Set<string>>();
-      if (!both) {
-        const mine = new Set((await testsOf(concept)).map((t) => branchOf(t.id)));
-        for (const c of list) {
-          for (const s of (await verdictsOf(c.id, concept, mine, { includeSealed: true })).get(page.version) ?? []) {
-            if (s.case) have.set(s.case, (have.get(s.case) ?? new Set()).add(s.run));
+      if (!changedTreeVersion || changedTreeVersion === baseTreeVersion) {
+        await cleanup(createdBranches);
+        return { error: "that is the Concept tree as it is: change something first" };
+      }
+
+      const existingSame = (await testsOf(root)).find(
+        (t) =>
+          isMultiTest(t) &&
+          t.sides.some((s) => s.treeVersion === baseTreeVersion) &&
+          t.sides.some((s) => s.treeVersion === changedTreeVersion),
+      );
+      let rec: TestRecord;
+      if (existingSame) {
+        if ([...batches.values()].some((b) => b.test === existingSame.id)) {
+          await cleanup(createdBranches);
+          return { error: "this test is running: its samples are still coming in" };
+        }
+        rec = existingSame;
+        // Re-create branch(es) under the existing test id so branch names stay consistent.
+        await cleanup(createdBranches);
+        createdBranches.length = 0;
+        baseBranch = undefined;
+        changedBranch = branchOf(rec.id);
+        try {
+          if (baseOverrides.size > 0) {
+            baseBranch = baseBranchOf(rec.id);
+            await dropBranch(baseBranch);
+            await deps.branches.create({ name: baseBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
+            createdBranches.push(baseBranch);
+            await applyChangesToNs(branchNamespace(baseBranch), baseOverrides);
           }
+          await dropBranch(changedBranch);
+          await deps.branches.create({ name: changedBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
+          createdBranches.push(changedBranch);
+          await applyChangesToNs(branchNamespace(changedBranch), changedOverrides);
+        } catch (err) {
+          await cleanup(createdBranches);
+          return { error: `the change could not be set up to run: ${errorText(err)}` };
+        }
+      } else {
+        const originTreeVersion = baseRec ? (baseRec.originTreeVersion ?? baseRec.sides[0].treeVersion ?? mainTreeVersion) : mainTreeVersion;
+        rec = {
+          id: candId,
+          concept: root,
+          root,
+          ...(input.from ? { from: input.from } : {}),
+          originTreeVersion,
+          changes: rawChanges,
+          createdAt: (deps.now?.() ?? new Date()).toISOString(),
+          ...(input.by ? { by: input.by } : {}),
+          sides: [
+            {
+              version: baseVersion,
+              docs: baseDocs,
+              treeVersion: baseTreeVersion,
+              changes: Object.fromEntries(baseSnapshots),
+            },
+            {
+              version: changedVersion,
+              docs: changedDocs,
+              treeVersion: changedTreeVersion,
+              changes: Object.fromEntries(changedOverrides),
+            },
+          ],
+        };
+        await writeJson(testsDir, `${rec.id}.json`, rec);
+      }
+
+      // Top up base side to `each` runs per case (by `treeVersion`), and run `each` on the changed side.
+      const have = new Map<string, Set<string>>();
+      const mine = new Set((await testsOf(root)).flatMap((t) => [branchOf(t.id), baseBranchOf(t.id)]));
+      for (const c of allClaims) {
+        const conceptName = await conceptOf(c.id);
+        if (!conceptName) continue;
+        for (const s of (await verdictsOf(c.id, conceptName, mine, { includeSealed: true, scope: "tree" })).get(baseTreeVersion) ?? []) {
+          if (s.case) have.set(s.case, (have.get(s.case) ?? new Set()).add(s.run));
         }
       }
       const samples: Sampled[] = [];
       for (const c of cases.values()) {
         const judges = await claimsOfCase(c.id);
-        const missing = both ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
-        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges });
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch });
+        const missing = Math.max(0, each - (have.get(c.id)?.size ?? 0));
+        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
+        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
       }
-      const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
-      start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
+      const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
+      start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
       return { ok: true, test: rec.id, batch };
     },
 
@@ -671,23 +1175,115 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const rec = await readTest(test);
       if (!rec) return { error: `no test "${test}"` };
       if ([...batches.values()].some((b) => b.test === rec.id)) return { error: "this test is running: use it once its samples are in" };
-      const page = await pageOf(rec.concept);
-      if (!page) return { error: `no Concept named "${rec.concept}"` };
-      const o = orient(rec, page.version);
-      if (!o.live) return { error: "neither wording of this test is the page now: test the change again against the page as it is" };
-      const change = rec.sides[o.page === 0 ? 1 : 0];
-      const source = (await deps.sources?.fromGit([rec.concept]))?.get(rec.concept);
-      if (source) {
-        // A page from git is never changed in the graph (src/concept-sources.ts): its file is, on a person's yes.
-        const now = await deps.sources!.pageOf(rec.concept);
-        if (!now || !proposer) return { error: `"${rec.concept}" is a page ${source.set} ships: a change to it is a proposal into its checkout, and this call cannot make one` };
-        const r = await deps.sources!.propose([{ source, text: renderConceptPage({ ...now.page, docs: change.docs }) }], { by: proposer, cause: `test ${rec.id}` });
-        if (r.proposed[0]) return { ok: true, proposed: r.proposed[0] };
-        return { error: `"${rec.concept}" is a page ${source.set} ships, and it is not changed here: ${r.skipped[0]?.why ?? source.why ?? "this strut server has no checkout to write it to"}` };
+      const root = rec.root ?? rec.concept;
+      const page = await pageOf(root);
+      if (!page) return { error: `no Concept named "${root}"` };
+
+      if (!isMultiTest(rec)) {
+        // Legacy single-Concept `use` (100% backward-compatible).
+        const o = orient(rec, page.version);
+        if (!o.live) return { error: "neither wording of this test is the Concept now: test the change again against the Concept as it is" };
+        const change = rec.sides[o.page === 0 ? 1 : 0];
+        const source = (await deps.sources?.fromGit([rec.concept]))?.get(rec.concept);
+        if (source) {
+          // A Concept from git is never changed in the graph (src/concept-sources.ts): its file is, on a person's yes.
+          const now = await deps.sources!.pageOf(rec.concept);
+          if (!now || !proposer) return { error: `"${rec.concept}" is a Concept ${source.set} ships: a change to it is a proposal into its checkout, and this call cannot make one` };
+          const r = await deps.sources!.propose([{ source, text: renderConceptPage({ ...now.page, docs: change.docs }) }], { by: proposer, cause: `test ${rec.id}` });
+          if (r.proposed[0]) return { ok: true, proposed: r.proposed[0] };
+          return { error: `"${rec.concept}" is a Concept ${source.set} ships, and it is not changed here: ${r.skipped[0]?.why ?? source.why ?? "this strut server has no checkout to write it to"}` };
+        }
+        await graph.nodes.writeMany([{ type: CONCEPT, data: { name: rec.concept, docs: change.docs } }], "upsert", { embed: "later" });
+        deps.history?.touch({ cause: `test ${rec.id}: ${rec.concept} takes the wording tested against it`, ...(by ? { actor: by } : {}) });
+        return { ok: true, landed: true };
       }
-      await graph.nodes.writeMany([{ type: CONCEPT, data: { name: rec.concept, docs: change.docs } }], "upsert", { embed: "later" });
-      deps.history?.touch({ cause: `test ${rec.id}: ${rec.concept} takes the wording tested against it`, ...(by ? { actor: by } : {}) });
-      return { ok: true, landed: true };
+
+      // ── Atomic multi-Concept `use` (Contract §2; Evan's 2026-12-03 ruling) ──
+      const mainTreeVersion = await readConceptTreeVersion(graph, page.ref_id);
+      const o = orientTest(rec, page.version, mainTreeVersion);
+      if (!o.live) return { error: "neither side of this test matches the Concept tree now: test the change again against the tree as it is" };
+      const target = rec.sides[o.page === 0 ? 1 : 0];
+      const targetChanges = target.changes ?? {};
+      const names = Object.keys(targetChanges);
+      if (!names.length) return { error: `test "${rec.id}" has no Concept changes to apply` };
+
+      // 1. Pre-flight ALL changes before writing a single node or proposal.
+      const gitMap = (await deps.sources?.fromGit(names)) ?? new Map();
+      const effective = new Map<string, SideSnapshot>();
+      const gitPages: Array<{ name: string; source: NonNullable<ReturnType<typeof gitMap.get>>; snap: SideSnapshot; currentPage?: Awaited<ReturnType<ConceptSources["pageOf"]>> }> = [];
+      const ordinary = new Map<string, SideSnapshot>();
+
+      for (const name of names) {
+        const snap = targetChanges[name]!;
+        const cur = await conceptIn(graph.namespace, name);
+        if (snap === null && !cur) continue;
+        if (snap !== null && cur && cur.docs === snap.docs && (snap.description === undefined || cur.description === snap.description)) continue;
+        effective.set(name, snap);
+        const source = gitMap.get(name);
+        if (source) {
+          if (!source.checkout) {
+            return {
+              error: `"${name}" is a Concept ${source.set} ships, and it is not changed here: ${source.why ?? "this strut server has no checkout to write it to"} (nothing was changed)`,
+            };
+          }
+          if (!proposer) {
+            return {
+              error: `"${name}" is a Concept ${source.set} ships: a change to it is a proposal into its checkout, and this call cannot make one (nothing was changed)`,
+            };
+          }
+          const currentPage = snap !== null ? await deps.sources!.pageOf(name) : undefined;
+          if (snap !== null && !currentPage) {
+            return { error: `"${name}" is a Concept ${source.set} ships, and its current file could not be read (nothing was changed)` };
+          }
+          gitPages.push({ name, source, snap, currentPage });
+        } else {
+          if (snap === null && name === root) return { error: `cannot remove the root Concept "${root}" (nothing was changed)` };
+          if (snap !== null && !cur) {
+            if (!snap.parent) return { error: `new Concept "${name}" has no parent (nothing was changed)` };
+            const parentOnMain = await conceptIn(graph.namespace, snap.parent);
+            const parentAdded = targetChanges[snap.parent] !== undefined && targetChanges[snap.parent] !== null;
+            if (!parentOnMain && !parentAdded) {
+              return { error: `parent Concept "${snap.parent}" for new Concept "${name}" does not exist (nothing was changed)` };
+            }
+          }
+          ordinary.set(name, snap);
+        }
+      }
+
+      if (!effective.size) return { ok: true, landed: true };
+
+      // 2. Propose all git-sourced Concepts first; refuse before ordinary writes if any skip.
+      let proposed: ProposedCheckout[] = [];
+      if (gitPages.length > 0) {
+        const r = await deps.sources!.propose(
+          gitPages.map(({ source, snap, currentPage }) => {
+            if (snap === null) return { source };
+            const nextPage = {
+              ...currentPage!.page,
+              docs: snap.docs,
+              ...(snap.description !== undefined ? { description: snap.description, attributes: { ...currentPage!.page.attributes, description: snap.description } } : {}),
+            };
+            return { source, text: renderConceptPage(nextPage) };
+          }),
+          { by: proposer!, cause: `test ${rec.id}` },
+        );
+        if (r.skipped.length > 0) {
+          const s = r.skipped[0]!;
+          return { error: `"${s.name}" is a Concept ${s.source} ships, and it is not changed here: ${s.why} (nothing was changed)` };
+        }
+        proposed = r.proposed;
+      }
+
+      // 3. Apply all ordinary Concepts atomically (edits + additions + parent links + removals).
+      if (ordinary.size > 0) {
+        await applyChangesToNs(graph.namespace, ordinary);
+        deps.history?.touch({ cause: `test ${rec.id}: ${root} tree takes ${effective.size} change(s)`, ...(by ? { actor: by } : {}) });
+      }
+      return {
+        ok: true,
+        ...(ordinary.size > 0 ? { landed: true as const } : {}),
+        ...(proposed.length > 0 ? { proposed: proposed[0], ...(proposed.length > 1 ? { proposals: proposed } : {}) } : {}),
+      };
     },
 
     async sample({ workflow, run }) {
@@ -727,7 +1323,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             }
             // The file's cases are added to whatever the claim has; none is taken away.
             const linked = new Set((await linkedTo(id)).map((t) => t.id));
-            const added = c.cases.filter((x) => !linked.has(testCaseId(x.workflow, x.input)));
+            const added = c.cases.filter((x) => !linked.has(testCaseId(x.workflow, x.input, x.params)));
             if (added.length) await link(id, added.slice(0, Math.max(0, CASES_MAX - linked.size)));
           }
         } catch (err) {

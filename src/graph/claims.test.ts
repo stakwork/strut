@@ -256,13 +256,16 @@ describe("a CONCEPT subject (pure)", () => {
     assert.equal(claimStatus({ claim: { id: "c1" }, checks: [{ id: "k1" }], subject: STEP, evidence: [step], activeVersion: V2 }).status, "refuted");
   });
 
-  it("the compare's outcome: the share of supporting verdicts on each side's current page", () => {
-    const main = { supports: 2, refutes: 1 };
-    const branch = { supports: 2, refutes: 0 };
-    assert.equal(outcomeOf(main, branch), "better");
-    assert.equal(outcomeOf(branch, main), "worse");
+  it("the compare's outcome: one-sided Fisher exact p < 0.05 decides better/worse; underpowered counts read same", () => {
+    // 4/4 vs 0/4: p = 1/70 = 0.0143 < 0.05 → significant.
+    assert.equal(outcomeOf({ supports: 0, refutes: 4 }, { supports: 4, refutes: 0 }), "better");
+    assert.equal(outcomeOf({ supports: 4, refutes: 0 }, { supports: 0, refutes: 4 }), "worse");
+    // 3/3 vs 0/3: exact p = 1/20 = 0.05 (not strictly < 0.05) → same.
+    assert.equal(outcomeOf({ supports: 0, refutes: 3 }, { supports: 3, refutes: 0 }), "same");
+    // 2/3 vs 2/2: p = 0.60 >= 0.05 → same.
+    assert.equal(outcomeOf({ supports: 2, refutes: 1 }, { supports: 2, refutes: 0 }), "same");
     assert.equal(outcomeOf({ supports: 1, refutes: 1 }, { supports: 2, refutes: 2 }), "same");
-    assert.equal(outcomeOf(main, { supports: 0, refutes: 0 }), "unmeasured");
+    assert.equal(outcomeOf({ supports: 4, refutes: 0 }, { supports: 0, refutes: 0 }), "unmeasured");
   });
 
   it("conceptVersionOf: the page and its children's names and descriptions, whatever order they were read in", () => {
@@ -817,7 +820,7 @@ for (const tb of testBackends()) {
       assert.deepEqual(row!.main.works.map((e) => e.source?.run_id), [...main].reverse());
       assert.deepEqual([row!.branch.version, row!.branch.status.status, row!.branch.supports, row!.branch.refutes], ["p2", "supported", 2, 0]);
       assert.deepEqual(row!.branch.works.map((e) => e.source?.run_id), [tried[1], tried[0]]);
-      assert.equal(outcomeOf(row!.main, row!.branch), "better");
+      assert.equal(outcomeOf(row!.main, row!.branch), "same", "2/3 vs 2/2 is underpowered (p = 0.60 >= 0.05)");
       // `works` is the newest only.
       const [few] = await pages.compareFor(GUIDE, "try", 2);
       assert.deepEqual(few!.main.works.map((e) => e.source?.run_id), [main[3], main[2]]);

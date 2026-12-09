@@ -18,6 +18,7 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext) {
     if (cfg.includeSealed) requireIncludeSealed(ctx, "knowledge/checks");
+    if (ctx?.trial) throw new Error("knowledge/checks is refused inside a trial");
     return (await requireTrials(ctx, "knowledge/checks").checks(cfg.concept, cfg.includeSealed ? { includeSealed: true } : {})) ?? `no Concept named "${cfg.concept}": names are exact`;
   },
 });

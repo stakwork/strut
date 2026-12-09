@@ -534,26 +534,47 @@ index. A change in this area updates this file, not AGENTS.md.
   also says which side is the wording it `tried` (`change` until it is
   used), and the app draws a piece as added whichever side the page is
   (lib/checks.ts `drawnOf`, docs/apps.md).
-  THE DOORS are seven steps, thin over the capability, none sealed (a page
-  calls them): `knowledge/checks` (the read, for whoever may read the
-  tree) and `knowledge/add-check`, `knowledge/cases`, `knowledge/trial`,
-  `knowledge/test`, `knowledge/use`, `knowledge/sample` (a trial run's
-  input and output, never a person's own run), which answer ONE caller,
-  strut's own page shown to an ADMIN, in the page's own call
-  (`requireAdminPage`, as knowledge/cycles): never a workflow, an agent's
-  tool, a member's page or a model-written one. The Knowledge app draws
-  them (docs/apps.md).
+  THE DOORS are seven steps, thin over the capability, none sealed:
+  `knowledge/checks` (the read, for whoever may read the tree; `includeSealed`
+  requires admin page or budgeted job outside a trial; refused inside `ctx.trial`),
+  `knowledge/cases`, `knowledge/trial`, `knowledge/test`, `knowledge/sample`
+  (`requireAdminOrBudgetedJob`: strut's own admin page or a budgeted job outside
+  `ctx.trial`), `knowledge/add-check` (admin page, non-AI admin/package workflow,
+  or budgeted job outside a trial adding non-sealed checks stamped `ai`), and
+  `knowledge/use` (restricted to admin page or accepted admin proposal `ctx.proposal`).
+  MULTI-CONCEPT TESTS & WHOLE-TREE VERSIONING (Contract §2):
+  `readConceptTreeVersion(graph, rootRef)` (`src/graph/concept-version.ts`) computes
+  a deterministic `contentHash` over a root Concept and all live `PARENT_OF`
+  descendants' `[name, description, docs, sortedParentNames]`. Concept `Evidence`
+  stamps BOTH `version` and `treeVersion` into `SourceContext` (`HAS_SOURCE.context`)
+  plus read-only `remoteConcepts` (`"<peer>:<name>" -> "<version>"`) for any peer
+  Concept accessed during the work (`graph/graph-get { peer }` propagates `version`
+  from `GET /graph/get`). `RunTrial.root` ensures `verifyWork` always observes the
+  target Concept root at its active `(version, treeVersion)` even on a routing miss;
+  custom Concept readers emitting `withAccessedNodes` are observed identically.
+  `ClaimsReader` and `knowledge/compare` support `scope?: "node" | "tree"` (`"tree"`
+  default for `knowledge/compare { tree }` and multi-Concept `knowledge/test`).
+  `knowledge/test` accepts `root?`, `changes: [{ concept, docs: string | null, description?, parent? }]`,
+  and `from?: string` (chaining off an earlier test's changed side) while keeping
+  single-Concept `{ concept, docs }` and legacy `TestRecord` JSON backward-compatible;
+  `knowledge/use` applies all `changes` atomically, refusing before any write if any
+  git-sourced Concept lacks a writable checkout. `TestCase` gains optional `case_params`
+  (Strut-only, zero Jarvis impact), forwarded into `deps.run` respecting `grantWidenedBy`.
+  STATISTICAL COMPARE & FRACTIONAL `pass_rate` ROLLUP (Contract §3, `plans/claim-trials.md` §2):
+  `ClaimListing` and `CompareSide` carry `count: { passed, judged, low }` (one-sided 95%
+  Clopper–Pearson lower bound in `src/graph/claim-stats.ts`). `CompareClaim` adds one-sided
+  Fisher exact `p` and `shareDelta`, deciding `better` / `worse` only when `p < 0.05`.
+  `KnowledgeCompare` adds pure read-side `cases` (per-`TestCase` `mean_pass_rate`, per-run
+  `n_passed / n_judged`) and `suite` (`main_pass_rate`, `branch_pass_rate`, `delta`, pooled `p`).
   A TURN ON A KEPT PROMPT OBSERVES LESS: a conversation keeps its first
   turn's system prompt, so when the agent step ran on it and was handed
-  another (`session.keptSystem` on its output), the pages `context/concept`
+  another (`session.keptSystem` on its output), the Concepts `context/concept`
   rendered into the unused one are not observed by that run
-  (`subjectsOfRun`); a page the agent opened itself still is. Without it a
-  conversation begun before a page changed would be judged against the
+  (`subjectsOfRun`); a Concept the agent opened itself still is. Without it a
+  conversation begun before a Concept changed would be judged against the
   wording it never read.
-  Not built: a claim's count with a lower bound and a compare that decides
-  by a significance test (plan item 2); a trial launched over HTTP or by an
-  eval workflow; a case of more than one message; a test of more than one
-  page; retiring a claim or deleting a test from the app.
+  Not built: a case of more than one message (`before:` history); retiring a
+  claim or deleting a test from the Knowledge app UI.
 
 - **Recent Work — what the person most likely means, in every turn**
   (plans/recent-work.md, 2026-11-24). Strut seeds a root Concept, `Recent

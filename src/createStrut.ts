@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AnyStepDef, Flow, McpServer, OnNodeMark, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
+import { accessedNodesOf, type AnyStepDef, type Flow, type McpServer, type OnNodeMark, type OnWriteMark, type PeerOpen, type RunAttachment, type StepRegistry, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
 import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
@@ -3197,6 +3197,11 @@ export async function createStrut<TServices = unknown>(
       ...(conceptSources ? { sources: conceptSources } : {}),
       ...(history ? { history } : {}),
       hasWorkflow: async (name) => !!(await workspace.getWorkflow(name).catch(() => null)),
+      validateParams: async (workflow, params) => {
+        const flow = await workspace.getWorkflow(workflow).catch(() => null);
+        if (!flow) return null;
+        return grantWidenedBy(flow, params, registry);
+      },
       workflowIsAi: async (name) => {
         const meta = await workspace.getWorkflowMetadata(name).catch(() => null);
         if (!meta) return true;
@@ -3204,7 +3209,14 @@ export async function createStrut<TServices = unknown>(
         const active = meta.versions?.[meta.active];
         return active?.source === "agent" || active?.source === "builder";
       },
-      run: (workflow, input, o) => run(workflow, input, o),
+      run: async (workflow, input, o) => {
+        if (o.params && Object.keys(o.params).length) {
+          const flow = await workspace.getWorkflow(workflow);
+          const widened = grantWidenedBy(flow, o.params, registry);
+          if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
+        }
+        return run(workflow, input, o);
+      },
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {
         workflows: JOB_WORKFLOWS,
@@ -8397,7 +8409,13 @@ export async function createStrut<TServices = unknown>(
     const cfg = step.input.parse({ ref_id: q("ref_id"), node_type: q("node_type"), name: q("name"), children: q("children") });
     const view = graphView(graph, opts.graphReaders, await graphRouteKind(c));
     const out: unknown = await step.run(cfg, { services: { graph: view } } as never);
-    return c.json(typeof out === "string" ? { message: out } : { node: out });
+    if (typeof out === "string") return c.json({ message: out });
+    const acc = accessedNodesOf(out)?.[0];
+    return c.json({
+      node: out,
+      ...(acc?.version ? { version: acc.version } : {}),
+      ...(acc?.treeVersion ? { treeVersion: acc.treeVersion } : {}),
+    });
   });
 
   // The names of one type's nodes a typed fragment matches — the Run
@@ -11365,6 +11383,8 @@ export async function createStrut<TServices = unknown>(
     if (works !== undefined && !(Number.isInteger(Number(works)) && Number(works) >= 1 && Number(works) <= 50)) return c.json({ error: "works is a whole number from 1 to 50" }, 400);
     const concept = c.req.query("concept");
     const tree = c.req.query("tree");
+    const rawScope = c.req.query("scope");
+    if (rawScope !== undefined && rawScope !== "node" && rawScope !== "tree") return c.json({ error: 'scope must be "node" or "tree"' }, 400);
     const rawSealed = c.req.query("includeSealed");
     const includeSealed = rawSealed === "true" || rawSealed === "1";
     if (includeSealed) {
@@ -11375,6 +11395,7 @@ export async function createStrut<TServices = unknown>(
       branch: name,
       ...(concept ? { concept } : {}),
       ...(tree ? { tree } : {}),
+      ...(rawScope ? { scope: rawScope } : {}),
       ...(works ? { works: Number(works) } : {}),
       ...(includeSealed ? { includeSealed: true } : {}),
     });

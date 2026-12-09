@@ -22,7 +22,8 @@
  */
 
 import { listRunSummaries, readRun, searchRunEvents, type RunSearchOptions } from "./authoring.js";
-import type { RunEvent, RunSummary } from "./core.js";
+import { withAccessedNodes, type RunEvent, type RunSummary } from "./core.js";
+import { conceptVersionOf } from "./graph/concept-version.js";
 import { errorText, type PeersCapability } from "./peers.js";
 import type { RunViewOptions } from "./run-view.js";
 import { isSealedStep } from "./sealed.js";
@@ -204,7 +205,56 @@ export async function readPeerNode(
   if (res.status === 501) return `Peer "${peer}" has no graph.`;
   if (res.status === 404) return `Peer "${peer}" does not serve this read: it runs a strut from before GET /graph/get.`;
   if (!res.ok) return `peer "${peer}" refused GET /graph/get (${res.status}): ${await errorText(res)}`;
-  const body = (await res.json()) as { node?: { ref_id: string } & Record<string, unknown>; message?: string };
+  const body = (await res.json()) as {
+    node?: {
+      ref_id: string;
+      node_type?: string | null;
+      name?: string | null;
+      properties?: Record<string, unknown>;
+      edges?: Record<string, unknown>;
+      children?: Array<{ name?: unknown; description?: unknown }>;
+    } & Record<string, unknown>;
+    version?: unknown;
+    treeVersion?: unknown;
+    message?: string;
+  };
   if (!body.node) return `${body.message ?? "node not found"} (on peer "${peer}")`;
-  return { peer, ...body.node };
+  const n = body.node;
+  let version = typeof body.version === "string" && body.version ? body.version : typeof n["version"] === "string" && n["version"] ? (n["version"] as string) : undefined;
+  const treeVersion = typeof body.treeVersion === "string" && body.treeVersion ? body.treeVersion : undefined;
+  // Fallback for peers from before `GET /graph/get` returned `version`: compute
+  // `conceptVersionOf` when we have the exact children list (or zero children).
+  if (!version && n.node_type === "Concept" && typeof n.name === "string" && n.name) {
+    const props = (n.properties && typeof n.properties === "object" ? n.properties : {}) as Record<string, unknown>;
+    const parentOfCount = Number((n.edges && typeof n.edges === "object" ? (n.edges as Record<string, unknown>)["PARENT_OF"] : 0) ?? 0);
+    if (Array.isArray(n.children)) {
+      version = conceptVersionOf({
+        name: n.name,
+        description: typeof props["description"] === "string" ? props["description"] : null,
+        docs: typeof props["docs"] === "string" ? props["docs"] : null,
+        children: n.children.map((c) => ({
+          name: typeof c.name === "string" ? c.name : "",
+          description: typeof c.description === "string" ? c.description : null,
+        })),
+      });
+    } else if (!(parentOfCount > 0)) {
+      version = conceptVersionOf({
+        name: n.name,
+        description: typeof props["description"] === "string" ? props["description"] : null,
+        docs: typeof props["docs"] === "string" ? props["docs"] : null,
+        children: [],
+      });
+    }
+  }
+  const out = { peer, ...n };
+  return withAccessedNodes(out, [
+    {
+      ref_id: n.ref_id,
+      ...(n.node_type ? { node_type: n.node_type } : {}),
+      ...(n.name ? { name: n.name } : {}),
+      peer,
+      ...(version ? { version } : {}),
+      ...(treeVersion ? { treeVersion } : {}),
+    },
+  ]);
 }

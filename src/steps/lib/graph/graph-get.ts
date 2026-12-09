@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
+import { accessedNodesOf, defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { nodeTitle } from "../../../graph/title.js";
 import { graphCtx, errText, deriveNodeName, edgeCountMap, deletedOut, type GraphBackend } from "./_shared.js";
 import { stepFailed } from "../../../public-call.js";
 import { boundsOf } from "../../../graph/scope.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../../../graph/claims.js";
-import { readConceptVersion } from "../../../graph/concept-version.js";
+import { readConceptTreeVersion, readConceptVersion } from "../../../graph/concept-version.js";
 
 const CHILD_CAP = 50;
 const CHILD_DESCRIPTION_MAX = 300;
@@ -97,16 +97,18 @@ export default defineStep({
   },
 });
 
-/** A Concept's page was opened: the version this read returned
- *  (`graph/concept-version.ts`), reported with the node so the run's log says
- *  which one it read — what the claims about the Concept are checked against
- *  (`verify.ts`). Read past the caller's list (a hash, and the caller was
- *  just allowed the node). Best effort: no version, no observation. */
-async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }): Promise<{ version?: string }> {
+/** A Concept was opened: both its single-Concept version and its whole-tree
+ *  version (`graph/concept-version.ts`), reported with the node so the run's
+ *  log says which version(s) it read — what claims about the Concept are
+ *  checked against (`verify.ts`). Read past the caller's list (hashes only,
+ *  and the caller was just allowed the node). Best effort: no version, no
+ *  observation. */
+async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }): Promise<{ version?: string; treeVersion?: string }> {
   if (raw.node_type !== "Concept") return {};
   try {
-    const version = await readConceptVersion({ query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect }, raw.ref_id);
-    return version ? { version } : {};
+    const g = { query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect };
+    const [version, treeVersion] = await Promise.all([readConceptVersion(g, raw.ref_id), readConceptTreeVersion(g, raw.ref_id)]);
+    return { ...(version ? { version } : {}), ...(treeVersion ? { treeVersion } : {}) };
   } catch {
     return {};
   }
@@ -225,7 +227,17 @@ async function fromPeer(cfg: Lookup, c: StepContext<StrutCapabilities> | undefin
   const { readPeerNode } = await import("../../../peer-reads.js");
   const node = await readPeerNode(peers, cfg.peer!, cfg);
   if (typeof node === "string") return node;
-  return withAccessedNodes(node, [{ ref_id: node.ref_id, ...(node.node_type ? { node_type: node.node_type } : {}), ...(node.name ? { name: node.name } : {}), peer: node.peer }]);
+  const accessed = accessedNodesOf(node)?.[0];
+  return withAccessedNodes(node, [
+    {
+      ref_id: node.ref_id,
+      ...(node.node_type ? { node_type: node.node_type } : {}),
+      ...(node.name ? { name: node.name } : {}),
+      peer: node.peer,
+      ...(accessed?.version ? { version: accessed.version } : {}),
+      ...(accessed?.treeVersion ? { treeVersion: accessed.treeVersion } : {}),
+    },
+  ]);
 }
 
 async function resolve(cfg: Lookup, ctx: unknown): Promise<unknown> {

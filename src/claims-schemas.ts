@@ -114,11 +114,12 @@ export const claimsArgSchema = z
 export type ClaimsBlock = NonNullable<z.infer<typeof claimsArgSchema>>;
 
 /** One CASE of a claim on a Concept (src/trials.ts, plans/claim-trials.md
- *  §3): a workflow and one input to it. A trial runs it as a fresh run, and
- *  the claim judges what the run did. */
+ *  §3): a workflow, one input to it, and optional `params` overrides. A trial
+ *  runs it as a fresh run, and the claim judges what the run did. */
 export const caseSchema = z.object({
   workflow: z.string().min(1).describe("The workflow the case runs, by name."),
   input: z.record(z.string(), z.any()).describe("That workflow's input for this case, e.g. { prompt: \"Can you use bash?\" }."),
+  params: z.record(z.string(), z.any()).optional().describe("Optional overrides for the workflow's `params` knobs (narrower grants only)."),
 });
 export type Case = z.infer<typeof caseSchema>;
 

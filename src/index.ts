@@ -533,6 +533,16 @@ export {
   SEALED_CLAIMS_NAMESPACE,
   isSealedNamespace,
   DEFAULT_FRESHNESS_DAYS,
+  COMPARE_ALPHA,
+  claimCountOf,
+  clopperPearsonLow,
+  compareClaimStats,
+  fisherExactOneSided,
+  canonicalParams,
+  testCaseId,
+  type ClaimCount,
+  type CompareOutcome,
+  type ConceptVersionScope,
   type SubjectRef,
   type VersionRef,
   type ClaimsReaderDeps,
@@ -552,7 +562,14 @@ export {
   type EvidenceMode,
   type EvidenceStatus,
 } from "./graph/claims.js";
-export { conceptVersionOf, readConceptVersion } from "./graph/concept-version.js";
+export {
+  conceptVersionOf,
+  conceptTreeVersionOf,
+  readConceptVersion,
+  readConceptTreeVersion,
+  type ConceptPageForVersion,
+  type ConceptTreeNodeForVersion,
+} from "./graph/concept-version.js";
 export { ClaimsWriter, ClaimsError, boundedName, type CheckData, type ClaimsErrorCode } from "./graph/claims-writer.js";
 export {
   buildClaimsAuthoring,

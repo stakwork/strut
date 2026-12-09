@@ -75,8 +75,10 @@ import {
   subjectOf,
   type CheckPolicy,
   type CheckRow,
+  type ClaimCount,
   type ClaimStatus,
   type ClaimsReaderDeps,
+  type ConceptVersionScope,
   type EvidenceRow,
   type RunEvidenceRow,
   type RunWhen,
@@ -264,6 +266,8 @@ export interface ClaimListing {
   /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
   sealed?: true;
   status: ClaimStatus["status"];
+  /** Current-version verdict count and one-sided 95% Clopper–Pearson lower bound. */
+  count: ClaimCount;
   assertedOnly: boolean;
   unverified: number;
   openSlot: boolean;
@@ -628,24 +632,38 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     for (const id of claimIds) requireConceptDoor(await subjectsOfClaim(id, includeSealed), actor);
   }
 
-  /** Ensure `actor` can see/mutate `id`: AI / scoped actors never see sealed claims. */
-  async function requireAccessibleClaim(id: string, actor: ClaimActor, verb: string): Promise<void> {
+  /** Ensure `actor` can see `id` (AI / scoped actors never see sealed claims),
+   *  returning the ClaimRow so Concept-door checks can run before ownership checks. */
+  async function requireVisibleClaim(id: string, actor: ClaimActor) {
     const includeSealed = canTouchSealed(actor);
     const claim = await reader.getClaim(id, { includeSealed });
     if (!claim) throw new ClaimsError("NOT_FOUND", `claim "${id}" not found`);
+    return claim;
+  }
+
+  function requireOwnedClaim(claim: { id: string; speaker_name?: string }, actor: ClaimActor, verb: string): void {
     if (actor.scoped && claim.speaker_name !== actor.publisher) {
-      throw new ClaimsError("REFUSED", `claim "${id}" was written by "${claim.speaker_name ?? "someone else"}" — the meta surface only ${verb} claims it wrote. Add your own claim instead.`);
+      throw new ClaimsError("REFUSED", `claim "${claim.id}" was written by "${claim.speaker_name ?? "someone else"}" — the meta surface only ${verb} claims it wrote. Add your own claim instead.`);
     }
   }
 
-  async function requireOwnCheck(id: string, actor: ClaimActor, verb: string): Promise<CheckRow | null> {
+  /** Ensure `actor` can see/mutate `id`: AI / scoped actors never see sealed claims. */
+  async function requireAccessibleClaim(id: string, actor: ClaimActor, verb: string): Promise<void> {
+    const claim = await requireVisibleClaim(id, actor);
+    requireOwnedClaim(claim, actor, verb);
+  }
+
+  async function requireVisibleCheck(id: string, actor: ClaimActor): Promise<CheckRow> {
     const includeSealed = canTouchSealed(actor);
     const check = await reader.getCheck(id, { includeSealed });
     if (!check) throw new ClaimsError("NOT_FOUND", `check "${id}" not found`);
-    if (actor.scoped && check.publisher !== actor.publisher) {
-      throw new ClaimsError("REFUSED", `check "${id}" was written by "${check.publisher ?? "someone else"}" — the meta surface only ${verb} checks it wrote`);
-    }
     return check;
+  }
+
+  function requireOwnedCheck(check: CheckRow, actor: ClaimActor, verb: string): void {
+    if (actor.scoped && check.publisher !== actor.publisher) {
+      throw new ClaimsError("REFUSED", `check "${check.id}" was written by "${check.publisher ?? "someone else"}" — the meta surface only ${verb} checks it wrote`);
+    }
   }
 
   const runOf = (e: EvidenceRow) => ({
@@ -784,8 +802,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async editClaim(id: string, text: string, actor: ClaimActor): Promise<ClaimsResult<{ id: string; superseded?: string; unchanged?: true }>> {
       try {
-        await requireAccessibleClaim(id, actor, "edits");
+        const claim = await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
+        requireOwnedClaim(claim, actor, "edits");
         return { ok: true, ...(await writer.editClaim(id, text, actor.publisher)) };
       } catch (e) {
         return fail(e);
@@ -794,8 +813,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async retireClaim(id: string, actor: ClaimActor): Promise<ClaimsResult<{ id: string }>> {
       try {
-        await requireAccessibleClaim(id, actor, "retires");
+        const claim = await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
+        requireOwnedClaim(claim, actor, "retires");
         return { ok: true, ...(await writer.retireClaim(id)) };
       } catch (e) {
         return fail(e);
@@ -819,8 +839,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async detachClaim(id: string, subject: SubjectInput, actor: ClaimActor): Promise<ClaimsResult<{ id: string; detached: boolean }>> {
       try {
-        await requireAccessibleClaim(id, actor, "detaches");
+        const claim = await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
+        requireOwnedClaim(claim, actor, "detaches");
         return { ok: true, ...(await writer.detachClaim(id, toSubjectRef(subject))) };
       } catch (e) {
         return fail(e);
@@ -849,10 +870,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     async editCheck(id: string, patch: CheckSpecInput, actor: ClaimActor): Promise<ClaimsResult<{ id: string; superseded?: string; unchanged?: true }>> {
       try {
         const includeSealed = canTouchSealed(actor);
-        const old = await requireOwnCheck(id, actor, "edits");
-        if (!old) throw new ClaimsError("NOT_FOUND", `check "${id}" not found`);
+        const old = await requireVisibleCheck(id, actor);
         const tested = await reader.claimsTestedBy(id, { includeSealed });
         await requireConceptDoorFor(tested.map((c) => c.id), actor);
+        requireOwnedCheck(old, actor, "edits");
         const current = listingOf(old);
         const merged: CheckSpecInput = {
           type: current.type,
@@ -881,8 +902,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     async retireCheck(id: string, actor: ClaimActor): Promise<ClaimsResult<{ id: string }>> {
       try {
         const includeSealed = canTouchSealed(actor);
-        await requireOwnCheck(id, actor, "retires");
+        const check = await requireVisibleCheck(id, actor);
         await requireConceptDoorFor((await reader.claimsTestedBy(id, { includeSealed })).map((c) => c.id), actor);
+        requireOwnedCheck(check, actor, "retires");
         return { ok: true, ...(await writer.retireCheck(id)) };
       } catch (e) {
         return fail(e);
@@ -893,16 +915,18 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
      *  A Concept's status is read on `branch` when one is named (item d: its
      *  page there, the works run on it); the claims are main's, shared.
      *  Sealed claims are excluded unless `includeSealed: true` is passed. */
-    async listClaims(subject: SubjectInput, opts: { branch?: string; includeSealed?: boolean } = {}): Promise<ClaimsResult<{ subject: SubjectInput; branch?: string; claims: ClaimListing[] }>> {
+    async listClaims(subject: SubjectInput, opts: { branch?: string; includeSealed?: boolean; scope?: ConceptVersionScope } = {}): Promise<ClaimsResult<{ subject: SubjectInput; branch?: string; claims: ClaimListing[] }>> {
       try {
         const ref = toSubjectRef(subject);
         const branch = ref.kind === "concept" ? opts.branch : undefined;
+        const scope = ref.kind === "concept" ? opts.scope : undefined;
         // A job on file with nothing claimed yet has no node, and an empty contract.
         if (ref.kind === "job") {
           if (!(await jobOnFile(ref.id))) throw new ClaimsError("NOT_FOUND", `job "${ref.id}" is not on file`);
         } else if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `${subject.kind} "${subject.name}" is not ${ref.kind === "concept" || ref.kind === "node" ? "in the graph" : "on this server"}`);
         const rows = await reader.statusFor(ref, {
           ...(branch ? { branch } : {}),
+          ...(scope ? { scope } : {}),
           ...(opts.includeSealed ? { includeSealed: true } : {}),
         });
         return {
@@ -915,6 +939,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
             ...(r.claim.speaker_name ? { speaker: r.claim.speaker_name } : {}),
             ...(r.claim.sealed ? { sealed: true as const } : {}),
             status: r.status.status,
+            count: r.count,
             assertedOnly: r.status.assertedOnly,
             unverified: r.status.unverified,
             openSlot: r.status.openSlot,

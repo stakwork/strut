@@ -638,7 +638,7 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | GET    | `/branches`        | — | 200 `{ branches: ConceptBranch[] }`, by name |
 | POST   | `/branches`        | `{ name, from?: "main" \| "empty" }` | 201 `ConceptBranch` |
 | DELETE | `/branches/:name`  | — | 200 `{ name, pages, kept? }` |
-| GET    | `/branches/:name/compare?concept=\|tree=&works=` | — | 200 `KnowledgeCompare` |
+| GET    | `/branches/:name/compare?concept=\|tree=&scope=node\|tree&works=&includeSealed=` | — | 200 `KnowledgeCompare` |
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
@@ -666,23 +666,29 @@ has) and `knowledge/add-evidence` records a person's word about the run it
 cites, on that run's branch.
 
 `GET /branches/:name/compare` sets main against the branch over the same
-claims: one page (`concept`), a tree (`tree`: its root's name, the root
-and every page under it on main), or, with neither, every page that
-carries claims; `works` (1–50, default 10) is the most works listed on each
-side of a claim. `KnowledgeCompare` is `{ branch, concept?, tree?, claims,
-totals }`. Each of `claims` is `{ concept, id, text, changed, main, branch,
-outcome }`: `changed` when the branch's page reads otherwise than main's
-(their versions differ); `main` and `branch` are each `{ version?, status,
-supports, refutes, works }` — the page's version on that side (absent: no
-page of the name there), the claim's status there, the verdicts on that
-side's CURRENT page (one per check per work), and the works judged there,
-newest first, each `{ workflow, run, version, current, supports, content?,
-by?, at }`; `outcome` is `better | worse | same` by the share of supporting
-verdicts on each side's current page, `unmeasured` while a side has none.
-`totals` is `{ better, worse, same, unmeasured, main: { supports, refutes },
-branch: { supports, refutes } }`. 404 for no such branch, 400 for a tree
-main has no root of, 409 where the claims layer is off. The same read is
-the `knowledge/compare` step.
+claims: one Concept (`concept`), a tree (`tree`: its root's name, the root
+and every Concept under it on main; defaults to `scope=tree`), or, with
+neither, every Concept that carries claims; `scope` (`node | tree`, default
+`tree` when `tree` is set else `node`) selects single-Concept `version` vs
+whole-subtree `treeVersion`; `works` (1–50, default 10) is the most works
+listed on each side of a claim; `includeSealed=true` (admin auth required)
+includes sealed Claims. `KnowledgeCompare` is `{ branch, concept?, tree?,
+scope, claims, totals, cases, suite }`. Each of `claims` is `{ concept, id,
+text, sealed?, changed, main, branch, outcome, p, shareDelta }`: `changed`
+when the branch's version differs from main's; `main` and `branch` are each
+`{ version?, status, supports, refutes, count: { passed, judged, low },
+works }` (`low` is the one-sided 95% Clopper–Pearson lower bound, `null`
+when `judged === 0`); `outcome` is `better | worse` only when one-sided
+Fisher exact `p < 0.05`, `same` when both sides are measured and `p >= 0.05`,
+`unmeasured` while a side has none. `totals` is `{ better, worse, same,
+unmeasured, main: { supports, refutes }, branch: { supports, refutes } }`.
+`cases` reports per-`TestCase` fractional `pass_rate` (`{ caseId, workflow,
+name?, main: { runs, passed, judged, mean_pass_rate }, branch: { … } }`)
+and `suite` reports `{ main_pass_rate, branch_pass_rate, delta, passed_main,
+judged_main, passed_branch, judged_branch, p }` (unweighted mean across
+measured cases and pooled one-sided Fisher exact `p`). 404 for no such branch,
+400 for an invalid `scope` or a tree main has no root of, 409 where the claims
+layer is off. The same read is the `knowledge/compare` step.
 
 `POST /branches/:name/merge` (`src/branch-merge.ts`, item e) applies what
 the branch changed since its fork onto main — `base..<name>` under

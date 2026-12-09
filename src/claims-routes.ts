@@ -83,7 +83,14 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
     if (!subject.success) return c.json({ error: "kind (step | workflow | job | concept | app | node) and name are required; a node's name is <Type>/<name>, of a package's type" }, 400);
     const branch = c.req.query("branch") || undefined;
     if (branch && subject.data.kind !== "concept") return c.json({ error: "branch reads a Concept's claims: a step's, workflow's, job's, app's or node's status is one across branches" }, 400);
-    const listing = await claims.listClaims(subject.data, { ...(branch ? { branch } : {}), ...(includeSealed ? { includeSealed: true } : {}) });
+    const rawScope = c.req.query("scope") || undefined;
+    if (rawScope && rawScope !== "node" && rawScope !== "tree") return c.json({ error: 'scope must be "node" or "tree"' }, 400);
+    if (rawScope && subject.data.kind !== "concept") return c.json({ error: "scope applies to Concept claims only" }, 400);
+    const listing = await claims.listClaims(subject.data, {
+      ...(branch ? { branch } : {}),
+      ...(rawScope ? { scope: rawScope as "node" | "tree" } : {}),
+      ...(includeSealed ? { includeSealed: true } : {}),
+    });
     // A built-in step has no node in the workspace: it simply has no contract.
     if (!("ok" in listing)) return c.json({ enabled: true, subject: subject.data, claims: [], note: listing.error });
     const verifyCostUsd = deps.verifier ? await deps.verifier.costOf(toSubjectRef(subject.data)).catch(() => 0) : 0;

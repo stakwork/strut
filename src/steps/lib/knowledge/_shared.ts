@@ -51,18 +51,38 @@ export function isAdminPage(ctx: StepContext | undefined): boolean {
   return !!app && isFirstParty(app) && app.admin === true && pageCall(ctx!);
 }
 
+/** True when the caller is a budgeted job running outside a trial
+ *  (`plans/experiments.md` Q1 ruling; Contract §2). */
+export function isBudgetedJob(ctx: StepContext | undefined): boolean {
+  return Boolean(ctx?.budgetJob) && !ctx?.trial;
+}
+
 /**
  * Refused unless the call is strut's own page's, shown to an ADMIN of this
  * server, made by the page itself (as `knowledge/cycles` and
- * `proposal/decide` ask): what runs a page's checks, tests a change to it
+ * `proposal/decide` ask): what runs a Concept's checks, tests a change to it
  * and puts a wording on it. Never a workflow, an agent's tool, a member's
- * page or a model-written one: a trial spends, and a page's words are an
+ * page or a model-written one: a trial spends, and a Concept's words are an
  * agent's rules.
  */
 export function requireAdminPage(ctx: StepContext | undefined, step: string): void {
   if (!isAdminPage(ctx)) {
-    throw new Error(`${step} is an admin's: only strut's own page, shown to an admin of this server, runs a page's checks or changes what it is held to`);
+    throw new Error(`${step} is an admin's: only strut's own page, shown to an admin of this server, runs a Concept's checks or changes what it is held to`);
   }
+}
+
+/**
+ * Refused unless the caller is strut's own admin page OR a budgeted job
+ * outside a trial (`isAdminPage(ctx) || (Boolean(ctx?.budgetJob) && !ctx?.trial)`).
+ * Always refused inside `ctx.trial` — a solver inside a trial may never invoke
+ * trial/experiment management steps.
+ */
+export function requireAdminOrBudgetedJob(ctx: StepContext | undefined, step: string): void {
+  if (ctx?.trial) {
+    throw new Error(`${step} is refused inside a trial`);
+  }
+  if (isAdminPage(ctx) || isBudgetedJob(ctx)) return;
+  throw new Error(`${step} is an admin's: only strut's own page shown to an admin, or a budgeted job outside a trial, may call it`);
 }
 
 /**
@@ -75,7 +95,7 @@ export function requireIncludeSealed(ctx: StepContext | undefined, step: string)
   if (ctx?.trial) {
     throw new Error(`${step}: includeSealed is refused inside a trial — a solver may never read sealed claims`);
   }
-  if (isAdminPage(ctx) || ctx?.budgetJob) return;
+  if (isAdminPage(ctx) || isBudgetedJob(ctx)) return;
   throw new Error(`${step}: includeSealed is allowed only for an admin page or a budgeted job outside a trial`);
 }
 

@@ -87,6 +87,7 @@ import {
   type SubjectRef,
   type VersionRef,
 } from "./graph/claims.js";
+import { readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { boundedName } from "./graph/claims-writer.js";
 import type { EdgeInput } from "./graph/edge-writer.js";
 import { buildJobSubject, type JobCheckSubject } from "./job-subject.js";
@@ -127,6 +128,11 @@ export interface ObservedSubject {
   /** A CONCEPT subject: the node the run read. A subject is a name, and a
    *  Concept of that name in another namespace is not this graph's own. */
   ref?: string;
+  /** A CONCEPT subject's whole-tree version (`readConceptTreeVersion`, Contract §2). */
+  treeVersion?: string;
+  /** Read-only provenance of remote peer Concepts accessed across the work
+   *  (`"<peer>:<name>" -> "<version>"`, Contract §2). */
+  remoteConcepts?: Record<string, string>;
 }
 
 const CONTAINER_STEPS = new Set(["subflow", "loop", "foreach"]);
@@ -180,8 +186,8 @@ export function subjectsOfRun(key: string, events: readonly RunEvent[]): Observe
   let stepHashes: Record<string, string> = launch.stepHashes ?? {};
   // The hashes in force when each step STARTED (a resume reloads steps).
   const starts = new Map<string, { event: RunEvent; stepHashes: Record<string, string> }>();
-  // The Concepts whose page the run opened, by name, first opened first.
-  const opened = new Map<string, { ref: string; version: string; rendered: boolean }>();
+  // The Concepts whose docs the run opened, by name, first opened first.
+  const opened = new Map<string, { ref: string; version: string; treeVersion?: string; rendered: boolean }>();
   // An agent's thread kept its first turn's system prompt, and this turn's
   // was another (agent.ts `keptSystem`): the pages `context/concept` rendered
   // into it were never read by the model. A page the agent opened itself
@@ -221,9 +227,9 @@ export function subjectsOfRun(key: string, events: readonly RunEvent[]): Observe
       for (const n of e.nodes) {
         if (n.node_type !== "Concept" || !n.name || !n.version || n.peer) continue;
         const rendered = e.stepType === CONTEXT_CONCEPT;
-        // A read the model made itself stands, whatever a later rendering of the same page says.
+        // A read the model made itself stands, whatever a later rendering of the same Concept says.
         if (rendered && opened.get(n.name)?.rendered === false) continue;
-        opened.set(n.name, { ref: n.ref_id, version: n.version, rendered });
+        opened.set(n.name, { ref: n.ref_id, version: n.version, ...(n.treeVersion ? { treeVersion: n.treeVersion } : {}), rendered });
       }
     }
     if (e.type === "step.end" && e.stepType === "agent" && (e.output as { session?: { keptSystem?: unknown } } | undefined)?.session?.keptSystem === true) keptSystem = true;
@@ -270,6 +276,7 @@ export function subjectsOfRun(key: string, events: readonly RunEvent[]): Observe
         out.push({
           subject: { kind: "concept", name },
           version: read.version,
+          ...(read.treeVersion ? { treeVersion: read.treeVersion } : {}),
           ref: read.ref,
           path: conceptSubjectPath(name),
           at: end.ts,
@@ -310,6 +317,25 @@ export function conceptsOpenedIn(events: readonly RunEvent[]): string[] | null {
     }
   }
   return named && opened.size === 0 ? null : [...opened];
+}
+
+/**
+ * Remote peer Concepts accessed during a run (`step.end.nodes` with `peer`,
+ * `node_type === "Concept"`, `name`, and `version`), keyed `"<peer>:<name>" -> "<version>"`
+ * in sorted key order (Contract §2, read-only provenance). Pure.
+ */
+export function remoteConceptsIn(events: readonly RunEvent[]): Record<string, string> {
+  const remote = new Map<string, string>();
+  for (const e of events) {
+    if (e.type !== "step.end" || !Array.isArray(e.nodes)) continue;
+    for (const n of e.nodes) {
+      if (n.node_type !== "Concept" || !n.peer || !n.name || !n.version) continue;
+      remote.set(`${n.peer}:${n.name}`, n.version);
+    }
+  }
+  const out: Record<string, string> = {};
+  for (const k of [...remote.keys()].sort()) out[k] = remote.get(k)!;
+  return out;
 }
 
 // ── The check contract ──────────────────────────────────────────────────────
@@ -771,7 +797,17 @@ export function createVerifier(deps: VerifierDeps) {
   const contextOf = (o: ObservedSubject, branch: string | undefined): SourceContext => ({
     ...(o.subject.kind === "job"
       ? { turn: o.version! }
-      : { path: o.path, ...(o.subject.kind === "concept" ? { version: o.version! } : {}), ...(o.check.cassette ? { cassette: o.check.cassette } : {}) }),
+      : {
+          path: o.path,
+          ...(o.subject.kind === "concept"
+            ? {
+                version: o.version!,
+                ...(o.treeVersion ? { treeVersion: o.treeVersion } : {}),
+                ...(o.remoteConcepts && Object.keys(o.remoteConcepts).length ? { remoteConcepts: o.remoteConcepts } : {}),
+              }
+            : {}),
+          ...(o.check.cassette ? { cassette: o.check.cassette } : {}),
+        }),
     ...(branch ? { branch } : {}),
   });
 
@@ -1229,7 +1265,8 @@ export function createVerifier(deps: VerifierDeps) {
     const claimed = new Set(await reader.claimedSubjects("concept", { includeSealed: true }));
     const pass = newPass(root.workflow, root.runId, explicit);
     const folded: WorkMember[] = [];
-    const reads = new Map<string, Array<{ ref?: string; version: string }>>();
+    const reads = new Map<string, Array<{ ref?: string; version: string; treeVersion?: string }>>();
+    const remoteMap = new Map<string, string>();
     let rootCheck: ObservedSubject["check"] | undefined;
     let endedAt = "";
     for (const m of members) {
@@ -1241,8 +1278,9 @@ export function createVerifier(deps: VerifierDeps) {
       const pages = observed.filter((o) => o.subject.kind === "concept");
       for (const o of pages) {
         const name = subjectName(o.subject);
-        reads.set(name, [...(reads.get(name) ?? []), { ...(o.ref ? { ref: o.ref } : {}), version: o.version! }]);
+        reads.set(name, [...(reads.get(name) ?? []), { ...(o.ref ? { ref: o.ref } : {}), version: o.version!, ...(o.treeVersion ? { treeVersion: o.treeVersion } : {}) }]);
       }
+      for (const [k, v] of Object.entries(remoteConceptsIn(events))) remoteMap.set(k, v);
       const end = [...events].reverse().find((e) => e.type === "run.end" || e.type === "run.error" || e.type === "run.cancelled");
       if (end && end.ts > endedAt) endedAt = end.ts;
       if (m.runId === root.runId) {
@@ -1262,6 +1300,25 @@ export function createVerifier(deps: VerifierDeps) {
       folded.push({ ref: m, start, summary, concepts: pages.map((o) => subjectName(o.subject)), ...(dir ? { dir } : {}) });
     }
     if (!rootCheck) return null;
+    // Routing-miss coverage (Contract §2): when a trial names a target Concept
+    // `root`, always observe it at its active `(version, treeVersion)` on the
+    // run's side even if the solver never opened it or missed a new child Concept.
+    if (pass.trial?.root && claimed.has(pass.trial.root)) {
+      const targetRoot = pass.trial.root;
+      const ref = await pageOf(pass, targetRoot, pass.result.branch);
+      if (ref) {
+        const existing = (reads.get(targetRoot) ?? []).filter((r) => r.ref === ref);
+        if (!existing.length) {
+          const [version, treeVersion] = await Promise.all([readConceptVersion(graph, ref), readConceptTreeVersion(graph, ref)]);
+          if (version) {
+            reads.set(targetRoot, [...(reads.get(targetRoot) ?? []), { ref, version, ...(treeVersion ? { treeVersion } : {}) }]);
+          }
+        }
+      }
+    }
+    const remoteConcepts: Record<string, string> = {};
+    for (const k of [...remoteMap.keys()].sort()) remoteConcepts[k] = remoteMap.get(k)!;
+    const hasRemote = Object.keys(remoteConcepts).length > 0;
     const work = foldWork(root, folded);
     pass.services = { ...(deps.services() as object), work: workCapability(work) };
     const rootJob = work.runs[0]?.job;
@@ -1269,18 +1326,30 @@ export function createVerifier(deps: VerifierDeps) {
     for (const [name, rs] of reads) {
       if (!claimed.has(name)) continue;
       const subject: SubjectRef = { kind: "concept", name };
-      // The page the claims follow by name where the work ran: main's, or its
-      // branch's (item d). A read of a page of that name elsewhere (another
+      // The Concept the claims follow by name where the work ran: main's, or its
+      // branch's (item d). A read of a Concept of that name elsewhere (another
       // namespace, another branch) is not it.
       const ref = await pageOf(pass, name, pass.result.branch);
-      const versions = [...new Set(rs.filter((r) => r.ref === ref).map((r) => r.version))];
+      const matched = ref ? rs.filter((r) => r.ref === ref) : [];
+      const versions = [...new Set(matched.map((r) => r.version))];
       if (!ref || !versions.length) continue;
-      const o: ObservedSubject = { subject, version: versions[0]!, ref, path: conceptSubjectPath(name), at: endedAt, check: { ...check, concept: name } };
+      const recordedTrees = [...new Set(matched.map((r) => r.treeVersion).filter((v): v is string => !!v))];
+      const treeVersion = recordedTrees.length === 1 ? recordedTrees[0] : recordedTrees.length === 0 ? ((await readConceptTreeVersion(graph, ref)) ?? undefined) : undefined;
+      const o: ObservedSubject = {
+        subject,
+        version: versions[0]!,
+        ...(treeVersion ? { treeVersion } : {}),
+        ...(hasRemote ? { remoteConcepts } : {}),
+        ref,
+        path: conceptSubjectPath(name),
+        at: endedAt,
+        check: { ...check, concept: name },
+      };
       await verifySubject(
         pass,
         o,
         undefined,
-        versions.length > 1 ? { skipped: "unknown-version", reason: `the work read this page at ${versions.length} versions: no one version made it` } : undefined,
+        versions.length > 1 ? { skipped: "unknown-version", reason: `the work read this Concept at ${versions.length} versions: no one version made it` } : undefined,
       );
     }
     return pass.result;
