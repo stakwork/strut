@@ -2724,9 +2724,10 @@ is the side panel (above).
 
 The `builder` workflow publishes an app in the workspace and hands it over
 by NAME in its reply's `artifacts`, with the version it published: `{ id,
-kind: "app", title, app: "<name>", version? }` (a DRAFT while a person
-holds the app, §14.5; without `version`, the version people open), resolved to the version's document with `app: {
-name, version, hash, builtAt }` beside the `url` (`CALLBACKS.md` §4) — on
+kind: "app", title, app: "<name>", version?, input? }` (a DRAFT while a person
+holds the app, §14.5; without `version`, the version people open; `input`,
+what it opens on), resolved to the version's document with `app: {
+name, version, hash, builtAt, input? }` beside the `url` (`CALLBACKS.md` §4) — on
 `run.end`, `…/runs/:runId/artifacts` and `GET /jobs/:id`; a job that ran
 the builder passes the entry on. Host it as §14.3: the version's listing
 mints its token. A directory is no app: a JOB's app (a live directory in a

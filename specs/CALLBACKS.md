@@ -137,7 +137,7 @@ pull request, a pod. Each entry names one:
 | `content` | inline, up to 50 KB: a diff, a JSON value, short markdown |
 | `render`  | a file a page can draw in the thing's place — a .docx's HTML, a sheet's CSV: relative like `path`, or a link. Resolved like `path`; left out when the file is not there |
 | `from`    | the graph `ref_id`s it was made from (Concepts, document excerpts), kept as declared; the graph holds one `StrutArtifact -[:DERIVED_FROM]->` edge per ref it has |
-| `app`     | an APP published in this workspace, by name (`kind: "app"`): its active version, or the one `version` names (below) |
+| `app`     | an APP published in this workspace, by name (`kind: "app"`): its active version, or the one `version` names; `input`, what it opens on (below) |
 
 At least one of `path`, `url`, `app`, `content`; they are not exclusive (a pull
 request may carry its link and its fields — both are delivered). `output`
@@ -148,7 +148,7 @@ behind the key like every read — see `API.md` §5 — and takes the place of a
 `url` given beside it) and/or its `content`, or an `error` (`not found`,
 `bad url`, `too large`) when nothing could be resolved — show those as
 unavailable. An entry with no `id` takes its `path`, else its `url`, its
-`app` or its `title` as one; an entry with no `title` is dropped. The same
+`app` (with its `input`, keys sorted: `canvas?at=ref-1`) or its `title` as one; an entry with no `title` is dropped. The same
 list is at `GET /workflows/:name/runs/:runId/artifacts` for a callback you
 missed.
 
@@ -194,6 +194,10 @@ carrying the token as its identity — frame the TEXT as a sandboxed
 `srcdoc`, and relay its `tools/call` to `/mcp`. A host that does not shows
 the link: the page opens, with no host behind it, and says so. `app.hash`
 is the tree hash the version was built from — a new one is a new document.
+`input` (flat values, kept as strings: `{ "at": "ref-1" }`) is what the app
+opens on — one item in it — and rides as `app.input`; strut's UI opens it
+as `?app=<name>&input=<input as a query string>`, which the page reads as
+its tool-input (`useToolInput`). What the keys mean is the app's.
 A name no app has is an entry with `error: "no such app: …"` (`no such
 app version: …` for a pinned version).
 

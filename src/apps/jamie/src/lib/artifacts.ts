@@ -159,11 +159,11 @@ export function turnDeliverables(turn: Pick<ConversationTurn, "artifacts" | "del
 
 /** A deep link the host follows (`ui/open-link`), relative to strut's UI. */
 export const artifactLink = (servedPath: string) => `?artifact=${encodeURIComponent(servedPath)}`;
+/** The same link @strut/kit's `appLink` builds (kit/src/links.ts): `input`
+ *  as a query string the host hands the app as its tool-input. */
 export function appLink(key: string, input?: Record<string, string>): string {
   const q = new URLSearchParams({ app: key });
-  const args = new URLSearchParams();
-  for (const [k, v] of Object.entries(input ?? {})) if (v != null) args.set(k, v);
-  const inner = args.toString();
+  const inner = new URLSearchParams(input).toString();
   if (inner) q.set("input", inner);
   return `?${q}`;
 }

@@ -275,12 +275,21 @@ function appInputOf(v: unknown): Record<string, string> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-/** An entry's id: its own, else where it is (its `path`, `url` or `app`),
- *  else its title. A model often leaves the id out, and a file's path is
- *  already the same thing next turn. kit/src/folds/work-products.ts keeps
- *  its own copy of this rule. */
+/** Where an `app` entry opens: the app, with its `input` as a query string,
+ *  keys sorted (`canvas?at=ref-1`), so two links into one app are two
+ *  entries. */
+function appPlaceOf(raw: Record<string, unknown>): string | undefined {
+  const app = text(raw["app"]);
+  const input = app ? appInputOf(raw["input"]) : undefined;
+  return input ? `${app}?${new URLSearchParams(Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1)))}` : app;
+}
+
+/** An entry's id: its own, else where it is (its `path`, `url` or `app`
+ *  with its `input`), else its title. A model often leaves the id out, and a
+ *  file's path is already the same thing next turn.
+ *  kit/src/folds/work-products.ts keeps its own copy of this rule. */
 export function artifactIdOf(raw: Record<string, unknown>): string | undefined {
-  return text(raw["id"]) ?? text(raw["path"]) ?? text(raw["url"]) ?? text(raw["app"]) ?? text(raw["title"]);
+  return text(raw["id"]) ?? text(raw["path"]) ?? text(raw["url"]) ?? appPlaceOf(raw) ?? text(raw["title"]);
 }
 
 /** At most this many entries ride on a tool call's `step.end`. */

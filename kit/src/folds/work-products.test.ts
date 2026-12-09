@@ -48,6 +48,22 @@ describe("foldWorkProducts", () => {
     assert.deepEqual(ps.map((p) => [p.id, p.title, p.versions]), [["bug-report.md", "Report, again", 2], ["https://x/y", "Link", 1], ["shop", "Shop", 1], ["Note", "Note", 1]]);
   });
 
+  it("an app's entry with no id is known by the app and what it opens on (strut's artifactIdOf)", () => {
+    const ps = foldWorkProducts([
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: ts(1), output: { artifacts: [
+        { title: "Shop", app: "shop" },
+        { title: "Item 1", app: "shop", input: { at: "ref-1", page: 2, skip: null } },
+        { title: "Item 2", app: "shop", input: { at: "ref-2" } },
+        { title: "Item 1, again", app: "shop", input: { page: "2", at: "ref-1" } },
+      ] } },
+    ]);
+    assert.deepEqual(ps.map((p) => [p.id, p.title, p.input]), [
+      ["shop", "Shop", undefined],
+      ["shop?at=ref-1&page=2", "Item 1, again", { page: "2", at: "ref-1" }],
+      ["shop?at=ref-2", "Item 2", { at: "ref-2" }],
+    ]);
+  });
+
   it("mid-run: what the steps declared so far", () => {
     const ps = foldWorkProducts(events.slice(0, 5));
     assert.deepEqual(ps.map((p) => [p.id, p.versions, p.summary]), [["memo", 1, undefined], ["matrix", 2, "12 of 14 clauses"]]);

@@ -13,7 +13,7 @@ import { fileArtifactsCapability, shellCapability, standardServices, type StrutC
 import { readRunStart } from "./journal.js";
 import { deleteJobUpload, holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, releaseWith, saveJobUpload, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
 import { RunController } from "./run-control.js";
-import { artifactKind, jobFileUrl, liftedArtifacts, resolveArtifactRefs } from "./artifact-refs.js";
+import { artifactIdOf, artifactKind, jobFileUrl, liftedArtifacts, resolveArtifactRefs } from "./artifact-refs.js";
 import { productKind } from "@strut/kit/folds";
 import { captchaFiles } from "./browser/captcha.js";
 import { mediaOf } from "./core.js";
@@ -529,6 +529,19 @@ describe("jobs — artifact refs", () => {
         { id: "v", kind: "claims", title: "Bad", error: `a node is named <Type>/<name> of a package's type, not "stadeum"` },
       ],
     );
+    // With no id, an app's entry is known by the app AND what it opens on: two
+    // links into one app are two entries, whatever order their keys came in.
+    assert.deepEqual(
+      (await resolveArtifactRefs({ artifacts: [
+        { title: "Visits", app: "visits" },
+        { title: "Visit 1", app: "visits", input: { at: "ref-1", page: 2 } },
+        { title: "Visit 1 again", app: "visits", input: { page: "2", at: "ref-1" } },
+        { title: "Visit 2", app: "visits", input: { at: "ref-2" } },
+      ] }, { ...at("j-1"), appVersion })).map((r) => r.id),
+      ["visits", "visits?at=ref-1&page=2", "visits?at=ref-1&page=2", "visits?at=ref-2"],
+    );
+    assert.equal(artifactIdOf({ title: "T", app: "a/b", input: { at: "x y&z" } }), "a/b?at=x+y%26z");
+    assert.equal(artifactIdOf({ title: "T", app: "a/b", input: { skip: null } }), "a/b", "no input kept, the app alone");
     // Without apps (a bare bag), an app entry says so.
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "a", title: "A", app: "visits" }] }, at()), [{ id: "a", kind: "app", title: "A", error: "no apps here" }]);
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "x", title: "X" }] }, at()), [{ id: "x", kind: "url", title: "X", error: "one of path, url, app or content is required" }]);
