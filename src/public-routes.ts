@@ -57,7 +57,7 @@ import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES
 import { parseAttachments, type Attachment } from "./ai/attachments.js";
 import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
-import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinClaimedPage, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
+import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinClaimedPage, joinExpiredPage, joinLang, joinPage, joinPwaClaimedPage, joinQrScript, type JoinLang } from "./public-join.js";
 import type { ShortInviteResolution } from "./payments/invites.js";
 import { renamedApp } from "./apps/renamed.js";
 
@@ -99,8 +99,8 @@ export interface PublicRouteDeps {
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
-  /** A worker invite's short link (`GET /public/i/:code`): active with its full join link, claimed when already used, or expired otherwise. */
-  inviteLink?: (short: string, base: string) => Promise<ShortInviteResolution | undefined>;
+  /** A worker invite's short link (`GET /i/:code` and `GET /public/i/:code`): active with its target link, claimed when already used, or expired otherwise. */
+  inviteLink?: (short: string, base: string, o?: { host?: string; lang?: JoinLang }) => Promise<ShortInviteResolution | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
   serverName?: () => Promise<string | undefined>;
   /** The brand's look (src/brand.ts `brandStylesFor`), for a visitor's page:
@@ -430,28 +430,45 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const lang = joinLang(c.req.query("lang"), c.req.header("accept-language"), c.req.header("cookie"));
     return c.body(joinPage(await deps.serverName?.().catch(() => undefined), lang), 200, { ...JOIN_HEADERS });
   });
-  // A worker invite's SHORT link: the join link is too long to send, so strut
-  // sends `/public/i/<code>`. It answers the preview chat apps draw (Open Graph
-  // tags, src/invite-preview.ts) and sends a browser on to the join link by a
-  // meta refresh, its `#…` kept. Only while the invite is open; never cached.
-  app.get("/public/i/:code", async (c) => {
+  // A worker invite's SHORT link (`/i/<code>` for Strut-native PWA invites on
+  // custom domains or box origins, and `/public/i/<code>` for Sphinx invites):
+  // - PWA invites redirect directly (`302`) to `/?input=invite=<token>...`
+  //   (or `<base>/?app=strut%2Ftasks&solo=1&public=1&input=invite=<token>...`),
+  //   never cached.
+  // - Sphinx invites answer the Open Graph preview page with a meta refresh to
+  //   `/public/join#…` so the `#fragment` survives.
+  const handleShortInvite = async (c: Context) => {
     const base = deps.baseOf?.(c) ?? new URL(c.req.url).origin;
     const rawLang = c.req.query("lang")?.trim();
     const lang = joinLang(rawLang, c.req.header("accept-language"), c.req.header("cookie"));
+    const host = (c.req.header("x-forwarded-host") ?? c.req.header("host") ?? "").split(",")[0]?.trim().replace(/:\d+$/, "").toLowerCase() || undefined;
     const [resolved, siteName] = await Promise.all([
-      deps.inviteLink?.(c.req.param("code") ?? "", base).catch(() => undefined),
+      deps.inviteLink?.(c.req.param("code") ?? "", base, { ...(host ? { host } : {}), ...(rawLang ? { lang } : {}) }).catch(() => undefined),
       deps.serverName?.().catch(() => undefined),
     ]);
     if (resolved?.status === "active") {
+      if (resolved.channel === "pwa") {
+        return c.body(null, 302, {
+          location: resolved.link,
+          "cache-control": "no-store",
+          vary: "accept-language, cookie",
+          "referrer-policy": "no-referrer",
+        });
+      }
       const forwardLang = Boolean(rawLang);
       const url = `${base.replace(/\/+$/, "")}/public/i/${c.req.param("code")}${forwardLang ? `?lang=${encodeURIComponent(lang)}` : ""}`;
       return c.body(invitePreviewPage({ link: resolved.link, url, base, siteName, lang, forwardLang }), 200, { ...INVITE_PREVIEW_HEADERS });
     }
     if (resolved?.status === "claimed") {
+      if ("channel" in resolved && resolved.channel === "pwa") {
+        return c.body(joinPwaClaimedPage(siteName, lang, resolved.tasksLink), 410, { ...JOIN_EXPIRED_HEADERS });
+      }
       return c.body(joinClaimedPage(siteName, lang, resolved.peelLink), 410, { ...JOIN_EXPIRED_HEADERS });
     }
     return c.body(joinExpiredPage(siteName, lang), 404, { ...JOIN_EXPIRED_HEADERS });
-  });
+  };
+  app.get("/i/:code", handleShortInvite);
+  app.get("/public/i/:code", handleShortInvite);
   app.get(PEEL_ICON_PATH, (c) => c.body(PEEL_ICON, 200, { "content-type": "image/png", "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" }));
   // The brand's LOOK (src/brand.ts): the style variables strut's host hands
   // a visitor's page and draws its own frame around it in, so a worker sees
