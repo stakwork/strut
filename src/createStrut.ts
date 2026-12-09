@@ -78,6 +78,7 @@ import { ledgerPath, openLedger, priceOf, usdToMicros, type LedgerStore } from "
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { taskAppProblem } from "./tasks/answer-schema.js";
 import { createTaskTypes } from "./tasks/set-type.js";
+import { appTaskTypeProblems, appTypesMissing, declareAppTaskTypes } from "./tasks/app-types.js";
 import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { createTasks, memoryTaskStores, openTaskDb, openTaskStores, TaskError, TASKS_IN_MEMORY, tasksPath, TASK_PARK_PREFIX, TASK_REQUESTS_PER_MINUTE, type TasksCapability, type TasksService, type WorkerTasksCapability } from "./tasks/tasks.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
@@ -2706,6 +2707,11 @@ export async function createStrut<TServices = unknown>(
       summarize: llmSummarizer({ ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) }),
       // An app's declared graph types are registered here, on Neo4j.
       ...(graph ? { graph } : {}),
+      // The task types it answers (`tasks:`): checked at build, made or updated at publish.
+      taskTypes: {
+        check: async (manifest, app) => appTaskTypeProblems(manifest, await (hostTasks ?? tasks.capability).types(), app),
+        declare: (app, manifest, by) => declareAppTaskTypes(hostTasks ?? tasks.capability, app, manifest, by),
+      },
     });
   (services as Record<string, unknown>)["apps"] = apps;
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
@@ -6320,6 +6326,8 @@ export async function createStrut<TServices = unknown>(
     gitLocal,
     path: bootEnv()["PATH"] ?? "",
     imagesMissing: (images) => packageImages.missing(images),
+    // The task types its apps declare that are not turned on here (src/tasks/app-types.ts).
+    typesMissing: async (names) => appTypesMissing(await Promise.all(names.map(async (n) => (await apps.manifestOf(n).catch(() => null))?.manifest)), await (hostTasks ?? tasks.capability).types()),
     apps,
     dataDir,
     ...((services as Record<string, unknown>)["shell"] ? { shell: (services as Record<string, unknown>)["shell"] as ShellCapability } : {}),
@@ -6512,7 +6520,7 @@ export async function createStrut<TServices = unknown>(
   app.get("/packages", async (c) => {
     const secrets = packageDeps.secrets;
     const get = secrets && ((name: string) => secrets.get(name));
-    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing });
+    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
     // A team's package (one followed from a peer's `main`) with what is
     // edited, new, set aside and locked here (src/packages/pushes.ts).
     const packagesOut: InstalledPackage[] = [];

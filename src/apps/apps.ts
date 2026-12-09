@@ -22,6 +22,10 @@
  * recorded (./graph-types.ts), on Neo4j and on a LadybugDB file alike; on
  * the filesystem workspace, which has no graph, it does not build.
  *
+ * An app that declares task types (`tasks:`, src/tasks/app-types.ts) has
+ * them checked at every build and made or updated at publish, before the
+ * version is recorded; without a task store (`taskTypes`) it does not build.
+ *
  * An app's own SQLite (./data.ts, plans/apps.md §4.4): a publish applies the
  * directory's `db/*.sql` migrations to the app's database after the build
  * and before the version is recorded, so a failing one publishes nothing; a
@@ -62,7 +66,7 @@ import { removeAppState } from "./state.js";
 import { checkAppGraph, registerAppGraph, type RegisteredGraph } from "./graph-types.js";
 import type { AppDatabases } from "./data.js";
 import type { Kit, KitLocation } from "./kit.js";
-import { readManifest, type AppManifest } from "./manifest.js";
+import { MANIFEST_FILE, readManifest, type AppManifest } from "./manifest.js";
 import { evictVersionDir, keptVersions, readTree, readTreeText, recordTree, restoreSources, type AppTree } from "./objects.js";
 import { appDiff, SUMMARY_TIMEOUT_MS, type AppSummarizer } from "./summary.js";
 import type { AppCallLog, AppMonitor, AppUsageBrief } from "./monitor.js";
@@ -181,8 +185,18 @@ export type AppPublishResult =
       graph?: RegisteredGraph;
       /** The migrations (`db/*.sql`) the publish applied to the app's database. */
       migrations?: string[];
+      /** The task types it made (turned off) or changed (`tasks:`). */
+      tasks?: { created: string[]; changed: string[] };
     }
   | { ok: false; errors: string[]; warnings: string[] };
+
+/** The task store as an app's `tasks:` reaches it (src/tasks/app-types.ts). */
+export interface AppTaskTypes {
+  /** What is wrong with what `manifest` declares, one line each. */
+  check(manifest: AppManifest, app?: string): Promise<string[]>;
+  /** Make or update the types it declares, as `app`'s. */
+  declare(app: string, manifest: AppManifest, by?: string): Promise<{ created: string[]; changed: string[] }>;
+}
 
 /** What `preview` hosts: the directory as built, under a label of its own. */
 export interface AppPreview {
@@ -390,6 +404,9 @@ export interface AppsDeps {
   /** The graph an app's declared types are checked against and registered
    *  on (./graph-types.ts). Absent: an app that declares any does not build. */
   graph?: GraphBackend;
+  /** The task store an app's `tasks:` are checked against and saved in
+   *  (src/tasks/app-types.ts). Absent: an app that declares any does not build. */
+  taskTypes?: AppTaskTypes;
   /** A person's grants of sealed workflows (./grants.ts). Default: in memory. */
   grants?: AppGrantStore;
   /** Where the viewers' state lives (./state.ts), dropped with the app. */
@@ -595,11 +612,17 @@ export function createApps(deps: AppsDeps): AppsCapability {
     return out;
   };
 
-  /** What a build checks of the manifest: the graph types (./graph-types.ts)
-   *  and the granted steps a visitor cannot run (`pastVisitor`). */
+  /** What a build checks of the manifest: the graph types (./graph-types.ts),
+   *  the task types (src/tasks/app-types.ts) and the granted steps a
+   *  visitor cannot run (`pastVisitor`). */
   const manifestCheck = async (manifest: AppManifest, name?: string) => {
     const graph = await checkAppGraph(manifest, deps.graph, name);
-    return { errors: graph.errors, warnings: [...graph.warnings, ...(await pastVisitor(manifest))] };
+    const tasks = !Object.keys(manifest.tasks ?? {}).length
+      ? []
+      : deps.taskTypes
+        ? await deps.taskTypes.check(manifest, name)
+        : [`${MANIFEST_FILE}: tasks: this strut server keeps no task store, so an app here declares no task types`];
+    return { errors: [...graph.errors, ...tasks], warnings: [...graph.warnings, ...(await pastVisitor(manifest))] };
   };
 
   /** The check a build of `dir` runs; nothing when its manifest does not
@@ -829,6 +852,16 @@ export function createApps(deps: AppsDeps): AppsCapability {
       if (migrated && !migrated.ok) return { ok: false, errors: migrated.errors, warnings: [...check.warnings, ...built.warnings, ...migrated.warnings] };
       // The types before the version: a version is never live without them.
       const graph = deps.graph && built.manifest.data?.graph ? await registerAppGraph(built.manifest, deps.graph, name) : undefined;
+      // So are the task types it answers — but not from a version put
+      // beside the active one (a package update beside a fork).
+      let tasks: { created: string[]; changed: string[] } | undefined;
+      if (deps.taskTypes && opts.activate !== false && Object.keys(built.manifest.tasks ?? {}).length) {
+        try {
+          tasks = await deps.taskTypes.declare(name, built.manifest, opts.actor);
+        } catch (err) {
+          return { ok: false, errors: [`${MANIFEST_FILE}: tasks: ${err instanceof Error ? err.message : String(err)}`], warnings: [...check.warnings, ...built.warnings, ...(migrated?.warnings ?? [])] };
+        }
+      }
       const publisher = opts.publisher ?? (opts.surface === "ai" ? "ai" : undefined);
       const r = await workspace.publishApp(name, built.hash, built.manifest, {
         ...(publisher !== undefined ? { publisher } : {}),
@@ -873,10 +906,16 @@ export function createApps(deps: AppsDeps): AppsCapability {
         changed: r.changed,
         hash: built.hash,
         bytes: built.bytes,
-        warnings: [...check.warnings, ...built.warnings, ...(migrated?.warnings ?? [])],
+        warnings: [
+          ...check.warnings,
+          ...built.warnings,
+          ...(migrated?.warnings ?? []),
+          ...(tasks?.created.length ? [`tasks: ${tasks.created.join(", ")} made turned off — an admin turns ${tasks.created.length === 1 ? "it" : "each"} on in the Workers app`] : []),
+        ],
         live: !held,
         ...(graph && (graph.types.length || graph.edges.length) ? { graph } : {}),
         ...(migrated?.applied.length ? { migrations: migrated.applied } : {}),
+        ...(tasks && (tasks.created.length || tasks.changed.length) ? { tasks } : {}),
         ...(held
           ? {
               liveVersion: held.active,

@@ -136,6 +136,7 @@ data:
     types: {}                  # node types it declares and may WRITE (below: Graph types)
 permissions: []                # motion, camera, geolocation, live-video: beyond every app's (below)
 account: { corner: top-right, style: pill }   # where strut's account widget sits on a public page (below); optional
+tasks: {}                      # the task types its page takes and answers (below: Worker apps); optional
 ```
 
 The grants are the app's whole reach, checked by the strut server on every call in
@@ -842,6 +843,15 @@ A WORKER APP is the page people answer a workflow's `human` steps in;
 every server has one, `strut/tasks`. How to build another, and what the
 person decides first, is on the `Worker Tasks` Concept under `Workflow
 Builder`, where this server has one.
+
+A worker app declares the task types its page answers under `tasks:`, by
+name, with the fields that follow from its code: `title`, `intro`,
+`answer` (the shape its page sends), `attachments`, `pick`,
+`leaseSeconds`, `withinHours`. A publish makes a new one turned off and
+saves those fields on its own, so the app carries its types wherever its
+package is installed. Whether one is on, who takes it and what it pays
+are the server's admin's (the Workers app, or `task/set-type`): say so
+when the publish makes a type.
 
 Work a person does over hours or days and comes back to (a document scanned
 a page at a time, a long form) is ONE task of a KEPT type, never a task a
