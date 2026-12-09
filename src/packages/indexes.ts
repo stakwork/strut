@@ -263,6 +263,10 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
    *  of that step for this very package and repository. */
   moveToRepo?(pkg: string, opts: { proposal: string; url: string; ref?: string; path?: string; actor?: string }): Promise<unknown>;
+  /** `package/create-repo`'s door (src/packages/repos.ts `create`): builds a
+   *  package from items made here and pushes it to an EMPTY repository ONLY as
+   *  the apply of an ACCEPTED proposal of that step whose input is `request`. */
+  createRepo?(pkg: string, opts: { proposal: string; request: Record<string, unknown>; actor?: string }): Promise<unknown>;
   /** `package/commit-message`'s door: save the commit message for a repo's
    *  edits (blank clears it) — or a package's installed here and not opened,
    *  kept for its first Commit once moved. A note on file, nothing pushed. */
