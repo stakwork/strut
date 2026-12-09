@@ -33,7 +33,7 @@ import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
-import { conceptsRead, conceptTouchKind, conversationDeliverables, foldConversationConcepts, groupDeliverables, runKey } from "./jamie/src/lib/trace.js";
+import { conceptsRead, conversationDeliverables, conversationLive, foldConversationConcepts, groupDeliverables } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -61,19 +61,8 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({}), undefined);
   });
 
-  it("conceptTouchKind classifies injected, opened, neighbors, searched, and proposed", () => {
-    assert.equal(conceptTouchKind("context/concept"), "injected");
-    assert.equal(conceptTouchKind("tool:graph_graph_get"), "opened");
-    assert.equal(conceptTouchKind("graph/graph-get-batched"), "opened");
-    assert.equal(conceptTouchKind("tool:graph_graph_neighbors"), "neighbors");
-    assert.equal(conceptTouchKind("graph/graph-edges"), "neighbors");
-    assert.equal(conceptTouchKind("tool:graph_graph_search"), "searched");
-    assert.equal(conceptTouchKind("graph/find"), "searched");
-    assert.equal(conceptTouchKind("tool:knowledge_edit_page"), "proposed");
-    assert.equal(conceptTouchKind("tool:knowledge_add_page"), "proposed");
-  });
-
-  it("foldConversationConcepts shows only NEW concepts per turn/job and aggregates all touches", () => {
+  it("foldConversationConcepts: a turn's or job's line names what it was first to READ; every use is kept for Concepts read and each page", () => {
+    const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
     const t1 = {
       turn: 1,
       runId: "r-t1",
@@ -82,6 +71,8 @@ describe("strut/jamie — the pure parts", () => {
       status: "success",
       proposals: [],
       jobs: [{ job: "j1", runId: "r-j1", workflow: "job" }],
+      // What strut folded off the turn's log (src/run-concepts.ts).
+      concepts: [c("c-job", "Job", ["injected"], "10:00:01"), c("c-code", "Code Change", ["opened", "searched"], "10:00:03")],
     };
     const t2 = {
       turn: 2,
@@ -91,61 +82,46 @@ describe("strut/jamie — the pure parts", () => {
       status: "success",
       proposals: [],
       jobs: [],
+      concepts: [c("c-pod", "Pod", ["proposed"], "10:02:01"), c("c-arch", "Architecture Principles", ["proposed"], "10:02:01")],
     };
-    const eventsByRun = new Map([
-      [
-        runKey("orchestrator", "r-t1"),
-        [
-          { type: "step.end", path: "orchestrator/ctx", ts: "2026-12-07T10:00:01Z", stepType: "context/concept", nodes: [{ ref_id: "c-job", node_type: "Concept", name: "Job" }] },
-          { type: "step.end", path: "orchestrator/reply/001-graph_graph_search", ts: "2026-12-07T10:00:02Z", stepType: "tool:graph_graph_search", nodes: [{ ref_id: "c-code", node_type: "Concept", name: "Code Change" }, { ref_id: "c-other", node_type: "Concept", name: "Email" }] },
-          { type: "step.end", path: "orchestrator/reply/002-graph_graph_get", ts: "2026-12-07T10:00:03Z", stepType: "tool:graph_graph_get", nodes: [{ ref_id: "c-code", node_type: "Concept", name: "Code Change" }, { ref_id: "n-file", node_type: "File", name: "a.ts" }] },
-          { type: "run.end", path: "orchestrator", ts: "2026-12-07T10:00:04Z" },
-        ],
-      ],
-      [
-        runKey("job", "r-j1"),
-        [
-          // c-code was already shown on turn 1; c-pod is new on this job, and so is c-job: turn 1 was only handed it (injected).
-          { type: "step.end", path: "job/work/001-graph_graph_get", ts: "2026-12-07T10:00:10Z", stepType: "tool:graph_graph_get", nodes: [{ ref_id: "c-code", node_type: "Concept", name: "Code Change" }, { ref_id: "c-pod", node_type: "Concept", name: "Pod" }, { ref_id: "c-job", node_type: "Concept", name: "Job" }] },
-          { type: "run.end", path: "job", ts: "2026-12-07T10:00:15Z" },
-        ],
-      ],
-      [
-        runKey("orchestrator", "r-t2"),
-        [
-          // c-pod was already shown on job 1; c-arch is new on turn 2!
-          { type: "step.end", path: "orchestrator/reply/001-knowledge_edit_page", ts: "2026-12-07T10:02:01Z", stepType: "tool:knowledge_edit_page", nodes: [{ ref_id: "c-pod", node_type: "Concept", name: "Pod" }, { ref_id: "c-arch", node_type: "Concept", name: "Architecture Principles" }] },
-          { type: "run.end", path: "orchestrator", ts: "2026-12-07T10:02:02Z" },
-        ],
-      ],
+    // A job run's, from its job's view (job/get `runs[].concepts`).
+    const jobsById = new Map([
+      ["j1", {
+        job: "j1",
+        title: "Fix login bug",
+        runs: [{ workflow: "job", runId: "r-j1", status: "success", concepts: [c("c-code", "Code Change", ["opened"], "10:00:10"), c("c-pod", "Pod", ["opened"], "10:00:10"), c("c-job", "Job", ["opened"], "10:00:10")] }],
+      }],
     ]);
+    const res = foldConversationConcepts([t1, t2] as never, jobsById as never, new Map([["j1", "Fix login bug"]]));
+    // A turn's line names what it READ, never what every run is handed (given)…
+    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => x.name), ["Code Change"]);
+    // …which does not count as seen: the job that opens it is the first to name it.
+    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Pod", "Job"]);
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Architecture Principles"], "Pod was read before");
+    assert.deepEqual(res.all.get("c-job")?.uses, ["opened", "injected"], "every use kept");
+    assert.deepEqual(res.all.get("c-pod")?.runs.map((r) => [r.actor, r.turn, r.uses]), [["Fix login bug", 2, ["opened"]], ["Orchestrator", 3, ["proposed"]]]);
+    assert.deepEqual(res.all.get("c-pod")?.uses, ["proposed", "opened"]);
 
-    const jobTitles = new Map([["j1", "Fix login bug"]]);
-    const res = foldConversationConcepts([t1, t2], eventsByRun, jobTitles);
-    // A turn's line names what it read: never what every run is handed (injected), nor a search hit it didn't open…
-    assert.deepEqual(res.byTurn.get("r-t1")?.map((c) => [c.name, c.kind]), [
-      ["Code Change", "opened"], // searched + opened → opened wins
-    ]);
-    // …and does not count as seen: the job that opens it is the first to name it.
-    assert.deepEqual(res.byJob.get("r-j1")?.map((c) => [c.name, c.kind]), [["Pod", "opened"], ["Job", "opened"]]);
-    assert.deepEqual(res.all.get("c-job")?.kinds, ["opened", "injected"], "the ledger keeps every touch");
-    assert.deepEqual(res.byTurn.get("r-t2")?.map((c) => [c.name, c.kind]), [["Architecture Principles", "proposed"]]);
-    // Non-Concept nodes (File) are excluded from Concept strips.
-    assert.equal(res.all.has("n-file"), false);
-    // All touches across turns/jobs are preserved with human-readable actor names.
-    assert.equal(res.all.get("c-pod")?.runs.length, 2);
-    assert.equal(res.all.get("c-pod")?.runs[0]?.actor, "Fix login bug");
-    assert.deepEqual(res.all.get("c-pod")?.kinds, ["proposed", "opened"]);
-
-    // "Concepts read": in the order first read, with the turn; a search hit never opened is left out.
+    // "Concepts read": in the order first read, with the turn.
     const split = conceptsRead(res.all.values());
     assert.deepEqual(split.read.map((r) => [r.concept.name, r.turn]), [
       ["Code Change", 2],
-      ["Job", 2], // read in the same step as Pod
+      ["Job", 2], // read by the job in the same step as Pod
       ["Pod", 2],
       ["Architecture Principles", 3],
     ]);
-    assert.deepEqual(split.given.map((c) => c.name), []);
+    assert.deepEqual(split.given.map((x) => x.name), [], "Job was given, then read");
+    // Given and never read: on the line above the list.
+    const given = foldConversationConcepts([t1] as never);
+    assert.deepEqual(conceptsRead(given.all.values()).given.map((x) => x.name), ["Job"]);
+  });
+
+  it("conversationLive: a turn in flight, or a run of one of its jobs", () => {
+    const turn = (status: string) => ({ turn: 0, runId: "r", workflow: "orchestrator", at: "", status, proposals: [], jobs: [] });
+    const job = (status: string) => new Map([["j1", { job: "j1", runs: [{ workflow: "job", runId: "r-j1", status }] }]]);
+    assert.equal(conversationLive([turn("success")] as never, job("success") as never), false);
+    assert.equal(conversationLive([turn("running")] as never), true);
+    assert.equal(conversationLive([turn("success")] as never, job("running") as never), true);
   });
 
   it("conversationDeliverables collects and deduplicates turn + child job artifacts newest first", () => {

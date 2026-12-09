@@ -13,7 +13,7 @@ import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClie
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
-import { useConceptPage } from "../hooks";
+import { jobViewQuery, useConceptPage } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobHold, JobView } from "../lib/types";
@@ -25,14 +25,13 @@ import { prKey, prOf } from "../lib/pr";
 import { Pill } from "./bits";
 import { ConceptStrip } from "./ConceptStrip";
 import { SecretBox } from "./SecretBox";
-import type { ConceptPill } from "../lib/trace";
+import type { RunConcept } from "../lib/types";
 import { useViewer } from "../viewer";
 
 export function useJob(job: string, live: boolean) {
   const client = useStrutClient();
   return useQuery({
-    queryKey: ["assistant", "job-view", job],
-    queryFn: () => client.run<JobView>("job/get", { job }),
+    ...jobViewQuery(client, job),
     enabled: !!job,
     staleTime: 5_000,
     refetchInterval: live ? 10_000 : false,
@@ -51,7 +50,7 @@ interface JobCardProps {
   workflow?: string;
   conversation?: string;
   /** New Concepts first touched by this job run. */
-  concepts?: readonly ConceptPill[];
+  concepts?: readonly RunConcept[];
   onSelectConcept?: (refId: string, name: string, peer?: string) => void;
   /** Every Concept the conversation read, in the artifacts panel. */
   onOpenConcepts?: () => void;

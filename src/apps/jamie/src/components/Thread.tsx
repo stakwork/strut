@@ -27,9 +27,9 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { turnDeliverables, type Shown } from "../lib/artifacts";
-import { conversationDeliverables, foldConversationConcepts, type ConceptPill } from "../lib/trace";
-import type { ConversationTurn, TurnDetails, WakeMark } from "../lib/types";
-import { useClock, useConversation, useConversationEvents, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { conversationDeliverables, conversationLive, foldConversationConcepts } from "../lib/trace";
+import type { ConversationTurn, RunConcept, TurnDetails, WakeMark } from "../lib/types";
+import { useClock, useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import type { SelectedConcept } from "./ConceptReader";
 import { ConceptStrip } from "./ConceptStrip";
@@ -120,12 +120,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
-  // Shared run/events & job-view feeds powering the Concept lines, "Concepts read" and Artifacts.
-  const convEvents = useConversationEvents(turns, !draft && turns.length > 0);
+  // Each job's view: its titles, its runs' Concepts and its artifacts. A
+  // turn's own Concepts are on the turn (strut folds them off the log).
   const convJobs = useConversationJobs(turns, conv.view?.conversation.jobs, !draft && turns.length > 0);
+  const live = conversationLive(turns, convJobs.jobsById);
   const concepts = useMemo(
-    () => foldConversationConcepts(turns, convEvents.eventsByRun, convJobs.jobTitles),
-    [turns, convEvents.eventsByRun, convJobs.jobTitles],
+    () => foldConversationConcepts(turns, convJobs.jobsById, convJobs.jobTitles),
+    [turns, convJobs.jobsById, convJobs.jobTitles],
   );
   const allDeliverables = useMemo(
     () => conversationDeliverables(turns, convJobs.jobsById),
@@ -334,7 +335,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             >
               <Layers className="size-3.5" />
               <span className="tabular-nums">{allDeliverables.items.length + 1}</span>
-              {convEvents.anyLive && <span className="size-1.5 rounded-full bg-sky-500 motion-safe:animate-pulse" title="Live" />}
+              {live && <span className="size-1.5 rounded-full bg-sky-500 motion-safe:animate-pulse" title="Live" />}
               {panel ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
             </button>
           </>
@@ -439,7 +440,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             onClose={() => setPanel(null)}
             narrow={panelNarrow}
             conversation={session}
-            live={convEvents.anyLive}
+            live={live}
             concepts={concepts.all}
             deliverables={allDeliverables.items}
             runs={allDeliverables.runs}
@@ -504,8 +505,8 @@ function Turn({
    *  newest turn's details line. */
   cacheExpiresAt?: string;
   stopping?: boolean;
-  concepts?: readonly ConceptPill[];
-  conceptsByJob?: ReadonlyMap<string, ConceptPill[]>;
+  concepts?: readonly RunConcept[];
+  conceptsByJob?: ReadonlyMap<string, RunConcept[]>;
   onSelectConcept: (refId: string, name: string, peer?: string) => void;
   /** Every Concept the conversation read, in the artifacts panel. */
   onOpenConcepts: () => void;

@@ -7,7 +7,7 @@
 import { Fragment } from "react";
 import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { ConceptPill } from "../lib/trace";
+import type { RunConcept } from "../lib/types";
 
 export function ConceptStrip({
   concepts,
@@ -15,7 +15,7 @@ export function ConceptStrip({
   onShowAll,
   className,
 }: {
-  concepts: readonly ConceptPill[];
+  concepts: readonly RunConcept[];
   onSelect: (refId: string, name: string, peer?: string) => void;
   /** "Concepts read", in the artifacts panel. */
   onShowAll?: () => void;

@@ -1262,6 +1262,27 @@ describe("jobs — the index (plans/job-index.md)", () => {
     assert.equal((await api("/jobs/bad%20id")).status, 400);
   });
 
+  it("GET /jobs/:id: each run carries the Concepts its log says it read, off the logs the threads fold reads", async () => {
+    const { strut, api, turn } = await boot();
+    const r1 = await turn("j-c", { name: "a.md", text: "a", reply: "ok" });
+    const log = (strut.store as MemoryRunStore).events.get(`turn/${r1}`)!;
+    log.splice(log.length - 1, 0, {
+      type: "step.end", path: "turn/read", stepType: "graph/graph-get-batched", ts: "2026-12-08T10:00:00.000Z",
+      nodes: [{ ref_id: "c-1", node_type: "Concept", name: "Plan" }, { ref_id: "f-1", node_type: "File", name: "a.ts" }],
+    } as unknown as RunEvent);
+    const plan = [{ ref_id: "c-1", name: "Plan", uses: ["opened"], at: "2026-12-08T10:00:00.000Z" }];
+    assert.deepEqual((await api("/jobs/j-c")).json.runs[0].concepts, plan);
+    assert.equal("concepts" in (await api("/jobs/j-c?threads=0")).json.runs[0], false, "no fold, no log read, no Concepts");
+    // job/get { concepts } without the threads: what a page polling the job asks.
+    const step = async () => (await api("/steps/job%2Fget/run", { body: { config: { job: "j-c", concepts: true } } })).json;
+    const first = await step();
+    assert.deepEqual(first.output.runs[0].concepts, plan, JSON.stringify(first));
+    assert.equal("threads" in first.output, false);
+    // A settled run's Concepts are read once: its log is not read again.
+    log.splice(log.length - 1, 0, { type: "step.end", path: "turn/more", stepType: "graph/graph-get", ts: "2026-12-08T10:00:01.000Z", nodes: [{ ref_id: "c-2", node_type: "Concept", name: "Pod" }] } as unknown as RunEvent);
+    assert.deepEqual((await step()).output.runs[0].concepts, plan);
+  });
+
   it("a job's threads are its record's: a commit notes its thread, and the server's sessions are listed once, never per read", async () => {
     let listed = 0;
     const list = sessionStore.list.bind(sessionStore);

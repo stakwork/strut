@@ -77,8 +77,7 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   `useRunEvents` (`run/list`, `run/get` with `wait`, `run/events`; `live` =
   refetch while anything shown is in flight — the log read once, then only
   what was appended, `run/events { skip }`, paged past its 5 000-event cap,
-  every `intervalMs`; `runEventsQuery` is that read as query options, for
-  `useQueries` over many runs in the same cache), `useTranscript` (`run/transcript`: an agent's session
+  every `intervalMs`), `useTranscript` (`run/transcript`: an agent's session
   by step path — the log's `transcript` link, which a page cannot follow) and
   `useTranscripts` (several, one call at a time, kept), `useRunFile(workflow,
   runId, path)` (`run/files`: one file a run made, text or base64, read once)

@@ -8,7 +8,8 @@ import { LINEAGE_EDGE_TYPE, useHost, useStrutClient } from "@strut/kit";
 import { NodeReaderBody, getEdges, getNodes, type GraphNode } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { conceptLink } from "../lib/jobs";
-import type { ConceptTouchKind, ConversationConcept } from "../lib/trace";
+import type { ConversationConcept } from "../lib/trace";
+import type { ConceptUse } from "../lib/types";
 import { errorText } from "./bits";
 
 export interface SelectedConcept {
@@ -17,12 +18,7 @@ export interface SelectedConcept {
   peer?: string;
 }
 
-/** The key `foldConversationConcepts` files a Concept under. */
-export function conceptKey(c: { ref_id: string; peer?: string }): string {
-  return c.peer ? `@${c.peer}:${c.ref_id}` : c.ref_id;
-}
-
-const HOW: Record<ConceptTouchKind, string> = {
+const HOW: Record<ConceptUse, string> = {
   proposed: "edited",
   opened: "opened",
   neighbors: "listed its neighbours",
@@ -146,12 +142,12 @@ export function ConceptReader({
         <section aria-label="Read in this conversation" data-testid="concept-touches">
           <ul className="space-y-0.5 text-xs text-muted-foreground">
             {concept.runs.map((r) => (
-              <li key={`${r.workflow}:${r.runId}`} className="flex min-w-0 gap-1.5">
+              <li key={r.runId} className="flex min-w-0 gap-1.5">
                 <span className="shrink-0 tabular-nums">Turn {r.turn}</span>
                 <span aria-hidden>·</span>
                 <span className="min-w-0 truncate text-foreground/85">{r.actor}</span>
                 <span aria-hidden>·</span>
-                <span className="shrink-0">{r.kinds.map((k) => HOW[k]).join(", ")}</span>
+                <span className="shrink-0">{r.uses.map((u) => HOW[u]).join(", ")}</span>
               </li>
             ))}
           </ul>

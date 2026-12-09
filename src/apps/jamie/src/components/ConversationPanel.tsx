@@ -8,9 +8,9 @@ import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, Bot, ChevronDown, Maximize2, Minimize2, X, type LucideIcon } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { conceptsRead, groupDeliverables, type ConversationConcept, type ConversationDeliverable } from "../lib/trace";
+import { conceptKey, conceptsRead, groupDeliverables, type ConversationConcept, type ConversationDeliverable } from "../lib/trace";
 import { ArtifactCard, artifactLook, type TurnRuns } from "./ArtifactCard";
-import { ConceptReader, conceptKey, type SelectedConcept } from "./ConceptReader";
+import { ConceptReader, type SelectedConcept } from "./ConceptReader";
 import { IconButton } from "./bits";
 
 /** What the panel shows: its index, "Concepts read", one Concept, or one deliverable by its key. */

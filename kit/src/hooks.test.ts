@@ -3,13 +3,13 @@ import { after, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
 import { BridgeHost, HOST_WALLET_CONTEXT, createStaticHost, type BridgeApp, type StaticHost } from "./host.js";
 import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
-import { StrutProvider, useStrutClient } from "./provider.js";
+import { StrutProvider } from "./provider.js";
 import {
-  JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, isInFlight, runEventsQuery, runKeys, type RunEvent,
+  JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, isInFlight,
   useAppLink, useShareLink, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS,
@@ -161,31 +161,6 @@ describe("the run hooks name their step and pass what they were given", () => {
     await until(() => h.result().data !== undefined, "the paged log");
     assert.deepEqual(calls.map((c) => c.config?.skip), [undefined, RUN_EVENTS_MAX - 1]);
     assert.deepEqual(h.result().data, log);
-    await h.unmount();
-  });
-
-  it("runEventsQuery reads several runs at once: a settled one once, a live one only what it appended, in useRunEvents' cache", async () => {
-    const logs: Record<string, Array<{ type: string }>> = { a: [{ type: "run.start" }, { type: "run.end" }], b: [{ type: "run.start" }] };
-    const { client, calls } = fakeClient({ [RUN_STEPS.events]: (c) => logs[String(c.config?.runId)]!.slice(Number(c.config?.skip ?? 0)) });
-    const h = await renderHook(() => {
-      const qc = useQueryClient();
-      const strut = useStrutClient();
-      const runs = useQueries({
-        queries: ["a", "b"].map((runId) => ({
-          ...runEventsQuery(strut, qc, "wf", runId),
-          refetchInterval: (q: { state: { data?: RunEvent[] } }) => (eventsSettled(q.state.data) ? false : 20),
-        })),
-      });
-      return { runs, cached: qc.getQueryData(runKeys.events("wf", "b")) };
-    }, { client });
-    await until(() => h.result().runs.every((q) => q.data), "both logs");
-    logs.b!.push({ type: "step.start" }, { type: "run.end" });
-    await until(() => h.result().runs[1]!.data?.length === 3, "b's appended events");
-    const skips = calls.filter((c) => c.config?.runId === "b").map((c) => c.config?.skip);
-    assert.equal(skips[0], undefined);
-    assert.ok(skips.slice(1).every((s) => s === 1), String(skips));
-    assert.equal(calls.filter((c) => c.config?.runId === "a").length, 1, "a settled log is read once");
-    assert.equal(h.result().cached, h.result().runs[1]!.data, "the entry useRunEvents reads");
     await h.unmount();
   });
 
