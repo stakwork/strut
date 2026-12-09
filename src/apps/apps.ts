@@ -653,17 +653,17 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const sealed = isSealedStep(g, registry) ? g : glob ? Object.keys(registry).find((t) => re!.test(t) && isSealedStep(t, registry)) : undefined;
       if (sealed) out.push(`grants.steps: "${g}" ${sealed === g ? "is" : `reaches "${sealed}",`} sealed — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`);
     }
-    for (const key of ["workflows", "automations"] as const) {
-      for (const wf of manifest.grants[key]) {
-        const flow = await workspace.getWorkflow(wf).catch(() => null);
-        if (!flow?.sealed) continue;
-        if (key === "workflows" && (await grants.has(name, wf))) continue;
-        out.push(
-          key === "workflows"
-            ? `grants.workflows: "${wf}" is a sealed workflow — only a person may grant it to an app: say in your reply that ${name} needs "${wf}" granted (the assistant proposes app/grant { name: "${name}", workflow: "${wf}" }, a person approves it), then publish again`
-            : `grants.${key}: "${wf}" is a sealed workflow — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`,
-        );
-      }
+    // Managing schedules as the viewer is a person's grant, like a host (above):
+    // a publish through the person's door (POST /apps, a package install) carries it.
+    if (manifest.grants.automations.length) {
+      out.push(`grants.automations: only a person may let an app manage schedules (they run workflows unattended, as their owner) — drop the key and say in your reply that ${name} needs grants.automations: [${manifest.grants.automations.join(", ")}]; a person publishes it (POST /apps)`);
+    }
+    for (const wf of manifest.grants.workflows) {
+      const flow = await workspace.getWorkflow(wf).catch(() => null);
+      if (!flow?.sealed || (await grants.has(name, wf))) continue;
+      out.push(
+        `grants.workflows: "${wf}" is a sealed workflow — only a person may grant it to an app: say in your reply that ${name} needs "${wf}" granted (the assistant proposes app/grant { name: "${name}", workflow: "${wf}" }, a person approves it), then publish again`,
+      );
     }
     return out;
   };
@@ -709,7 +709,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
   const inert = async (manifest: AppManifest): Promise<string[]> => {
     const out: string[] = [];
-    for (const wf of new Set([...manifest.grants.workflows, ...manifest.grants.automations])) {
+    for (const wf of new Set([...manifest.grants.workflows, ...manifest.grants.automations.filter((g) => !g.includes("*"))])) {
       if (!(await workspace.getWorkflowMetadata(wf).catch(() => null))) out.push(wf);
     }
     return out;

@@ -537,7 +537,7 @@ async function pickedFiles(deps: BuildDeps, req: BuildRequest): Promise<PackageF
       if (imp.pinned) problems.push(`${at} imports ${imp.name}@${imp.version}: a version label is this strut's own — import the app by name`);
       else await reachApp(imp.name, `the app ${name}`);
     }
-    for (const wf of [...rec.manifest.grants.workflows, ...rec.manifest.grants.automations]) await walkWorkflow(wf, `the app ${name}`);
+    for (const wf of [...rec.manifest.grants.workflows, ...rec.manifest.grants.automations.filter((g) => !g.includes("*"))]) await walkWorkflow(wf, `the app ${name}`);
     for (const grant of rec.manifest.grants.steps) {
       const types = grant.includes("*") ? Object.keys(registry).filter((t) => globToRegExp(grant).test(t)) : [grant];
       for (const type of types) {

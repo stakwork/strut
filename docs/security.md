@@ -727,7 +727,14 @@ instead of baked into env at deploy time.
   as `x-strut-actor` (or none) and its person's own token for the peer, never
   another's (its `peers` has no `forPrincipal`), and in a run for nobody a launch is
   refused (`run_as_fenced:`), since it would run as the launched
-  workflow's owner. Its bag has no `proposals.decide` (a person decides,
+  workflow's owner.
+  An APP PAGE may manage schedules only as its viewer (src/apps/automations.ts,
+  docs/automations.md "From an app's page"): the app's `grants.automations`
+  names the workflows, a person (never the model-written surface) publishes
+  it, the viewer must be an admin (the routes' `requireApiKey`) and, to make
+  or re-time one, the owner of the workflow, since a fire runs as its owner;
+  a host's or a visitor's call, `run-now` and a `callback` are refused. The
+  fence is unchanged: a package STEP gets none of this. Its bag has no `proposals.decide` (a person decides,
   and the apply runs as the proposer), no `automations` (the scheduler's
   API: `fire` would run any workflow as its owner) and no `trials`. Each
   capability it holds is a FRESH object (`held`): the methods it does not hold
