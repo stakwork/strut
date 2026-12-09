@@ -142,7 +142,7 @@ export function App({ session = null }: { session?: PageSession | null } = {}) {
   if (page.kind === "refused") return <Refused message={page.message} />;
   if (page.kind === "artifact") {
     return isServedFilePath(page.artifact)
-      ? <ArtifactViewer path={page.artifact} solo />
+      ? <ArtifactViewer path={page.artifact} {...(page.title ? { title: page.title } : {})} solo />
       : <div class="app-solo"><div class="empty">Not a file strut serves: {page.artifact}</div></div>;
   }
   if (page.kind === "apps") {

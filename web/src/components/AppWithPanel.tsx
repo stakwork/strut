@@ -75,7 +75,7 @@ export function AppWithPanel(props: AppHostProps) {
             maxWidth={() => (splitRef.current?.clientWidth ?? window.innerWidth) - MAIN_MIN}
           />
           {"artifact" in panel
-            ? <ArtifactViewer path={panel.artifact} solo onClose={() => setPanel(null)} />
+            ? <ArtifactViewer path={panel.artifact} {...(panel.title ? { title: panel.title } : {})} solo onClose={() => setPanel(null)} />
             : "hold" in panel
             ? <PanelHold key={`${panel.job}/${panel.hold}`} job={panel.job} hold={panel.hold} onClose={() => setPanel(null)} />
             : <PanelApp

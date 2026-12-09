@@ -29,7 +29,7 @@ export type Page =
   | { kind: "app"; app: string; input: string | null; visitor: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }
   /** A `from` this host does not open (./remote-app `remoteBase`): why. */
   | { kind: "refused"; message: string }
-  | { kind: "artifact"; artifact: string }
+  | { kind: "artifact"; artifact: string; title?: string }
   /** The apps beside a rail (./components/AppsPage): `app` the one shown
    *  first, none for the assistant; `member` a member's session, which pins
    *  nothing. */
@@ -87,7 +87,10 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
       return { kind: "app", app, input: p.get("input"), visitor: p.get("public") === "1", ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
     }
     const artifact = p.get("artifact");
-    if (artifact) return { kind: "artifact", artifact };
+    if (artifact) {
+      const title = p.get("title") || undefined;
+      return { kind: "artifact", artifact, ...(title ? { title } : {}) };
+    }
   }
   if (!rail && !member) return { kind: "shell" };
   const theme = soloTheme(p.get("theme"));
