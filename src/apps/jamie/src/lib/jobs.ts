@@ -22,6 +22,8 @@ export function jobLook(status: string | undefined, ask?: unknown): Look {
     case "paused":
     case "pending":
       return { label: status === "paused" ? "Paused" : "Running", tone: "running" };
+    case "cancelling":
+      return { label: "Stopping", tone: "running" };
     case "success":
       return ask ? { label: "Needs an answer", tone: "attention" } : { label: "Done", tone: "ok" };
     case "error":
@@ -33,6 +35,12 @@ export function jobLook(status: string | undefined, ask?: unknown): Look {
     default:
       return { label: "Ended", tone: "muted" };
   }
+}
+
+/** Whether the Stop action shows on a job card: the run is in flight, its
+ *  workflow is known (for `run/cancel`), and the thread is not read-only. */
+export function canStopJob(status: string | undefined, workflow: string | undefined, readOnly: boolean): boolean {
+  return !readOnly && !!workflow && (status === "running" || status === "paused" || status === "pending" || status === "cancelling");
 }
 
 /**

@@ -859,6 +859,10 @@ export interface JobsCapability extends Partial<JobIndex> {
    *  job-shaped workflow the turn runs: the launch's, or the record's for a
    *  continue. */
   launch?(opts: JobLaunch): Promise<{ runId: string; callback: boolean; workflow: string }>;
+  /** Cancel the job's live (or waiting) run (`job/cancel`): cooperative
+   *  unless `force` is true. Refused for a run another person launched.
+   *  Set by the server; absent on a bare bag. */
+  cancel?(opts: JobCancel): Promise<JobCancelResult>;
   /** Look at something again later and wake the job once it settles
    *  (plans/job-follow-ups.md): strut runs `look` every `everySeconds`, as
    *  the person of the run that asks, until its output says `settled:
@@ -902,6 +906,19 @@ export interface JobLaunch {
    *  passed on by their conversation. Absent: the record's stands. */
   budgetUsd?: number;
 }
+
+/** What `JobsCapability.cancel` takes (`job/cancel`). */
+export interface JobCancel {
+  job: string;
+  /** Abandon any step still executing, for a run stuck `cancelling`. */
+  force?: boolean;
+  /** Who asks: only the person who launched the run stops it. */
+  actor?: string;
+}
+
+export type JobCancelResult =
+  | { ok: true; job: string; workflow: string; runId: string; state: string; held?: true }
+  | { ok: false; error: string };
 
 /** The record's own writer, index or not. `index` (a server's stores) adds
  *  `list` / `get` / `read` — what the `/jobs` routes and the `job/*` steps

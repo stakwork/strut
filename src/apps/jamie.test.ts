@@ -28,7 +28,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
@@ -552,6 +552,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(jobLook("success"), { label: "Done", tone: "ok" });
     assert.deepEqual(jobLook("running"), { label: "Running", tone: "running" });
     assert.deepEqual(jobLook("error"), { label: "Failed", tone: "failed" });
+    assert.deepEqual(jobLook("cancelling"), { label: "Stopping", tone: "running" });
+    // Stop: a run in flight, its workflow known, a thread the viewer may act in.
+    assert.equal(canStopJob("running", "job", false), true);
+    assert.equal(canStopJob("cancelling", "job", false), true, "still shown, as Stopping");
+    assert.equal(canStopJob("running", "job", true), false, "a read-only thread");
+    assert.equal(canStopJob("running", undefined, false), false, "no workflow to cancel");
+    assert.equal(canStopJob("success", "job", false), false);
     const at = "2026-11-04T10:00:00Z";
     const strip = liveStrip(
       [

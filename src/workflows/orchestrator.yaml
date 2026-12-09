@@ -375,6 +375,7 @@ params:
   tools:
     - job/start
     - job/continue
+    - job/cancel
     - job/list
     - job/get
     - job/read

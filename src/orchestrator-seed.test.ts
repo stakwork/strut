@@ -117,7 +117,7 @@ describe("the orchestrator workflow strut ships", () => {
     );
 
     const { tools } = paramsOf(text);
-    for (const t of ["job/start", "job/continue", "job/list", "job/get", "job/read"]) assert.ok(tools.includes(t), t);
+    for (const t of ["job/start", "job/continue", "job/cancel", "job/list", "job/get", "job/read"]) assert.ok(tools.includes(t), t);
     // The one meta read it holds: a run, here or on a peer, read inside the turn.
     assert.ok(tools.includes("meta/get-run"));
     assert.ok(!tools.includes("meta/*"), "never the authoring surface");
