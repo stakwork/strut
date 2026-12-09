@@ -424,10 +424,10 @@ const hostTicket = takeTicketFromUrl();
 // A NO-PEEL invite's short link (src/payments/invites.ts) lands on a public
 // app with `invite_code=<its short code>`. This browser keeps the code for
 // that app and signs in automatically with its own P-256 key
-// (`POST /visitors/session { method: "key", inviteCode }`): the first browser
-// binds its key to the invite (receiving the invited name, task type grants,
-// and direct payout withdrawal), and signs in again from the stored code
-// whenever its 30-day session ends.
+// (`POST /visitors/session { method: "key", inviteCode }`). The link is the
+// person's key: every browser signs in as the invite's one person (the
+// invited name, task type grants, balance, withdrawals), and signs in again
+// from the stored code whenever its 30-day session ends.
 const INVITE_CODE_KEY = "strut.inviteCode:";
 async function signInByInvite(): Promise<TicketSignIn> {
   let app: string | null = null;
