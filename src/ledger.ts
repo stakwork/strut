@@ -199,3 +199,16 @@ export function formatVerifyNotification(info: { workflow: string; runId: string
 export function formatLedgerLines(ledger: Ledger): string {
   return [`Verified against its claims — ${summarize(ledger)}.`, `claims: ${JSON.stringify(ledger)}`].join("\n");
 }
+
+/** A pass's result as a caller who may not read sealed claims sees it: the
+ *  sealed claims' checks left out and the counts lowered to match. */
+export function withoutSealed<T extends Pick<VerifyResult, "checks" | "evidence" | "slots">>(r: T): T {
+  if (!r.checks.some((c) => c.sealed)) return r;
+  const hidden = r.checks.filter((c) => c.sealed);
+  return {
+    ...r,
+    checks: r.checks.filter((c) => !c.sealed),
+    evidence: Math.max(0, r.evidence - hidden.filter((c) => "ran" in c.lastVerify).length),
+    slots: Math.max(0, r.slots - hidden.filter((c) => "planned" in c.lastVerify).length),
+  };
+}

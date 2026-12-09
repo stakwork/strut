@@ -58,7 +58,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closureIncludes, flowClosure } from "./closure.js";
-import type { RunEvent, RunTrial, StepRegistry } from "./core.js";
+import type { RunEvent, RunSummary, RunTrial, StepRegistry } from "./core.js";
 import { sealedInClosure, sealedStepPatterns } from "./sealed.js";
 import type { GraphBackend } from "./graph/backend.js";
 import {
@@ -70,6 +70,7 @@ import {
   activeTurnOf,
   evidenceId,
   isExternalCheck,
+  mapLimit,
   newEpistemicId,
   newestFirst,
   nodeOfSubject,
@@ -94,11 +95,11 @@ import { buildJobSubject, type JobCheckSubject } from "./job-subject.js";
 import type { AppCheckSubject } from "./journeys/claims.js";
 import { journeyOfCheck } from "./claims-authoring.js";
 import { budgetSpentMessage, jobRoot, type JobsCapability } from "./jobs.js";
-import { buildLedger, type Ledger, type LedgerClaim } from "./ledger.js";
+import { buildLedger, withoutSealed, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
-import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepTypeOfRunKey, type RunStore } from "./store.js";
+import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import { bootEnv } from "./env.js";
 import { executedWorkflowHash } from "./journal.js";
@@ -620,6 +621,8 @@ const DEFAULT_ALWAYS_EVERY_S = 60;
 const DEFAULT_BUDGET_USD = 10;
 const DEFAULT_BUDGET_USD_PER_DAY = 100;
 export const DEFAULT_VERIFY_CONCURRENCY = 6;
+/** The run a person's node verify is kept as (`verifyNode` with no run around it): one of the `node/verify` step. */
+const NODE_VERIFY_RUN_KEY = stepRunKey("node/verify");
 const MAX_VERIFY_CONCURRENCY = 32;
 const AI_STAMP = "ai";
 const PAID_STEP_TYPES = ["agent", "llm", "image"];
@@ -636,20 +639,6 @@ export function verifyConcurrency(raw: string | undefined): number {
   return Number.isInteger(n) && n >= 1 ? Math.min(MAX_VERIFY_CONCURRENCY, n) : DEFAULT_VERIFY_CONCURRENCY;
 }
 
-/** `Promise.all(items.map(fn))` with at most `limit` in flight, preserving item order. */
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out = new Array<R>(items.length);
-  const cap = Math.max(1, Math.min(limit, items.length));
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await fn(items[i]!);
-    }
-  };
-  await Promise.all(Array.from({ length: cap }, worker));
-  return out;
-}
 const sameSubject = (a: SubjectRef, b: SubjectRef) => a.kind === b.kind && subjectName(a) === subjectName(b);
 const subjectKey = (s: SubjectRef) => `${s.kind}:${subjectName(s)}`;
 
@@ -685,17 +674,6 @@ export function createVerifier(deps: VerifierDeps) {
     return next;
   }
 
-  /** Serialize Evidence graph writes (node + edges + planned-slot retirement)
-   *  while check execution (`runCheck`) runs in full parallel up to
-   *  `STRUT_VERIFY_CONCURRENCY`: prevents Neo4j `NODE_RELATIONSHIP_GROUP_DELETE`
-   *  deadlocks when concurrent checks attach/retire edges on the same Claim,
-   *  subject, and StrutRun (LadybugDB already serializes writes). */
-  let graphWriteTail: Promise<unknown> = Promise.resolve();
-  function withGraphWrite<T>(fn: () => Promise<T>): Promise<T> {
-    const next = graphWriteTail.then(fn, fn);
-    graphWriteTail = next.catch(() => {});
-    return next;
-  }
   /** A check's tally, from its run bucket: each kept run's `reportedCost`,
    *  by the subject its `run.start` names, on the day it ran. Read run by
    *  run (restoring an archived log), once per check: its first tally. */
@@ -788,6 +766,10 @@ export function createVerifier(deps: VerifierDeps) {
       budgetJob: undefined as string | undefined,
       /** Paid checks run one at a time in a pass (`runCheck`). */
       paidLane: Promise.resolve() as Promise<unknown>,
+      /** The claims a trial is judged by (`trialClaimsOf`), once a pass. */
+      trialClaims: undefined as Promise<ReadonlySet<string>> | undefined,
+      /** A NODE subject's check input (`verifyNode`): what its verify was given. */
+      nodeInput: undefined as NodeCheckSubject | undefined,
       /** The bag checks run with, when not the deployment's: a pass over a
        *  work adds the work (`ctx.services.work`, src/work.ts). */
       services: undefined as unknown,
@@ -832,6 +814,20 @@ export function createVerifier(deps: VerifierDeps) {
     if (alwaysFired.size >= 10_000) for (const [k, at] of alwaysFired) if (now - at >= every) alwaysFired.delete(k);
     alwaysFired.set(key, now);
   };
+
+  /** The claims a trial's run is judged by, whatever their checks' policy:
+   *  the open ones its launch named, and the sealed ones its case tests,
+   *  which a trial's log never names (src/trials.ts). Read once a pass, and
+   *  only for a trial. */
+  const trialClaimsOf = (pass: Pass): Promise<ReadonlySet<string>> =>
+    (pass.trialClaims ??= (async () => {
+      const t = pass.trial;
+      if (!t) return new Set<string>();
+      if (typeof t.case !== "string") return new Set(t.claims);
+      const [all, open] = await Promise.all([reader.claimsOfTestCase(t.case, { includeSealed: true }), reader.claimsOfTestCase(t.case)]);
+      const shut = new Set(open);
+      return new Set([...t.claims, ...all.filter((id) => !shut.has(id))]);
+    })());
 
   /** Where the run's artifacts are — a step check's `cwd` of choice. */
   async function artifactsDirOf(pass: Pass): Promise<{ artifactsDir?: string }> {
@@ -879,6 +875,7 @@ export function createVerifier(deps: VerifierDeps) {
       ? { turn: o.version! }
       : {
           path: o.path,
+          ...(o.subject.kind === "node" ? { version: o.version! } : {}),
           ...(o.subject.kind === "concept"
             ? {
                 version: o.version!,
@@ -1003,7 +1000,7 @@ export function createVerifier(deps: VerifierDeps) {
     const edgeNs = sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
     const loc = input.locator ?? {};
     const context: SourceContext = { ...input.context, ...(typeof loc.path === "string" ? { file: loc.path } : {}) };
-    await withGraphWrite(async () => {
+    {
       const node = await graph.nodes.write(
         { type: EVIDENCE_TYPE, data: { id: input.id, name: boundedName(input.claim.claim_text), ...input.node } },
         "create",
@@ -1028,7 +1025,7 @@ export function createVerifier(deps: VerifierDeps) {
         { edge: CLAIM_EDGES.EVIDENCED_BY, source_ref_id: input.claim.ref_id, target_ref_id: node.ref_id, ...edgeNs, ...(input.strength !== undefined ? { properties: { strength: input.strength } } : {}) },
       ];
       await graph.edges.writeMany(edges);
-    });
+    }
     if (input.version.kind === "job" && !sealed) {
       const planned = input.node["evidence_status"] === "planned";
       // Keyed by the evidence's own id: two checks of one claim are two things.
@@ -1191,21 +1188,18 @@ export function createVerifier(deps: VerifierDeps) {
     // A slot about an older run is a question whose answer would be born
     // stale: retire it (the node holds no observation) — one open slot per check.
     const oldSlots = mine.filter((e) => e.evidence_status === "planned" && e.id !== id);
-    if (oldSlots.length) {
-      await withGraphWrite(async () => {
-        for (const old of oldSlots) {
-          await graph.nodes.retirePlannedEvidence(old.ref_id, claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
-        }
-      });
+    for (const old of oldSlots) {
+      await graph.nodes.retirePlannedEvidence(old.ref_id, claim.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {});
     }
     pass.result.slots++;
     return { planned: id };
   }
 
-  async function verifyOne(pass: Pass, o: ObservedSubject, claim: ClaimRow, check: CheckRow, input: RunCheckSubject | JobCheckSubject): Promise<LastVerify> {
+  async function verifyOne(pass: Pass, o: ObservedSubject, claim: ClaimRow, check: CheckRow, input: RunCheckSubject | JobCheckSubject | NodeCheckSubject): Promise<LastVerify> {
     if (!o.version) return { skipped: "unknown-version" };
-    const job = o.subject.kind === "job";
-    const explicit = job ? pass.explicitJob : pass.explicit;
+    // A job's or a node's state is measured, not a log: an explicit verify appends.
+    const job = o.subject.kind === "job" || o.subject.kind === "node";
+    const explicit = o.subject.kind === "job" ? pass.explicitJob : pass.explicit;
     // A job's evidence path is `job:<id>#<n>` (plans/job-claims.md §2): the
     // automatic pass writes #0 and is idempotent as every pass is; an
     // explicit verify of the same turn APPENDS — n counts this check's
@@ -1230,7 +1224,7 @@ export function createVerifier(deps: VerifierDeps) {
     })();
     const activeStepHashes = await activeStepHashesOf(pass);
     // A trial is judged by every claim its case tests, every sample (src/trials.ts).
-    const replayed = (pass.trial?.claims ?? []).includes(claim.id);
+    const replayed = (await trialClaimsOf(pass)).has(claim.id);
     const forced = o.subject.kind === "concept" && replayed;
     const fires = forced || policyFires({
       check,
@@ -1282,7 +1276,7 @@ export function createVerifier(deps: VerifierDeps) {
     if (claims.length === 0 || !(await ours(pass, o, pass.result.branch))) return;
     if (!pass.result.subjects.some((s) => sameSubject(s, o.subject))) pass.result.subjects.push(o.subject);
 
-    let input: RunCheckSubject | JobCheckSubject | null = null;
+    let input: RunCheckSubject | JobCheckSubject | NodeCheckSubject | null = null;
     let skip: LastVerify | undefined = preset;
     if (skip) {
       // Decided before any check runs (a work that read the page at more than one version).
@@ -1296,6 +1290,9 @@ export function createVerifier(deps: VerifierDeps) {
         input = await jobInputOf(pass, o.subject.id, o.check.output);
         if (!input) skip = { skipped: "cannot-launch", reason: "the job could not be read from the index" };
       }
+    } else if (o.subject.kind === "node") {
+      input = pass.nodeInput ?? null;
+      if (!input) skip = { skipped: "cannot-launch", reason: "a node is verified with the input its verify was given" };
     } else if (o.subject.kind === "concept") {
       // The run's files: its job's directory while it still exists, as job/dir
       // hands a job's agent; else its retained artifacts (e.g. after a trial
@@ -1515,7 +1512,10 @@ export function createVerifier(deps: VerifierDeps) {
       const versions = [...new Set(matched.map((r) => r.version))];
       if (!ref || !versions.length) continue;
       const recordedTrees = [...new Set(matched.map((r) => r.treeVersion).filter((v): v is string => !!v))];
-      const treeVersion = recordedTrees.length === 1 ? recordedTrees[0] : recordedTrees.length === 0 ? ((await readConceptTreeVersion(graph, ref)) ?? undefined) : undefined;
+      // The whole-tree version a tree's test compares by: a trial's alone (its
+      // reads recorded it, else it is read now); an ordinary run pays nothing for it.
+      const treeVersion =
+        recordedTrees.length === 1 ? recordedTrees[0] : recordedTrees.length === 0 && pass.trial ? ((await readConceptTreeVersion(graph, ref)) ?? undefined) : undefined;
       const o: ObservedSubject = {
         subject,
         version: versions[0]!,
@@ -1779,151 +1779,58 @@ export function createVerifier(deps: VerifierDeps) {
     return pass;
   }
 
-  /** The `StrutRun` node a `verifyNode` pass sources its Evidence to: projects
-   *  the enclosing workflow run if it is in the run store, otherwise records a
-   *  minimal `StrutRun` node for this verify pass (`POST /nodes/.../verify` or
-   *  standalone step run) so `HAS_SOURCE -> StrutRun` always matches `recordNodePlay`.
-   *  Single-flighted across concurrent checks in `nodePass`. */
-  async function ensureNodeVerifyRunRef(pass: Pass): Promise<string | null> {
-    pass.runRefPromise ??= (async () => {
-      const projected = await runRef(graph, store, pass.key, pass.runId).catch(() => null);
-      if (projected) return projected;
-      const written = await withGraphWrite(() =>
-        graph.nodes.write(
-          {
-            type: "StrutRun",
-            data: {
-              run_id: pass.runId,
-              workflow_name: pass.key,
-              run_status: "success",
-              started_at: new Date().toISOString(),
-              ...(pass.job ? { job: pass.job } : {}),
-            },
-          },
-          "create",
-        ),
-      );
-      return written.ref_id;
-    })();
-    return pass.runRefPromise;
-  }
-
   async function nodePass(node: string, opts: NodeVerifyOptions): Promise<NodeVerifyResult> {
     if (!nodeOfSubject(node)) {
       throw new Error(`a node is named <Type>/<name> of a package's type, not "${node}"`);
     }
     const subject: SubjectRef = { kind: "node", name: node };
-    const key = opts.key || `node:${node}`;
-    const runId = opts.runId || generateRunId();
-    const explicit = opts.explicit ?? true;
-    const pass = newPass(key, runId, explicit);
+    // A verify no run surrounds (a person's, at the HTTP door) is kept as a
+    // run of its own, so its evidence names a run that is on record.
+    const own = !opts.key || !opts.runId;
+    const key = own ? NODE_VERIFY_RUN_KEY : opts.key!;
+    const runId = own ? generateRunId() : opts.runId!;
+    const startedAt = new Date().toISOString();
+    const runInput = { node, version: opts.version, input: opts.input, ...(opts.claims ? { claims: opts.claims } : {}) };
+    if (own) {
+      await store.append(key, runId, { ts: startedAt, runId, path: key, type: "run.start", input: runInput, ...(opts.principal ? { principal: opts.principal } : {}) } as RunEvent);
+    }
+    const pass = newPass(key, runId, opts.explicit ?? true);
     pass.job = opts.job;
     pass.budgetJob = opts.budgetJob ?? opts.job;
     pass.principal = opts.principal;
-
-    const done = async (skipped?: VerifyResult["skipped"], reason?: string): Promise<NodeVerifyResult> => ({
-      ...pass.result,
-      ...(skipped ? { skipped } : {}),
-      ...(reason ? { reason } : {}),
-      node,
-      version: opts.version,
-      claims: (await buildLedger(reader, [subject], { result: pass.result, ...(opts.includeSealed ? { includeSealed: true } : {}) }))[node] ?? [],
-    });
-
-    if (!(await reader.subjectRefId(subject))) return done("unknown-node", `${node} is not in the graph`);
-    const claims = (await claimsOf(pass, subject)).filter((c) => !opts.claims || opts.claims.includes(c.id));
-    if (!claims.length) return done();
-
-    const checkInput: NodeCheckSubject = { ...opts.input, node, version: opts.version, runId };
-    const basePath = `node:${node}`;
-
-    const items: Array<{ claim: ClaimRow; check: CheckRow }> = [];
-    for (const claim of claims) {
-      for (const check of await checksOf(pass, claim.id)) {
-        if ((check.run_when ?? "run") !== "run") continue;
-        items.push({ claim, check });
+    pass.nodeInput = { ...opts.input, node, version: opts.version, runId };
+    let result: NodeVerifyResult | undefined;
+    try {
+      const known = !!(await reader.subjectRefId(subject));
+      if (known) {
+        const path = `node:${node}`;
+        await verifySubject(pass, { subject, version: opts.version, path, at: startedAt, check: { input: opts.input, runId, path } }, opts.claims);
+      }
+      result = {
+        ...pass.result,
+        ...(known ? {} : { skipped: "unknown-node" as const, reason: `${node} is not in the graph` }),
+        node,
+        version: opts.version,
+        claims: (await buildLedger(reader, [subject], { result: pass.result, ...(opts.includeSealed ? { includeSealed: true } : {}) }))[node] ?? [],
+      };
+      return result;
+    } finally {
+      if (own) {
+        const ts = new Date().toISOString();
+        const output = result ? (({ claims: _ledger, ...rest }) => withoutSealed(rest))(result) : undefined;
+        await store.append(key, runId, { ts, runId, path: key, type: "run.end", ...(output ? { output } : {}) } as RunEvent);
+        await store.finalize(key, runId, {
+          runId,
+          workflow: key,
+          startedAt,
+          finishedAt: ts,
+          durationMs: Date.parse(ts) - Date.parse(startedAt),
+          status: result ? "success" : "error",
+          input: runInput,
+          ...(opts.principal ? { principal: opts.principal } : {}),
+        } as RunSummary);
       }
     }
-    if (!items.length) return done();
-    if (!pass.result.subjects.length) pass.result.subjects.push(subject);
-
-    const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
-    const dirtied = new Set<string>();
-    const outcomes = await mapLimit(items, concurrency, async ({ claim, check }) => {
-      let lastVerify: LastVerify;
-      let path = basePath;
-      try {
-        if (isExternalCheck(check)) {
-          lastVerify = { skipped: "cannot-launch", reason: "external checks are answered by a person or recorded by a play" };
-        } else {
-          const seen = (await evidenceOf(pass, claim.id, subject)).filter((e) => e.check_id === check.id);
-          let config: Record<string, unknown> = {};
-          try {
-            config = check.step_config ? (JSON.parse(check.step_config) as Record<string, unknown>) : {};
-          } catch {
-            config = {};
-          }
-          const activeStepHashes = await activeStepHashesOf(pass);
-          const checkVersion = await resolveCheckVersion(check, config, activeStepHashes);
-          const count = await reader.evidenceCount(claim.id, subject, { check: check.id, version: opts.version, includeSealed: true });
-          path = `${basePath}#${count}`;
-          const fires = policyFires({
-            check,
-            evidence: seen.filter((e) => e.evidence_status === "collected"),
-            version: opts.version,
-            checkVersion,
-            runId,
-            path,
-            explicit,
-            now: Date.now(),
-          });
-          if (!fires) {
-            lastVerify = { skipped: "policy" };
-          } else {
-            const ran = await runCheck(pass, check, subject, checkInput);
-            if ("skipped" in ran) lastVerify = ran;
-            else if (ran.mapped.kind === "cannot-run") lastVerify = { skipped: "cannot-launch", reason: ran.mapped.reason };
-            else {
-              const sourceRef = await ensureNodeVerifyRunRef(pass);
-              if (!sourceRef) lastVerify = { skipped: "cannot-launch", reason: "the verifying run could not be projected" };
-              else {
-                const written = await writeEvidence({
-                  id: evidenceId(check.id, runId, path),
-                  claim,
-                  check,
-                  version: { kind: "node", name: node, content_hash: opts.version },
-                  sourceRef,
-                  node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
-                  strength: ran.mapped.supports ? 1 : -1,
-                  context: {
-                    path,
-                    version: opts.version,
-                    checkVersion: ran.checkVersion,
-                    ...(opts.job ? { job: opts.job } : {}),
-                    ...(ran.model ? { model: ran.model } : {}),
-                    ...(ran.checkRun ? { checkRun: ran.checkRun } : {}),
-                  },
-                  locator: ran.mapped.locator,
-                });
-                if (written === "written") {
-                  pass.result.evidence++;
-                  dirtied.add(claim.id);
-                  lastVerify = { ran: true };
-                } else {
-                  lastVerify = { skipped: "unknown-version", reason: `${node} is not in the graph` };
-                }
-              }
-            }
-          }
-        }
-      } catch (err) {
-        lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
-      }
-      return { subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) };
-    });
-    for (const claimId of dirtied) wrote(pass, claimId, subject);
-    pass.result.checks.push(...outcomes);
-    return done();
   }
 
   /** A node's ledger alone: its claims (its journeys) and their status. */

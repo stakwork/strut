@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { withoutSealed } from "./ledger.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
 import { claimsBlockOf, flowFromYaml, workflowDisabled, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
@@ -1264,24 +1265,12 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       if (!claims || !deps.verifier) return claimsOff;
       const gate = await sealedGate(name, "verify its runs");
       if (gate) return { error: gate };
-      const r = await deps.verifier.verifyRun(name, runId, { explicit: true });
-      const visible = r.checks.filter((c) => !c.sealed);
-      if (visible.length === r.checks.length) return r;
-      const hiddenEvidence = r.checks.filter((c) => c.sealed && "ran" in c.lastVerify).length;
-      const hiddenSlots = r.checks.filter((c) => c.sealed && "planned" in c.lastVerify).length;
-      return {
-        ...r,
-        checks: visible,
-        evidence: Math.max(0, r.evidence - hiddenEvidence),
-        slots: Math.max(0, r.slots - hiddenSlots),
-      };
+      return withoutSealed(await deps.verifier.verifyRun(name, runId, { explicit: true }));
     },
 
     async verifyJob(job, opts = {}) {
       if (!claims || !deps.verifier) return claimsOff;
-      const r = await deps.verifier.verifyJob(job, opts);
-      const visible = r.checks.filter((c) => !c.sealed);
-      return visible.length === r.checks.length ? r : { ...r, checks: visible };
+      return withoutSealed(await deps.verifier.verifyJob(job, opts));
     },
 
     async addEvidence(input, caller) {

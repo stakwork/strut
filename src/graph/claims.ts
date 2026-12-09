@@ -1581,7 +1581,7 @@ const STATUS_CONCURRENCY = 4;
 const withoutText = ({ claim_text: _, ...e }: RunEvidenceRow): EvidenceRow => e;
 
 /** `Promise.all(items.map(fn))` with at most `limit` in flight, in order. */
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   const worker = async () => {

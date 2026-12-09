@@ -791,10 +791,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     let runId: string | undefined;
     let output: unknown;
     try {
+      // The run's log names the open claims alone: what the solver can read
+      // never says which sealed claims judge it (the verifier finds those
+      // from the case, src/verify.ts `trialClaimsOf`).
+      const open = new Set(await reader.claimsOfTestCase(s.c.id));
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims, ...(s.root ? { root: s.root } : {}) },
+        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) },
         ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
         ...(budgets.get(batch.id) ? { budgetJob: budgets.get(batch.id)! } : {}),
