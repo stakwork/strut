@@ -7,7 +7,7 @@
 // opens beside the chat from under it, for a page whose scripts should run.
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { ArtifactView, DocumentView, SheetView } from "strut/views";
 import { cn } from "@/lib/utils";
@@ -42,8 +42,10 @@ export function useJobRun(job: string | undefined, url?: string) {
   });
 }
 
-/** `job`: the job it came from, when known (a pull request's Fix asks it). */
-export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = false }: { artifact: ArtifactRef; runs: TurnRuns; conversation?: string; job?: string; defaultOpen?: boolean }) {
+/** `job`: the job it came from, when known (a pull request's Fix asks it).
+ *  `bare`: what draws inline, drawn alone with no card around it (the
+ *  artifacts panel, whose bar already names it); the rest is its card. */
+export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = false, bare = false }: { artifact: ArtifactRef; runs: TurnRuns; conversation?: string; job?: string; defaultOpen?: boolean; bare?: boolean }) {
   const place = placeArtifact(artifact, runs);
   const host = useHost();
   const served = artifact.url && servedFile(artifact.url) ? artifact.url.split(/[?#]/, 1)[0]! : undefined;
@@ -54,10 +56,25 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   if (place.show === "captcha") return <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
   const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims";
   const Icon = iconOf(artifact, place);
-  // Its word on the right: where a link goes, else the agent's label or the kind's.
-  const word = place.show === "link" ? place.what : place.show === "missing" ? "" : cardWord(artifact, place.show === "file" ? place.path : "");
+  const word = wordOf(artifact, place);
   // A served file drawn inline also opens beside the chat, where its scripts run.
   const beside = inline && served ? artifactLink(served) : undefined;
+  const body = (
+    <>
+      <Inline place={place} url={artifact.url} />
+      {beside && (
+        <button
+          type="button"
+          onClick={() => void host.openLink(beside)}
+          className="mt-2 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <ExternalLink className="size-3" />
+          Open beside the chat
+        </button>
+      )}
+    </>
+  );
+  if (bare && inline) return <div data-testid="artifact-body" data-show={place.show}>{body}</div>;
   const toggle = inline
     ? () => {
         if (!open) requestAnimationFrame(() => reveal(box.current));
@@ -96,29 +113,30 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
         <div className="px-3 py-2">{head}</div>
       )}
       {open && inline && (
-        <div className="border-t px-3 py-2">
-          <Inline place={place} url={artifact.url} />
-          {beside && (
-            <button
-              type="button"
-              onClick={() => void host.openLink(beside)}
-              className="mt-2 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              <ExternalLink className="size-3" />
-              Open beside the chat
-            </button>
-          )}
-        </div>
+        <div className="border-t px-3 py-2">{body}</div>
       )}
     </div>
   );
+}
+
+/** How an entry reads in a list (the artifacts panel's index and switcher):
+ *  the card's icon and its word on the right. */
+export function artifactLook(artifact: ArtifactRef, runs: TurnRuns): { Icon: LucideIcon; word: string } {
+  if (prOf(artifact)) return { Icon: GitPullRequest, word: "Pull request" };
+  const place = placeArtifact(artifact, runs);
+  return { Icon: iconOf(artifact, place), word: wordOf(artifact, place) };
+}
+
+/** Its word on the right: where a link goes, else the agent's label or the kind's. */
+function wordOf(artifact: ArtifactRef, place: ArtifactPlace): string {
+  return place.show === "link" ? place.what : place.show === "missing" ? "" : cardWord(artifact, place.show === "file" ? place.path : "");
 }
 
 /** The card's icon, by what the entry is. */
 function iconOf(artifact: ArtifactRef, place: ArtifactPlace): LucideIcon {
   if (place.show === "missing") return TriangleAlert;
   if (place.show === "claims") return ListChecks;
-  if (place.show === "link" && place.what === "app") return AppWindow;
+  if (place.show === "link" && (artifact.kind === "app" || artifact.app)) return AppWindow;
   if (place.show === "sheet" || (place.show === "file" && place.kind === "table") || artifact.kind === "table") return Table2;
   if (place.show === "link" && place.external) return Globe;
   // The declared kind says more than how the file draws (a log is drawn as text).

@@ -30,7 +30,7 @@ export { workerHeading } from "./lib/heading";
 export { WorkerPage, WorkHome, WorkerTask, TaskPhotos, TaskReplyView, PayPill, PayInfo, taskAsk, shownFields, isInternalKey, satsText, typeLabel, type WorkerPageProps, type WorkerTaskProps, type TaskPhotosProps } from "./components/WorkerTask";
 export { ArtifactView, type ArtifactViewProps, type RunFile } from "./components/ArtifactView";
 export { ZoomImage, type ZoomImageProps } from "./components/ZoomImage";
-export { WalkthroughPlayer, type WalkthroughPlayerProps, type WalkthroughMode } from "./components/WalkthroughPlayer";
+export { WalkthroughPlayer, WalkthroughStep, type WalkthroughPlayerProps, type WalkthroughMode } from "./components/WalkthroughPlayer";
 export { DocumentView, SafeHtml, type DocumentViewProps, type DocumentKind, type SafeHtmlProps } from "./components/DocumentView";
 export { MermaidDiagram, MermaidDiagrams, type MermaidDiagramProps } from "./components/MermaidDiagram";
 export { RunHealth, type RunHealthProps } from "./components/RunHealth";
@@ -50,6 +50,7 @@ export {
 export { NodeSearch, type NodeSearchProps } from "./components/NodeSearch";
 export { NodeGraph, type NodeGraphProps } from "./components/NodeGraph";
 export { RunGraph, type RunGraphSelection } from "./components/run-graph/RunGraph";
+export { RunGraphNodeReader, NodeReaderBody } from "./components/run-graph/NodeReader";
 export { AgentTrace, AGENT_TRACE_INTERVAL_MS, type AgentTraceProps } from "./components/agent-trace/AgentTrace";
 export { createReplayClock, type ReplayClock } from "./lib/replay-clock";
 export { WalkView, WALK_VIEW_INTERVAL_MS, type WalkViewProps, type WalkViewMode } from "./components/walk/WalkView";

@@ -38,6 +38,19 @@ export function requireJobLaunch(services: unknown): NonNullable<JobsCapability[
   return launch;
 }
 
+/** `job/cancel` cancels through `ctx.services.jobs.cancel`, which
+ *  `createStrut` sets: cancelling a live run needs the server's controllers. */
+export function requireJobCancel(services: unknown): NonNullable<JobsCapability["cancel"]> {
+  const cancel = (services as { jobs?: JobsCapability } | undefined)?.jobs?.cancel;
+  if (!cancel) {
+    throw new Error(
+      "job/cancel needs a server to cancel the job on (ctx.services.jobs.cancel). " +
+        "The standard strut server provides it.",
+    );
+  }
+  return cancel;
+}
+
 /** What job/start and job/continue return. */
 export const launchOutput = z.object({
   job: z.string(),

@@ -259,6 +259,34 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.equal((await c.get({ session: "alice/d1" }, { actor: "alice" }))!.turns[0]!.details?.model, "Haiku 5.5");
   });
 
+  it("a turn carries the Concepts its run read or was given (runConcepts), off the log it is read from", async () => {
+    const store = new MemoryRunStore();
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+    });
+    await c.launched("alice/k1", { runId: "r-k1", workflow: "orchestrator", actor: "alice", prompt: "hi" });
+    const ev = (ts: string, e: Partial<RunEvent>) => ({ ts, workflow: "orchestrator", runId: "r-k1", ...e }) as RunEvent;
+    const concept = (ref_id: string, name: string) => ({ ref_id, node_type: "Concept", name });
+    store.events.set("orchestrator/r-k1", [
+      ev("t0", { type: "run.start", input: { prompt: "hi" } }),
+      ev("t1", { type: "step.end", path: "o/rules", stepType: "context/concept", nodes: [concept("c-orch", "Orchestrator")] } as never),
+      ev("t2", { type: "step.end", path: "o/turn/001-graph_graph_search", stepType: "tool:graph_graph_search", nodes: [concept("c-app", "App"), concept("c-email", "Email")] } as never),
+      ev("t3", { type: "step.end", path: "o/turn/002-graph_graph_get", stepType: "tool:graph_graph_get", nodes: [concept("c-app", "App")] } as never),
+      ev("t4", { type: "run.end", output: { text: "hello" } }),
+    ]);
+    const turn = (await c.get({ session: "alice/k1" }, { actor: "alice" }))!.turns[0]!;
+    assert.deepEqual(turn.concepts, [
+      { ref_id: "c-orch", name: "Orchestrator", uses: ["injected"], at: "t1" },
+      { ref_id: "c-app", name: "App", uses: ["opened", "searched"], at: "t3" },
+    ]);
+  });
+
   it("a conversation's coding agent is its first turn's, never a later one's", async () => {
     const c = index();
     const launch = async (id: string, agent: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", agent })).agent;

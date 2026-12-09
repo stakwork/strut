@@ -8,11 +8,12 @@
 // conversation forked (`conversation/fork`); the viewer's linked accounts
 // (`account/*`); the composer's drafts (`app/state`). An admin's Everyone
 // (plans/jamie-app.md §2.3) is the same list, read and fork with `everyone`.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { APP_STATE_STEP, fileData, useAppState, useStrutClient } from "@strut/kit";
+import { APP_STATE_STEP, fileData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
-import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, LinkOffer, ModelCatalog } from "./lib/types";
+import { conversationJobIds } from "./lib/trace";
+import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -384,3 +385,61 @@ export function useReached(at: string | undefined): boolean {
   }, [end, reached]);
   return reached;
 }
+
+/** `job/get` as Jamie reads a job, with each run's Concepts: one entry that
+ *  `JobCard`, `CaptchaCard`, `PullRequestCard` and `useConversationJobs`
+ *  share, so each reads it the same way. */
+export function jobViewQuery(client: StrutClient, job: string) {
+  return {
+    queryKey: ["assistant", "job-view", job] as const,
+    queryFn: () => client.run<JobView>("job/get", { job, concepts: true }),
+  };
+}
+
+/** Read `job/get` for every job in the conversation (`jobViewQuery`, the
+ *  entry `JobCard`'s `useJob` refetches while the job runs), so nothing is
+ *  fetched twice. Supplies job titles, each job run's Concepts
+ *  (`runs[].concepts`) and every job's artifacts, for the artifacts panel
+ *  and the Concept lines. Folded only when a read lands: `useQueries` hands
+ *  back a new array every render, and the thread renders every second while
+ *  a turn's cache counts down. */
+export function useConversationJobs(
+  turns: readonly ConversationTurn[],
+  knownJobs?: ReadonlyArray<{ job: string; title?: string }>,
+  enabled = true,
+) {
+  const client = useStrutClient();
+  const jobIds = useMemo(() => (enabled ? conversationJobIds(turns) : []), [turns, enabled]);
+  const combine = useCallback(
+    (results: ReadonlyArray<{ data?: JobView }>) => {
+      const map = new Map<string, JobView>();
+      results.forEach((q, i) => {
+        if (q.data) map.set(jobIds[i]!, q.data);
+      });
+      return map;
+    },
+    [jobIds],
+  );
+  const jobsById = useQueries({
+    queries: jobIds.map((job) => ({
+      ...jobViewQuery(client, job),
+      staleTime: 5_000,
+      retry: false,
+    })),
+    combine,
+  });
+
+  const jobTitles = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const j of knownJobs ?? []) {
+      if (j.title?.trim()) map.set(j.job, j.title.trim());
+    }
+    for (const [id, view] of jobsById) {
+      if (view.title?.trim()) map.set(id, view.title.trim());
+    }
+    return map;
+  }, [knownJobs, jobsById]);
+
+  return { jobsById, jobTitles };
+}
+

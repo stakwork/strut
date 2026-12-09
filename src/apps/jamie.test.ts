@@ -28,11 +28,12 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
+import { conceptsRead, conversationDeliverables, conversationLive, foldConversationConcepts, groupDeliverables } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -58,6 +59,135 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
     assert.equal(toolCalls(undefined), undefined);
     assert.equal(toolCalls({}), undefined);
+  });
+
+  it("foldConversationConcepts: a turn's or job's line names what it was first to READ; every use is kept for Concepts read and each page", () => {
+    const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
+    const t1 = {
+      turn: 1,
+      runId: "r-t1",
+      workflow: "orchestrator",
+      at: "2026-12-07T10:00:00Z",
+      status: "success",
+      proposals: [],
+      jobs: [{ job: "j1", runId: "r-j1", workflow: "job" }],
+      // What strut folded off the turn's log (src/run-concepts.ts).
+      concepts: [c("c-job", "Job", ["injected"], "10:00:01"), c("c-code", "Code Change", ["opened", "searched"], "10:00:03")],
+    };
+    const t2 = {
+      turn: 2,
+      runId: "r-t2",
+      workflow: "orchestrator",
+      at: "2026-12-07T10:02:00Z",
+      status: "success",
+      proposals: [],
+      jobs: [],
+      concepts: [c("c-pod", "Pod", ["proposed"], "10:02:01"), c("c-arch", "Architecture Principles", ["proposed"], "10:02:01")],
+    };
+    // A job run's, from its job's view (job/get `runs[].concepts`).
+    const jobsById = new Map([
+      ["j1", {
+        job: "j1",
+        title: "Fix login bug",
+        runs: [{ workflow: "job", runId: "r-j1", status: "success", concepts: [c("c-code", "Code Change", ["opened"], "10:00:10"), c("c-pod", "Pod", ["opened"], "10:00:10"), c("c-job", "Job", ["opened"], "10:00:10")] }],
+      }],
+    ]);
+    const res = foldConversationConcepts([t1, t2] as never, jobsById as never, new Map([["j1", "Fix login bug"]]));
+    // A turn's line names what it READ, never what every run is handed (given)…
+    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => x.name), ["Code Change"]);
+    // …which does not count as seen: the job that opens it is the first to name it.
+    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Pod", "Job"]);
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Architecture Principles"], "Pod was read before");
+    assert.deepEqual(res.all.get("c-job")?.uses, ["opened", "injected"], "every use kept");
+    assert.deepEqual(res.all.get("c-pod")?.runs.map((r) => [r.actor, r.turn, r.uses]), [["Fix login bug", 2, ["opened"]], ["Orchestrator", 3, ["proposed"]]]);
+    assert.deepEqual(res.all.get("c-pod")?.uses, ["proposed", "opened"]);
+
+    // "Concepts read": in the order first read, with the turn.
+    const split = conceptsRead(res.all.values());
+    assert.deepEqual(split.read.map((r) => [r.concept.name, r.turn]), [
+      ["Code Change", 2],
+      ["Job", 2], // read by the job in the same step as Pod
+      ["Pod", 2],
+      ["Architecture Principles", 3],
+    ]);
+    assert.deepEqual(split.given.map((x) => x.name), [], "Job was given, then read");
+    // Given and never read: on the line above the list.
+    const given = foldConversationConcepts([t1] as never);
+    assert.deepEqual(conceptsRead(given.all.values()).given.map((x) => x.name), ["Job"]);
+  });
+
+  it("conversationLive: a turn in flight, or a run of one of its jobs", () => {
+    const turn = (status: string) => ({ turn: 0, runId: "r", workflow: "orchestrator", at: "", status, proposals: [], jobs: [] });
+    const job = (status: string) => new Map([["j1", { job: "j1", runs: [{ workflow: "job", runId: "r-j1", status }] }]]);
+    assert.equal(conversationLive([turn("success")] as never, job("success") as never), false);
+    assert.equal(conversationLive([turn("running")] as never), true);
+    assert.equal(conversationLive([turn("success")] as never, job("running") as never), true);
+  });
+
+  it("conversationDeliverables collects and deduplicates turn + child job artifacts newest first", () => {
+    const turns = [
+      {
+        turn: 0,
+        runId: "r-1",
+        workflow: "orchestrator",
+        at: "2026-12-07T10:00:00Z",
+        status: "success",
+        proposals: [],
+        jobs: [{ job: "j1", runId: "r-j1", workflow: "job" }],
+        artifacts: [{ id: "notes", kind: "markdown", title: "Notes v1", url: "/jobs/j1/files/notes.md" }],
+      },
+      {
+        turn: 1,
+        runId: "r-2",
+        workflow: "orchestrator",
+        at: "2026-12-07T10:05:00Z",
+        status: "success",
+        proposals: [],
+        jobs: [],
+        delivered: [{ job: "j1", runId: "r-j1", workflow: "job", artifacts: [{ id: "notes", kind: "markdown", title: "Notes v2", url: "/jobs/j1/files/notes.md" }, { id: "pr", kind: "pull_request", title: "Fix PR", url: "https://github.com/stakwork/strut/pull/99" }] }],
+      },
+    ];
+    const jobsById = new Map([
+      [
+        "j1",
+        {
+          job: "j1",
+          title: "Fix login bug",
+          runs: [{ workflow: "job", runId: "r-j1", status: "success" }],
+          artifacts: [
+            { id: "notes", kind: "markdown", title: "Notes v2", url: "/jobs/j1/files/notes.md", runId: "r-j1" },
+            { id: "shot", kind: "image", title: "Login screenshot", url: "/jobs/j1/files/shots/001.png", runId: "r-j1" },
+          ],
+        },
+      ],
+    ]);
+    const { items, runs: convRuns } = conversationDeliverables(turns, jobsById);
+    assert.deepEqual(items.map((x) => [x.item.artifact.title, x.turn]), [
+      ["Login screenshot", 2],
+      ["Fix PR", 2],
+      ["Notes v2", 2],
+    ]);
+    assert.deepEqual(convRuns.byJob.get("j1"), { workflow: "job", runId: "r-j1" });
+    assert.deepEqual(items.map((x) => x.jobTitle), ["Fix login bug", "Fix login bug", "Fix login bug"]);
+  });
+
+  it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
+    const d = (title: string, job?: string, jobTitle?: string) => ({
+      item: { artifact: { id: title, title }, ...(job ? { job } : {}) },
+      turn: 1,
+      runId: "r",
+      ...(jobTitle ? { jobTitle } : {}),
+    });
+    const groups = groupDeliverables([d("Page", "j2", "Landing page"), d("Summary"), d("Plan", "j1", "Onboarding plan"), d("Notes", "j2", "Landing page"), d("Old", "j3")]);
+    assert.deepEqual(
+      groups.map((g) => [g.label, g.items.map((x) => x.item.artifact.title)]),
+      [
+        ["Landing page", ["Page", "Notes"]],
+        ["From Jamie", ["Summary"]],
+        ["Onboarding plan", ["Plan"]],
+        ["Job j3", ["Old"]],
+      ],
+    );
   });
 
   it("with an ask, the reply drops its closing question and request sentences, so the question shows once, in its box", () => {
@@ -343,6 +473,11 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(place({ id: "pdf", kind: "pdf", title: "Brief", url: "/jobs/j1/files/brief.pdf?t=x" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fbrief.pdf", external: false, what: "PDF" }, "a PDF the page cannot frame: the host's");
     assert.equal(place({ id: "v", kind: "video", title: "Clip", url: "/artifacts/r-other/clip.mp4" }).show, "link", "an unknown run's file");
     assert.deepEqual(place({ id: "a", kind: "app", title: "Dash", url: "/apps/acme/dash/v3/files/dist/index.html", app: { name: "acme/dash", version: "v3" } }), { show: "link", href: "?app=acme%2Fdash%40v3", external: false, what: "app" });
+    assert.deepEqual(
+      place({ id: "a2", kind: "app", title: "Initiative: Foo", label: "Canvas", url: "/apps/stadeum%2Fcanvas%2Fcanvas/v32/files/dist/index.html", app: { name: "stadeum/canvas/canvas", version: "v32", input: { at: "ref-1" } } }),
+      { show: "link", href: "?app=stadeum%2Fcanvas%2Fcanvas%40v32&input=at%3Dref-1", external: false, what: "Canvas" },
+      "an app artifact with deep-link input passes input through and keeps its label",
+    );
     assert.equal(appKey({ id: "a", kind: "app", title: "x", peer: "web", app: { name: "dash", version: "v2" } }), "@web/dash", "a peer's app is its live version there");
     assert.deepEqual(place({ id: "t", kind: "claims", title: "Journey tests", url: "/apps/glimmer/v2/files/dist/index.html", app: { name: "glimmer", version: "v2" } }), { show: "claims", app: "glimmer" }, "an app's claims are drawn in place, not opened");
     assert.equal(cardWord({ kind: "claims" }), "tests");
@@ -416,6 +551,16 @@ describe("strut/jamie — the pure parts", () => {
     });
     assert.deepEqual(delivered.map((d) => d.artifact.id), ["ask-x", "plan", "gone"]);
     assert.deepEqual(own.map((s) => s.artifact.id), ["pr"]);
+    // Two deliverables for the same app with DIFFERENT deep-link inputs are distinct items, not duplicates.
+    const c1 = { id: "c1", kind: "app", title: "Initiative A", url: "/apps/canvas/v1/files/dist/index.html", app: { name: "canvas", version: "v1", input: { at: "ref-1" } } };
+    const c2 = { id: "c2", kind: "app", title: "Milestone B", url: "/apps/canvas/v1/files/dist/index.html", app: { name: "canvas", version: "v1", input: { at: "ref-2" } } };
+    const c1Copy = { id: "c1-copy", kind: "app", title: "Initiative A", url: "/apps/canvas/v1/files/dist/index.html", app: { name: "canvas", version: "v1", input: { at: "ref-1" } } };
+    const split = turnDeliverables({
+      delivered: [{ job: "j1", runId: "r-c", workflow: "job", artifacts: [c1] }],
+      artifacts: [c1Copy, c2],
+    });
+    assert.deepEqual(split.delivered.map((d) => d.artifact.id), ["c1"]);
+    assert.deepEqual(split.own.map((s) => s.artifact.id), ["c2"]);
     assert.deepEqual(turnDeliverables({}), { delivered: [], own: [] });
   });
 
@@ -537,6 +682,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(jobLook("success"), { label: "Done", tone: "ok" });
     assert.deepEqual(jobLook("running"), { label: "Running", tone: "running" });
     assert.deepEqual(jobLook("error"), { label: "Failed", tone: "failed" });
+    assert.deepEqual(jobLook("cancelling"), { label: "Stopping", tone: "running" });
+    // Stop: a run in flight, its workflow known, a thread the viewer may act in.
+    assert.equal(canStopJob("running", "job", false), true);
+    assert.equal(canStopJob("cancelling", "job", false), true, "still shown, as Stopping");
+    assert.equal(canStopJob("running", "job", true), false, "a read-only thread");
+    assert.equal(canStopJob("running", undefined, false), false, "no workflow to cancel");
+    assert.equal(canStopJob("success", "job", false), false);
     const at = "2026-11-04T10:00:00Z";
     const strip = liveStrip(
       [
@@ -587,8 +739,11 @@ describe("strut/jamie — the pure parts", () => {
       open: rec.url,
       manifest: "walkthroughs/001/walkthrough.json",
       picture: "walkthroughs/001/02.png",
-      caption: "Signed in",
+      frame: { caption: "Signed in" },
     });
+    // A journey's frame carries its step, drawn under the picture as the player draws it.
+    const journey = JSON.stringify({ status: "stopped", frames: [{ file: "01.png", caption: 'expect: {"text":["Under review"]}', step: { expect: { text: ["Under review"] } }, failed: "not on the page" }] });
+    assert.deepEqual(livePicture(rec, "j", journey)?.frame, { caption: 'expect: {"text":["Under review"]}', step: { expect: { text: ["Under review"] } }, failed: "not on the page" });
     assert.deepEqual(livePicture(rec, "j", "not json"), { open: rec.url, manifest: "walkthroughs/001/walkthrough.json" });
     assert.equal(livePicture({ kind: "image", at, url: "/jobs/other/files/shots/001.png" }, "j"), null, "another job's file");
     assert.equal(livePicture({ kind: "image", at, url: "/artifacts/r1/shots/001.png" }, "j"), null, "a run's own artifacts");

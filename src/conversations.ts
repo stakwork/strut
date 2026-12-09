@@ -55,6 +55,7 @@ import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark }
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
+import { runConcepts, type RunConcept } from "./run-concepts.js";
 import { localRuns, type RunStore } from "./store.js";
 import { replyOf } from "./wake.js";
 
@@ -381,6 +382,9 @@ export interface ConversationTurn {
   jobs: TurnJob[];
   /** What the turn's run took, once it settled (`turnDetails`). */
   details?: TurnDetails;
+  /** The Concepts its run read or was given, in the order it first did
+   *  (`runConcepts`): what a page names under the reply. */
+  concepts?: RunConcept[];
 }
 
 /** What a settled turn's run took, read off its summary and log: what a
@@ -1005,6 +1009,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const job = summary?.job ?? (start?.["job"] as string | undefined);
     const artifacts = ended === "success" ? await deps.artifactRefs(t.runId, output, job).catch(() => undefined) : undefined;
     const delivered = mark && ended ? await deliveredBy(mark) : undefined;
+    const concepts = runConcepts(events);
     const turn: Omit<ConversationTurn, "turn" | "proposals"> = {
       runId: t.runId,
       workflow: t.workflow,
@@ -1020,6 +1025,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       jobs: turnJobs(events),
       // A parked run's summary is not its end.
       ...(summary && ended && summary.status !== "waiting" ? { details: turnDetails(summary, events) } : {}),
+      ...(concepts.length ? { concepts } : {}),
     };
     // Kept once its summary is written too: the log's end comes first, and a
     // turn read between the two (a view woken by the end) has no details yet.

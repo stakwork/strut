@@ -2568,16 +2568,17 @@ export async function createStrut<TServices = unknown>(
   const visitorOnly = (c: Context) => !carriesApiKey(c) && !carriesPeerKey(c) && !personOf(c) && !hostOf(c) && !memberOf(c) && visitorOf(c) !== undefined;
   // And a HOST key (plans/jamie-in-tribes.md §5.1): strut's own, `host`,
   // whatever a host's hook maps — and never the deployment key's equal.
-  const resolveScope = (c: Context) =>
-    inProcessOf(c)
-      ? ("full" as const)
-      : hostOf(c)
-        ? ("host" as const)
-        : memberOnly(c)
-          ? ("member" as const)
-          : visitorOnly(c)
-            ? ("visitor" as const)
-            : hostScope(c);
+  const resolveScope = (c: Context) => {
+    const own = inProcessOf(c);
+    if (own) return own.scope ?? ("full" as const);
+    return hostOf(c)
+      ? ("host" as const)
+      : memberOnly(c)
+        ? ("member" as const)
+        : visitorOnly(c)
+          ? ("visitor" as const)
+          : hostScope(c);
+  };
   const scopeOf = async (c: Context): Promise<Scope> => (await resolveScope(c)) ?? "full";
   const isPeer = async (c: Context) => isPeerScope(await scopeOf(c));
   const principalFor = async (workflow: string, actor?: string): Promise<string | undefined> => {
@@ -3558,7 +3559,7 @@ export async function createStrut<TServices = unknown>(
       }
       return next();
     }
-    if (memberOnly(c)) {
+    if (memberOnly(c) || inProcessOf(c)?.scope === "member") {
       if (memberMay(c.req.method, path)) return next();
       return c.json({ error: "forbidden: a member's session opens the apps here and nothing else; ask an admin for the rest" }, 403);
     }
@@ -10446,6 +10447,21 @@ export async function createStrut<TServices = unknown>(
       // the turn's end has found a work of one run, done, and judged it.
       if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
       return { runId, callback: !!url, workflow };
+    };
+    // Stop the job's run in flight (`job/cancel`): its live top-level run,
+    // else its newest turn, which `controlLiveRun` cancels where it is
+    // parked and refuses once it has ended. Only the person who launched
+    // that run stops it, the rule `run/cancel` keeps (`ownRun`).
+    launchCap.cancel = async ({ job, force, actor }) => {
+      const problem = idProblem(job);
+      if (problem) return { ok: false, error: `job "${job}" ${problem}` };
+      const live = [...controllers.values()].find((c) => c.job?.id === job && !c.parent);
+      const target = live ?? turnOf((await readJobRecord(jobRoot(dataDir, job)).catch(() => null))?.runs);
+      if (!target) return { ok: false, error: `job "${job}" has no run to stop` };
+      const start = (await store.getRunStart(target.workflow, target.runId)) ?? (live ? launchedAs.get(live) : undefined);
+      if ((start?.actor ?? "") !== (actor ?? "")) return { ok: false, error: `job "${job}" was started by someone else: only they stop it` };
+      const r = await controlLiveRun(target.workflow, target.runId, "cancel", false, force === true);
+      return r.ok ? { ok: true, job, workflow: target.workflow, runId: target.runId, state: r.state } : { ok: false, error: `job "${job}": ${r.error}` };
     };
   }
 

@@ -315,8 +315,9 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
     });
   }
   const jobs = services["jobs"] as JobsCapability | undefined;
-  if (jobs?.launch || jobs?.followUp) {
+  if (jobs?.launch || jobs?.cancel || jobs?.followUp) {
     const launch = jobs.launch?.bind(jobs);
+    const cancel = jobs.cancel?.bind(jobs);
     const followUp = jobs.followUp?.bind(jobs);
     out["jobs"] = held(jobs, {
       ...(launch
@@ -325,6 +326,15 @@ function heldToItsRun(services: Record<string, unknown>, ctx: StepContext<any>, 
               someone();
               const { actor: _a, principal: _p, ...rest } = opts;
               return launch({ ...rest, ...person });
+            },
+          }
+        : {}),
+      ...(cancel
+        ? {
+            cancel: (opts: Parameters<typeof cancel>[0]) => {
+              someone();
+              const { actor: _a, ...rest } = opts;
+              return cancel({ ...rest, ...person });
             },
           }
         : {}),

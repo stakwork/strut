@@ -23,6 +23,8 @@ grants:
     - acp/agents
     - acp/models
     - graph/find
+    - graph/graph-get-batched
+    - graph/graph-edges
     - job/get
     - job/updates
     - job/verify

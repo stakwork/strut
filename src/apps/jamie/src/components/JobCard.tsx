@@ -8,12 +8,13 @@
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
 import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, LoaderCircle, Monitor } from "lucide-react";
+import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, Loader2, LoaderCircle, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
+import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
-import { useConceptPage } from "../hooks";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobHold, JobView } from "../lib/types";
@@ -22,15 +23,16 @@ import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
 import { ThreadPrs } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
-import { Pill } from "./bits";
+import { Pill, errorText } from "./bits";
+import { ConceptStrip } from "./ConceptStrip";
 import { SecretBox } from "./SecretBox";
-import { useViewer } from "../viewer";
+import type { RunConcept } from "../lib/types";
+import { useReadOnly, useViewer } from "../viewer";
 
 export function useJob(job: string, live: boolean) {
   const client = useStrutClient();
   return useQuery({
-    queryKey: ["assistant", "job-view", job],
-    queryFn: () => client.run<JobView>("job/get", { job }),
+    ...jobViewQuery(client, job),
     enabled: !!job,
     staleTime: 5_000,
     refetchInterval: live ? 10_000 : false,
@@ -48,6 +50,11 @@ interface JobCardProps {
   /** The workflow the run is, as the turn recorded it. */
   workflow?: string;
   conversation?: string;
+  /** New Concepts first touched by this job run. */
+  concepts?: readonly RunConcept[];
+  onSelectConcept?: (refId: string, name: string, peer?: string) => void;
+  /** Every Concept the conversation read, in the artifacts panel. */
+  onOpenConcepts?: () => void;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -58,7 +65,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
+function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConcept, onOpenConcepts }: JobCardProps) {
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
@@ -95,6 +102,35 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
   // for the person who started the job, until the job takes another turn —
   // never for a build that ran on another strut, whose secret is there.
   const viewer = useViewer();
+  const readOnly = useReadOnly();
+  const stop = useStop();
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!running) {
+      setStopping(false);
+      setStopError(null);
+    }
+  }, [running]);
+  const showStop = canStopJob(status, workflow, readOnly);
+  const isStopping = stopping || stop.isPending || status === "cancelling";
+  const onStop = () => {
+    if (!workflow || isStopping) return;
+    setStopping(true);
+    setStopError(null);
+    stop.mutate(
+      { workflow, runId },
+      {
+        onSuccess: () => {
+          void run.refetch();
+        },
+        onError: (err) => {
+          setStopping(false);
+          setStopError(errorText(err));
+        },
+      },
+    );
+  };
   const actors = view.data?.actors;
   const secret = status === "success" && !peer ? askedSecret(out.ask) : null;
   const secretBox =
@@ -103,15 +139,35 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
     ) : null;
   return (
     <div className="rounded-lg border bg-card text-card-foreground" data-testid="job-card" data-job={job} data-status={status}>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-        <Bot className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
-        {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
-        <Pill tone={look.tone} spin={running}>{look.label}</Pill>
-      </button>
+      <div className="flex items-center gap-1">
+        <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+          <Bot className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+          {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
+          <Pill tone={look.tone} spin={running}>{isStopping ? "Stopping" : look.label}</Pill>
+        </button>
+        {showStop && (
+          <button
+            type="button"
+            onClick={onStop}
+            disabled={isStopping}
+            aria-label={isStopping ? "Stopping job…" : "Stop job"}
+            title={isStopping ? "Stopping…" : "Stop job"}
+            data-testid="job-stop"
+            className="mr-2 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 dark:hover:text-rose-300"
+          >
+            {isStopping ? <Loader2 className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
+            <span>{isStopping ? "Stopping…" : "Stop"}</span>
+          </button>
+        )}
+      </div>
+      {stopError && <p className="border-t px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300" data-testid="job-stop-error">{stopError}</p>}
       {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} {...(view.data?.holds ? { holds: view.data.holds } : {})} />}
       {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
+      {concepts && concepts.length > 0 && onSelectConcept && (
+        <ConceptStrip concepts={concepts} onSelect={onSelectConcept} {...(onOpenConcepts ? { onShowAll: onOpenConcepts } : {})} className="border-t px-3 py-1.5" />
+      )}
       {!open && ask && (
         <div className="border-t px-3 py-2">
           <Markdown text={askMarkdown(ask)} />
@@ -253,18 +309,26 @@ function LiveShot({ shot, job, workflow, runId }: { shot: LiveUpdate; job: strin
   }, [shot.at, first?.manifest]);
   const where = first?.manifest ? livePicture(shot, job, manifest.data?.text) : first;
   const image = useRunFileUrl(workflow, runId, where?.picture);
-  if (!where || !image.url) return null;
-  const caption = where.caption;
+  // The picture in sight stays until the next one is read, so a new frame
+  // (or a new recording) replaces it in place and the card never jumps. Its
+  // blob: URL is let go of by then, but an <img> keeps what it drew while its
+  // src stays; the frame's words and the click go with the picture shown.
+  const shown = useRef<{ url: string; open: string; frame?: NonNullable<typeof where>["frame"] } | null>(null);
+  if (!where) shown.current = null;
+  else if (image.url) shown.current = { url: image.url, open: where.open, ...(where.frame ? { frame: where.frame } : {}) };
+  if (!shown.current) return null;
+  const { url, open, frame } = shown.current;
   return (
     <button
       type="button"
-      onClick={() => void host.openLink(artifactLink(where.open))}
+      onClick={() => void host.openLink(artifactLink(open))}
       title="Open beside the chat"
       className="block cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="job-live-shot"
     >
-      <img src={image.url} alt={caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
-      {caption && <span className="mt-0.5 block truncate text-left text-xs text-muted-foreground">{caption}</span>}
+      <img src={url} alt={frame?.caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
+      {/* Two lines kept for it, so a step of one line after one of two moves nothing under the card. */}
+      {frame && <WalkthroughStep frame={frame} className="mt-0.5 line-clamp-2 min-h-10 text-left text-xs text-muted-foreground" />}
     </button>
   );
 }
