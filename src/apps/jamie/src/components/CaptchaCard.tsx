@@ -15,7 +15,7 @@ import { captchaPrompt, cellOf, msLeft, parseCaptcha, tapAt, toggleCell, type Ca
 import type { FileRun } from "../lib/artifacts";
 import { useViewer } from "../viewer";
 import { modelParams, sendRefusal } from "../lib/chat";
-import { useModelPick } from "../hooks";
+import { jobViewQuery, useModelPick } from "../hooks";
 import type { JobView } from "../lib/types";
 import { Notice, errorText } from "./bits";
 import { useJobRun } from "./ArtifactCard";
@@ -32,7 +32,7 @@ export function CaptchaCard({ title, job, path, run: given, conversation }: { ti
   const viewer = useViewer();
   const found = useJobRun(given ? undefined : job);
   const run = given ?? found.data;
-  const jobView = useQuery({ queryKey: ["assistant", "job-view", job], queryFn: () => client.run<JobView>("job/get", { job }), staleTime: 10_000 });
+  const jobView = useQuery({ ...jobViewQuery(client, job), staleTime: 10_000 });
   const manifestQ = useQuery({
     queryKey: ["assistant", "captcha", job, path, run?.runId],
     enabled: !!run,

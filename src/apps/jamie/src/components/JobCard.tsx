@@ -14,7 +14,7 @@ import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
-import { useConceptPage, useStop } from "../hooks";
+import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobHold, JobView } from "../lib/types";
@@ -24,14 +24,15 @@ import { Deliverables } from "./Deliverables";
 import { ThreadPrs } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
+import { ConceptStrip } from "./ConceptStrip";
 import { SecretBox } from "./SecretBox";
+import type { RunConcept } from "../lib/types";
 import { useReadOnly, useViewer } from "../viewer";
 
 export function useJob(job: string, live: boolean) {
   const client = useStrutClient();
   return useQuery({
-    queryKey: ["assistant", "job-view", job],
-    queryFn: () => client.run<JobView>("job/get", { job }),
+    ...jobViewQuery(client, job),
     enabled: !!job,
     staleTime: 5_000,
     refetchInterval: live ? 10_000 : false,
@@ -49,6 +50,11 @@ interface JobCardProps {
   /** The workflow the run is, as the turn recorded it. */
   workflow?: string;
   conversation?: string;
+  /** New Concepts first touched by this job run. */
+  concepts?: readonly RunConcept[];
+  onSelectConcept?: (refId: string, name: string, peer?: string) => void;
+  /** Every Concept the conversation read, in the artifacts panel. */
+  onOpenConcepts?: () => void;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -59,7 +65,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
+function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConcept, onOpenConcepts }: JobCardProps) {
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
@@ -159,6 +165,9 @@ function JobRunCard({ job, runId, workflow, conversation }: JobCardProps) {
       {stopError && <p className="border-t px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300" data-testid="job-stop-error">{stopError}</p>}
       {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} {...(view.data?.holds ? { holds: view.data.holds } : {})} />}
       {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
+      {concepts && concepts.length > 0 && onSelectConcept && (
+        <ConceptStrip concepts={concepts} onSelect={onSelectConcept} {...(onOpenConcepts ? { onShowAll: onOpenConcepts } : {})} className="border-t px-3 py-1.5" />
+      )}
       {!open && ask && (
         <div className="border-t px-3 py-2">
           <Markdown text={askMarkdown(ask)} />

@@ -13,7 +13,7 @@ import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
-import { useModelPick } from "../hooks";
+import { jobViewQuery, useModelPick } from "../hooks";
 import type { ConversationPr, JobView } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { Notice, Pill, errorText } from "./bits";
@@ -90,10 +90,9 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
   const [described, setDescribed] = useState(false);
   const [fixSent, setFixSent] = useState(false);
   const jobView = useQuery({
-    queryKey: ["assistant", "job-view", job],
+    ...jobViewQuery(client, job ?? ""),
     enabled: !!job,
     staleTime: 10_000,
-    queryFn: () => client.run<JobView>("job/get", { job }),
   });
   const merge = useMutation({
     mutationFn: () => client.run("github/merge-pr", { repo: pr.repo, number: pr.number, ...(s?.headSha ? { sha: s.headSha } : {}) }),

@@ -220,6 +220,25 @@ export interface ConversationTurn {
   jobs: TurnJob[];
   /** What the turn's run took, once it settled. */
   details?: TurnDetails;
+  /** The Concepts its run read or was given, in the order it first did. */
+  concepts?: RunConcept[];
+}
+
+/** How a run touched a Concept, strongest first (strut's `ConceptUse`,
+ *  src/run-concepts.ts): edited, opened, listed its neighbours, was given
+ *  it, saw it in search results. */
+export type ConceptUse = "proposed" | "opened" | "neighbors" | "injected" | "searched";
+
+/** One Concept a run read or was given (strut's `RunConcept`): on a
+ *  conversation turn, and on each run of `job/get`. */
+export interface RunConcept {
+  ref_id: string;
+  name: string;
+  peer?: string;
+  /** Every way the run touched it, strongest first. */
+  uses: ConceptUse[];
+  /** When the run first read it; one it was only given, when it was given it. */
+  at: string;
 }
 
 /** strut's `TurnDetails`: shown under a turn when details are on. */
@@ -270,7 +289,7 @@ export interface JobView {
   workflow?: string;
   busy?: unknown;
   actors?: string[];
-  runs: Array<{ workflow: string; runId: string; status: string; at?: string; parentRunId?: string; durationMs?: number; error?: string }>;
+  runs: Array<{ workflow: string; runId: string; status: string; at?: string; parentRunId?: string; durationMs?: number; error?: string; concepts?: RunConcept[] }>;
   artifacts?: Array<ArtifactRef & { runId?: string }>;
   text?: string;
   claims?: LedgerClaim[] | null;
