@@ -575,7 +575,9 @@ instead of baked into env at deploy time.
 
 - **Store:** `SecretStore` interface (parallel to `RunStore`/`ChatStore`).
   Default `FileSecretStore` persists `<workspace>/secrets.json`, **encrypted at
-  rest** (AES-256-GCM, key derived from `STRUT_SECRET_KEY`). `MemorySecretStore`
+  rest** (AES-256-GCM, key derived from `STRUT_SECRET_KEY` with scrypt, once
+  per file salt per process: scrypt is synchronous and slow on purpose, and
+  deriving it on every read stalled the server, 2026-12-09). `MemorySecretStore`
   for tests / in-memory deployments. The default `secrets` capability reads the
   store first, then falls back to `process.env` (so existing env-provided keys
   keep working). Injectable via `createStrut({ secretStore })`.

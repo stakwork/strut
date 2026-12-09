@@ -677,6 +677,11 @@ export interface WorkspaceStore extends SubflowResolver {
   /** The workflow's metadata record (active version, versions, category,
    *  publisher), or null when the workflow doesn't exist. */
   getWorkflowMetadata(name: string): Promise<WorkflowMetadata | null>;
+  /** Every workflow's metadata record, by name: `getWorkflowMetadata` for
+   *  all of them in one read. A fold over every version stamp (what is
+   *  installed, src/packages/installed.ts) takes this, never one read per
+   *  workflow: on a graph each read is a round trip. */
+  listWorkflowMetadata(): Promise<Record<string, WorkflowMetadata>>;
   /** The publishes (these three and `publishStep`) refuse a NEW name under
    *  an installed package's prefix (`refuseUnderInstalledPackage`). */
   createWorkflow(
@@ -743,6 +748,9 @@ export interface WorkspaceStore extends SubflowResolver {
    *  description, `upstream`), publisher — or null when no version is on
    *  record. The twin of `getWorkflowMetadata`. */
   getStepMetadata(name: string): Promise<StepInfo | null>;
+  /** Every custom step's record (helpers included), by type:
+   *  `getStepMetadata` for all of them in one read. */
+  listStepMetadata(): Promise<Record<string, StepInfo>>;
   /** Content hash of every custom step's ACTIVE version, keyed by step
    *  type — the sibling of `getWorkflowHash`. A workflow version does not
    *  pin its steps (the registry loads whatever is active), so a launch
@@ -863,6 +871,15 @@ export class FileWorkspaceStore implements WorkspaceStore {
 
   async getWorkflowMetadata(name: string): Promise<WorkflowMetadata | null> {
     return this.readWorkflowMetadata(name);
+  }
+
+  async listWorkflowMetadata(): Promise<Record<string, WorkflowMetadata>> {
+    const out: Record<string, WorkflowMetadata> = {};
+    for (const name of await this.workflowNames()) {
+      const meta = await this.readWorkflowMetadata(name);
+      if (meta) out[name] = meta;
+    }
+    return out;
   }
 
   /** Load the active version of a workflow. */
@@ -1600,6 +1617,10 @@ export class FileWorkspaceStore implements WorkspaceStore {
   async getStepMetadata(name: string): Promise<StepInfo | null> {
     validateStepName(name);
     return (await this.readStepMetadata(this.customStepsDir()))?.steps[name] ?? null;
+  }
+
+  async listStepMetadata(): Promise<Record<string, StepInfo>> {
+    return { ...(await this.readStepMetadata(this.customStepsDir()))?.steps };
   }
 
   async getActiveStepHashes(): Promise<Record<string, string>> {

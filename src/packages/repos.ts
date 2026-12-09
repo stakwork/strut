@@ -561,14 +561,17 @@ export function createRepos(deps: ReposDeps): Repos {
       if (!inCommit.has(`${item.kind}:${item.name}`)) added.push(item);
       else if (!atCommit(version)) forked.push(item);
     };
-    for (const w of await workspace.listWorkflows()) {
-      if (!w.name.startsWith(prefix)) continue;
-      const meta = await workspace.getWorkflowMetadata(w.name);
-      sort({ kind: "workflow", name: w.name }, meta?.versions[meta.active]);
+    // One read each, never one per item (see listInstalledPackages).
+    const workflows = await workspace.listWorkflowMetadata();
+    for (const name of Object.keys(workflows).sort()) {
+      if (!name.startsWith(prefix)) continue;
+      const meta = workflows[name]!;
+      sort({ kind: "workflow", name }, meta.versions[meta.active]);
     }
+    const steps = await workspace.listStepMetadata();
     for (const type of Object.keys(await workspace.getActiveStepHashes())) {
       if (!type.startsWith(prefix)) continue;
-      const meta = await workspace.getStepMetadata(type);
+      const meta = steps[type];
       sort({ kind: "step", name: type }, meta?.versions[meta.active]);
     }
     for (const a of await workspace.listApps()) {
