@@ -44,7 +44,7 @@ import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
 import { renderConceptPage } from "./concept-seed.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
-import type { RunResult, RunTrial } from "./core.js";
+import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow } from "./graph/claims.js";
@@ -52,6 +52,7 @@ import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./
 import { jobRoot, readJobRecord } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { pathInside } from "./links.js";
+import { isAdminPage, sealedCaller } from "./sealed.js";
 import type { Proposal } from "./proposals.js";
 import type { RunStore } from "./store.js";
 
@@ -223,20 +224,17 @@ export interface TrialsCapability {
   /** A Concept's checks, their verdicts and its tests; null when there is no such Concept. */
   checks(concept: string, opts?: { includeSealed?: boolean }): Promise<ChecksView | null>;
   /** A claim on a Concept: the standard check judges it unless custom `checks` are passed.
-   *  `sealed: true` stores the Claim, Check(s), and Evidence in `SEALED_CLAIMS_NAMESPACE`
-   *  (refused for AI publishers). */
-  addCheck(input: {
-    concept: string;
-    text: string;
-    by?: string;
-    checks?: CheckSpecInput[];
-    sealed?: boolean;
-    publisher?: string;
-    callerWorkflow?: string;
-    budgetedJob?: boolean;
-  }): Promise<{ ok: true; id: string; existing?: true } | Fail>;
+   *  `sealed: true` stores the Claim, Check(s), and Evidence in `SEALED_CLAIMS_NAMESPACE`,
+   *  for a caller who may (`sealedCaller`). */
+  addCheck(
+    input: { concept: string; text: string; checks?: CheckSpecInput[]; sealed?: boolean },
+    /** Who asks, read off the run's context (never the input): a person's
+     *  admin page or a sealed harness may seal a claim; anyone else's is the
+     *  AI's (`sealedCaller`, src/sealed.ts). */
+    caller: StepContext,
+  ): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
-   *  node, linked; one taken away is unlinked from this claim alone. `budgetJob` lifts `CASES_MAX`. */
+   *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` whose budget is on file lifts `CASES_MAX`. */
   setCases(input: { claim: string; cases: Case[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
@@ -287,8 +285,10 @@ export interface TrialsDeps {
   hasWorkflow(name: string): Promise<boolean>;
   /** Optional validator for `TestCase.params` against a workflow's grants (`grantWidenedBy`). Returns refusal message or null. */
   validateParams?(workflow: string, params: Record<string, unknown>): Promise<string | null>;
-  /** Whether a workflow was authored by AI (`publisher === "ai"` or `source` is agent/builder). */
-  workflowIsAi?(name: string): Promise<boolean>;
+  /** The budget of a job (src/jobs.ts `budgetUsd`), read: what lifts
+   *  `CASES_MAX` and `TRIAL_N_MAX`. A job with none, or one that cannot be
+   *  read, is held to them. */
+  budget?(job: string): Promise<{ leftUsd: number } | undefined>;
   /** Run a workflow to its end, as a trial; `job`: as that job's turn;
    *  `budgetJob`: spending that job's budget; `params`: param overrides. */
   run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string; params?: Record<string, unknown> }): Promise<RunResult>;
@@ -760,8 +760,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return out;
   };
 
+  /** Is `job`'s budget on file (read, never assumed): what lifts the caps. */
+  const budgeted = async (job: string | undefined): Promise<boolean> => !!job && !!(await deps.budget?.(job).catch(() => undefined));
+
   const validCases = async (cases: Case[], budgetJob?: string): Promise<string | null> => {
-    if (!budgetJob && cases.length > CASES_MAX) return `a claim keeps at most ${CASES_MAX} cases`;
+    if (cases.length > CASES_MAX && !(await budgeted(budgetJob))) return `a claim keeps at most ${CASES_MAX} cases`;
     for (const c of cases) {
       if (!(await deps.hasWorkflow(c.workflow))) return `no workflow "${c.workflow}" here: a case is a workflow and one input to it`;
       if (c.params && Object.keys(c.params).length && deps.validateParams) {
@@ -772,8 +775,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return null;
   };
 
-  const nOf = (n: number, budgetJob?: string): number | null =>
-    Number.isInteger(n) && n >= 1 && (budgetJob || n <= TRIAL_N_MAX) ? n : null;
+  const nOf = async (n: number, budgetJob?: string): Promise<number | null> =>
+    Number.isInteger(n) && n >= 1 && (n <= TRIAL_N_MAX || (await budgeted(budgetJob))) ? n : null;
 
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
@@ -959,27 +962,26 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       };
     },
 
-    async addCheck({ concept, text, by, checks: customChecks, sealed, publisher, callerWorkflow, budgetedJob }) {
-      let effectivePublisher = publisher ?? (by || "person");
-      if (callerWorkflow && deps.workflowIsAi && (await deps.workflowIsAi(callerWorkflow))) {
-        if (!budgetedJob) {
-          return { error: "knowledge/add-check is an admin's: an AI-authored workflow may not add checks here" };
-        }
-        // Budgeted jobs running AI-authored workflows stay AI-published so
-        // `sealed: true` and sealed Check closures remain refused.
-        effectivePublisher = "ai";
+    async addCheck({ concept, text, checks: customChecks, sealed }, caller) {
+      // A person's page and a sealed harness speak as themselves; any other
+      // caller (a budgeted job's agent) as the AI, whose checks may reach no
+      // grader and whose claims are never sealed.
+      const own = sealedCaller(caller) || isAdminPage(caller);
+      if (sealed && !sealedCaller(caller)) {
+        return { error: "a sealed claim is written by a person (strut's admin page) or a sealed harness (a workflow `sealed: true`), never here" };
       }
+      const publisher = own ? caller.package || caller.actor || "person" : "ai";
       const sentence = text?.trim() ?? "";
       if (!sentence) return { error: "text is empty: a check is ONE sentence the Concept's readers should hold to" };
       // The sentence is written into the check's config, which is a template.
       if (!customChecks?.length && sentence.includes("{{")) return { error: "a check's text may not contain {{ — write the rule in plain words" };
       if (!(await pageOf(concept))) return { error: `no Concept named "${concept}"` };
-      const same = (await claimsOn(concept, { includeSealed: true })).find((c) => c.text.trim() === sentence && Boolean(c.sealed) === Boolean(sealed));
+      const same = (await claimsOn(concept, sealedCaller(caller) ? { includeSealed: true } : {})).find((c) => c.text.trim() === sentence && Boolean(c.sealed) === Boolean(sealed));
       if (same) return { ok: true, id: same.id, existing: true };
       const specChecks = customChecks?.length ? customChecks : [conceptCheckSpec(sentence)];
       const made = await claims.addClaim(
         { subjects: [{ kind: "concept", name: concept }], text: sentence, checks: specChecks, ...(sealed ? { sealed: true } : {}) },
-        { publisher: effectivePublisher, scoped: false, concepts: true },
+        { publisher, scoped: false, concepts: true },
       );
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
@@ -1001,8 +1003,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     },
 
     async trial({ claim, n, root, by, budgetJob }) {
-      const each = nOf(n, budgetJob);
-      if (!each) return { error: budgetJob ? "n is a whole number of at least 1: the samples of each case" : `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
+      const each = await nOf(n, budgetJob);
+      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (more on a job with a budget): the samples of each case` };
       const concept = await conceptOf(claim);
       if (!concept) return { error: `claim "${claim}" is not about a Concept` };
       const cases = await casesOf(claim);
@@ -1018,8 +1020,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     },
 
     async test(input) {
-      const each = nOf(input.n, input.budgetJob);
-      if (!each) return { error: input.budgetJob ? "n is a whole number of at least 1: the samples of each case" : `n is a whole number from 1 to ${TRIAL_N_MAX}: the samples of each case` };
+      const each = await nOf(input.n, input.budgetJob);
+      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (more on a job with a budget): the samples of each case` };
       if (!deps.branches) return { error: "a test needs the Concept branches (a graph): the other wording is read on one" };
 
       // Decide single-Concept vs multi-Concept path.

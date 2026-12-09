@@ -3208,13 +3208,7 @@ export async function createStrut<TServices = unknown>(
         if (!flow) return null;
         return grantWidenedBy(flow, params, registry);
       },
-      workflowIsAi: async (name) => {
-        const meta = await workspace.getWorkflowMetadata(name).catch(() => null);
-        if (!meta) return true;
-        if (meta.publisher === "ai") return true;
-        const active = meta.versions?.[meta.active];
-        return active?.source === "agent" || active?.source === "builder";
-      },
+      budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
       run: async (workflow, input, o) => {
         if (o.params && Object.keys(o.params).length) {
           const flow = await workspace.getWorkflow(workflow);

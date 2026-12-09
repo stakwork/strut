@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireAdminOrBudgetedJob, requireTrials } from "./_shared.js";
+import { requireAdminOrBudget, requireTrials } from "./_shared.js";
 
 /**
  * RUN a check (plans/claim-trials.md §3): each of its cases, `n` times, as
@@ -15,15 +15,15 @@ export default defineStep({
   description:
     "RUN a check on a Concept: each of its cases, `n` times, as fresh runs, each judged by the check and by every other check the same case tests. A run here is a trial: the jobs it would start, its proposals and its runs on other servers are held, so it leaves nothing behind; a case whose workflow is a job's runs as a job of its own (with what it holds, a pod), closed once it is judged. " +
     "Returns at once with { ok, batch: { id, total, done } }; the verdicts arrive as they are judged (knowledge/checks: `samples`, and `running` while any is left). Each sample spends as a run and its judge do. " +
-    "Only strut's own admin page or a budgeted job outside a trial may call it.",
+    "Only strut's own admin page, or a run whose job has a budget, may call it.",
   input: z.object({
     claim: z.string().describe("The check, by its claim id."),
-    n: z.number().int().min(1).default(4).describe("Samples of each case (capped at 20 for unbudgeted calls; lifted when budgetJob is set)."),
+    n: z.number().int().min(1).default(4).describe("Samples of each case (at most 20, more on a job with a budget)."),
     root: z.string().optional().describe("Optional target Concept root for routing-miss observation during the trial."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
-    requireAdminOrBudgetedJob(ctx, "knowledge/trial");
+    await requireAdminOrBudget(ctx, "knowledge/trial");
     const r = await requireTrials(ctx, "knowledge/trial").trial({
       claim: cfg.claim,
       n: cfg.n,

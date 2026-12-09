@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireAdminOrBudgetedJob, requireTrials } from "./_shared.js";
+import { requireAdminOrBudget, requireTrials } from "./_shared.js";
 
 const conceptChangeSchema = z.object({
   concept: z.string().min(1).describe("The Concept, by its exact name."),
@@ -23,7 +23,7 @@ export default defineStep({
     "TEST a change to one Concept or a Concept tree against its base: every check runs its cases `n` times on the changed version, and the base is topped up to as many, so the two are measured alike. " +
     "Pass `concept` + `docs` (single-Concept change), `changes` (multi-Concept edits, additions with `parent`, or removals with `docs: null`, with optional `root` and `from` chaining off an earlier test's changed side), or `test` (an existing test id, `n` more on both). " +
     "Nothing on main changes, and the test is kept with both sides and their verdicts. " +
-    "Returns at once with { ok, test, batch }; the verdicts arrive as they are judged (knowledge/checks: `tests`). Only strut's own admin page or a budgeted job outside a trial may call it.",
+    "Returns at once with { ok, test, batch }; the verdicts arrive as they are judged (knowledge/checks: `tests`). Only strut's own admin page, or a run whose job has a budget, may call it.",
   input: z.object({
     concept: z.string().optional().describe("Single-Concept form: the Concept by its exact name (with `docs`)."),
     docs: z.string().optional().describe("Single-Concept form: the Concept's whole text with the change made."),
@@ -31,11 +31,11 @@ export default defineStep({
     changes: z.array(conceptChangeSchema).min(1).optional().describe("Multi-Concept form: list of Concept edits, additions (with `parent`), or removals (`docs: null`)."),
     from: z.string().optional().describe("Prior test id whose changed side seeds both sides' base (chaining climbs)."),
     test: z.string().optional().describe("An existing test, by id: run it again."),
-    n: z.number().int().min(1).default(4).describe("Samples of each case, on each side (capped at 20 for unbudgeted calls; lifted when budgetJob is set)."),
+    n: z.number().int().min(1).default(4).describe("Samples of each case, on each side (at most 20, more on a job with a budget)."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
-    requireAdminOrBudgetedJob(ctx, "knowledge/test");
+    await requireAdminOrBudget(ctx, "knowledge/test");
     if (!cfg.test && !cfg.changes?.length && !(cfg.concept && cfg.docs !== undefined)) {
       throw new Error("knowledge/test: give concept and docs (single-Concept test), changes (multi-Concept test), or test (an existing one)");
     }

@@ -1,5 +1,6 @@
-import { isFirstParty, workflowOf, type StepContext } from "../../../core.js";
-import { pageCall } from "../../../run-step.js";
+import { workflowOf, type StepContext } from "../../../core.js";
+import type { JobBudget, JobsCapability } from "../../../jobs.js";
+import { isAdminPage, sealedCaller } from "../../../sealed.js";
 import type { TrialsCapability } from "../../../trials.js";
 import type { GraphBackend } from "../../../graph/backend.js";
 import type { Proposal } from "../../../proposals.js";
@@ -46,24 +47,14 @@ export function requireTrials(ctx: StepContext | undefined, step: string): Trial
   return services.trials;
 }
 
-export function isAdminPage(ctx: StepContext | undefined): boolean {
-  const app = ctx?.app;
-  return !!app && isFirstParty(app) && app.admin === true && pageCall(ctx!);
-}
-
-/** True when the caller is a budgeted job running outside a trial
- *  (`plans/experiments.md` Q1 ruling; Contract §2). */
-export function isBudgetedJob(ctx: StepContext | undefined): boolean {
-  return Boolean(ctx?.budgetJob) && !ctx?.trial;
-}
+export { isAdminPage, sealedCaller };
 
 /**
  * Refused unless the call is strut's own page's, shown to an ADMIN of this
  * server, made by the page itself (as `knowledge/cycles` and
- * `proposal/decide` ask): what runs a Concept's checks, tests a change to it
- * and puts a wording on it. Never a workflow, an agent's tool, a member's
- * page or a model-written one: a trial spends, and a Concept's words are an
- * agent's rules.
+ * `proposal/decide` ask): what puts a wording on a Concept. Never a
+ * workflow, an agent's tool, a member's page or a model-written one: a
+ * Concept's words are an agent's rules.
  */
 export function requireAdminPage(ctx: StepContext | undefined, step: string): void {
   if (!isAdminPage(ctx)) {
@@ -71,32 +62,27 @@ export function requireAdminPage(ctx: StepContext | undefined, step: string): vo
   }
 }
 
-/**
- * Refused unless the caller is strut's own admin page OR a budgeted job
- * outside a trial (`isAdminPage(ctx) || (Boolean(ctx?.budgetJob) && !ctx?.trial)`).
- * Always refused inside `ctx.trial` — a solver inside a trial may never invoke
- * trial/experiment management steps.
- */
-export function requireAdminOrBudgetedJob(ctx: StepContext | undefined, step: string): void {
-  if (ctx?.trial) {
-    throw new Error(`${step} is refused inside a trial`);
-  }
-  if (isAdminPage(ctx) || isBudgetedJob(ctx)) return;
-  throw new Error(`${step} is an admin's: only strut's own page shown to an admin, or a budgeted job outside a trial, may call it`);
+/** The budget of the job the run spends (src/jobs.ts `budgetUsd`), READ:
+ *  undefined for a run with no job, a job with no budget, or one whose
+ *  budget cannot be read. A job is budgeted only when this answers. */
+export async function budgetOf(ctx: StepContext | undefined): Promise<JobBudget | undefined> {
+  const id = ctx?.budgetJob;
+  const jobs = (ctx?.services as { jobs?: Pick<JobsCapability, "budget"> } | undefined)?.jobs;
+  if (!id || !jobs?.budget) return undefined;
+  return jobs.budget(id).catch(() => undefined);
 }
 
 /**
- * Refused unless the caller may read sealed Claims (`includeSealed: true`,
- * Contract §1): admin app screens (`strut/knowledge` shown to an admin) or
- * budgeted jobs outside a trial (`ctx.budgetJob && !ctx.trial`). Never inside
- * a trial — a solver may never read its own sealed rubric.
+ * What starts spending — cases, trials, tests, a sample's read — is an
+ * admin's page's, or a run's whose job has a budget that was read (never
+ * just a job: `ctx.budgetJob` names every job's run). Never a trial's own
+ * run. Separate from who reads sealed claims (`sealedCaller`).
  */
-export function requireIncludeSealed(ctx: StepContext | undefined, step: string): void {
-  if (ctx?.trial) {
-    throw new Error(`${step}: includeSealed is refused inside a trial — a solver may never read sealed claims`);
-  }
-  if (isAdminPage(ctx) || isBudgetedJob(ctx)) return;
-  throw new Error(`${step}: includeSealed is allowed only for an admin page or a budgeted job outside a trial`);
+export async function requireAdminOrBudget(ctx: StepContext | undefined, step: string): Promise<{ budgeted: boolean }> {
+  if (ctx?.trial) throw new Error(`${step} is refused inside a trial`);
+  if (isAdminPage(ctx)) return { budgeted: !!(await budgetOf(ctx)) };
+  if (await budgetOf(ctx)) return { budgeted: true };
+  throw new Error(`${step} is an admin's, or a budgeted job's: only strut's own page shown to an admin, or a run whose job has a budget (budgetUsd), may call it`);
 }
 
 /** Who a proposal a step makes is by: the run (or, applying an accepted

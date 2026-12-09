@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireIncludeSealed, requireTrials } from "./_shared.js";
+import { requireTrials, sealedCaller } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/checks",
@@ -13,12 +13,10 @@ export default defineStep({
     "A string when there is no Concept of that name.",
   input: z.object({
     concept: z.string().describe('The Concept\'s exact name, e.g. "Orchestrator".'),
-    includeSealed: z.boolean().optional().describe("Include sealed Claims (admin app screens or budgeted jobs outside a trial only)."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
-    if (cfg.includeSealed) requireIncludeSealed(ctx, "knowledge/checks");
     if (ctx?.trial) throw new Error("knowledge/checks is refused inside a trial");
-    return (await requireTrials(ctx, "knowledge/checks").checks(cfg.concept, cfg.includeSealed ? { includeSealed: true } : {})) ?? `no Concept named "${cfg.concept}": names are exact`;
+    return (await requireTrials(ctx, "knowledge/checks").checks(cfg.concept, sealedCaller(ctx) ? { includeSealed: true } : {})) ?? `no Concept named "${cfg.concept}": names are exact`;
   },
 });
