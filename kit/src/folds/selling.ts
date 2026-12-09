@@ -267,7 +267,7 @@ export function appBrings(needs: SellingAppNeeds): string[] {
 
 export const SIGN_IN_METHODS: ReadonlyArray<{ method: SignInMethod; label: string; note?: string }> = [
   { method: "sphinx", label: "The Sphinx app", note: "Same person on every app you share." },
-  { method: "key", label: "Automatically, in their browser", note: "Nothing to do; a new device is a new visitor." },
+  { method: "key", label: "Any browser, no invite needed", note: "Anyone can sign up from a browser. Invite links work either way." },
   { method: "lnurl", label: "Any Lightning wallet", note: "Scan a QR code (LNURL-auth)." },
   { method: "nostr", label: "A Nostr browser extension" },
   { method: "ticket", label: "Your own website", note: "For developers: another server vouches for its users." },
