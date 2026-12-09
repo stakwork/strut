@@ -5976,8 +5976,10 @@ export async function createStrut<TServices = unknown>(
     // cannot be burned.
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
     if (inviteCode) {
+      // A no-Peel invite's link is its person's key: this browser signs in as them, whichever browser it is.
       const claimed = await inviteService?.claimKey(inviteCode, actor!);
       if (!claimed?.ok) return refuse(claimed?.reason ?? "this invite link is no longer valid");
+      actor = claimed.person;
     }
     if (method === "lnurl") {
       const { k1, exp } = lnurlLogins.register(challenge, host);
@@ -5999,7 +6001,9 @@ export async function createStrut<TServices = unknown>(
   // page: its frame reaches only the app door, where `task/withdraw` still
   // takes an amount and nothing else (plans/human-steps.md §8.2). The
   // session says who; the signature says the holder of their key asked for
-  // this destination, so a stolen token moves no money. Then the task
+  // this destination, so a stolen token moves no money. A no-Peel invite's
+  // link is its person's key: a browser that signed in by it signs for them
+  // too, until the invite is revoked (`inviteService.holdsKey`). Then the task
   // service's own `withdraw`, as the step's: counted, checked, reserved, sent.
   const payoutHttp: HttpCapability = opts.payments?.http ?? strangerHttp({ timeoutMs: LIGHTNING_ADDRESS_TIMEOUT_MS });
   app.post(VISITOR_WITHDRAW_PATH, async (c) => {
@@ -6037,7 +6041,10 @@ export async function createStrut<TServices = unknown>(
     // holder's, whoever carries the session.
     const message = payoutMessage(challenge, invoice !== undefined ? { invoice } : { address: address!, msat: msat as number });
     const signer = await VERIFIERS["ecdsa-p256"]!(new TextEncoder().encode(message), key, sig);
-    if (!signer || signer !== actor) return refuse("the signature is not your sign-in key's over this challenge and destination");
+    // Their own key, or a browser that signed in by their no-Peel invite's link (src/payments/invites.ts).
+    if (!signer || (signer !== actor && !(await inviteService?.holdsKey(actor, signer)))) {
+      return refuse("the signature is not your sign-in key's over this challenge and destination");
+    }
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
     if (!workerTasks?.withdraw) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
     try {

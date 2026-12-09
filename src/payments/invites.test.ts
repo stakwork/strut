@@ -29,7 +29,7 @@ import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, JOIN_LANGS, JOIN_LANG_LABELS, JOIN_
 import { LightningError } from "./lightning.js";
 import { payoutMessage } from "./payouts.js";
 import { NO_INVITES, SphinxDaemonPayer, type Payer, type WalletInvite } from "./payer.js";
-import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes } from "./invites.js";
+import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX, INVITE_TOKEN_DAYS, InviteError, joinLink, memoryInviteNotes, SIGN_IN_KEYS_MAX } from "./invites.js";
 import { publicAppLinks } from "../public-routes.js";
 import { TASKS_APP } from "../apps/tasks-seed.js";
 
@@ -299,7 +299,7 @@ describe("createInvites (§5.8)", () => {
     assert.equal(listed.filter((i) => i.label === undefined).length, 1);
   });
 
-  it("a no-Peel invite: no wallet, no sats, several kinds of work, a note; binds to the first browser's key until revoked, and never expires", async () => {
+  it("a no-Peel invite: no wallet, no sats, several kinds of work, a note; its link signs every browser in as one person until revoked, and never expires", async () => {
     const named: Array<[string, string]> = [];
     const notesOf = memoryInviteNotes();
     const invites = createInvites({ ...deps(), payer: async () => null, notes: notesOf, setName: async (actor, name) => void named.push([actor, name]) });
@@ -341,31 +341,47 @@ describe("createInvites (§5.8)", () => {
     assert.equal(input.get("type"), null, "several kinds of work: Tasks opens none of them");
     // Resolving the short link is not a use (chat previews follow links): claiming with a browser key is.
     assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "unused");
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.takenBy, undefined, "no person before a browser signs in");
     const browser1 = `p256:02${"11".repeat(32)}`;
     const browser2 = `p256:02${"22".repeat(32)}`;
-    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true });
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
     assert.deepEqual(named, [[browser1, "Ana"]]);
     const active = (await invites.list({ base: BASE })).invites[0]!;
     assert.equal(active.status, "active");
+    assert.equal(active.takenBy, browser1, "the person it signs in");
     assert.ok(Date.parse(active.firstUsedAt!) > 0);
     // Same browser key can sign in again and keeps firstUsedAt.
-    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true });
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
     assert.equal((await invites.list({ base: BASE })).invites[0]!.firstUsedAt, active.firstUsedAt, "the first use is kept");
-    // A second browser's key is refused.
-    const second = await invites.claimKey(short, browser2);
-    assert.equal(second.ok, false);
-    assert.match((second as { reason: string }).reason, /another browser/);
-    // No expiry: a year on, it still resolves and re-authenticates the bound browser.
+    // The link is the person's key: a second browser signs in as the same person, and its key signs for them.
+    assert.equal(await invites.holdsKey(browser1, browser2), false);
+    assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
+    assert.deepEqual(named.at(-1), [browser1, "Ana"], "the person is named, never the second key");
+    assert.equal(await invites.holdsKey(browser1, browser2), true);
+    assert.equal(await invites.holdsKey(browser2, browser1), false, "the second key is no person of its own");
+    assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, [browser2]);
+    assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
+    assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, [browser2], "a key is kept once");
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.firstUsedAt, active.firstUsedAt);
+    // At most SIGN_IN_KEYS_MAX other keys: the newest.
+    const many = Array.from({ length: SIGN_IN_KEYS_MAX + 1 }, (_, i) => `p256:03${i.toString(16).padStart(64, "0")}`);
+    for (const k of many) await invites.claimKey(short, k);
+    assert.deepEqual((await notesOf.all())[made.code]!.signIn!.keys, many.slice(1));
+    assert.equal(await invites.holdsKey(browser1, browser2), false, "the oldest key dropped: it signs in again to sign for them");
+    assert.deepEqual(await invites.claimKey(short, browser2), { ok: true, person: browser1 });
+    // No expiry: a year on, it still resolves and signs the person in.
     const note = (await notesOf.all())[made.code]!;
     await notesOf.set(made.code, { ...note, createdAt: new Date(Date.now() - 400 * 86_400_000).toISOString() });
     assert.equal((await invites.resolveShort(short, BASE)).status, "signIn");
-    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true });
-    // Revoked: the link, key claim, and grant (`live`) all stop.
+    assert.deepEqual(await invites.claimKey(short, browser1), { ok: true, person: browser1 });
+    // Revoked: the link, key claim, other browsers' keys and grant (`live`) all stop.
     assert.equal(await invites.linkLive(made.code), true);
     assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "revoked" });
     assert.equal(await invites.linkLive(made.code), false);
     assert.deepEqual(await invites.resolveShort(short, BASE), { status: "expired" });
     assert.equal((await invites.claimKey(short, browser1)).ok, false);
+    assert.equal((await invites.claimKey(short, browser2)).ok, false);
+    assert.equal(await invites.holdsKey(browser1, browser2), false);
     const revoked = (await invites.list({ base: BASE })).invites[0]!;
     assert.equal(revoked.status, "revoked");
     assert.ok(Date.parse(revoked.revokedAt!) > 0);
@@ -577,7 +593,7 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: "court-work" }) })).status, 400);
   });
 
-  it("a no-Peel invite through the staff steps: browser-key sign-in binds the first browser, grants every task type, sets its name, passes withdrawal auth, refuses a second browser, and stops on revoke", async () => {
+  it("a no-Peel invite through the staff steps: every browser signs in by the link as one person, named and granted every task type; each signs that person's withdrawals; revoking stops it", async () => {
     const ctx = staffCtx();
     const worker = strut.tasks.worker;
     const hex = (b: ArrayBuffer) => Buffer.from(b).toString("hex");
@@ -623,40 +639,42 @@ describe("worker invites on a server (§5.8)", () => {
     const me = await worker.me(s1.actor, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: new URLSearchParams(to.searchParams.get("input")!).get("invite")! });
     assert.deepEqual(me.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
 
-    // Browser 2 with a different P-256 key is refused on the same invite.
+    // The link is Ana's key: browser 2, with a key of its own, signs in as Ana too.
     const browser2 = await makeBrowserKey();
     const s2Res = await signInBrowser(browser2, short);
-    assert.equal(s2Res.status, 401);
-    assert.match(((await s2Res.json()) as { error: string }).error, /another browser/);
+    assert.equal(s2Res.status, 200, await s2Res.clone().text());
+    const s2 = (await s2Res.json()) as { actor: string; token: string };
+    assert.equal(s2.actor, s1.actor, "one person on every browser: the same balance and tasks");
 
     // Browser 1 can sign in again with the same key (e.g. after session expires).
     const s1Again = await signInBrowser(browser1, short);
     assert.equal(s1Again.status, 200);
     assert.equal(((await s1Again.json()) as { actor: string }).actor, s1.actor);
 
-    // Withdrawal/payout auth: payouts.view recognizes browser1's p256 key (`to: "lightning"`),
-    // and POST /visitors/withdraw accepts browser1's signed destination (passes auth + browserKeyOf,
-    // reaching the balance/invoice check) while refusing browser2's signature with 401.
+    // Withdrawal/payout auth: payouts.view recognizes Ana's p256 key (`to: "lightning"`), and
+    // POST /visitors/withdraw takes a destination signed by browser 1's key or browser 2's
+    // (passing auth + browserKeyOf, reaching the balance check), and refuses a key that never
+    // signed in by the link with 401.
     assert.equal((await req("/tasks/payouts/settings", { method: "PUT", headers: keyed, body: JSON.stringify({ on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, inviteSats: 250 }) })).status, 200);
     const mePayout = await worker.me(s1.actor, {});
     assert.equal(mePayout.payout?.on, true);
     assert.equal(mePayout.payout?.to, "lightning");
-    const wcWrong = await getChallenge();
-    const wrongWithdraw = await req("/visitors/withdraw", {
-      method: "POST",
-      headers: { ...json, authorization: `Bearer ${s1.token}` },
-      body: JSON.stringify({ challenge: wcWrong, key: browser2.pub, sig: await browser2.sign(payoutMessage(wcWrong, { address: "ana@wallet.example", msat: 1_000_000 })), address: "ana@wallet.example", msat: 1_000_000 }),
-    });
-    assert.equal(wrongWithdraw.status, 401);
-    const wcOk = await getChallenge();
-    const okWithdraw = await req("/visitors/withdraw", {
-      method: "POST",
-      headers: { ...json, authorization: `Bearer ${s1.token}` },
-      body: JSON.stringify({ challenge: wcOk, key: browser1.pub, sig: await browser1.sign(payoutMessage(wcOk, { address: "ana@wallet.example", msat: 1_000_000 })), address: "ana@wallet.example", msat: 1_000_000 }),
-    });
-    // Passed 401 and `no_address`; reaches over_balance (0 earned sats in this test).
-    assert.equal(okWithdraw.status, 409);
-    assert.equal(((await okWithdraw.json()) as { code: string }).code, "over_balance");
+    const withdraw = async (token: string, bk: { pub: string; sign: (m: string) => Promise<string> }) => {
+      const wc = await getChallenge();
+      return req("/visitors/withdraw", {
+        method: "POST",
+        headers: { ...json, authorization: `Bearer ${token}` },
+        body: JSON.stringify({ challenge: wc, key: bk.pub, sig: await bk.sign(payoutMessage(wc, { address: "ana@wallet.example", msat: 1_000_000 })), address: "ana@wallet.example", msat: 1_000_000 }),
+      });
+    };
+    const stranger = await makeBrowserKey();
+    assert.equal((await withdraw(s1.token, stranger)).status, 401);
+    for (const [token, bk] of [[s1.token, browser1], [s2.token, browser2]] as const) {
+      const ok = await withdraw(token, bk);
+      // Passed 401 and `no_address`; reaches over_balance (0 earned sats in this test).
+      assert.equal(ok.status, 409);
+      assert.equal(((await ok.json()) as { code: string }).code, "over_balance");
+    }
 
     type Listed = Record<string, unknown> & { code: string };
     const listed = async () => ((await invitesStep.run({}, ctx as never)) as { invites: Listed[] }).invites.find((i) => i.code === made.code)!;
@@ -664,6 +682,7 @@ describe("worker invites on a server (§5.8)", () => {
     assert.deepEqual([active.status, active.name, active.app, active.note, active.types, active.shortLink], ["active", "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], made.shortLink]);
     assert.ok(Date.parse(active.firstUsedAt as string) > 0);
     assert.equal(active.revokedAt, undefined);
+    assert.equal(active.takenBy, s1.actor, "the worker it signs in, for their page");
     assert.match(active.qrSvg as string, /^<svg /);
 
     // Revoking stops /public/i/<short> and future key sign-ins by inviteCode.
@@ -674,6 +693,10 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal(revoked.firstUsedAt, active.firstUsedAt);
     assert.equal((await req(`/public/i/${short}`)).status, 404);
     assert.equal((await signInBrowser(browser1, short)).status, 401);
+    assert.equal((await signInBrowser(browser2, short)).status, 401);
+    // Revoked, the other browsers' keys sign no withdrawal; Ana's own key still does.
+    assert.equal((await withdraw(s2.token, browser2)).status, 401);
+    assert.equal((await withdraw(s1.token, browser1)).status, 409);
   });
 
   it("POST /tasks/online refuses where there is no Tasks to put online", async () => {

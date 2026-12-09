@@ -37,14 +37,18 @@
  * The page signs in automatically with this browser's own P-256 key
  * (`POST /visitors/session { method: "key", inviteCode }`, web/src/api.ts)
  * and keeps the code in localStorage so it signs in again once its 30-day
- * session ends. The first browser to sign in binds its `p256:…` key to the
- * invite (`claimKey`, `firstUsedAt`), gets the invited name and task type
- * grants, and can withdraw pay directly with that key (`POST /visitors/withdraw`).
- * A second browser with a different key is refused. The invite has no expiry
- * and lasts until staff revoke it (`cancel`): revoking stops the link and
- * further sign-ins by it; a session already started lasts its 30 days. Its
- * status is `unused` until a browser first claims it, then `active`, then
- * `revoked` (`revokedAt`).
+ * session ends. THE LINK IS THE PERSON'S KEY (Evan, 2026-12-09): every
+ * browser that opens it signs in as the same person, with the same balance
+ * and tasks. The first browser's `p256:…` key becomes the person (`claimKey`,
+ * `firstUsedAt`), who gets the invited name and task type grants. A browser
+ * after it signs in as that person too, and its key is kept on the invite
+ * (`signIn.keys`), so it signs the person's withdrawals as the first one does
+ * (`holdsKey`, `POST /visitors/withdraw`): a new phone, another browser, or
+ * one whose storage was cleared loses nothing. The invite has no expiry and
+ * lasts until staff revoke it (`cancel`): revoking stops the link, further
+ * sign-ins by it and the other browsers' withdrawals; a session already
+ * started lasts its 30 days. Its status is `unused` until a browser first
+ * signs in by it, then `active`, then `revoked` (`revokedAt`).
  *
  * Never on a services bag: only the staff's `/tasks/invites` routes hold it.
  */
@@ -98,8 +102,8 @@ export interface InviteNote {
   short?: string;
   /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
   lang?: JoinLang;
-  /** A no-Peel invite's: the app its link opens, the person's `name`, and the `p256:…` browser key bound on first sign-in (`actor`). */
-  signIn?: { app: string; actor?: string; name: string };
+  /** A no-Peel invite's: the app its link opens, the person's `name`, the person (`actor`: the `p256:…` key of the first browser to sign in by it), and the keys of the browsers that signed in by it after (`keys`, newest last, at most SIGN_IN_KEYS_MAX). */
+  signIn?: { app: string; actor?: string; name: string; keys?: string[] };
   /** When a no-Peel invite was made (the daemon keeps a Sphinx invite's). */
   createdAt?: string;
   /** A no-Peel invite's free note from staff (at most NOTE_MAX characters). */
@@ -112,6 +116,9 @@ export interface InviteNote {
 
 /** A no-Peel invite's `note`: at most this many characters. */
 export const NOTE_MAX = 200;
+
+/** A no-Peel invite keeps at most this many other browsers' keys: the newest. */
+export const SIGN_IN_KEYS_MAX = 20;
 
 /** A no-Peel invite's status: `unused` until a browser first signs in by it, then `active`, `revoked` once staff revoke it. */
 export type SignInInviteStatus = "unused" | "active" | "revoked";
@@ -232,7 +239,8 @@ export interface InviteView {
   lang?: JoinLang;
   /** The worker who redeemed it, when `status` is `used` because Tasks
    *  granted work by it (an existing Peel account never makes the daemon
-   *  say `used`). */
+   *  say `used`). A no-Peel invite's: the person it signs in, once a browser
+   *  has (so a worker's page can show their link again). */
   takenBy?: string;
   /** A no-Peel invite: `false`, with the person it signs in (`name`), the app it opens, staff's `note`, when a browser first signed in by it and when it was revoked. It never expires (no `expiresAt`). */
   peel?: false;
@@ -288,8 +296,10 @@ export interface Invites {
   cancel(code: string): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
   /** A `link_` code's: false once staff revoked it (a grant link made before notes: true). */
   linkLive(code: string): Promise<boolean>;
-  /** Claim or re-authenticate a no-Peel invite by its `short` code with a browser's verified `p256:…` `actor`. Binds the first browser's key (setting `firstUsedAt` and the person's name); refuses if revoked or already claimed by a different key. */
-  claimKey(short: string, actor: string): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** A browser signs in by no-Peel invite `short` with its verified `p256:…` `key`: the `person` it signs in as. The first browser's key becomes the person (setting `firstUsedAt`); a later browser's is kept on the invite (`signIn.keys`). Names the person. Refused once revoked. */
+  claimKey(short: string, key: string): Promise<{ ok: true; person: string } | { ok: false; reason: string }>;
+  /** Whether `key` signed in by a live no-Peel invite whose person is `person`, so it signs that person's withdrawals. */
+  holdsKey(person: string, key: string): Promise<boolean>;
   /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
   resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
@@ -369,6 +379,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       ...(note.note ? { note: note.note } : {}),
       ...(note.firstUsedAt ? { firstUsedAt: note.firstUsedAt } : {}),
       ...(note.revokedAt ? { revokedAt: note.revokedAt } : {}),
+      ...(note.signIn.actor ? { takenBy: note.signIn.actor } : {}),
     };
   };
   const tasksOnline = async () => (await deps.publicApps()).includes(TASKS_APP);
@@ -532,25 +543,29 @@ export function createInvites(deps: InvitesDeps): Invites {
       return !(await notes.all())[code]?.revokedAt;
     },
 
-    async claimKey(short, actor) {
+    async claimKey(short, key) {
       if (!SHORT_CODE.test(short)) return { ok: false, reason: "this invite link is not valid" };
       const noted = await notes.all();
       const code = Object.keys(noted).find((k) => noted[k]?.short === short);
       const note = code ? noted[code] : undefined;
       if (!code || !note?.signIn) return { ok: false, reason: "this invite link is not valid" };
       if (note.revokedAt) return { ok: false, reason: "this invite link has been revoked" };
-      if (note.signIn.actor && note.signIn.actor !== actor) {
-        return { ok: false, reason: "this invite link was already claimed by another browser" };
-      }
-      if (!note.signIn.actor || !note.firstUsedAt) {
+      const person = note.signIn.actor ?? key;
+      const keys = note.signIn.keys ?? [];
+      const another = key !== person && !keys.includes(key);
+      if (!note.signIn.actor || !note.firstUsedAt || another) {
         await notes.set(code, {
           ...note,
-          signIn: { ...note.signIn, actor },
+          signIn: { ...note.signIn, actor: person, ...(another ? { keys: [...keys, key].slice(-SIGN_IN_KEYS_MAX) } : {}) },
           firstUsedAt: note.firstUsedAt ?? new Date().toISOString(),
         });
       }
-      await deps.setName?.(actor, note.signIn.name).catch(() => undefined);
-      return { ok: true };
+      await deps.setName?.(person, note.signIn.name).catch(() => undefined);
+      return { ok: true, person };
+    },
+
+    async holdsKey(person, key) {
+      return Object.values(await notes.all()).some((n) => n.signIn?.actor === person && !n.revokedAt && !!n.signIn.keys?.includes(key));
     },
   };
 }
