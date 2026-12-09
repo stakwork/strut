@@ -3578,6 +3578,9 @@ export async function createStrut<TServices = unknown>(
       // the token, which a page framed by another site keeps and sends as a
       // bearer (ruled 4).
       if (redeemed.session.role === "visitor") {
+        // A no-Peel invite's person (its actor is the invite's code): its first use, for the Workers list.
+        const invited = redeemed.session.actor;
+        if (invited?.startsWith(GRANT_LINK_PREFIX)) await inviteService?.used(invited).catch(() => undefined);
         c.header("set-cookie", visitorSessionCookie(redeemed.token, redeemed.session.exp, isSecureRequest(c)));
         return c.json({ ...redeemed.session, token: redeemed.token });
       }

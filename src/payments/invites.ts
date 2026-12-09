@@ -37,8 +37,11 @@
  * and redirects to the app's single-app link with the ticket, the invite's
  * token and `invite_code=<short>`, which the page keeps to sign in again
  * once its session ends. The link is the credential: whoever holds it is
- * signed in. Cancelling it stops the link; a session it already started
- * lasts its 30 days.
+ * signed in, for as long as the invite stands — it has no expiry, it lasts
+ * until staff revoke it (`cancel`). Revoking stops the link; a session it
+ * already started lasts its 30 days. Its status is `unused` until a browser
+ * first trades its ticket (`used`, `firstUsedAt`), then `active`, then
+ * `revoked` (`revokedAt`).
  *
  * Never on a services bag: only the staff's `/tasks/invites` routes hold it.
  */
@@ -96,9 +99,19 @@ export interface InviteNote {
   signIn?: { app: string; actor: string; name: string };
   /** When a no-Peel invite was made (the daemon keeps a Sphinx invite's). */
   createdAt?: string;
-  /** A no-Peel invite staff cancelled: its link stops working. */
-  cancelled?: boolean;
+  /** A no-Peel invite's free note from staff (at most NOTE_MAX characters). */
+  note?: string;
+  /** When a browser first signed in by a no-Peel invite. */
+  firstUsedAt?: string;
+  /** When staff revoked a no-Peel invite: its link stops working. */
+  revokedAt?: string;
 }
+
+/** A no-Peel invite's `note`: at most this many characters. */
+export const NOTE_MAX = 200;
+
+/** A no-Peel invite's status: `unused` until a browser first signs in by it, then `active`, `revoked` once staff revoke it. */
+export type SignInInviteStatus = "unused" | "active" | "revoked";
 
 /** The task types an invite note names: `undefined` when there is no note
  *  (legacy invite before notes: all invite-only types of the app), `[]` when
@@ -197,7 +210,8 @@ export interface InviteView {
    *  and Tasks is in the public view. */
   link?: string;
   sats: number;
-  status: InviteStatus;
+  /** The daemon's for a Sphinx invite; a no-Peel invite's `unused`, `active` or `revoked`. */
+  status: InviteStatus | SignInInviteStatus;
   createdAt?: string;
   /** The single kind of work it opens when there is one; kept for backwards compatibility. */
   type?: string;
@@ -217,10 +231,13 @@ export interface InviteView {
    *  granted work by it (an existing Peel account never makes the daemon
    *  say `used`). */
   takenBy?: string;
-  /** A no-Peel invite: `false`, with the person it signs in (`name`) and the app it opens. */
+  /** A no-Peel invite: `false`, with the person it signs in (`name`), the app it opens, staff's `note`, when a browser first signed in by it and when it was revoked. It never expires (no `expiresAt`). */
   peel?: false;
   name?: string;
   app?: string;
+  note?: string;
+  firstUsedAt?: string;
+  revokedAt?: string;
 }
 
 export interface InvitesList {
@@ -261,12 +278,15 @@ export type ShortInviteResolution =
 export interface Invites {
   /** A new invite, its link opening Tasks on `type` (when a single type) and granting all invite-only types in `types`/`type`. */
   /** `peel: false`: a no-Peel invite, signing in `name` on `app` (Tasks when left out), with no Sphinx invite and no sats. */
-  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string; peel?: boolean; name?: string; app?: string }): Promise<InviteView>;
+  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string; peel?: boolean; name?: string; app?: string; note?: string }): Promise<InviteView>;
   /** Every invite the daemon keeps, newest first. */
   list(o: { base: string }): Promise<InvitesList>;
-  cancel(code: string): Promise<{ code: string; status: InviteStatus }>;
-  /** A `link_` code's: false once staff cancelled it (a grant link made before notes: true). */
+  /** Cancel a Sphinx invite at the daemon, or revoke a no-Peel invite (`revoked`). */
+  cancel(code: string): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
+  /** A `link_` code's: false once staff revoked it (a grant link made before notes: true). */
   linkLive(code: string): Promise<boolean>;
+  /** A browser signed in by no-Peel invite `code` (its actor): kept as its `firstUsedAt` the first time. */
+  used(code: string): Promise<void>;
   /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
   resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
@@ -328,23 +348,24 @@ export function createInvites(deps: InvitesDeps): Invites {
   /** A no-Peel invite as staff see it: its short link is the one to send. */
   const signInView = (code: string, note: InviteNote & { signIn: NonNullable<InviteNote["signIn"]> }, base: string): InviteView => {
     const types = noteTypes(note);
-    const made = Date.parse(note.createdAt ?? "");
     const shortLink = `${base.replace(/\/+$/, "")}/public/i/${note.short}`;
     return {
       code,
       link: shortLink,
       shortLink,
       sats: 0,
-      status: note.cancelled ? "cancelled" : "ready",
+      status: note.revokedAt ? "revoked" : note.firstUsedAt ? "active" : "unused",
       ...(note.createdAt ? { createdAt: note.createdAt } : {}),
       ...(types && types.length === 1 ? { type: types[0] } : {}),
       ...(types && types.length > 0 ? { types } : {}),
-      ...(Number.isFinite(made) ? { expiresAt: new Date(made + INVITE_TOKEN_DAYS * 86_400_000).toISOString() } : {}),
       ...(note.by ? { by: note.by } : {}),
       ...(note.label ? { label: note.label } : {}),
       peel: false,
       name: note.signIn.name,
       app: note.signIn.app,
+      ...(note.note ? { note: note.note } : {}),
+      ...(note.firstUsedAt ? { firstUsedAt: note.firstUsedAt } : {}),
+      ...(note.revokedAt ? { revokedAt: note.revokedAt } : {}),
     };
   };
   const tasksOnline = async () => (await deps.publicApps()).includes(TASKS_APP);
@@ -364,7 +385,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       }
       const apps = await deps.publicApps();
       const noPeel = o.peel === false;
-      if (!noPeel && o.app !== undefined) throw new InviteError("bad_request", "app is a no-Peel invite's (peel: false): a Sphinx invite opens Tasks");
+      if (!noPeel && (o.app !== undefined || o.note !== undefined)) throw new InviteError("bad_request", "app and note are a no-Peel invite's (peel: false): a Sphinx invite opens Tasks");
       const opens = noPeel ? (o.app ?? TASKS_APP) : TASKS_APP;
       if (!apps.includes(opens)) {
         throw new InviteError("no_worker_app", `${opens === TASKS_APP ? `the Tasks page (${TASKS_APP})` : opens} is not in the public view: put it online first, so the link has somewhere to open`);
@@ -392,6 +413,8 @@ export function createInvites(deps: InvitesDeps): Invites {
       if (noPeel) {
         const name = typeof o.name === "string" ? o.name.trim() : "";
         if (!name || name.length > 80 || /[\r\n]/.test(name)) throw new InviteError("bad_request", "a no-Peel invite names the person it signs in: name, one line of at most 80 characters");
+        const text = typeof o.note === "string" ? o.note.trim() : "";
+        if (o.note !== undefined && (typeof o.note !== "string" || text.length > NOTE_MAX)) throw new InviteError("bad_request", `note is a text of at most ${NOTE_MAX} characters`);
         const code = `${GRANT_LINK_PREFIX}${randomBytes(9).toString("hex")}`;
         const note = {
           ...(requestedTypes.length === 1 ? { type: requestedTypes[0] } : {}),
@@ -400,6 +423,7 @@ export function createInvites(deps: InvitesDeps): Invites {
           ...(o.label ? { label: o.label } : {}),
           short: randomBytes(8).toString("base64url"),
           signIn: { app: opens, actor: code, name },
+          ...(text ? { note: text } : {}),
           createdAt: new Date().toISOString(),
         };
         await notes.set(code, note);
@@ -471,15 +495,14 @@ export function createInvites(deps: InvitesDeps): Invites {
       if (!code) return { status: "expired" };
       const signIn = noted[code]?.signIn;
       if (signIn) {
-        // A no-Peel invite: a fresh ticket each time, while it is not cancelled or past its days and its app is online.
+        // A no-Peel invite: a fresh ticket (and token) each time, until it is revoked, while its app is online.
         const note = noted[code]!;
-        const made = Date.parse(note.createdAt ?? "");
-        if (note.cancelled || !(made + INVITE_TOKEN_DAYS * 86_400_000 > Date.now())) return { status: "expired" };
+        if (note.revokedAt) return { status: "expired" };
         if (!(await deps.publicApps()).includes(signIn.app)) return { status: "expired" };
         const minted = signInTicket(signIn.actor, "visitor");
         if (!minted) return { status: "expired" };
         const types = noteTypes(note);
-        const url = invitedAppUrl(base, code, { app: signIn.app, createdAt: note.createdAt, type: types?.length === 1 ? types[0] : undefined, types });
+        const url = invitedAppUrl(base, code, { app: signIn.app, type: types?.length === 1 ? types[0] : undefined, types });
         return { status: "signIn", link: `${url}&ticket=${encodeURIComponent(minted.ticket)}&${INVITE_CODE_PARAM}=${short}` };
       }
       const { invites } = await this.list({ base });
@@ -498,15 +521,20 @@ export function createInvites(deps: InvitesDeps): Invites {
       if (code.startsWith(GRANT_LINK_PREFIX)) {
         const note = (await notes.all())[code];
         if (!note?.signIn) throw new InviteError("unknown_invite", `no invite ${code}`);
-        await notes.set(code, { ...note, cancelled: true });
-        return { code, status: "cancelled" };
+        if (!note.revokedAt) await notes.set(code, { ...note, revokedAt: new Date().toISOString() });
+        return { code, status: "revoked" };
       }
       const payer = await payerOf();
       return payer.cancelInvite({ code }).catch(fromWallet);
     },
 
     async linkLive(code) {
-      return !(await notes.all())[code]?.cancelled;
+      return !(await notes.all())[code]?.revokedAt;
+    },
+
+    async used(code) {
+      const note = (await notes.all())[code];
+      if (note?.signIn && !note.firstUsedAt) await notes.set(code, { ...note, firstUsedAt: new Date().toISOString() });
     },
   };
 }

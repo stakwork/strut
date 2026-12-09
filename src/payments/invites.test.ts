@@ -298,19 +298,26 @@ describe("createInvites (§5.8)", () => {
     assert.equal(listed.filter((i) => i.label === undefined).length, 1);
   });
 
-  it("a no-Peel invite: no wallet, no sats; its short link signs its person in on its app with the token, until cancelled", async () => {
+  it("a no-Peel invite: no wallet, no sats, several kinds of work, a note; its short link signs its person in on its app with the token until revoked, and never expires", async () => {
     const named: Array<[string, string]> = [];
-    const invites = createInvites({ ...deps(), payer: async () => null, notes: memoryInviteNotes(), setName: async (actor, name) => void named.push([actor, name]) });
+    const notesOf = memoryInviteNotes();
+    const invites = createInvites({ ...deps(), payer: async () => null, notes: notesOf, setName: async (actor, name) => void named.push([actor, name]) });
     await assert.rejects(invites.create({ base: BASE, peel: false }), refused("bad_request", 400));
     await assert.rejects(invites.create({ base: BASE, app: "court", name: "Ana" }), refused("bad_request", 400));
     await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", app: "drafts" }), refused("no_worker_app", 409));
-    const made = await invites.create({ base: BASE, peel: false, name: " Ana ", app: "court", types: ["court-work"], by: "secp:abc" });
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", note: "x".repeat(201) }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, note: "a Sphinx invite takes none" }), refused("bad_request", 400));
+    const made = await invites.create({ base: BASE, peel: false, name: " Ana ", app: "court", types: ["court-work", "pets"], by: "secp:abc", note: " Night shift " });
+    assert.deepEqual(made.types, ["court-work", "pets"]);
+    assert.equal(made.type, undefined);
+    assert.equal(made.note, "Night shift");
+    assert.equal(made.expiresAt, undefined);
     assert.ok(made.code.startsWith(GRANT_LINK_PREFIX), made.code);
     assert.equal(made.peel, false);
     assert.equal(made.name, "Ana");
     assert.equal(made.app, "court");
     assert.equal(made.sats, 0);
-    assert.equal(made.status, "ready");
+    assert.equal(made.status, "unused");
     assert.match(made.shortLink!, /^https:\/\/s\.example\/public\/i\/[A-Za-z0-9_-]{11}$/);
     assert.equal(made.link, made.shortLink);
     assert.deepEqual(named, [[made.code, "Ana"]]);
@@ -327,18 +334,35 @@ describe("createInvites (§5.8)", () => {
     assert.equal(url.searchParams.get("solo"), "1");
     assert.equal(url.searchParams.get("public"), "1");
     assert.equal(url.searchParams.get("invite_code"), short);
-    assert.deepEqual(inviteOf(new URLSearchParams(url.searchParams.get("input")!).get("invite")!), { code: made.code, app: "court", types: ["court-work"] });
+    const input = new URLSearchParams(url.searchParams.get("input")!);
+    assert.deepEqual(inviteOf(input.get("invite")!), { code: made.code, app: "court", types: ["court-work", "pets"] });
+    assert.equal(input.get("type"), null, "several kinds of work: Tasks opens none of them");
     const session = redeemSignInTicket(url.searchParams.get("ticket")!)!.session;
     assert.equal(session.actor, made.code);
     assert.equal(session.role, "visitor");
     // A second visit gets a ticket of its own.
     assert.notEqual(new URL(((await invites.resolveShort(short, BASE)) as { link: string }).link).searchParams.get("ticket"), url.searchParams.get("ticket"));
-    // Cancelled: the link stops, and so does its grant (`live`).
+    // Minting a ticket is not a use (a chat app's preview follows links): a browser trading it is.
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "unused");
+    await invites.used(made.code);
+    const active = (await invites.list({ base: BASE })).invites[0]!;
+    assert.equal(active.status, "active");
+    assert.ok(Date.parse(active.firstUsedAt!) > 0);
+    await invites.used(made.code);
+    assert.equal((await invites.list({ base: BASE })).invites[0]!.firstUsedAt, active.firstUsedAt, "the first use is kept");
+    // No expiry: a year on, it still signs in.
+    const note = (await notesOf.all())[made.code]!;
+    await notesOf.set(made.code, { ...note, createdAt: new Date(Date.now() - 400 * 86_400_000).toISOString() });
+    assert.equal((await invites.resolveShort(short, BASE)).status, "signIn");
+    // Revoked: the link stops, and so does its grant (`live`).
     assert.equal(await invites.linkLive(made.code), true);
-    assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "cancelled" });
+    assert.deepEqual(await invites.cancel(made.code), { code: made.code, status: "revoked" });
     assert.equal(await invites.linkLive(made.code), false);
     assert.deepEqual(await invites.resolveShort(short, BASE), { status: "expired" });
-    assert.equal((await invites.list({ base: BASE })).invites[0]!.status, "cancelled");
+    const revoked = (await invites.list({ base: BASE })).invites[0]!;
+    assert.equal(revoked.status, "revoked");
+    assert.ok(Date.parse(revoked.revokedAt!) > 0);
+    assert.equal(revoked.firstUsedAt, active.firstUsedAt);
     await assert.rejects(invites.cancel(`${GRANT_LINK_PREFIX}nope`), refused("unknown_invite", 404));
     // A grant link made before notes stays live.
     assert.equal(await invites.linkLive(`${GRANT_LINK_PREFIX}old`), true);
@@ -544,6 +568,42 @@ describe("worker invites on a server (§5.8)", () => {
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ type: "court-work", types: ["court-other"] }) })).status, 400);
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: [""] }) })).status, 400);
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ types: "court-work" }) })).status, 400);
+  });
+
+  it("a no-Peel invite through the staff steps: several kinds of work and a note; a browser that trades its link's ticket is its person, active, with every kind; listed with its QR; revoked, it stops", async () => {
+    const ctx = staffCtx();
+    const worker = strut.tasks.worker;
+    await assert.rejects(inviteStep.run({ peel: false, name: "Ana", note: "x".repeat(201) }, ctx as never));
+    assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ peel: false, name: "Ana", note: "x".repeat(201) }) })).status, 400);
+    const made = (await inviteStep.run({ peel: false, name: "Ana", types: ["court-work", "court-other"], note: "Night shift" }, ctx as never)) as Record<string, unknown> & { code: string; shortLink: string };
+    assert.deepEqual([made.status, made.peel, made.name, made.app, made.note, made.types, made.sats], ["unused", false, "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], 0]);
+    assert.equal(made.expiresAt, undefined);
+    assert.match(made.qrSvg as string, /^<svg /);
+
+    // The short link: a 302 to Tasks with a ticket; the browser trades it and is the invite's person.
+    const res = await req(`/public/i/${made.shortLink.split("/").pop()}`);
+    assert.equal(res.status, 302);
+    const to = new URL(res.headers.get("location")!, "http://strut.test");
+    const traded = await req("/auth/session", { method: "POST", headers: { ...json, "x-strut-ui": "1" }, body: JSON.stringify({ ticket: to.searchParams.get("ticket") }) });
+    assert.equal(traded.status, 200);
+    assert.deepEqual(((await traded.json()) as { actor: string; role: string }).actor, made.code);
+    const me = await worker.me(made.code, { apps: [TASKS_APP, "court"], inviteApp: TASKS_APP, invite: new URLSearchParams(to.searchParams.get("input")!).get("invite")! });
+    assert.deepEqual(me.types.filter((t) => t.app === "court").map((t) => t.name).sort(), ["court-other", "court-work"]);
+
+    type Listed = Record<string, unknown> & { code: string };
+    const listed = async () => ((await invitesStep.run({}, ctx as never)) as { invites: Listed[] }).invites.find((i) => i.code === made.code)!;
+    const active = await listed();
+    assert.deepEqual([active.status, active.name, active.app, active.note, active.types, active.shortLink], ["active", "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], made.shortLink]);
+    assert.ok(Date.parse(active.firstUsedAt as string) > 0);
+    assert.equal(active.revokedAt, undefined);
+    assert.match(active.qrSvg as string, /^<svg /);
+
+    assert.deepEqual(await cancelInviteStep.run({ code: made.code }, ctx as never), { code: made.code, status: "revoked" });
+    const revoked = await listed();
+    assert.equal(revoked.status, "revoked");
+    assert.ok(Date.parse(revoked.revokedAt as string) > 0);
+    assert.equal(revoked.firstUsedAt, active.firstUsedAt);
+    assert.equal((await req(`/public/i/${made.shortLink.split("/").pop()}`)).status, 404);
   });
 
   it("POST /tasks/online refuses where there is no Tasks to put online", async () => {
