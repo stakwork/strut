@@ -160,12 +160,12 @@ export function ArtifactViewer(props: {
 
 /** An image of a served file: by its tokened URL here, from its bytes for a
  *  peer's (`useFileBlob`). */
-function FileImg(props: { path: string; token: string; alt: string; class?: string; loading?: "lazy" }) {
+function FileImg(props: { path: string; token: string; alt: string; class?: string; loading?: "lazy"; onLoad?: () => void }) {
   const peer = isPeerPath(props.path);
   const blob = useFileBlob(peer ? props.path : null);
   const src = peer ? blob.url : artifactUrl(props.path, props.token);
   if (!src) return <span class="artifact-status">{blob.error || "Loading…"}</span>;
-  return <img class={props.class} src={src} alt={props.alt} {...(props.loading ? { loading: props.loading } : {})} />;
+  return <img class={props.class} src={src} alt={props.alt} {...(props.loading ? { loading: props.loading } : {})} {...(props.onLoad ? { onLoad: props.onLoad } : {})} />;
 }
 
 /** One level of a directory: folders first, then files. A row the viewer
@@ -223,6 +223,25 @@ function WalkthroughView(props: { text: string; manifest: string; token: string 
   const [at, setAt] = useState<number | null>(() => (recording ? null : 0));
   const [playing, setPlaying] = useState(false);
   const i = Math.max(0, Math.min(at ?? count - 1, count - 1));
+  const [loaded, setLoaded] = useState<ReadonlySet<string>>(() => new Set());
+  const lastLoaded = useRef<number | null>(null);
+  const currentPath = w?.frames[i]?.path;
+  if (currentPath && loaded.has(currentPath)) lastLoaded.current = i;
+  // Keep the previously loaded frame visible while a newly arrived frame downloads.
+  const shown =
+    currentPath && loaded.has(currentPath)
+      ? i
+      : lastLoaded.current !== null && lastLoaded.current < count
+        ? lastLoaded.current
+        : i;
+  const markLoaded = (path: string) => {
+    setLoaded((prev) => {
+      if (prev.has(path)) return prev;
+      const next = new Set(prev);
+      next.add(path);
+      return next;
+    });
+  };
   const root = useRef<HTMLDivElement>(null);
 
   // The arrows are the player's while it has focus, which it takes on opening.
@@ -282,13 +301,14 @@ function WalkthroughView(props: { text: string; manifest: string; token: string 
         <>
           <div class="walkthrough-stage">
             {w.frames.map((f, n) => (
-              <div key={f.path} class={`walkthrough-cell${n === i ? "" : " is-hidden"}`} aria-hidden={n !== i || undefined}>
+              <div key={f.path} class={`walkthrough-cell${n === shown ? "" : " is-hidden"}`} aria-hidden={n !== shown || undefined}>
                 <FileImg
                   class={`walkthrough-frame${f.failed ? " is-failed" : ""}`}
                   path={f.path}
                   token={props.token}
                   alt={f.caption}
-                  {...(n !== i ? { loading: "lazy" as const } : {})}
+                  onLoad={() => markLoaded(f.path)}
+                  {...(n !== i && n !== shown ? { loading: "lazy" as const } : {})}
                 />
               </div>
             ))}
