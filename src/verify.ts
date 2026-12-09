@@ -551,12 +551,14 @@ export interface VerifierDeps extends ClaimsReaderDeps {
   isLive?: (workflow: string, runId: string) => boolean;
 }
 
+/** An `always` check fires at most once this often (seconds) on one version of a subject (`alwaysFired`). */
+const DEFAULT_ALWAYS_EVERY_S = 60;
 const DEFAULT_BUDGET_USD = 10;
 const DEFAULT_BUDGET_USD_PER_DAY = 100;
 const AI_STAMP = "ai";
 const PAID_STEP_TYPES = ["agent", "llm", "image"];
 
-const money = (raw: string | undefined, fallback: number) => {
+const nonNegative = (raw: string | undefined, fallback: number) => {
   const n = raw === undefined || raw === "" ? NaN : Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 };
@@ -700,6 +702,25 @@ export function createVerifier(deps: VerifierDeps) {
     if (branch) pass.result.branch = branch;
   };
   type Pass = ReturnType<typeof newPass>;
+
+  /** When each `always` check last fired on a version of a subject, in this
+   *  process: it fires at most once per `STRUT_VERIFY_ALWAYS_EVERY_S` there.
+   *  A step an app page polls is verified on every read, and each firing runs
+   *  the check and writes an Evidence ABOUT that one version node; on peel
+   *  (2026-12-09) a call canvas read its transcript every 6 s per viewer, and
+   *  those writes and evidence walks took Neo4j, and every route with it.
+   *  Decided before the check's evidence is read, so a held-back pass reads none. */
+  const alwaysFired = new Map<string, number>();
+  const alwaysEveryMs = () => nonNegative(env()["STRUT_VERIFY_ALWAYS_EVERY_S"], DEFAULT_ALWAYS_EVERY_S) * 1000;
+  /** The key an `always` check is held back by, or none: another policy, an
+   *  explicit verify, a trial, or the knob at 0 fires as before. */
+  const alwaysKey = (pass: Pass, o: ObservedSubject, check: CheckRow, explicit: boolean, every: number): string | null =>
+    every > 0 && (check.policy ?? "always") === "always" && !explicit && !pass.trial ? [check.id, subjectKey(o.subject), o.version ?? "", pass.result.branch ?? ""].join("\0") : null;
+  const markFired = (key: string, every: number) => {
+    const now = Date.now();
+    if (alwaysFired.size >= 10_000) for (const [k, at] of alwaysFired) if (now - at >= every) alwaysFired.delete(k);
+    alwaysFired.set(key, now);
+  };
 
   /** Where the run's artifacts are — a step check's `cwd` of choice. */
   async function artifactsDirOf(pass: Pass): Promise<{ artifactsDir?: string }> {
@@ -884,8 +905,8 @@ export function createVerifier(deps: VerifierDeps) {
     }
     const paidInClosure = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
     if (paidInClosure) {
-      const perRun = money(env()["STRUT_VERIFY_BUDGET_USD"], DEFAULT_BUDGET_USD);
-      const perDay = money(env()["STRUT_VERIFY_BUDGET_USD_PER_DAY"], DEFAULT_BUDGET_USD_PER_DAY);
+      const perRun = nonNegative(env()["STRUT_VERIFY_BUDGET_USD"], DEFAULT_BUDGET_USD);
+      const perDay = nonNegative(env()["STRUT_VERIFY_BUDGET_USD_PER_DAY"], DEFAULT_BUDGET_USD_PER_DAY);
       if (pass.result.costUsd >= perRun) return { skipped: "budget", reason: `this run's verify budget ($${perRun}) is spent` };
       if ((await spentToday(pass, subject)) >= perDay) return { skipped: "budget", reason: `today's verify budget for this subject ($${perDay}) is spent` };
     }
@@ -981,6 +1002,9 @@ export function createVerifier(deps: VerifierDeps) {
     const id = evidenceId(check.id, pass.runId, path);
     const existing = await reader.evidenceStatus(claim.id, o.subject, id);
     if (existing !== null) return existing === "planned" ? { planned: id } : { ran: true };
+    const every = alwaysEveryMs();
+    const held = alwaysKey(pass, o, check, explicit, every);
+    if (held && Date.now() - (alwaysFired.get(held) ?? -Infinity) < every) return { skipped: "policy" };
     // What this check measured on this side: the policy reads its newest, a slot retires its open ones.
     const seen = (await evidenceOf(pass, claim.id, o.subject)).filter((e) => e.check_id === check.id);
 
@@ -1006,6 +1030,7 @@ export function createVerifier(deps: VerifierDeps) {
       now: Date.now(),
     });
     if (!fires) return { skipped: "policy" };
+    if (held) markFired(held, every);
     if (isExternalCheck(check)) {
       const slot = await openSlot(pass, o, claim, check, id, seen);
       wrote(pass, claim.id, o.subject);

@@ -1,9 +1,9 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
-import { takeTicket } from "./ticket";
+import { takeParam, takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
-import { setVisitorSession } from "./visitor-signin";
+import { setVisitorSession, signInWithKey, visitorSession } from "./visitor-signin";
 
 // Mount-path-agnostic API base. Derived at runtime from the app's own
 // script URL so the UI works whether strut is served at the root (`/`) or
@@ -420,8 +420,40 @@ function takeTicketFromUrl(): string | null {
 }
 
 const hostTicket = takeTicketFromUrl();
-/** The host's sign-in, started as this module loads. */
-export const ticketSignIn: Promise<TicketSignIn> = hostTicket === null ? Promise.resolve("none") : tradeTicket(hostTicket);
+
+// A NO-PEEL invite's short link (src/payments/invites.ts) lands on a public
+// app with `invite_code=<its short code>`. This browser keeps the code for
+// that app and signs in automatically with its own P-256 key
+// (`POST /visitors/session { method: "key", inviteCode }`): the first browser
+// binds its key to the invite (receiving the invited name, task type grants,
+// and direct payout withdrawal), and signs in again from the stored code
+// whenever its 30-day session ends.
+const INVITE_CODE_KEY = "strut.inviteCode:";
+async function signInByInvite(): Promise<TicketSignIn> {
+  let app: string | null = null;
+  try {
+    const params = new URLSearchParams(location.search);
+    app = params.get("app");
+    if (!app || params.get("public") !== "1") return "none";
+    const taken = takeParam(location.href, "invite_code");
+    if (taken) {
+      localStorage.setItem(INVITE_CODE_KEY + app, taken.value);
+      history.replaceState(history.state, "", taken.url);
+    }
+    const code = taken?.value ?? localStorage.getItem(INVITE_CODE_KEY + app);
+    if (!code || (!taken && visitorSession())) return "none";
+    await signInWithKey(undefined, code);
+    return "signed-in";
+  } catch {
+    try {
+      if (app) localStorage.removeItem(INVITE_CODE_KEY + app);
+    } catch {}
+    return "none";
+  }
+}
+
+/** The host's sign-in (or a no-Peel invite's browser-key sign-in), started as this module loads. */
+export const ticketSignIn: Promise<TicketSignIn> = hostTicket !== null ? tradeTicket(hostTicket) : signInByInvite();
 
 /** A served box's page that is not `?shell=1` (./page `pickPage`): its app
  *  as a visitor's whatever the session, so there is none to ask about. */

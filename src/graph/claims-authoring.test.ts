@@ -137,17 +137,16 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     await ws.publishWorkflowByContent("candidate-1", "name: candidate-1\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n", "candidate", undefined, AI_PUBLISHER);
   });
 
-  it("door one: the `claims` arg adds, is idempotent by exact text, never retires, and warns on zero", async () => {
+  it("door one: the `claims` arg adds, is idempotent by exact text, never retires; zero claims is an answer, not a warning", async () => {
     const none = await claims.applyClaimsArg(STEP, undefined, chat);
-    assert.deepEqual([none.count, none.added, none.existing], [0, 0, 0]);
-    assert.match(none.warning!, /NO claims/);
+    assert.deepEqual(none, { count: 0, added: 0, existing: 0 });
 
     const contract = [
       { text: "computes start/end inside the video's duration", checks: [EXEC, { description: "scrub to the cut and look — code cannot see framing" }] },
       { text: "fails loudly on a private video", checks: [{ type: "exec", config: { cmd: "test", args: ["-n", "{{ input.error.message }}"] }, name: "error surfaced" }] },
     ];
     const first = await claims.applyClaimsArg(STEP, contract, chat);
-    assert.deepEqual([first.count, first.added, first.existing, first.warning], [2, 2, 0, undefined]);
+    assert.deepEqual(first, { count: 2, added: 2, existing: 0 });
     const again = await claims.applyClaimsArg(STEP, contract, chat);
     assert.deepEqual([again.count, again.added, again.existing], [2, 0, 2], "a republish with the same arg is a no-op");
     const grown = await claims.applyClaimsArg(STEP, [contract[0]!, { text: "fetches only the requested caption languages", checks: [EXEC] }], chat);
@@ -590,9 +589,8 @@ for (const tb of testBackends()) describe(`claims authoring on ${tb.name}`, { sk
     assert.deepEqual([created.ok, created.claims?.count, created.claims?.added], [true, 1, 1]);
     const edited = (await authoring.editStep("cand/step", STEP_SRC("cand/step", "two"), "d", contract)) as { claims?: { count: number; added: number; existing: number } };
     assert.deepEqual(edited.claims, { count: 1, added: 0, existing: 1 });
-    const bare = (await authoring.publishWorkflow("candidate-2", "name: candidate-2\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n")) as { claims?: { count: number; warning?: string } };
-    assert.equal(bare.claims?.count, 0);
-    assert.match(bare.claims!.warning!, /NO claims/);
+    const bare = (await authoring.publishWorkflow("candidate-2", "name: candidate-2\nsteps:\n  - id: a\n    type: log\n    config: { message: hi }\n")) as { claims?: { count: number } };
+    assert.deepEqual(bare.claims, { count: 0, added: 0, existing: 0 });
 
     const deps = { workspace: ws, registry, store: new MemoryRunStore(), getRegistry, claims };
     const tools = buildTools(deps) as Record<string, { inputSchema: z.ZodObject; execute: (a: unknown) => Promise<Record<string, unknown>> }>;

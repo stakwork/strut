@@ -2207,8 +2207,9 @@ export async function createStrut<TServices = unknown>(
         return inv && { ...inv, app: renamedApp(inv.app) };
       },
       live: async (code) => {
-        // A grant link's code is strut's own: its signed token is the proof.
-        if (code.startsWith(GRANT_LINK_PREFIX)) return true;
+        // A grant link's code is strut's own: its signed token is the proof,
+        // until staff cancel it (a no-Peel invite's).
+        if (code.startsWith(GRANT_LINK_PREFIX)) return (await inviteService?.linkLive(code)) ?? true;
         const payer = await payments.payer();
         if (!payer?.invites) return false;
         const inv = (await payer.invites()).find((i) => i.code === code);
@@ -5929,9 +5930,13 @@ export async function createStrut<TServices = unknown>(
       if ("pending" in got) return c.json({ pending: true, exp: got.exp }, 202);
       return signVisitorIn(c, got.actor, undefined, body["name"]);
     }
+    const inviteCode = typeof body["inviteCode"] === "string" && body["inviteCode"] ? body["inviteCode"] : undefined;
+    if (inviteCode !== undefined && method !== "key") {
+      return c.json({ error: "inviteCode is only accepted with method: key" }, 400);
+    }
     if (!claims) return refuse("this challenge has expired or is not this server's — ask GET /visitors/challenge for another");
     if (claims.host !== host) return refuse(`this challenge was for ${claims.host}`);
-    if (!offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
+    if (!(method === "key" && inviteCode) && !offeredMethods(signInOf(await publicSurface.get()), claims.visitorKey).includes(method)) {
       return refuse(`"${method}" is not a sign-in this server offers${claims.visitorKey === "domain" && METHOD_INFO[method].rootOnly ? " where its app asks for a key per domain" : ""}`);
     }
     let actor: string | null = null;
@@ -5970,6 +5975,10 @@ export async function createStrut<TServices = unknown>(
     // Spent once its signature holds, so a challenge someone only saw
     // cannot be burned.
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
+    if (inviteCode) {
+      const claimed = await inviteService?.claimKey(inviteCode, actor!);
+      if (!claimed?.ok) return refuse(claimed?.reason ?? "this invite link is no longer valid");
+    }
     if (method === "lnurl") {
       const { k1, exp } = lnurlLogins.register(challenge, host);
       return c.json({ pending: true, k1, exp, ...lnurlLogin(publicUrlOf(c), k1) }, 202);
@@ -8679,6 +8688,7 @@ export async function createStrut<TServices = unknown>(
       publicApps: async () => (await publicSurface.get()).apps.map((a) => a.name),
       typeApp: async (name) => (await (hostTasks ?? tasks.capability).types()).find((t) => t.name === name)?.app,
       takenBy: async (code) => (await tasks.grantedBy(`invite:${code}`))[0],
+      setName: (actor, name) => people.setName(actor, name, "host").then(() => undefined),
       ...(store instanceof MemoryRunStore ? {} : { notes: fileInviteNotes(join(dataDir, "tasks", "invites.json")) }),
     })),
     // Tasks online (§5.8): the one app a Workers page puts in the public view

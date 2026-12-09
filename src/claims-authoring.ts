@@ -530,15 +530,15 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * Door one, part 2 — after the publish. The arg only ever ADDS: a claim
    * whose text exactly matches an ACTIVE claim already about the subject
    * is skipped (a republish with the same arg is a no-op); it never edits,
-   * retires or detaches. `count` is the subject's active claims afterwards
-   * — zero carries a warning the author has to answer.
+   * retires or detaches. `count` is the subject's active claims afterwards;
+   * zero is a fine answer (a step that only reads or reshapes data needs none).
    */
   async function applyClaimsArg(
     subject: SubjectInput,
     claims: readonly ClaimSpecInput[] | undefined,
     actor: ClaimActor,
     ctx?: NormalizeCtx,
-  ): Promise<{ count: number; added: number; existing: number; warning?: string; error?: string }> {
+  ): Promise<{ count: number; added: number; existing: number; error?: string }> {
     const ref = toSubjectRef(subject);
     let added = 0;
     let existing = 0;
@@ -562,9 +562,6 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       added,
       existing,
       ...(error ? { error: `published, but writing claims failed: ${error}` } : {}),
-      ...(count === 0 && !error
-        ? { warning: `This ${subject.kind} has NO claims. State how it should behave — pass \`claims\` when publishing, or call add_claim — before you run it; a ${subject.kind} with no contract cannot be verified.` }
-        : {}),
     };
   }
 
