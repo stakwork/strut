@@ -582,6 +582,17 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * retires or detaches. `count` is the subject's active claims afterwards;
    * zero is a fine answer (a step that only reads or reshapes data needs none).
    */
+  /** A claims block may seal a claim only in a sealed workflow of this
+   *  server's own (`sealed: true`, which the meta surface never reads): any
+   *  other file — an ordinary workflow's YAML, a package's — is read by the
+   *  AI, so the text it holds is no secret. */
+  async function requireSealedHome(ref: SubjectRef): Promise<void> {
+    const refused = new ClaimsError("REFUSED", "a sealed claim (an eval's) is written only in a sealed workflow's own `claims:` block (`sealed: true`), from strut's admin page, or by a sealed workflow's run — any other file is read by the AI");
+    if (ref.kind !== "workflow") throw refused;
+    const [flow, meta] = await Promise.all([deps.workspace.getWorkflow(ref.name).catch(() => null), deps.workspace.getWorkflowMetadata(ref.name).catch(() => null)]);
+    if (flow?.sealed !== true || meta?.versions?.[meta.active]?.upstream) throw refused;
+  }
+
   async function applyClaimsArg(
     subject: SubjectInput,
     claims: readonly ClaimSpecInput[] | undefined,
@@ -594,6 +605,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     let error: string | undefined;
     const includeSealed = canTouchSealed(actor);
     try {
+      if (claims?.some((c) => c.sealed)) await requireSealedHome(ref);
       const have = new Set((await reader.claimsFor(ref, { includeSealed })).map((c) => c.claim_text));
       for (const c of await normalizeClaims(claims ?? [], actor, ctx, onOf([ref]))) {
         if (have.has(c.text)) {
@@ -662,10 +674,15 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         ...(retired ? { retired } : {}),
         ...(checks.added || checks.edited || checks.retired ? { checks: { ...checks } } : {}),
       });
+      // A package's files are public: an eval's sealed claim is never shipped
+      // in one (a sealed workflow writes it at run time), so none is written,
+      // and none is matched or retired here.
+      const shipped = claims.filter((c) => !c.sealed);
+      const unsealed = claims.length - shipped.length;
       try {
-        if (claims.length) ctx ??= await normalizeCtx();
+        if (shipped.length) ctx ??= await normalizeCtx();
         const have = await reader.claimsFor(ref);
-        const want = await normalizeClaims(claims, actor, ctx);
+        const want = await normalizeClaims(shipped, actor, ctx);
         for (const c of want) {
           const same = have.filter((h) => h.claim_text === c.text);
           if (!same.length) {
@@ -716,7 +733,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           await writer.retireClaim(h.id);
           retired++;
         }
-        out.push(outcome());
+        out.push(unsealed ? { ...outcome(), error: `${unsealed} sealed claim(s) not written: a package's files are public, so a sealed (eval) claim is written at run time by a sealed workflow` } : outcome());
       } catch (e) {
         out.push({ ...outcome(), error: fail(e).error });
       }
@@ -764,17 +781,19 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     for (const id of claimIds) requireConceptDoor(await subjectsOfClaim(id, includeSealed), actor);
   }
 
-  /** Ensure `actor` can see `id` (AI / scoped actors never see sealed claims),
-   *  returning the ClaimRow so Concept-door checks can run before ownership checks. */
-  async function requireVisibleClaim(id: string, actor: ClaimActor) {
-    const includeSealed = canTouchSealed(actor);
-    const claim = await reader.getClaim(id, { includeSealed });
+  /** For an actor who may not touch sealed claims (the AI, the meta
+   *  surface): the claim, read as that actor sees it — a sealed one is not
+   *  found. A person reads nothing here (null): they see every claim, and
+   *  the writer finds a missing one. */
+  async function requireVisibleClaim(id: string, actor: ClaimActor): Promise<ClaimRow | null> {
+    if (canTouchSealed(actor)) return null;
+    const claim = await reader.getClaim(id);
     if (!claim) throw new ClaimsError("NOT_FOUND", `claim "${id}" not found`);
     return claim;
   }
 
-  function requireOwnedClaim(claim: { id: string; speaker_name?: string }, actor: ClaimActor, verb: string): void {
-    if (actor.scoped && claim.speaker_name !== actor.publisher) {
+  function requireOwnedClaim(claim: { id: string; speaker_name?: string } | null, actor: ClaimActor, verb: string): void {
+    if (claim && actor.scoped && claim.speaker_name !== actor.publisher) {
       throw new ClaimsError("REFUSED", `claim "${claim.id}" was written by "${claim.speaker_name ?? "someone else"}" — the meta surface only ${verb} claims it wrote. Add your own claim instead.`);
     }
   }
@@ -961,8 +980,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       try {
         const ref = toSubjectRef(subject);
         requireConceptDoor([ref], actor);
-        const claim = await reader.getClaim(id, { includeSealed: canTouchSealed(actor) });
-        if (!claim) throw new ClaimsError("NOT_FOUND", `claim "${id}" not found`);
+        await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
         await requireOwnedSubjects([ref], actor, "attaches claims to");
         await ensureSubjectNodes([ref]);
@@ -986,8 +1004,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     async addCheck(claimId: string, spec: CheckSpecInput, actor: ClaimActor): Promise<ClaimsResult<{ id: string }>> {
       try {
         const includeSealed = canTouchSealed(actor);
-        const claim = await reader.getClaim(claimId, { includeSealed });
-        if (!claim) throw new ClaimsError("NOT_FOUND", `claim "${claimId}" not found`);
+        await requireVisibleClaim(claimId, actor);
         const subjects = await subjectsOfClaim(claimId, includeSealed);
         requireConceptDoor(subjects, actor);
         const on = onOf(subjects);

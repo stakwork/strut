@@ -97,10 +97,14 @@ export const claimSpecSchema = z.object({
     .string()
     .describe("ONE plain sentence about how the subject should BEHAVE — not its mechanism, and never its output schema restated. Describes the desired end state of a process. (e.g. 'The clip's audio contains the requested quote', 'Fetches only the requested caption languages', 'The file was downloaded from youtube', 'This is a valid birthday for this person')."),
   checks: z.array(checkSpecSchema).min(1).describe("At least one check. If code cannot check it, one external check saying what to look at and why."),
-  sealed: z
-    .boolean()
-    .optional()
-    .describe("Store the claim, its checks, and its evidence in the reserved sealed namespace — hidden from ordinary graph/* reads and from AI solvers. Refused for AI publishers."),
+});
+
+/** A claim as a person's door (POST /claims) and a workflow's own `claims:`
+ *  block take it: `sealed` too — an eval's claim, which no AI caller reads
+ *  or writes (src/sealed.ts `sealedCaller`), so never in the meta surface's
+ *  tools. A block may seal one only in a sealed workflow of this server's. */
+export const sealableClaimSpecSchema = claimSpecSchema.extend({
+  sealed: z.boolean().optional().describe("An eval's claim: its text, checks and evidence hidden from every caller but an admin and a sealed workflow."),
 });
 
 export const claimsArgSchema = z
@@ -110,8 +114,10 @@ export const claimsArgSchema = z
     "The contract: claims about how this should behave, each with its checks. Author them IN THE SAME CALL as the code, before the first run. This arg only ever ADDS — a claim whose text exactly matches an active one is skipped, so republishing with the same list is a no-op; reword with edit_claim, remove with retire_claim. A workflow may instead carry the same list as a top-level `claims:` block in its YAML (the contract then travels with the file: seeded, exported, versioned); the two are merged by text.",
   );
 
-/** The `claims:` block of a workflow YAML — the publish arg's shape, in the file. */
-export type ClaimsBlock = NonNullable<z.infer<typeof claimsArgSchema>>;
+/** The `claims:` block of a workflow YAML — the publish arg's shape, in
+ *  the file, where a sealed workflow may seal one (`sealableClaimSpecSchema`). */
+export const claimsBlockSchema = z.array(sealableClaimSpecSchema).optional();
+export type ClaimsBlock = NonNullable<z.infer<typeof claimsBlockSchema>>;
 
 /** One CASE of a claim on a Concept (src/trials.ts, plans/claim-trials.md
  *  §3): a workflow, one input to it, and optional `params` overrides. A trial

@@ -97,17 +97,18 @@ export default defineStep({
   },
 });
 
-/** A Concept was opened: both its single-Concept version and its whole-tree
- *  version (`graph/concept-version.ts`), reported with the node so the run's
- *  log says which version(s) it read — what claims about the Concept are
- *  checked against (`verify.ts`). Read past the caller's list (hashes only,
- *  and the caller was just allowed the node). Best effort: no version, no
- *  observation. */
-async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }): Promise<{ version?: string; treeVersion?: string }> {
+/** A Concept was opened: its version (`graph/concept-version.ts`),
+ *  reported with the node so the run's log says which one it read — what
+ *  claims about the Concept are checked against (`verify.ts`). In a trial's
+ *  run its whole-tree version too, which a tree's test compares by; anyone
+ *  else's read pays nothing for it (a verify reads it then, if it needs it).
+ *  Read past the caller's list (hashes only, and the caller was just allowed
+ *  the node). Best effort: no version, no observation. */
+async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
   if (raw.node_type !== "Concept") return {};
   try {
     const g = { query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect };
-    const [version, treeVersion] = await Promise.all([readConceptVersion(g, raw.ref_id), readConceptTreeVersion(g, raw.ref_id)]);
+    const [version, treeVersion] = await Promise.all([readConceptVersion(g, raw.ref_id), tree ? readConceptTreeVersion(g, raw.ref_id) : null]);
     return { ...(version ? { version } : {}), ...(treeVersion ? { treeVersion } : {}) };
   } catch {
     return {};
@@ -302,7 +303,7 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
       ...deletedOut((raw.properties ?? {})["deleted_at"]),
     };
     // Provenance: the node that was asked for — never its table of contents.
-    const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw)) }];
+    const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw, !!(ctx as StepContext | undefined)?.trial)) }];
     if (!cfg.children) return withAccessedNodes(out, read);
 
     // Along one edge type: where this node sits, and its table of contents

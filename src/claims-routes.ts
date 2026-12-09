@@ -24,7 +24,7 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { carriesApiKey, requireApiKey, unauthorized } from "./auth.js";
 import { toSubjectRef, type ClaimActor, type ClaimsAuthoring } from "./claims-authoring.js";
-import { CLAIMS_OFF, checkSpecSchema, claimSpecSchema, personSubjectSchema, readSubjectSchema } from "./claims-schemas.js";
+import { CLAIMS_OFF, checkSpecSchema, personSubjectSchema, readSubjectSchema, sealableClaimSpecSchema } from "./claims-schemas.js";
 import { nodeOfSubject } from "./graph/claims.js";
 import type { Verifier } from "./verify.js";
 import { withoutSealed } from "./ledger.js";
@@ -121,8 +121,13 @@ export function claimsRoutes(app: Hono, deps: ClaimsRoutesDeps): void {
 
   app.post("/claims", requireApiKey, async (c) => {
     if (!claims) return off(c);
-    const body = await bodyOf(c, claimSpecSchema.extend({ subjects: z.array(personSubjectSchema).min(1) }));
+    const body = await bodyOf(c, sealableClaimSpecSchema.extend({ subjects: z.array(personSubjectSchema).min(1) }));
     if ("error" in body) return c.json(body, 400);
+    // An eval's sealed claim is an admin's to write, as GET /claims reads it.
+    if (body.data.sealed) {
+      const denied = await checkSealedAuth(c);
+      if (denied) return denied;
+    }
     return reply(c, await claims.addClaim(body.data, PERSON));
   });
 

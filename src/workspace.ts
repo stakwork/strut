@@ -15,7 +15,7 @@ import type { AppGrants, AppManifest } from "./apps/manifest.js";
 import { appVersionDir, appsRoot, validateAppName } from "./apps/files.js";
 import { evaluateExpr } from "./expr.js";
 import { inputSchema, parseInputBlock, type InputBlock } from "./input-block.js";
-import { claimsArgSchema, type ClaimsBlock } from "./claims-schemas.js";
+import { claimsBlockSchema, type ClaimsBlock } from "./claims-schemas.js";
 import { bootEnv } from "./env.js";
 import { packagePrefixOf } from "./package-lookup.js";
 import { checkRetain } from "./retention.js";
@@ -91,7 +91,7 @@ export function assertValidWorkflowYaml(yamlStr: string): void {
 export function readClaimsBlock(parsed: unknown): ClaimsBlock | undefined {
   const raw = (parsed as { claims?: unknown } | null)?.claims;
   if (raw == null) return undefined;
-  const r = claimsArgSchema.safeParse(raw);
+  const r = claimsBlockSchema.safeParse(raw);
   if (!r.success) {
     const issues = r.error.issues.map((i) => `${["claims", ...i.path].join(".")}: ${i.message}`).join("; ");
     throw new Error(
