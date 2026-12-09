@@ -806,7 +806,6 @@ const NOT_SEALED_NEO4J = (alias: string) => `(${alias}.namespace IS NULL OR ${al
 function visibility(alias: string): string {
   return [
     NODE_LIVE(alias),
-    NOT_SEALED_NEO4J(alias),
     `NOT (${HIDDEN_TYPES.map((t) => `${alias}:\`${t}\``).join(" OR ")})`,
     `(${alias}.is_muted IS NULL OR ${alias}.is_muted <> true)`,
     `(${alias}.status IS NULL OR NOT ${alias}.status IN $blocked_statuses)`,
@@ -932,11 +931,14 @@ export class Neo4jReader implements GraphReader {
   /** This reader's scope on one node alias, with its leading AND; empty
    *  when unscoped. A Neo4j edge holds no namespace, so an edge is seen
    *  when both its ends are. A domain is its `Domain_<d>` label. */
+  /** A reader's scope on an alias: the default's (every namespace but
+   *  `sealed`, an eval's claims), then its list's. */
   private sc(alias: string): string {
-    if (!this.scope) return "";
+    const open = ` AND ${NOT_SEALED_NEO4J(alias)}`;
+    if (!this.scope) return open;
     const domains = this.scope.exclude_domains?.length ? ` AND NONE(lbl IN labels(${alias}) WHERE lbl IN $scope_domain_labels)` : "";
     const concepts = this.scope.concepts ? ` AND (${alias}:Concept) = (coalesce(${alias}.namespace, $default_ns) = $scope_concepts)` : "";
-    return `${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}`;
+    return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}`;
   }
 
   private get scParams(): Record<string, unknown> {
@@ -1091,7 +1093,7 @@ export class Neo4jReader implements GraphReader {
     const visible = await this.visibleDomainLabels();
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
-       WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${NOT_SEALED_NEO4J("n")} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")} AND ${NOT_SEALED_NEO4J("m")}
+       WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
          AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN type(r) AS edge_type, labels(m) AS m_labels, startNode(r) = n AS out, count(*) AS cnt`,
@@ -1123,7 +1125,7 @@ export class Neo4jReader implements GraphReader {
     const rows = await this.rows(
       tx,
       `MATCH (n:Data_Bank)-[r]-(m)
-       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${NOT_SEALED_NEO4J("n")} AND ${NOT_SEALED_NEO4J("m")} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}
+       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN n.ref_id AS ref_id, type(r) AS edge_type, count(*) AS cnt`,
       { ref_ids, namespace, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1143,7 +1145,7 @@ export class Neo4jReader implements GraphReader {
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
     if (isSealedNamespace(p.namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // A deleted source shows nothing, though its soft delete may have kept its edges.
-    const where = [NODE_LIVE("source"), NOT_SEALED_NEO4J("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
+    const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
     const params: Record<string, unknown> = { ref_id, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams };
     if (p.node_types?.length) {
       params["imp_node_types"] = (await this.canonicalTypes(p.node_types)).map((n) => n.replace(/[-+/>]/g, ""));
@@ -1204,8 +1206,8 @@ export class Neo4jReader implements GraphReader {
   async edgesAmong(ref_ids: string[], among: string[] = [], limit = EDGES_AMONG_MAX): Promise<{ edges: EdgeLink[]; truncated: boolean }> {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const rows = await this.bolt.run(
-      `MATCH (a:Data_Bank) WHERE a.ref_id IN $ids AND ${NODE_LIVE("a")} AND ${NOT_SEALED_NEO4J("a")}${this.sc("a")}
-       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")} AND ${NOT_SEALED_NEO4J("b")}${this.sc("b")}
+      `MATCH (a:Data_Bank) WHERE a.ref_id IN $ids AND ${NODE_LIVE("a")}${this.sc("a")}
+       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")}${this.sc("b")}
        WITH DISTINCT startNode(r).ref_id AS source, type(r) AS edge_type, endNode(r).ref_id AS target
        RETURN source, edge_type, target LIMIT $cap`,
       { ids: ref_ids, within: [...new Set([...ref_ids, ...among])], cap: int(limit + 1), ...this.scParams },
@@ -1218,8 +1220,8 @@ export class Neo4jReader implements GraphReader {
   async incoming(ref_ids: string[], edge_type: string): Promise<Array<{ target: string; node: NodeEnvelope }>> {
     if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type)) return [];
     const rows = await this.bolt.run(
-      `MATCH (c:Data_Bank) WHERE c.ref_id IN $ids AND ${NOT_SEALED_NEO4J("c")}${this.sc("c")}
-       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")} AND ${NOT_SEALED_NEO4J("p")}${this.sc("p")}
+      `MATCH (c:Data_Bank) WHERE c.ref_id IN $ids${this.sc("c")}
+       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")}${this.sc("p")}
        RETURN c.ref_id AS target, p AS node`,
       { ids: ref_ids, ...this.scParams },
     );

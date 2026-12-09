@@ -203,7 +203,7 @@ import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
-import { graphView, mayQueryRaw, readerFor, listFor, type GraphReaders } from "./graph/scope.js";
+import { graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
 import { projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
@@ -8426,7 +8426,7 @@ export async function createStrut<TServices = unknown>(
   const graphReaderOf = async (c: Context) => readerFor(graph!, opts.graphReaders, await graphRouteKind(c));
   /** The per-type counts and change feed name what the graph holds: only
    *  for a reader that may read all of it. */
-  const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace);
+  const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace, sealedHeldBy(graph!, graph!.query.bind(graph!)));
   app.get("/graph/nodes/:ref_id", async (c) => {
     if (!graph) return c.json({ error: "this deployment has no graph" }, 501);
     const ref_id = c.req.param("ref_id");

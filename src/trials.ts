@@ -35,7 +35,7 @@
  * `sweep` drops the branch they left.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { branchNamespace, type BranchesCapability } from "./branches.js";
@@ -269,6 +269,9 @@ export interface TrialsCapability {
   seed(pages: ReadonlyArray<{ name: string; claims: PageClaim[] }>, speaker: string): Promise<string[]>;
   /** Boot: the test branches a restart left, dropped. */
   sweep(): Promise<void>;
+  /** Whether `job` runs evals: it started a trial or a test that sealed
+   *  claims judge. Its runs' raw graph queries are off (src/runner.ts). */
+  isEvalJob(job: string): boolean;
 }
 
 export interface TrialsDeps {
@@ -827,7 +830,36 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
   };
   /** Start a batch's samples; `after` runs when the last one is judged. */
-  const start = (batch: Batch, from: { by?: string; budgetJob?: string }, samples: Sampled[], after?: () => Promise<void>) => {
+  /** The jobs that run evals: one that started a trial or a test whose
+   *  samples sealed claims judge. Their runs read the graph with raw queries
+   *  off (src/runner.ts `bindTrial`): what they optimize never reads the
+   *  rubric that grades it. On disk beside the tests; read once, at boot. */
+  const evalJobsFile = join(deps.dataDir, "trials", "eval-jobs.json");
+  const evalJobs = new Set<string>(
+    (() => {
+      try {
+        const v = JSON.parse(readFileSync(evalJobsFile, "utf8")) as unknown;
+        return Array.isArray(v) ? v.filter((j): j is string => typeof j === "string") : [];
+      } catch {
+        return [];
+      }
+    })(),
+  );
+  const markEval = async (job: string | undefined, samples: readonly Sampled[]) => {
+    if (!job || evalJobs.has(job)) return;
+    const open = new Map<string, Set<string>>();
+    for (const s of samples) {
+      if (!open.has(s.c.id)) open.set(s.c.id, new Set(await reader.claimsOfTestCase(s.c.id)));
+      if (s.claims.some((id) => !open.get(s.c.id)!.has(id))) {
+        evalJobs.add(job);
+        await writeJson(join(deps.dataDir, "trials"), "eval-jobs.json", [...evalJobs]);
+        return;
+      }
+    }
+  };
+
+  const start = async (batch: Batch, from: { by?: string; budgetJob?: string }, samples: Sampled[], after?: () => Promise<void>) => {
+    await markEval(from.budgetJob, samples);
     batch.total = samples.length;
     batches.set(batch.id, batch);
     ran.set(batch.id, []);
@@ -1015,7 +1047,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const judges = await claimsOfCase(c.id, claim);
         for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(root ? { root } : {}) });
       }
-      start(batch, { by, budgetJob }, samples);
+      await start(batch, { by, budgetJob }, samples);
       return { ok: true, batch };
     },
 
@@ -1103,7 +1135,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch });
         }
         const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
-        start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
+        await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
         return { ok: true, test: rec.id, batch };
       }
 
@@ -1156,7 +1188,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
         }
         const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
-        start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
+        await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
         return { ok: true, test: rec.id, batch };
       }
 
@@ -1356,7 +1388,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
       }
       const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
-      start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
+      await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
       return { ok: true, test: rec.id, batch };
     },
 
@@ -1527,6 +1559,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         }
       }
       return problems;
+    },
+
+    isEvalJob(job) {
+      return evalJobs.has(job);
     },
 
     async sweep() {

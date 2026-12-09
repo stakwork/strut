@@ -191,7 +191,9 @@ interface ScopeSql {
   edge(alias: string): string;
   params: Params;
 }
-const UNSCOPED: ScopeSql = { node: () => "", edge: () => "", params: {} };
+/** The default read scope: every namespace but `sealed`, an eval's claims
+ *  (src/graph/claims.ts), which no typed read shows. */
+const UNSCOPED: ScopeSql = { node: (a) => ` AND ${NOT_SEALED(a)}`, edge: (a) => ` AND ${NOT_SEALED(a)}`, params: {} };
 
 /** A fact search's filter over the search rows, and its full-text read. */
 interface FactQuery {
@@ -243,8 +245,8 @@ export class LadybugReader implements GraphReader {
     const branch = (a: string) =>
       concepts ? ` AND ((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND ${a}.namespace <> $scope_concepts))` : "";
     return {
-      node: (a) => `${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
-      edge: (a) => (ns ? ` AND ${a}.namespace IN $scope_ns` : ""),
+      node: (a) => `${UNSCOPED.node(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
+      edge: (a) => `${UNSCOPED.edge(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}`,
       params: { ...(ns ? { scope_ns: ns } : {}), ...(hidden.length ? { scope_hidden: hidden } : {}), ...(concepts ? { scope_concepts: concepts } : {}) },
     };
   }
@@ -277,7 +279,7 @@ export class LadybugReader implements GraphReader {
     const rows = await this.engine.query(`MATCH (n:Node) WHERE n.namespace IS NOT NULL RETURN DISTINCT n.namespace AS ns`);
     return rows
       .map((r) => String(r["ns"]))
-      .filter((ns) => ns !== this.engine.namespace && !isSealedNamespace(ns) && (!this.scope?.namespaces || this.scope.namespaces.includes(ns)))
+      .filter((ns) => ns !== this.engine.namespace && (!this.scope?.namespaces || this.scope.namespaces.includes(ns)))
       .sort();
   }
 
@@ -307,7 +309,7 @@ export class LadybugReader implements GraphReader {
     // A Schema row is read through the ontology views, never as a node.
     const sc = await this.sql();
     const read = async (id: string) =>
-      this.engine.query(`MATCH (n:Node {ref_id: $ref_id}) WHERE ${live("n", opts.include_deleted)} AND ${DATA("n")} AND ${NOT_SEALED("n")}${sc.node("n")} RETURN ${await this.project("n")} AS n LIMIT 1`, { ref_id: id, ...sc.params });
+      this.engine.query(`MATCH (n:Node {ref_id: $ref_id}) WHERE ${live("n", opts.include_deleted)} AND ${DATA("n")}${sc.node("n")} RETURN ${await this.project("n")} AS n LIMIT 1`, { ref_id: id, ...sc.params });
     let rows = await read(ref_id);
     if (rows.length === 0) {
       const kept = await mergedInto((c, p) => this.engine.query(c, p), ref_id);
@@ -320,7 +322,7 @@ export class LadybugReader implements GraphReader {
     const canonical = await this.canonical(type);
     const sc = await this.sql();
     const rows = await this.engine.query(
-      `MATCH (n:Node {node_type: $type, namespace: $ns, key: $key}) WHERE ${LIVE("n")} AND ${NOT_SEALED("n")}${sc.node("n")} RETURN ${await this.project("n")} AS n LIMIT 1`,
+      `MATCH (n:Node {node_type: $type, namespace: $ns, key: $key}) WHERE ${LIVE("n")}${sc.node("n")} RETURN ${await this.project("n")} AS n LIMIT 1`,
       { type: canonical, key, ns: await this.resolveNamespace(branchedNamespace(this.scope, canonical, namespace, this.engine.namespace)), ...sc.params },
     );
     return rows.length === 0 ? null : envelope(hitNode(rows[0]!["n"]));
@@ -335,7 +337,7 @@ export class LadybugReader implements GraphReader {
     const sc = await this.sql();
     const rows = await this.engine.query(
       `MATCH (n:Node {node_type: $type, namespace: $ns})
-       WHERE n.name IS NOT NULL AND lower(n.name) CONTAINS $frag AND ${LIVE("n")} AND ${NOT_SEALED("n")}${sc.node("n")}
+       WHERE n.name IS NOT NULL AND lower(n.name) CONTAINS $frag AND ${LIVE("n")}${sc.node("n")}
        RETURN n.ref_id AS ref_id, n.name AS name, n.description AS description
        ORDER BY CASE WHEN lower(n.name) STARTS WITH $frag THEN 0 ELSE 1 END, lower(n.name)
        LIMIT ${cap}`,
@@ -356,7 +358,7 @@ export class LadybugReader implements GraphReader {
     const time = await this.edgeTime("r", {}, params);
     const half = (dir: "out" | "in") =>
       this.engine.query(
-        `MATCH (n:Node {ref_id: $ref_id})${dir === "out" ? "-[r]->" : "<-[r]-"}(m:Node) WHERE ${LIVE("m")} AND ${EDGE_LIVE("r")} AND ${DATA("m")} AND ${NOT_SEALED("n")} AND ${NOT_SEALED("m")} AND ${NOT_SEALED("r")}${sc.node("n")}${sc.node("m")}${sc.edge("r")} AND ${time}
+        `MATCH (n:Node {ref_id: $ref_id})${dir === "out" ? "-[r]->" : "<-[r]-"}(m:Node) WHERE ${LIVE("m")} AND ${EDGE_LIVE("r")} AND ${DATA("m")}${sc.node("n")}${sc.node("m")}${sc.edge("r")} AND ${time}
          RETURN label(r) AS edge_type, m.node_type AS target_type, count(*) AS cnt`,
         params,
       );
@@ -376,7 +378,7 @@ export class LadybugReader implements GraphReader {
     const params: Params = { ids: ref_ids, ...sc.params };
     const time = await this.edgeTime("r", {}, params);
     const rows = await this.engine.query(
-      `UNWIND $ids AS id MATCH (n:Node {ref_id: id})-[r]-(m:Node) WHERE ${LIVE("m")} AND ${EDGE_LIVE("r")} AND ${DATA("m")} AND ${NOT_SEALED("n")} AND ${NOT_SEALED("m")} AND ${NOT_SEALED("r")}${sc.node("n")}${sc.node("m")}${sc.edge("r")} AND ${time}
+      `UNWIND $ids AS id MATCH (n:Node {ref_id: id})-[r]-(m:Node) WHERE ${LIVE("m")} AND ${EDGE_LIVE("r")} AND ${DATA("m")}${sc.node("n")}${sc.node("m")}${sc.edge("r")} AND ${time}
        RETURN id AS ref_id, label(r) AS edge_type, count(*) AS cnt`,
       params,
     );
@@ -391,7 +393,7 @@ export class LadybugReader implements GraphReader {
     // edges are hidden. `include_deleted` shows them all.
     const sc = await this.sql();
     const all = p.include_deleted;
-    const where = [live("source", all), live("node", all), live("r", all), NOT_SEALED("source"), NOT_SEALED("node"), NOT_SEALED("r"), DATA("node") + sc.node("source") + sc.node("node") + sc.edge("r")];
+    const where = [live("source", all), live("node", all), live("r", all), DATA("node") + sc.node("source") + sc.node("node") + sc.edge("r")];
     const params: Params = { ref_id, ...sc.params };
     where.push(await this.edgeTime("r", p, params));
     if (p.node_types?.length) {
@@ -463,7 +465,7 @@ export class LadybugReader implements GraphReader {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const all = [...new Set([...ref_ids, ...among])];
     const sc = await this.sql();
-    const scoped = ` AND ${NOT_SEALED("a")} AND ${NOT_SEALED("b")} AND ${NOT_SEALED("r")}` + sc.node("a") + sc.node("b") + sc.edge("r");
+    const scoped = `` + sc.node("a") + sc.node("b") + sc.edge("r");
     const rows = [
       ...(await this.engine.query(
         `UNWIND $ids AS id MATCH (a:Node {ref_id: id})-[r]->(b:Node)
@@ -496,7 +498,7 @@ export class LadybugReader implements GraphReader {
     const sc = await this.sql();
     const rows = await this.engine.query(
       `UNWIND $ids AS id MATCH (p:Node)-[r:${q(edge_type)}]->(c:Node {ref_id: id})
-       WHERE ${LIVE("p")} AND ${EDGE_LIVE("r")} AND ${DATA("p")} AND ${NOT_SEALED("p")} AND ${NOT_SEALED("c")} AND ${NOT_SEALED("r")}${sc.node("p")}${sc.node("c")}${sc.edge("r")}
+       WHERE ${LIVE("p")} AND ${EDGE_LIVE("r")} AND ${DATA("p")}${sc.node("p")}${sc.node("c")}${sc.edge("r")}
        RETURN id AS target, ${await this.project("p")} AS node`,
       { ids: ref_ids, ...sc.params },
     );
@@ -551,7 +553,7 @@ export class LadybugReader implements GraphReader {
     // A namespace asked for narrows the reader's scope; none reads them all
     // but a Concept branch's (`branchClause`).
     const sc = await this.sql();
-    const clauses = [live("node", p.include_deleted), NOT_SEALED("node"), DATA("node") + sc.node("node")];
+    const clauses = [live("node", p.include_deleted), DATA("node") + sc.node("node")];
     const base: Params = { ...sc.params };
     const notBranch = this.branchClause("node", p.namespace, base);
     if (notBranch) clauses.push(notBranch);
@@ -814,7 +816,7 @@ export class LadybugReader implements GraphReader {
     if (!types.length) return new Map();
     const alts = ALT_NAMES in (await this.engine.catalog.get()).columns;
     const rows = await this.engine.query(
-      `MATCH (n:Node) WHERE n.node_type IN $types AND ${LIVE("n")} AND ${NOT_SEALED("n")}${sc.node("n")} RETURN n.ref_id AS id, n.title AS title${alts ? `, n.${q(ALT_NAMES)} AS alts` : ""}`,
+      `MATCH (n:Node) WHERE n.node_type IN $types AND ${LIVE("n")}${sc.node("n")} RETURN n.ref_id AS id, n.title AS title${alts ? `, n.${q(ALT_NAMES)} AS alts` : ""}`,
       { ...sc.params, types },
     );
     const out = new Map<string, Set<string>>();
@@ -829,7 +831,7 @@ export class LadybugReader implements GraphReader {
   /** A fact search's filter over the search rows (the reader's scope, a
    *  namespace asked for, the time asked for) and the reads over them. */
   private async factQuery(p: SearchParams & { limit: number; skip: number }, sc: ScopeSql, timeRow: string, time: Params): Promise<FactQuery> {
-    const where = [`node.node_type = '${EDGE_TEXT_TYPE}'`, NOT_SEALED("node"), live("node", p.include_deleted) + sc.node("node"), timeRow];
+    const where = [`node.node_type = '${EDGE_TEXT_TYPE}'`, live("node", p.include_deleted) + sc.node("node"), timeRow];
     const base: Params = { ...sc.params, ...time };
     const notBranch = this.branchClause("node", p.namespace, base);
     if (notBranch) where.push(notBranch);
@@ -916,7 +918,7 @@ export class LadybugReader implements GraphReader {
     for (const [type, pairs] of byType) {
       const rows = await this.engine.query(
         `UNWIND $pairs AS p MATCH (s:Node {ref_id: p.s})-[r:${q(type)}]->(t:Node {ref_id: p.t})
-         WHERE r.ref_id = p.e AND ${live("s", all)} AND ${live("t", all)} AND ${live("r", all)} AND ${DATA("s")} AND ${DATA("t")} AND ${NOT_SEALED("s")} AND ${NOT_SEALED("t")} AND ${NOT_SEALED("r")}${sc.node("s")}${sc.node("t")}${sc.edge("r")}
+         WHERE r.ref_id = p.e AND ${live("s", all)} AND ${live("t", all)} AND ${live("r", all)} AND ${DATA("s")} AND ${DATA("t")}${sc.node("s")}${sc.node("t")}${sc.edge("r")}
          RETURN r AS rel, ${end("s")} AS source, ${end("t")} AS target`,
         { pairs, ...sc.params },
       );
