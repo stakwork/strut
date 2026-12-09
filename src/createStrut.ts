@@ -6518,16 +6518,21 @@ export async function createStrut<TServices = unknown>(
   // the deployment has no value for, read as the gate reads them (its store,
   // then the environment), and the binaries not on PATH — what a host shows
   // an admin a package still needs (stadeum plans/software.md).
+  // `?light=1` leaves out the slow per-package status (`missing`, a team's
+  // `changes`) so the list answers fast; a host that wants it asks again
+  // without the flag. Without the flag nothing changes.
   app.get("/packages", async (c) => {
+    const light = c.req.query("light") === "1";
     const secrets = packageDeps.secrets;
     const get = secrets && ((name: string) => secrets.get(name));
-    const installed = await withMissing(await listInstalledPackages(packageDeps), { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
+    const listed = await listInstalledPackages(packageDeps);
+    const installed = light ? listed : await withMissing(listed, { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
     // A team's package (one followed from a peer's `main`) with what is
     // edited, new, set aside and locked here (src/packages/pushes.ts).
     const packagesOut: InstalledPackage[] = [];
     for (const p of installed) {
       const team = p.source?.ref.startsWith("subscription:") ? await subscriptions.team(p.package) : undefined;
-      packagesOut.push(team ? { ...p, team: { peer: team.peer, subscription: team.id }, changes: (await pushSender.changes(p.package)).items } : p);
+      packagesOut.push(team ? { ...p, team: { peer: team.peer, subscription: team.id }, ...(light ? {} : { changes: (await pushSender.changes(p.package)).items }) } : p);
     }
     return c.json({ packages: packagesOut });
   });
