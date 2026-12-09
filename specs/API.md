@@ -2332,7 +2332,7 @@ components as an app other apps import (`import { RunTimeline } from
 | GET    | `/apps/:name/versions` | `{ name, active, versions` (each `{ createdAt, hash, source?, actor?, publisher?, upstream?, summary? }` — `summary` is the version's ONE-LINE change summary, written by a small model a moment AFTER the publish returns, so absent while pending, when no model was available, and on versions older than the feature), `publisher?, owner?, pinned?, live, releases, behind }` — `live` is the live release's id or `"latest"`; `releases` each with its `lock` (§14.5); `behind: [{ kind: "workflow" \| "step", name, locked, current }]`, what the live release's lock names that has moved on since (`current: null` when gone) |
 | GET    | `/apps/:name/:version/files` | `{ app, version, hash, files, token? }` — the version's directory, served exactly as a run's artifacts are (§5): the listing mints the app's FILE TOKEN (scope `app:<name>@<vN>`), absent with no secret to sign it. A version past the newest five (not the active one) is restored from its history and rebuilt first, ~2 s |
 | GET    | `/apps/:name/:version/files/<path>` | one file, by `?t=<token>` or the key, sandboxed (`CSP: sandbox`, `nosniff`). `dist/index.html` — the document — read by TOKEN carries the token in `<meta name="strut-app-token">` (written as it is served; `dist/` holds no credential) and gets `sandbox allow-scripts`; read by the KEY it carries no meta and runs no script. The document has an `ETag` and `Cache-Control: private, no-cache`: the same version is the same bytes every time it is served, so a host keeps it and sends `If-None-Match`, answered `304` while it is current. A token for another app or version is `401` whatever else the request carries |
-| POST   | `/apps` | `{ name, files: { "<path>": "<text>" \| { base64 }, … }, publisher?, upstream?, reactivateKnown? }` → 201 `{ ok, name, version, changed, hash, bytes, warnings, live, liveVersion?, release?, note?, graph?, migrations? }` — `live: false` when the app is held: the version is a draft (§14.5). Builds first; a build that fails is `400 { error, errors, warnings }` and publishes nothing. Then the directory's `db/*.sql` migrations are applied to the app's database (§14.17), `migrations` naming those that ran; one that fails is a `400` the same way, and no version is recorded. An app that declares graph types (`data.graph`) registers them before the version is recorded, add-only, on a Neo4j graph only: `graph: { types: [{ type, created, added }], edges: [{ edge, created }] }`. On a LadybugDB file or with no graph it does not build, and a declaration that conflicts with the graph (another attribute type, another key, a required attribute left out, a type strut keeps — `Strut*`, `Concept`, `Claim`, `Check`, `Evidence`) is a build error naming it (§14.7). The new version's one-line `summary` is generated in the background after this answers (not in it): read it from `GET /apps/:name/versions`. A PERSON's door: the grants are unrestricted (`llm`, a sealed step — what `app/publish` refuses, §9 of the plan). The actor becomes the owner when the app has none. |
+| POST   | `/apps` | `{ name, files: { "<path>": "<text>" \| { base64 }, … }, publisher?, upstream?, reactivateKnown? }` → 201 `{ ok, name, version, changed, hash, bytes, warnings, live, liveVersion?, release?, note?, graph?, migrations?, tasks? }` — `live: false` when the app is held: the version is a draft (§14.5). `tasks: { created, changed }`: the task types its `tasks:` made (turned off) or changed (§16, "An app's task types"). Builds first; a build that fails is `400 { error, errors, warnings }` and publishes nothing. Then the directory's `db/*.sql` migrations are applied to the app's database (§14.17), `migrations` naming those that ran; one that fails is a `400` the same way, and no version is recorded. An app that declares graph types (`data.graph`) registers them before the version is recorded, add-only, on a Neo4j graph only: `graph: { types: [{ type, created, added }], edges: [{ edge, created }] }`. On a LadybugDB file or with no graph it does not build, and a declaration that conflicts with the graph (another attribute type, another key, a required attribute left out, a type strut keeps — `Strut*`, `Concept`, `Claim`, `Check`, `Evidence`) is a build error naming it (§14.7). The new version's one-line `summary` is generated in the background after this answers (not in it): read it from `GET /apps/:name/versions`. A PERSON's door: the grants are unrestricted (`llm`, a sealed step — what `app/publish` refuses, §9 of the plan). The actor becomes the owner when the app has none. |
 | PUT    | `/apps/:name/active` | What people open (§14.5). `{ version: "vN" }` PROMOTES: a new release of that version with a lock taken now, made live — the app is held; `{ release: "rN" }` makes an earlier release live again, adding none; `{ version: "latest" }` follows the newest publish. → `{ ok, name, active, live, release? }` (`release` with its lock, on a promote). `400` without exactly one of the two; `404` for an unknown app, version or release; `409` for a refusal: a version that no longer builds on this strut's kit (the build's errors), an app strut seeds, a release whose lock names a workflow or step that no longer exists |
 | PUT    | `/apps/:name/pin` | `{ pinned: boolean }` → `{ ok, name, pinned, live, release? }`: pin the app as a TAB, or unpin it — the record's flag (not a version pin), which a publish and a rollback keep and a delete clears. A host that lists this strut's apps (a portal's sidebar for the workspace this strut belongs to) shows each `pinned` one as a tab at its active version. Pinning an app that follows latest also HOLDS it at that version (§14.5): `release` is the one made, `live` its id; unpinning leaves what is live alone. `400` without a boolean, `404` for an unknown app, `409` when the version to hold no longer builds |
 | GET    | `/apps/:name/screenshots` | `?version=` → `{ name, version, screenshots: [{ file, caption? }] }`: the list the version's `app.yaml` names (the live version without `version`). `404` for an unknown app or version |
@@ -3857,7 +3857,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }` and `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. Each with `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }` and `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |
@@ -4144,6 +4144,8 @@ with types is refused (409).
   ],
   "missing": { "secrets": ["LINEAR_API_KEY"], "binaries": [], "runtimes": [], "images": [] },  // reported, never refused
                                       // images: the names of requires.images that do not answer on strut's network (src/packages/images.ts)
+                                      // types: present when its apps declare task types (app.yaml `tasks:`): those not
+                                      // turned on here, which the install makes turned off ("An app's task types" below)
   "warnings": []                      // a step that reaches past ctx.services; claims that did not record;
                                       // an image's MCP server registered by this install ("Browser steps here now use the package's browser.");
                                       // each warning of an app's publish, "the app <name>: …" (a db/*.sql
@@ -4153,6 +4155,33 @@ with types is refused (409).
 
 The same package at the same digest installs again as what is missing (a
 deleted item comes back; a fork stays active).
+
+#### An app's task types (`src/tasks/app-types.ts`)
+
+A worker app declares the task types it answers in its `app.yaml`, by name,
+with the fields that follow from its page — `title`, `intro`, `answer`,
+`attachments`, `pick`, `leaseSeconds`, `withinHours` — so a package brings
+the types its workflows' `human` steps ask for:
+
+```yaml
+tasks:
+  mower-rescue:
+    title: Mower rescue
+    answer: { type: object, properties: { freed: { type: boolean } }, required: [freed] }
+    pick: true
+    leaseSeconds: 900
+```
+
+Every build checks them as `PUT /tasks/types/:name` would, and refuses a
+name another app's type holds and an app whose grants do not reach
+`task/next` and `task/submit`. Every publish (an install's included, but
+not a version put beside a fork) makes a new type TURNED OFF and
+invite-only (`enabled: false`, `open: false`, unpaid) and sets those fields
+on an existing one of the app's, leaving the rest; the publish's result
+carries `tasks: { created, changed }` and a warning for each made. Whether
+it is on, who takes it and what it pays stay the admin's (`PUT
+/tasks/types/:name`, the Workers app): `GET /packages` reports each
+declared type not turned on in `missing.types` until one does.
 
 A package's CONCEPTS are seeded in batches (`seedConcepts`,
 `src/concept-seed.ts`): the nodes under every page's name in one read per

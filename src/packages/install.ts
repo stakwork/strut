@@ -120,6 +120,10 @@ export interface PackageDeps extends InstalledDeps {
   /** Of these images, the names that do not answer on strut's network
    *  (src/packages/images.ts), for `requires.images`; without it, every one. */
   imagesMissing?: (images: readonly DeclaredImage[]) => Promise<string[]>;
+  /** Of the task types these apps declare, the ones not turned on here
+   *  (src/tasks/app-types.ts), for `missing.types`; undefined when they
+   *  declare none. Without it, none is reported. */
+  typesMissing?: (apps: readonly string[]) => Promise<string[] | undefined>;
   /** The sealed namespaces (`STRUT_SEALED` + the defaults). */
   sealed?: readonly string[];
   /** Builds and publishes an app; without it a package with an app is refused. */
@@ -243,8 +247,11 @@ export interface InstallResult {
   /** Every package of the set, requirements first. */
   packages: PackageInstallReport[];
   /** What the packages need that this deployment does not provide.
-   *  `images`: the names of `requires.images` that do not answer. */
-  missing: { secrets: string[]; binaries: string[]; runtimes: string[]; images: string[] };
+   *  `images`: the names of `requires.images` that do not answer. `types`:
+   *  the task types their apps declare that are not turned on here — made
+   *  turned off by the install (src/tasks/app-types.ts) — present when
+   *  they declare any. */
+  missing: { secrets: string[]; binaries: string[]; runtimes: string[]; images: string[]; types?: string[] };
   warnings: string[];
 }
 
@@ -1327,7 +1334,9 @@ async function missingFor(deps: PackageDeps, members: Member[], actor: string | 
     images.push(...(req.images ?? []));
   }
   const lackedImages = deps.imagesMissing ? await deps.imagesMissing(images) : images.map((i) => i.name);
-  return { secrets: [...secrets].sort(), binaries: [...binaries].sort(), runtimes: [...runtimes].sort(), images: [...new Set(lackedImages)].sort() };
+  const apps = members.flatMap((m) => m.info.items.filter((i) => i.kind === "app").map((i) => i.name));
+  const types = apps.length && deps.typesMissing ? await deps.typesMissing(apps) : undefined;
+  return { secrets: [...secrets].sort(), binaries: [...binaries].sort(), runtimes: [...runtimes].sort(), images: [...new Set(lackedImages)].sort(), ...(types ? { types } : {}) };
 }
 
 export interface UninstallResult {
