@@ -74,6 +74,7 @@ describe("the app host", () => {
     const link = (url: string) => strutLink(url, here)!;
     // A served file: a job's, a run's, a peer's through the read-through.
     assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html"), [bench]), { artifact: "/jobs/j1/files/report.html" });
+    assert.deepEqual(panelTarget(link("?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.md&title=Q4+Report"), [bench]), { artifact: "/jobs/j1/files/report.md", title: "Q4 Report" });
     assert.deepEqual(panelTarget(link("?artifact=/artifacts/17/clip.mp4"), [bench]), { artifact: "/artifacts/17/clip.mp4" });
     assert.deepEqual(panelTarget(link("?artifact=/peers/acme/jobs/j1/files/a.pdf"), [bench]), { artifact: "/peers/acme/jobs/j1/files/a.pdf" });
     // Another app, here or a peer's, with what it is opened with.

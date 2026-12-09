@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
-import { artifactUrl, downloadArtifact, fetchArtifactText, fileScopeOf } from "../api";
+import { artifactUrl, downloadArtifact, fetchArtifactBlob, fetchArtifactText, fileScopeOf } from "../api";
 import { artifactKind, artifactRel, directoryEntries, isPeerPath, parseWalkthrough, resolveArtifactLink, viewerKind, walkthroughManifest } from "@strut/kit/folds";
+import { artifactTitle, pdfFilename, pdfModeOf } from "../artifact-pdf";
 import { ArrowLeftIcon, CloseIcon, PauseIcon, PlayIcon } from "../icons";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
@@ -42,6 +43,8 @@ import { AppHost, type HostedApp } from "./AppHost";
 
 export function ArtifactViewer(props: {
   path: string;
+  /** Short human-readable title shown in the header instead of the raw path. */
+  title?: string;
   onClose?: () => void;
   solo?: boolean;
   /** An app to render through the host (the path is its document). */
@@ -66,6 +69,42 @@ export function ArtifactViewer(props: {
   const url = !scope ? undefined : peer ? blob.url ?? undefined : artifactUrl(file, scope.token);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  const walkthroughTitle = kind === "walkthrough" && text ? parseWalkthrough(text, file)?.title : undefined;
+  const displayTitle = hosted
+    ? (props.title?.trim() || hosted.name)
+    : artifactTitle(path, {
+        title: path === props.path ? props.title : undefined,
+        text,
+        kind,
+        walkthroughTitle,
+      });
+  const pdfMode = hosted ? null : pdfModeOf(kind);
+
+  const downloadPdf = async () => {
+    if (!scope || !pdfMode || pdfBusy) return;
+    setPdfBusy(true);
+    try {
+      const { buildArtifactPdf, savePdfBlob } = await import("../artifact-pdf-build");
+      let pdfBlob: Blob;
+      if (pdfMode === "markdown" || pdfMode === "text") {
+        const content = text ?? await fetchArtifactText(file);
+        pdfBlob = await buildArtifactPdf({ mode: pdfMode, title: displayTitle, text: content });
+      } else if (pdfMode === "image") {
+        const imageBlob = await fetchArtifactBlob(file);
+        pdfBlob = await buildArtifactPdf({ mode: "image", title: displayTitle, imageBlob });
+      } else {
+        const html = (peer && text != null) ? text : await fetchArtifactText(file);
+        pdfBlob = await buildArtifactPdf({ mode: "html", title: displayTitle, text: html, runScripts: !peer });
+      }
+      savePdfBlob(pdfBlob, pdfFilename(displayTitle));
+    } catch (e) {
+      console.error("[artifact-pdf] failed", e);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   useEffect(() => {
     const close = props.onClose;
@@ -135,9 +174,18 @@ export function ArtifactViewer(props: {
         {trail.length > 0 && (
           <button class="copy-btn" onClick={back} aria-label="Back" title="Back"><ArrowLeftIcon /></button>
         )}
-        <span class="artifact-dialog-path" title={path}>{path}</span>
+        <span class="artifact-dialog-title" title={displayTitle}>{displayTitle}</span>
         {!peer && url && kind !== "directory" && (
           <a class="artifact-dialog-open" href={url} target="_blank" rel="noopener">Open in new tab ↗</a>
+        )}
+        {scope && pdfMode && (
+          <button
+            class="artifact-dialog-open"
+            disabled={pdfBusy || (wantsText && text == null)}
+            onClick={() => void downloadPdf()}
+          >
+            {pdfBusy ? "Making PDF…" : "Download PDF ↓"}
+          </button>
         )}
         {scope && kind !== "directory" && (
           <button class="artifact-dialog-open" onClick={() => void downloadArtifact(file).catch(() => {})}>Download ↓</button>
@@ -149,10 +197,10 @@ export function ArtifactViewer(props: {
       <div class="artifact-dialog-body">{body()}</div>
     </>
   );
-  if (props.solo) return <div class="artifact-solo" aria-label={path}>{view}</div>;
+  if (props.solo) return <div class="artifact-solo" aria-label={displayTitle}>{view}</div>;
   return createPortal(
     <div class="dialog-backdrop" onClick={(e) => { if (e.target === e.currentTarget) props.onClose?.(); }}>
-      <div class="dialog artifact-dialog" role="dialog" aria-label={path}>{view}</div>
+      <div class="dialog artifact-dialog" role="dialog" aria-label={displayTitle}>{view}</div>
     </div>,
     document.body,
   );
