@@ -38,10 +38,14 @@ export type Page =
 
 /**
  * The page for this address and session.
- *  - On a SERVED box (`served`): its app alone, as a visitor's page, at any
- *    address — `?input=` and `?theme=` as for any app alone. Only `?shell=1`
- *    with the key or a session goes on to the rules below: the operator's
- *    console. Nothing deployed yet: a page that says so.
+ *  - On a SERVED box or custom domain (`served`): its app alone, as a visitor's
+ *    page, at any address — `?input=` and `?theme=` as for any app alone — or
+ *    another app of this server's public view named by `?app=` (same-origin
+ *    hop, e.g. from `strut/tasks` into a task-type app with `&back=`, validated
+ *    by `SoloApp` via `GET /public/apps/<app>` so non-public apps are refused;
+ *    `?from=` is ignored so remote links never fall back locally). Only
+ *    `?shell=1` with the key or a session goes on to the rules below: the
+ *    operator's console. Nothing deployed yet: a page that says so.
  *  - `?store=1`: the store front, whoever asks.
  *  - `?app=<name>&from=<base>` (`&public=1`, `&solo=1` implied): another
  *    strut server's public app, alone, with this UI as its host
@@ -64,7 +68,9 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
   if (served && !(p.get("shell") === "1" && (served.key || session))) {
     if (!served.app) return { kind: "unserved" };
     const theme = soloTheme(p.get("theme"));
-    return { kind: "app", app: served.app, input: p.get("input"), visitor: true, ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
+    const requested = p.get("from") === null ? p.get("app")?.trim() : "";
+    const app = requested || served.app;
+    return { kind: "app", app, input: p.get("input"), visitor: true, ...(theme ? { theme } : {}), ...(noAccount ? { noAccount: true } : {}) };
   }
   if (p.get("store") === "1") return { kind: "store" };
   // Another strut server's public app, this UI its host: alone, whoever

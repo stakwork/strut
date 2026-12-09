@@ -50,10 +50,22 @@ describe("a custom domain at /", () => {
     await writeFile(join(dir, "src", "App.tsx"), "export default function App() { return <p>hi</p>; }\n");
     const r = await strut.apps.publish(dir, "bench", { surface: "person" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+    const scannerDir = join(root, "apps", "scanner");
+    await mkdir(join(scannerDir, "src"), { recursive: true });
+    await writeFile(join(scannerDir, "app.yaml"), "title: Book Scanner\ndescription: Scan books.\n");
+    await writeFile(join(scannerDir, "src", "App.tsx"), "export default function App() { return <p>scan</p>; }\n");
+    const r2 = await strut.apps.publish(scannerDir, "scanner", { surface: "person" });
+    assert.ok(r2.ok, r2.ok ? "" : r2.errors.join("\n"));
+    const secretDir = join(root, "apps", "secret");
+    await mkdir(join(secretDir, "src"), { recursive: true });
+    await writeFile(join(secretDir, "app.yaml"), "title: Secret Admin\ndescription: Private only.\n");
+    await writeFile(join(secretDir, "src", "App.tsx"), "export default function App() { return <p>secret</p>; }\n");
+    const r3 = await strut.apps.publish(secretDir, "secret", { surface: "person" });
+    assert.ok(r3.ok, r3.ok ? "" : r3.errors.join("\n"));
     const put = await strut.app.request("/public-view", {
       method: "PUT",
       headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ apps: [{ name: "bench", domains: ["bench.example.com"] }, { name: "gone", domains: ["gone.example.com"] }] }),
+      body: JSON.stringify({ apps: [{ name: "bench", domains: ["bench.example.com"] }, { name: "scanner" }, { name: "gone", domains: ["gone.example.com"] }] }),
     });
     assert.equal(put.status, 200, await put.clone().text());
   });
@@ -94,5 +106,31 @@ describe("a custom domain at /", () => {
     assert.doesNotMatch(await (await strut.app.request("/", { headers: { host: "other.example.com" } })).text(), /strut-serve/);
     const shell = await (await strut.app.request("/?shell=1", { headers: { host: "bench.example.com", authorization: `Bearer ${KEY}` } })).text();
     assert.doesNotMatch(shell, /strut-serve/);
+  });
+
+  it("?app=<other> on a custom domain uses another public app's metadata, keeps strut-serve, and never leaks non-public apps", async () => {
+    const headers = { host: "bench.example.com", "x-forwarded-proto": "https" };
+    // Public downstream app hop: keeps strut-serve on the domain's app, adopts target's title/description.
+    const hopped = await (await strut.app.request("/?app=scanner&back=bench", { headers })).text();
+    assert.match(hopped, /<meta name="strut-serve" content="bench" \/>/);
+    assert.match(hopped, /<title>Book Scanner<\/title>/);
+    assert.match(hopped, /<meta name="description" content="Scan books\." \/>/);
+    assert.equal((await strut.app.request("/public/apps/scanner", { headers })).status, 200);
+
+    // Non-public app: metadata stays on bench (never leaks private app info), and /public/apps refuses it.
+    const priv = await (await strut.app.request("/?app=secret&back=bench", { headers })).text();
+    assert.match(priv, /<meta name="strut-serve" content="bench" \/>/);
+    assert.match(priv, /<title>Bench<\/title>/);
+    assert.doesNotMatch(priv, /Secret Admin/);
+    assert.equal((await strut.app.request("/public/apps/secret", { headers })).status, 404);
+
+    // Remote ?from= is ignored on a custom domain.
+    const remote = await (await strut.app.request("/?app=scanner&from=https%3A%2F%2Fother.example", { headers })).text();
+    assert.match(remote, /<meta name="strut-serve" content="bench" \/>/);
+    assert.match(remote, /<title>Bench<\/title>/);
+
+    // Unreadable domain app stays unserved even when ?app= names a public app.
+    const gone = await (await strut.app.request("/?app=scanner", { headers: { host: "gone.example.com" } })).text();
+    assert.match(gone, /<meta name="strut-serve" content="" \/>/);
   });
 });
