@@ -6718,6 +6718,24 @@ export async function createStrut<TServices = unknown>(
     ...(secretsCap ? { secrets: secretsCap } : {}),
     gitSecret,
     gitLocal,
+    // A Commit's pull request off GitHub: git/pull-request, which calls the
+    // `pull_request` step the host names, as the person who commits.
+    forgePullRequest: async (a, actor) => {
+      const def = registry["git/pull-request"];
+      if (!def) throw new Error("pr_no_provider: git/pull-request is not on this strut server");
+      const input = def.input.parse(a);
+      const ctx: StepContext<unknown> = {
+        runId: `repo-commit:${randomBytes(6).toString("hex")}`,
+        path: "packages/repos",
+        scope: {},
+        input,
+        emit: async () => {},
+        services: bindPrincipal(services, actor),
+        registry,
+        ...(actor ? { actor, principal: actor } : {}),
+      };
+      return (await def.run(input, ctx)) as { url: string; number?: number; created?: boolean };
+    },
     install: repoInstall,
     build: async (req) => {
       const built = await buildPackage(buildDeps, req);

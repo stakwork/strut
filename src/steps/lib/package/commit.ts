@@ -89,12 +89,12 @@ export default defineStep({
   },
   // What the person reads once it applied: above all, a pull request still
   // to merge, since until then the change is live here and nowhere else.
-  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string }) {
+  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number?: number }; prSkipped?: string; protectedBranch?: string }) {
     if (!out?.committed) return "Nothing to commit.";
     const sha = out.commit?.slice(0, 7) ?? "";
     if (!out.pushed) return `Committed ${sha}, nothing pushed.`;
     const held = out.protectedBranch ? `${out.protectedBranch} is protected. ` : "";
-    if (out.pr) return `${held}Not merged yet: [pull request #${out.pr.number}](${out.pr.url}).`;
+    if (out.pr) return `${held}Not merged yet: [pull request${out.pr.number ? ` #${out.pr.number}` : ""}](${out.pr.url}).`;
     if (out.prSkipped) return `${held}Pushed to the branch ${out.branch}, not merged yet. No pull request: ${out.prSkipped}.`;
     return held ? `${held}Pushed to the branch ${out.branch}, not merged yet.` : `Pushed to ${out.branch} (${sha}).`;
   },

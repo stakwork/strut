@@ -203,7 +203,7 @@ function CommitRepo(props: { repo: api.RepoInfo; onDone: () => void }) {
               <div class="auto-card-head">
                 <span class="package-name">Pushed {short(result.commit)}{result.branch ? ` to ${result.branch}` : ""}</span>
               </div>
-              {result.pr && <a class="auto-link" href={result.pr.url} target="_blank" rel="noopener noreferrer">Pull request #{result.pr.number}</a>}
+              {result.pr && <a class="auto-link" href={result.pr.url} target="_blank" rel="noopener noreferrer">Pull request{result.pr.number ? ` #${result.pr.number}` : ""}</a>}
               {result.prSkipped && <div class="auto-hint">No pull request: {result.prSkipped}.</div>}
               {result.stamped.length > 0 && <div class="auto-hint">No longer edited here: {result.stamped.map((i) => i.name).join(", ")}.</div>}
             </>

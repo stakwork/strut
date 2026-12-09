@@ -4917,8 +4917,10 @@ proposal only an admin accepts (below).
   token's account, as `git/push`; elsewhere the actor's name at
   `strut@strut.invalid`), and a push with the token: to a new branch
   (`branch`, default `strut/<name>-<commit>`) with a pull request into the
-  followed branch when the repository is on GitHub and `pr` is not false
-  (`prSkipped` says why there is none), or STRAIGHT to the followed branch
+  followed branch when `pr` is not false — on github.com strut's own, on
+  another host the `pull_request` step its `provides.git` entry names, as
+  the actor (`pr.number` may be absent there); `prSkipped` says why there
+  is none, or STRAIGHT to the followed branch
   when `branch` names it — never forced. A straight push the remote refuses
   because the branch is PROTECTED (GitHub's GH006 or GH013, a "protected
   branch" message) goes to the new branch instead, with the pull request,
