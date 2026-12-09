@@ -64,6 +64,7 @@ export interface WorkProduct {
   from: string[];
   app?: string;
   version?: string;
+  input?: Record<string, string>;
   peer?: string;
   via?: string;
   job?: string;
@@ -160,6 +161,13 @@ export function foldWorkProducts(events: readonly WorkProductEvent[]): WorkProdu
       for (const k of ["label", "summary", "path", "url", "render", "app", "version", "peer", "via", "job"] as const) {
         const v = str(raw[k]);
         if (v) p[k] = v;
+      }
+      if (isRecord(raw["input"])) {
+        const inp: Record<string, string> = {};
+        for (const [k, v] of Object.entries(raw["input"])) {
+          if (k && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) inp[k] = String(v);
+        }
+        if (Object.keys(inp).length) p.input = inp;
       }
       if (raw["content"] !== undefined && raw["content"] !== null) p.content = raw["content"];
       byId.set(id, p); // a key already there keeps its place

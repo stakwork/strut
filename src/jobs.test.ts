@@ -504,18 +504,18 @@ describe("jobs — artifact refs", () => {
       name === "visits" && (!version || version === "v2") ? { version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } : null;
     const output = { artifacts: [
       { id: "a", title: "Visits", kind: "app", app: "visits" },
-      { id: "b", title: "Visits v2", app: "visits", version: "v2" },
+      { id: "b", title: "Visits v2", app: "visits", version: "v2", input: { at: "ref-1", page: 2, draft: true, skip: null } },
       { id: "c", title: "Gone", app: "visits", version: "v9" },
       { id: "d", title: "Nope", kind: "app", app: "nope" },
-      { id: "e", title: "Far", app: "theirs", version: "v3", peer: "acme-web", job: "peer/j" },
+      { id: "e", title: "Far", app: "theirs", version: "v3", peer: "acme-web", job: "peer/j", input: { node: "n-1" } },
     ] };
     assert.deepEqual(await resolveArtifactRefs(output, { ...at("j-1"), appVersion }), [
       { id: "a", kind: "app", title: "Visits", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } },
-      { id: "b", kind: "app", title: "Visits v2", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z" } },
+      { id: "b", kind: "app", title: "Visits v2", url: "/apps/visits/v2/files/dist/index.html", app: { name: "visits", version: "v2", hash: "abc", builtAt: "2026-10-22T10:00:00.000Z", input: { at: "ref-1", page: "2", draft: "true" } } },
       { id: "c", kind: "app", title: "Gone", error: "no such app version: visits v9" },
       { id: "d", kind: "app", title: "Nope", error: "no such app: nope" },
       // A peer's: the name as given, resolved by nothing here.
-      { id: "e", kind: "app", title: "Far", peer: "acme-web", job: "peer/j", app: { name: "theirs", version: "v3" } },
+      { id: "e", kind: "app", title: "Far", peer: "acme-web", job: "peer/j", app: { name: "theirs", version: "v3", input: { node: "n-1" } } },
     ]);
     // An app's CLAIMS (its journeys) are named as an app is, and keep their kind.
     assert.deepEqual(await resolveArtifactRefs({ artifacts: [{ id: "t", title: "Journey tests", kind: "claims", app: "visits" }] }, { ...at("j-1"), appVersion }), [

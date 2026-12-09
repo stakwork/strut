@@ -272,6 +272,7 @@ steps:
                 content: { type: string, description: "Small inline content, instead of a url" }
                 app: { type: string, description: "An app published here, by its name as job/get gives it (kind: app), instead of a url" }
                 version: { type: string, description: "With app: the version (v3), when not the one people open now" }
+                input: { type: object, additionalProperties: { type: string }, description: "With app: deep-link inputs the app opens with (read by useToolInput)" }
           ask:
             type: object
             description: "Only when you need a decision from the person before going on: the question, in prose. It is shown separately from `text`, so `text` never asks it too: what you need from the person (a decision, names, a yes) is said once, here. The answer comes as the next turn's message."

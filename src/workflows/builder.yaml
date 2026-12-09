@@ -122,6 +122,7 @@ steps:
                 content: { type: string, description: "Small inline content instead of a file" }
                 app: { type: string, description: "A published app, by its name (kind: app): its active version, unless `version` names one" }
                 version: { type: string, description: "With `app`: the version to show — the one you published (v4); without it, the version people open now" }
+                input: { type: object, additionalProperties: { type: string }, description: "With `app`: deep-link inputs the app opens with (read by useToolInput)" }
           ask:
             type: object
             description: "Only when you need a decision from the person before going on: the question, in prose. The answer comes as the next turn's prompt."

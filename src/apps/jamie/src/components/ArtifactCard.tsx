@@ -118,7 +118,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
 function iconOf(artifact: ArtifactRef, place: ArtifactPlace): LucideIcon {
   if (place.show === "missing") return TriangleAlert;
   if (place.show === "claims") return ListChecks;
-  if (place.show === "link" && place.what === "app") return AppWindow;
+  if (place.show === "link" && (place.what === "app" || artifact.kind === "app" || !!artifact.app)) return AppWindow;
   if (place.show === "sheet" || (place.show === "file" && place.kind === "table") || artifact.kind === "table") return Table2;
   if (place.show === "link" && place.external) return Globe;
   // The declared kind says more than how the file draws (a log is drawn as text).

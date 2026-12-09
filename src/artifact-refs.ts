@@ -96,6 +96,8 @@ export interface ArtifactEntry {
   /** A published app, by name (`kind: "app"`): its active version, or `version`. */
   app?: string;
   version?: string;
+  /** With `app`: deep-link inputs the app opens with (sent to `useToolInput`). */
+  input?: Record<string, string | number | boolean>;
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
   /** Another strut's deliverable: the peer's id, as this strut names it. */
@@ -148,7 +150,14 @@ export interface ArtifactRef {
 
 /** A published app at a version (`version` is unresolved, so absent when
  *  not given, only on a peer's entry). */
-export interface WorkspaceAppRef { name: string; version?: string; hash?: string; builtAt?: string }
+export interface WorkspaceAppRef {
+  name: string;
+  version?: string;
+  hash?: string;
+  builtAt?: string;
+  /** Deep-link inputs the app opens with (`?app=<key>&input=…`). */
+  input?: Record<string, string>;
+}
 
 /** The kind of a deliverable that is an app. */
 export const APP_KIND = "app";
@@ -255,6 +264,17 @@ function refsOf(v: unknown): string[] | undefined {
   return out.length ? out : undefined;
 }
 
+/** Deep-link inputs on an `app` entry: flat string/number/boolean values as strings. */
+function appInputOf(v: unknown): Record<string, string> | undefined {
+  if (!isRecord(v)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(v)) {
+    if (!k) continue;
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") out[k] = String(val);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** An entry's id: its own, else where it is (its `path`, `url` or `app`),
  *  else its title. A model often leaves the id out, and a file's path is
  *  already the same thing next turn. kit/src/folds/work-products.ts keeps
@@ -330,6 +350,7 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
     const url = text(raw["url"]);
     const appName = text(raw["app"]);
     const appVersion = text(raw["version"]);
+    const appInput = appInputOf(raw["input"]);
     const hasContent = raw["content"] !== undefined && raw["content"] !== null;
     // A node's claims: named, nothing to resolve — strut's own app reads them.
     const node = text(raw["node"]);
@@ -355,7 +376,7 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
       const via = text(raw["via"]);
       if (!text(raw["kind"])) ref.kind = appName ? APP_KIND : artifactKind((path ?? url) ?? "");
       Object.assign(ref, { peer, ...(via ? { via } : {}), ...(job ? { job } : {}), ...(path !== undefined ? { path } : {}), ...(url !== undefined ? { url } : {}), ...(render !== undefined ? { render } : {}) });
-      if (appName) ref.app = { name: appName, ...(appVersion ? { version: appVersion } : {}) };
+      if (appName) ref.app = { name: appName, ...(appVersion ? { version: appVersion } : {}), ...(appInput ? { input: appInput } : {}) };
     } else if (appName !== undefined && path === undefined && url === undefined) {
       // A published app, by name: the version's document, or why not. Its
       // claims (`claims`) are named the same way, and keep their kind.
@@ -366,7 +387,7 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
         if (!v) error = appVersion ? `no such app version: ${appName} ${appVersion}` : `no such app: ${appName}`;
         else {
           ref.url = appDocumentUrl(appName, v.version);
-          ref.app = { name: appName, version: v.version, ...(v.hash ? { hash: v.hash } : {}), ...(v.builtAt ? { builtAt: v.builtAt } : {}) };
+          ref.app = { name: appName, version: v.version, ...(v.hash ? { hash: v.hash } : {}), ...(v.builtAt ? { builtAt: v.builtAt } : {}), ...(appInput ? { input: appInput } : {}) };
         }
       }
     } else if (path !== undefined) {
