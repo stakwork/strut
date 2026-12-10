@@ -50,12 +50,14 @@
  * launched (src/packages/fence.ts). Without it they never hold it.
  *
  * An entry may also name the FORGE'S STEPS for its host
- * (plans/package-seams.md §4): `repositories`, what the token reaches, and
- * `pull_request`, opening one — each the package's own step by its name
- * inside the package first, else strut's by its type (`github/create-pr`),
- * never another package's. `readPackage` resolves them to full types
- * (`gitHosts`); the install checks each exists; strut's `git/repositories`
- * and `git/pull-request` pick them by host.
+ * (plans/package-seams.md §4): `repositories`, what the token reaches,
+ * `pull_request`, opening one, `pull_request_status`, reading one, and
+ * `merge_pull_request`, merging one — each the package's own step by its
+ * name inside the package first, else strut's by its type
+ * (`github/create-pr`), never another package's. `readPackage` resolves them
+ * to full types (`gitHosts`); the install checks each exists; strut's
+ * `git/repositories`, `git/pull-request`, `git/pull-request-status` and
+ * `git/merge-pull-request` pick them by host.
  *
  * Its `provides.human` says the package ANSWERS THE `human` STEP
  * (src/human-provider.ts): `ask`, `settled` and, when it has something to
@@ -351,6 +353,8 @@ const manifestSchema = z
                 // the package's own by <name>, else strut's by its type.
                 repositories: z.string().min(1).optional(),
                 pull_request: z.string().min(1).optional(),
+                pull_request_status: z.string().min(1).optional(),
+                merge_pull_request: z.string().min(1).optional(),
               })
               .strict(),
           )

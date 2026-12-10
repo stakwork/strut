@@ -19,34 +19,42 @@
  * (src/steps/lib/git/_shared.ts), so a redirect elsewhere gets nothing.
  *
  * An entry also names the FORGE'S STEPS for its host (plans/package-seams.md
- * §4): `repositories` and `pull_request`, which strut's `git/repositories`
- * and `git/pull-request` pick by host, so a caller names no forge.
- * github.com's own entry opens a pull request with strut's `github/create-pr`.
+ * §4): `repositories`, `pull_request`, `pull_request_status` and
+ * `merge_pull_request`, which strut's `git/repositories`, `git/pull-request`,
+ * `git/pull-request-status` and `git/merge-pull-request` pick by host, so a
+ * caller names no forge. github.com's own entry names strut's
+ * `github/create-pr`, `github/pr-status` and `github/merge-pr`.
  */
 
 /** A host a token serves, and the secret that holds it (`provides.git`) —
  *  and the FORGE'S STEPS for that host (plans/package-seams.md §4), each a
  *  full step type: `repositories`, what the token reaches, for
- *  `git/repositories`; `pull_request`, opening one, for `git/pull-request`.
- *  Each takes strut's input and answers strut's output, written on those
- *  two steps' descriptions. */
+ *  `git/repositories`; `pull_request`, opening one, for `git/pull-request`;
+ *  `pull_request_status`, reading one, for `git/pull-request-status`;
+ *  `merge_pull_request`, merging one, for `git/merge-pull-request`. Each
+ *  takes strut's input and answers strut's output, written on those steps'
+ *  descriptions. */
 export interface GitHost {
   /** Lowercase hostname, with `:port` when it is not the scheme's default. */
   host: string;
   secret: string;
   repositories?: string;
   pull_request?: string;
+  pull_request_status?: string;
+  merge_pull_request?: string;
 }
 
 /** The forge steps an entry may name. */
-export const FORGE_STEPS = ["repositories", "pull_request"] as const;
+export const FORGE_STEPS = ["repositories", "pull_request", "pull_request_status", "merge_pull_request"] as const;
 export type ForgeStep = (typeof FORGE_STEPS)[number];
 
 /** Strut's own entry: what its git steps and `git+` sources have always
- *  read for GitHub, and strut's own step that opens a pull request there.
- *  A package that declares the same is welcome; one that names another
- *  secret, or another step, for github.com is refused. */
-export const STRUT_GIT_HOSTS: readonly GitHost[] = Object.freeze([{ host: "github.com", secret: "GITHUB_TOKEN", pull_request: "github/create-pr" }]);
+ *  read for GitHub, and strut's own steps that open, read and merge a pull
+ *  request there. A package that declares the same is welcome; one that
+ *  names another secret, or another step, for github.com is refused. */
+export const STRUT_GIT_HOSTS: readonly GitHost[] = Object.freeze([
+  { host: "github.com", secret: "GITHUB_TOKEN", pull_request: "github/create-pr", pull_request_status: "github/pr-status", merge_pull_request: "github/merge-pr" },
+]);
 
 /** A host as `provides.git` names it: a lowercase hostname, an optional port. */
 export const GIT_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[1-9][0-9]{0,4})?$/;
@@ -66,6 +74,29 @@ export function tokenHost(url: string): string | undefined {
   }
   if (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK.has(u.hostname))) return u.host.toLowerCase();
   return undefined;
+}
+
+/** A pull request as its page's URL names it, on any forge: the path's last
+ *  all-digit segment is its number, the segment before that the forge's
+ *  word (`pull`, `pulls`, `merge_requests`), and what comes before the word
+ *  its repository, at least two segments (GitLab's `-` before the word
+ *  left out). So github.com's `acme/app/pull/7`, a Forgejo's
+ *  `acme/app/pulls/7` and GitLab's `group/app/-/merge_requests/7` each
+ *  read, and a tab after the number (`/files`) is dropped from `url`. Null
+ *  for a URL no token may be sent to (`tokenHost`) or with no such path.
+ *  Jamie's card reads a pull request the same way (its `prOf`). */
+export function pullRequestAt(url: string): { url: string; repo: string; number: number } | null {
+  const text = url.trim();
+  if (!tokenHost(text)) return null;
+  const u = new URL(text);
+  const parts = u.pathname.split("/").filter(Boolean);
+  for (let i = parts.length - 1; i >= 3; i--) {
+    if (!/^\d+$/.test(parts[i]!)) continue;
+    const repo = parts.slice(0, parts[i - 2] === "-" ? i - 2 : i - 1);
+    if (repo.length < 2) return null;
+    return { url: `${u.origin}/${parts.slice(0, i + 1).join("/")}`, repo: repo.join("/"), number: Number(parts[i]) };
+  }
+  return null;
 }
 
 /** Which secret serves a repository URL's host, or undefined. */

@@ -1234,9 +1234,9 @@ interface ConversationJob {
   job: string;
   title?: string;        // the job's record's
   running?: true;        // a turn of it is in flight in this process
-  prs?: Array<{          // the pull requests its turns delivered (artifacts of kind `pull_request` with a GitHub link), newest first, each once
+  prs?: Array<{          // the pull requests its turns delivered (artifacts of kind `pull_request` with a pull request's link on any forge), newest first, each once
     url: string; title?: string; repo: string; number: number;
-    state?: string;      // as the job reported it; the live state is `github/pr-status`'s (§14.11)
+    state?: string;      // as the job reported it; the live state is `git/pull-request-status`'s (§14.11)
   }>;
 }
 
@@ -3051,8 +3051,8 @@ What it calls, beyond §9.1, §12 and §14.2:
 | ---- | ------ | ------ |
 | `llm/models` | `{}` | what `GET /llm/models` serves: `{ default, models: [{ name, provider, modelId, alias?, default, available, contextLimit?, pricing? }], listed, keyNames }` — every model aieo knows; `available` when the deployment's `STRUT_MODELS` lists it (`listed: true`), else when the provider has a key here, never the key; `pricing` is USD per million tokens, present only where the model's own rate is known: Maple's, Numes' and Token Factory's (aieo's tables), and every model bifrost's datasheet holds once the server has loaded it (`STRUT_MODEL_CATALOG`); `contextLimit` comes from the datasheet too, else aieo's table. The picker sends the choice as the turn's `params.model`, and a remembered choice no longer listed as none |
 | `job/verify` | `{ job, claims?, detach? }` | `POST /jobs/:id/verify` (§5.5) as a person: every check on the job's claims (or `claims`) against its newest turn, `manual` ones too — the pass and the ledger, or with `detach` `{ job, started: true }` at once, the verdicts on `job/updates` (`evidence`, then `verify` done) |
-| `github/pr-status` | `{ repo, number, logs? }` | the pull request on GitHub now, read with the viewer's own `GITHUB_TOKEN` (an actor secret, `PUT /actors/:actor/secrets/GITHUB_TOKEN`): `{ url, repo, number, title, state: open \| draft \| merged \| closed, author, head, base, headSha, body, mergeable, checks: [{ name, status: failed \| running \| passed \| skipped, url, finishedAt?, log?: { path, lines, end }, logError? }], counts }`, checks failed first; `log` / `logError` only with `logs: true`, on a failed GitHub Actions check (docs/steps.md). Errors `github_unauthorized:`, `github_not_found:`, `github_rate_limited:`, `github_error:` |
-| `github/merge-pr` | `{ repo, number, sha?, method? }` | merges it as the viewer — squash by default, else the first method the repository allows — at `sha`, the head the viewer saw: `{ merged: true, url, sha, method }`. Refused before merging when it is not open, is a draft, has conflicts (`pr_not_mergeable:`) or has commits past `sha` (`pr_head_moved:`); `github_unauthorized:` with no token for the viewer. Runs only as a first-party page's own call, or as a proposal a person accepted |
+| `git/pull-request-status` | `{ url, logs? }` | the pull request as its forge has it now — the step its host names as `pull_request_status` (§16's provides.git; github.com's is `github/pr-status`), read with the viewer's own token for that host (github.com: their `GITHUB_TOKEN`, an actor secret, `PUT /actors/:actor/secrets/GITHUB_TOKEN`): `{ url, repo, number, title, state: open \| draft \| merged \| closed, author?, head, base, headSha, body?, mergeable: boolean \| null, mergeableState?, checks: [{ name, status: failed \| running \| passed \| skipped, url?, finishedAt?, log?: { path, lines, end }, logError? }], counts }`, checks failed first; `log` / `logError` only with `logs: true`, on a failed check (docs/steps.md). Errors `pr_bad_url:` (not https, nor http to this machine), `pr_no_provider:` (nothing here serves the host), and the forge's own (github.com: `github_unauthorized:`, `github_not_found:`, `github_rate_limited:`, `github_error:`) |
+| `git/merge-pull-request` | `{ url, sha? }` | merges it as the viewer through the step its host names as `merge_pull_request` (github.com's is `github/merge-pr`: squash by default, else the first method the repository allows), at `sha`, the head the viewer saw: `{ merged: true, url, sha }` (sha: the commit the merge made; other fields pass through). Refused before merging when it is not open, is a draft, has conflicts (`pr_not_mergeable:`) or has commits past `sha` (`pr_head_moved:`); `pr_bad_url:` / `pr_no_provider:` as above; github.com's `github_unauthorized:` with no token for the viewer. Runs only as a first-party page's own call, or as a proposal a person accepted — held by strut, whatever the forge's step does |
 
 `job/verify` runs only as a first-party page's own call
 (never an agent's tool: an agent verifies with `meta/verify-job`) and only
@@ -3834,7 +3834,7 @@ its `effect` — else the install is `400 bad_package: strut.yaml: job.tools:
 <why>`; a glob that matches none of its steps, a helper or another
 package's step refuses the package, `plans/followed-repos.md` §3, stadeum
 `plans/software.md` §5 item 16, `provides?: {
-secrets?, git?: [{ host, secret, repositories?, pull_request? }], human?: { ask, settled, cancel? } }` — the secrets its steps manage, "Secrets a package
+secrets?, git?: [{ host, secret, repositories?, pull_request?, pull_request_status?, merge_pull_request? }], human?: { ask, settled, cancel? } }` — the secrets its steps manage, "Secrets a package
 provides" below, the hosts a token it holds serves, "Git credentials
 by host" below, and its steps that answer the `human` step, "A package
 answers the human step" below; `requires.git: true` — its steps read the run's token for a
@@ -4497,7 +4497,8 @@ second — github.com's included — is `409 package_conflict: … a host is
 served by one secret`; naming the same secret again is fine.
 
 An entry also names the host's FORGE STEPS (`plans/package-seams.md` §4):
-`repositories`, what the token reaches, and `pull_request`, opening one —
+`repositories`, what the token reaches, `pull_request`, opening one,
+`pull_request_status`, reading one, and `merge_pull_request`, merging one —
 the package's own step by `<name>`, else strut's by its type, never another
 package's:
 
@@ -4508,6 +4509,8 @@ provides:
       secret: GITLAB_TOKEN
       repositories: repositories   # steps/repositories.ts: { host } → { repositories: [{ url, name, private?, pushed?, description?, picked? }] }
       pull_request: open-mr        # steps/open-mr.ts: { url, head, base, title, body? } → { url, number?, created? }
+      pull_request_status: mr      # steps/mr.ts: { url, logs? } → { url, repo, number, title, state, head, base, headSha, mergeable, checks, counts, … } (§14.11's git/pull-request-status)
+      merge_pull_request: merge-mr # steps/merge-mr.ts: { url, sha? } → { merged: true, url, sha }
 ```
 
 The install records them by their full types (`GET /packages`'s
@@ -4515,15 +4518,19 @@ The install records them by their full types (`GET /packages`'s
 package (`400 bad_package: strut.yaml: provides.git: <host>'s <field> names
 the step …`) and one a host's other holder names differently (`409
 package_conflict: … a host has one`) — strut's own `github.com` entry names
-`pull_request: github/create-pr`. Strut's `git/repositories { host? }` asks
+`pull_request: github/create-pr`, `pull_request_status: github/pr-status`
+and `merge_pull_request: github/merge-pr`. Strut's `git/repositories { host? }` asks
 each host's `repositories` step as the run's person — with the run's own
 bag behind the provider's own fence, whoever calls (a package's step that
 calls it with its fenced ctx included); a repository's other fields pass
 through — (`{ repositories, hosts:
 [{ host, problem? }] }`: a host with no token for the person, or no such
 step, says so in `problem`), and `git/pull-request { url, head, base, title,
-body? }` calls the url's host's `pull_request` step, so a caller names no
-forge. The map is
+body? }` calls the url's host's `pull_request` step, `git/pull-request-status
+{ url, logs? }` its `pull_request_status` step and `git/merge-pull-request
+{ url, sha? }` (a person's act: a first-party page's own call or an
+accepted proposal) its `merge_pull_request` step, so a caller names no
+forge — Jamie's pull request card and the failing-checks pass included. The map is
 made again after every install, update, uninstall and sync, from the
 packages that still hold their own items. A run's token for a repository
 is that secret's value read as the run reads any secret — its person's
