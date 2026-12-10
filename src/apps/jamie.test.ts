@@ -494,11 +494,14 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(cacheCountdown(expires, at + 60_000), "Cache expired");
   });
 
-  it("where a deliverable shows: what strut/views draws inline, the rest handed to the host", () => {
+  it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
     const place = (ref: Parameters<typeof placeArtifact>[0]) => placeArtifact(ref, runs);
     assert.deepEqual(servedFile("/jobs/a%2Fb/files/plan.md?t=x"), { job: "a/b", rel: "plan.md" });
     assert.deepEqual(servedFile("/artifacts/r1/out/x.png"), { runId: "r1", rel: "out/x.png" });
-    assert.deepEqual(place({ id: "p", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md?t=tok" }), { show: "file", kind: "markdown", path: "plan.md", run: { workflow: "job", runId: "r-job" }, job: "j1" });
+    // A page, markdown or text opens beside the chat, whole: in place it would be a stripped copy.
+    assert.deepEqual(place({ id: "p", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md?t=tok" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&title=Plan", external: false, what: "" });
+    assert.deepEqual(place({ id: "h", kind: "html", title: "Mockup", url: "/jobs/j1/files/mockup/index.html" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fmockup%2Findex.html&title=Mockup", external: false, what: "page" });
+    assert.deepEqual(place({ id: "l", kind: "log", title: "Build log", url: "/artifacts/r-turn/build.log" }), { show: "link", href: "?artifact=%2Fartifacts%2Fr-turn%2Fbuild.log&title=Build+log", external: false, what: "log" });
     assert.deepEqual(place({ id: "c", kind: "table", title: "Rows", url: "/jobs/j9/files/rows.csv" }), { show: "file", kind: "table", path: "rows.csv", job: "j9" }, "a job the turn did not start: the card finds its run");
     assert.deepEqual(place({ id: "s", kind: "image", title: "Shot", url: "/artifacts/r-turn/shot.png" }), { show: "file", kind: "image", path: "shot.png", run: { workflow: "orchestrator", runId: "r-turn" } });
     assert.deepEqual(place({ id: "pdf", kind: "pdf", title: "Brief", url: "/jobs/j1/files/brief.pdf?t=x" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fbrief.pdf&title=Brief", external: false, what: "PDF" }, "a PDF the page cannot frame: the host's");
@@ -520,14 +523,15 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(place({ id: "n", kind: "markdown", title: "Note", content: "# Hi" }), { show: "content", kind: "markdown", text: "# Hi" });
     assert.deepEqual(place({ id: "k", kind: "captcha", title: "Captcha", url: "/jobs/j1/files/shots/captcha-1.json" }), { show: "captcha", job: "j1", path: "shots/captcha-1.json", run: { workflow: "job", runId: "r-job" } });
     assert.deepEqual(place({ id: "prd", kind: "prd", title: "Cakes", label: "Requirements", url: "/jobs/j1/files/prd.json" }), { show: "prd", job: "j1", path: "prd.json", run: { workflow: "job", runId: "r-job" } }, "a Requirements card is drawn in place, to answer");
-    assert.deepEqual(place({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/prd.json" }), { show: "file", kind: "text", path: "prd.json", run: { workflow: "job", runId: "r-job" }, job: "j1" }, "only a declared prd is a card: never read off the name");
+    assert.deepEqual(place({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/prd.json" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fprd.json&title=Data", external: false, what: "JSON" }, "only a declared prd is a card: never read off the name");
     assert.deepEqual(place({ id: "m", kind: "markdown", title: "Gone", error: "not found: x.md" }), { show: "missing", text: "not found: x.md" });
     // The declared kind where it says more than the path: a recording listed
     // by its directory plays from its manifest; a spreadsheet file is the host's.
     assert.deepEqual(place({ id: "w", kind: "walkthrough", title: "Sign in", url: "/jobs/j1/files/walkthroughs/001" }), { show: "file", kind: "walkthrough", path: "walkthroughs/001/walkthrough.json", run: { workflow: "job", runId: "r-job" }, job: "j1" });
     assert.equal(place({ id: "x", kind: "table", title: "Book", url: "/jobs/j1/files/book.xlsx" }).show, "link", "an .xlsx is no CSV");
     assert.equal(inlineKind("rows.json", "table"), "table");
-    assert.equal(inlineKind("src/App.tsx"), "text", "source reads as text");
+    assert.equal(inlineKind("src/App.tsx"), null, "source opens beside the chat");
+    assert.equal(inlineKind("shots/001.png"), "image");
     // A document's HTML rendition draws inline.
     assert.deepEqual(place({ id: "d", kind: "docx", title: "Contract", url: "/jobs/j1/files/c.docx", render: "/jobs/j1/files/c.html" }), { show: "file", kind: "html", path: "c.html", run: { workflow: "job", runId: "r-job" }, job: "j1" });
     // Words of a plain-text kind are text, not markdown: a diff's lines are no list.
@@ -545,6 +549,8 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(lay({ id: "w", kind: "walkthrough", title: "Flow", url: "/jobs/j1/files/walkthroughs/001/walkthrough.json" }), "thumb");
     assert.equal(lay({ id: "v", kind: "video", title: "Clip", url: "/jobs/j1/files/clip.mp4" }), "thumb");
     assert.equal(lay({ id: "l", kind: "log", title: "Build log", url: "/jobs/j1/files/build.log" }), "folded");
+    assert.equal(lay({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/data.json" }), "folded", "a file of reference material, opening beside the chat");
+    assert.equal(lay({ id: "c", kind: "code", title: "Gist", url: "https://example.com/gist.ts" }), "row", "a link out is no reference file");
     assert.equal(lay({ id: "d", kind: "diff", title: "Patch", content: "- a" }), "folded");
     assert.equal(lay({ id: "p", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md" }), "row");
     assert.equal(lay({ id: "n", kind: "text", title: "Notes", url: "/jobs/j1/files/notes.txt" }), "row", "notes are no log");
