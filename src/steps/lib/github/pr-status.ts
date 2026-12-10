@@ -153,13 +153,18 @@ export function prState(pr: Pick<PullDetail, "state" | "draft" | "merged" | "mer
   return pr.draft ? "draft" : "open";
 }
 
-/** A refusal in words a person reads: the token's problem, or the PR's. */
-export function githubError(err: unknown, what: string): Error {
+/** A refusal in words a person reads: the token's problem, or the PR's.
+ *  `tokenless`: the call went with no token, so a used-up limit is the
+ *  small one GitHub gives an address, not a token's. */
+export function githubError(err: unknown, what: string, tokenless = false): Error {
   const e = err as { status?: number; message?: string } | undefined;
   const status = typeof e?.status === "number" ? e.status : undefined;
   const text = (e?.message ?? String(err)).split("\n")[0]!.slice(0, 300);
   if (status === 401) return new Error(`github_unauthorized: GitHub did not accept the token to ${what} — connect GitHub again`);
-  if ((status === 403 || status === 429) && /rate limit/i.test(text)) return new Error(`github_rate_limited: GitHub's rate limit for this token is used up, so it could not ${what} — try again in a while`);
+  if ((status === 403 || status === 429) && /rate limit/i.test(text)) {
+    if (tokenless) return new Error(`github_rate_limited: GitHub's limit for reads without a token is used up, so it could not ${what} — connect GitHub, or try again in a while`);
+    return new Error(`github_rate_limited: GitHub's rate limit for this token is used up, so it could not ${what} — try again in a while`);
+  }
   if (status === 403 || status === 404) return new Error(`github_not_found: GitHub would not let this token ${what} (HTTP ${status}: ${text})`);
   return new Error(`github_error: could not ${what} (${status ?? "error"}: ${text})`);
 }
@@ -219,13 +224,14 @@ async function attachLog(api: PrStatusApi, owner: string, repo: string, number: 
 
 /** The pull request's state, its checks (check runs and commit statuses, by
  *  name, the newest of each), and what a merge needs. With `logs`, each
- *  failed Actions check (at most MAX_LOGS) carries its job's log. */
-export async function readPullRequest(api: PrStatusApi, owner: string, repo: string, number: number, opts: { logs?: LogWriter } = {}): Promise<PrStatus> {
+ *  failed Actions check (at most MAX_LOGS) carries its job's log.
+ *  `tokenless`: `api` sends no token (`githubError`). */
+export async function readPullRequest(api: PrStatusApi, owner: string, repo: string, number: number, opts: { logs?: LogWriter; tokenless?: boolean } = {}): Promise<PrStatus> {
   let pr: PullDetail;
   try {
     pr = (await api.pulls.get({ owner, repo, pull_number: number })).data;
   } catch (err) {
-    throw githubError(err, `read ${owner}/${repo}#${number}`);
+    throw githubError(err, `read ${owner}/${repo}#${number}`, opts.tokenless);
   }
   const ref = pr.head.sha;
   const [runs, statuses] = await Promise.all([
@@ -287,7 +293,7 @@ export default defineStep({
     `Checks are the head commit's check runs and commit statuses, failed first. ` +
     `With logs: true, each failed GitHub Actions check (at most ${MAX_LOGS}) also has log: { path, lines, end }: its job's whole log in a file (timestamps stripped) and the failing step's lines up to the job's first error. ` +
     `The cause is often thousands of lines above the end, so search the file (rg in bash). A log GitHub refuses is logError on the check (a GitHub App's token needs "Actions: read"). ` +
-    `Auth: token, else the GITHUB_TOKEN secret. ` +
+    `Auth: token, else the GITHUB_TOKEN secret (on a person's own machine with none saved, the machine's own git login for github.com); with none, GitHub is read without one, which a public repository allows a few dozen times an hour. ` +
     `Fails with "github_unauthorized: …", "github_not_found: …" (the token cannot see it), "github_rate_limited: …" or "github_error: …".\n\n${EXAMPLE}`,
   input: z.object({
     url: z.string().min(1).optional().describe("the pull request's page, https://github.com/owner/repo/pull/<n> — what git/pull-request-status passes; this or repo and number"),
@@ -311,6 +317,6 @@ export default defineStep({
           ? (rel, text) => artifacts.write(ctx.runId, rel, text)
           : async () => Promise.reject(new Error("this run has no place to keep files (no artifacts)"))
         : undefined;
-    return readPullRequest(api, owner, repo, number, { logs });
+    return readPullRequest(api, owner, repo, number, { logs, tokenless: !auth });
   },
 });

@@ -808,9 +808,22 @@ instead of baked into env at deploy time.
   prompts, a keychain dialog on a Mac, and the step waits for its person
   until its timeout, as `git` in a terminal would; with nothing saved it
   fails at once. With a token the token wins there too, for its host
-  alone, and nothing of the machine's goes beside it. Never inferred
-  from the operating system or a hostname: a server never uses its
-  machine's credentials unless someone turned this on. `git/push` asks GitHub who the token is (`GET /user`, the
+  alone, and nothing of the machine's goes beside it. A forge's API
+  needs the token itself, where git reads its own setup, so there a
+  secret that serves a git host and has no value (the person's own nor
+  the deployment's) reads the MACHINE'S OWN GIT LOGIN for that host
+  (src/git-login.ts, 2026-12-10): what `git credential fill` answers
+  from the helpers its person set up — the keychain, `gh auth
+  setup-git`, glab, a credential manager — never a prompt, read again at
+  most once a minute a host. By name (`get`: strut's `github/*` steps
+  read `GITHUB_TOKEN`, a package's step its own secret) or by URL
+  (`git`); a secret that serves two hosts names no one host by name. Git
+  itself is not handed that login (`gitAccess`, `fetchGitRef`): it keeps
+  the machine's whole setup, ~/.netrc and ssh included. Before it, Jamie's
+  PR card read GitHub with no token on a person's own machine and spent
+  GitHub's 60-an-hour limit for an address in about ten minutes. Never
+  inferred from the operating system or a hostname: a server never uses
+  its machine's credentials unless someone turned this on. `git/push` asks GitHub who the token is (`GET /user`, the
   commit's author) only with GitHub's own token — the one
   `https://github.com` gets — and a token for another host is never sent
   there. A PACKAGE's step holds `secrets.git` only when its package says
@@ -1060,7 +1073,11 @@ SecretStore iface + FileSecretStore (AES-256-GCM, STRUT_SECRET_KEY; optional fil
 
 ### `src/git-hosts.ts`
 
-GIT CREDENTIALS BY HOST (stadeum plans/software.md §5, item 9): `STRUT_GIT_HOSTS` (strut's own `github.com` → `GITHUB_TOKEN`), `tokenHost(url)` (the host a URL's token would serve: https, or http to this machine; else none), `gitSecretOf(hosts)` (the lookup, URL → secret NAME), `boxGitHosts(packages)` (strut's own entry, then each package's `provides.git`), `gitHostProblems` (a host two holders serve with different secrets, or name different forge steps for: what an install refuses). The map reaches steps as `secrets.git(url)` (src/capabilities.ts `hideSecrets`); "Git credentials by host" above. An entry also names its host's FORGE STEPS (plans/package-seams.md §4): `repositories`, `pull_request`, `pull_request_status` and `merge_pull_request`, full step types — strut's own entry `github.com` → `github/create-pr`, `github/pr-status`, `github/merge-pr` — read through `forgeStepsOf(hosts, host)` (the first holder's per field) by `git/repositories`, `git/pull-request`, `git/pull-request-status` and `git/merge-pull-request` (docs/steps.md); `pullRequestAt(url)` reads a pull request's page on any forge (Jamie's card, `pr-checks`, the conversation list's `prs`); the box's map itself is on the bag as `gitHosts.hosts()`, made again with the secrets' map after every package write
+GIT CREDENTIALS BY HOST (stadeum plans/software.md §5, item 9): `STRUT_GIT_HOSTS` (strut's own `github.com` → `GITHUB_TOKEN`), `tokenHost(url)` (the host a URL's token would serve: https, or http to this machine; else none), `gitSecretOf(hosts)` (the lookup, URL → secret NAME; its `hostOf(secret)`, the one host a secret serves, else undefined), `boxGitHosts(packages)` (strut's own entry, then each package's `provides.git`), `gitHostProblems` (a host two holders serve with different secrets, or name different forge steps for: what an install refuses). The map reaches steps as `secrets.git(url)` (src/capabilities.ts `hideSecrets`); "Git credentials by host" above. An entry also names its host's FORGE STEPS (plans/package-seams.md §4): `repositories`, `pull_request`, `pull_request_status` and `merge_pull_request`, full step types — strut's own entry `github.com` → `github/create-pr`, `github/pr-status`, `github/merge-pr` — read through `forgeStepsOf(hosts, host)` (the first holder's per field) by `git/repositories`, `git/pull-request`, `git/pull-request-status` and `git/merge-pull-request` (docs/steps.md); `pullRequestAt(url)` reads a pull request's page on any forge (Jamie's card, `pr-checks`, the conversation list's `prs`); the box's map itself is on the bag as `gitHosts.hosts()`, made again with the secrets' map after every package write
+
+### `src/git-login.ts`
+
+THE MACHINE'S OWN GIT LOGIN (`STRUT_GIT_LOCAL`, 2026-12-10): `machineLogin(run?)` reads a host's login as `git credential fill` answers it (`protocol=https`, no terminal prompt, `GIT_ASKPASS=""`, `credential.interactive=false`, 15 s), kept a minute a host, one read at a time; `machineGitLogin`, this machine's; `GitLocal` (`true`, or a test's read) and `loginOf`. `hideSecrets` reads it for a secret that serves a git host with no value (`machineLoginOf(cap)`); `gitAccess` and `fetchGitRef` keep git on the machine's own setup when the token is that login. "Git credentials by host" above
 
 ### `src/actor-secrets.ts`
 

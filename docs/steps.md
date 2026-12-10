@@ -32,6 +32,15 @@ const token = cfg.token ?? (await ctx?.services?.secrets?.get("GITHUB_TOKEN"));
   — so a token goes to its own host alone, whoever names the URL (a
   workflow, an agent's tool call, a package's step). `tokenSecret` is gone
   (2026-11-20); a config that still passes it is ignored.
+- On a person's own machine (`STRUT_GIT_LOCAL`), a secret that serves a
+  git host and has no value reads the machine's own git login for that
+  host (src/git-login.ts; docs/security.md "Git credentials by host"). So
+  `github/pr-status`, `github/merge-pr` and the rest work with the login
+  the person's git already has, and a forge package's step gets its own
+  host's the same way, by its secret's name. No step names `gh` or a
+  keychain. With no token at all, `github/pr-status` reads a public
+  repository without one, and its `github_rate_limited:` then says the
+  limit is GitHub's for reads without a token.
 - The `sheets/*` steps read `cfg.serviceAccount ?? secrets.get("GOOGLE_SERVICE_ACCOUNT_JSON")`
   (the gdrive/* secret) and `cfg.driveFolderId ?? secrets.get("GOOGLE_DRIVE_FOLDER_ID")`.
   Their missing- or invalid-credential error is written for the CALLING AGENT:
