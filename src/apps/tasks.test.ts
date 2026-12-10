@@ -242,6 +242,58 @@ describe("strut/tasks: the worker app every server has", () => {
     const [refused] = await strut.tasks.capability.list({ type: "page-photo", review: "rejected" });
     assert.equal(refused!.leases[0]!.review?.by, "workflow:page-photos", "staff see whose verdict it was");
   });
+
+  it("task/me enriches dedicated app types with description, icon, and thumbnail without leaking strut/tasks's own description", async () => {
+    const appDir = await mkdtemp(join(tmpdir(), "strut-dedicated-worker-app-"));
+    try {
+      await writeFile(join(appDir, "thumb.jpg"), jpeg(512));
+      await writeFile(join(appDir, "src.tsx"), "export default function App() { return null; }\n");
+      await writeFile(
+        join(appDir, "app.yaml"),
+        [
+          "title: Book Scanner",
+          "description: Scan books page by page on your phone.",
+          "icon: book-open",
+          "thumbnail: thumb.jpg",
+          "entry: src.tsx",
+          "grants:",
+          "  steps: [task/me, task/next, task/submit]",
+        ].join("\n") + "\n",
+      );
+      const published = await strut.apps.publish(appDir, "book-scanner", { source: "api", surface: "person" });
+      assert.equal(published.ok, true, JSON.stringify(published));
+
+      await staff("PUT", "/tasks/types/book-scan", {
+        app: "book-scanner",
+        title: { en: "Scan book", de: "Buch scannen" },
+        answer: { type: "object", properties: {} },
+        open: true,
+      });
+      await staff("PUT", "/public-view", { apps: [{ name: TASKS_APP }, { name: "book-scanner" }] });
+
+      const page = await publicAppToken(req, TASKS_APP);
+      const worker = await sphinxSignIn(req, "33".repeat(32));
+      const call = (step: string, config: Record<string, unknown> = {}) =>
+        stepCall(req, "/public/mcp", step, config, { authorization: `Bearer ${worker.token}` }, page);
+
+      const me = (await call("task/me", { all: true })).result as {
+        types: Array<{ name: string; description?: string; icon?: string; thumbnail?: string }>;
+      };
+      const book = me.types.find((t) => t.name === "book-scan");
+      assert.ok(book, "dedicated app type appears on task/me { all: true }");
+      assert.equal(book!.description, "Scan books page by page on your phone.");
+      assert.equal(book!.icon, "book-open");
+      assert.ok(book!.thumbnail?.startsWith("data:image/jpeg;base64,"), "thumbnail encoded as data URL");
+
+      const own = me.types.find((t) => t.name === "label-photo");
+      assert.ok(own, "strut/tasks type appears on task/me { all: true }");
+      assert.equal(own!.description, undefined, "never leaks strut/tasks internal app.yaml description");
+      assert.equal(own!.icon, undefined);
+      assert.equal(own!.thumbnail, undefined);
+    } finally {
+      await rm(appDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Tasks in the app list: on a box with a Workers app alone", () => {

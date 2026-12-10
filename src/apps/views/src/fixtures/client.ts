@@ -131,10 +131,10 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
           actor: "ada-7f3c",
           status: "active",
           types: [
-            { name: "label-photo", title: "Label photos", app: "strut/tasks", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
-            { name: "spam-check", title: "Spam check", app: "strut/tasks", payMsat: 5_000, qualifying: false, standing: true },
+            { name: "label-photo", title: "Label photos", app: "strut/tasks", intro: "Photograph nutrition labels flat and in good light.", icon: "camera", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
+            { name: "spam-check", title: "Spam check", app: "strut/tasks", intro: "Flag posts that look like spam or scams.", payMsat: 5_000, qualifying: false, standing: true },
             // Drawn by another app: its groups open there.
-            { name: "page-photo", title: "Scan book", app: "book-scanner", payMsat: 50_000, payUnit: "page", qualifying: false, standing: true },
+            { name: "page-photo", title: "Scan book", app: "book-scanner", description: "Scan books page by page on your phone.", icon: "book-open", payMsat: 50_000, payUnit: "page", qualifying: false, standing: true },
           ],
           balance: { heldMsat: 120_000, withdrawableMsat: 1_850_000, totalMsat: 1_970_000, nextReleaseAt: 1790000000000 + 3_600_000 },
           pendingMsat: 30_000,

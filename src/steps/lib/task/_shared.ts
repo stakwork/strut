@@ -27,9 +27,25 @@ export const WORKER_APPS = "workerApps";
  *  beside sats. */
 export const WORKER_RATE = "workerRate";
 
+/** The key a door hands a worker step app metadata under (`WorkerAppMetaLookup`):
+ *  what `task/me` attaches to each task type drawn by another app (description,
+ *  icon, thumbnail) so task cards on the home screen show them cleanly. */
+export const WORKER_APP_META = "workerAppMeta";
+
 /** The rate this server trusts now: units of each currency per bitcoin, by
  *  ISO 4217 code, when and where it was read. Throws with none to be had. */
 export type WorkerRate = () => Promise<{ perBtc?: Record<string, number>; usdPerBtc: number; at: string; source: string }>;
+
+/** Visual metadata of a worker app for its task card on the Tasks home screen. */
+export interface WorkerAppMeta {
+  description?: string;
+  /** Lucide icon name from the app's manifest (e.g. `"book-open"`). */
+  icon?: string;
+  /** Optional thumbnail image as a `data:` URL (from the app's manifest `thumbnail`). */
+  thumbnail?: string;
+}
+
+export type WorkerAppMetaLookup = (app: string) => Promise<WorkerAppMeta | undefined>;
 
 /** The apps whose task types a worker reached through this door can open:
  *  the public view's for a visitor; undefined for every app (a member). */
@@ -48,6 +64,8 @@ export interface WorkerCall {
   apps?: WorkerApps;
   /** The server's exchange rate; absent on a server that reads none. */
   rate?: WorkerRate;
+  /** Visual metadata lookup for apps drawn on the worker's menu. */
+  appMeta?: WorkerAppMetaLookup;
 }
 
 export function workerCall(type: string, ctx: StepContext | undefined): WorkerCall {
@@ -61,6 +79,7 @@ export function workerCall(type: string, ctx: StepContext | undefined): WorkerCa
   const address = bag?.[WORKER_ADDRESS];
   const apps = bag?.[WORKER_APPS];
   const rate = bag?.[WORKER_RATE];
+  const appMeta = bag?.[WORKER_APP_META];
   return {
     tasks,
     actor: ctx.actor,
@@ -68,6 +87,7 @@ export function workerCall(type: string, ctx: StepContext | undefined): WorkerCa
     ...(typeof address === "string" && address ? { address } : {}),
     ...(typeof apps === "function" ? { apps: apps as WorkerApps } : {}),
     ...(typeof rate === "function" ? { rate: rate as WorkerRate } : {}),
+    ...(typeof appMeta === "function" ? { appMeta: appMeta as WorkerAppMetaLookup } : {}),
   };
 }
 
