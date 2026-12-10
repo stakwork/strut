@@ -13166,11 +13166,22 @@ export async function createStrut<TServices = unknown>(
         // A custom domain (plans/public-surface.md §9): a host a public app
         // lists answers with that app alone, as a served box's `/` does. Its
         // links name the domain, never STRUT_PUBLIC_URL; an app that cannot
-        // be read is "nothing served here", never strut's own UI.
+        // be read is "nothing served here", never strut's own UI. When
+        // `?app=<other>` names another public app on this server (same-origin
+        // hop, e.g. from `strut/tasks` into a downstream task-type app), its
+        // page metadata follows that app while keeping `<meta name="strut-serve">`
+        // on the domain's app.
         const host = requestHost(c);
-        const domainApp = appOfDomain(await publicSurface.get(), host);
+        const surface = await publicSurface.get();
+        const domainApp = appOfDomain(surface, host);
         if (domainApp && !(c.req.query("shell") === "1" && carriesApiKey(c))) {
-          const info = await publicAppInfo(domainApp).catch(() => null);
+          const domainInfo = await publicAppInfo(domainApp).catch(() => null);
+          const requested = c.req.query("from") == null ? c.req.query("app")?.trim() : undefined;
+          const hopped = requested ? renamedApp(requested) : undefined;
+          const hopInfo = domainInfo && hopped && hopped !== domainApp && surface.apps.some((a) => a.name === hopped)
+            ? await publicAppInfo(hopped).catch(() => null)
+            : null;
+          const info = hopInfo ?? domainInfo;
           const icon = info?.icon ? lucideIconSvg(opts.kit ?? {}, info.icon) : undefined;
           const page = info ? { app: domainApp, title: info.title, ...(info.description ? { description: info.description } : {}), ...(icon ? { icon } : {}) } : null;
           return c.html(servedHtml(html, page, `${requestProto(c)}://${host}`));
