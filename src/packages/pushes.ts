@@ -84,6 +84,9 @@ export interface PushRecord {
   base?: string;
   /** Who pushed it: the request's actor (a person token's subject). */
   actor?: string;
+  /** What changed, in the committer's words: a Commit…'s message. Never in
+   *  the signed catalog (package-homes Decided 21). */
+  message?: string;
   at: string;
   /** `main`: it went straight in; `waiting`: for an admin's review; `merged` / `declined`: decided. */
   state: "main" | "waiting" | "merged" | "declined";
@@ -115,7 +118,7 @@ export interface Pushes {
   /** Every push here: waiting ones first, then newest first. */
   list(): Promise<PushRecord[]>;
   /** Take a package's tar: onto `main`, or held for review with `waiting`. */
-  push(tar: Buffer, opts: { base?: string; actor?: string; waiting: boolean }): Promise<PushOutcome>;
+  push(tar: Buffer, opts: { base?: string; actor?: string; message?: string; waiting: boolean }): Promise<PushOutcome>;
   /** What a push changed since the release it was built on. */
   diff(digest: string): Promise<RepoDiff & { package: string; version: string; digest: string; base?: string }>;
   /** A waiting push onto `main`, behind the same fast-forward check. */
@@ -245,6 +248,7 @@ export function createPushes(deps: PushesDeps): Pushes {
           digest: pkg.digest,
           ...(opts.base ? { base: opts.base } : {}),
           ...(opts.actor ? { actor: opts.actor } : {}),
+          ...(opts.message?.trim() ? { message: opts.message.trim() } : {}),
           at: now(),
           state: opts.waiting ? "waiting" : "main",
         };
@@ -351,6 +355,13 @@ export interface PushSenderDeps {
   subscriptions: Subscriptions;
   /** The peers as a person reaches them (their own token, else the box's). */
   peers(actor?: string): PeersCapability;
+  /** This box's own pushes: Commit… here (package-homes §2.2) puts a release
+   *  on the box's own latest as a push from elsewhere lands there. Without
+   *  it, nothing commits here. */
+  box?: Pushes;
+  /** This box's publisher name, when it has one: only a package under it is
+   *  kept here (`homePlan`). */
+  publisherName?(): Promise<string | undefined>;
 }
 
 export interface SendOutcome {
@@ -370,8 +381,15 @@ export interface SendOutcome {
 
 export interface PushSender {
   /** `replace`: the locked edits here, by name, whose push replaces a change
-   *  the team made since (`PackageChange.replaces`): refused unless named. */
-  send(input: { peer: string; package: string; version?: string; picks?: PushPicks; replace?: string[]; actor?: string }): Promise<SendOutcome>;
+   *  the team made since (`PackageChange.replaces`): refused unless named.
+   *  No `peer`: Commit… here, onto this box's own latest (`deps.box`), held
+   *  for review with `waiting`, its `message` kept on the box's record. */
+  send(input: { peer?: string; package: string; version?: string; picks?: PushPicks; replace?: string[]; actor?: string; message?: string; waiting?: boolean }): Promise<SendOutcome>;
+  /** What Commit… here would release: the release it builds on, the version
+   *  it counts to, and what changed. Undefined when this box is not the
+   *  package's home: it is opened as a repo, followed from elsewhere,
+   *  installed by a person, or nothing here is under its name. */
+  homePlan(pkg: string): Promise<{ base?: { version?: string; digest: string }; version?: string; changes: PackageChange[]; subscription?: string } | undefined>;
   /** What is edited, new, set aside and locked here in a package. */
   changes(pkg: string): Promise<PackageChanges>;
   /** Lock an edit of a team's package here, or unlock it (`kind` when two
@@ -448,8 +466,10 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
     return true;
   };
 
-  /** Build and send once, on `base`. */
-  const attempt = async (input: { peer: string; package: string; version?: string; picks?: PushPicks; actor?: string }, base: string | undefined, from: CachedPackage | undefined) => {
+  /** Build and send once, on `base`: to the peer, or with none onto this
+   *  box's own latest. A refusal that the caller acts on (`release_behind`)
+   *  comes back as an answer; any other is thrown. */
+  const attempt = async (input: { peer?: string; package: string; version?: string; picks?: PushPicks; actor?: string; message?: string; waiting?: boolean }, base: string | undefined, from: CachedPackage | undefined) => {
     const built = await deps.build(await requestOf(input.package, input, from));
     // What the release holds that a build here does not write: a key of its
     // `strut.yaml`, or a file beside it (`serve.yaml`). It is a git repo's.
@@ -462,6 +482,16 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
     }
     if (from && (await unchanged(built, from))) throw new PushRefusal("release_present", `nothing changed here since ${input.package} ${from.manifest.version} (${base})`);
     const tar = await packTar(built.dir, built.files);
+    if (input.peer === undefined) {
+      // Commit… here: onto this box's own latest, as a push from elsewhere lands.
+      try {
+        const out = await deps.box!.push(tar, { ...(base ? { base } : {}), ...(input.actor ? { actor: input.actor } : {}), ...(input.message ? { message: input.message } : {}), waiting: !!input.waiting });
+        return { ok: true, status: 201, body: { state: out.record.state } as { error?: string; current?: string | null; state?: string }, built };
+      } catch (err) {
+        if (!(err instanceof PushRefusal) || err.code !== "release_behind") throw err;
+        return { ok: false, status: 409, body: { error: err.message, current: err.current ?? null } as { error?: string; current?: string | null; state?: string }, built };
+      }
+    }
     let res: Response;
     try {
       res = await deps.peers(input.actor).fetch(input.peer, `/packages/releases${base ? `?base=${encodeURIComponent(base)}` : ""}`, {
@@ -475,8 +505,8 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
       if (message.startsWith("peer_unknown:")) throw err;
       throw new PushRefusal("release_unreachable", `the peer ${input.peer}: ${message}`, undefined, 502);
     }
-    const body = (await res.json().catch(() => ({}))) as { error?: string; current?: string | null; state?: string; digest?: string; version?: string };
-    return { res, body, built };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; current?: string | null; state?: string };
+    return { ok: res.ok, status: res.status, body, built };
   };
 
   /** A subscription id for a package followed from a peer. */
@@ -526,18 +556,48 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
         ...(box ? { membersPush: box.membersPush ?? "off" } : {}),
       };
     },
+    async homePlan(pkg) {
+      // A box with a publisher name keeps only packages under it: its
+      // catalog refuses any other (`push`), so no Commit… is offered for one.
+      const name = await deps.publisherName?.();
+      if (name && pkg.split("/")[0] !== name) return undefined;
+      const installed = await installedOf(pkg);
+      if (installed?.door === "repo") return undefined;
+      const team = installed ? await deps.subscriptions.team(pkg) : undefined;
+      // Installed: kept here only when this box's own catalog runs it.
+      if (installed && !(team?.here && installed.source?.ref === `subscription:${team.id}`)) return undefined;
+      const local = installed ? undefined : await deps.under(`${pkg}/`);
+      if (local && !local.workflows.length && !local.steps.length && !local.apps.length) return undefined;
+      const base = installed?.digest ? { ...(installed.version ? { version: installed.version } : {}), digest: installed.digest } : undefined;
+      const from = base ? await deps.cache.get(base.digest) : undefined;
+      const version = from ? nextPatch(from.manifest.version) : base ? nextPatch(base.version) : "1.0.0";
+      return { ...(base ? { base } : {}), ...(version ? { version } : {}), changes: (await changes(pkg)).items, ...(team ? { subscription: team.id } : {}) };
+    },
     async send(input) {
       const pkg = input.package;
+      // No peer: Commit… here, onto this box's own latest.
+      const home = input.peer === undefined;
+      if (home && !deps.box) throw new PushRefusal("release_refused", "this strut server keeps no catalog of its own: nothing commits here");
+      /** Where the team's latest is, in a refusal. */
+      const there = home ? "this strut server's latest" : input.peer!;
       const subs = await deps.subscriptions.list();
       let installed = await installedOf(pkg);
       if (installed?.door === "repo") throw new PushRefusal("release_refused", `${pkg} is opened here as a git repository: it goes out by a commit, not a push`);
       const holder = installed?.source?.ref.startsWith("subscription:") ? installed.source.ref.slice("subscription:".length) : undefined;
       const holding = holder ? subs.find((s) => s.id === holder) : undefined;
-      if (holder && holding?.peer !== input.peer) {
-        throw new PushRefusal("release_refused", `${pkg} is followed here from ${holding?.peer ? `the peer ${holding.peer}` : (holding?.url ?? holding?.ref ?? holder)}, not the peer ${input.peer}: it is pushed where it comes from`);
+      if (holder && (home ? !holding?.here : holding?.peer !== input.peer)) {
+        const from = holding?.peer ? `the peer ${holding.peer}` : holding?.here ? "this strut server's own catalog" : (holding?.url ?? holding?.ref ?? holder);
+        throw new PushRefusal("release_refused", `${pkg} is followed here from ${from}, ${home ? "not kept here" : `not the peer ${input.peer}`}: a change goes where it comes from`);
       }
-      // The subscription that brought it, else one to this peer that would: of the package, or of all of `main`.
-      const sub = holding ?? subs.find((s) => s.peer === input.peer && s.package === pkg) ?? subs.find((s) => s.peer === input.peer && s.package === undefined && s.channel === PUSH_CHANNEL);
+      if (home && installed && !holder) {
+        throw new PushRefusal("release_refused", `${pkg} is installed here${installed.source ? ` from ${installed.source.ref}` : ""}: this server's copy is its own until it is moved to a repo (package/move-to-repo)`);
+      }
+      // The subscription that brought it, else one that would: this box's own, or one to the peer of the package or of all of `main`.
+      const sub =
+        holding ??
+        (home
+          ? subs.find((s) => s.here && s.package === pkg)
+          : (subs.find((s) => s.peer === input.peer && s.package === pkg) ?? subs.find((s) => s.peer === input.peer && s.package === undefined && s.channel === PUSH_CHANNEL)));
       if (sub && sub.channel !== PUSH_CHANNEL) {
         throw new PushRefusal("release_refused", `this strut server follows ${pkg} on ${sub.channel ?? "each newest release"}, and a push goes to ${PUSH_CHANNEL}: follow ${PUSH_CHANNEL} (PUT /packages/subscriptions/${sub.id} { peer, channel: "${PUSH_CHANNEL}", package }) to push`);
       }
@@ -551,14 +611,14 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
           if (pulled.status === "error" && pulled.error?.startsWith("peer_unknown:")) throw new Error(pulled.error);
           if (pulled.status !== "applied" && pulled.status !== "current") {
             const why = pulled.error ?? (pulled.waiting ? `it waits for ${pulled.waiting.secrets.join(", ")} to be set` : "another subscription here holds it");
-            throw new PushRefusal("release_unreachable", `taking ${input.peer}'s latest of ${pkg} first failed: ${why}`, undefined, 502);
+            throw new PushRefusal("release_unreachable", `taking ${home ? "this strut server's" : `${input.peer}'s`} latest of ${pkg} first failed: ${why}`, undefined, 502);
           }
           const report = pulled.result?.packages.find((p) => p.package === pkg);
           const aside = (report?.items ?? []).filter((i) => i.setAside).map((i) => i.name);
           if (aside.length) {
             throw new PushRefusal(
               "release_conflict",
-              `${aside.join(", ")} changed on ${input.peer} too: the team's is active here now, and your edit is set aside in the item's history. Pick it back from there, or bring your change onto theirs, and push again`,
+              `${aside.join(", ")} changed on ${there} too: the team's is active here now, and your edit is set aside in the item's history. Pick it back from there, or bring your change onto theirs, and ${home ? "commit" : "push"} again`,
               report!.digest,
               409,
             );
@@ -573,28 +633,39 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
         if (over.length) {
           throw new PushRefusal(
             "release_conflict",
-            `${over.join(", ")} changed on ${input.peer} since your edit, which is locked here: a push replaces the team's change. Name ${over.length === 1 ? "it" : "them"} in replace to send yours over theirs, or unlock ${over.length === 1 ? "it" : "them"} and take the team's version from the item's history`,
+            `${over.join(", ")} changed on ${there} since your edit, which is locked here: a push replaces the team's change. Name ${over.length === 1 ? "it" : "them"} in replace to send yours over theirs, or unlock ${over.length === 1 ? "it" : "them"} and take the team's version from the item's history`,
             base ?? null,
             409,
           );
         }
-        const { res, body, built } = await attempt(input, base, from);
-        if (res.status === 409 && body.error?.startsWith("release_behind:")) {
+        const { ok, status, body, built } = await attempt(input, base, from);
+        if (status === 409 && body.error?.startsWith("release_behind:")) {
           // The team moved between the sync and the send: once more.
           if (sub && round === 0) continue;
           if (!sub) {
-            throw new PushRefusal("release_behind", `${input.peer} holds ${pkg} already, and this strut server follows none of it: follow it ({ peer: "${input.peer}", channel: "${PUSH_CHANNEL}", package: "${pkg}" }), take theirs, and push again`, body.current ?? null, 409);
+            throw new PushRefusal(
+              "release_behind",
+              home
+                ? `this strut server's latest holds ${pkg} already, and it runs none of it: an admin says yes to run it here (PUT /packages/subscriptions/:id { here: true, package: "${pkg}" }), and the change is made on that`
+                : `${input.peer} holds ${pkg} already, and this strut server follows none of it: follow it ({ peer: "${input.peer}", channel: "${PUSH_CHANNEL}", package: "${pkg}" }), take theirs, and push again`,
+              body.current ?? null,
+              409,
+            );
           }
         }
-        if (!res.ok) {
+        if (!ok) {
           const code = /^([a-z_]+):/.exec(body.error ?? "")?.[1] ?? "release_refused";
-          throw new PushRefusal(code, (body.error ?? `the peer ${input.peer} answered ${res.status}`).replace(/^[a-z_]+: /, ""), body.current, res.status);
+          throw new PushRefusal(code, (body.error ?? `the peer ${input.peer} answered ${status}`).replace(/^[a-z_]+: /, ""), body.current, status);
         }
         const state = body.state === "waiting" ? "waiting" : "main";
         let id = sub?.id;
         if (!id) {
-          id = idFor(input.peer, pkg, new Set(subs.map((s) => s.id)));
-          await deps.subscriptions.set({ id, peer: input.peer, channel: PUSH_CHANNEL, package: pkg, ...(input.actor ? { actor: input.actor } : {}) });
+          id = idFor(home ? "here" : input.peer!, pkg, new Set(subs.map((s) => s.id)));
+          await deps.subscriptions.set(
+            home
+              ? { id, here: true, package: pkg, ...(input.actor ? { actor: input.actor } : {}) }
+              : { id, peer: input.peer!, channel: PUSH_CHANNEL, package: pkg, ...(input.actor ? { actor: input.actor } : {}) },
+          );
         }
         await deps.subscriptions.markPushed(id, built.digest);
         const sync = state === "main" ? await deps.subscriptions.sync(id) : undefined;
