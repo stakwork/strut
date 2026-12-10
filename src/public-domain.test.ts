@@ -91,8 +91,81 @@ describe("a custom domain at /", () => {
   });
 
   it("another host gets the page as before; ?shell=1 with the key is strut's own UI", async () => {
-    assert.doesNotMatch(await (await strut.app.request("/", { headers: { host: "other.example.com" } })).text(), /strut-serve/);
+    const other = await (await strut.app.request("/", { headers: { host: "other.example.com" } })).text();
+    assert.doesNotMatch(other, /strut-serve/);
+    assert.doesNotMatch(other, /manifest\.webmanifest|serviceWorker/);
     const shell = await (await strut.app.request("/?shell=1", { headers: { host: "bench.example.com", authorization: `Bearer ${KEY}` } })).text();
     assert.doesNotMatch(shell, /strut-serve/);
+  });
+
+  it("custom domain serves PWA meta tags, dynamic /manifest.webmanifest, PNG icons, and minimal network-first /sw.js", async () => {
+    const headers = { host: "bench.example.com", "x-forwarded-proto": "https" };
+    const html = await (await strut.app.request("/", { headers })).text();
+    assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest" \/>/);
+    assert.match(html, /<link rel="apple-touch-icon" sizes="180x180" href="\/pwa-icon-180\.png" \/>/);
+    assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes" \/>/);
+    assert.match(html, /<meta name="theme-color" content="#0a0a0a" \/>/);
+    assert.match(html, /viewport-fit=cover/);
+    assert.match(html, /navigator\.serviceWorker\.register\("\/sw\.js"/);
+
+    const manifestRes = await strut.app.request("/manifest.webmanifest", { headers });
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get("content-type") ?? "", /application\/manifest\+json/);
+    const manifest = (await manifestRes.json()) as {
+      name: string;
+      short_name: string;
+      description?: string;
+      start_url: string;
+      scope: string;
+      display: string;
+      icons: Array<{ src: string; sizes: string; type: string; purpose: string }>;
+    };
+    assert.equal(manifest.name, "Bench");
+    assert.equal(manifest.short_name, "Bench");
+    assert.equal(manifest.description, "A bench.");
+    assert.equal(manifest.start_url, "/");
+    assert.equal(manifest.scope, "/");
+    assert.equal(manifest.display, "standalone");
+    assert.deepEqual(
+      manifest.icons.map((i) => [i.src, i.sizes, i.type, i.purpose]),
+      [
+        ["/pwa-icon-192.png", "192x192", "image/png", "any"],
+        ["/pwa-icon-512.png", "512x512", "image/png", "any"],
+        ["/pwa-icon-512-maskable.png", "512x512", "image/png", "maskable"],
+      ],
+    );
+
+    const { default: sharp } = await import("sharp");
+    for (const [path, size] of [
+      ["/pwa-icon-180.png", 180],
+      ["/pwa-icon-192.png", 192],
+      ["/pwa-icon-512.png", 512],
+      ["/pwa-icon-512-maskable.png", 512],
+    ] as const) {
+      const res = await strut.app.request(path, { headers });
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get("content-type"), "image/png");
+      const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata();
+      assert.equal(meta.format, "png");
+      assert.equal(meta.width, size);
+      assert.equal(meta.height, size);
+    }
+
+    const swRes = await strut.app.request("/sw.js", { headers });
+    assert.equal(swRes.status, 200);
+    assert.match(swRes.headers.get("content-type") ?? "", /application\/javascript/);
+    assert.equal(swRes.headers.get("service-worker-allowed"), "/");
+    const sw = await swRes.text();
+    assert.match(sw, /addEventListener\("fetch"/);
+    assert.match(sw, /fetch\(req\)/);
+    assert.doesNotMatch(sw, /\bcaches\b/, "minimal network-first SW never caches API responses");
+
+    // Non-custom-domain host and unavailable custom-domain app return 404 for PWA assets.
+    for (const badHost of ["other.example.com", "gone.example.com"]) {
+      for (const p of ["/manifest.webmanifest", "/sw.js", "/pwa-icon-180.png", "/pwa-icon-192.png", "/pwa-icon-512.png", "/pwa-icon-512-maskable.png"]) {
+        const res = await strut.app.request(p, { headers: { host: badHost } });
+        assert.equal(res.status, 404, `${badHost}${p}`);
+      }
+    }
   });
 });
