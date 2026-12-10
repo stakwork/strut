@@ -116,6 +116,38 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(conceptsRead(given.all.values()).given.map((x) => x.name), ["Job"]);
   });
 
+  it("foldConversationConcepts: a page is given once per thread, not on every turn that read it again", () => {
+    const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
+    const turn = (n: number, concepts: unknown[], jobs: unknown[] = []) => ({
+      turn: n,
+      runId: `r-t${n}`,
+      workflow: "orchestrator",
+      at: `2026-12-07T10:0${n}:00Z`,
+      status: "success",
+      proposals: [],
+      jobs,
+      concepts,
+    });
+    const orch = (at: string) => c("c-orch", "Orchestrator", ["injected"], at);
+    const turns = [
+      turn(0, [orch("10:00:01")], [{ job: "j1", runId: "r-j1a", workflow: "job" }]),
+      turn(1, [orch("10:01:01")], [{ job: "j1", runId: "r-j1b", workflow: "job" }, { job: "j2", runId: "r-j2", workflow: "job" }]),
+      // Opened as well as given: the row says it was opened, not given again.
+      turn(2, [c("c-orch", "Orchestrator", ["opened", "injected"], "10:02:01")]),
+    ];
+    const job = (id: string, runIds: string[]) => ({
+      job: id,
+      runs: runIds.map((runId) => ({ workflow: "job", runId, status: "success", concepts: [c("c-job", "Job", ["injected"], "10:00:05")] })),
+    });
+    const jobsById = new Map([["j1", job("j1", ["r-j1a", "r-j1b"])], ["j2", job("j2", ["r-j2"])]]);
+    const res = foldConversationConcepts(turns as never, jobsById as never, new Map([["j1", "First"], ["j2", "Second"]]));
+
+    assert.deepEqual(res.all.get("c-orch")?.runs.map((r) => [r.turn, r.uses]), [[1, ["injected"]], [3, ["opened"]]]);
+    assert.deepEqual(res.all.get("c-orch")?.uses, ["opened", "injected"], "every use still kept");
+    // Each job is its own thread: given once to each.
+    assert.deepEqual(res.all.get("c-job")?.runs.map((r) => [r.actor, r.turn]), [["First", 1], ["Second", 2]]);
+  });
+
   it("conversationLive: a turn in flight, or a run of one of its jobs", () => {
     const turn = (status: string) => ({ turn: 0, runId: "r", workflow: "orchestrator", at: "", status, proposals: [], jobs: [] });
     const job = (status: string) => new Map([["j1", { job: "j1", runs: [{ workflow: "job", runId: "r-j1", status }] }]]);
