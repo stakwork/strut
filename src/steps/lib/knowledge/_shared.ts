@@ -81,7 +81,10 @@ export async function budgetOf(ctx: StepContext | undefined): Promise<JobBudget 
 export async function requireAdminOrBudget(ctx: StepContext | undefined, step: string): Promise<{ budgeted: boolean }> {
   if (ctx?.trial) throw new Error(`${step} is refused inside a trial`);
   if (isAdminPage(ctx)) return { budgeted: !!(await budgetOf(ctx)) };
-  if (await budgetOf(ctx)) return { budgeted: true };
+  if (await budgetOf(ctx)) {
+    await noteEvalJob(ctx);
+    return { budgeted: true };
+  }
   throw new Error(`${step} is an admin's, or a budgeted job's: only strut's own page shown to an admin, or a run whose job has a budget (budgetUsd), may call it`);
 }
 
@@ -98,4 +101,19 @@ export function proposerOf(ctx: StepContext): Proposal["by"] {
     ...(ctx.actor ? { actor: ctx.actor } : {}),
     ...(ctx.principal ? { principal: ctx.principal } : {}),
   };
+}
+
+/**
+ * A job that touches a Concept's checks — reads them, gives a claim cases,
+ * runs a trial or a test — works on evals from then on: its runs read the
+ * graph with raw queries off (src/runner.ts `bindTrial`), so the rubric an
+ * eval's sealed claims hold is never read around the typed reads, from its
+ * first touch rather than its first graded trial. Strut's admin page and a
+ * sealed harness are no job that optimizes.
+ */
+export async function noteEvalJob(ctx: StepContext | undefined): Promise<void> {
+  if (!ctx || isAdminPage(ctx) || sealedCaller(ctx)) return;
+  const trials = (ctx.services as { trials?: Partial<Pick<TrialsCapability, "markEval">> } | undefined)?.trials;
+  if (!trials?.markEval) return;
+  for (const job of new Set([ctx.job, ctx.budgetJob])) if (job) await trials.markEval(job);
 }

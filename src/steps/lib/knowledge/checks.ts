@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireTrials, sealedCaller } from "./_shared.js";
+import { noteEvalJob, requireTrials, sealedCaller } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/checks",
@@ -17,6 +17,7 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext) {
     if (ctx?.trial) throw new Error("knowledge/checks is refused inside a trial");
+    await noteEvalJob(ctx);
     return (await requireTrials(ctx, "knowledge/checks").checks(cfg.concept, sealedCaller(ctx) ? { includeSealed: true } : {})) ?? `no Concept named "${cfg.concept}": names are exact`;
   },
 });

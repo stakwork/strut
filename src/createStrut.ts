@@ -211,6 +211,7 @@ import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.
 // No runtime graph dependency in here either (type-only imports inside).
 import type { ClaimsReader } from "./graph/claims.js";
 import { buildClaimsAuthoring, nodeClaimsCapability, type ClaimsReconcileOutcome } from "./claims-authoring.js";
+import { withoutSealed } from "./ledger.js";
 import { createStt, type SttService } from "./audio/stt.js";
 import { createTts, type TtsService } from "./audio/tts.js";
 import { audioRoutes, speakRoutes } from "./audio/routes.js";
@@ -3134,7 +3135,9 @@ export async function createStrut<TServices = unknown>(
   if (claimsAuthoring && verifier) {
     journeyClaims = {
       reconcile: (apps) => claimsAuthoring.reconcileAppClaims(apps),
-      verify: (app, o) => verifier.verifyApp(app, o),
+      // Whoever asks (`app/verify`, a journey's play) sees an eval's sealed
+      // claims as GET /claims does: not at all.
+      verify: async (app, o) => withoutSealed(await verifier.verifyApp(app, o)),
       ledger: (app) => verifier.appLedger(app),
       // A web play of a node a package keeps (plans/workspace-journey-claims.md):
       // its journeys recorded as its claims, then each play as their

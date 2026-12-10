@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireKnowledge, sealedCaller } from "./_shared.js";
+import { noteEvalJob, requireKnowledge, sealedCaller } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/compare",
@@ -20,6 +20,7 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext) {
     if (ctx?.trial) throw new Error("knowledge/compare is refused inside a trial");
+    await noteEvalJob(ctx);
     const knowledge = requireKnowledge(ctx, "knowledge/compare");
     if (!knowledge.compare) throw new Error("knowledge/compare: this server's Knowledge door has no compare read");
     return knowledge.compare({

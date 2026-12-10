@@ -17,7 +17,8 @@ import { coreRegistry } from "../steps/registry.js";
 import journeysClaims from "../steps/lib/journeys/claims.js";
 import appJourney from "../steps/lib/app/journey.js";
 import { MemoryRunStore } from "../store.js";
-import { buildClaimsAuthoring, type ClaimsAuthoring } from "../claims-authoring.js";
+import { buildClaimsAuthoring, nodeJourneyCheckSpec, type ClaimsAuthoring } from "../claims-authoring.js";
+import { withoutSealed } from "../ledger.js";
 import { createVerifier, type Verifier } from "../verify.js";
 import { journeyCheckResult, journeyRows, nodeVersion } from "../journeys/claims.js";
 import type { JourneyResult } from "../journeys/result.js";
@@ -169,6 +170,21 @@ for (const tb of testBackends()) describe(`a node's journey claims on ${tb.name}
     assert.deepEqual(listed.claims.map((c) => c.text).sort(), ["A reviewer signs off on the release", "An admin invites a member", "Sign-in is reviewed by hand"]);
     // The play recorded evidence on the journey's claim alone.
     assert.deepEqual((await verifier.nodeLedger(NODE)).filter((c) => c.latest).map((c) => c.text), ["An admin invites a member"]);
+  });
+
+  it("a sealed claim a play judges is marked sealed in the play's result, and its ledger leaves it out", async () => {
+    await claims.reconcileNodeClaims(NODE, [{ journey: "sign-in", claim: "The test user signs in" }]);
+    const sealedClaim = await claims.addClaim(
+      { subjects: [{ kind: "node", name: NODE }], text: "An eval's sign-in rubric", checks: [{ name: "sign-in", description: nodeJourneyCheckSpec("sign-in").description }], sealed: true },
+      { publisher: "person", scoped: false },
+    );
+    assert.ok("ok" in sealedClaim, JSON.stringify(sealedClaim));
+    const { recorded } = await play("1790000000021", { app: "aaa111" }, [result("sign-in")], [{ journey: "sign-in", claim: "The test user signs in" }]);
+    const mine = recorded.checks.find((c) => c.claimId === sealedClaim.id);
+    assert.equal(mine?.sealed, true, "the sealed claim's outcome says so");
+    assert.equal(recorded.checks.filter((c) => !c.sealed).length, 1);
+    assert.ok(!recorded.claims.some((c) => c.id === sealedClaim.id), "the ledger shows no sealed claim");
+    assert.deepEqual(withoutSealed(recorded).checks.map((c) => c.claimId), recorded.checks.filter((c) => !c.sealed).map((c) => c.claimId));
   });
 
   it("never takes strut's own type: an app named as a node keeps its claims", async () => {

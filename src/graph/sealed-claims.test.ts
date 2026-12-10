@@ -614,7 +614,7 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     }
   });
 
-  it("raw Cypher is off only in an eval's runs: a trial's, and a job's once it runs trials that sealed claims judge", async () => {
+  it("raw Cypher is off only in an eval's runs: a trial's, and a job's once it touches a Concept's checks", async () => {
     await backend.nodes.write({ type: "Concept", data: { name: "Firm", description: "Firm rules", docs: "Original rules." } }, "upsert");
     const solverYaml = `name: solver\nsteps:\n  - id: out\n    type: test/echo\n    config:\n      text: "{{ input.q }}"\n`;
     await ws.publishWorkflow("solver", "v1", solverYaml, "solver", undefined, "person", { source: "api" });
@@ -631,13 +631,25 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     assert.ok("ok" in (await trials.setCases({ claim: sealed.id, cases: [shared] })));
     assert.ok("ok" in (await trials.setCases({ claim: open.id, cases: [shared] })));
 
+    // A job no knowledge door has seen (exp-job-1 has, in the tests above).
+    const EXPERIMENT = "exp-job-fresh";
     // Before any eval, the experiment's job reads raw like anyone.
-    assert.equal(trials.isEvalJob(BUDGETED_JOB), false);
-    assert.equal((await rawRun(BUDGETED_JOB)).status, "success");
-    // It starts a trial that a sealed claim judges: from then on its runs read through typed reads.
-    assert.ok("ok" in (await trials.trial({ claim: open.id, n: 1, budgetJob: BUDGETED_JOB })));
-    assert.equal(trials.isEvalJob(BUDGETED_JOB), true);
-    const refused = await rawRun(BUDGETED_JOB);
+    assert.equal(trials.isEvalJob(EXPERIMENT), false);
+    assert.equal((await rawRun(EXPERIMENT)).status, "success");
+    // A job that reads a Concept's checks works on evals from that first touch,
+    // before any trial: whether sealed claims judge it or not, so the refusal
+    // says nothing of what is sealed.
+    const reading = "reads-checks-job";
+    await knowledgeChecks.run({ concept: "Firm" }, stepCtx({ job: reading, budgetJob: reading }));
+    assert.equal(trials.isEvalJob(reading), true);
+    assert.equal((await rawRun(reading)).status, "error");
+    // Strut's admin page is no job that optimizes: reading checks marks nothing.
+    await knowledgeChecks.run({ concept: "Firm" }, stepCtx({ job: "admin-page-job", workflow: PAGE_CALL, path: PAGE_CALL, app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true } }));
+    assert.equal(trials.isEvalJob("admin-page-job"), false);
+    // It starts a trial: from then on its runs read through typed reads.
+    assert.ok("ok" in (await trials.trial({ claim: open.id, n: 1, budgetJob: EXPERIMENT })));
+    assert.equal(trials.isEvalJob(EXPERIMENT), true);
+    const refused = await rawRun(EXPERIMENT);
     assert.equal(refused.status, "error");
     assert.match(refused.error?.message ?? "", /eval/i);
     // Another job, and a person, read as before; a trial's own run never does.

@@ -1730,7 +1730,7 @@ export function createVerifier(deps: VerifierDeps) {
         } catch (err) {
           lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
         }
-        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify });
+        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
       }
     }
     return done();
@@ -1790,7 +1790,7 @@ export function createVerifier(deps: VerifierDeps) {
         } catch (err) {
           lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
         }
-        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify });
+        pass.result.checks.push({ subject, path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) });
       }
     }
     return { ...pass.result, node, claims: (await buildLedger(reader, [subject], { result: pass.result }))[node] ?? [] };

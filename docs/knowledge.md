@@ -239,9 +239,13 @@ index. A change in this area updates this file, not AGENTS.md.
   `node/verify` and `meta/*` leave them out. Regular users pay nothing: the
   default read scope leaves `"sealed"` out (one predicate in every typed
   read, no query), and raw Cypher is refused only in an eval's runs — a
-  trial's, or a run of a job that started a trial on claims sealed ones judge
-  (`withEval`, src/graph/scope.ts) — and to a reader held to a `graphReaders`
-  list that does not name `"sealed"`. A graph whose own namespace is named
+  trial's, or a run of a job that has touched a Concept's checks
+  (`knowledge/checks`, `compare`, `cases`, `trial`, `test`, `sample`,
+  `add-check`: `noteEvalJob` marks it on that first touch, sealed claims or
+  not, so the refusal says nothing of what is sealed; `withEval`,
+  src/graph/scope.ts) — and to a reader held to a `graphReaders` list that
+  does not name `"sealed"`. A run outside any eval (the assistant's
+  `graph_query`, another job) still reads them raw: a person's tools. A graph whose own namespace is named
   `"sealed"` is refused at boot.
   `GET /claims?kind=node` and `journeys/claims` read node claims. docs/apps.md "WEB JOURNEYS" has the rest.
 
