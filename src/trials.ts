@@ -49,7 +49,7 @@ import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
-import { jobRoot, readJobRecord } from "./jobs.js";
+import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
@@ -59,10 +59,14 @@ import type { RunStore } from "./store.js";
 const CONCEPT = "Concept";
 const PARENT_OF = "PARENT_OF";
 
-/** The most samples of one case one unbudgeted call starts (lifted when `budgetJob` is set). */
+/** The most samples of one case one call starts (`BUDGETED_MAX` on a job with budget left). */
 export const TRIAL_N_MAX = 20;
-/** The most cases one claim is tested by for unbudgeted calls (lifted when `budgetJob` is set). */
+/** The most cases one claim is tested by (`BUDGETED_MAX` on a job with budget left). */
 export const CASES_MAX = 20;
+/** What a job with budget left may ask for in place of `TRIAL_N_MAX` and
+ *  `CASES_MAX`: a budget raises the caps, never removes them, since every
+ *  sample is a run whatever it costs. */
+export const BUDGETED_MAX = 100;
 /** Default byte cap on retained deliverable files copied from a closed trial sample job (`STRUT_TRIAL_ARTIFACTS_MAX_BYTES`). */
 export const DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES = 50 * 1024 * 1024;
 /** Trial runs in flight at once, across every batch. */
@@ -234,7 +238,7 @@ export interface TrialsCapability {
     caller: StepContext,
   ): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
-   *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` whose budget is on file lifts `CASES_MAX`. */
+   *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` with budget left raises `CASES_MAX` to `BUDGETED_MAX`. */
   setCases(input: { claim: string; cases: Case[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
@@ -289,10 +293,11 @@ export interface TrialsDeps {
   hasWorkflow(name: string): Promise<boolean>;
   /** Optional validator for `TestCase.params` against a workflow's grants (`grantWidenedBy`). Returns refusal message or null. */
   validateParams?(workflow: string, params: Record<string, unknown>): Promise<string | null>;
-  /** The budget of a job (src/jobs.ts `budgetUsd`), read: what lifts
-   *  `CASES_MAX` and `TRIAL_N_MAX`. A job with none, or one that cannot be
-   *  read, is held to them. */
-  budget?(job: string): Promise<{ leftUsd: number } | undefined>;
+  /** The budget of a job (src/jobs.ts `budgetUsd`), read: budget left
+   *  raises `CASES_MAX` and `TRIAL_N_MAX` to `BUDGETED_MAX`, and a batch on
+   *  it starts no sample once it is spent. A job with none, or one that
+   *  cannot be read, is held to the caps. */
+  budget?(job: string): Promise<JobBudget | undefined>;
   /** Run a workflow to its end, as a trial; `job`: as that job's turn;
    *  `budgetJob`: spending that job's budget; `params`: param overrides. */
   run(workflow: string, input: unknown, o: { actor?: string; branch?: string; trial: RunTrial; job?: string; budgetJob?: string; params?: Record<string, unknown> }): Promise<RunResult>;
@@ -771,11 +776,20 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     return out;
   };
 
-  /** Is `job`'s budget on file (read, never assumed): what lifts the caps. */
-  const budgeted = async (job: string | undefined): Promise<boolean> => !!job && !!(await deps.budget?.(job).catch(() => undefined));
+  /** Is `job`'s budget on file with something left (read, never assumed): what raises the caps. */
+  const budgeted = async (job: string | undefined): Promise<boolean> => !!job && ((await deps.budget?.(job).catch(() => undefined))?.leftUsd ?? 0) > 0;
+  /** Why nothing more starts under `job`: its budget is on file and spent
+   *  (`budgetSpentMessage`, the runner's own refusal). None on file, or
+   *  unreadable: undefined, as the runner reads it. */
+  const spentOut = async (job: string): Promise<string | undefined> => {
+    const b = await deps.budget?.(job).catch(() => undefined);
+    return b && b.leftUsd <= 0 ? budgetSpentMessage(job, b) : undefined;
+  };
 
   const validCases = async (cases: Case[], budgetJob?: string): Promise<string | null> => {
-    if (cases.length > CASES_MAX && !(await budgeted(budgetJob))) return `a claim keeps at most ${CASES_MAX} cases`;
+    if (cases.length > CASES_MAX && !(cases.length <= BUDGETED_MAX && (await budgeted(budgetJob)))) {
+      return `a claim keeps at most ${CASES_MAX} cases (${BUDGETED_MAX} on a job with budget left)`;
+    }
     for (const c of cases) {
       if (!(await deps.hasWorkflow(c.workflow))) return `no workflow "${c.workflow}" here: a case is a workflow and one input to it`;
       if (c.params && Object.keys(c.params).length && deps.validateParams) {
@@ -787,7 +801,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   };
 
   const nOf = async (n: number, budgetJob?: string): Promise<number | null> =>
-    Number.isInteger(n) && n >= 1 && (n <= TRIAL_N_MAX || (await budgeted(budgetJob))) ? n : null;
+    Number.isInteger(n) && n >= 1 && (n <= TRIAL_N_MAX || (n <= BUDGETED_MAX && (await budgeted(budgetJob)))) ? n : null;
 
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
@@ -803,6 +817,15 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
   const sampleRun = async (batch: Batch, s: Sampled) => {
+    // A batch on a job's budget starts nothing once that budget is spent:
+    // the runner would refuse each sample, and still leave a run of it.
+    const budgetJob = budgets.get(batch.id);
+    const spent = budgetJob ? await spentOut(budgetJob) : undefined;
+    if (spent) {
+      if (!batch.errors.includes(spent)) batch.errors.push(spent);
+      batch.done++;
+      return;
+    }
     const job = deps.jobs?.workflows.includes(s.c.workflow) ? `trial-${batch.id}-${randomBytes(4).toString("hex")}` : undefined;
     let runId: string | undefined;
     let output: unknown;
@@ -817,7 +840,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) },
         ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
-        ...(budgets.get(batch.id) ? { budgetJob: budgets.get(batch.id)! } : {}),
+        ...(budgetJob ? { budgetJob } : {}),
       });
       runId = res.runId;
       output = res.output;
@@ -1055,7 +1078,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
     async trial({ claim, n, root, by, budgetJob }) {
       const each = await nOf(n, budgetJob);
-      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (more on a job with a budget): the samples of each case` };
+      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
       const concept = await conceptOf(claim);
       if (!concept) return { error: `claim "${claim}" is not about a Concept` };
       const cases = await casesOf(claim);
@@ -1072,7 +1095,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
     async test(input) {
       const each = await nOf(input.n, input.budgetJob);
-      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (more on a job with a budget): the samples of each case` };
+      if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
       if (!deps.branches) return { error: "a test needs the Concept branches (a graph): the other wording is read on one" };
 
       // Decide single-Concept vs multi-Concept path.

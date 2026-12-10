@@ -31,7 +31,7 @@ export default defineStep({
     changes: z.array(conceptChangeSchema).min(1).optional().describe("Multi-Concept form: list of Concept edits, additions (with `parent`), or removals (`docs: null`)."),
     from: z.string().optional().describe("Prior test id whose changed side seeds both sides' base (chaining climbs)."),
     test: z.string().optional().describe("An existing test, by id: run it again."),
-    n: z.number().int().min(1).default(4).describe("Samples of each case, on each side (at most 20, more on a job with a budget)."),
+    n: z.number().int().min(1).default(4).describe("Samples of each case, on each side (at most 20; up to 100 on a job with budget left)."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {

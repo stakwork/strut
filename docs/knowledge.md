@@ -460,8 +460,9 @@ index. A change in this area updates this file, not AGENTS.md.
   keys in any order (`testCaseId`, src/graph/claims.ts), so the same
   message under two claims, in a page's file or typed twice, is ONE node
   with two edges, and writing it again writes nothing. A claim lists its
-  cases first written first (`reader.testCasesFor`), at most 20 for unbudgeted
-  calls (lifted when `budgetJob` is set, along with `TRIAL_N_MAX`), replaced
+  cases first written first (`reader.testCasesFor`), at most 20
+  (`CASES_MAX`; `BUDGETED_MAX`, 100, for a `budgetJob` with budget left, as
+  `TRIAL_N_MAX` is raised: a budget raises the caps, never removes them), replaced
   whole by `setCases`: one taken away loses this claim's edge alone, and
   the node, its other claims and every verdict on it stay. A reworded
   claim's successor gains a `TESTS` edge from each of its cases, as from
@@ -589,8 +590,10 @@ index. A change in this area updates this file, not AGENTS.md.
   only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
   `knowledge/trial`, `knowledge/test`, `knowledge/sample` (`requireAdminOrBudget`:
   strut's own admin page, or a run whose job has a budget that was READ —
-  `ctx.budgetJob` alone names every job's run; a budget also lifts `CASES_MAX` /
-  `TRIAL_N_MAX`), `knowledge/add-check` (admin page or sealed harness, as
+  `ctx.budgetJob` alone names every job's run; budget left also raises `CASES_MAX` /
+  `TRIAL_N_MAX` to `BUDGETED_MAX`, 100, and a batch on a job's budget starts
+  no sample once that budget is spent: each would be refused and still leave
+  a run), `knowledge/add-check` (admin page or sealed harness, as
   themselves; a budgeted job's run, open checks stamped `ai`), and
   `knowledge/use` (restricted to admin page or accepted admin proposal `ctx.proposal`).
   MULTI-CONCEPT TESTS & WHOLE-TREE VERSIONING (Contract §2):

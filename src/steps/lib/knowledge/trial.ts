@@ -18,7 +18,7 @@ export default defineStep({
     "Only strut's own admin page, or a run whose job has a budget, may call it.",
   input: z.object({
     claim: z.string().describe("The check, by its claim id."),
-    n: z.number().int().min(1).default(4).describe("Samples of each case (at most 20, more on a job with a budget)."),
+    n: z.number().int().min(1).default(4).describe("Samples of each case (at most 20; up to 100 on a job with budget left)."),
     root: z.string().optional().describe("Optional target Concept root for routing-miss observation during the trial."),
   }),
   output: z.any(),

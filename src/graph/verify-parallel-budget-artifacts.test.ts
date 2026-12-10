@@ -28,7 +28,7 @@ import { MemoryRunStore } from "../store.js";
 import { fileArtifactsCapability, shellCapability } from "../capabilities.js";
 import { buildClaimsAuthoring, type ClaimActor, type ClaimsAuthoring } from "../claims-authoring.js";
 import { DEFAULT_VERIFY_CONCURRENCY, verifyConcurrency, type Verifier } from "../verify.js";
-import { DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES, retainTrialArtifacts, trialArtifactsMaxBytes, type TrialsCapability } from "../trials.js";
+import { BUDGETED_MAX, DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES, retainTrialArtifacts, trialArtifactsMaxBytes, type TrialsCapability } from "../trials.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { PAGE_CALL } from "./scope.js";
 import type { WorkCapability } from "../work.js";
@@ -512,6 +512,24 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     const afterBigTest = (await trials.checks("EvalRoot"))!;
     const testEntry = afterBigTest.tests.find((t) => t.id === bigTest.test)!;
     assert.equal(testEntry.change.samples[c.id]!.length, 21);
+
+    // A budget raises the caps to BUDGETED_MAX, never removes them.
+    const tooMany = await trials.trial({ claim: c.id, n: BUDGETED_MAX + 1, budgetJob: "exp-cases" });
+    assert.ok("error" in tooMany && /to 100 on a job with budget left/.test(tooMany.error), JSON.stringify(tooMany));
+    const manyCases = Array.from({ length: BUDGETED_MAX + 1 }, (_, i) => ({ workflow: "trial-wf", input: { prompt: `many-${i}` } }));
+    const tooManyCases = await trials.setCases({ claim: c.id, cases: manyCases, budgetJob: "exp-cases" });
+    assert.ok("error" in tooManyCases && /at most 20 cases \(100 on a job with budget left\)/.test(tooManyCases.error), JSON.stringify(tooManyCases));
+
+    // A job whose budget is spent ("exp-small", above) raises nothing, and a
+    // batch on it starts no sample: each would be refused, and still leave a run.
+    const spentCaps = await trials.trial({ claim: c.id, n: 22, budgetJob: "exp-small" });
+    assert.ok("error" in spentCaps && /1 to 20/.test(spentCaps.error), "a spent budget raises no cap");
+    const runsBefore = (await strut.store.listRuns("trial-wf")).length;
+    const onSpent = ok(await trials.trial({ claim: c.id, n: 3, budgetJob: "exp-small" }));
+    assert.equal(onSpent.batch.total, 3);
+    await waitTrials("EvalRoot");
+    assert.equal((await strut.store.listRuns("trial-wf")).length, runsBefore, "no sample started on a spent budget");
+    assert.match((await trials.checks("EvalRoot"))!.problem ?? "", /job_budget_spent: job "exp-small"/);
   });
 
   it("(c) retains trial job deliverables in artifacts/<runId>/ after close, releases holds, and regrades edited checks with zero solver re-runs", async () => {
