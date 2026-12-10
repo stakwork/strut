@@ -211,7 +211,10 @@ index. A change in this area updates this file, not AGENTS.md.
   /nodes/:type/:name/verify`, `verifier.verifyNode`, and the `node/add-claim`
   and `node/verify` steps (fenced in `src/packages/fence.ts` to graph types
   declared in the calling package's `graph/*.yaml`, stamped on
-  `upstream.graphTypes`). `node/add-claim` speaks as the package, or as the
+  `upstream.graphTypes`), and only while the caller's package is the one
+  installed package that declares the type (`typeKeepers`: a type is the
+  graph's, so a second package shipping the same `graph/<Type>.yaml` fits it;
+  then its nodes are no one package's and their claims a person's). `node/add-claim` speaks as the package, or as the
   AI when an agent called the package's step as a tool; whatever the stamp,
   its checks are held as the AI's (`ClaimActor.checksAsAi`: a closure that
   resolves, reaching no sealed grader) unless a sealed caller writes them,

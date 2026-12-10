@@ -1170,6 +1170,10 @@ export function nodeClaimsCapability(deps: {
   workspace: Pick<WorkspaceStore, "getWorkflowMetadata" | "getApp">;
   /** The graph types an installed release declares (`graphTypesResolver`). */
   graphTypesOf?: (upstream: Upstream) => Promise<string[]>;
+  /** The installed packages whose release declares a type. A type is the
+   *  graph's, not a package's: one more than one package declares is none
+   *  of theirs to claim the nodes of. */
+  typeKeepers?: (type: string) => Promise<string[]>;
 }): NodeClaimsCapability {
   const typesOf = (u: Upstream) => (deps.graphTypesOf ? deps.graphTypesOf(u) : Promise.resolve(u.graphTypes ?? []));
   async function callerOf(node: string, ctx: StepContext): Promise<{ pkg?: string; isAi: boolean }> {
@@ -1195,12 +1199,26 @@ export function nodeClaimsCapability(deps: {
     return { ...(pkg ? { pkg } : {}), isAi };
   }
 
+  /** A package speaks for a type's nodes only while it is the one installed
+   *  package that declares the type: another that ships the same
+   *  `graph/<Type>.yaml` fits the graph, and would otherwise pass the fence
+   *  for every node of it. Then the claims are a person's (`POST /claims`). */
+  async function soleKeeper(node: string, pkg: string | undefined): Promise<void> {
+    const at = nodeOfSubject(node);
+    if (!pkg || !at || !deps.typeKeepers) return;
+    const others = (await deps.typeKeepers(at.type)).filter((p) => p !== pkg);
+    if (others.length) {
+      throw new Error(`node_claims_fenced: ${at.type} is declared by ${[pkg, ...others].sort().join(" and ")}, so its nodes are no one package's: their claims are a person's to write`);
+    }
+  }
+
   return Object.freeze<NodeClaimsCapability>({
     async addClaim(input, ctx) {
       if (input.sealed && !sealedCaller(ctx)) {
         return { error: "a sealed claim is written by a person (strut's admin page) or a sealed harness (a workflow `sealed: true`), never here" };
       }
       const { pkg, isAi } = await callerOf(input.node, ctx);
+      await soleKeeper(input.node, pkg ?? ctx.package);
       const publisher = isAi ? AI_STAMP : pkg ?? ctx.package ?? ctx.actor ?? "person";
       // The checks a step writes may be its launcher's (`checks: "{{ input.checks }}"`),
       // and a launcher may be a model: only a sealed caller's may reach a sealed grader.
@@ -1210,7 +1228,8 @@ export function nodeClaimsCapability(deps: {
       );
     },
     async verify(input, ctx) {
-      await callerOf(input.node, ctx);
+      const { pkg } = await callerOf(input.node, ctx);
+      await soleKeeper(input.node, pkg ?? ctx.package);
       const sealed = sealedCaller(ctx);
       // The run around the call is the evidence's source; a single step's
       // (a page's, `meta/run-step`'s) is not on record yet, so the verify

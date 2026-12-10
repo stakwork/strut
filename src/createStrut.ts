@@ -3195,7 +3195,14 @@ export async function createStrut<TServices = unknown>(
   // Claims and verification on package-owned graph nodes (Contract §5):
   // backs `node/add-claim` and `node/verify`, fenced per package.
   if (claimsAuthoring && verifier && !(services as Record<string, unknown>)["nodeClaims"]) {
-    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace, graphTypesOf });
+    const typeKeepers = async (type: string) => {
+      const out: string[] = [];
+      for (const p of await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }).catch(() => [])) {
+        if ((await graphTypesOf({ ...(p.graphTypes ? { graphTypes: p.graphTypes } : {}), digest: p.digest ?? "" })).includes(type)) out.push(p.package);
+      }
+      return out;
+    };
+    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace, graphTypesOf, typeKeepers });
   }
   // Trials and tests (src/trials.ts, plans/claim-trials.md): a claim's
   // cases run as trials, and two wordings of a page run against the same

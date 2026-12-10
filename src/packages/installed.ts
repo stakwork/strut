@@ -81,6 +81,11 @@ export interface InstalledPackage {
    *  it. Absent when it has none, and once the package no longer holds
    *  its own (`holdsItsOwn`: uninstalled, a fork kept). */
   calls?: { kind: string; app: string };
+  /** The graph types its release declares (`graph/*.yaml`, `upstream.graphTypes`):
+   *  what the node-claims fence reads. Absent for a release installed before
+   *  they were recorded (read off the cache then, src/packages/fence.ts
+   *  `graphTypesResolver`). */
+  graphTypes?: string[];
   /** `GET /packages`'s (`withMissing`): what it requires that this server
    *  lacks, read as an install's `missing` reads it. `secrets`: the
    *  required ones (`secrets` less `optional`) the deployment has no value
@@ -333,12 +338,13 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
       releasedAt.set(upstream.package, at);
       const source = versions[installed]!.source;
       const door: PackageDoor = source === "distro" || source === "repo" ? source : "install";
-      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), door });
+      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), ...(upstream.graphTypes ? { graphTypes: upstream.graphTypes } : {}), door });
       if (!upstream.commit) delete p.commit;
       if (!upstream.optional) delete p.optional;
       if (!upstream.git) delete p.git;
       if (!upstream.provides) delete p.provides;
       if (!upstream.calls) delete p.calls;
+      if (!upstream.graphTypes) delete p.graphTypes;
     }
     const helper = kind === "step" && name.split("/").pop()!.startsWith("_");
     p.items.push({ kind, name, ...(helper ? { helper: true as const } : {}), installed, active, modified: active !== installed });

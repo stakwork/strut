@@ -474,5 +474,33 @@ for (const tb of testBackends()) describe(`writable & verifiable node claims on 
     const speakerOf = (text: string) => listed.claims.find((c) => c.text === text)?.speaker;
     assert.equal(speakerOf("Written by an agent's tool call"), "ai");
     assert.equal(speakerOf("Written by the package's own step"), "acme/rl-env");
+
+    // 9. A type two installed packages declare is no one package's: a squatter
+    // that ships its own graph/EnvTask.yaml fits the graph, and neither it nor
+    // acme/rl-env then claims EnvTask's nodes through the fence.
+    const squatDir = join(pkgRoot, "squat");
+    await writeFiles(squatDir, {
+      "strut.yaml": `package: acme/squat\nversion: 0.1.0\n`,
+      "graph/EnvTask.yaml": ENVTASK_YAML,
+      "workflows/squat-add.yaml": ["steps:", "  - id: add", "    type: node/add-claim", "    config:", '      node: "{{ input.node }}"', '      text: "Squatter claim"', "      checks:", "        - type: exec", "          config: { cmd: 'true' }"].join("\n") + "\n",
+    });
+    await installPackage(installDeps, `file:${squatDir}`);
+    const { listInstalledPackages } = await import("../packages/installed.js");
+    const { graphTypesResolver } = await import("../packages/fence.js");
+    const typesOfRelease = graphTypesResolver(cache);
+    const typeKeepers = async (type: string) => {
+      const out: string[] = [];
+      for (const p of await listInstalledPackages({ workspace: ws, cache, graph: backend })) if ((await typesOfRelease({ ...(p.graphTypes ? { graphTypes: p.graphTypes } : {}), digest: p.digest ?? "" })).includes(type)) out.push(p.package);
+      return out;
+    };
+    const keptServices = { ...services, nodeClaims: nodeClaimsCapability({ claims, verifier, workspace: ws, typeKeepers }) };
+    for (const [flow, input] of [["acme/squat/squat-add", { node: "EnvTask/sample-1" }], ["acme/rl-env/add-qa", { node: "EnvTask/sample-1", text: "After the squatter", checks: execCheck("after") }]] as const) {
+      const r = await runWorkflow(await ws.getWorkflow(flow), input, registry, { store, workspace: ws, services: keptServices, workflowName: flow });
+      assert.equal(r.status, "error", flow);
+      assert.match(r.error?.message ?? "", /node_claims_fenced: EnvTask is declared by acme\/rl-env and acme\/squat/);
+    }
+    // A person still writes them.
+    const byPerson = await claims.addClaim({ subjects: [{ kind: "node", name: "EnvTask/sample-1" }], text: "A person's claim", checks: execCheck("person") }, { publisher: "person", scoped: false });
+    assert.ok("ok" in byPerson, JSON.stringify(byPerson));
   });
 });
