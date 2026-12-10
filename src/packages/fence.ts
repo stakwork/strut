@@ -120,10 +120,11 @@ function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, chec
 }
 
 /** `nodeClaims` as a step from `fence.package` holds it: held to the graph
- *  types its package declares, speaking as the package — never a sealed
- *  caller (no frame, no page), whatever runs it. */
+ *  types its package declares, speaking as the package — unless an agent
+ *  called it as a tool or an AI-written workflow runs it, when it is the
+ *  AI's — and never a sealed caller (no frame, no page), whatever runs it. */
 export function fencedNodeClaims(cap: NodeClaimsCapability, type: string, fence: Fence, ctx: StepContext<any>): NodeClaimsCapability {
-  const held = { ...ctx, frame: undefined, app: undefined, agentTool: false, package: fence.package } as StepContext<any>;
+  const held = { ...ctx, frame: undefined, app: undefined, package: fence.package } as StepContext<any>;
   return boundNodeClaims(cap, held, (node) => assertNodeTypeInFence(node, type, fence));
 }
 

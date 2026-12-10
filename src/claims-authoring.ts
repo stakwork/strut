@@ -136,6 +136,11 @@ export interface ClaimActor {
   publisher: string;
   scoped: boolean;
   concepts?: boolean;
+  /** Its checks are held as the AI's are (fixed point 2: a closure that
+   *  resolves and reaches no sealed step), whatever its stamp: a door whose
+   *  checks a model may have chosen (`node/add-claim` from anyone but a
+   *  sealed caller, src/sealed.ts `sealedCaller`). */
+  checksAsAi?: boolean;
 }
 
 export type ClaimsResult<T> = ({ ok: true } & T) | { error: string };
@@ -519,7 +524,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     }
 
     const closure = await flowClosure({ steps: [{ id: "check", type: spec.type, config }] }, deps.workspace);
-    if (actor.publisher === AI_STAMP) {
+    if (actor.publisher === AI_STAMP || actor.checksAsAi) {
       if (!closure.resolvable) {
         throw new ClaimsError("REFUSED", `${where}: this check's closure cannot be resolved (a subflow with a templated or missing \`workflow\`/\`version\`, or templated agentTools) — a check must name exactly what it runs`);
       }
@@ -1156,6 +1161,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
  * types its package declares (`graph/*.yaml`); an agent's call, or an
  * AI-written workflow's, is the AI's; only `sealedCaller` seals a claim or
  * reads the sealed ones, and anyone else's verify comes back without them.
+ * Whatever the stamp, only a sealed caller writes a check that reaches a
+ * sealed grader: a step's checks may be what its launcher passed in.
  */
 export function nodeClaimsCapability(deps: {
   claims: ClaimsAuthoring;
@@ -1195,9 +1202,11 @@ export function nodeClaimsCapability(deps: {
       }
       const { pkg, isAi } = await callerOf(input.node, ctx);
       const publisher = isAi ? AI_STAMP : pkg ?? ctx.package ?? ctx.actor ?? "person";
+      // The checks a step writes may be its launcher's (`checks: "{{ input.checks }}"`),
+      // and a launcher may be a model: only a sealed caller's may reach a sealed grader.
       return deps.claims.addClaim(
         { subjects: [{ kind: "node", name: input.node }], text: input.text, checks: input.checks, ...(input.sealed ? { sealed: true } : {}) },
-        { publisher, scoped: false },
+        { publisher, scoped: false, ...(sealedCaller(ctx) ? {} : { checksAsAi: true }) },
       );
     },
     async verify(input, ctx) {

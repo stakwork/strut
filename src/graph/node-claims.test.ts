@@ -441,5 +441,38 @@ for (const tb of testBackends()) describe(`writable & verifiable node claims on 
     );
     const fences = await workspaceFences(ws);
     assert.deepEqual(fences["acme/rl-env/custom-s"]?.graphTypes, ["EnvTask"]);
+
+    // 7. A check that reaches a sealed grader is refused to every caller but a
+    // sealed one, whatever the stamp: the package's workflow writes the checks
+    // its launcher passed in, and a launcher may be a model.
+    registry["eval/oracle"] = defineStep({ type: "eval/oracle", input: z.any(), output: z.any(), async run() { return { supports: true }; } }) as AnyStepDef;
+    const rOracle = await runWorkflow(addFlow, { node: "EnvTask/sample-1", text: "Passes the grader", checks: [{ type: "eval/oracle", config: {} }] }, registry, {
+      store,
+      workspace: ws,
+      services,
+      workflowName: "acme/rl-env/add-qa",
+    });
+    assert.equal(rOracle.status, "error");
+    assert.match(rOracle.error?.message ?? "", /may not reach a sealed/);
+
+    // 8. A package's step an agent calls as a tool speaks as the AI, not the package.
+    const adder = defineStep({
+      type: "acme/rl-env/adder",
+      input: z.object({ node: z.string(), text: z.string() }),
+      output: z.any(),
+      async run(cfg, ctx: StepContext<any>) {
+        return ctx.services.nodeClaims.addClaim({ node: cfg.node, text: cfg.text, checks: execCheck("by-tool") });
+      },
+    }) as AnyStepDef;
+    const fencedAdder = fenceStep(adder, { package: "acme/rl-env", secrets: [], graphTypes: ["EnvTask"] });
+    const asTool = await fencedAdder.run({ node: "EnvTask/sample-1", text: "Written by an agent's tool call" }, { ...ctx, agentTool: true } as StepContext<any>);
+    assert.ok((asTool as { ok?: true }).ok, JSON.stringify(asTool));
+    const inDag = await fencedAdder.run({ node: "EnvTask/sample-1", text: "Written by the package's own step" }, ctx);
+    assert.ok((inDag as { ok?: true }).ok, JSON.stringify(inDag));
+    const listed = await claims.listClaims({ kind: "node", name: "EnvTask/sample-1" });
+    assert.ok("ok" in listed, JSON.stringify(listed));
+    const speakerOf = (text: string) => listed.claims.find((c) => c.text === text)?.speaker;
+    assert.equal(speakerOf("Written by an agent's tool call"), "ai");
+    assert.equal(speakerOf("Written by the package's own step"), "acme/rl-env");
   });
 });

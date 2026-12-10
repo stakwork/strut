@@ -24,7 +24,7 @@ export default defineStep({
     `Attach a Claim with executable Check(s) to a package-owned graph node ("<Type>/<name>", e.g. "EnvTask/sample-1"). ` +
     `Dynamically registers Claim —ABOUT→ <Type> and Evidence —ABOUT→ <Type> edge schemas on first write. ` +
     `Fenced per package: a package may only author Claims on graph types declared in its own graph/*.yaml. ` +
-    `Only strut's admin page and a sealed workflow may pass sealed: true (an eval's claim, hidden from everyone else). ` +
+    `Only strut's admin page and a sealed workflow may pass sealed: true (an eval's claim, hidden from everyone else), or give a check that reaches a sealed grader. ` +
     `Output: { ok: true, id, checks }.\n\n${EXAMPLE}`,
   input: z.object({
     node: z.string().min(1).describe('The node subject as "<Type>/<name>" of a package-owned graph type, e.g. "EnvTask/sample-1".'),

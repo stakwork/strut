@@ -211,7 +211,11 @@ index. A change in this area updates this file, not AGENTS.md.
   /nodes/:type/:name/verify`, `verifier.verifyNode`, and the `node/add-claim`
   and `node/verify` steps (fenced in `src/packages/fence.ts` to graph types
   declared in the calling package's `graph/*.yaml`, stamped on
-  `upstream.graphTypes`). The node keeps no version node:
+  `upstream.graphTypes`). `node/add-claim` speaks as the package, or as the
+  AI when an agent called the package's step as a tool; whatever the stamp,
+  its checks are held as the AI's (`ClaimActor.checksAsAi`: a closure that
+  resolves, reaching no sealed grader) unless a sealed caller writes them,
+  since a step's checks may be what its launcher passed in. The node keeps no version node:
   evidence is ABOUT the node and the version rides on its source, the
   verifying `StrutRun`, as a Concept's (`SourceContext.version`). Strut
   cannot read the version of what a package runs, so a node's ACTIVE version
