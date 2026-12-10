@@ -98,14 +98,19 @@ import {
   type NewTest,
   type ReviewMark,
   type ReviewRecord,
+  type SkillCompletedVia,
+  type SkillRecord,
+  type SkillTutorial,
   type StandingQuery,
   type StandingRow,
+  type TaskTypeSkillLink,
   type TestChange,
   type TestCounts,
   type TestInstance,
   type TestKind,
   type TestRecord,
   type TestRules,
+  type WorkerSkillProgress,
 } from "./task-store.js";
 import type { LocalText } from "./tasks.js";
 
@@ -246,6 +251,37 @@ create table if not exists reviews (
 ) strict, without rowid;
 
 ${TASK_GROUP_STATUS_TABLE("task_group_status")}
+
+create table if not exists skills (
+  slug text primary key,
+  owner text,
+  title text not null,
+  description text,
+  tutorial text,
+  tutorial_version integer not null default 0,
+  required_version integer not null default 0,
+  enabled integer not null default 1,
+  changed_at integer not null,
+  changed_by text
+) strict;
+
+create table if not exists task_type_skills (
+  task_type text not null,
+  skill text not null,
+  sort_order integer not null default 0,
+  changed_at integer not null,
+  changed_by text,
+  primary key (task_type, skill)
+) strict, without rowid;
+
+create table if not exists worker_skill_progress (
+  actor text not null,
+  skill text not null,
+  tutorial_version integer not null,
+  completed_at integer not null,
+  completed_via text not null check (completed_via in ('viewed', 'practice', 'staff')),
+  primary key (actor, skill)
+) strict, without rowid;
 `;
 
 /** Columns added to a table that has the rest: pay's (§8.1, #664, version 1
@@ -320,6 +356,8 @@ create index if not exists task_group_status_key on task_group_status(type, grou
 create index if not exists task_group_status_unlaunched on task_group_status(at) where status = 'submitted' and launched_at is null;
 create index if not exists leases_kept on leases(worker, taken) where kept = 1;
 create index if not exists leases_from on leases(from_lease) where from_lease is not null;
+create index if not exists task_type_skills_skill on task_type_skills(skill);
+create index if not exists worker_skill_progress_skill on worker_skill_progress(skill);
 `;
 
 /** The task side's tables brought to version 2, inside the file's one
@@ -698,6 +736,44 @@ export class SqliteTaskStore implements TaskStore {
           where t.test is not null and te.kind = 'practice' and t.status = 'settled' and t.settled_at >= p.since
           group by t.served_to, t.type`,
       ),
+      skills: p("select * from skills order by slug"),
+      skill: p("select * from skills where slug = ?"),
+      putSkill: p(
+        `insert into skills (slug, owner, title, description, tutorial, tutorial_version, required_version, enabled, changed_at, changed_by)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         on conflict (slug) do update set
+           owner = excluded.owner,
+           title = excluded.title,
+           description = excluded.description,
+           tutorial = excluded.tutorial,
+           tutorial_version = excluded.tutorial_version,
+           required_version = excluded.required_version,
+           enabled = excluded.enabled,
+           changed_at = excluded.changed_at,
+           changed_by = excluded.changed_by`,
+      ),
+      deleteSkill: p("delete from skills where slug = ?"),
+      deleteTaskTypeSkillsBySkill: p("delete from task_type_skills where skill = ?"),
+      deleteTaskTypeSkillsByType: p("delete from task_type_skills where task_type = ?"),
+      deleteProgressBySkill: p("delete from worker_skill_progress where skill = ?"),
+      taskTypeSkillsAll: p("select * from task_type_skills order by task_type, sort_order, skill"),
+      taskTypeSkillsOf: p("select * from task_type_skills where task_type = ? order by sort_order, skill"),
+      insertTaskTypeSkill: p(
+        `insert into task_type_skills (task_type, skill, sort_order, changed_at, changed_by)
+         values (?, ?, ?, ?, ?)`,
+      ),
+      progressOfActor: p("select * from worker_skill_progress where actor = ?"),
+      progressOfActorSkills: p("select * from worker_skill_progress where actor = ?1 and skill in (select value from json_each(?2))"),
+      putProgress: p(
+        `insert into worker_skill_progress (actor, skill, tutorial_version, completed_at, completed_via)
+         values (?, ?, ?, ?, ?)
+         on conflict (actor, skill) do update set
+           tutorial_version = excluded.tutorial_version,
+           completed_at = excluded.completed_at,
+           completed_via = excluded.completed_via`,
+      ),
+      progressRow: p("select * from worker_skill_progress where actor = ? and skill = ?"),
+      skillCompletionCounts: p("select skill, count(*) as n from worker_skill_progress group by skill"),
     };
   }
 
@@ -751,6 +827,7 @@ export class SqliteTaskStore implements TaskStore {
     return this.db.tx(() => {
       if (!this.s.type.get(name)) return "missing";
       if (this.s.openOfType.get(name)) return "in_use";
+      this.s.deleteTaskTypeSkillsByType.run(name);
       this.s.deleteType.run(name);
       return "deleted";
     });
@@ -1398,6 +1475,81 @@ export class SqliteTaskStore implements TaskStore {
     return (this.s.reviewsOf.all(JSON.stringify(taskIds)) as Row[]).map(reviewOf);
   }
 
+  async skills(): Promise<SkillRecord[]> {
+    return (this.s.skills.all() as Row[]).map(skillOf);
+  }
+
+  async skill(slug: string): Promise<SkillRecord | undefined> {
+    const row = this.s.skill.get(slug) as Row | undefined;
+    return row ? skillOf(row) : undefined;
+  }
+
+  async putSkill(s: SkillRecord): Promise<SkillRecord> {
+    return this.db.tx(() => {
+      this.s.putSkill.run(
+        s.slug,
+        s.owner ?? null,
+        JSON.stringify(s.title),
+        s.description !== undefined ? JSON.stringify(s.description) : null,
+        s.tutorial !== undefined ? JSON.stringify(s.tutorial) : null,
+        s.tutorialVersion,
+        s.requiredVersion,
+        s.enabled ? 1 : 0,
+        s.changedAt,
+        s.changedBy ?? null,
+      );
+      return skillOf(this.s.skill.get(s.slug) as Row);
+    });
+  }
+
+  async deleteSkill(slug: string): Promise<boolean> {
+    return this.db.tx(() => {
+      if (!this.s.skill.get(slug)) return false;
+      this.s.deleteProgressBySkill.run(slug);
+      this.s.deleteTaskTypeSkillsBySkill.run(slug);
+      this.s.deleteSkill.run(slug);
+      return true;
+    });
+  }
+
+  async taskTypeSkills(taskType?: string): Promise<TaskTypeSkillLink[]> {
+    const rows = (taskType !== undefined ? this.s.taskTypeSkillsOf.all(taskType) : this.s.taskTypeSkillsAll.all()) as Row[];
+    return rows.map(taskTypeSkillOf);
+  }
+
+  async setTaskTypeSkills(taskType: string, skills: string[], by: string | undefined, at: number): Promise<TaskTypeSkillLink[]> {
+    return this.db.tx(() => {
+      this.s.deleteTaskTypeSkillsByType.run(taskType);
+      for (let i = 0; i < skills.length; i++) {
+        this.s.insertTaskTypeSkill.run(taskType, skills[i], i, at, by ?? null);
+      }
+      return (this.s.taskTypeSkillsOf.all(taskType) as Row[]).map(taskTypeSkillOf);
+    });
+  }
+
+  async workerSkillProgress(actor: string, skills?: string[]): Promise<WorkerSkillProgress[]> {
+    if (skills) {
+      if (!skills.length) return [];
+      return (this.s.progressOfActorSkills.all(actor, JSON.stringify(skills)) as Row[]).map(workerSkillProgressOf);
+    }
+    return (this.s.progressOfActor.all(actor) as Row[]).map(workerSkillProgressOf);
+  }
+
+  async putWorkerSkillProgress(p: WorkerSkillProgress): Promise<WorkerSkillProgress> {
+    return this.db.tx(() => {
+      this.s.putProgress.run(p.actor, p.skill, p.tutorialVersion, p.completedAt, p.completedVia);
+      return workerSkillProgressOf(this.s.progressRow.get(p.actor, p.skill) as Row);
+    });
+  }
+
+  async skillCompletionCounts(): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const r of this.s.skillCompletionCounts.all() as Row[]) {
+      out[r.skill as string] = Number(r.n);
+    }
+    return out;
+  }
+
   /** Inside a transaction: an open instance (§7.1) or standing task (§5.7)
    *  whose lease is no longer live closes as `expired`, its open lease with
    *  it. Never heard by `onSettle`: no run waits on either. */
@@ -1598,4 +1750,46 @@ function leaseOf(r: Row): Lease {
   const from = opt<string>(r.from_lease);
   if (from !== undefined) l.from = from;
   return l;
+}
+
+function skillOf(r: Row): SkillRecord {
+  const s: SkillRecord = {
+    slug: r.slug as string,
+    title: JSON.parse(r.title as string) as LocalText,
+    tutorialVersion: r.tutorial_version as number,
+    requiredVersion: r.required_version as number,
+    enabled: (r.enabled as number) === 1,
+    changedAt: r.changed_at as number,
+  };
+  const owner = opt<string>(r.owner);
+  if (owner !== undefined) s.owner = owner;
+  const description = opt<string>(r.description);
+  if (description !== undefined) s.description = JSON.parse(description) as LocalText;
+  const tutorial = opt<string>(r.tutorial);
+  if (tutorial !== undefined) s.tutorial = JSON.parse(tutorial) as SkillTutorial;
+  const changedBy = opt<string>(r.changed_by);
+  if (changedBy !== undefined) s.changedBy = changedBy;
+  return s;
+}
+
+function taskTypeSkillOf(r: Row): TaskTypeSkillLink {
+  const link: TaskTypeSkillLink = {
+    taskType: r.task_type as string,
+    skill: r.skill as string,
+    sortOrder: r.sort_order as number,
+    changedAt: r.changed_at as number,
+  };
+  const changedBy = opt<string>(r.changed_by);
+  if (changedBy !== undefined) link.changedBy = changedBy;
+  return link;
+}
+
+function workerSkillProgressOf(r: Row): WorkerSkillProgress {
+  return {
+    actor: r.actor as string,
+    skill: r.skill as string,
+    tutorialVersion: r.tutorial_version as number,
+    completedAt: r.completed_at as number,
+    completedVia: r.completed_via as SkillCompletedVia,
+  };
 }
