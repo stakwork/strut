@@ -667,10 +667,10 @@ cites, on that run's branch.
 
 `GET /branches/:name/compare` sets main against the branch over the same
 claims: one Concept (`concept`), a tree (`tree`: its root's name, the root
-and every Concept under it on main; defaults to `scope=tree`), or, with
-neither, every Concept that carries claims; `scope` (`node | tree`, default
-`tree` when `tree` is set else `node`) selects single-Concept `version` vs
-whole-subtree `treeVersion`; `works` (1–50, default 10) is the most works
+and every Concept under it on main), or, with neither, every Concept that
+carries claims; `scope` (`node | tree`, default `node`) selects each
+Concept's own `version` vs the whole subtree's `treeVersion` — an eval's
+measure, which trial runs record; `works` (1–50, default 10) is the most works
 listed on each side of a claim; `includeSealed=true` (admin auth required)
 includes sealed Claims. `KnowledgeCompare` is `{ branch, concept?, tree?,
 scope, claims, totals, cases, suite }`. Each of `claims` is `{ concept, id,

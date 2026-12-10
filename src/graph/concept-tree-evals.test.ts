@@ -559,12 +559,12 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
     assert.equal(nodeStatus.claims[0]!.status, "supported");
     assert.equal(treeStatus.claims[0]!.status, "stale", "grandchild edit invalidates old verdicts under scope: tree");
 
-    // Branch editing only the grandchild shows `changed: true` on `knowledge/compare { tree: "Firm" }` (defaults to scope: "tree").
+    // Branch editing only the grandchild shows `changed: true` on `knowledge/compare { tree: "Firm", scope: "tree" }` (an eval's measure; a tree's compare reads each Concept's own version by default).
     await branches.create({ name: "grand-edit", from: "main" });
     const branchDisc = await claims.reader.pageOn("Discovery", "grand-edit");
     assert.ok(branchDisc);
     await backend.nodes.update(branchDisc!, { set: { docs: "BRANCH_GRANDCHILD_RULE" } });
-    const cmpTree = (await knowledge.compare!({ branch: "grand-edit", tree: "Firm" })) as KnowledgeCompare;
+    const cmpTree = (await knowledge.compare!({ branch: "grand-edit", tree: "Firm", scope: "tree" })) as KnowledgeCompare;
     assert.equal(cmpTree.scope, "tree");
     assert.equal(cmpTree.claims.length, 1);
     assert.equal(cmpTree.claims[0]!.changed, true, "tree compare detects grandchild change");
@@ -1051,10 +1051,10 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
     }
 
     // The optimizer's budgeted job compares the open claims alone; a sealed harness (an eval's own workflow) sees them all.
-    const optimizer = (await knowledgeCompare.run({ branch: "better-tree", tree: "Firm" }, stepCtx({ budgetJob: "exp-job-2", agentTool: true }))) as KnowledgeCompare;
+    const optimizer = (await knowledgeCompare.run({ branch: "better-tree", tree: "Firm", scope: "tree" }, stepCtx({ budgetJob: "exp-job-2", agentTool: true }))) as KnowledgeCompare;
     assert.ok(optimizer.claims.every((x) => !x.sealed), "no sealed claim reaches the optimizer");
     const harnessCtx = stepCtx({ workflow: "grader", frame: { workflow: "grader", sealed: true } });
-    const cmp = (await knowledgeCompare.run({ branch: "better-tree", tree: "Firm" }, harnessCtx)) as KnowledgeCompare;
+    const cmp = (await knowledgeCompare.run({ branch: "better-tree", tree: "Firm", scope: "tree" }, harnessCtx)) as KnowledgeCompare;
     assert.equal(cmp.scope, "tree");
     assert.equal(cmp.claims.length, 4);
 

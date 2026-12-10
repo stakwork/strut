@@ -681,7 +681,10 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const branch = input.branch;
       if (!branch || (deps.branches && !(await deps.branches.get(branch)))) return { error: `no Concept branch "${branch}" — GET /branches lists them` };
       if (input.concept && input.tree) return { error: "name a concept or a tree, not both" };
-      const scope: ConceptVersionScope = input.scope ?? (input.tree ? "tree" : "node");
+      // A tree's whole-tree version is an eval's measure (a trial records it):
+      // a compare reads it when asked for (`scope: "tree"`), and a tree's
+      // compare otherwise reads each Concept's own, as ordinary runs record.
+      const scope: ConceptVersionScope = input.scope ?? "node";
       const sealed = input.includeSealed ? { includeSealed: true } : {};
       const claimed = await claims.reader.claimedSubjects("concept", sealed);
       let names = claimed;

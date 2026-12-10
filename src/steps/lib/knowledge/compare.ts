@@ -7,14 +7,14 @@ export default defineStep({
   effect: "read",
   description:
     "Main against a Concept BRANCH over the same claims (plans/concept-evals.md item d; Contract §3): did the candidate tree do better on the measure? " +
-    "For one Concept (`concept`), a tree (`tree`: its root's exact name, the root and every Concept under it on main; defaults to `scope: \"tree\"`) or every Concept that carries claims: " +
+    "For one Concept (`concept`), a tree (`tree`: its root's exact name, the root and every Concept under it on main) or every Concept that carries claims: " +
     "{ branch, scope, claims: [{ concept, id, text, changed, main, branch, outcome, p, shareDelta }], totals, cases, suite }. Each side carries `{ version, status, supports, refutes, count: { passed, judged, low }, works }`. " +
     "`outcome` is `better` or `worse` only when two-sided Fisher exact `p < 0.05`. `cases` and `suite` report per-TestCase `mean_pass_rate` and suite-level `main_pass_rate`, `branch_pass_rate`, `delta`, and `p` over runs.",
   input: z.object({
     branch: z.string().describe("The Concept branch, by name (GET /branches lists them)."),
     concept: z.string().optional().describe("One Concept, by its exact name."),
-    tree: z.string().optional().describe("A tree, by its root's exact name (defaults to scope: \"tree\")."),
-    scope: z.enum(["node", "tree"]).optional().describe("Version scope: \"node\" (single Concept) or \"tree\" (whole subtree; default when `tree` is set)."),
+    tree: z.string().optional().describe("A tree, by its root's exact name."),
+    scope: z.enum(["node", "tree"]).optional().describe("Version scope: \"node\" (each Concept's own; the default) or \"tree\" (the whole subtree's, which trials record: an eval's measure)."),
     works: z.number().int().min(1).max(50).optional().describe("The most works listed on each side of a claim (default 10)."),
   }),
   output: z.any(),
