@@ -132,7 +132,8 @@ index. A change in this area updates this file, not AGENTS.md.
   never called final_answer leaves: the agent's text, the files its edits
   changed and its mode's ask. The step ignores `cacheTtl` and `maxSteps`
   and passes no `sshKeys`, and a `note` event in the run says so. Not for
-  it: strut's checklist notes (`trackChecklist`, strut's own loop), and the
+  it: strut's checklist notes (`trackChecklist`, strut's own loop); its
+  checklist is the agent's own plan instead (below), and the
   Recent Work hash on the thread's line (`tags`), so the section comes on
   every turn that has one. The host's
   side (mint an id, launch, store the refs, proxy a link) is closed by design.
@@ -309,7 +310,25 @@ index. A change in this area updates this file, not AGENTS.md.
   the steps out first; and after 10 tool calls with no status call, the list
   the person sees, again at 20, 40, …. A reminder at the end of a tool's
   result (strut#862) was ignored: a tool's result is data to a model.
-  strut/jamie's job card draws the list under the line. A build on a PEER
+  A turn on a coding agent over ACP hears none of that, and Claude Code
+  keeps `job_status` behind its tool search, so its description is never
+  read either (a local job, 2026-12-09: 116 events, no status call). Such
+  an agent keeps its own to-do list and sends it whole as ACP's `plan`
+  session update, and acp/prompt says each one on the run's job as the
+  run's line (`planUpdate`, src/steps/lib/job/status.ts):
+  `pending`/`in_progress`/`completed` as `todo`/`doing`/`done`, the step in
+  progress (else the next, else the last) as the line, and a plan longer
+  than eight its eight entries from the one before the first not done; a
+  plan the same as the last is not sent again (Claude's adapter sends each
+  twice). Never a sub-agent's or a replayed one. On a job's turn acp/prompt
+  also gets the list kept: Claude Code offers its task tools only to Claude
+  4 models and older unless `CLAUDE_CODE_ENABLE_TODO_TOOLS` is set, so the
+  `claude` preset starts with it (`JOB_ENV`), and the turn's message ends
+  with `CHECKLIST_NOTE`, the `[checklist]` note strut's own agent hears
+  first, since unasked Claude Code never looks for those tools behind its
+  tool search (a real four-step turn, 2026-12-09: no list without the note,
+  every step ticked with it). strut/jamie's job card draws the list under
+  the line. A build on a PEER
   (`builder` with `peer`, `strut/run-workflow`) runs its agent there, so its
   lines land in the peer's feed: the step reads each `job/status` call off
   the peer run's tail it already follows (a `job/status` step's or the

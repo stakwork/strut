@@ -1088,6 +1088,43 @@ describe("jobs — over HTTP", () => {
     assert.equal(jobStatus.input.safeParse({ title: "x", items: [{ text: "a", state: "started" }] }).success, false);
     assert.equal(jobStatus.input.safeParse({ title: "x", items: Array.from({ length: 9 }, (_, i) => ({ text: `s${i}`, state: "todo" })) }).success, false);
   });
+
+  it("a coding agent's plan (ACP) is the checklist: its states as the list's, the step in progress as the line, eight entries around where it is", async () => {
+    const { planUpdate } = await import("./steps/lib/job/status.js");
+    const entries = [
+      { content: "Read the repo", priority: "high", status: "completed" },
+      { content: "Write the fix", priority: "high", status: "in_progress" },
+      { content: "Run the tests", priority: "medium", status: "pending" },
+    ];
+    assert.deepEqual(planUpdate(entries, "r"), {
+      kind: "status",
+      id: "r",
+      runId: "r",
+      title: "Write the fix",
+      detail: {
+        items: [
+          { text: "Read the repo", state: "done" },
+          { text: "Write the fix", state: "doing" },
+          { text: "Run the tests", state: "todo" },
+        ],
+      },
+    });
+    // Nothing in progress: the next step is the line; all done, the last.
+    const pending = entries.map((e) => ({ ...e, status: e.status === "in_progress" ? "pending" : e.status }));
+    assert.equal(planUpdate(pending, "r")?.title, "Write the fix");
+    assert.equal(planUpdate(entries.map((e) => ({ ...e, status: "completed" })), "r")?.title, "Run the tests");
+    // Twelve steps, on the tenth: eight from the one before it would run
+    // past the end, so it is the last eight (5–12).
+    const long = Array.from({ length: 12 }, (_, i) => ({ content: `s${i + 1}`, status: i < 9 ? "completed" : i === 9 ? "in_progress" : "pending" }));
+    assert.deepEqual(planUpdate(long, "r")?.detail?.["items"], long.slice(4).map((e, i) => ({ text: e.content, state: i < 5 ? "done" : i === 5 ? "doing" : "todo" })));
+    // On the second of twelve: the first eight.
+    const early = long.map((e, i) => ({ ...e, status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending" }));
+    assert.deepEqual((planUpdate(early, "r")?.detail?.["items"] as Array<{ text: string }>).map((i) => i.text), ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]);
+    // An entry with no text or an unknown status is left out; an empty plan is no update.
+    assert.deepEqual(planUpdate([{ content: " ", status: "pending" }, { content: "x", status: "started" }, { content: "y", status: "pending" }], undefined), { kind: "status", title: "y", detail: { items: [{ text: "y", state: "todo" }] } });
+    assert.equal(planUpdate([], "r"), undefined);
+    assert.equal(planUpdate(undefined, "r"), undefined);
+  });
 });
 
 // ── the index (plans/job-index.md) ───────────────────────────────────────
