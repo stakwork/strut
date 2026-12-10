@@ -259,6 +259,10 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  door, where it came from, what is edited here, and the repository it is
    *  opened from or the `git+` ref it is followed from (package/recent). */
   list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; team?: string; edited: Array<{ kind: string; name: string }>; setAside?: Array<{ kind: string; name: string }>; repo?: string }>>;
+  /** The packages installed or opened here whose release carries the graph
+   *  type `type` (its `graph/<Type>.yaml`), sorted: what graph/create-schema's
+   *  card names, since a type a package keeps changes with that package. */
+  typePackages?(type: string): Promise<string[]>;
   /** `package/move-to-repo`'s door (src/packages/repos.ts `adopt`): moves an
    *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
    *  of that step for this very package and repository. */
