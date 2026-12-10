@@ -129,7 +129,7 @@ pull request, a pod. Each entry names one:
 | Field     | Meaning |
 | --------- | ------- |
 | `id`      | stable across runs: the same `id` from a later run is a newer version of the same thing (turn 12's `plan` replaces turn 3's). Optional: left out, it is the entry's `path`, `url`, `app` or `title` |
-| `kind`    | how to show it — the host's renderer names (`markdown`, `html`, `image`, `video`, `audio`, `pdf`, `url`, `diff`, `pull_request`, `code`, `log`, `json`), the work-product kinds (`sheet`, `table`, `timeline`, `docx`, `redline`, below), or `app` (below). Read off the file's extension when omitted (`url` when that says nothing; `.docx` → `docx`, `.csv` / `.tsv` / `.xlsx` → `table`) — or a manifest's name: `walkthrough.json` → `walkthrough`, `captcha-<round>.json` → `captcha`; a `path` with no extension that holds an `app.yaml` → `app` |
+| `kind`    | how to show it — the host's renderer names (`markdown`, `html`, `image`, `video`, `audio`, `pdf`, `url`, `diff`, `pull_request`, `code`, `log`, `json`), the work-product kinds (`sheet`, `table`, `timeline`, `docx`, `redline`, `prd`, below), or `app` (below). Read off the file's extension when omitted (`url` when that says nothing; `.docx` → `docx`, `.csv` / `.tsv` / `.xlsx` → `table`) — or a manifest's name: `walkthrough.json` → `walkthrough`, `captcha-<round>.json` → `captcha`; a `path` with no extension that holds an `app.yaml` → `app` |
 | `title`   | shown on the card |
 | `label`, `summary` | optional: what it is to the reader ("Plan", "Screenshot"), and a sentence about it |
 | `path`    | a file, relative to the run's directory — the **job's** for a run launched with `job` (see below), else the run's own artifact directory |
@@ -163,12 +163,15 @@ shape:
 | `timeline` | a JSON file of the content's shape | | | `{ entries: [{ date, title, detail?, sources? }] }` or the bare array |
 | `docx` | the .docx | | its HTML | |
 | `redline` | the tracked-changes .docx | | its HTML, changes as `<ins>` / `<del>` | `{ sources }` |
+| `prd` | a Requirements card, `prd.json` (`plans/requirements-card.md`) | | | |
 
 `content.sources` maps an item to the `ref_id`s it came from: a sheet's or
 table's cell by its address (`C4`, `'Deal Terms'!C4` — row 1 the header) or
 a row by its key (its first column's text, `"Non-solicit"`), a timeline's
 entry by index, a redline's change by its index among the render's `<ins>`
-/ `<del>`. A host that does not know a kind shows the link, so a product of
+/ `<del>`. `prd` is only ever declared, never read off a name: a job's
+requirements and the decisions it puts to the person, which strut's own UI
+draws as a card whose Go sends the answers as the job's next prompt. A host that does not know a kind shows the link, so a product of
 these kinds carries a `path` or a `url` beside any `content` (hive drops an
 entry of an unknown kind that has only `content`). A step may declare the
 same entries in its own output while the run goes, for a page following the

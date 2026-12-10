@@ -18,9 +18,10 @@ import type { ConversationPr, JobView } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { Notice, Pill, errorText } from "./bits";
 
-/** The pull requests the thread shows itself, by `prKey`, each with the
- *  turn that shows it (its newest mention): one card per pull request. */
-export const ThreadPrs = createContext<ReadonlyMap<string, string>>(new Map());
+/** The cards the thread shows once (`threadCardKey`: a pull request, a
+ *  Requirements card), each with the turn that shows it (its newest mention)
+ *  and how many turns named it (`threadCards`). */
+export const ThreadCards = createContext<ReadonlyMap<string, { runId: string; count: number }>>(new Map());
 
 /** How often an open pull request is read again (Hive's). */
 const LIVE_MS = 30_000;

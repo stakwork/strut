@@ -119,7 +119,9 @@ export async function openCopy(
       job: false,
       orchestrator: false,
       builder: false,
-      jamie: false,
+      // Jamie only for a journey that reaches it: it is the copy's own seed,
+      // as on every server (its assistant and jobs are the journey's to seed).
+      ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) ? {} : { jamie: false as const }),
       knowledge: false,
       browserWorkflows: false,
       journeyWorkflows: false,
