@@ -68,17 +68,22 @@ export function tokenHost(url: string): string | undefined {
   return undefined;
 }
 
-/** Which secret serves a repository URL's host, or undefined. */
-export type GitSecretOf = (url: string) => string | undefined;
+/** Which secret serves a repository URL's host, or undefined; and
+ *  `hostOf`, the other way: the one host a secret serves (undefined when it
+ *  serves none, or several). */
+export type GitSecretOf = ((url: string) => string | undefined) & { hostOf?: (secret: string) => string | undefined };
 
 /** The lookup over `hosts`; the first entry for a host is the one. */
 export function gitSecretOf(hosts: readonly GitHost[]): GitSecretOf {
   const map = new Map<string, string>();
   for (const h of hosts) if (!map.has(h.host)) map.set(h.host, h.secret);
-  return (url) => {
+  const served = new Map<string, string[]>();
+  for (const [host, secret] of map) served.set(secret, [...(served.get(secret) ?? []), host]);
+  const lookup = (url: string) => {
     const host = tokenHost(url);
     return host ? map.get(host) : undefined;
   };
+  return Object.assign(lookup, { hostOf: (secret: string) => (served.get(secret)?.length === 1 ? served.get(secret)![0] : undefined) });
 }
 
 /** Strut's own lookup: a capability built with no map of the box's. */

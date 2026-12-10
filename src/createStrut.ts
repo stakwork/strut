@@ -1780,7 +1780,7 @@ export async function createStrut<TServices = unknown>(
   // below). What `secrets.git(url)`, strut's git steps and every `git+`
   // read go through.
   let boxGitSecret: GitSecretOf = gitSecretOf(STRUT_GIT_HOSTS);
-  const gitSecret: GitSecretOf = (url) => boxGitSecret(url);
+  const gitSecret: GitSecretOf = Object.assign((url: string) => boxGitSecret(url), { hostOf: (secret: string) => boxGitSecret.hostOf?.(secret) });
   // The box's map itself, with each host's forge steps (plans/package-seams.md
   // §4): what `git/repositories` and `git/pull-request` pick by host.
   let boxHosts: readonly GitHost[] = STRUT_GIT_HOSTS;
