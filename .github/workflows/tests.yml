@@ -44,15 +44,16 @@ jobs:
   # --test-shard must come before the file globs, and after them it is
   # silently ignored). In one job the suite grew from 6.5 min (3,777 tests,
   # 11-06) to 9–15 min (4,807 tests, 11-13): most new tests boot a whole
-  # strut on a Ladybug file, and the runner alone swings a run ~1.6×.
+  # strut on a Ladybug file, and the runner alone swings a run ~1.6×. Four
+  # shards: at three, one took 13.5 of its 15 min (12-10).
   test:
-    name: test (${{ matrix.shard }}/3)
+    name: test (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
 
@@ -73,7 +74,7 @@ jobs:
       - name: Test
         run: npm test
         env:
-          STRUT_TEST_SHARD: ${{ matrix.shard }}/3
+          STRUT_TEST_SHARD: ${{ matrix.shard }}/4
 
       # The npm package `aieo` (aieo/, built from src/aieo for Hive and
       # staklink; published by hand): built and imported once, so a release
