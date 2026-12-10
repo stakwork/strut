@@ -153,6 +153,24 @@ for (const tb of testBackends()) describe(`a node's journey claims on ${tb.name}
     assert.deepEqual([row!.status, row!.asserted], ["supported", true]);
   });
 
+  it("a claim another door wrote about the node (node/add-claim, POST /claims) is no journey's: a play leaves it, even one whose external check shares a journey's name", async () => {
+    await claims.reconcileNodeClaims(NODE, [{ journey: "sign-in", claim: "The test user signs in" }]);
+    const person = { publisher: "person", scoped: false };
+    const qa = await claims.addClaim({ subjects: [{ kind: "node", name: NODE }], text: "A reviewer signs off on the release", checks: [{ name: "qa-signoff", description: "A reviewer reads the release notes; no code can judge them" }] }, person);
+    assert.ok("ok" in qa, JSON.stringify(qa));
+    const named = await claims.addClaim({ subjects: [{ kind: "node", name: NODE }], text: "Sign-in is reviewed by hand", checks: [{ name: "sign-in", description: "A person signs in by hand on the release build" }] }, person);
+    assert.ok("ok" in named, JSON.stringify(named));
+
+    // The journeys change: "sign-in" goes, "invite" comes. Only the journey's own claim is retired.
+    const { outcome } = await play("1790000000011", { app: "aaa111" }, [result("invite")], [{ journey: "invite", claim: "An admin invites a member" }]);
+    assert.deepEqual([outcome.added, outcome.existing, outcome.retired, outcome.error], [1, 0, 1, undefined]);
+    const listed = await claims.listClaims({ kind: "node", name: NODE });
+    assert.ok("ok" in listed, JSON.stringify(listed));
+    assert.deepEqual(listed.claims.map((c) => c.text).sort(), ["A reviewer signs off on the release", "An admin invites a member", "Sign-in is reviewed by hand"]);
+    // The play recorded evidence on the journey's claim alone.
+    assert.deepEqual((await verifier.nodeLedger(NODE)).filter((c) => c.latest).map((c) => c.text), ["An admin invites a member"]);
+  });
+
   it("never takes strut's own type: an app named as a node keeps its claims", async () => {
     await ws.publishApp("shop", "h1", manifestSchema.parse({ title: "Shop" }));
     const app = { kind: "app", name: "shop" } as const;

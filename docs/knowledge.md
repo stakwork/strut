@@ -199,8 +199,11 @@ index. A change in this area updates this file, not AGENTS.md.
   named by one would be that app, workflow or page under another kind,
   and a play would retire its claims. Its claims are the journeys strut
   PLAYED for it
-  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact,
-  one external check per journey named by its file, `manual`; the type's
+  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact
+  over the journeys' own claims — a check `journeyOfCheck` reads as a
+  journey's, external and described as `nodeJourneyCheckSpec` writes it — and
+  leaving a claim another door wrote about the node alone; one external check
+  per journey named by its file, `manual`; the type's
   `Claim —ABOUT→` and `Evidence —ABOUT→` rules registered the first time)
   and each play by `verifier.recordNodePlay`. Packages and admins can also
   author and verify executable Claims on `kind: "node"` subjects directly:

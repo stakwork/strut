@@ -241,11 +241,13 @@ export interface AppJourneyClaim {
 }
 
 /** The journey an app claim's check plays (its config's `journey`), or a
- *  node claim's external check (its name); undefined for a check that plays
+ *  node claim's journey check (its name); undefined for a check that plays
  *  none. */
-export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config" | "name">): string | undefined {
-  // A node's journey check is external, named by its journey (`nodeJourneyCheckSpec`).
-  if (!check.step_type) return check.name || undefined;
+export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config" | "name" | "description">): string | undefined {
+  // A node's journey check is external, named by its journey and described
+  // as `nodeJourneyCheckSpec` writes it. Any other external check on a node
+  // (`node/add-claim`, `POST /claims`) is not a journey's.
+  if (!check.step_type) return check.name && check.description === nodeJourneyCheckSpec(check.name).description ? check.name : undefined;
   if (check.step_type !== JOURNEY_CHECK_STEP || !check.step_config) return undefined;
   try {
     const journey = (JSON.parse(check.step_config) as Record<string, unknown>)["journey"];
@@ -394,8 +396,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * journey, its text the journey's `claim:` line, its one check `specOf`
    * the journey. A claim about the subject that no journey carries any more
    * — its file gone, its `claim:` or its name changed — is retired (its
-   * evidence stays with it), and the journey's is recorded new. No door
-   * writes a claim about an app or a node, so every one is a journey's. The
+   * evidence stays with it), and the journey's is recorded new. Only a
+   * journey's own claims (a check that plays one, `journeyOfCheck`) are
+   * this reconcile's: a claim another door wrote about a node
+   * (`node/add-claim`, `POST /claims`, an attach) is left as it is. The
    * speaker is the `publisher`, else `yaml`. An outcome, never a throw; the
    * registry is built (`ctx`, shared across subjects) only when one has
    * something to record.
@@ -415,6 +419,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       let retired = 0;
       for (const claim of await reader.claimsFor(ref)) {
         const named = (await reader.checksFor(claim.id)).map(journeyOfCheck).filter((j): j is string => !!j);
+        if (named.length === 0) continue;
         const key = named.length === 1 ? keyOf(named[0]!, claim.claim_text) : undefined;
         if (key && want.has(key)) {
           want.delete(key);
