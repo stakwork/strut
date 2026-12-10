@@ -234,7 +234,7 @@ async function fromPeer(cfg: Lookup, c: StepContext<StrutCapabilities> | undefin
       ref_id: node.ref_id,
       ...(node.node_type ? { node_type: node.node_type } : {}),
       ...(node.name ? { name: node.name } : {}),
-      peer: node.peer,
+      peer: cfg.peer!,
       ...(accessed?.version ? { version: accessed.version } : {}),
       ...(accessed?.treeVersion ? { treeVersion: accessed.treeVersion } : {}),
     },

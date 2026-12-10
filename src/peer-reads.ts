@@ -246,7 +246,9 @@ export async function readPeerNode(
       });
     }
   }
-  const out = { peer, ...n };
+  // The peer's name is ours, after its fields: a node may carry a `peer` of
+  // its own, and a read tagged with none would count as a local Concept's.
+  const out = { ...n, peer };
   return withAccessedNodes(out, [
     {
       ref_id: n.ref_id,
