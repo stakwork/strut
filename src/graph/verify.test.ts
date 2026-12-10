@@ -546,10 +546,10 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
 
     await passes(2);
     const [early, before] = await reading(pass);
-    assert.deepEqual(early.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], "on_change measured this version already");
+    assert.deepEqual(early.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], `on_change measured this version already: ${JSON.stringify(early.result.checks.map((k) => k.lastVerify))}`);
     await passes(12);
     const [late, after] = await reading(pass);
-    assert.deepEqual(late.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"]);
+    assert.deepEqual(late.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], JSON.stringify(late.result.checks.map((k) => k.lastVerify)));
     assert.equal(after, before, "the 16th pass reads the rows the 3rd did");
     assert.equal((await own.reader.evidenceFor(c.id, { kind: "step", type: STEP.name })).length, 16 + 1 + 1, "while the history grew: every `always`, the first `on_change`, the open slot");
 

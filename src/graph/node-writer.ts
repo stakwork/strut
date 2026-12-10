@@ -822,6 +822,12 @@ export class NodeWriter {
    *  domain, so `softDelete`'s `Domain_strut` guard stays; this matches only
    *  a planned slot in this namespace (or `opts.namespace` for a sealed claim). */
   async retirePlannedEvidence(ref_id: string, opts: { namespace?: string } = {}): Promise<boolean> {
-    return (await this.engine.nodeEngine.softDelete(ref_id, opts.namespace ?? this.engine.namespace, { type: EVIDENCE_TYPE, props: { evidence_status: "planned" } })) !== null;
+    // In a managed transaction: the slot's edges go with it, beside a sibling
+    // check writing the same claim's evidence, and a Neo4j deadlock between
+    // the two is retried rather than failing the check (src/verify.ts runs a
+    // claim's checks in parallel).
+    const ns = opts.namespace ?? this.engine.namespace;
+    const gone = await this.engine.tx((tx) => this.engine.nodeEngine.softDelete(ref_id, ns, { type: EVIDENCE_TYPE, props: { evidence_status: "planned" } }, { tx }));
+    return gone !== null;
   }
 }

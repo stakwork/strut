@@ -764,7 +764,8 @@ export function createVerifier(deps: VerifierDeps) {
        *  `budgetJob`, else its `job`): its checks spend it too, so a trial's
        *  judging counts against the experiment that asked for it. */
       budgetJob: undefined as string | undefined,
-      /** Paid checks run one at a time in a pass (`runCheck`). */
+      /** Paid checks run one at a time in a pass, in the order their turns
+       *  were taken (`laneTurn`, `runCheck`). */
       paidLane: Promise.resolve() as Promise<unknown>,
       /** The claims a trial is judged by (`trialClaimsOf`), once a pass. */
       trialClaims: undefined as Promise<ReadonlySet<string>> | undefined,
@@ -1049,36 +1050,53 @@ export function createVerifier(deps: VerifierDeps) {
     check: CheckRow,
     subject: SubjectRef,
     input: RunCheckSubject | PublishCheckSubject | JobCheckSubject | AppCheckSubject | NodeCheckSubject,
+    turn: LaneTurn = laneTurn(pass),
   ): Promise<{ skipped: SkipReason; reason?: string } | { mapped: MappedCheck; mode: EvidenceMode; checkVersion: string; model?: string; checkRun?: string }> {
-    let config: Record<string, unknown>;
+    let paid = false;
     try {
-      config = check.step_config ? (JSON.parse(check.step_config) as Record<string, unknown>) : {};
-    } catch {
-      return { skipped: "cannot-launch", reason: "step_config is not JSON" };
-    }
-    const registry = await registryOf(pass);
-    const type = check.step_type!;
-    if (!registry[type]) return { skipped: "cannot-launch", reason: `step type "${type}" is not in the registry` };
+      let config: Record<string, unknown>;
+      try {
+        config = check.step_config ? (JSON.parse(check.step_config) as Record<string, unknown>) : {};
+      } catch {
+        return { skipped: "cannot-launch", reason: "step_config is not JSON" };
+      }
+      const registry = await registryOf(pass);
+      const type = check.step_type!;
+      if (!registry[type]) return { skipped: "cannot-launch", reason: `step type "${type}" is not in the registry` };
 
-    const closure = await flowClosure({ steps: [{ id: "check", type, config }] }, workspace);
-    if (check.publisher === AI_STAMP) {
-      if (!closure.resolvable) return { skipped: "denied", reason: "the check's closure cannot be resolved" };
-      const grader = sealedInClosure(closure, registry, sealedStepPatterns(env()));
-      if (grader) return { skipped: "denied", reason: `reaches a sealed ${grader}` };
+      const closure = await flowClosure({ steps: [{ id: "check", type, config }] }, workspace);
+      if (check.publisher === AI_STAMP) {
+        if (!closure.resolvable) return { skipped: "denied", reason: "the check's closure cannot be resolved" };
+        const grader = sealedInClosure(closure, registry, sealedStepPatterns(env()));
+        if (grader) return { skipped: "denied", reason: `reaches a sealed ${grader}` };
+      }
+      paid = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
+      // Paid checks run one at a time in a pass, in their turns' order, the
+      // cap read and the spend counted in the lane: checks in parallel would
+      // each read the cap before any reported its cost, and spend past it
+      // together. A free check gives its turn up at once and never waits.
+      if (!paid) {
+        turn.done();
+        return await spendAndRun(pass, check, subject, input, type, config, registry, false);
+      }
+      await turn.ahead;
+      return await spendAndRun(pass, check, subject, input, type, config, registry, true);
+    } finally {
+      turn.done();
     }
-    const paidInClosure = !closure.resolvable || PAID_STEP_TYPES.some((t) => closureIncludes(closure, t));
-    // Paid checks run one at a time in a pass, the cap read and the spend
-    // counted under one lane: checks in parallel would each read the cap
-    // before any reported its cost, and spend past it together.
-    const go = () => spendAndRun(pass, check, subject, input, type, config, registry, paidInClosure);
-    return paidInClosure ? inPaidLane(pass, go) : go();
   }
 
-  /** One paid check at a time in a pass (`runCheck`). */
-  function inPaidLane<T>(pass: Pass, fn: () => Promise<T>): Promise<T> {
-    const next = pass.paidLane.then(fn, fn);
-    pass.paidLane = next.catch(() => undefined);
-    return next;
+  /** A check's place in its pass's paid lane, taken when the check is
+   *  queued (`verifySubject` takes them in the claims' order, before any
+   *  check starts): `ahead` settles once every earlier turn is done, `done`
+   *  gives this one up (a free check at once, a paid one when it has run). */
+  type LaneTurn = { ahead: Promise<unknown>; done: () => void };
+  function laneTurn(pass: Pass): LaneTurn {
+    let done!: () => void;
+    const mine = new Promise<void>((resolve) => (done = resolve));
+    const ahead = pass.paidLane;
+    pass.paidLane = Promise.all([ahead, mine]);
+    return { ahead, done };
   }
 
   async function spendAndRun(
@@ -1195,7 +1213,7 @@ export function createVerifier(deps: VerifierDeps) {
     return { planned: id };
   }
 
-  async function verifyOne(pass: Pass, o: ObservedSubject, claim: ClaimRow, check: CheckRow, input: RunCheckSubject | JobCheckSubject | NodeCheckSubject): Promise<LastVerify> {
+  async function verifyOne(pass: Pass, o: ObservedSubject, claim: ClaimRow, check: CheckRow, input: RunCheckSubject | JobCheckSubject | NodeCheckSubject, turn: LaneTurn): Promise<LastVerify> {
     if (!o.version) return { skipped: "unknown-version" };
     // A job's or a node's state is measured, not a log: an explicit verify appends.
     const job = o.subject.kind === "job" || o.subject.kind === "node";
@@ -1242,7 +1260,7 @@ export function createVerifier(deps: VerifierDeps) {
       return openSlot(pass, o, claim, check, id, seen);
     }
 
-    const ran = await runCheck(pass, check, o.subject, input);
+    const ran = await runCheck(pass, check, o.subject, input, turn);
     if ("skipped" in ran) return ran;
     if (ran.mapped.kind === "cannot-run") return { skipped: "cannot-launch", reason: ran.mapped.reason };
     const runRef = await runRefOf(pass);
@@ -1323,14 +1341,21 @@ export function createVerifier(deps: VerifierDeps) {
 
     const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
     const dirtied = new Set<string>();
-    const outcomes = await mapLimit(items, concurrency, async ({ claim, check }) => {
+    // Each check's turn in the paid lane, in the claims' order, whichever
+    // check reaches its spend first: the cap stops the same checks at any
+    // concurrency.
+    const turns = items.map(() => laneTurn(pass));
+    const outcomes = await mapLimit(items.map((item, i) => ({ ...item, turn: turns[i]! })), concurrency, async ({ claim, check, turn }) => {
       let lastVerify: LastVerify;
       try {
-        lastVerify = await verifyOne(pass, o, claim, check, input!);
+        lastVerify = await verifyOne(pass, o, claim, check, input!, turn);
         if ("ran" in lastVerify || "planned" in lastVerify) dirtied.add(claim.id);
       } catch (err) {
         // One broken check must not cost the others their evidence.
         lastVerify = { skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) };
+      } finally {
+        // A check that never reached the lane (skipped by policy, or a slot) gives its turn up.
+        turn.done();
       }
       return { subject: o.subject, path: o.path, claimId: claim.id, checkId: check.id, lastVerify, ...(claim.sealed ? { sealed: true as const } : {}) };
     });
