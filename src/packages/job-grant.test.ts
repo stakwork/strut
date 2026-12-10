@@ -282,8 +282,11 @@ describe("the job seed grants what installed packages name", () => {
 });
 
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"];
+/** Without git's author and committer variables, which win over `-c user.name`
+ *  (a pod's commands carry the person's). */
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(AUTHOR|COMMITTER)_/.test(k)));
 const git = (cwd: string, ...args: string[]): string => {
-  const r = spawnSync("git", [...GIT_ID, ...args], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", [...GIT_ID, ...args], { cwd, encoding: "utf8", env: GIT_ENV });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
