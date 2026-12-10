@@ -26,3 +26,4 @@ export * from "./words.js";
 export * from "./fiat.js";
 export * from "./withdraw.js";
 export * from "./selling.js";
+export * from "./prd.js";

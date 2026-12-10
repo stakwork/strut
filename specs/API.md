@@ -3089,14 +3089,13 @@ What it calls, beyond §9.1, §12 and §14.2:
 | ---- | ------ | ------ |
 | `llm/models` | `{}` | what `GET /llm/models` serves: `{ default, models: [{ name, provider, modelId, alias?, default, available, contextLimit?, pricing? }], listed, keyNames }` — every model aieo knows; `available` when the deployment's `STRUT_MODELS` lists it (`listed: true`), else when the provider has a key here, never the key; `pricing` is USD per million tokens, present only where the model's own rate is known: Maple's, Numes' and Token Factory's (aieo's tables), and every model bifrost's datasheet holds once the server has loaded it (`STRUT_MODEL_CATALOG`); `contextLimit` comes from the datasheet too, else aieo's table. The picker sends the choice as the turn's `params.model`, and a remembered choice no longer listed as none |
 | `job/verify` | `{ job, claims?, detach? }` | `POST /jobs/:id/verify` (§5.5) as a person: every check on the job's claims (or `claims`) against its newest turn, `manual` ones too — the pass and the ledger, or with `detach` `{ job, started: true }` at once, the verdicts on `job/updates` (`evidence`, then `verify` done) |
-| `job/evidence` | `{ job, claim, runId, supports, content, slot? }` | `POST /claims/:id/evidence { job, runId }` as a person: `asserted`, `by: person`, about that turn; `slot` answers a check waiting on a person's look. `{ ok, evidence, filled, subject }` |
 | `github/pr-status` | `{ repo, number, logs? }` | the pull request on GitHub now, read with the viewer's own `GITHUB_TOKEN` (an actor secret, `PUT /actors/:actor/secrets/GITHUB_TOKEN`): `{ url, repo, number, title, state: open \| draft \| merged \| closed, author, head, base, headSha, body, mergeable, checks: [{ name, status: failed \| running \| passed \| skipped, url, finishedAt?, log?: { path, lines, end }, logError? }], counts }`, checks failed first; `log` / `logError` only with `logs: true`, on a failed GitHub Actions check (docs/steps.md). Errors `github_unauthorized:`, `github_not_found:`, `github_rate_limited:`, `github_error:` |
 | `github/merge-pr` | `{ repo, number, sha?, method? }` | merges it as the viewer — squash by default, else the first method the repository allows — at `sha`, the head the viewer saw: `{ merged: true, url, sha, method }`. Refused before merging when it is not open, is a draft, has conflicts (`pr_not_mergeable:`) or has commits past `sha` (`pr_head_moved:`); `github_unauthorized:` with no token for the viewer. Runs only as a first-party page's own call, or as a proposal a person accepted |
 
-`job/verify` and `job/evidence` run only as a first-party page's own call
+`job/verify` runs only as a first-party page's own call
 (never an agent's tool: an agent verifies with `meta/verify-job`) and only
 on a job the viewer launched a run of (the record's `actors`); where the
-claims layer is off they say so. The page's turn into a conversation is
+claims layer is off it says so. The page's turn into a conversation is
 `run/launch` of `orchestrator` with `input: { prompt, session, context: {
 line, where, timeZone } }`; a new conversation's id is `<viewer>/<12 hex>`.
 The page sends into whatever conversation `conversation/list` shows; a
@@ -3873,9 +3872,10 @@ its `effect` — else the install is `400 bad_package: strut.yaml: job.tools:
 <why>`; a glob that matches none of its steps, a helper or another
 package's step refuses the package, `plans/followed-repos.md` §3, stadeum
 `plans/software.md` §5 item 16, `provides?: {
-secrets?, git?: [{ host, secret, repositories?, pull_request? }] }` — the secrets its steps manage, "Secrets a package
-provides" below, and the hosts a token it holds serves, "Git credentials
-by host" below; `requires.git: true` — its steps read the run's token for a
+secrets?, git?: [{ host, secret, repositories?, pull_request? }], human?: { ask, settled, cancel? } }` — the secrets its steps manage, "Secrets a package
+provides" below, the hosts a token it holds serves, "Git credentials
+by host" below, and its steps that answer the `human` step, "A package
+answers the human step" below; `requires.git: true` — its steps read the run's token for a
 repository's host themselves, the same section — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
 the package strut runs on its own, "Schedules a package ships" below;
 `maxRunCostUsd?: { <workflow>: <dollars> }` — the most one run of a
@@ -4322,6 +4322,50 @@ step: its run, the card it writes when an agent's call needs approval
 `onReplay`. A card that reads past the fence is never proposed: the call
 fails with that error.
 
+**A package answers the human step.** The `human` step asks a person and
+waits. A package may hold the people, the task types and the rules, and
+name the steps of its own that strut calls:
+
+```yaml
+provides:
+  human:
+    ask: ask            # steps/ask.ts
+    settled: settled    # steps/settled.ts
+    cancel: cancel      # steps/cancel.ts, optional
+```
+
+Each is the package's own step by its name inside the package (else
+`bad_package`). One package answers on a server: installing a second is
+`409 package_conflict: <it> answers the human step (provides.human), which
+<the first> answers here already`. `GET /packages` lists the steps by their
+full types under `provides.human`.
+
+| Step | Handed | Answers |
+| --- | --- | --- |
+| `ask` | `{ task, show?, files?, withinHours?, copies?, workflow, runId, path, job? }`: the `human` step's config and its place in the run. Called each time the step runs: when the run reaches it and after every wake, so the same ask comes again | `{ status: "open", id }`: still waiting, and the run parks on `human:<package>:<id>` (`id`: letters, digits, `.`, `_`, `:`, `-`, at most 128). `{ status: "settled", output }`: the `human` step's output, `{ answer, by, task, pay?, answers?, attachments? }`. `{ status: "none" }`: not one of its task types, and strut's own task store is asked. A throw fails the `human` step with that message, so its `onError` runs |
+| `settled` | `{ id }` | `{ settled: boolean }`: whether the ask is no longer open. Asked right after a run parks and for every waiting run when the server starts |
+| `cancel` | `{ id, workflow, runId }` | anything: the run that waited on the ask was cancelled |
+
+When an ask leaves `open`, the package wakes its run from any step of its
+own:
+
+```ts
+// steps/submit.ts: a worker's answer settles the ask, then its run looks again
+async run(cfg, ctx) {
+  const ask = await settle(ctx, cfg);   // the package's own record
+  ctx.services.parking.wake(ask.workflow, ask.runId);
+  return { ok: true };
+}
+```
+
+The run replays, its `human` step calls `ask` again and returns the output.
+A wake is only "look again": one that comes before the answer parks the
+run on the same ask, and one for a run that does not wait is dropped.
+`ask` runs as the run's person; `settled` and `cancel` run as the server,
+with no person, and are kept nowhere. A run anyone may start, a run another
+strut launched with no person's credential, and the runs either started
+are never handed to the package: they ask the task store.
+
 **Secrets a package provides.** A package names the secrets its steps
 MANAGE, each one they may read (else `bad_package`):
 
@@ -4336,7 +4380,7 @@ A person's own value (a token they connect or paste) is `own`'s; the
 deployment's is for a value that is the server's and nobody's — a webhook's
 signing secret the package makes once, a bot's token an admin pastes.
 
-`provides` takes no other key, so a strut from before a key refuses the
+`provides` takes no key it does not know, so a strut from before a key refuses the
 package instead of installing it without it. Reading stays
 `ctx.services.secrets.get(NAME)` — the run's person's value, else the
 deployment's, else the environment. Beside it, a step of the package finds
@@ -7678,7 +7722,7 @@ Full scope, beside the rest; the Workers app reaches them through
 
 | Route | Answers |
 | --- | --- |
-| `POST /tasks/invites { sats?, type?, types?, label?, lang?, peel?, name?, app?, note? }` | `{ code, link, shortLink?, sats, status, type?, types?, peel?, name?, app?, note? }`: `sats` the worker's starting balance, the payout settings' `inviteSats` when left out (1 to 100,000); `type` or `types` the kind(s) of work it is for (left out or empty: open work alone; passing both is `400`). Tasks not in the public view is `409 no_worker_app`; any app that draws a requested type not in it, `409 not_online`; no such type, `400`. Each refusal comes before the wallet is asked. `status` is the daemon's: `sending` until the mixer has it, then `ready`. `peel: false` makes a NO-PEEL invite instead: no Sphinx invite, no sats and no wallet asked; `name` (required, one line, at most 80) is the person it signs in, as people here see them, and `app` the app it opens (Tasks when left out; not in the public view: `409 no_worker_app`; `app` without `peel: false`: `400`). `note` (at most 200 characters) is staff's own, listed with it; `app` and `note` without `peel: false` are `400`. Its `code` is strut's own (`link_…`), `sats` 0, `link` its `shortLink`, and it has no expiry (no `expiresAt`): it lasts until revoked. Its `status` is `unused` until a browser first signs in with its key (`firstUsedAt`), then `active`, then `revoked` (`revokedAt`). `types` may name several kinds of work: the invite grants each. `GET /public/i/<short>` redirects (`302`, no-store) to the app's single-app link with `invite_code=<short>` (and `input=type=<type>` when it names one kind of work), and no token: its person gets the invite's work on their first task call, by the invite that signs them in. The page leaves `invite_code` in the address bar, so a page the person bookmarks or copies is their key too, and signs in automatically with this browser's P-256 key (`POST /visitors/session { method: "key", inviteCode }`), signing in as the invite's one person on every browser: the link is their key. The first browser's key becomes the person (the invited name, the task grants); a later browser, with a key of its own, signs in as that same person (same balance and tasks), and its key is kept on the invite so it signs their withdrawals (`POST /visitors/withdraw`) too, until the invite is revoked. The page keeps `invite_code` to sign in again when its 30-day session ends. Listed by `GET /tasks/invites` whatever the wallet can do, as `{ code, link, shortLink, sats: 0, status, createdAt, type?, types?, by?, label?, peel: false, name, app, note?, firstUsedAt?, revokedAt?, takenBy? }`, `takenBy` the worker it signs in, once a browser has (`staff/invites` adds `qrSvg`, the short link as a QR code) |
+| `POST /tasks/invites { sats?, type?, types?, label?, lang?, peel?, name?, app?, note? }` | `{ code, link, shortLink?, sats, status, type?, types?, peel?, name?, app?, note? }`: `sats` the worker's starting balance, the payout settings' `inviteSats` when left out (1 to 100,000); `type` or `types` the kind(s) of work it is for (left out or empty: open work alone; passing both is `400`). Tasks not in the public view is `409 no_worker_app`; any app that draws a requested type not in it, `409 not_online`; no such type, `400`. Each refusal comes before the wallet is asked. `status` is the daemon's: `sending` until the mixer has it, then `ready`. `peel: false` makes a NO-PEEL invite instead: no Sphinx invite, no sats and no wallet asked; `name` (optional, one line, at most 80) is an optional name for the person it signs in, as people here see them, and `app` the app it opens (Tasks when left out; not in the public view: `409 no_worker_app`; `app` without `peel: false`: `400`). `note` (at most 200 characters) is staff's own, listed with it; `app` and `note` without `peel: false` are `400`. Its `code` is strut's own (`link_…`), `sats` 0, `link` its `shortLink`, and it has no expiry (no `expiresAt`): it lasts until revoked. Its `status` is `unused` until a browser first signs in with its key (`firstUsedAt`), then `active`, then `revoked` (`revokedAt`). `types` may name several kinds of work: the invite grants each. `GET /public/i/<short>` redirects (`302`, no-store) to the app's single-app link with `invite_code=<short>` (and `input=type=<type>` when it names one kind of work), and no token: its person gets the invite's work on their first task call, by the invite that signs them in. The page leaves `invite_code` in the address bar, so a page the person bookmarks or copies is their key too, and signs in automatically with this browser's P-256 key (`POST /visitors/session { method: "key", inviteCode }`), signing in as the invite's one person on every browser: the link is their key. The first browser's key becomes the person (the invited name, the task grants); a later browser, with a key of its own, signs in as that same person (same balance and tasks), and its key is kept on the invite so it signs their withdrawals (`POST /visitors/withdraw`) too, until the invite is revoked. The page keeps `invite_code` to sign in again when its 30-day session ends. Listed by `GET /tasks/invites` whatever the wallet can do, as `{ code, link, shortLink, sats: 0, status, createdAt, type?, types?, by?, label?, peel: false, name?, app, note?, firstUsedAt?, revokedAt?, takenBy? }`, `takenBy` the worker it signs in, once a browser has (`staff/invites` adds `qrSvg`, the short link as a QR code) |
 | `GET /tasks/invites` | `{ invites: [{ code, link?, shortLink?, sats, status, createdAt?, type?, types?, expiresAt?, by?, label?, lang?, takenBy? }], sats, why? }`: the daemon's invites, newest first, each `link` the one it was sent with (none while Tasks is not in the public view) and `type`/`types` its work; one that made a grant is `used` with `takenBy` (the worker), whatever the daemon says, since an account Peel already had never makes the daemon say `used`; `sats` the default; `why` — `no_pay_credential` or `no_invites` — when this server cannot invite, with no invites |
 | `POST /tasks/invites/:code/cancel` | `{ code, status }`: one not used yet; `404 unknown_invite`. A no-Peel invite, used or not, is revoked (`{ code, status: "revoked" }`): its link stops at once (`/public/i/` answers the expired page, and it grants no more); a session it already started lasts its 30 days |
 | `POST /tasks/online` | `{ app: "strut/tasks", public: true }`: Tasks put in the public view in the admin's name, as the Public view tab saves it with nothing unticked (§14.16: it calls only the worker's `task/*` steps). The one app a Workers page puts online itself; any other goes through the Public view or an `app/make-public` card |

@@ -75,6 +75,7 @@ import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
 import { FORGE_STEPS, gitHostProblems, STRUT_GIT_HOSTS, type GitSecretOf } from "../git-hosts.js";
+import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
@@ -379,7 +380,8 @@ async function installSet(
       ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
       ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
       // What it provides, its forge steps by their full types (format.ts `gitHosts`).
-      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) } } : {}),
+      // And the steps that answer `human`, the same way (format.ts `human`).
+      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}) } } : {}),
       // What a group call records onto, its app by its full name (format.ts `calls`).
       ...(m.info.calls ? { calls: m.info.calls } : {}),
       // A workflow's run cap (`maxRunCostUsd:`), on its own version.
@@ -930,6 +932,13 @@ async function checkSet(
       { by: "strut", git: STRUT_GIT_HOSTS },
       ...[...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)).map((p) => ({ by: p.package, ...(p.provides?.git ? { git: p.provides.git } : {}) })),
       ...members.map((m) => ({ by: m.info.manifest.package, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) })),
+    ]),
+  );
+  // One package answers the `human` step on the box (src/human-provider.ts).
+  problems.push(
+    ...humanProviderProblems([
+      ...[...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
+      ...members.map((m) => ({ package: m.info.manifest.package, ...(m.info.human ? { provides: { human: m.info.human } } : {}) })),
     ]),
   );
   if (problems.length) throw conflict(problems.join("; "));

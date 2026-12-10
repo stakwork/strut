@@ -112,6 +112,9 @@ export interface RunStepOptions {
    *  (`step_run`) stamp, the twin of `job` — `ctx.app` for the step, `app`
    *  on the kept run's summary. */
   app?: AppRef;
+  /** The package the step runs in when no app says (`RunOptions.package`):
+   *  strut's own call of a package's step (src/human-provider.ts). */
+  package?: string;
   /** The HOST whose call this is (plans/people-and-hosts.md §3): `ctx.host`
    *  for the step, set by the host's door alone. */
   host?: HostRef;
@@ -139,7 +142,7 @@ export interface RunStepResult {
 /** The package a single-step run looks names up in first: the app's, for
  *  the app door (src/package-lookup.ts) — so a page in a package calls its
  *  package's steps and workflows by their bare names. */
-const packageOfRun = (opts: Pick<RunStepOptions, "app">) => (opts.app ? packagePrefixOf(opts.app.name) : undefined);
+const packageOfRun = (opts: Pick<RunStepOptions, "app" | "package">) => opts.package ?? (opts.app ? packagePrefixOf(opts.app.name) : undefined);
 
 export async function runSingleStep(
   named: string,

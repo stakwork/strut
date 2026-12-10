@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { delimiter, join } from "node:path";
 import type { GraphBackend } from "../graph/backend.js";
 import type { GitHost } from "../git-hosts.js";
+import type { ProvidesHuman } from "../human-provider.js";
 import { conceptEdited, declaredAttributes, parseConceptFile } from "../concept-seed.js";
 import { loadYaml } from "../yaml.js";
 import {
@@ -72,8 +73,9 @@ export interface InstalledPackage {
   /** What it provides (`provides` in its `strut.yaml`): `secrets`, the ones
    *  its steps manage — a person's own value, and on an admin's call from
    *  its own `admin: true` app the deployment's (src/packages/fence.ts);
-   *  `git`, the hosts a token it holds serves (src/git-hosts.ts). */
-  provides?: { secrets?: string[]; git?: GitHost[] };
+   *  `git`, the hosts a token it holds serves (src/git-hosts.ts); `human`,
+   *  its steps that answer the `human` step (src/human-provider.ts). */
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman };
   /** `calls` in its `strut.yaml`: what a group call on the box records
    *  onto — `kind`, the scribe's job kind (a Concept page of the package),
    *  and `app`, what Jamie's screen shows, by its full name

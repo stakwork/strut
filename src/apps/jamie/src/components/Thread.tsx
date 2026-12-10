@@ -26,7 +26,7 @@ import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
-import { turnDeliverables, type Shown } from "../lib/artifacts";
+import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { conversationDeliverables, conversationLive, foldConversationConcepts } from "../lib/trace";
 import type { ConversationTurn, RunConcept, TurnDetails, WakeMark } from "../lib/types";
 import { useClock, useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -35,8 +35,7 @@ import type { SelectedConcept } from "./ConceptReader";
 import { ConceptStrip } from "./ConceptStrip";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
-import { ThreadPrs } from "./PullRequestCard";
-import { prKey, prOf } from "../lib/pr";
+import { ThreadCards } from "./PullRequestCard";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
@@ -137,18 +136,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
     setPanel("concept");
   };
   const onSelectConcept = (ref_id: string, name: string, peer?: string) => openConcept({ ref_id, name, ...(peer ? { peer } : {}) });
-  // One card per pull request: the newest turn that names it shows it.
-  const threadPrs = useMemo(() => {
-    const owner = new Map<string, string>();
-    for (const t of turns) {
-      const { delivered, own } = turnDeliverables(t);
-      for (const { artifact } of [...delivered, ...own]) {
-        const pr = prOf(artifact);
-        if (pr) owner.set(prKey(pr), t.runId);
-      }
-    }
-    return owner;
-  }, [turns]);
+  // One card per pull request, and per Requirements card: the newest turn that names it shows it.
+  const cards = useMemo(() => threadCards(turns), [turns]);
   // The jobs whose cards the thread shows: a wake on one of them needs no line.
   const carded = useMemo(() => new Set(turns.flatMap((t) => t.jobs.map((j) => j.job))), [turns]);
   const newest = conv.view?.turns[0];
@@ -363,7 +352,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             </button>
           )}
           <ReadOnlyContext.Provider value={reading}>
-            <ThreadPrs.Provider value={threadPrs}>
+            <ThreadCards.Provider value={cards}>
               {turns.map((t) => (
                 <Turn
                   key={t.runId}
@@ -383,7 +372,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent && pickedAgent(remembered) === startedAgent ? remembered : "")}
                 />
               ))}
-            </ThreadPrs.Provider>
+            </ThreadCards.Provider>
           </ReadOnlyContext.Provider>
         </div>
       </div>
@@ -528,15 +517,15 @@ function Turn({
   const secret = onSecretStored && newest && turn.status === "success" ? turn.secret : undefined;
   const runs = useMemo(() => turnRuns(turn), [turn]);
   const silent = silentReply(turn.text);
-  const threadPrs = useContext(ThreadPrs);
+  const cards = useContext(ThreadCards);
   // The job a pull request in the reply came from: the one a wake woke on,
   // or the only one the turn started.
   const prJob = turn.wake && turn.wake !== true ? turn.wake.job : turn.jobs.length === 1 ? turn.jobs[0]!.job : undefined;
   const { delivered, own } = useMemo(() => turnDeliverables(turn), [turn]);
-  // A pull request shows once in the thread, in the newest turn naming it.
+  // A pull request, or a Requirements card, shows once in the thread: in the newest turn naming it.
   const shownHere = ({ artifact }: Shown) => {
-    const pr = prOf(artifact);
-    return !pr || threadPrs.get(prKey(pr)) === turn.runId;
+    const key = threadCardKey(artifact);
+    return !key || cards.get(key)?.runId === turn.runId;
   };
   const card = ({ artifact, job }: Shown, open?: boolean) => {
     const from = job ?? prJob;

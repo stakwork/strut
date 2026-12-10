@@ -15,6 +15,14 @@ function frameSvg(title: string, highlight: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#ffffff"/><rect width="640" height="56" fill="#0f172a"/><text x="24" y="36" font-family="sans-serif" font-size="20" fill="#ffffff">${title}</text>${rows}</svg>`;
 }
 
+/** A phone's frame (390×844, a journey's `viewport: phone`): a list of rows, one lit. */
+function phoneSvg(title: string, rows: string[], lit: number): string {
+  const cards = rows
+    .map((r, i) => `<rect x="20" y="${150 + i * 96}" width="350" height="80" rx="14" fill="${i === lit ? "#1f3b2e" : "#1c1c1c"}" stroke="#333"/><text x="40" y="${197 + i * 96}" font-family="sans-serif" font-size="18" fill="#f1f1f1">${r}</text>`)
+    .join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844"><rect width="390" height="844" fill="#0b0b0b"/><text x="20" y="80" font-family="sans-serif" font-size="30" font-weight="600" fill="#ffffff">${title}</text>${cards}<rect x="20" y="760" width="350" height="56" rx="28" fill="#ededed"/><text x="195" y="795" text-anchor="middle" font-family="sans-serif" font-size="17" fill="#111">Scan a page</text></svg>`;
+}
+
 const CHART = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="240" viewBox="0 0 480 240"><rect width="480" height="240" fill="#ffffff"/>${[60, 110, 90, 160, 140, 200]
   .map((h, i) => `<rect x="${30 + i * 72}" y="${220 - h}" width="48" height="${h}" rx="4" fill="#6366f1"/>`)
   .join("")}<line x1="20" y1="220" x2="460" y2="220" stroke="#64748b"/></svg>`;
@@ -148,6 +156,31 @@ export const FILES: Record<string, RunFile> = {
       failed: ['step 3 (expect): expected "Saved" on screen; saw Settings Notifications Save'],
     }),
   },
+  // A journey played on a phone: tall frames, drawn at their own shape with the step and its list beside them.
+  "walkthrough-phone/walkthrough.json": {
+    path: "walkthrough-phone/walkthrough.json",
+    mediaType: "application/json",
+    bytes: 900,
+    text: JSON.stringify({
+      title: "scanner · retake-and-reorder: A worker retakes a page before sending and the count holds",
+      url: "app/scanner",
+      status: "done",
+      frames: journeyFrames([
+        ["phone-1.svg", { open: "scanner" }, 900],
+        ["phone-2.svg", { tap: "Scan a page" }, 1400],
+        ["phone-2.svg", { shoot: 3 }, 2600],
+        ["phone-3.svg", { expect: { text: ["3 pages"] } }, 2800],
+        ["phone-3.svg", { tap: { text: "Retake", near: "Page 2" } }, 3300],
+        ["phone-3.svg", { shoot: 1 }, 3900],
+        ["phone-4.svg", { tap: "Send" }, 4400],
+        ["phone-4.svg", { expect: { text: ["Tidal Patterns", "3 pages", "Under review"], selector: ["[data-testid=row-sent]"] } }, 4700],
+      ]),
+    }),
+  },
+  "walkthrough-phone/phone-1.svg": svgFile("walkthrough-phone/phone-1.svg", phoneSvg("Scan a dissertation", ["Tidal Patterns"], -1)),
+  "walkthrough-phone/phone-2.svg": svgFile("walkthrough-phone/phone-2.svg", phoneSvg("New scan", ["Page 1", "Page 2", "Page 3"], -1)),
+  "walkthrough-phone/phone-3.svg": svgFile("walkthrough-phone/phone-3.svg", phoneSvg("3 pages", ["Page 1", "Page 2 · retaken", "Page 3"], 1)),
+  "walkthrough-phone/phone-4.svg": svgFile("walkthrough-phone/phone-4.svg", phoneSvg("Your dissertations", ["Tidal Patterns · 3 pages", "Under review"], 0)),
   "walkthrough/frame-1.svg": svgFile("walkthrough/frame-1.svg", frameSvg("Settings", -1)),
   "walkthrough/frame-2.svg": svgFile("walkthrough/frame-2.svg", frameSvg("Settings", 1)),
   "walkthrough/frame-3.svg": svgFile("walkthrough/frame-3.svg", frameSvg("Settings · saved", 1)),

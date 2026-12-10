@@ -1,6 +1,7 @@
 // A deliverable in the thread (plans/jamie-app.md §4, §5): a card that
 // opens in place to what `strut/views` draws — markdown, text, an HTML page
-// from its safe elements, an image, a table, a recording, a Google Sheet —
+// from its safe elements, an image, a table, a recording, a Google Sheet, a
+// Requirements card (open, its Go the job's next turn) —
 // and hands the rest to the HOST (`ui/open-link` to `?artifact=` or `?app=`),
 // which opens it beside the app, or in its own page. The whole card is the
 // click: open (or fold) in place, or hand over. An inline served file also
@@ -14,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { artifactLink, cardWord, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
+import { RequirementsCard } from "./RequirementsCard";
 import { AppClaims } from "./AppClaims";
 import { PullRequestCard } from "./PullRequestCard";
 import { prOf } from "../lib/pr";
@@ -54,6 +56,7 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const pr = prOf(artifact);
   if (pr) return <PullRequestCard pr={pr} title={artifact.title} {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show === "captcha") return <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
+  if (place.show === "prd") return <RequirementsCard artifact={artifact} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
   const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims";
   const Icon = iconOf(artifact, place);
   const word = wordOf(artifact, place);
@@ -135,7 +138,7 @@ function wordOf(artifact: ArtifactRef, place: ArtifactPlace): string {
 /** The card's icon, by what the entry is. */
 function iconOf(artifact: ArtifactRef, place: ArtifactPlace): LucideIcon {
   if (place.show === "missing") return TriangleAlert;
-  if (place.show === "claims") return ListChecks;
+  if (place.show === "claims" || place.show === "prd") return ListChecks;
   if (place.show === "link" && (artifact.kind === "app" || artifact.app)) return AppWindow;
   if (place.show === "sheet" || (place.show === "file" && place.kind === "table") || artifact.kind === "table") return Table2;
   if (place.show === "link" && place.external) return Globe;
