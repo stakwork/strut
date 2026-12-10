@@ -4,6 +4,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { graphCtx, errText } from "./_shared.js";
 import { THING_TYPE } from "../../../graph/strut-schemas.js";
 import { untypedOut } from "../../../graph/search.js";
+import { withoutPrivate } from "../../../graph/scope.js";
 /** Same reduction as jarvis/get-ontology: filter "*"/deleted schemas, group
  *  node types by (lowercased) domain ("ungrouped" for null), derive the
  *  sorted domains list, and optionally append deduped compact edge triples
@@ -104,7 +105,8 @@ export default defineStep({
     try {
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
       const domains = cfg.domains?.split(",").map((d) => d.trim()).filter(Boolean);
-      const data = await b.reader.listSchemas(domains && domains.length ? { domains } : {});
+      // Another package's private domains are not this caller's to see (src/graph/scope.ts).
+      const data = withoutPrivate(b, await b.reader.listSchemas(domains && domains.length ? { domains } : {}));
       return buildOntologyPayload(data, cfg.include_edges ?? false, cfg.include_attributes ?? false);
     } catch (e) {
       return errText("graph/get-ontology", e);

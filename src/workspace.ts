@@ -285,6 +285,9 @@ export interface Upstream {
    *  records onto, the scribe's job kind and the app Jamie's screen shows
    *  by its full name. Absent when the package declares none. */
   calls?: { kind: string; app: string };
+  /** The manifest's `private.domains` (src/packages/format.ts): the graph
+   *  domains the package keeps to itself (src/graph/scope.ts). */
+  privateDomains?: string[];
   /** The manifest's `maxRunCostUsd` for this workflow: the most one run of
    *  it may spend, in dollars, unless an admin set a cap of their own
    *  (`workflowRunCap`, src/run-cap.ts). Workflow versions only. */

@@ -79,7 +79,7 @@ import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
-import { checkPackageTypes, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
+import { checkPackageTypes, checkPrivateDomains, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
 import {
   conceptHash,
   conceptPrefix,
@@ -378,6 +378,8 @@ async function installSet(
     // What it provides, its forge steps by their full types (format.ts `gitHosts`).
     // And the steps that answer `human`, the same way (format.ts `human`).
     ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}) } } : {}),
+    // The graph domains it keeps to itself (format.ts `private.domains`).
+    ...(m.info.manifest.private ? { privateDomains: m.info.manifest.private.domains } : {}),
     // What a group call records onto, its app by its full name (format.ts `calls`).
     ...(m.info.calls ? { calls: m.info.calls } : {}),
     // A workflow's run cap (`maxRunCostUsd:`), on its own version.
@@ -1109,6 +1111,15 @@ async function checkSet(
     members.map((m) => ({ pkg: m.info.manifest.package, dir: m.info.dir, items: m.info.items, read: (path: string) => readFile(join(m.info.dir, path), "utf-8") })),
     typeProblems,
     out.warnings,
+  );
+  if (typeProblems.length) throw conflict(typeProblems.join("; "));
+  // The domains a package keeps to itself: one package's, its own types alone.
+  await checkPrivateDomains(
+    deps.graph,
+    members.map((m) => ({ pkg: m.info.manifest.package, domains: m.info.manifest.private?.domains ?? [] })),
+    out.types,
+    [...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
+    typeProblems,
   );
   if (typeProblems.length) throw conflict(typeProblems.join("; "));
   return { ...out, members: withClaims };

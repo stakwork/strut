@@ -727,6 +727,11 @@ instead of baked into env at deploy time.
   their OWN value of the secret that serves its host alone — a deployment value of the same name is
   never sent for a person (src/packages/subscriptions.ts `own`). One nobody
   made reads the deployment's value, as before, and its work has no owner.
+  A package's step holds the GRAPH as its package (`ownedBy`,
+  src/graph/scope.ts): the graph domains its package keeps to itself
+  (`private.domains`) are its to read and write through strut's graph
+  steps, and every other package's are hidden from it and refuse its
+  writes, as they do everyone's (docs/graph.md "Private domains").
   A package's STEP starts work only as its own run's person
   (`heldToItsRun`, src/packages/fence.ts): `runs.launch` takes the run's own
   caller, `authoring.runWorkflow` / `resumeRun` / `controlRun`,
