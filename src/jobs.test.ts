@@ -1333,6 +1333,22 @@ describe("jobs — the index (plans/job-index.md)", () => {
     assert.deepEqual((await step()).output.runs[0].concepts, plan);
   });
 
+  it("GET /jobs/:id: a settled run carries its details off the same log read — the job's own model, spend and calls per tool, which the turn that started it never counts", async () => {
+    const { strut, api, turn } = await boot();
+    const r1 = await turn("j-d", { name: "a.md", text: "a", reply: "ok" });
+    const store = strut.store as MemoryRunStore;
+    // What a job's agent leaves: its model and effort on its start, its calls and spend on the summary.
+    store.events.get(`turn/${r1}`)!.splice(1, 0, { type: "step.start", path: "turn/work", stepType: "agent", ts: "2026-12-08T10:00:00.000Z", input: { model: "anthropic/claude-sonnet-5-5", reasoning: "medium" } } as unknown as RunEvent);
+    const summary = (await store.getRunSummary("turn", r1))!;
+    summary.stepCounts = { ...summary.stepCounts, "tool:bash": { success: 40, error: 2, lastAt: summary.finishedAt }, "tool:read": { success: 5, error: 0, lastAt: summary.finishedAt } };
+    summary.totals = { modelCalls: 12, usage: { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1_200_000 }, cost: 3.4 };
+    const want = { startedAt: summary.startedAt, finishedAt: summary.finishedAt, durationMs: summary.durationMs, model: "anthropic/claude-sonnet-5-5", reasoning: "medium", modelCalls: 12, tokens: 1_200_000, cost: 3.4, tools: { bash: 42, read: 5 } };
+    assert.deepEqual((await api("/jobs/j-d")).json.runs[0].details, want);
+    assert.equal("details" in (await api("/jobs/j-d?threads=0")).json.runs[0], false, "no log read, no details");
+    // job/get { concepts }, what Jamie's job card reads.
+    assert.deepEqual((await api("/steps/job%2Fget/run", { body: { config: { job: "j-d", concepts: true } } })).json.output.runs[0].details, want);
+  });
+
   it("a job's threads are its record's: a commit notes its thread, and the server's sessions are listed once, never per read", async () => {
     let listed = 0;
     const list = sessionStore.list.bind(sessionStore);
