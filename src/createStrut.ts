@@ -65,7 +65,7 @@ import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
 import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
 import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
-import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type PayoutTo } from "./payments/payouts.js";
+import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type Payouts, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
@@ -1044,6 +1044,12 @@ export interface Strut<TServices = unknown> {
    *  the run store is — so a strut that sells and gives nothing never makes
    *  the file; closed by `close()`. What the launch and the charge write. */
   ledger(): Promise<LedgerStore>;
+
+  /** A person's own door to what they are owed here and their withdrawal
+   *  (src/payments/payouts.ts): `of(actor, address?)`, bound to them and the
+   *  Sphinx address their session carries — what a call they make on an
+   *  app door carries as `ctx.services.payouts`. */
+  payouts: Pick<Payouts, "of">;
 
   /** PEOPLE (plans/people-and-hosts.md §1, src/people.ts): a name per
    *  person, which a host's ticket and a visitor's own sign-in write and
@@ -2209,9 +2215,6 @@ export async function createStrut<TServices = unknown>(
     ledger,
     ledgerIfAny,
     usdPerBtc: async () => (await payments.rate.read()).usdPerBtc,
-    // Withdraw (plans/human-steps.md §8.2): the payer's third door, built
-    // below beside the withdrawals it sends through.
-    payouts: { pay: (actor, o) => payouts.pay(actor, o), view: (actor, o) => payouts.view(actor, o) },
     newWorker: supportWelcome,
     // Invites (plans/human-steps.md §5.8): the token an invite's link opens
     // the worker app with gives its worker the app's invite-only types,
@@ -2319,15 +2322,26 @@ export async function createStrut<TServices = unknown>(
           ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
         })
       : undefined;
-  /** A worker step's own bag on an app door (§5.2): the worker's calls, and
-   *  the Sphinx address the viewer's session carries — what `task/withdraw`
-   *  pays (§8.2), handed by the door, never sent by the page. */
+  /** A worker step's own bag on an app door (§5.2): the worker's calls, the
+   *  Sphinx address the viewer's session carries (§8.2), and the viewer's
+   *  own door to the ledger (`payouts`, src/payments/payouts.ts): their
+   *  balance, and a withdrawal to that address — bound to them by the door,
+   *  never named by the page. None with a host's own task store, which pays
+   *  no worker. */
   /** `apps`: the apps whose task types a list across apps may name (`task/me
    *  { all }`) — the public view's for a visitor; left out on a member's
    *  door, which opens every app. */
-  const workerServicesOf = (address: string | undefined, apps?: WorkerApps) =>
+  const workerServicesOf = (actor: string | undefined, address: string | undefined, apps?: WorkerApps) =>
     workerTasks
-      ? { workerServices: { tasks: workerTasks, [WORKER_RATE]: () => payments.rate.read(), ...(address ? { [WORKER_ADDRESS]: address } : {}), ...(apps ? { [WORKER_APPS]: apps } : {}) } }
+      ? {
+          workerServices: {
+            tasks: workerTasks,
+            [WORKER_RATE]: () => payments.rate.read(),
+            ...(address ? { [WORKER_ADDRESS]: address } : {}),
+            ...(apps ? { [WORKER_APPS]: apps } : {}),
+            ...(actor && !hostTasks ? { payouts: payouts.of(actor, address) } : {}),
+          },
+        }
       : {};
   /** The Sphinx address a visitor's session carries (plans/human-steps.md
    *  §8.2): kept by `POST /visitors/session` in the session's signed claims
@@ -2401,8 +2415,9 @@ export async function createStrut<TServices = unknown>(
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
   // sign-in gave, with nobody's yes per payment, inside the payout settings
   // (off until an admin turns them on), the solvency check and the ledger's
-  // reserve. Handed to the task service (`withdraw`, `me`'s `payout`) and the
-  // staff's `/tasks/payouts` routes; never on a bag.
+  // reserve. Held for the staff's `/tasks/payouts` routes and `POST
+  // /visitors/withdraw`; a bag carries only one person's own door to it
+  // (`payouts.of`, `workerServicesOf`).
   const payouts = createPayouts({
     ledger,
     ledgerIfAny,
@@ -6028,8 +6043,10 @@ export async function createStrut<TServices = unknown>(
   // session says who; the signature says the holder of their key asked for
   // this destination, so a stolen token moves no money. A no-Peel invite's
   // link is its person's key: a browser that signed in by it signs for them
-  // too, until the invite is revoked (`inviteService.holdsKey`). Then the task
-  // service's own `withdraw`, as the step's: counted, checked, reserved, sent.
+  // too, until the invite is revoked (`inviteService.holdsKey`). Then the
+  // payer's third door (`payouts.pay`), as `task/withdraw`'s: checked,
+  // reserved, sent. No task store is asked: a person only a package paid
+  // withdraws here alike.
   const payoutHttp: HttpCapability = opts.payments?.http ?? strangerHttp({ timeoutMs: LIGHTNING_ADDRESS_TIMEOUT_MS });
   app.post(VISITOR_WITHDRAW_PATH, async (c) => {
     const over = overVisitorBudget(c);
@@ -6071,15 +6088,15 @@ export async function createStrut<TServices = unknown>(
       return refuse("the signature is not your sign-in key's over this challenge and destination");
     }
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
-    if (!workerTasks?.withdraw) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
+    if (hostTasks) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
     try {
       let to: PayoutTo;
       if (invoice !== undefined) to = { invoice };
       else {
         // Before a stranger's server is asked: withdrawing is open to this
         // worker, and the amount is one they may ask now.
-        const payout = (await workerTasks.me(actor, {})).payout;
-        if (!payout?.on) return refused(new PayoutError(payout?.why === "off" ? "payouts_off" : "no_pay_credential", payout?.why === "off" ? "withdrawing is turned off on this server" : "this server cannot pay out now"));
+        const { payout } = await payouts.of(actor).view();
+        if (!payout.on) return refused(new PayoutError(payout.why === "off" ? "payouts_off" : "no_pay_credential", payout.why === "off" ? "withdrawing is turned off on this server" : "this server cannot pay out now"));
         if ((msat as number) < payout.minMsat) return refused(new PayoutError("below_minimum", `the least one withdrawal may ask is ${payout.minMsat / 1000} sats`, { maxMsat: payout.maxMsat }));
         if ((msat as number) > payout.maxMsat) {
           return refused(payout.out ? new PayoutError("payout_out", "your last withdrawal is still on its way: one at a time", { out: payout.out }) : new PayoutError("over_balance", `that is more than you may withdraw now (at most ${payout.maxMsat / 1000} sats)`, { maxMsat: payout.maxMsat }));
@@ -6087,11 +6104,10 @@ export async function createStrut<TServices = unknown>(
         const got = await invoiceFromLightningAddress(payoutHttp, address!, msat as number);
         to = { invoice: got.invoice, to: got.address };
       }
-      return c.json(await workerTasks.withdraw(actor, to));
+      return c.json(await payouts.pay(actor, to));
     } catch (err) {
       if (err instanceof PayoutError) return refused(err);
       if (err instanceof LightningAddressError) return c.json({ error: `bad_address: ${err.message}`, code: "bad_address" }, 400);
-      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, 409);
       throw err;
     }
   });
@@ -12745,7 +12761,7 @@ export async function createStrut<TServices = unknown>(
         // A worker's step (plans/human-steps.md §5.2, §9.2): the worker's
         // calls of the task store on that call's bag alone. A member's
         // session carries no Sphinx address: nothing to withdraw to (§8.2).
-        ...workerServicesOf(undefined),
+        ...workerServicesOf(actor, undefined),
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -12871,7 +12887,7 @@ export async function createStrut<TServices = unknown>(
         // A worker's step (plans/human-steps.md §5.2): a signed-in visitor's
         // alone (the refusal below), the worker's calls on that call's bag,
         // with the address their session carries (§8.2).
-        ...workerServicesOf(sessionAddress(session), async () => (await publicSurface.get()).apps.map((a) => a.name)),
+        ...workerServicesOf(signedIn, sessionAddress(session), async () => (await publicSurface.get()).apps.map((a) => a.name)),
         runStepDeps: { store, workspace },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -13707,6 +13723,7 @@ export async function createStrut<TServices = unknown>(
     payments,
     remote,
     ledger,
+    payouts: { of: (actor, address) => payouts.of(actor, address) },
     people,
     tasks,
     claims,

@@ -1902,7 +1902,7 @@ Offer `key` for that.
 | POST   | `/visitors/session` | `{ challenge, method, …, name? }` (`name`: the visitor's own name, kept as theirs once the sign-in holds (§13.3); one that is not a string is dropped and the sign-in still holds. Method `sphinx`: `{ challenge, method, key, sig, address?, name? }`, `name` the account's alias from `sign_in`; `address` is the account's own Sphinx address `<pubkey>_<lsp_pubkey>_<scid>`, kept in the session's signed claims for a worker's payout (plans/human-steps.md §8.2) only when its pubkey is the `key` that signed — else dropped, and the sign-in still holds; the answer never carries it) → `200 { actor, token, exp }` + `Set-Cookie: strut_visitor=…` (HttpOnly, SameSite=Lax), or for `lnurl` `202 { pending, … }`. `401 { error }`: a challenge expired, spent, for another host or not strut's; a signature that does not hold; a method not offered. `400`: no such method, or `ticket` (traded at `POST /auth/session`). Open to anyone |
 | DELETE | `/visitors/session` | clears the visitor's cookie → `204` |
 | GET    | `/visitors/lnurl` | LNURL-auth's callback (LUD-04): `?tag=login&k1&sig&key` from the WALLET → `{ status: "OK" }` or `{ status: "ERROR", reason }`. Open to anyone, CORS `*` |
-| POST   | `/visitors/withdraw` | A worker who signed in with `key` withdraws (§22 "Withdraw with no Sphinx address"): `{ challenge, key, sig, invoice }`, or `{ challenge, key, sig, address, msat }` for a Lightning address, with the visitor's session. `challenge` is a fresh one of `GET /visitors/challenge`; `key` and `sig` are hex, the browser's public key (SEC1) and its signature (r ‖ s, ECDSA P-256 over SHA-256) over `strut-payout:<challenge>:<invoice>` or `strut-payout:<challenge>:<address>:<msat>`, each part exactly as sent. → `task/withdraw`'s answer, `{ state, key, msat, feeMsat, maxFeeMsat, error? }`. `401` with no session, a challenge that is spent, expired or another host's, or a signature that is not the session's key's over that challenge and destination (nor the key of a browser that signed in as them by a live no-Peel invite's link); `400 { error, code }` for `bad_request`, `bad_invoice` (not one, no amount, run out, already used here) and `bad_address` (not one, or its server gave no invoice for exactly the amount that carries its metadata's hash); `409 { error, code, maxMsat?, out? }` for the step's refusals (`no_address` for a session that is not a browser key's, `payouts_off`, `below_minimum`, `over_balance`, `payout_out`, …). A HOST page's call: an app's frame reaches only the app door, where `task/withdraw` takes an amount and nothing else. CORS `*` |
+| POST   | `/visitors/withdraw` | A worker who signed in with `key` withdraws (§22 "Withdraw with no Sphinx address"): `{ challenge, key, sig, invoice }`, or `{ challenge, key, sig, address, msat }` for a Lightning address, with the visitor's session. `challenge` is a fresh one of `GET /visitors/challenge`; `key` and `sig` are hex, the browser's public key (SEC1) and its signature (r ‖ s, ECDSA P-256 over SHA-256) over `strut-payout:<challenge>:<invoice>` or `strut-payout:<challenge>:<address>:<msat>`, each part exactly as sent. → `task/withdraw`'s answer, `{ state, key, msat, feeMsat, maxFeeMsat, error? }`; no task store is read or written, so a person with no worker record withdraws alike. `401` with no session, a challenge that is spent, expired or another host's, or a signature that is not the session's key's over that challenge and destination (nor the key of a browser that signed in as them by a live no-Peel invite's link); `400 { error, code }` for `bad_request`, `bad_invoice` (not one, no amount, run out, already used here) and `bad_address` (not one, or its server gave no invoice for exactly the amount that carries its metadata's hash); `409 { error, code, maxMsat?, out? }` for the step's refusals (`no_address` for a session that is not a browser key's, `payouts_off`, `below_minimum`, `over_balance`, `payout_out`, …). A HOST page's call: an app's frame reaches only the app door, where `task/withdraw` takes an amount and nothing else. CORS `*` |
 
 **From another origin.** Every `/visitors` route answers CORS `*`, and a
 preflight (`OPTIONS`, open to anyone) allows `content-type`,
@@ -4344,7 +4344,9 @@ field **Pays people: yes**; the store page lists it under Needs; `GET
 /packages` reports `pay: true`. It books into the ledger's worker pay, the
 same balance strut's task store books into, so a person withdraws what a
 package recorded through strut's own door (`task/withdraw`, `POST
-/visitors/withdraw`), inside the payout settings and the solvency check.
+/visitors/withdraw`, or a package's own worker step through
+`ctx.services.payouts`, §22 "Withdraw"), inside the payout settings and the
+solvency check. None of them needs a worker record.
 
 | Method | Takes | Answers |
 | --- | --- | --- |
@@ -7581,6 +7583,16 @@ solvency check. The page never names or sees an address: the door hands the
 step the one the visitor's session carries, and the step's config is `msat`
 alone (anything else is refused). One withdrawal is one payment.
 
+- **The person's own door** is what the steps call, not the task store: a
+  `worker: true` step's call on an app door carries `ctx.services.payouts`,
+  bound by the door to the viewer and the address their session carries —
+  `view()` → `{ balance: { totalMsat, heldMsat, withdrawableMsat,
+  nextReleaseAt? }, payout }` (`payout` below) and `withdraw({ msat })` →
+  the answer below. It takes no actor and no invoice. So a person with no
+  worker record (someone only a package paid) reads their balance and
+  withdraws alike, and a package's worker step types it as
+  `PayoutsCapability` (strut's index). None with a host's own task store.
+
 - **The address** is the session's: a `sphinx` sign-in's Sphinx address
   (`<pubkey>_<lsp_pubkey>_<scid>`), kept when its pubkey is the key that
   signed — the worker's root key, which alone can claim a keysend to it.
@@ -7631,8 +7643,8 @@ answers `no_address`.
 
 - **The amount** is the invoice's. For a Lightning address it is `msat`,
   and strut asks the address for an invoice of exactly that (LUD-16, LUD-06),
-  through a fetch that reaches no private address, only once `task/me` says
-  the worker may withdraw it.
+  through a fetch that reaches no private address, only once their `payout`
+  (below) says the worker may withdraw it.
 - **One invoice is one payout:** the payout's `key` is the invoice's payment
   hash, and one used here before, by anyone, is `bad_invoice`.
 - **The checks** are the keysend's, without the address and the keysend
