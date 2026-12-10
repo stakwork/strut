@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { adminStanding, proposalsOf } from "../../../proposals.js";
 import { commitBranch, notOpened } from "./_shared.js";
 
 /**
@@ -33,10 +34,19 @@ import { commitBranch, notOpened } from "./_shared.js";
  * a new branch with a pull request — and which items the workspace changed
  * since the commit last installed. Once applied it says where it went
  * (`outcome`): the commit on the branch, or the pull request to merge.
+ *
+ * A package KEPT HERE (package-homes §2.2: made here, or released here
+ * before; `packages.homePlan`) has no repository: its Commit… makes a
+ * release on this box's own latest, built as a push is, its message on the
+ * box's record. Nothing leaves the box, so its yes is the person's own, and
+ * the box's "Members can push" is the check (Decided 16): an admin's goes
+ * on, a member's is refused while it is off, waits for an admin's review on
+ * Review first, and goes on when it is on. While it is off only an admin
+ * commits one (`approver`, per call).
  */
 
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`, opened here as a repo (Packages → Repos)."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo (Packages → Repos), or kept here (made here under its name, or released here before)."),
   message: z
     .string()
     .min(1)
@@ -45,29 +55,40 @@ const input = z.object({
     .string()
     .min(1)
     .optional()
-    .describe("The branch to push to. Leave it out to push straight to the branch the repo follows (a fork: a new branch with a pull request into its parent); name another only when the person asked for that branch."),
+    .describe("A repo's: the branch to push to. Leave it out to push straight to the branch the repo follows (a fork: a new branch with a pull request into its parent); name another only when the person asked for that branch."),
   pr: z
     .boolean()
     .optional()
-    .describe("true: a new branch with a pull request instead of a push straight to the followed branch — only when the person asked for a pull request. With another `branch`, a pull request is opened unless false. GitHub only."),
+    .describe("A repo's: true for a new branch with a pull request instead of a push straight to the followed branch — only when the person asked for a pull request. With another `branch`, a pull request is opened unless false. GitHub only."),
 });
 
 export default defineStep({
   type: "package/commit",
   effect: "write",
   description:
-    "Commit a package this strut server works on as a git repository: write this server's edits of its workflows, steps, apps and Concepts into the repository's " +
+    "Commit a package to its home. Opened here as a git repository: write this server's edits of its workflows, steps, apps and Concepts into the repository's " +
     "working copy and push them straight to the branch it follows (a new branch with a pull request when the person asks for one, for a fork, or when that branch is protected). " +
+    "Kept here (made here under its name, or released here before): release everything under its name on this server's latest, version counted on, where every strut that follows it takes it. " +
     "The call becomes a proposal the person approves on a card that says where it goes and what changed; strut commits it when they accept and tells you the result on a later turn. " +
-    "Put what changed in `message` and why in `rationale`, in the person's terms. Never pushes on its own: a direct call is refused. " +
-    "Only an ADMIN of this strut server accepts it: when the person is not one, the call is refused (admin_required:) — tell them an admin commits from Packages. " +
+    "Put what changed in `message` and why in `rationale`, in the person's terms. Never commits on its own: a direct call is refused. " +
+    "Only an ADMIN accepts a repository's commit, and a release here while this server takes no changes from its members: when the person is not one, the call is refused (admin_required:) — tell them an admin commits it. " +
     "A package installed here and not opened as a repo is moved to one first (package/move-to-repo), which keeps its edits here.",
   input,
   output: z.any(),
-  approver: "admin",
+  // A repository's commit may push with the deployment's token: an admin's.
+  // A release here leaves nothing out of the box: the person's own, with the
+  // box's setting as the check — an admin's alone while members may not push.
+  async approver(cfg, ctx: StepContext<StrutCapabilities>) {
+    const packages = ctx.services?.packages;
+    if (!packages?.homePlan || (await packages.repo?.(cfg.package))) return "admin";
+    const plan = await packages.homePlan(cfg.package);
+    return plan && plan.membersPush !== "off" ? undefined : "admin";
+  },
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
     const title = `Commit ${cfg.package} to its repository`;
     const repo = await ctx.services?.packages?.repo?.(cfg.package).catch(() => undefined);
+    const plan = repo ? undefined : await ctx.services?.packages?.homePlan?.(cfg.package).catch(() => undefined);
+    if (plan) return describeHere(cfg, plan, (await adminStanding(ctx, proposalsOf(ctx.services))) === false);
     if (!repo) return { title, summary: notOpened(cfg.package, await ctx.services?.packages?.installed?.(cfg.package).catch(() => undefined)) };
     const target = commitBranch(cfg, repo);
     const straight = target === repo.branch;
@@ -89,7 +110,9 @@ export default defineStep({
   },
   // What the person reads once it applied: above all, a pull request still
   // to merge, since until then the change is live here and nowhere else.
-  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string }) {
+  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string; package?: string; version?: string; state?: string }) {
+    // A release here.
+    if (out?.state) return out.state === "waiting" ? `${out.package} ${out.version} waits for an admin's review here.` : `Released ${out.package} ${out.version} here.`;
     if (!out?.committed) return "Nothing to commit.";
     const sha = out.commit?.slice(0, 7) ?? "";
     if (!out.pushed) return `Committed ${sha}, nothing pushed.`;
@@ -106,7 +129,8 @@ export default defineStep({
       );
     }
     const packages = ctx.services?.packages;
-    if (packages?.repo && !(await packages.repo(cfg.package).catch(() => undefined))) {
+    const kept = !!(await packages?.homePlan?.(cfg.package).catch(() => undefined));
+    if (packages?.repo && !kept && !(await packages.repo(cfg.package).catch(() => undefined))) {
       throw new Error(`package_repo_not_open: ${notOpened(cfg.package, await packages.installed?.(cfg.package).catch(() => undefined))}`);
     }
     const door = packages?.commit;
@@ -120,3 +144,26 @@ export default defineStep({
     });
   },
 });
+
+type HomePlan = NonNullable<Awaited<ReturnType<NonNullable<NonNullable<StrutCapabilities["packages"]>["homePlan"]>>>>;
+
+/** The card of a release here: the version, what it builds on, what
+ *  changed, and, for a member while the box reviews first, that it waits. */
+function describeHere(cfg: z.infer<typeof input>, plan: HomePlan, member: boolean) {
+  const version = plan.version ?? "the next version";
+  const sent = plan.changes.filter((c) => c.change === "edited" || c.change === "new").map((c) => c.name);
+  const changed = sent.length ? sent.join(", ") : "nothing yet";
+  const waits = member && plan.membersPush === "review";
+  const fields: CardField[] = [
+    { label: "Package", value: cfg.package, kind: "ref" },
+    { label: "Releases", value: version },
+    { label: "Builds on", value: plan.base ? (plan.base.version ?? plan.base.digest.slice(7, 19)) : "nothing: its first release" },
+    { label: "Changed", value: changed },
+  ];
+  const summary =
+    `Releases ${cfg.package} ${version} here: everything under its name, onto this server's latest, where every strut that follows it takes it. ` +
+    `Changed here since ${plan.base ? (plan.base.version ?? "its last release") : "it was made"}: ${changed}. ` +
+    (waits ? "Waits for an admin's review. " : "") +
+    `Message: ${cfg.message.split("\n")[0]}`;
+  return { title: `Release ${cfg.package} ${version} here`, summary, fields, actions: { accept: "Commit", reject: "Don't commit" } };
+}

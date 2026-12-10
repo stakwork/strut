@@ -114,7 +114,16 @@ export interface InstalledPackage {
    *  aside and locked here (src/packages/pushes.ts). */
   team?: { peer: string; subscription: string };
   changes?: PackageChange[];
+  /** `GET /packages`'s: where the package is kept, where its newest version
+   *  is and where a change to it goes (package-homes §1). */
+  home?: PackageHome;
 }
+
+/** Where a package is kept (package-homes §1): this box's own catalog, whose
+ *  Commit… releases it here; a git repository, opened here or followed from
+ *  a branch; another strut this box links to (a team's); or its publisher,
+ *  the store or a catalog at an address, where it is never changed. */
+export type PackageHome = { here: true } | { repository: string } | { peer: string } | { publisher: string; url?: string };
 
 /** The doors that write a package's versions: a person's install (`POST
  *  /packages/install`), the operator's distro, which applies a release

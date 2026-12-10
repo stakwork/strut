@@ -101,8 +101,11 @@ export interface StepDef<
    *  key — never a member's session or a person token, which may still
    *  reject. A turn whose person is known not to be an admin is refused
    *  the proposal itself (`admin_required:`), so none waits on nobody.
-   *  `package/install` sets it. Absent: whoever may decide the proposal. */
-  approver?: "admin";
+   *  `package/install` sets it. Absent: whoever may decide the proposal.
+   *  A function decides it per call, at proposal time, and the record keeps
+   *  its answer; one that throws is `admin` (`package/commit`: an admin's
+   *  for a repository, the person's own for a release here). */
+  approver?: "admin" | ((cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<"admin" | undefined>);
   /** A WORKER's step (plans/human-steps.md §5.1): one that decides from its
    *  own caller — the page's viewer, `ctx.actor` in `ctx.app` — and is never
    *  kept as a run. A signed-in visitor's page may call one its app grants
@@ -1321,7 +1324,7 @@ export interface AnyStepDef {
   /** Its own answer to a gated call (see `StepDef.answerGated`). */
   answerGated?: (cfg: any, ctx: StepContext<any>) => Promise<unknown>;
   /** Who may accept a proposal of it (see `StepDef.approver`). */
-  approver?: "admin";
+  approver?: "admin" | ((cfg: any, ctx: StepContext<any>) => Promise<"admin" | undefined>);
   /** A worker's step (see `StepDef.worker`). */
   worker?: boolean;
   run: (cfg: any, ctx: StepContext<any>) => Promise<any>;

@@ -254,11 +254,11 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  where it came from, the items edited here, and the commit message saved
    *  for those edits while it is not opened (`saveMessage`). `follows`: the
    *  `git+` ref a subscription keeps it up to date from (door `distro`). */
-  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; follows?: string; team?: string; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
+  installed?(pkg: string): Promise<{ door?: string; version?: string; source?: string; follows?: string; team?: string; here?: true; edited: Array<{ kind: string; name: string }>; message?: string } | undefined>;
   /** Every package installed or opened here (`GET /packages`' fold): its
    *  door, where it came from, what is edited here, and the repository it is
    *  opened from or the `git+` ref it is followed from (package/recent). */
-  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; team?: string; edited: Array<{ kind: string; name: string }>; setAside?: Array<{ kind: string; name: string }>; repo?: string }>>;
+  list?(): Promise<Array<{ package: string; version?: string; door?: string; source?: string; follows?: string; team?: string; here?: true; edited: Array<{ kind: string; name: string }>; setAside?: Array<{ kind: string; name: string }>; repo?: string }>>;
   /** `package/move-to-repo`'s door (src/packages/repos.ts `adopt`): moves an
    *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
    *  of that step for this very package and repository. */
@@ -271,9 +271,20 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  edits (blank clears it) — or a package's installed here and not opened,
    *  kept for its first Commit once moved. A note on file, nothing pushed. */
   saveMessage?(pkg: string, message: string): Promise<void>;
+  /** This server's publisher name: a new package is named under it
+   *  (package-homes Decided 19). None until an admin names the server. */
+  publisherName?(): Promise<string | undefined>;
+  /** Commit… here (package-homes §2.2): what a release of a package kept
+   *  on this box would be — the release it builds on, the version it counts
+   *  to, what changed, the message saved for it — and the box's "Members
+   *  can push". Undefined when this box is not the package's home: it is
+   *  opened as a repo, followed from elsewhere, installed by a person, or
+   *  nothing here is under its name. */
+  homePlan?(pkg: string): Promise<{ base?: { version?: string; digest: string }; version?: string; changes: Array<{ kind: string; name: string; change: string }>; message?: string; membersPush: string } | undefined>;
   /** `package/commit`'s door (plans/app-repos.md §3.3): commits and pushes
    *  ONLY as the apply of an ACCEPTED proposal of that step for this very
-   *  package and message, checked against the record on disk. */
+   *  package and message, checked against the record on disk. For a
+   *  package kept here (`homePlan`), a release onto this box's latest. */
   commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }): Promise<unknown>;
   /** A package in this box's catalog as its two channels hold it
    *  (plans/private-registry.md §2): the latest (`main`), the released

@@ -10,7 +10,7 @@ export const PUSH_REPLACES = "Replaces the team's change to";
  *  A FOLLOWED one (a subscription keeps it up to date) is never moved: its
  *  change is a code change in the repository it follows. */
 export function notOpened(pkg: string, here: { door?: string; version?: string; source?: string; follows?: string; team?: string; edited: Array<{ name: string }> } | undefined): string {
-  if (!here) return `${pkg} is neither installed nor opened here as a repo, so there is nothing to commit: to put a package made here in git, propose package/create-repo (an EMPTY repository, the items to carry; an admin accepts), or an admin uses Create repo on its page (Packages).`;
+  if (!here) return `${pkg} is neither installed nor opened here as a repo, and nothing here is under its name, so there is nothing to commit. A package starts here as itself: make its first item under ${pkg}/, then package/commit releases it here. To put it in git instead, propose package/create-repo (an EMPTY repository, the items to carry; an admin accepts), or an admin uses Create repo on its page (Packages).`;
   if (here.team) {
     return `${pkg} is the team's, followed here from the peer ${here.team}: nothing commits it. A change made here reaches the team with package/push { peer: "${here.team}", package: "${pkg}" }, which the person accepts on a card.`;
   }
