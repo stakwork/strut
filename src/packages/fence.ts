@@ -44,6 +44,12 @@
  * Its node files the same way (src/node-files.ts, plans/package-seams.md
  * §1): `nodeFiles` writes its package's folder on a node, and no other.
  *
+ * And PAY (src/payments/package-pay.ts): a package whose `strut.yaml` says
+ * `requires.pay: true`, which an install shows, has `ctx.services.pay`,
+ * namespaced to it. The door is handed to the registry (`FenceDoors`),
+ * never put on the shared bag, so no other step holds it; a `pay` a host
+ * put on the bag comes off every package step's.
+ *
  * Steps only: a bought WORKFLOW is YAML whose `secretsEnv` names a person
  * reads in the install ask; a bought step is code that could ask for any
  * name at run time. Not isolation — the step still has `shell` and `http` —
@@ -59,8 +65,15 @@ import type { ProposalsCapability } from "../proposals.js";
 import type { RunsCapability } from "../runs.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
+import type { PayDoor } from "../payments/package-pay.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "provides">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "provides">;
+
+/** What strut hands the fence for a package's steps alone, never the shared
+ *  bag: `pay`, for a package that holds the grant. */
+export interface FenceDoors {
+  pay?: PayDoor;
+}
 
 /** The fence of every custom step whose ACTIVE version came from a package,
  *  by type — what `buildRegistry` wraps. */
@@ -68,8 +81,8 @@ export async function workspaceFences(workspace: Pick<WorkspaceStore, "listSteps
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
-      const { package: pkg, secrets, git, provides } = s.upstream;
-      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(provides ? { provides } : {}) };
+      const { package: pkg, secrets, git, pay, provides } = s.upstream;
+      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(pay ? { pay } : {}), ...(provides ? { provides } : {}) };
     }
   }
   return out;
@@ -129,11 +142,11 @@ function fencedScope(scope: SecretScope, type: string, fence: Fence, whose: stri
 export const STEP_FUNCTIONS = ["run", "describe", "answerGated", "onReplay"] as const;
 
 /** The step, every function of it running behind its package's fence. */
-export function fenceStep(def: AnyStepDef, fence: Fence): AnyStepDef {
+export function fenceStep(def: AnyStepDef, fence: Fence, doors: FenceDoors = {}): AnyStepDef {
   const out: Record<string, unknown> = { ...def };
   for (const name of STEP_FUNCTIONS) {
     const fn = def[name] as ((cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => unknown) | undefined;
-    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, fencedContext(ctx, def.type, fence), ...rest);
+    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, fencedContext(ctx, def.type, fence, doors), ...rest);
   }
   return out as unknown as AnyStepDef;
 }
@@ -158,15 +171,15 @@ export function unfencedServicesOf<T>(services: T): T {
   return (UNFENCED.get(services as object) as T | undefined) ?? services;
 }
 
-function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: Fence): StepContext<any> {
+function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: Fence, doors: FenceDoors): StepContext<any> {
   const services = ctx?.services as (Record<string, unknown> & { secrets?: SecretsCapability }) | undefined;
   if (!ctx || !services || typeof services !== "object") return ctx as StepContext<any>;
-  const fenced = fencedServices(services, ctx, type, fence);
+  const fenced = fencedServices(services, ctx, type, fence, doors);
   UNFENCED.set(fenced, unfencedServicesOf(services));
   return { ...ctx, services: fenced };
 }
 
-function fencedServices(services: Record<string, unknown> & { secrets?: SecretsCapability }, ctx: StepContext<any>, type: string, fence: Fence): Record<string, unknown> {
+function fencedServices(services: Record<string, unknown> & { secrets?: SecretsCapability }, ctx: StepContext<any>, type: string, fence: Fence, doors: FenceDoors): Record<string, unknown> {
   // Not a package step's: a blank of the deployment's to fill, the
   // scheduler's API (a package's schedules are its `schedules:`), trials
   // (an admin's page starts them), and the `on:` dispatch, which names a
@@ -174,7 +187,8 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // through the run's graph view, which holds it already). Nor the admin
   // doors and Support's `sphinx` an admin's page call carries
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
-  // `support/*` steps use them for the page, a package's code never.
+  // `support/*` steps use them for the page, a package's code never. And
+  // any `pay` on the bag: a package's is its own, from `doors`, or none.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -183,6 +197,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     staffAdmin: _staff,
     earningsAdmin: _earnings,
     sphinx: _sphinx,
+    pay: _pay,
     ...rest
   } = services;
   return {
@@ -198,6 +213,10 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     ...heldToItsRun(services, ctx, type, fence),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),
+    // What people earn, recorded as this package's rows (src/payments/package-pay.ts).
+    ...(fence.pay && doors.pay
+      ? { pay: doors.pay(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }
+      : {}),
   };
 }
 
