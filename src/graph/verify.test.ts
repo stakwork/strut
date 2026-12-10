@@ -1193,10 +1193,10 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
          RETURN eb.strength AS strength, e.evidence_mode AS mode, p.name AS about, r.run_id AS run, hs.context AS context`,
         { c: onPlanning.id, k: onPlanning.checks[0] },
       );
-      const tv1 = await reader.activeVersion(PLANNING, undefined, { scope: "tree" });
+      // An ordinary run's evidence carries the Concept's version alone: a tree's version is an eval's (a trial's) to record.
       assert.deepEqual(
         written.map((w) => ({ ...w, context: JSON.parse(w["context"] as string) })),
-        [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, treeVersion: tv1, checkVersion: "exec" } }],
+        [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, checkVersion: "exec" } }],
       );
       // The run view carries it beside the workflow's own.
       const view = (await (await strut.app.request(`/workflows/planner/evidence?runId=${good.run.runId}`)).json()) as { evidence: Array<{ claim: { text: string }; subject?: { kind: string; name: string; version: string }; verdict: string }> };
