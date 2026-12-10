@@ -48,6 +48,7 @@ import type { SphinxCapability } from "./payments/sphinx-dm.js";
 import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
+import type { HumanAsks } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
 import type { PublicViewCapability } from "./public-view.js";
 import type { RemoteCapability } from "./remote.js";
@@ -759,6 +760,11 @@ export interface StrutCapabilities {
    *  routes alone. Set by the standard server; a host's own is kept as it
    *  is. */
   tasks?: HumanTasksCapability;
+  /** WHO ANSWERS THE `human` STEP (src/human-provider.ts): the package that
+   *  says it does (`provides.human`), and why a run may not ask it. What the
+   *  `human` step reads before it asks strut's own task store. Set by the
+   *  standard server. */
+  humanAsks?: HumanAsks;
   /** The TASK TYPES (plans/human-steps.md §9.2, §9.8, src/tasks/set-type.ts):
    *  `list()` — each type with its open tasks, how many workers hold it and
    *  its answers in the last week — the card's reads, and `save`, which
