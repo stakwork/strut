@@ -70,6 +70,9 @@ export interface InstalledPackage {
   /** `requires.git`: its steps read the run's token for a repository's
    *  host themselves (`secrets.git`, src/packages/fence.ts). */
   git?: true;
+  /** `requires.pay`: its steps record what people earn here
+   *  (`ctx.services.pay`, src/payments/package-pay.ts). */
+  pay?: true;
   /** What it provides (`provides` in its `strut.yaml`): `secrets`, the ones
    *  its steps manage — a person's own value, and on an admin's call from
    *  its own `admin: true` app the deployment's (src/packages/fence.ts);
@@ -344,10 +347,11 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
       releasedAt.set(upstream.package, at);
       const source = versions[installed]!.source;
       const door: PackageDoor = source === "distro" || source === "repo" ? source : "install";
-      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), door });
+      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.pay ? { pay: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), door });
       if (!upstream.commit) delete p.commit;
       if (!upstream.optional) delete p.optional;
       if (!upstream.git) delete p.git;
+      if (!upstream.pay) delete p.pay;
       if (!upstream.provides) delete p.provides;
       if (!upstream.calls) delete p.calls;
     }

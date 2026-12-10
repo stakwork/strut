@@ -38,6 +38,11 @@
  * any host the box serves (`secrets.git`); without it they never see one,
  * though strut's git steps they call still use it (src/packages/fence.ts).
  *
+ * Its `requires.pay: true` says its steps record what people earn here
+ * (`ctx.services.pay`, src/payments/package-pay.ts): rows of its own in the
+ * ledger's worker pay, which a person withdraws through strut's own door.
+ * Without it no step of the package holds `pay` (src/packages/fence.ts).
+ *
  * An entry may also name the FORGE'S STEPS for its host
  * (plans/package-seams.md §4): `repositories`, what the token reaches, and
  * `pull_request`, opening one — each the package's own step by its name
@@ -287,6 +292,10 @@ const manifestSchema = z
         // (`secrets.git(url)`), to hand git where strut does not run it (a
         // pod). Shown at install; without it a step never sees a token.
         git: z.literal(true, { message: "requires.git is true or left out" }).optional(),
+        // Its steps record what people earn here (`ctx.services.pay`,
+        // src/payments/package-pay.ts), which they withdraw from this
+        // server's wallet. Shown at install; without it no step holds `pay`.
+        pay: z.literal(true, { message: "requires.pay is true or left out" }).optional(),
       })
       .strict()
       .optional(),

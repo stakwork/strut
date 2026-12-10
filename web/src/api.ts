@@ -2517,6 +2517,8 @@ export interface PackageRequires {
   optional?: string[];
   /** Its steps read the person's token for a repository's host themselves. */
   git?: true;
+  /** Its steps record what people earn here (`ctx.services.pay`). */
+  pay?: true;
   binaries?: string[];
   runtimes?: Array<{ name: string; image?: string; binaries?: string[] }>;
   packages?: Array<{ package: string; digest: string; source: string }>;

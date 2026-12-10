@@ -374,6 +374,7 @@ async function installSet(
     secrets: readableSecrets(m.info.manifest),
     ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
     ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
+    ...(m.info.manifest.requires?.pay ? { pay: true as const } : {}),
     // What it provides, its forge steps by their full types (format.ts `gitHosts`).
     // And the steps that answer `human`, the same way (format.ts `human`).
     ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}) } } : {}),
