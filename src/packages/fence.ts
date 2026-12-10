@@ -55,6 +55,11 @@
  * never put on the shared bag, so no other step holds it; a `pay` a host
  * put on the bag comes off every package step's.
  *
+ * And the graph: its `graph` is the bag's view as ITS package (`ownedBy`,
+ * src/graph/scope.ts), so the graph domains its package keeps to itself
+ * (`private.domains`) are its to read and write, and every other
+ * package's stay hidden from it.
+ *
  * Steps only: a bought WORKFLOW is YAML whose `secretsEnv` names a person
  * reads in the install ask; a bought step is code that could ask for any
  * name at run time. Not isolation — the step still has `shell` and `http` —
@@ -71,6 +76,8 @@ import type { RunsCapability } from "../runs.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
+import type { GraphBackend } from "../graph/backend.js";
+import { ownedBy } from "../graph/scope.js";
 
 export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "sphinx" | "provides">;
 
@@ -217,6 +224,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
         }
       : {}),
     ...heldToItsRun(services, ctx, type, fence),
+    // The graph as its package: its own private domains are its to read and
+    // write through every graph door it calls (src/graph/scope.ts).
+    ...(services["graph"] ? { graph: ownedBy(services["graph"] as GraphBackend, fence.package) } : {}),
     ...(services["sphinx"] && keepsSphinx(ctx, fence) ? { sphinx: services["sphinx"] } : {}),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),

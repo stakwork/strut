@@ -64,6 +64,13 @@
  * a name the package does not ship; the install refuses a second package
  * that answers on the box.
  *
+ * Its `private.domains` names graph DOMAINS the package keeps to itself
+ * (src/graph/scope.ts `PrivateDomains`): strut's graph doors read and write
+ * the nodes of the types in them for this package's steps, workflows and
+ * apps alone. Each is the `domain:` of a graph type the package ships, and
+ * of no type that is not its own, which the install checks
+ * (`checkPrivateDomains`, ./graph-types.ts).
+ *
  * Its `schedules:` names workflows of the package strut runs on a schedule,
  * each an automation's draft (`name?`, `trigger`, `input?`) with the
  * `workflow` it runs, by its name inside the package. `readPackage`
@@ -150,6 +157,10 @@ export const MANIFEST_FILE = "strut.yaml";
 
 /** A graph type's name: `graph/<Type>.yaml`. */
 export const GRAPH_TYPE_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** A domain a package keeps to itself (`private.domains`): as a type file
+ *  writes it, in lowercase. */
+export const PRIVATE_DOMAIN = /^[a-z][a-z0-9_]*$/;
 
 /** `sha256:<64 hex>` — how a package is pinned. */
 export const PACKAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -396,6 +407,17 @@ const manifestSchema = z
     // the rest: an older strut refuses the package instead of installing
     // it with no recording.
     calls: z.object({ kind: z.string().min(1), app: z.string().min(1) }).strict().optional(),
+    // Graph domains the package keeps to itself (src/graph/scope.ts
+    // `PrivateDomains`): the nodes of the types in them are read and written
+    // through strut's graph doors by this package alone. Each is a domain
+    // of one of its own graph types (`graph/<Type>.yaml`, `domain:`), which
+    // the install checks against the graph. Strict like the rest: an older
+    // strut refuses the package instead of installing it with its nodes
+    // open to every reader.
+    private: z
+      .object({ domains: z.array(z.string().regex(PRIVATE_DOMAIN, "a private domain is lowercase letters, digits and _, starting with a letter")).min(1, "private.domains names at least one domain") })
+      .strict()
+      .optional(),
     // The packages a bundle lists, each by the `git+` branch it is followed
     // at (./subscriptions.ts). A bundle holds nothing else (`readPackage`).
     bundle: z.array(z.string().min(1)).min(1, "a bundle lists at least one package").optional(),
@@ -405,7 +427,7 @@ const manifestSchema = z
 export type PackageManifest = z.infer<typeof manifestSchema>;
 
 /** What a bundle may not carry: what belongs to a package's own items. */
-const NOT_IN_A_BUNDLE = ["requires", "job", "provides", "schedules", "maxRunCostUsd", "on", "calls"] as const;
+const NOT_IN_A_BUNDLE = ["requires", "job", "provides", "schedules", "maxRunCostUsd", "on", "calls", "private"] as const;
 
 /** Every secret a package's steps may read: `requires.secrets` and
  *  `requires.optional` — its fence. */
@@ -662,6 +684,10 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
   if (manifest.calls && !pages.has(manifest.calls.kind)) {
     problems.push(`${MANIFEST_FILE}: calls.kind: ${JSON.stringify(manifest.calls.kind)} is not a Concept page of the package — the kind is the name of a page it ships (concepts/<file>.md)`);
   }
+  if (manifest.private && !items.some((i) => i.kind === "type")) {
+    problems.push(`${MANIFEST_FILE}: private.domains: the package ships no graph type (graph/<Type>.yaml) — a private domain is the domain of its own types`);
+  }
+  if (manifest.private && new Set(manifest.private.domains).size !== manifest.private.domains.length) problems.push(`${MANIFEST_FILE}: private.domains names a domain twice`);
   if (manifest.calls && !apps.has(manifest.calls.app)) {
     problems.push(`${MANIFEST_FILE}: calls.app: ${JSON.stringify(manifest.calls.app)} is not an app of the package — name one of its apps by its folder (apps/<name>/)`);
   }

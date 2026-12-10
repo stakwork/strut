@@ -206,7 +206,7 @@ import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
-import { graphView, mayQueryRaw, readerFor, listFor, type GraphReaders } from "./graph/scope.js";
+import { graphFor, graphView, mayQueryRaw, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
 import { projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
@@ -1787,6 +1787,11 @@ export async function createStrut<TServices = unknown>(
   // The package that answers the `human` step here (src/human-provider.ts),
   // read with the git hosts after every package write.
   let humanProvider: HumanProvider | undefined;
+  // The graph domains packages keep to themselves (`private.domains`;
+  // src/graph/scope.ts `PrivateDomains`), read the same way: every graph
+  // door asks this map at each call.
+  let privateDomains: ReadonlyMap<string, string> = new Map();
+  const privates: PrivateDomains = { all: () => privateDomains };
   // A person's own machine: with no token, git keeps its own credentials.
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
   // One person's own machine: the coding agents installed here are offered.
@@ -1990,7 +1995,9 @@ export async function createStrut<TServices = unknown>(
     // must not close the connection the workspace and claims read through.
     // On a host that set `graphReaders`, a view that holds each `graph/*`
     // step to its caller's list (src/graph/scope.ts).
-    ...(graph ? { graph: graphView({ ...graph, close: async () => undefined }, opts.graphReaders) } : {}),
+    // It carries the box's private domains, which each door holds its own
+    // caller to (`graphFor`).
+    ...(graph ? { graph: graphView({ ...graph, close: async () => undefined }, opts.graphReaders, undefined, privates) } : {}),
     // The pages strut ships, from their files: what a read of a Concept by
     // name answers where no graph holds the page (graph/graph-get), so an
     // agent whose instructions are one (`Job`, `Orchestrator`) has them on
@@ -2879,6 +2886,7 @@ export async function createStrut<TServices = unknown>(
       boxHosts = boxGitHosts(packages);
       boxGitSecret = gitSecretOf(boxHosts);
       humanProvider = boxHumanProvider(packages);
+      privateDomains = new Map([...packages].sort((a, b) => b.package.localeCompare(a.package)).flatMap((p) => (p.privateDomains ?? []).map((d) => [d, p.package] as const)));
     } catch (err) {
       console.warn(`[git] could not read the installed packages' git hosts:`, err instanceof Error ? err.message : err);
     }
@@ -5209,7 +5217,8 @@ export async function createStrut<TServices = unknown>(
   // `graphReaders`) and an http that reaches no private address — never
   // kept as a run, and charged by the rule.
   const toolHttp = guardedHttp();
-  const toolGraph = graph ? graphView(graph, opts.graphReaders, "jobs") : null;
+  // Made at each call: without the private domains as they are now.
+  const toolGraph = () => (graph ? graphFor(graphView(graph, opts.graphReaders, "jobs", privates), undefined) : null);
   const publicTools = createPublicTools({
     ledger,
     surface: publicSurface,
@@ -5217,7 +5226,7 @@ export async function createStrut<TServices = unknown>(
     services: () => {
       const bag = services as Record<string, unknown>;
       return publicToolServices(bag, {
-        graph: toolGraph,
+        graph: toolGraph(),
         http: toolHttp,
         // The runs as a visitor reads them, held to the public view; no
         // launcher, so a tool launches nothing.
@@ -8555,7 +8564,7 @@ export async function createStrut<TServices = unknown>(
   // token — (`ui`), when the host set `graphReaders`; a node outside it
   // reads as missing.
   const graphRouteKind = async (c: Context): Promise<"peers" | "ui"> => ((await scopeOf(c)) === "peer" ? "peers" : "ui");
-  const graphReaderOf = async (c: Context) => readerFor(graph!, opts.graphReaders, await graphRouteKind(c));
+  const graphReaderOf = async (c: Context) => readerFor(graph!, opts.graphReaders, await graphRouteKind(c), privates);
   /** The per-type counts and change feed name what the graph holds: only
    *  for a reader that may read all of it. */
   const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace);
@@ -8582,7 +8591,7 @@ export async function createStrut<TServices = unknown>(
     if (!graph || !step) return c.json({ error: "this deployment has no graph" }, 501);
     const q = (k: string) => c.req.query(k)?.trim() || undefined;
     const cfg = step.input.parse({ ref_id: q("ref_id"), node_type: q("node_type"), name: q("name"), children: q("children") });
-    const view = graphView(graph, opts.graphReaders, await graphRouteKind(c));
+    const view = graphView(graph, opts.graphReaders, await graphRouteKind(c), privates);
     const out: unknown = await step.run(cfg, { services: { graph: view } } as never);
     return c.json(typeof out === "string" ? { message: out } : { node: out });
   });
@@ -8601,8 +8610,10 @@ export async function createStrut<TServices = unknown>(
     if (!graph) return c.json({ error: "this deployment has no graph" }, 501);
     const { schemas } = await (await graphReaderOf(c)).listSchemas();
     const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    // A package's private domain is its own: a person's typeahead names none of its types.
+    const kept = (s: Record<string, unknown>) => typeof s["domain"] === "string" && privateDomains.has(s["domain"].toLowerCase());
     const types = schemas
-      .filter((s) => s.type !== "*" && s.type !== "Thing" && s.type !== "Schema" && !isStrutType(s.type))
+      .filter((s) => s.type !== "*" && s.type !== "Thing" && s.type !== "Schema" && !isStrutType(s.type) && !kept(s))
       .map((s) => ({
         type: s.type,
         ...(str(s["parent"]) ? { parent: str(s["parent"]) } : {}),

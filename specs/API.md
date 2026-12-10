@@ -3847,6 +3847,8 @@ workflow of the package may spend, "A run cap a package ships" below;
 `on?: [{ created|updated|deleted: <Type>, workflow }]` — workflows of the
 package strut runs when a node of a type is written, "Workflows on graph
 writes" below;
+`private?: { domains: [<domain>] }` — graph domains the package keeps to
+itself, "Graph domains a package keeps to itself" below;
 `calls?: { kind, app }` — what a group call on the box records onto:
 `kind`, the scribe's job kind, the name of a Concept page the package
 ships, and `app`, the app Jamie's screen shows, one of its apps by its
@@ -4285,6 +4287,40 @@ step: its run, the card it writes when an agent's call needs approval
 (`describe`), its own answer to such a call (`answerGated`) and a resume's
 `onReplay`. A card that reads past the fence is never proposed: the call
 fails with that error.
+
+**Graph domains a package keeps to itself.** A package may name graph
+domains whose nodes only it reads and writes:
+
+```yaml
+private:
+  domains: [vault]        # the `domain:` of graph types it ships
+```
+
+```yaml
+# graph/VaultItem.yaml
+domain: vault
+attributes: { name: string, secret: ?string }
+```
+
+Through strut's graph steps (`graph/*`), the `/graph` routes and the
+graph tools of the builder and of apps, the nodes of the types in a private
+domain are there for the package alone: a step of its own, and a step run
+in one of its workflows or apps. For anyone else:
+
+| Call | Answer |
+| --- | --- |
+| `graph/find`, `graph/get-ontology-type` on a type in it | `unknown node type` / `unknown type` |
+| `graph/graph-get`, `GET /graph/nodes/:ref_id` on a node of one | not found (`404`) |
+| `graph/graph-search`, `graph/graph-neighbors`, `graph/walk`, `graph/get-ontology`, `GET /graph/types` | without them |
+| `graph/create-node`, `graph/edit-node`, an edge to or from a node of one | refused: `… is <package>'s own (its private domain "<d>"): only that package's steps, workflows and apps write it` |
+| `graph/delete-node` on a node of one | `NOT_FOUND` (the node is not there to this caller) |
+| `graph/create-schema` of a type in the domain, or on a type in it | refused: `the domain "<d>" is <package>'s own` |
+
+A raw read-only query (`graph/query`) still reads them: its rows carry
+nothing to filter by. The install is `409 package_conflict` when a domain
+is another package's already, when no graph type of the package is in it,
+or when a type that is not the package's is in it (in the set, or on this
+graph already). `GET /packages` lists them as `privateDomains`.
 
 **A package answers the human step.** The `human` step asks a person and
 waits. A package may hold the people, the task types and the rules, and

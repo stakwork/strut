@@ -506,7 +506,8 @@ export function redactedConfig(registry: StepRegistry, type: string, config: unk
 export function buildAppTools(deps: AppToolDeps): ToolSet {
   // As the `apps` reader where the host set `graphReaders` (src/graph/scope.ts).
   const wired = (deps.services as { graph?: GraphBackend } | undefined)?.graph;
-  const reader = deps.reader ?? (pinnedTo(wired, "apps") ?? wired)?.reader;
+  // An app of a package reads that package's private domains (`PrivateDomains`).
+  const readerOf = (app: AppRef) => deps.reader ?? (pinnedTo(wired, "apps", packagePrefixOf(app.name)) ?? wired)?.reader;
   /** One call past the identity check: the grant checks, then the step.
    *  `status` and `bytes` are what the monitor counts. */
   const dispatch = async (
@@ -565,7 +566,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     if (GRAPH_WRITES.has(base)) {
       // A per-call bag's own reader: what this caller may see of the graph.
       const own = deps.visitor?.services ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader : undefined;
-      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? reader);
+      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app));
       if (bad) return refuse(`step_run refused: ${bad}`);
     }
     // The step that runs: in an app of a package, the package's own of that
