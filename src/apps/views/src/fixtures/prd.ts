@@ -51,3 +51,14 @@ export const CAKE_CARD = {
   questions: [{ id: "q1", text: "How many days' notice do you need?", type: "number", default: "3", unit: "days", answer: null }],
   out: ["Delivery", "Changing an order once placed", "Photos of the design"],
 };
+
+// The same card once it lives on the canvas, as the canvas's `prd` mode
+// writes it: the ref of each part, and where "Open on the canvas" goes.
+export const CANVAS_CAKE_CARD = {
+  ...CAKE_CARD,
+  canvas: {
+    initiative: "initiative-cakes",
+    refs: { r1: "requirement-r1", d1: "question-d1", "d1.a": "option-d1-a" },
+    link: "?app=stadeum%2Fcanvas%2Fcanvas&input=focus%3Dinitiative-cakes",
+  },
+};
