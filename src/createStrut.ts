@@ -7645,16 +7645,26 @@ export async function createStrut<TServices = unknown>(
   });
 
   app.get("/packages/subscriptions", async (c) => c.json({ subscriptions: await subscriptions.list() }));
+  /** Subscription reads started detached (a new subscription's first, the
+   *  home following its own latest, the poll). `close` waits for them, so
+   *  none is still installing into the data dir once it returns. */
+  const syncing = new Set<Promise<unknown>>();
+  const detachedSync = (p: Promise<unknown>): void => {
+    const tracked: Promise<unknown> = p.catch(() => undefined).finally(() => syncing.delete(tracked));
+    syncing.add(tracked);
+  };
   /** The home runs its own latest (package-homes §2.3): a release that
    *  went onto this box's `main` — a push it took, a push an admin merged —
    *  is taken now by the box's own subscription to that package, when it
    *  has one (its own Commit… made it, or an admin said yes), not at the
    *  next poll. Detached: the answer does not wait for the install. */
   const followHere = (pkg: string) => {
-    void (async () => {
-      const id = await subscriptions.hereOf(pkg);
-      if (id) await subscriptions.sync(id);
-    })().catch(() => undefined);
+    detachedSync(
+      (async () => {
+        const id = await subscriptions.hereOf(pkg);
+        if (id) await subscriptions.sync(id);
+      })(),
+    );
   };
   /** Where an installed package is kept (package-homes §1), from the door
    *  that wrote it and the subscription that holds it. */
@@ -7694,7 +7704,7 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: message }, status);
     }
     // The first read now; its outcome is on GET /packages/subscriptions.
-    void subscriptions.sync(sub.id);
+    detachedSync(subscriptions.sync(sub.id));
     return c.json(info);
   });
   app.delete("/packages/subscriptions/:id", async (c) => {
@@ -8124,7 +8134,7 @@ export async function createStrut<TServices = unknown>(
   const servesGit = !!served && served.ref.ref.startsWith("git+");
   if (pollMinutes !== false) {
     const tick = () => {
-      void subscriptions.syncAll();
+      detachedSync(subscriptions.syncAll());
       if (!servesGit) void served?.sync();
       if (index) void index.crawl().catch(() => undefined);
     };
@@ -13458,6 +13468,10 @@ export async function createStrut<TServices = unknown>(
     await remote.stop();
     await bootScan;
     await packages.booted;
+    // No poll starts now, and a subscription read still installing finishes
+    // before the stores go.
+    for (const t of subscriptionTimers) clearTimeout(t);
+    while (syncing.size) await Promise.allSettled([...syncing]);
     await imagesBooted;
     packageImages.close();
     // What the history still has waiting is committed before the stores go.
@@ -13468,7 +13482,6 @@ export async function createStrut<TServices = unknown>(
     graphChanges?.close();
     proposalChanges.close();
     wakeJobFeeds(dataDir);
-    for (const t of subscriptionTimers) clearTimeout(t);
     requestsDesk?.close();
     // A ping still on its way to an index, and the index's installs file.
     await installPings?.settle();
