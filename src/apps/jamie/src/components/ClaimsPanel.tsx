@@ -105,7 +105,7 @@ export function ClaimsPanel({ job, claims, run }: { job: string; claims: LedgerC
           return (
             <li key={c.id} className="space-y-1 px-3 py-2">
               <div className="flex items-start gap-2">
-                <span className="min-w-0 flex-1 text-sm">{c.text}</span>
+                <span className="min-w-0 flex-1 text-sm"><span className="mr-1.5 rounded bg-muted px-1.5 py-0.5 align-middle text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Claim</span>{c.text}</span>
                 <span title={HINT[pill]} className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ring-1 ring-inset", PILL[pill])}>
                   {pill}
                 </span>
