@@ -17,7 +17,8 @@ const RATE_WAIT_MS = 1_500;
  * they are owed here (§8.1): held earnings, withdrawable ones, the total — and
  * whether they may withdraw (§8.2, `payout`): open or why not, the minimum,
  * their day's cap left, the most one withdrawal may ask now, and a payout on
- * its way. The first call of anyone the store
+ * its way. Those two come from the caller's own door to the ledger
+ * (`ctx.services.payouts`), not the task store. The first call of anyone the store
  * has not seen writes them as `new`, which staff see and grant task types to.
  */
 export default defineStep({
@@ -81,21 +82,25 @@ export default defineStep({
     const { tasks, actor, address } = call;
     // An invite's token names the app its link opened: this one, also when the list spans apps.
     const invite = cfg.invite ? { invite: cfg.invite, ...(cfg.all ? { inviteApp: call.app } : {}) } : {};
-    const [me, rate] = await Promise.all([
+    const [me, owed, rate] = await Promise.all([
       tasks.me(actor, { ...(await appsOf(call, cfg.all)), ...(address ? { address } : {}), ...invite }),
+      // What they are owed and may withdraw: the caller's own door to the
+      // ledger (`ctx.services.payouts`), never the task store's.
+      call.payouts?.view(),
       // No rate (the source down past its ten minutes, or slow) is no figure,
       // never an error and never a wait: sats are the truth.
       call.rate ? Promise.race([call.rate().catch(() => undefined), sleep(RATE_WAIT_MS, undefined, { ref: false })]) : undefined,
     ]);
     // A host's own store may not count what waits: nothing, as far as it says.
     const types = me.types.map((t) => ({ ...t, standing: t.standing ?? false, waiting: t.waiting ?? 0 }));
-    // A host's own store pays nobody: it says so, as strut's own would.
+    // A host's own store pays nobody (no door on the bag): it says so.
     return {
       ...me,
       completedTasks: me.completedTasks ?? 0,
       types,
       ...(rate ? { rate: { perBtc: { ...rate.perBtc, USD: rate.usdPerBtc }, at: rate.at, source: rate.source } } : {}),
-      payout: me.payout ?? { on: false, why: "not_here" as const, minMsat: DEFAULT_PAYOUT_SETTINGS.minSats * 1000, dayLeftMsat: 0, maxMsat: 0 },
+      balance: owed?.balance ?? me.balance,
+      payout: owed?.payout ?? me.payout ?? { on: false, why: "not_here" as const, minMsat: DEFAULT_PAYOUT_SETTINGS.minSats * 1000, dayLeftMsat: 0, maxMsat: 0 },
     };
   },
 });

@@ -132,8 +132,8 @@ describe("a browser key's withdrawal on a server (plans/browser-workers.md)", ()
     });
     return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
-  /** A worker step's own call on the app door, as a page's is. */
-  const workerCtx = (actor: string) => ({ app: { name: "workers", version: "v1" }, actor, workflow: RUN_STEP_FLOW, services: { tasks: strut.tasks.worker } });
+  /** A worker step's own call on the app door, as a page's is: the worker's calls and their own payouts door. */
+  const workerCtx = (actor: string) => ({ app: { name: "workers", version: "v1" }, actor, workflow: RUN_STEP_FLOW, services: { tasks: strut.tasks.worker, payouts: strut.payouts.of(actor) } });
 
   it("an invoice, signed by the key that signed them in, is paid: the amount is the invoice's, and the fee the worker's", async () => {
     const w = await browser();

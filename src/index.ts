@@ -808,6 +808,9 @@ export { createPayments, receiveProvider, type Payments } from "./payments/walle
 // `requires.pay` holds as `ctx.services.pay`.
 export type { PayCapability, PackageEarning, PackageAdjustment, PayBookInput, PayAdjustInput, PayTakeBackResult, PayRestoreResult } from "./payments/package-pay.js";
 export type { PayeeBalance } from "./payments/ledger.js";
+// A person's own door to their balance and withdrawal (`ctx.services.payouts`
+// on a call they make on an app door), for a package's step that types it.
+export type { PayoutAnswer, PayoutsCapability, PayoutView } from "./payments/payouts.js";
 // The credit token (plans/paid-runs.md §4): L402 macaroons as strut mints and
 // reads them — for a host or a client that holds one, narrows one before
 // handing it on, or reads what it was sold.

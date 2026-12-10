@@ -694,7 +694,7 @@ describe("worker invites on a server (§5.8)", () => {
     // (passing auth + browserKeyOf, reaching the balance check), and refuses a key that never
     // signed in by the link with 401.
     assert.equal((await req("/tasks/payouts/settings", { method: "PUT", headers: keyed, body: JSON.stringify({ on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000, inviteSats: 250 }) })).status, 200);
-    const mePayout = await worker.me(s1.actor, {});
+    const mePayout = await strut.payouts.of(s1.actor).view();
     assert.equal(mePayout.payout?.on, true);
     assert.equal(mePayout.payout?.to, "lightning");
     const withdraw = async (token: string, bk: { pub: string; sign: (m: string) => Promise<string> }) => {
