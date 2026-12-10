@@ -100,7 +100,12 @@ index. A change in this area updates this file, not AGENTS.md.
   and `job/get` through `JobsCapability.claims`; a person's Supports /
   Refutes is `POST /claims/:id/evidence { job, runId }`. The `job` seed
   grants the claim tools and `http/verify`, and its prompt says: author the
-  claims when the ask is understood, verify before saying done.
+  claims when the ask is understood, verify before saying done. The Job
+  page tells the agent every check runs on its own, never an external one
+  waiting on the person's look (2026-12-09): what nothing here can check
+  gets no claim, and the reply says what to open. Strut's own app shows
+  the ledger with no verdict buttons; the engine's external checks and
+  `POST /claims/:id/evidence` stay for other hosts.
   **A CONCEPT is the fourth subject kind** (`{ kind: "concept", name }` on
   every door, the Concept of that name in the backend's own namespace): a
   claim about what a piece of work that OPENED the page must look like

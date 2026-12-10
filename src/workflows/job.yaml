@@ -195,9 +195,9 @@ params:
   # SEES. The job's CLAIMS (plans/job-claims.md): one claim per change, its
   # check using what was delivered as its user would — browser/verify for
   # a page (browser/walkthrough for a flow, a frame per step), http/verify
-  # for an endpoint, exec for a command — or a person's look when nothing
-  # here runs it, never a check over the agent's own diff; and verify the
-  # job before saying done. BUILDING is a kind of job
+  # for an endpoint, exec for a command — never a person's look (what
+  # nothing here can check gets no claim) and never a check over the
+  # agent's own diff; and verify the job before saying done. BUILDING is a kind of job
   # (plans/one-job-agent.md, 2026-11-25): the job holds what the `builder`
   # workflow holds — `meta/*`, the whole authoring surface as steps
   # (publish, edit, create and run a step, validate, the runs, the claims),

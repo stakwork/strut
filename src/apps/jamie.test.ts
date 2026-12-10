@@ -23,12 +23,11 @@ import { JAMIE_APP, JAMIE_DIR, RETIRED_APP, seedJamieApp } from "./jamie-seed.js
 import { VIEWS_APP } from "./views-seed.js";
 import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
-import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
@@ -800,20 +799,10 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(livePicture({ kind: "image", at }, "j"), null);
   });
 
-  it("a claim waiting on a person's look comes first, with its slot", () => {
-    const claim = (id: string, status: LedgerClaim["status"], planned?: string): LedgerClaim => ({
-      id,
-      text: id,
-      status,
-      assertedOnly: false,
-      unverified: 0,
-      checks: [{ id: `k-${id}`, name: "eyes", ...(planned ? { lastVerify: { planned } } : { lastVerify: { ran: true as const } }) }],
-    });
-    const look = claim("look", "unknown", "ev-1");
-    assert.equal(claimPill(look), "needs a look");
-    assert.equal(openSlot(look), "ev-1");
-    assert.equal(claimPill(claim("r", "refuted", "ev-2")), "refuted", "a refutation stands over a pending look");
-    assert.deepEqual(sortClaims([claim("ok", "supported"), claim("bad", "refuted"), look]).map((c) => c.id), ["look", "bad", "ok"]);
+  it("claims: what is wrong first — refuted, then never verified, then stale, then supported", () => {
+    const claim = (id: string, status: LedgerClaim["status"]): LedgerClaim => ({ id, text: id, status, assertedOnly: false, unverified: 0, checks: [] });
+    const sorted = sortClaims([claim("ok", "supported"), claim("old", "stale"), claim("new", "unknown"), claim("bad", "refuted")]);
+    assert.deepEqual(sorted.map((c) => c.id), ["bad", "new", "old", "ok"]);
   });
 
   it("a captcha: its manifest, taps on a grid toggle cells, the answer is the job's next turn", () => {
@@ -1334,7 +1323,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     }
   });
 
-  it("job/verify and job/evidence: a person's acts, from strut's own app, on a job they ran", async () => {
+  it("job/verify: a person's act, from strut's own app, on a job they ran", async () => {
     const dataDir = (strut.services as { dataDir: string }).dataDir;
     await (strut.services as { jobs: JobsCapability }).jobs.recordRun!("alice-jobs", { runId: "r1", workflow: "job", at: new Date().toISOString(), actor: "alice" } as never);
     const fp = { name: JAMIE_APP, version: "v1", firstParty: true as const };
@@ -1343,7 +1332,6 @@ describe("strut/jamie — its steps, as its viewer", () => {
       dataDir,
       jobs: {
         verify: async (job: string, o: unknown) => (calls.push(["verify", job, o]), { job, started: true }),
-        evidence: async (input: unknown) => (calls.push(["evidence", input]), { ok: true, evidence: "e1", filled: true }),
       },
     };
     const ctx = (over: Record<string, unknown> = {}) => ({ app: fp, actor: "alice", workflow: "__run_step__", services, ...over }) as never;
@@ -1353,9 +1341,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     await assert.rejects(() => verifyStep.run(cfg, ctx({ actor: "bob" })), /not one you started/);
     await assert.rejects(() => verifyStep.run({ job: "nope" }, ctx()), /No job "nope"/);
     assert.deepEqual(await verifyStep.run(cfg, ctx()), { job: "alice-jobs", started: true });
-    const ev = { job: "alice-jobs", claim: "c1", runId: "r1", supports: false, content: "it 404s", slot: "ev-9" };
-    assert.deepEqual(await evidenceStep.run(ev, ctx()), { ok: true, evidence: "e1", filled: true });
-    assert.deepEqual(calls, [["verify", "alice-jobs", { detach: true }], ["evidence", { job: "alice-jobs", claim: "c1", runId: "r1", supports: false, content: "it 404s", slot: "ev-9" }]]);
+    assert.deepEqual(calls, [["verify", "alice-jobs", { detach: true }]]);
     // A filesystem workspace keeps no claims: the step says so.
     await assert.rejects(() => verifyStep.run(cfg, ctx({ services: { dataDir, jobs: {} } })), /Claims need a graph/);
     // And through the page's door, on this (filesystem) strut.
