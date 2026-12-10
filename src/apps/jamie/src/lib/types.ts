@@ -209,6 +209,8 @@ export interface ConversationTurn {
   wake?: WakeMark | true;
   /** A wake's job runs here, each with what it delivered. */
   delivered?: Delivery[];
+  /** Every job run this wake woke on is a local job that stopped with an `ask`. */
+  wakeAsked?: true;
   attachments?: Array<{ name: string; mediaType: string; size: number; path?: string }>;
   text?: string;
   ask?: string;

@@ -369,6 +369,9 @@ export interface ConversationTurn {
   /** A wake's job run(s) on this strut, each with what it delivered: what
    *  the person sees under the reply, so the reply need not list it. */
   delivered?: Delivery[];
+  /** Every job run this wake woke on is a local job that stopped with an
+   *  `ask`, so its JobCard already displays the question. */
+  wakeAsked?: true;
   /** The files the person attached, each where the turn's run keeps it
    *  (`path`, read with `run/files` on the turn's run). */
   attachments?: Array<Pick<RunAttachment, "name" | "mediaType" | "size" | "path">>;
@@ -966,11 +969,14 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     };
   };
 
-  /** What the job runs a wake woke on delivered, each read from its own
-   *  run (the workflow from the job's record). Another strut's is not here. */
-  const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => {
+  /** What the job runs a wake woke on delivered, and whether every woken item
+   *  is a local job that stopped with an `ask` (so its card owns the question).
+   *  Another strut's is not here. */
+  const wakeJobsOf = async (mark: WakeMark): Promise<{ delivered: Delivery[]; asked: boolean }> => {
     const out: Delivery[] = [];
-    for (const w of [mark, ...(mark.also ?? [])]) {
+    const items = [mark, ...(mark.also ?? [])];
+    let askedCount = 0;
+    for (const w of items) {
       // A decision delivered nothing new: its card is in the thread.
       if (w.peer || w.proposal || !w.job) continue;
       const rec = await readJobRecord(jobRoot(deps.dataDir, w.job)).catch(() => null);
@@ -980,11 +986,14 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const output = summary
         ? summary.status === "success" ? summary.output : undefined
         : (await deps.store.getRunEvents(workflow, w.runId).catch(() => [] as RunEvent[])).find((e) => e.type === "run.end")?.["output"];
+      if (output !== undefined && replyOf(output).ask) askedCount++;
       const artifacts = output === undefined ? undefined : await deps.artifactRefs(w.runId, output, w.job).catch(() => undefined);
       if (artifacts?.length) out.push({ job: w.job, runId: w.runId, workflow, artifacts });
     }
-    return out;
+    return { delivered: out, asked: items.length > 0 && askedCount === items.length };
   };
+
+  const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => (await wakeJobsOf(mark)).delivered;
 
   /** One turn, read from its run. */
   const readTurn = async (t: ConversationRun): Promise<Omit<ConversationTurn, "turn" | "proposals">> => {
@@ -1008,7 +1017,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const reply = ended ? replyOf(output) : {};
     const job = summary?.job ?? (start?.["job"] as string | undefined);
     const artifacts = ended === "success" ? await deps.artifactRefs(t.runId, output, job).catch(() => undefined) : undefined;
-    const delivered = mark && ended ? await deliveredBy(mark) : undefined;
+    const woken = mark && ended ? await wakeJobsOf(mark) : undefined;
+    const delivered = woken?.delivered;
     const concepts = runConcepts(events);
     const turn: Omit<ConversationTurn, "turn" | "proposals"> = {
       runId: t.runId,
@@ -1018,6 +1028,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       status: ended ?? deps.liveState(t.workflow, t.runId) ?? t.status ?? "stale",
       ...(t.wake || mark ? { wake: mark ?? (true as const) } : typeof input?.["prompt"] === "string" ? { prompt: input["prompt"] } : {}),
       ...(delivered?.length ? { delivered } : {}),
+      ...(woken?.asked ? { wakeAsked: true as const } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...reply,
       ...(artifacts?.length ? { artifacts } : {}),
