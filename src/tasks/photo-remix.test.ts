@@ -106,7 +106,8 @@ describe("the photo-remix demo: a photo snapped, reimagined, and shown back", ()
   };
 
   before(async () => {
-    restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_PEER_KEY: undefined, OPENAI_API_KEY: "test-openai-key" });
+    // No OPENAI_BASE_URL (a pod's commands carry their gateway's): the SDK would send there.
+    restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_PEER_KEY: undefined, OPENAI_API_KEY: "test-openai-key", OPENAI_BASE_URL: undefined });
     setModelCatalog(parseModelCatalog(CATALOG));
     openai = standInOpenAi();
     root = await mkdtemp(join(tmpdir(), "strut-photo-remix-"));

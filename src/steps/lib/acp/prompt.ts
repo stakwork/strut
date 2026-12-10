@@ -14,6 +14,8 @@ import type { LlmGrant, LlmGrants } from "../../../llm.js";
 import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
 import { AGENT_PINS, sandboxCommand, type AgentPin } from "../../../agent-launcher/agents.js";
 import { bootEnv } from "../../../env.js";
+import type { JobsCapability } from "../../../jobs.js";
+import { planUpdate } from "../job/status.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
 import { currentModel, pickModel, readModels, type AgentModels } from "./_models.js";
 import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
@@ -117,6 +119,21 @@ const MODE_IDS: Record<Mode, string[]> = {
   edit: ["acceptEdits", "workspace-write", "smart_approve", "default"],
   auto: ["bypassPermissions", "agent-full-access", "auto"],
 };
+
+/** What a preset starts with on a job's turn, so it keeps the to-do list
+ *  the job's card draws (its `plan` updates). Claude Code offers its task
+ *  tools only to Claude 4 models and older, or with this set: on Sonnet
+ *  5.5 a turn asked to keep a list found no tool for it (checked
+ *  2026-12-09, claude-agent-acp 0.93.0). */
+const JOB_ENV: Record<string, Record<string, string>> = { claude: { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" } };
+
+/** On a job's turn, last in its message: what strut's own agent hears
+ *  first (agent.ts `trackChecklist`), for an agent that keeps its own to-do
+ *  list. Claude Code keeps its task tools behind its tool search, so
+ *  unasked it writes no list (a four-step turn, 2026-12-09). */
+export const CHECKLIST_NOTE =
+  "[checklist] The person watching this job sees only its card until the turn ends, and the card shows your to-do list. " +
+  "Unless this turn is a single step, write its steps in your to-do list before any other tool, and mark each one as it moves on.";
 
 /** ACP tool kinds a mode lets through when the agent asks. */
 const ALLOWED_KINDS: Record<Mode, Set<string> | "all"> = {
@@ -338,6 +355,15 @@ export default defineStep({
       message = "";
     };
 
+    // On a job's turn the agent's own to-do list (ACP's `plan`) is the
+    // job's checklist, as strut's own agent's job/status is (job/status.ts
+    // `planUpdate`). Never a sub-agent's: the card's list is the turn's own.
+    // Claude's adapter sends each plan twice; one that says nothing new is
+    // not sent again.
+    const job = ctx.agentTool ? undefined : ctx.job;
+    const notify = job ? (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.notify : undefined;
+    let lastPlan: string | undefined;
+
     const tools = new Map<string, { path: string; title: string; kind: string; started: number; locations?: unknown; rawInput?: unknown }>();
     // Files the agent changed this turn, from its edit calls' locations: the turn's artifacts.
     const changed = new Set<string>();
@@ -402,6 +428,15 @@ export default defineStep({
           case "config_option_update":
             models = readModels(u) ?? models;
             break;
+          case "plan": {
+            const update = job && notify ? planUpdate(u.entries, ctx.runId) : undefined;
+            const said = JSON.stringify(update);
+            if (job && notify && update && said !== lastPlan) {
+              lastPlan = said;
+              notify(job, update);
+            }
+            break;
+          }
         }
       });
     };
@@ -445,7 +480,8 @@ export default defineStep({
     const release = async () => {
       if (grant) await grants!.revoke(grant.id).catch((e: unknown) => console.warn(`[acp/prompt] grant ${grant.id} not revoked:`, e));
     };
-    const env = grant ? { ...cfg.env, ...grant.env } : cfg.env;
+    const jobEnv = notify ? JOB_ENV[cfg.agent.trim()] : undefined;
+    const env = grant || jobEnv ? { ...jobEnv, ...cfg.env, ...grant?.env } : cfg.env;
 
     // Started the run's way (`ctx.startProgram`, src/shell.ts), with the
     // shell basics plus the step's own env: never the server's (STRUT_* keys,
@@ -607,7 +643,8 @@ export default defineStep({
       const open = !!opening && (fresh || saved?.openingKey !== cfg.openingKey);
       const head = [fresh && !takesSystem ? system : undefined, open ? opening : undefined].filter(Boolean);
       const text = [...head, cfg.prompt].join("\n\n");
-      const prompt = [{ type: "text", text }, ...files.flatMap((f) => fileBlocks(f, images))];
+      const note = notify ? [{ type: "text", text: CHECKLIST_NOTE }] : [];
+      const prompt = [{ type: "text", text }, ...files.flatMap((f) => fileBlocks(f, images)), ...note];
       const result = await client.request("session/prompt", { sessionId, prompt });
       await queue;
       await flush();

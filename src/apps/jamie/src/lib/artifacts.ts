@@ -1,6 +1,6 @@
 // Where a deliverable shows (plans/jamie-app.md §4): what `strut/views`
 // draws — markdown, text, an HTML page from its safe elements, an image, a
-// table, a recording's frames, a Google Sheet — inline in the thread, read
+// table, a recording's frames, a Google Sheet, a Requirements card — inline in the thread, read
 // through `run/files` (or `sheets/get-values`); the rest — a PDF, a video, a
 // page whose scripts should run, an app, another workspace's file — handed
 // to the HOST as a strut deep link (`?artifact=<served path>`, `?app=<key>`),
@@ -8,6 +8,7 @@
 // tested by src/apps/jamie.test.ts.
 
 import { artifactKind, peerArtifactPath } from "@strut/kit/folds";
+import { prKey, prOf } from "./pr";
 import type { ArtifactRef, ConversationTurn } from "./types";
 
 /** A run whose files a served path is read through (`run/files`). */
@@ -28,6 +29,8 @@ export type ArtifactPlace =
   | { show: "sheet"; spreadsheet: string }
   /** A captcha a person answers (src/browser/captcha.ts's manifest). */
   | { show: "captcha"; job: string; path: string; run?: FileRun }
+  /** A Requirements card a person answers (`prd.json`, plans/requirements-card.md). */
+  | { show: "prd"; job: string; path: string; run?: FileRun }
   /** An app's claims, its journeys (plans/journey-claims.md), or a node's
    *  that a package keeps, a workspace's (`<Type>/<name>`,
    *  plans/workspace-journey-claims.md): drawn by AppClaims. */
@@ -58,7 +61,7 @@ export function servedFile(url: string): { job: string; rel: string } | { runId:
  *  a table), else the extension's. A table is drawn from CSV, TSV or JSON
  *  only: a spreadsheet file (`.xlsx`) goes to the host. */
 export function inlineKind(path: string, kind?: string): InlineKind | null {
-  if (kind === "captcha") return null;
+  if (kind === "captcha" || kind === "prd") return null;
   if (/\.(csv|tsv)$/i.test(path)) return "table";
   if (kind === "table") return /\.json$/i.test(path) ? "table" : null;
   if (kind === "walkthrough") return "walkthrough";
@@ -119,7 +122,7 @@ export function cardWord(ref: Pick<ArtifactRef, "kind" | "label">, path = ""): s
 const KIND_WORDS: Record<string, string> = {
   markdown: "", text: "", html: "page", image: "image", video: "video", audio: "audio", pdf: "PDF",
   walkthrough: "recording", table: "table", sheet: "sheet", docx: "document", redline: "redline", claims: "tests",
-  code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request",
+  code: "code", diff: "diff", log: "log", json: "JSON", app: "app", captcha: "captcha", pull_request: "pull request", prd: "requirements",
 };
 
 /** Two app entries targeting the same app with the same deep-link input. */
@@ -137,6 +140,28 @@ function same(a: ArtifactRef, b: ArtifactRef): boolean {
   if (a.id === b.id) return true;
   if (a.app && b.app) return sameApp(a.app, b.app);
   return !!a.url && !!b.url && pathOf(a.url) === pathOf(b.url);
+}
+
+/** What the thread shows ONE card of, in the newest turn naming it: a pull
+ *  request (by repository and number), a Requirements card (by its file: the
+ *  job's, whose newer versions keep its path). Null for the rest, which show
+ *  where each turn lists them. */
+export function threadCardKey(ref: ArtifactRef): string | null {
+  const pr = prOf(ref);
+  if (pr) return prKey(pr);
+  return ref.kind === "prd" && ref.url && servedFile(ref.url) ? `prd:${pathOf(ref.url)}` : null;
+}
+
+/** Each thread card's turn (its newest mention) and how many turns named
+ *  it — a Requirements card's version, the how-manieth its job delivered. */
+export function threadCards(turns: ReadonlyArray<Pick<ConversationTurn, "runId" | "artifacts" | "delivered">>): Map<string, { runId: string; count: number }> {
+  const cards = new Map<string, { runId: string; count: number }>();
+  for (const t of turns) {
+    const { delivered, own } = turnDeliverables(t);
+    const keys = new Set([...delivered, ...own].map(({ artifact }) => threadCardKey(artifact)).filter((k): k is string => !!k));
+    for (const k of keys) cards.set(k, { runId: t.runId, count: (cards.get(k)?.count ?? 0) + 1 });
+  }
+  return cards;
 }
 
 /** A card, and the job it came from when known (a pull request's Fix asks it). */
@@ -210,6 +235,7 @@ export function placeArtifact(
   const run = "job" in served ? runs.byJob.get(served.job) : runs.byRun.get(served.runId);
   const job = "job" in served ? served.job : undefined;
   if (ref.kind === "captcha" && job) return { show: "captcha", job, path: served.rel, ...(run ? { run } : {}) };
+  if (ref.kind === "prd" && job) return { show: "prd", job, path: served.rel, ...(run ? { run } : {}) };
   // A document's rendition (`render`: the HTML strut made of a docx or a
   // redline) is what draws inline; the file itself still opens beside.
   const rendition = ref.render ? servedFile(ref.render) : null;

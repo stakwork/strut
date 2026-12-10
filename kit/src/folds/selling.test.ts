@@ -149,7 +149,7 @@ describe("the selling fold: public apps", () => {
 describe("the selling fold: visitors", () => {
   it("keeps the default absent, says the card's line, and keeps limits and the per-domain key", () => {
     const s = record();
-    assert.equal(visitorsLine(s), "sign in with Sphinx, automatically, in their browser · 100 runs a day each");
+    assert.equal(visitorsLine(s), "sign in with Sphinx, any browser, no invite needed · 100 runs a day each");
     const lightning = setSignIn(s, "lnurl", true);
     assert.deepEqual(lightning.visitors, { signIn: ["sphinx", "key", "lnurl"] });
     assert.ok(sameSurface(setSignIn(lightning, "lnurl", false), s), "back to the default: absent");
@@ -159,6 +159,6 @@ describe("the selling fold: visitors", () => {
     assert.equal(visitorsLine(none), "no sign-in: every visitor is anonymous");
     const limited = setVisitorLimit(setVisitorKey(s, true), "launchesPerDay", 20);
     assert.deepEqual(limited.visitors, { signIn: ["sphinx", "key"], visitorKey: "domain", limits: { launchesPerDay: 20 } });
-    assert.equal(visitorsLine(limited), "sign in with Sphinx, automatically, in their browser · 20 runs a day each");
+    assert.equal(visitorsLine(limited), "sign in with Sphinx, any browser, no invite needed · 20 runs a day each");
   });
 });

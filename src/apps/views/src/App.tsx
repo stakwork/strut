@@ -7,7 +7,7 @@ import { LANGS, StrutProvider, useStrutClient, useStrutHost, type HostState, typ
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
-  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
+  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PrdCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
 } from "./index";
 import { editEntry, type ConceptPage } from "@strut/kit";
 import { createFixtureClient } from "./fixtures/client";
@@ -21,6 +21,7 @@ import { AGENT_WALK_RUN_ID, WALK_JOIN_RUN_ID, WALK_LIVE_RUN_ID, WALK_RUN_ID, WAL
 import { BIG_WALK_RUN_ID } from "./fixtures/walk-large";
 import { LARGE_RUN_HIGHLIGHTS, LARGE_RUN_ID, LARGE_RUN_WORKFLOW } from "./fixtures/run-large";
 import { SPOT_RUN_ID, SPOT_SUBJECTS, SPOT_WORKFLOW } from "./fixtures/provenance";
+import { CAKE_CARD, CANVAS_CAKE_CARD } from "./fixtures/prd";
 import { HISTORY_COMMITS, HISTORY_FROM, HISTORY_TO, LIVE_PARENTS, PROPOSALS } from "./fixtures/history";
 
 interface Entry {
@@ -38,6 +39,34 @@ function NodePicker() {
     <div className="grid gap-4 md:grid-cols-2">
       <NodeSearch onSelect={(h) => setRef(h.ref_id)} placeholder="Search: rhythm, pressure, trial…" />
       <NodeCard refId={ref} />
+    </div>
+  );
+}
+
+/** The bakery's card, in a chat or on the canvas (with its link there); what Go sent, under it. */
+function PrdDemo() {
+  const [sent, setSent] = useState<string>();
+  const [round, setRound] = useState(0);
+  const [canvas, setCanvas] = useState(false);
+  return (
+    <div className="flex max-w-2xl flex-col gap-3">
+      <div className="flex gap-1">
+        {[false, true].map((c) => (
+          <button key={String(c)} type="button" onClick={() => setCanvas(c)} className={cn("rounded-md border px-2.5 py-1 text-xs", canvas === c ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
+            {c ? "on the canvas" : "in a chat"}
+          </button>
+        ))}
+      </div>
+      <PrdCard key={`${canvas}-${round}`} prd={canvas ? CANVAS_CAKE_CARD : CAKE_CARD} version={round + 1} onGo={(message) => setSent(message)} />
+      {sent && (
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            What Go sent
+            <button type="button" onClick={() => { setSent(undefined); setRound((r) => r + 1); }} className="rounded-md border px-2 py-0.5 hover:bg-muted">Again</button>
+          </div>
+          <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs" data-testid="prd-sent">{sent}</pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -415,6 +444,13 @@ const ENTRIES: Entry[] = [
     demo: () => <LaunchForm workflow={WORKFLOW} initial={{ question: "What drives AF in hypertension?" }} />,
   },
   {
+    name: "PrdCard",
+    what: "A Requirements card (kind `prd`): what a job understood and the few decisions that are the person's, already filled in with its suggestions — each requirement kept (✕ drops it, ✓ Keep brings it back) and a line to add one, each decision's suggested option picked, each value in its box. Go sends the card as it stands as one message, the job's next prompt; a card that lives on the canvas has Open on the canvas, its `canvas.link` opened through the host; closed, it is its title and a line of the answers.",
+    grants: "none: it draws the card it is given · the page's own launch sends the message",
+    usage: `<PrdCard prd={prdJson} version={2} onGo={(message) => client.run("run/launch", { workflow: "job", job, input: { prompt: message } })} />`,
+    demo: () => <PrdDemo />,
+  },
+  {
     name: "TaskForm",
     what: "A task's answer as a form, for a task type that needs no UI of its own (plans/human-steps.md §5.3): the type's answer schema — text, numbers, yes or no, one of a list, several of a list — drawn in order and checked before it is sent. A schema it cannot draw (a box on a photo) says the type needs its own UI. The page shows what the task shows; this is only the answer.",
     grants: "grants.steps: task/next, task/submit, task/skip (useTask)",
@@ -473,7 +509,7 @@ const ENTRIES: Entry[] = [
   },
   {
     name: "WalkthroughPlayer",
-    what: "A browser recording played like a video: play (800 ms a frame), a slider over a bar of one segment per step, the frame's caption and page, a filmstrip, ← → once it has focus; a recording in progress followed to its newest frame. A journey's frame draws its step instead of the caption: a tick for a check, the words it looks for, the elements it names. Compact (no filmstrip, no keys) for inside a claim; a thumb, the newest frame with a play mark.",
+    what: "A browser recording played like a video: play (800 ms a frame), a slider over a bar of one segment per step, the frame's caption and page, a filmstrip, ← → once it has focus; a recording in progress followed to its newest frame. A journey's frame draws its step instead of the caption: a tick for a check, the words it looks for, the elements it names. Compact (no filmstrip, no keys) for inside a claim; a thumb, the newest frame with a play mark. A phone's frames are drawn at their own shape, full height, with `head`, the step, the list of steps and the controls beside them; stacked when narrow.",
     grants: "grants.workflows: the run's workflow (run/files)",
     usage: `<WalkthroughPlayer workflow="research" runId={runId} path={manifest} />  <WalkthroughPlayer … mode="compact" />  <WalkthroughPlayer … mode="thumb" onOpen={…} />`,
     demo: () => (
@@ -484,6 +520,15 @@ const ENTRIES: Entry[] = [
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough-journey-stopped/walkthrough.json" mode="compact" />
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" mode="compact" className="max-w-sm" />
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" mode="thumb" onOpen={() => {}} />
+        <WalkthroughPlayer
+          workflow={WORKFLOW}
+          runId={RUN_ID}
+          path="walkthrough-phone/walkthrough.json"
+          mode="compact"
+          className="lg:col-span-2"
+          head={<p className="text-sm">A worker retakes a page before sending and the count holds</p>}
+        />
+        <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough-phone/walkthrough.json" mode="compact" className="max-w-sm" />
       </div>
     ),
   },

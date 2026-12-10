@@ -1,0 +1,22 @@
+claim: A requirements card a job hands back shows in the chat already filled in with its suggestions, and Go on the untouched card sends the job those suggestions
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job.yaml }
+  files: { journey/prd.json: fixtures/prd.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - press: Enter
+  - expect: { text: [Custom cake orders, What it must do, You see every upcoming order in one place, They pay at pickup, hard to change later, Not now] }
+  - tap: { text: Go, exact: true }
+  - expect: { text: ["5 things it must do · Pay at pickup · A daily limit · A list page · 3 days"] }
+  - tap: What Go sent
+  - expect:
+      text:
+        - '[prd] Go on "Custom cake orders" (prd v1):'
+        - "- keep: r1, r2, r3, r4, r5"
+        - '- d1 "Do customers pay when they order?": a "They pay at pickup"'
+        - '- d2 "How many cakes can you take a day?": b "A limit you set"'
+        - '- d3 "Where do you see your orders?": b "Texts and a list page"'
+        - "- q1 \"How many days' notice do you need?\": \"3\" days"
+      no_text: ["- drop:", "- add:"]

@@ -1,6 +1,6 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
-import { takeParam, takeTicket } from "./ticket";
+import { takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
 import { setVisitorSession, signInWithKey, visitorSession } from "./visitor-signin";
@@ -427,7 +427,9 @@ const hostTicket = takeTicketFromUrl();
 // (`POST /visitors/session { method: "key", inviteCode }`). The link is the
 // person's key: every browser signs in as the invite's one person (the
 // invited name, task type grants, balance, withdrawals), and signs in again
-// from the stored code whenever its 30-day session ends.
+// from the stored code whenever its 30-day session ends. The code stays in
+// the address bar, so the page a person bookmarks or copies is their key too;
+// while it is there, every load signs in by it.
 const INVITE_CODE_KEY = "strut.inviteCode:";
 async function signInByInvite(): Promise<TicketSignIn> {
   let app: string | null = null;
@@ -435,13 +437,10 @@ async function signInByInvite(): Promise<TicketSignIn> {
     const params = new URLSearchParams(location.search);
     app = params.get("app");
     if (!app || params.get("public") !== "1") return "none";
-    const taken = takeParam(location.href, "invite_code");
-    if (taken) {
-      localStorage.setItem(INVITE_CODE_KEY + app, taken.value);
-      history.replaceState(history.state, "", taken.url);
-    }
-    const code = taken?.value ?? localStorage.getItem(INVITE_CODE_KEY + app);
-    if (!code || (!taken && visitorSession())) return "none";
+    const inUrl = params.get("invite_code");
+    if (inUrl) localStorage.setItem(INVITE_CODE_KEY + app, inUrl);
+    const code = inUrl ?? localStorage.getItem(INVITE_CODE_KEY + app);
+    if (!code || (!inUrl && visitorSession())) return "none";
     await signInWithKey(undefined, code);
     return "signed-in";
   } catch {

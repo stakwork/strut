@@ -28,7 +28,6 @@ grants:
     - job/get
     - job/updates
     - job/verify
-    - job/evidence
     - app/claims
     - journeys/claims
     - proposal/get

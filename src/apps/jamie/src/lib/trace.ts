@@ -73,18 +73,23 @@ export interface ConversationConcepts {
  *  job's line names the Concepts it was the first in the conversation to
  *  READ (one every run is given, the Orchestrator's and Job's pages, is not
  *  a read), while `all` keeps every run's use for "Concepts read" and each
- *  Concept's page. A job run's Concepts are on its job's view (`job/get`). */
+ *  Concept's page. A page is given once per thread (the conversation's, or
+ *  one job's): every turn reads it again, but the thread keeps its first
+ *  turn's system prompt and the prompts before, so a later turn's "given"
+ *  is left off the page. A job run's Concepts are on its job's view
+ *  (`job/get`). */
 export function foldConversationConcepts(
   turns: readonly ConversationTurn[],
   jobsById?: ReadonlyMap<string, JobView>,
   jobTitles?: ReadonlyMap<string, string>,
 ): ConversationConcepts {
   const seen = new Set<string>();
+  const given = new Set<string>();
   const byTurn = new Map<string, RunConcept[]>();
   const byJob = new Map<string, RunConcept[]>();
   const all = new Map<string, ConversationConcept>();
 
-  const record = (concepts: readonly RunConcept[], run: Omit<ConceptRunUse, "uses" | "at">): RunConcept[] => {
+  const record = (concepts: readonly RunConcept[], thread: string, run: Omit<ConceptRunUse, "uses" | "at">): RunConcept[] => {
     const fresh: RunConcept[] = [];
     for (const c of concepts) {
       const key = conceptKey(c);
@@ -92,14 +97,17 @@ export function foldConversationConcepts(
         seen.add(key);
         fresh.push(c);
       }
-      const use: ConceptRunUse = { ...run, uses: c.uses, at: c.at };
+      const once = `${thread}\n${key}`;
+      const uses = given.has(once) ? c.uses.filter((u) => u !== "injected") : c.uses;
+      if (c.uses.includes("injected")) given.add(once);
+      const use: ConceptRunUse = { ...run, uses, at: c.at };
       const had = all.get(key);
       if (!had) {
         all.set(key, { ref_id: c.ref_id, name: c.name, ...(c.peer ? { peer: c.peer } : {}), uses: [...c.uses], runs: [use] });
       } else {
         if (had.name === had.ref_id.slice(0, 8)) had.name = c.name;
         had.uses = [...new Set([...had.uses, ...c.uses])].sort((a, b) => ORDER[a] - ORDER[b]);
-        had.runs.push(use);
+        if (uses.length) had.runs.push(use);
       }
     }
     return fresh;
@@ -107,11 +115,11 @@ export function foldConversationConcepts(
 
   for (const turn of turns) {
     const n = turn.turn + 1;
-    const own = record(turn.concepts ?? [], { runId: turn.runId, turn: n, actor: "Orchestrator" });
+    const own = record(turn.concepts ?? [], "", { runId: turn.runId, turn: n, actor: "Orchestrator" });
     if (own.length) byTurn.set(turn.runId, own);
     for (const j of turnJobRuns(turn)) {
       const concepts = jobsById?.get(j.job)?.runs.find((r) => r.runId === j.runId)?.concepts ?? [];
-      const fresh = record(concepts, { runId: j.runId, turn: n, job: j.job, actor: jobLabel(j.job, jobTitles) });
+      const fresh = record(concepts, `job:${j.job}`, { runId: j.runId, turn: n, job: j.job, actor: jobLabel(j.job, jobTitles) });
       if (fresh.length) byJob.set(j.runId, fresh);
     }
   }

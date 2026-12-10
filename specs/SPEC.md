@@ -344,6 +344,12 @@ park source, wakes the run, whose journal replays and whose `human` step runs
 again from the top and returns the answer. `by` is the worker's actor, `task`
 the task's id.
 
+A PACKAGE may answer in the task store's place (`provides.human` in its
+`strut.yaml`; `src/human-provider.ts`, specs/API.md "A package answers the
+human step"): its `ask` step is handed the ask first, the run parks on
+`human:<package>:<id>`, and the package wakes it. A task type the package
+does not hold is the task store's, as above.
+
 ```yaml
 - id: review
   type: human

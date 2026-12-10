@@ -1,0 +1,147 @@
+/**
+ * WHO ANSWERS THE `human` STEP: a package that says so.
+ *
+ * The `human` step asks a person and waits. Who the people are, how a task
+ * reaches one and what an answer earns is not strut's: a package holds all
+ * of it, and names in its `strut.yaml` the steps of its own strut calls
+ * (`provides.human`, as `provides.git` names a forge's steps):
+ *
+ *   provides:
+ *     human:
+ *       ask: ask            # steps/ask.ts
+ *       settled: settled    # steps/settled.ts
+ *       cancel: cancel      # steps/cancel.ts, optional
+ *
+ * - `ask` is handed the `human` step's ask (`HumanAsk`) each time that step
+ *   runs: when the run first reaches it, and again each time the run wakes.
+ *   So it finds the ask it made before by `workflow`, `runId` and `path`,
+ *   and answers one of (`humanAnswer`):
+ *     { status: "open", id }          still waiting: the run parks on it
+ *     { status: "settled", output }   the `human` step's output
+ *     { status: "none" }              not a task type of this package
+ *   A throw fails the `human` step with that message, so `onError` runs
+ *   (`task_expired: …`).
+ * - `settled` is asked `{ id }` and answers `{ settled: boolean }`: whether
+ *   an ask that was open no longer is. Strut asks right after a run parks
+ *   and for every waiting run when it starts, so a wake that a restart lost
+ *   still happens.
+ * - `cancel` is told `{ id, workflow, runId }` when the run that waited on
+ *   an ask is cancelled.
+ *
+ * When an ask leaves `open`, the package's step wakes its run:
+ * `ctx.services.parking.wake(workflow, runId)`. The run replays, its `human`
+ * step asks again and finds the answer. A wake is only a "look again": one
+ * that comes early costs a replay and changes nothing.
+ *
+ * A run parks on `human:<package>:<id>`. One package answers on a box: a
+ * second that names `provides.human` is refused at install.
+ */
+import { z } from "zod";
+import type { AnyStepDef, StepContext } from "./core.js";
+import { unfencedServicesOf } from "./packages/fence.js";
+import type { RunControl } from "./run-control.js";
+
+/** What a `human` step asked of a package parks on: `human:<package>:<id>`. */
+export const HUMAN_PARK_PREFIX = "human";
+
+/** The steps a `provides.human` entry names. */
+export const HUMAN_STEPS = ["ask", "settled", "cancel"] as const;
+export type HumanStep = (typeof HUMAN_STEPS)[number];
+
+/** The package that answers `human` on a box, its steps by their full types. */
+export interface HumanProvider {
+  package: string;
+  ask: string;
+  settled: string;
+  cancel?: string;
+}
+
+/** A `provides.human` entry as an install records it: full step types. */
+export type ProvidesHuman = Omit<HumanProvider, "package">;
+
+/** What the `ask` step is handed: the `human` step's config and the place
+ *  in the run that asked. The same ask comes again at every wake. */
+export interface HumanAsk {
+  task: string;
+  show?: unknown;
+  files?: string[];
+  withinHours?: number;
+  copies?: number;
+  workflow: string;
+  runId: string;
+  /** The `human` step's path in its run: with `workflow` and `runId`, the
+   *  ask's identity. */
+  path: string;
+  job?: string;
+}
+
+/** An ask's id: what the package calls it. Part of a park target, so no
+ *  spaces and not long. */
+const ASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** What the `human` step returns, as the package answers it. */
+const ATTACHMENT = z.object({ name: z.string(), mediaType: z.string(), size: z.number(), path: z.string() });
+export const humanOutput = z.object({
+  answer: z.unknown(),
+  by: z.string(),
+  task: z.string(),
+  pay: z.object({ msat: z.number(), usd: z.number().optional() }).optional(),
+  answers: z.array(z.object({ answer: z.unknown(), by: z.string(), agrees: z.boolean(), attachments: z.array(ATTACHMENT).optional() })).optional(),
+  attachments: z.array(ATTACHMENT).optional(),
+});
+
+/** What an `ask` step answers. */
+export const humanAnswer = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("open"), id: z.string().regex(ASK_ID, "an ask's id is letters, digits, . _ : and -, at most 128") }),
+  z.object({ status: z.literal("settled"), output: humanOutput }),
+  z.object({ status: z.literal("none") }),
+]);
+export type HumanAnswer = z.infer<typeof humanAnswer>;
+
+export const humanTarget = (pkg: string, id: string): string => `${HUMAN_PARK_PREFIX}:${pkg}:${id}`;
+
+/** The package and ask a park target names, or null when it is not one. */
+export function humanTargetOf(on: string): { package: string; id: string } | null {
+  const m = /^human:([a-z][a-z0-9-]*\/[a-z][a-z0-9-]*):(\S+)$/.exec(on);
+  return m ? { package: m[1]!, id: m[2]! } : null;
+}
+
+/** What the `human` step reads off the bag (`ctx.services.humanAsks`). */
+export interface HumanAsks {
+  /** The package that answers `human` here, as the last package write left
+   *  it; undefined when none does. */
+  provider(): HumanProvider | undefined;
+  /** Why this run may not ask a package's people, or undefined: a run
+   *  anyone may start, a run another strut launched with no person's
+   *  credential, and the runs either started. */
+  refusal(control: RunControl | undefined): string | undefined;
+}
+
+type Holder = { package: string; provides?: { human?: ProvidesHuman } };
+
+/** The box's provider: the first package by name that names one. */
+export function boxHumanProvider(packages: readonly Holder[]): HumanProvider | undefined {
+  const first = [...packages].sort((a, b) => a.package.localeCompare(b.package)).find((p) => p.provides?.human);
+  return first?.provides?.human ? { package: first.package, ...first.provides.human } : undefined;
+}
+
+/** Why these packages cannot be on one box together: two that answer
+ *  `human`. `holders` in order: the ones here first, then the ones coming. */
+export function humanProviderProblems(holders: readonly Holder[]): string[] {
+  const [first, ...rest] = [...new Set(holders.filter((h) => h.provides?.human).map((h) => h.package))];
+  return rest.length ? [`${rest.join(", ")} ${rest.length > 1 ? "answer" : "answers"} the human step (provides.human), which ${first} answers here already: one package does on a box`] : [];
+}
+
+/** Hand the provider's `ask` step one ask, as the run's person: with the
+ *  run's own bag, behind the provider's own fence, in its own package. */
+export async function askProvider(ctx: StepContext<any>, provider: HumanProvider, ask: HumanAsk): Promise<HumanAnswer> {
+  const def = ctx.registry?.[provider.ask] as AnyStepDef | undefined;
+  if (!def) throw new Error(`human: ${provider.package} answers the human step here, and its step ${provider.ask} is not on this strut server`);
+  const { package: _caller, ...rest } = ctx;
+  const out = await def.run(def.input.parse(ask), { ...rest, services: unfencedServicesOf(ctx.services), package: provider.package } as StepContext<unknown>);
+  const parsed = humanAnswer.safeParse(out);
+  if (!parsed.success) {
+    throw new Error(`human: ${provider.ask} answered something that is not an ask's answer — ${parsed.error.issues.map((i) => `${i.path.join(".") || "answer"}: ${i.message}`).join("; ")}`);
+  }
+  return parsed.data;
+}

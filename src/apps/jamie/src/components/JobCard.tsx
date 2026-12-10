@@ -21,7 +21,7 @@ import type { ArtifactRef, JobHold, JobView } from "../lib/types";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
-import { ThreadPrs } from "./PullRequestCard";
+import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
 import { ConceptStrip } from "./ConceptStrip";
@@ -92,10 +92,10 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
   const runs: TurnRuns = { byJob: new Map(file ? [[job, file]] : []), byRun: new Map(file ? [[runId, file]] : []) };
   const captchas = artifacts.filter((a) => a.kind === "captcha");
   // Its pull requests stay in sight collapsed, unless the thread shows them.
-  const threadPrs = useContext(ThreadPrs);
+  const threadCards = useContext(ThreadCards);
   const prs = artifacts.filter((a) => {
     const pr = prOf(a);
-    return pr && !threadPrs.has(prKey(pr));
+    return pr && !threadCards.has(prKey(pr));
   });
   const error = run.data?.error?.message;
   // A secret the build asks for (`ask.secret`): a box under the question,

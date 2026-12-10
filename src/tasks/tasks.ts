@@ -1439,7 +1439,13 @@ export interface TasksDeps {
    *  its grant, so the host can mark it used and, when an existing account
    *  (not a new signup) redeemed it, send its sats back. It runs after the
    *  grant, not waited for, and never undoes it: a failure is only logged. */
-  invite?: { read(token: string): { code: string; app: string; types?: string[] } | undefined; live(code: string): Promise<boolean>; spent?(code: string): Promise<void> };
+  invite?: {
+    read(token: string): { code: string; app: string; types?: string[] } | undefined;
+    live(code: string): Promise<boolean>;
+    spent?(code: string): Promise<void>;
+    /** The no-Peel invite that signs `actor` in, as a token would name it: what a worker with no token in hand was invited to (their link is their key, so the page carries none). */
+    ofPerson?(actor: string): Promise<{ code: string; app: string; types?: string[] } | undefined>;
+  };
   /** A worker seen for the first time (`me` or `next`), with the Sphinx
    *  address their sign-in carries: the host may welcome them (Support's
    *  welcome, plans/support-chat.md §11). Not waited for; a failure is only
@@ -1811,8 +1817,9 @@ export function createTasks(deps: TasksDeps): TasksService {
    *  strut's, or opened another app, is ignored: the ask goes on as without
    *  one. */
   const enterInvite = async (s: TaskStores, w: WorkerRecord, app: string | undefined, token: string | undefined): Promise<WorkerRecord> => {
-    if (!token || !app || !deps.invite || w.status === "suspended" || w.status === "banned") return w;
-    const inv = deps.invite.read(token);
+    if (!app || !deps.invite || w.status === "suspended" || w.status === "banned") return w;
+    // No token: a no-Peel invite's person still gets its work, by the invite that signs them in.
+    const inv = token ? deps.invite.read(token) : await deps.invite.ofPerson?.(w.actor);
     if (!inv || inv.app !== app) return w;
     const known = new Set(w.grants.map((g) => g.type));
     // The work the invite is for, and every starter type: the first-time run comes with any invite.

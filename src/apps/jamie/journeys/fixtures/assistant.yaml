@@ -1,0 +1,23 @@
+# The assistant the Jamie journeys talk to, with no model: a person's
+# message starts the bakery's Plan job (fixtures/job.yaml); a wake — that
+# job's turn ended — is answered in a line. A conversation workflow
+# (`params.wake`), as the seeded `orchestrator` is.
+name: orchestrator
+params:
+  wake: "[job-ended]"
+steps:
+  - id: woken
+    type: if
+    config: { cond: "{{ input.prompt == '[job-ended]' }}" }
+  - id: start
+    type: job/start
+    depends: woken
+    when: false
+    config:
+      prompt: "[plan] Custom cake orders"
+      title: Cake orders plan
+  - id: result
+    type: pack
+    depends: [woken, start]
+    config:
+      text: "{{ start ? 'I started a plan for it.' : 'The plan answered.' }}"

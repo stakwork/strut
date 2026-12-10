@@ -33,11 +33,14 @@
  * A NO-PEEL invite (`peel: false`) is strut's own: a `link_` code (as the
  * old grant links were), no Sphinx invite, no sats, no daemon. Its note keeps
  * the app it opens and the person's name (`signIn`). Its short link redirects
- * to the app's single-app link with the invite's token and `invite_code=<short>`.
+ * to the app's single-app link with `invite_code=<short>` (and `input=type=…`
+ * for one kind of work), and no token: the page keeps `invite_code` in the
+ * address bar, so a page the person bookmarks or copies is their key too.
  * The page signs in automatically with this browser's own P-256 key
  * (`POST /visitors/session { method: "key", inviteCode }`, web/src/api.ts)
  * and keeps the code in localStorage so it signs in again once its 30-day
- * session ends. THE LINK IS THE PERSON'S KEY (Evan, 2026-12-09): every
+ * session ends. Its person's invite-only work needs no token either: the
+ * task service asks `ofPerson` for the invite that signs them in. THE LINK IS THE PERSON'S KEY (Evan, 2026-12-09): every
  * browser that opens it signs in as the same person, with the same balance
  * and tasks. The first browser's `p256:…` key becomes the person (`claimKey`,
  * `firstUsedAt`), who gets the invited name and task type grants. A browser
@@ -102,8 +105,8 @@ export interface InviteNote {
   short?: string;
   /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
   lang?: JoinLang;
-  /** A no-Peel invite's: the app its link opens, the person's `name`, the person (`actor`: the `p256:…` key of the first browser to sign in by it), and the keys of the browsers that signed in by it after (`keys`, newest last, at most SIGN_IN_KEYS_MAX). */
-  signIn?: { app: string; actor?: string; name: string; keys?: string[] };
+  /** A no-Peel invite's: the app its link opens, an optional `name` for the person, the person (`actor`: the `p256:…` key of the first browser to sign in by it), and the keys of the browsers that signed in by it after (`keys`, newest last, at most SIGN_IN_KEYS_MAX). */
+  signIn?: { app: string; actor?: string; name?: string; keys?: string[] };
   /** When a no-Peel invite was made (the daemon keeps a Sphinx invite's). */
   createdAt?: string;
   /** A no-Peel invite's free note from staff (at most NOTE_MAX characters). */
@@ -282,7 +285,7 @@ export interface InvitesDeps {
 export type ShortInviteResolution =
   | { status: "active"; link: string }
   | { status: "claimed"; peelLink: string }
-  /** A no-Peel invite's: its app's single-app link, carrying the invite token and `invite_code`. */
+  /** A no-Peel invite's: its app's single-app link with `invite_code` (no token: `ofPerson` gives its work). */
   | { status: "signIn"; link: string }
   | { status: "expired" };
 
@@ -296,10 +299,12 @@ export interface Invites {
   cancel(code: string): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
   /** A `link_` code's: false once staff revoked it (a grant link made before notes: true). */
   linkLive(code: string): Promise<boolean>;
-  /** A browser signs in by no-Peel invite `short` with its verified `p256:…` `key`: the `person` it signs in as. The first browser's key becomes the person (setting `firstUsedAt`); a later browser's is kept on the invite (`signIn.keys`). Names the person. Refused once revoked. */
+  /** A browser signs in by no-Peel invite `short` with its verified `p256:…` `key`: the `person` it signs in as. The first browser's key becomes the person (setting `firstUsedAt`); a later browser's is kept on the invite (`signIn.keys`). Names the person when the invite carries a name. Refused once revoked. */
   claimKey(short: string, key: string): Promise<{ ok: true; person: string } | { ok: false; reason: string }>;
   /** Whether `key` signed in by a live no-Peel invite whose person is `person`, so it signs that person's withdrawals. */
   holdsKey(person: string, key: string): Promise<boolean>;
+  /** The live no-Peel invite that signs in `person`, as its token would name it (`code`, the `app` it opens, the `types` it gives): the task service's `enterInvite` with no token. */
+  ofPerson(person: string): Promise<{ code: string; app: string; types?: string[] } | undefined>;
   /** Resolve a short code: `active` with its full join link while open and valid, `claimed` when already used (by a new signup or an existing account's grant), or `expired` for cancelled, failed, expired, or unknown links. Reads the daemon, so a cancelled or used invite stops at once. */
   resolveShort(short: string, base: string): Promise<ShortInviteResolution>;
 }
@@ -374,7 +379,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       ...(note.by ? { by: note.by } : {}),
       ...(note.label ? { label: note.label } : {}),
       peel: false,
-      name: note.signIn.name,
+      ...(note.signIn.name ? { name: note.signIn.name } : {}),
       app: note.signIn.app,
       ...(note.note ? { note: note.note } : {}),
       ...(note.firstUsedAt ? { firstUsedAt: note.firstUsedAt } : {}),
@@ -426,7 +431,9 @@ export function createInvites(deps: InvitesDeps): Invites {
       }
       if (noPeel) {
         const name = typeof o.name === "string" ? o.name.trim() : "";
-        if (!name || name.length > 80 || /[\r\n]/.test(name)) throw new InviteError("bad_request", "a no-Peel invite names the person it signs in: name, one line of at most 80 characters");
+        if (o.name !== undefined && (typeof o.name !== "string" || name.length > 80 || /[\r\n]/.test(name))) {
+          throw new InviteError("bad_request", "name is one line of at most 80 characters");
+        }
         const text = typeof o.note === "string" ? o.note.trim() : "";
         if (o.note !== undefined && (typeof o.note !== "string" || text.length > NOTE_MAX)) throw new InviteError("bad_request", `note is a text of at most ${NOTE_MAX} characters`);
         const code = `${GRANT_LINK_PREFIX}${randomBytes(9).toString("hex")}`;
@@ -436,7 +443,7 @@ export function createInvites(deps: InvitesDeps): Invites {
           ...(o.by ? { by: o.by } : {}),
           ...(o.label ? { label: o.label } : {}),
           short: randomBytes(8).toString("base64url"),
-          signIn: { app: opens, name },
+          signIn: { app: opens, ...(name ? { name } : {}) },
           ...(text ? { note: text } : {}),
           createdAt: new Date().toISOString(),
         };
@@ -508,13 +515,14 @@ export function createInvites(deps: InvitesDeps): Invites {
       if (!code) return { status: "expired" };
       const signIn = noted[code]?.signIn;
       if (signIn) {
-        // A no-Peel invite: redirect to the app with a fresh invite token and its short code, until revoked, while its app is online.
+        // A no-Peel invite: redirect to the app with its short code, until revoked, while its app is online.
+        // No token: the code is the person's key, and their sign-in gives the invite's work (`ofPerson`).
         const note = noted[code]!;
         if (note.revokedAt) return { status: "expired" };
         if (!(await deps.publicApps()).includes(signIn.app)) return { status: "expired" };
         const types = noteTypes(note);
-        const url = invitedAppUrl(base, code, { app: signIn.app, type: types?.length === 1 ? types[0] : undefined, types });
-        return { status: "signIn", link: `${url}&${INVITE_CODE_PARAM}=${short}` };
+        const input = types?.length === 1 ? `&input=${encodeURIComponent(new URLSearchParams({ type: types[0]! }).toString())}` : "";
+        return { status: "signIn", link: `${publicAppLinks(base, signIn.app).link}${input}&${INVITE_CODE_PARAM}=${short}` };
       }
       const { invites } = await this.list({ base });
       const inv = invites.find((i) => i.code === code);
@@ -560,12 +568,21 @@ export function createInvites(deps: InvitesDeps): Invites {
           firstUsedAt: note.firstUsedAt ?? new Date().toISOString(),
         });
       }
-      await deps.setName?.(person, note.signIn.name).catch(() => undefined);
+      if (note.signIn.name) await deps.setName?.(person, note.signIn.name).catch(() => undefined);
       return { ok: true, person };
     },
 
     async holdsKey(person, key) {
       return Object.values(await notes.all()).some((n) => n.signIn?.actor === person && !n.revokedAt && !!n.signIn.keys?.includes(key));
+    },
+
+    async ofPerson(person) {
+      const noted = await notes.all();
+      const code = Object.keys(noted).find((k) => noted[k]?.signIn?.actor === person && !noted[k]?.revokedAt);
+      const note = code ? noted[code] : undefined;
+      if (!code || !note?.signIn) return undefined;
+      const types = noteTypes(note);
+      return { code, app: note.signIn.app, ...(types ? { types } : {}) };
     },
   };
 }
