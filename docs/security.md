@@ -688,7 +688,13 @@ instead of baked into env at deploy time.
   answer strut's own admin pages (a package's Workers app,
   src/apps/workers-app.ts). Never the earnings door, which pays out of the
   wallet, and never to the package's own steps: the fence takes
-  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. And an
+  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. The one money
+  door a package's step may hold is `pay` (src/payments/package-pay.ts,
+  docs/payments.md "The pay door"): only when its `strut.yaml` says
+  `requires.pay: true`, which the install card shows as **Pays people:
+  yes**, handed to the fence by the registry and never on the shared bag;
+  it records what a person is owed as the package's own rows and sends
+  nothing. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,

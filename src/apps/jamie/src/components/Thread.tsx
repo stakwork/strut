@@ -25,16 +25,17 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { conversationDeliverables, conversationLive, foldConversationConcepts } from "../lib/trace";
-import type { ConversationTurn, RunConcept, TurnDetails, WakeMark } from "../lib/types";
-import { useClock, useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import type { ConversationTurn, RunConcept, WakeMark } from "../lib/types";
+import { useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import type { SelectedConcept } from "./ConceptReader";
 import { ConceptStrip } from "./ConceptStrip";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
+import { DetailsLine } from "./DetailsLine";
 import { ThreadCards } from "./PullRequestCard";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
@@ -605,6 +606,7 @@ function Turn({
           {...(conceptsByJob?.get(j.runId) ? { concepts: conceptsByJob.get(j.runId) } : {})}
           onSelectConcept={onSelectConcept}
           onOpenConcepts={onOpenConcepts}
+          showDetails={!!details}
         />
       ))}
       {/* A card a newer one replaced while it waited is gone: the newer one says it all. */}
@@ -618,47 +620,6 @@ function Turn({
         <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} {...(!working && turn.text && !silent ? { text: turn.text } : {})} />
       )}
     </div>
-  );
-}
-
-/** A turn's details, one muted line: time · model · effort · duration ·
- *  tokens · cost · tool calls (by tool on hover), given `text` a copy of the
- *  whole reply, and on the right, given `cacheExpiresAt`, what is left of the
- *  conversation's prompt cache. */
-function DetailsLine({ details, text, cacheExpiresAt }: { details: TurnDetails; text?: string; cacheExpiresAt?: string }) {
-  const { timeZone } = useHost();
-  const tools = toolCalls(details.tools);
-  return (
-    <div className="flex items-baseline gap-2 px-1 text-[11px] tabular-nums text-muted-foreground">
-      <p className="min-w-0" data-testid="turn-details" title={details.startedAt}>
-        {detailParts(details, timeZone).join(" · ")}
-        {tools && (
-          <>
-            {" · "}
-            <span title={tools.byTool} className="cursor-help underline decoration-dotted underline-offset-2">
-              {tools.label}
-            </span>
-          </>
-        )}
-      </p>
-      {text && <CopyButton text={text} label="Copy reply" className="-my-1 size-5 self-center [&_svg]:size-3" />}
-      {cacheExpiresAt && <CacheCountdown expiresAt={cacheExpiresAt} />}
-    </div>
-  );
-}
-
-/** What is left of the conversation's prompt cache, counting down to
- *  "Cache expired", from when its effort may be chosen again. */
-function CacheCountdown({ expiresAt }: { expiresAt: string }) {
-  const now = useClock(expiresAt);
-  return (
-    <span
-      className="ml-auto shrink-0 opacity-70"
-      data-testid="cache-countdown"
-      title={`The prompt cache runs out at ${new Date(expiresAt).toLocaleTimeString()}; after that the effort can be changed.`}
-    >
-      {cacheCountdown(expiresAt, now)}
-    </span>
   );
 }
 

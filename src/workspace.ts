@@ -272,6 +272,9 @@ export interface Upstream {
    *  token for a repository's host themselves (`secrets.git`,
    *  src/packages/fence.ts). */
   git?: true;
+  /** The manifest's `requires.pay`: the package's steps record what people
+   *  earn here (`ctx.services.pay`, src/payments/package-pay.ts). */
+  pay?: true;
   /** The manifest's `provides` (src/packages/format.ts): `secrets`, the
    *  ones the package's steps manage — their fence's second list
    *  (src/packages/fence.ts); `git`, the hosts a token it holds serves

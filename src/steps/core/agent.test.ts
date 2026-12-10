@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, realpathSync, existsSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { z } from "zod";
 import { coreRegistry } from "../registry.js";
 import { CancelledError, RunController, isCancelledError } from "../../run-control.js";
 import { runWorkflow } from "../../runner.js";
+import { startLocal } from "../../shell.js";
 import { MemoryRunStore } from "../../store.js";
 import { withAccessedNodes, withMessages, withMedia, withUsage, usageOf, messagesOf, accessedNodesOf, mediaOf, defineStep, flow, step, type StepContext, type StepRegistry } from "../../core.js";
 import agent, {
@@ -37,6 +39,7 @@ import agent, {
   streamError,
   AgentStreamError,
   buildPreamble,
+  fulltextSearch,
 } from "./agent.js";
 
 // These tests are OFFLINE: they exercise registration, the input schema, and the
@@ -611,6 +614,39 @@ describe("buildPreamble (the working dir, stated in the prompt)", () => {
 
   it("says nothing about a dir that does not exist", () => {
     assert.equal(buildPreamble(join(tmpdir(), "strut-preamble-missing-xyz")), "");
+  });
+});
+
+describe("fulltextSearch (the fulltext_search tool)", { skip: spawnSync("rg", ["--version"]).status !== 0 && "ripgrep is not installed" }, () => {
+  let cwd: string;
+  beforeEach(() => {
+    cwd = mkdtempSync(join(tmpdir(), "strut-fulltext-"));
+  });
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it("names every file when one long line matches (the line itself is never read)", async () => {
+    writeFileSync(join(cwd, "a.md"), `intro\n${"withdraw ".repeat(4000)}\n`);
+    for (let i = 0; i < 40; i++) writeFileSync(join(cwd, `f${i}.ts`), `x\nconst withdraw = ${i};\n`);
+    const out = await fulltextSearch("withdraw", cwd, startLocal);
+    assert.equal(out.split("\n").length, 41, out);
+    assert.match(out, /^1\t\.\/a\.md \(lines: 2\)$/m, "a line with many matches counts once");
+    assert.match(out, /^1\t\.\/f7\.ts \(lines: 2\)$/m);
+    assert.doesNotMatch(out, /more matches/);
+  });
+
+  it("says when it shows fewer matches than there are", async () => {
+    writeFileSync(join(cwd, "big.txt"), "withdraw\n".repeat(20_000)); // past rg's read cap
+    assert.match(await fulltextSearch("withdraw", cwd, startLocal), /more matches than shown/);
+    rmSync(join(cwd, "big.txt"));
+    for (let i = 0; i < 400; i++) writeFileSync(join(cwd, `${"long-file-name-".repeat(4)}${i}.ts`), "withdraw\n"); // past the answer's cap
+    assert.match(await fulltextSearch("withdraw", cwd, startLocal), /more matches than shown/);
+  });
+
+  it("reads a query as a pattern, never a flag", async () => {
+    writeFileSync(join(cwd, "a.txt"), "--pre=sh\n");
+    assert.equal(await fulltextSearch("--pre=sh", cwd, startLocal), "1\t./a.txt (lines: 1)");
   });
 });
 
