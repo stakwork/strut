@@ -28,7 +28,7 @@ import { MemoryRunStore } from "../store.js";
 import { fileArtifactsCapability, shellCapability } from "../capabilities.js";
 import { buildClaimsAuthoring, type ClaimActor, type ClaimsAuthoring } from "../claims-authoring.js";
 import { DEFAULT_VERIFY_CONCURRENCY, verifyConcurrency, type Verifier } from "../verify.js";
-import { BUDGETED_MAX, DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES, retainTrialArtifacts, trialArtifactsMaxBytes, type TrialsCapability } from "../trials.js";
+import { BUDGETED_MAX, CASES_MAX, DEFAULT_TRIAL_ARTIFACTS_MAX_BYTES, retainTrialArtifacts, trialArtifactsMaxBytes, type TrialsCapability } from "../trials.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { PAGE_CALL } from "./scope.js";
 import type { WorkCapability } from "../work.js";
@@ -530,6 +530,12 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     await waitTrials("EvalRoot");
     assert.equal((await strut.store.listRuns("trial-wf")).length, runsBefore, "no sample started on a spent budget");
     assert.match((await trials.checks("EvalRoot"))!.problem ?? "", /job_budget_spent: job "exp-small"/);
+
+    // A call with no budget runs a claim's first 20 cases, however many a budgeted job gave it.
+    ok((await knowledgeCases.run({ claim: c.id, cases: twentyFiveCases }, budgetJobCtx)) as { ok: true });
+    const unbudgeted = ok(await trials.trial({ claim: c.id, n: 1 }));
+    assert.equal(unbudgeted.batch.total, CASES_MAX, "the claim's first CASES_MAX cases");
+    await waitTrials("EvalRoot");
   });
 
   it("(c) retains trial job deliverables in artifacts/<runId>/ after close, releases holds, and regrades edited checks with zero solver re-runs", async () => {

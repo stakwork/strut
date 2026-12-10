@@ -275,7 +275,7 @@ export interface KnowledgeCompare {
   /** One Concept, or a tree (its root and every Concept under it, on main); neither: every Concept that carries claims. */
   concept?: string;
   tree?: string;
-  /** Version scope used (`"tree"` default when `tree` is set, else `"node"`). */
+  /** Version scope used: `"node"` (each Concept's own version) unless `"tree"` was asked. */
   scope: ConceptVersionScope;
   claims: CompareClaim[];
   totals: {
@@ -303,7 +303,8 @@ export interface KnowledgeCapability {
    *  (`cycleOf`), at most `limit`, only one tree's when `tree` is given. */
   cycles(opts?: { limit?: number; tree?: string }): Promise<DreamCycle[]>;
   /** Main against Concept branch `branch` over the same claims: one Concept
-   *  (`concept`), a tree (`tree`, its root's name — defaults to `scope: "tree"`),
+   *  (`concept`), a tree (`tree`, its root's name; each Concept's own version
+   *  unless `scope: "tree"`, the whole subtree's, which trials record),
    *  or every Concept that carries claims. Each claim's status on both sides,
    *  current-version counts with Clopper–Pearson lower bound, Fisher exact `p`,
    *  per-`TestCase` fractional `pass_rate`, and suite reward rollup. */

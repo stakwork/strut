@@ -970,6 +970,69 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
     assert.equal(await claims.reader.subjectRefId({ kind: "concept", name: "Legacy" }), null, "Legacy removed on main");
   });
 
+  const ok = <T extends { ok: true }>(r: T | { error: string }): T => {
+    assert.ok(!("error" in r), "error" in r ? r.error : "");
+    return r as T;
+  };
+
+  it("(f) a multi-Concept test can be used, run again and undone; a change that leaves a Concept under nothing is refused; a trial's root is its claim's tree", async () => {
+    const firm = await mkConcept("Firm", "Firm root.");
+    const playbook = await mkConcept("Playbook", "PLAYBOOK", firm);
+    await mkConcept("Clause", "CLAUSE", playbook);
+    await mkConcept("Legacy", "LEGACY", firm, "Old guide");
+    await mkConcept("Elsewhere", "ELSEWHERE");
+    await ws.publishWorkflow(
+      "tree-solver-f",
+      "v1",
+      ["name: tree-solver-f", "steps:", "  - id: sub", "    type: test/read-subtree", '    config: { root: "Firm" }', "  - id: out", "    type: pack", '    config: { text: "{{ sub.text }}" }'].join("\n"),
+      "tree solver",
+      undefined,
+      "person",
+      { source: "api" },
+    );
+    const adminPageCtx = stepCtx({ workflow: PAGE_CALL, path: PAGE_CALL, app: { name: "strut/knowledge", version: "v1", firstParty: true, admin: true }, actor: "ada" });
+    const claim = (await knowledgeAddCheck.run(
+      { concept: "Firm", text: "The tree keeps its legacy guide", checks: [{ type: "test/item2-plain-check", config: { needle: "LEGACY", text: "{{ input.output.text }}" } }] },
+      adminPageCtx,
+    )) as { ok: true; id: string };
+    ok(await trials.setCases({ claim: claim.id, cases: [{ workflow: "tree-solver-f", input: { task: "f" } }] }));
+
+    // Under nothing: a parent removed while a Concept under it stays, or a new one put under it.
+    const keepsChild = await trials.test({ root: "Firm", changes: [{ concept: "Playbook", docs: null }], n: 1 });
+    assert.ok("error" in keepsChild && /removing "Playbook" would leave "Clause" under nothing/.test(keepsChild.error), JSON.stringify(keepsChild));
+    const underRemoved = await trials.test({ root: "Firm", changes: [{ concept: "Legacy", docs: null }, { concept: "Briefs", docs: "B", parent: "Legacy" }], n: 1 });
+    assert.ok("error" in underRemoved && /"Briefs" is put under "Legacy", which the same change removes/.test(underRemoved.error), JSON.stringify(underRemoved));
+
+    // A trial's root is its claim's Concept or one above it, never an unrelated tree.
+    const elsewhere = await trials.trial({ claim: claim.id, n: 1, root: "Elsewhere" });
+    assert.ok("error" in elsewhere && /is not "Firm" or a Concept above it/.test(elsewhere.error), JSON.stringify(elsewhere));
+
+    // Remove Legacy and describe Playbook; test it, use it.
+    const t = ok(await trials.test({ root: "Firm", changes: [{ concept: "Legacy", docs: null }, { concept: "Playbook", docs: "PLAYBOOK_V2", description: "Now described" }], n: 1 }));
+    await settled("Firm");
+    ok(await trials.use({ test: t.test, by: "ada" }));
+    assert.equal(await claims.reader.subjectRefId({ kind: "concept", name: "Legacy" }), null);
+
+    // Run again: the side it was tried against now puts Legacy back under Firm on its branch,
+    // so its samples land on that side's tree, as the first run's did.
+    const again = ok(await trials.test({ test: t.test, n: 1 }));
+    assert.equal(again.batch.total, 2);
+    const view = (await settled("Firm")).tests.find((x) => x.id === t.test)!;
+    assert.equal(view.page.samples[claim.id]!.length + view.change.samples[claim.id]!.length, 4, "each side holds both runs' samples");
+
+    // Use it again: undone, Legacy back under Firm and Playbook's description cleared.
+    ok(await trials.use({ test: t.test, by: "ada" }));
+    const d = backend.dialect;
+    const under = await backend.query(
+      `MATCH ${d.node("p", "Concept", { namespace: "$ns", name: "$parent" })}-[r:PARENT_OF]->${d.node("c", "Concept", { namespace: "$ns", name: "$child" })} WHERE ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.docs AS docs, c.description AS description`,
+      { ns: backend.namespace, parent: "Firm", child: "Legacy" },
+    );
+    assert.deepEqual([under[0]?.["docs"], under[0]?.["description"]], ["LEGACY", "Old guide"]);
+    const pb = (await backend.query(`MATCH ${d.node("c", "Concept", { namespace: "$ns", name: "$name" })} WHERE ${d.live("c")} RETURN c.docs AS docs, c.description AS description`, { ns: backend.namespace, name: "Playbook" }))[0];
+    assert.equal(pb?.["docs"], "PLAYBOOK");
+    assert.ok(!pb?.["description"], "the description the test added is cleared");
+  });
+
   it("(e) statistical compare & fractional pass_rate rollup across multi-Claim TestCases (including sealed Claims)", async () => {
     const firm = await mkConcept("Firm", "BASE_RULES");
     await mkConcept("Checklist", "CHECKLIST_V1", firm, "Checklist");

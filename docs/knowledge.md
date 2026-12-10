@@ -610,14 +610,25 @@ index. A change in this area updates this file, not AGENTS.md.
   from `GET /graph/get`). `RunTrial.root` ensures `verifyWork` always observes the
   target Concept root at its active `(version, treeVersion)` even on a routing miss;
   custom Concept readers emitting `withAccessedNodes` are observed identically.
-  `ClaimsReader` and `knowledge/compare` support `scope?: "node" | "tree"` (`"tree"`
-  default for `knowledge/compare { tree }` and multi-Concept `knowledge/test`).
+  `ClaimsReader` and `knowledge/compare` support `scope?: "node" | "tree"`
+  (`"node"`, each Concept's own version, by default, `knowledge/compare { tree }`
+  included; `"tree"` when asked, and what multi-Concept `knowledge/test` and
+  its trials record).
   `knowledge/test` accepts `root?`, `changes: [{ concept, docs: string | null, description?, parent? }]`,
   and `from?: string` (chaining off an earlier test's changed side) while keeping
   single-Concept `{ concept, docs }` and legacy `TestRecord` JSON backward-compatible;
   `knowledge/use` changes the graph's Concepts in one transaction (all or none) and
   turns each git-sourced Concept into a proposal into its checkout, refusing before any
-  write if one lacks a writable checkout. `TestCase` gains optional `case_params`
+  write if one lacks a writable checkout. A test records each Concept it
+  touches whole — its description even when empty, and the Concept it is under —
+  so `use` on a used test undoes it (a removal goes back under its parent, an
+  added description is removed) and running it again rebuilds the side it
+  recorded, refused when the branch does not read as that side's tree version.
+  A change that leaves a Concept under nothing is refused before anything is
+  written (`orphaned`): one removed while a Concept under it stays, or one put
+  under a Concept the same change removes. A trial's `root` is its claim's
+  Concept or one above it, and a call with no budget runs a claim's first
+  `CASES_MAX` cases, however many a budgeted job gave it. `TestCase` gains optional `case_params`
   (Strut-only, zero Jarvis impact), forwarded into `deps.run` respecting `grantWidenedBy`.
   STATISTICAL COMPARE & FRACTIONAL `pass_rate` ROLLUP (Contract §3, `plans/claim-trials.md` §2):
   `ClaimListing` and `CompareSide` carry `count: { passed, judged, low }` (one-sided 95%

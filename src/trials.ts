@@ -674,12 +674,80 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
   };
 
+  /** The live Concepts directly under `ref` in `ns`, by name. */
+  const childNamesOf = async (ns: string, ref: string): Promise<string[]> => {
+    const d = graph.dialect;
+    const rows = await graph.query(
+      `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
+       WHERE ${d.edgeLive("r")} AND ${d.live("c")}
+       RETURN c.name AS name`,
+      { ref, ns },
+    );
+    return rows.map((r) => str(r["name"])).filter(Boolean).sort();
+  };
+
+  /** The Concept `ref` is under in `ns` (the first by name, as `rootAncestorOf` walks); undefined at a root. */
+  const parentNameOf = async (ns: string, ref: string): Promise<string | undefined> => {
+    const d = graph.dialect;
+    const rows = await graph.query(
+      `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { ref_id: "$ref" })}
+       WHERE ${d.edgeLive("r")} AND ${d.live("p")}
+       RETURN p.name AS name`,
+      { ns, ref },
+    );
+    return rows.map((r) => str(r["name"])).filter(Boolean).sort()[0];
+  };
+
+  /** Every Concept above `name` on main, along live `PARENT_OF` edges. */
+  const ancestorsOf = async (name: string): Promise<Set<string>> => {
+    const d = graph.dialect;
+    const out = new Set<string>();
+    const start = await conceptIn(graph.namespace, name);
+    let level = start ? [start.ref_id] : [];
+    const seen = new Set(level);
+    while (level.length) {
+      const rows = await graph.query(
+        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
+         WHERE c.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("p")}
+         RETURN p.ref_id AS ref, p.name AS name`,
+        { refs: level, ns: graph.namespace },
+      );
+      const next: string[] = [];
+      for (const r of rows) {
+        const ref = str(r["ref"]);
+        if (!ref || seen.has(ref)) continue;
+        seen.add(ref);
+        out.add(str(r["name"]));
+        next.push(ref);
+      }
+      level = next;
+    }
+    return out;
+  };
+
+  /** What a change set would leave broken in `ns`'s tree, or null: a
+   *  Concept put under one the same change removes, or one removed while a
+   *  Concept under it stays (it would be under nothing). */
+  const orphaned = async (ns: string, changesMap: ReadonlyMap<string, SideSnapshot>): Promise<string | null> => {
+    for (const [name, snap] of changesMap) {
+      if (snap?.parent && changesMap.get(snap.parent) === null) return `"${name}" is put under "${snap.parent}", which the same change removes`;
+      if (snap !== null) continue;
+      const here = await conceptIn(ns, name);
+      if (!here) continue;
+      const kept = (await childNamesOf(ns, here.ref_id)).filter((c) => changesMap.get(c) !== null);
+      if (kept.length) return `removing "${name}" would leave ${kept.map((c) => `"${c}"`).join(", ")} under nothing: remove ${kept.length === 1 ? "it" : "them"} too`;
+    }
+    return null;
+  };
+
   /** Apply a multi-Concept snapshot map onto a namespace (`branch-*` or
    *  main): read first, then every write — edits, additions, their
    *  `PARENT_OF` links, removals (a delete through the node writer) — in ONE
    *  transaction, so the tree takes all of it or none. */
   const applyChangesToNs = async (ns: string, changesMap: ReadonlyMap<string, SideSnapshot>) => {
     const isMain = ns === graph.namespace;
+    const broken = await orphaned(ns, changesMap);
+    if (broken) throw new Error(broken);
     const found = new Map<string, string | null>();
     for (const name of changesMap.keys()) found.set(name, (await conceptIn(ns, name))?.ref_id ?? null);
     const parents = new Map<string, string>();
@@ -698,12 +766,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const existing = found.get(name);
         if (existing) {
           const set: Record<string, unknown> = { docs: snap.docs };
-          if (snap.description !== undefined) set["description"] = snap.description;
-          await graph.nodes.update(existing, { set }, { tx });
+          // An empty description is the Concept with none: removed, since the
+          // writer keeps what is there when it is set to "".
+          if (snap.description) set["description"] = snap.description;
+          await graph.nodes.update(existing, { set, ...(snap.description === "" ? { remove: ["description"] } : {}) }, { tx });
           refs.set(name, existing);
         } else {
           const data: Record<string, unknown> = { name, docs: snap.docs };
-          if (snap.description !== undefined) data["description"] = snap.description;
+          if (snap.description) data["description"] = snap.description;
           const [written] = await graph.nodes.writeMany([{ type: CONCEPT, data }], "upsert", { ...(isMain ? {} : { namespace: ns }), tx });
           refs.set(name, written!.ref_id);
           if (snap.parent) toLink.push({ childRef: written!.ref_id, parentName: snap.parent });
@@ -802,6 +872,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   const nOf = async (n: number, budgetJob?: string): Promise<number | null> =>
     Number.isInteger(n) && n >= 1 && (n <= TRIAL_N_MAX || (n <= BUDGETED_MAX && (await budgeted(budgetJob)))) ? n : null;
+
+  /** The cases of a claim one call runs: its first `CASES_MAX`, or
+   *  `BUDGETED_MAX` on a job with budget left. A claim a budgeted job gave
+   *  more cases keeps them, and a call with no budget runs the first 20. */
+  const casesRun = async (budgetJob?: string) => {
+    const cap = (await budgeted(budgetJob)) ? BUDGETED_MAX : CASES_MAX;
+    return async (claim: string) => (await casesOf(claim)).slice(0, cap);
+  };
 
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
@@ -1081,7 +1159,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (!each) return { error: `n is a whole number from 1 to ${TRIAL_N_MAX} (to ${BUDGETED_MAX} on a job with budget left): the samples of each case` };
       const concept = await conceptOf(claim);
       if (!concept) return { error: `claim "${claim}" is not about a Concept` };
-      const cases = await casesOf(claim);
+      // A trial's root is observed on every sample, so its claims judge the runs:
+      // only the claim's own Concept or one above it, never an unrelated tree.
+      if (root && root !== concept && !(await ancestorsOf(concept)).has(root)) {
+        return { error: `root "${root}" is not "${concept}" or a Concept above it: a trial observes the tree its claim's Concept is in` };
+      }
+      const cases = await (await casesRun(budgetJob))(claim);
       if (!cases.length) return { error: "this check has no case yet: add a message that tests it" };
       const batch: Batch = { id: newId(), concept, claim, total: 0, done: 0, errors: [] };
       const samples: Sampled[] = [];
@@ -1145,7 +1228,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const list = await claimsOn(concept, { includeSealed: true });
         // Every case a check on the Concept is tested by, once, with every claim it tests.
         const cases = new Map<string, TestCase>();
-        for (const c of list) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+        const casesOfClaim = await casesRun(input.budgetJob);
+        for (const c of list) for (const t of await casesOfClaim(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
         if (!cases.size) return { error: "no check on this Concept has a case yet: add a message to one first" };
 
         const branch = branchOf(rec.id);
@@ -1200,7 +1284,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const treeNames = await treeNamesOf(root);
         const allClaims = (await Promise.all(treeNames.map((n) => claimsOn(n, { includeSealed: true })))).flat();
         const cases = new Map<string, TestCase>();
-        for (const c of allClaims) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+        const casesOfClaim = await casesRun(input.budgetJob);
+        for (const c of allClaims) for (const t of await casesOfClaim(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
         if (!cases.size) return { error: "no check on this Concept tree has a case yet: add a message to one first" };
 
         const createdBranches: string[] = [];
@@ -1218,6 +1303,16 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           await deps.branches.create({ name: changedBranch, from: "main", ...(input.by ? { by: input.by } : {}) });
           createdBranches.push(changedBranch);
           await applyChangesToNs(branchNamespace(changedBranch), new Map(Object.entries(changeSide.changes ?? {})));
+          // Each side's samples count toward the tree version it recorded: a
+          // branch that does not read as that tree would put them on another.
+          const treeOn = async (b: string) => {
+            const ref = await reader.pageOn(root, b);
+            return ref ? await readConceptTreeVersion(graph, ref) : null;
+          };
+          for (const [b, side] of [[changedBranch, changeSide], ...(baseBranch ? [[baseBranch, baseSide] as const] : [])] as const) {
+            const on = await treeOn(b);
+            if (side.treeVersion && on !== side.treeVersion) throw new Error(`the branch's tree reads as version ${on ?? "none"}, not the side's ${side.treeVersion}`);
+          }
         } catch (err) {
           await cleanup(createdBranches);
           return { error: `the change could not be set up to run: ${errorText(err)}` };
@@ -1282,7 +1377,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (name === root && ch.docs === null) return { error: `cannot remove the root Concept "${root}"` };
         const mainNode = await conceptIn(graph.namespace, name);
         if (!baseSnapshots.has(name)) {
-          baseSnapshots.set(name, mainNode ? { docs: mainNode.docs, ...(mainNode.description ? { description: mainNode.description } : {}) } : null);
+          // The whole Concept as it is, its description even when empty and the
+          // Concept it is under, so either side can be put back: a removal undone
+          // goes back under its parent, an added description is cleared.
+          const parent = mainNode ? await parentNameOf(graph.namespace, mainNode.ref_id) : undefined;
+          baseSnapshots.set(name, mainNode ? { docs: mainNode.docs, description: mainNode.description, ...(parent ? { parent } : {}) } : null);
         }
         const onBase = baseSnapshots.get(name) ?? null;
         if (ch.docs === null) {
@@ -1296,12 +1395,15 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           changedOverrides.set(name, { docs, ...(description !== undefined ? { description } : {}), ...(parent !== undefined ? { parent } : {}) });
         }
       }
+      const broken = await orphaned(graph.namespace, changedOverrides);
+      if (broken) return { error: broken };
 
       // Collect all claims & cases across the `root` subtree on main.
       const treeNames = await treeNamesOf(root);
       const allClaims = (await Promise.all(treeNames.map((n) => claimsOn(n, { includeSealed: true })))).flat();
       const cases = new Map<string, TestCase>();
-      for (const c of allClaims) for (const t of await casesOf(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+      const casesOfClaim = await casesRun(input.budgetJob);
+      for (const c of allClaims) for (const t of await casesOfClaim(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
       if (!cases.size) return { error: "no check on this Concept tree has a case yet: add a message to one first" };
 
       const candId = newId();
@@ -1514,6 +1616,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
 
       if (!effective.size) return { ok: true, landed: true };
+      const broken = await orphaned(graph.namespace, effective);
+      if (broken) return { error: `${broken} (nothing was changed)` };
 
       // 2. Propose all git-sourced Concepts first; refuse before ordinary writes if any skip.
       let proposed: ProposedCheckout[] = [];
@@ -1521,10 +1625,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const r = await deps.sources!.propose(
           gitPages.map(({ source, snap, currentPage }) => {
             if (snap === null) return { source };
+            // An empty description is the page with none: its attribute dropped.
+            const { description: _had, ...otherAttributes } = currentPage!.page.attributes ?? {};
             const nextPage = {
               ...currentPage!.page,
               docs: snap.docs,
-              ...(snap.description !== undefined ? { description: snap.description, attributes: { ...currentPage!.page.attributes, description: snap.description } } : {}),
+              ...(snap.description ? { description: snap.description, attributes: { ...currentPage!.page.attributes, description: snap.description } } : {}),
+              ...(snap.description === "" ? { description: "", attributes: otherAttributes } : {}),
             };
             return { source, text: renderConceptPage(nextPage) };
           }),
