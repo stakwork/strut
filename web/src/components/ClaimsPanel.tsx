@@ -390,7 +390,7 @@ export function ClaimsPanel(props: {
               </div>
             </div>
           ) : (
-            <div class="claim-text">{c.text}</div>
+            <div class="claim-text"><b class="mono">Claim</b> {c.text}</div>
           )}
 
           {c.latest && (
