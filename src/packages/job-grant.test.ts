@@ -189,7 +189,7 @@ describe("the job seed grants what installed packages name", () => {
     assert.equal((await jobOf(ws)).text, before.text, "the grant goes with the package: the text before it, active again");
   });
 
-  it("an uninstall that keeps a fork grants nothing: what stays is this box's own", async () => {
+  it("an uninstall takes an edited step with it and grants nothing", async () => {
     const before = await jobOf(ws);
     await install(strut, await writeTree(POD("acme/pods", "job:\n  tools: [claim, workspace]\n")));
     // An edited step stays granted while its package is here (another
@@ -199,7 +199,7 @@ describe("the job seed grants what installed packages name", () => {
     assert.deepEqual((await jobOf(ws)).tools.slice(before.tools.length), ["acme/pods/claim", "acme/pods/workspace", "zeta/vms/claim"]);
 
     await uninstall(strut, "acme/pods");
-    assert.ok(await ws.getStepMetadata("acme/pods/claim"), "the fork is kept");
+    assert.equal(await ws.getStepMetadata("acme/pods/claim"), null, "the fork goes too");
     assert.deepEqual((await jobOf(ws)).tools.slice(before.tools.length), ["zeta/vms/claim"]);
   });
 

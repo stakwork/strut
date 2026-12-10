@@ -483,19 +483,19 @@ describe("installing a package on a filesystem workspace", () => {
     assert.ok(await ws.getStepMetadata("acme/linear/create-issue"));
   });
 
-  it("uninstalls what is still the package's own, keeps the forks, and frees the prefix once nothing of it is left", async () => {
+  it("uninstalls everything under the package's prefix, forks and names made here included, and nothing outside it", async () => {
     await api.install(`file:${await writeTree({ ...PACKAGE, "workflows/other.yaml": WORKFLOW("acme/linear/other") })}`);
     await strut.run("acme/linear/sync", {});
     await ws.publishWorkflow("acme/linear/other", "v2", WORKFLOW("acme/linear/other").replace("Sync the issues", "forked"));
+    await ws.publishWorkflow("acme/linear-extra/mine", "v1", WORKFLOW("acme/linear-extra/mine"));
     const out = await api.uninstall("acme/linear");
     assert.equal(out.status, 200, JSON.stringify(out.body));
-    assert.deepEqual(out.body.removed.map((i) => i.name), ["acme/linear/sync", "acme/linear/_shared", "acme/linear/create-issue"]);
-    assert.deepEqual(out.body.kept, [{ kind: "workflow", name: "acme/linear/other", reason: "modified here (a fork)" }]);
+    assert.deepEqual(out.body.removed.map((i) => i.name).sort(), ["acme/linear/_shared", "acme/linear/create-issue", "acme/linear/other", "acme/linear/sync"]);
+    assert.deepEqual(out.body.kept, []);
     assert.equal(await ws.getStepMetadata("acme/linear/create-issue"), null);
+    assert.equal(await ws.getWorkflowMetadata("acme/linear/other"), null);
+    assert.ok(await ws.getWorkflowMetadata("acme/linear-extra/mine"), "a name outside the prefix stays");
     assert.equal((await strut.store.listRuns("acme/linear/sync")).length, 1, "the runs stay");
-    assert.deepEqual((await api.list()).map((p) => [p.package, p.items.map((i) => i.name)]), [["acme/linear", ["acme/linear/other"]]]);
-    assert.equal((await api.req("/workflows", json({ name: "acme/linear/mine", yaml: WORKFLOW("acme/linear/mine", "log") }))).status, 400, "the fork still holds the prefix");
-    await ws.deleteWorkflow("acme/linear/other");
     assert.equal((await api.uninstall("acme/linear")).status, 404);
     assert.equal((await api.req("/workflows", json({ name: "acme/linear/mine", yaml: WORKFLOW("acme/linear/mine", "log") }))).status, 201);
   });

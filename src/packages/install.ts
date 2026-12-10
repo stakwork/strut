@@ -1370,19 +1370,28 @@ export interface UninstallResult {
  * listed. `busy` names a workflow with a run in flight, which refuses the
  * whole uninstall; `forget` drops a deleted workflow's schedules. A package
  * the distro installed is removed only through the distro's `door`.
+ *
+ * `everything` (a person deleting the package): forks and helpers go too, and
+ * so does every name under the package's prefix the fold does not list (one
+ * made here, or one no version of which carries an upstream). Only
+ * `<pkg>/…` names are swept; edited Concepts are still kept.
  */
 export async function uninstallPackage(
   deps: PackageDeps,
   pkg: string,
-  opts: { busy?(workflow: string): boolean; forget?(workflow: string): Promise<void>; door?: PackageDoor } = {},
+  opts: { busy?(workflow: string): boolean; forget?(workflow: string): Promise<void>; door?: PackageDoor; everything?: boolean } = {},
 ): Promise<UninstallResult> {
-  const p = (await listInstalledPackages(deps)).find((x) => x.package === pkg);
-  if (!p) throw new Error(`package_not_installed: ${pkg} is not installed here`);
+  const found = (await listInstalledPackages(deps)).find((x) => x.package === pkg);
+  const own = opts.everything ? await namesUnder(deps.workspace, pkg) : [];
+  if (!found && !own.length) throw new Error(`package_not_installed: ${pkg} is not installed here`);
+  const p: InstalledPackage = found ?? { package: pkg, items: [] };
+  if (opts.everything) for (const i of own) if (!p.items.some((x) => x.kind === i.kind && x.name === i.name)) p.items.push(i);
   if (p.door === "distro" && opts.door !== "distro") throw new Error(`package_distro_owned: ${pkg} was installed here by the distro, which updates and removes it`);
   const forkedStep = p.items.some((i) => i.kind === "step" && !i.helper && i.modified);
   const result: UninstallResult = { package: pkg, removed: [], kept: [] };
   const go = p.items.filter((i) => {
     if (i.kind === "concept") return false;
+    if (opts.everything) return true;
     if (i.modified) result.kept.push({ kind: i.kind, name: i.name, reason: "modified here (a fork)" });
     else if (i.helper && forkedStep) result.kept.push({ kind: i.kind, name: i.name, reason: "a helper a forked step of the package may import" });
     else return true;
@@ -1414,6 +1423,17 @@ export async function uninstallPackage(
     for (const name of pages.map((i) => i.name).filter((n) => retired.has(n))) result.removed.push({ kind: "concept", name });
   }
   return result;
+}
+
+/** Every workflow, step and app named `<pkg>/…`, whoever wrote it. */
+async function namesUnder(ws: WorkspaceStore, pkg: string): Promise<InstalledItem[]> {
+  const under = (n: string) => packagePrefixOf(n) === pkg;
+  const [workflows, steps, apps] = await Promise.all([ws.listWorkflowMetadata(), ws.listStepMetadata(), ws.listApps()]);
+  return [
+    ...Object.keys(workflows).filter(under).map((name) => ({ kind: "workflow" as const, name })),
+    ...Object.keys(steps).filter(under).map((name) => ({ kind: "step" as const, name })),
+    ...apps.map((a) => a.name).filter(under).map((name) => ({ kind: "app" as const, name })),
+  ];
 }
 
 /** Why a page that would go stays: a page that is not going hangs under it. */
