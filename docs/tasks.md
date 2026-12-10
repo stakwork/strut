@@ -823,11 +823,13 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   pieces), `support/set-photo`, `support/send-due`. They send through the
   `sphinx` capability (src/payments/sphinx-dm.ts over the message token):
   on an admin first-party page's bag (`adminServices`), on an installed
-  package's own admin app's (`packageAdminServices`), and on a run the
-  box's Workers app launched (`sendsAsSupport` in `launchDetached`),
-  nowhere else; never on a package's own step (the fence). PAYOUT LINES:
-  the withdrawals' `paid` hook calls `payoutLine` with the Workers app's
-  database and the capability. THE WORKERS APP (src/apps/workers-app.ts)
+  package's own Workers app's (`packageAdminServices`, `workers: true`
+  alone), and on a run the box's Workers app launched (`sendsAsSupport` in
+  `launchDetached`), nowhere else; never on a package's own step unless
+  its package says `requires.sphinx: true` (the fence, below). PAYOUT
+  LINES: the withdrawals' `paid` hook calls `payoutLine` with the Workers
+  app's database and the capability, while that database holds Support's
+  tables as strut's steps write them (`strutSupportDb`; the welcome too). THE WORKERS APP (src/apps/workers-app.ts)
   is where Support lives: an installed package's `admin: true` app whose
   manifest says `workers: true`. On a box that ran strut's own
   `strut/workers` (until 2026-12), a boot deletes that app's record alone,
@@ -854,6 +856,36 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   `support_state` (`DROPPED_SUPPORT_TABLES`), and boot deletes
   `<dataDir>/support/`. Tested by src/apps/support.test.ts (a strut on a
   port, the stand-in daemon pushing to it).
+- **A package's own steps as Support** (2026-12-10, the second seam of
+  moving the task store out of strut; docs/security.md "A package's steps
+  sending as Support"). So that strut's `support/*` steps and its two
+  Support hooks can be deleted once the package runs, a package may be
+  Support itself. Three pieces, none naming a task or a worker: (1) its
+  `strut.yaml` says `requires.sphinx: true` (shown at install), and its
+  OWN steps then hold `ctx.services.sphinx` where strut's `support/*`
+  steps do — an admin's call from its own Workers app, a run that app
+  launched — when the call or run is for one of its own apps and the step
+  is not an agent's tool (src/packages/fence.ts `keepsSphinx`); (2) the
+  daemon's push, which always names `support/receive` on `strut/workers`,
+  runs the Workers app's package's OWN `support/receive` when it ships
+  one (the app door resolves a step package-first, as `runStep` does,
+  src/apps/tools.ts), else strut's; the push's bag holds no `sphinx`, as
+  before, so the package's step starts a run for its app
+  (`runs.launch`, which carries its app) to send; (3) `on: [{ event:
+  payout.paid, workflow }]` runs the package's workflow for each worker's
+  payout paid, with `{ event, key, worker, msat }`, as the workflow's
+  owner and for the box's Workers app when that is the package's, so it
+  holds `sphinx` and the app's database and writes its own line
+  (src/packages/on.ts, docs/packages.md). No event for the welcome: that
+  is the package's own business once it owns the workers. Strut's
+  `support/*`, `payoutLine` and `welcomeWorker` are unchanged for a Workers
+  app with Support's tables (`stakwork/workers` today) and skip one without
+  them. Tested by src/apps/support-package.test.ts (the test package
+  `__fixtures__/support-package/`, `acme/desk`; a strut on a port, the
+  stand-in daemon pushing to it): the push reaches its own
+  `support/receive` and its welcome run sends; an admin's call of its own
+  step sends and a member's is refused; a paid payout runs its
+  `payout-line` for its app, which sends.
 - **The loop end to end** (`worker-loop.test.ts`, in `npm test`). ONE test
   of the whole worker loop through the doors a deployment serves, with no
   browser and no provider key: `POST /apps` and `POST /workflows` publish the
@@ -957,7 +989,7 @@ WHO ANSWERS THE `human` STEP ("A package answers `human`" above): the contract o
 
 ### `src/steps/lib/support/`
 
-SUPPORT's tools (plans/people-and-hosts.md §5; "Support" above): `receive` (the Sphinx daemon's call, through the Workers app's `hosts:`), `send`, `send-due` (support-outbox's step), `delete`, `file`, `set-photo`, over the Workers app's own SQLite (`ctx.app`'s, `ctx.services.appDb`). `_shared.ts`: `dmOf` (a feed record, lenient on the time), `keepRecord` (inside the caller's transaction), `keepOwn` / `deliver` / `sendOwn` (kept before it goes, then the daemon's answer unless its record came first, by `seq`), `payoutLine` (the engine's hook), `welcomeWorker` (the welcome to a worker's address on their first time in Tasks, the engine's hook too), `tx` (never across an `await`).
+SUPPORT's tools (plans/people-and-hosts.md §5; "Support" above): `receive` (the Sphinx daemon's call, through the Workers app's `hosts:`), `send`, `send-due` (support-outbox's step), `delete`, `file`, `set-photo`, over the Workers app's own SQLite (`ctx.app`'s, `ctx.services.appDb`). `_shared.ts`: `dmOf` (a feed record, lenient on the time), `keepRecord` (inside the caller's transaction), `keepOwn` / `deliver` / `sendOwn` (kept before it goes, then the daemon's answer unless its record came first, by `seq`), `payoutLine` (the engine's hook), `welcomeWorker` (the welcome to a worker's address on their first time in Tasks, the engine's hook too), `tx` (never across an `await`). A package whose own steps are Support ships its own `support/receive` instead, which the daemon's push then reaches ("A package's own steps as Support" above).
 
 ### `src/steps/lib/task/`
 

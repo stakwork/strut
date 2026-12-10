@@ -43,6 +43,12 @@
  * ledger's worker pay, which a person withdraws through strut's own door.
  * Without it no step of the package holds `pay` (src/packages/fence.ts).
  *
+ * Its `requires.sphinx: true` says its own steps send as SUPPORT, the
+ * treasury daemon's Sphinx account (`ctx.services.sphinx`,
+ * src/payments/sphinx-dm.ts), where strut's `support/*` steps do: on an
+ * admin's call from the package's own Workers app, and on a run that app
+ * launched (src/packages/fence.ts). Without it they never hold it.
+ *
  * An entry may also name the FORGE'S STEPS for its host
  * (plans/package-seams.md §4): `repositories`, what the token reaches, and
  * `pull_request`, opening one — each the package's own step by its name
@@ -86,10 +92,10 @@
  * entry one op, one graph type and one of the package's OWN workflows, by
  * its name inside the package (`{ created: Workspace, workflow: setup }`).
  * An entry may name an EVENT instead (plans/synthesis.md §3): `job.ended`,
- * a job turn's end (`{ event: job.ended, workflow: link }`), the one event
- * strut sends. `readPackage` resolves them and refuses a workflow the
- * package does not carry; strut matches them at each graph write and job
- * turn's end it hears (./on.ts).
+ * a job turn's end (`{ event: job.ended, workflow: link }`), or
+ * `payout.paid`, a worker's payout paid and booked. `readPackage` resolves
+ * them and refuses a workflow the package does not carry; strut matches
+ * them at each graph write, job turn's end and payout it hears (./on.ts).
  *
  * Its `calls:` says what a group call on the box records onto (stadeum
  * plans/call-canvas.md §8): `kind`, the scribe's job kind, the name of a
@@ -249,8 +255,9 @@ const scheduleTrigger = z.unknown().transform((raw, ctx): TriggerDraft => {
 export const ON_OPS = ["created", "updated", "deleted"] as const;
 export type OnOp = (typeof ON_OPS)[number];
 
-/** The events an `on:` entry may name instead: a job turn's end. */
-export const ON_EVENTS = ["job.ended"] as const;
+/** The events an `on:` entry may name instead: a job turn's end, a
+ *  worker's payout paid (./on.ts). */
+export const ON_EVENTS = ["job.ended", "payout.paid"] as const;
 export type OnEvent = (typeof ON_EVENTS)[number];
 
 const graphTypeName = z.string().regex(GRAPH_TYPE_NAME, "a graph type is a letter then letters, digits or _ (Workspace)");
@@ -271,7 +278,7 @@ const onEntry = z
       ctx.addIssue({ code: "custom", message: `an entry names one op — created, updated or deleted — and its type, or one event (${ON_EVENTS.join(", ")})${named.length ? `, not ${named.join(" and ")}` : ""}` });
     }
     if (e.event !== undefined && !(ON_EVENTS as readonly string[]).includes(e.event)) {
-      ctx.addIssue({ code: "custom", path: ["event"], message: `${JSON.stringify(e.event)} is not an event strut sends — the one is ${ON_EVENTS.join(", ")}` });
+      ctx.addIssue({ code: "custom", path: ["event"], message: `${JSON.stringify(e.event)} is not an event strut sends — they are ${ON_EVENTS.join(", ")}` });
     }
   });
 
@@ -307,6 +314,10 @@ const manifestSchema = z
         // src/payments/package-pay.ts), which they withdraw from this
         // server's wallet. Shown at install; without it no step holds `pay`.
         pay: z.literal(true, { message: "requires.pay is true or left out" }).optional(),
+        // Its steps send as Support (`ctx.services.sphinx`) on its own
+        // Workers app's calls and runs (src/packages/fence.ts). Shown at
+        // install; without it a step never holds it.
+        sphinx: z.literal(true, { message: "requires.sphinx is true or left out" }).optional(),
       })
       .strict()
       .optional(),
@@ -386,7 +397,7 @@ const manifestSchema = z
     // The package's own workflows strut runs when a node of a type is
     // created, updated or deleted (plans/package-seams.md §2, ./on.ts): one
     // op, one type, one workflow an entry; or an event, a job turn's end
-    // (`event: job.ended`). Strict like the rest: an older strut refuses the
+    // (`event: job.ended`) or a payout paid (`event: payout.paid`). Strict like the rest: an older strut refuses the
     // package instead of installing it without them.
     on: z.array(onEntry).optional(),
     // What a group call on the box records onto (stadeum

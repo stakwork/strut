@@ -2519,6 +2519,8 @@ export interface PackageRequires {
   git?: true;
   /** Its steps record what people earn here (`ctx.services.pay`). */
   pay?: true;
+  /** Its steps send messages as Support. */
+  sphinx?: true;
   binaries?: string[];
   runtimes?: Array<{ name: string; image?: string; binaries?: string[] }>;
   packages?: Array<{ package: string; digest: string; source: string }>;

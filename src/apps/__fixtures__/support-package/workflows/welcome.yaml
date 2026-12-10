@@ -1,0 +1,7 @@
+name: acme/desk/welcome
+steps:
+  - id: send
+    type: acme/desk/send
+    config:
+      to: "{{ input.pubkey }}"
+      text: "Welcome to the desk"
