@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkRunStatus, logOf, MAX_LOGS, prState, readPullRequest, type PrStatusApi, type PullDetail } from "./pr-status.js";
+import { checkRunStatus, githubPrOf, logOf, MAX_LOGS, prState, readPullRequest, type PrStatusApi, type PullDetail } from "./pr-status.js";
 import { formatPRContent } from "./fetch-pr.js";
 import mergeStep, { mergePullRequest, type MergeApi, type MergeMethod } from "./merge-pr.js";
 import { RUN_STEP_FLOW } from "../../../run-step.js";
@@ -217,6 +217,13 @@ describe("github/merge-pr", () => {
     const { api, merges } = fake();
     await assert.rejects(mergePullRequest(api, { owner: "a", repo: "b", number: 5, sha: "old" }), /^Error: pr_head_moved: a\/b#5 has new commits/);
     assert.deepEqual(merges, []);
+  });
+
+  it("names the pull request by its page (what the git/* seam passes), or by repo and number", () => {
+    assert.deepEqual(githubPrOf({ url: "https://github.com/a/b/pull/5/files" }, "github/merge-pr"), { owner: "a", repo: "b", number: 5 });
+    assert.deepEqual(githubPrOf({ repo: "https://github.com/a/b", number: 5 }, "github/merge-pr"), { owner: "a", repo: "b", number: 5 });
+    assert.throws(() => githubPrOf({ url: "https://gitlab.com/a/b/-/merge_requests/5" }, "github/merge-pr"), /^Error: github\/merge-pr: url must be a pull request on github\.com/);
+    assert.throws(() => githubPrOf({ repo: "a/b" }, "github/pr-status"), /^Error: github\/pr-status: name the pull request/);
   });
 
   it("only a person merges: strut's own page, or an accepted proposal — never an agent's tool or a model-written page", async () => {

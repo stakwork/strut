@@ -57,6 +57,7 @@ import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrie
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { runConcepts, type RunConcept } from "./run-concepts.js";
 import { objectOf, turnDetails, type TurnDetails } from "./run-details.js";
+import { pullRequestAt } from "./git-hosts.js";
 import { localRuns, type RunStore } from "./store.js";
 import { replyOf } from "./wake.js";
 
@@ -288,7 +289,8 @@ export interface ConversationJob {
 }
 
 /** A pull request a job delivered (an artifact of kind `pull_request`), as
- *  the job reported it; its live state is the PR card's (`github/pr-status`). */
+ *  the job reported it; its live state is the PR card's
+ *  (`git/pull-request-status`). */
 export interface ConversationPr {
   url: string;
   title?: string;
@@ -299,11 +301,9 @@ export interface ConversationPr {
   state?: string;
 }
 
-/** A GitHub pull request's address in a URL. */
-const PR_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
-
 /** The pull requests among a run output's `artifacts` — `kind:
- *  "pull_request"` with a GitHub link — each once. */
+ *  "pull_request"` with a pull request's link on any forge
+ *  (`pullRequestAt`) — each once. */
 export function pullRequestsOf(output: unknown): ConversationPr[] {
   const list = (output as { artifacts?: unknown } | null | undefined)?.artifacts;
   if (!Array.isArray(list)) return [];
@@ -312,14 +312,14 @@ export function pullRequestsOf(output: unknown): ConversationPr[] {
     if (a?.["kind"] !== "pull_request") continue;
     const content = objectOf(a["content"]);
     const url = typeof a["url"] === "string" ? a["url"] : typeof content?.["url"] === "string" ? content["url"] : "";
-    const m = PR_URL.exec(url);
-    if (!m || out.some((p) => p.repo === m[1] && p.number === Number(m[2]))) continue;
+    const pr = pullRequestAt(url);
+    if (!pr || out.some((p) => p.url === pr.url)) continue;
     const state = content?.["state"];
     out.push({
-      url: `https://github.com/${m[1]}/pull/${m[2]}`,
+      url: pr.url,
       ...(typeof a["title"] === "string" && a["title"] ? { title: a["title"] } : {}),
-      repo: m[1]!,
-      number: Number(m[2]),
+      repo: pr.repo,
+      number: pr.number,
       ...(typeof state === "string" ? { state } : {}),
     });
   }

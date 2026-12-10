@@ -250,6 +250,7 @@ import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
+import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
 import { createJobIndex, holdUrls } from "./job-index.js";
 import { transcriptUrl } from "./job-threads.js";
@@ -1864,9 +1865,23 @@ export async function createStrut<TServices = unknown>(
     dataDir,
     artifacts: async (job) => (await jobIndex.get(job, { threads: false }))?.artifacts ?? [],
     reporter: turnPerson,
-    token: async (principal, url) => {
-      const secrets = (services as { secrets?: SecretsCapability }).secrets;
-      return (principal && secrets?.forPrincipal ? secrets.forPrincipal(principal) : secrets)?.git?.(url);
+    // As that person, through the forge's step for the pull request's host
+    // (`git/pull-request-status`), outside any run: as a follow-up's look.
+    read: async (pr, who) => {
+      const def = registry["git/pull-request-status"];
+      if (!def) throw new Error("the step git/pull-request-status is not in this strut's registry");
+      const input = def.input.parse({ url: pr.url });
+      return (await def.run(input, {
+        runId: "pr-checks",
+        path: "pr-checks/read",
+        scope: {},
+        input,
+        emit: async () => {},
+        services: bindPrincipal(services, who.principal),
+        registry,
+        ...(who.actor ? { actor: who.actor } : {}),
+        ...(who.principal ? { principal: who.principal } : {}),
+      })) as PrStatus;
     },
     busy: jobBusy,
     launch: launchJobTurn,

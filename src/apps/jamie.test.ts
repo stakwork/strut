@@ -30,6 +30,7 @@ import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifa
 import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
+import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { conceptsRead, conversationDeliverables, conversationLive, foldConversationConcepts, groupDeliverables } from "./jamie/src/lib/trace.js";
@@ -614,7 +615,7 @@ describe("strut/jamie — the pure parts", () => {
     ]);
     assert.deepEqual([...cards], [
       ["prd:/jobs/j1/files/prd.json", { runId: "t3", count: 2 }],
-      ["a/b#1", { runId: "t3", count: 2 }],
+      ["https://github.com/a/b/pull/1", { runId: "t3", count: 2 }],
       ["prd:/jobs/j2/files/prd.json", { runId: "t4", count: 1 }],
     ]);
   });
@@ -830,8 +831,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prOf({ kind: "pull_request", content: '{"url":"https://github.com/a/b/pull/5","state":"open"}' }), at);
     assert.deepEqual(prOf({ kind: "pull_request", content: "https://github.com/a/b/pull/5" }), at, "a bare link");
     assert.equal(prOf({ kind: "markdown", url: "https://github.com/a/b/pull/5" }), null);
-    assert.equal(prOf({ kind: "pull_request", url: "https://gitlab.com/a/b/-/merge_requests/5" }), null);
-    assert.equal(prKey({ repo: "A/B", number: 5 }), prKey(at), "one card per pull request, whatever the case");
+    // Any forge's, read as the server reads one (src/git-hosts.ts pullRequestAt).
+    for (const url of ["https://gitlab.com/g/sub/b/-/merge_requests/5/diffs", "https://codeberg.org/a/b/pulls/5", "http://localhost:3000/a/b/pulls/5", "http://git.acme.test/a/b/pulls/5", "https://example.com/pull/5"]) {
+      assert.deepEqual(prOf({ kind: "pull_request", url }), pullRequestAt(url), url);
+    }
+    assert.deepEqual(prOf({ kind: "pull_request", url: "https://gitlab.com/g/sub/b/-/merge_requests/5/diffs" }), { repo: "g/sub/b", number: 5, url: "https://gitlab.com/g/sub/b/-/merge_requests/5" });
+    assert.equal(prKey({ url: "https://github.com/A/B/pull/5" }), prKey(at), "one card per pull request, whatever the case");
+    assert.notEqual(prKey({ url: "https://codeberg.org/a/b/pulls/5" }), prKey(at), "a repository's #5 on another forge is another");
     assert.deepEqual(prPill("merged"), { label: "Merged", tone: "merged" });
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
     assert.match(prIconColor("open"), /emerald/);
@@ -852,7 +858,7 @@ describe("strut/jamie — the pure parts", () => {
           { url: "https://github.com/A/B/pull/5", repo: "A/B", number: 5 },
           { url: "https://github.com/a/b/pull/6", repo: "a/b", number: 6 },
         ],
-        new Map([[prKey({ repo: "a/b", number: 5 }), { title: "Live title", state: "merged" }]]),
+        new Map([[prKey({ url: "https://github.com/a/b/pull/5" }), { title: "Live title", state: "merged" }]]),
       ),
       [
         { url: "https://github.com/a/b/pull/5", repo: "a/b", number: 5, title: "Live title", state: "merged" },
@@ -1216,10 +1222,14 @@ describe("strut/jamie — its steps, as its viewer", () => {
     }
   });
 
-  it("Merge is the viewer's own: strut's page reaches github/merge-pr with the viewer's GitHub token, a model-written page never", async () => {
-    // No token on file for alice: the step's own refusal, past the app's grant and the person gate.
-    assert.match((await page(JAMIE_APP, "alice").call("github/merge-pr", { repo: "a/b", number: 5 })).error!, /no GitHub token for you|github_/, "a GITHUB_TOKEN in this env reaches GitHub, which knows no a/b");
-    assert.match((await page("acme/other", "alice").call("github/merge-pr", { repo: "a/b", number: 5 })).error!, /not|no app/i, "another app holds no grant of it");
+  it("the card reads and merges through the host's forge steps; Merge is the viewer's own, a model-written page never", async () => {
+    const alice = page(JAMIE_APP, "alice");
+    // No token on file for alice: github/merge-pr's own refusal, past the app's grant and both person gates.
+    assert.match((await alice.call("git/merge-pull-request", { url: "https://github.com/a/b/pull/5" })).error!, /no GitHub token for you|github_/, "a GITHUB_TOKEN in this env reaches GitHub, which knows no a/b");
+    assert.match((await page("acme/other", "alice").call("git/merge-pull-request", { url: "https://github.com/a/b/pull/5" })).error!, /not|no app/i, "another app holds no grant of it");
+    // A host nothing here serves: the seam says so (a forge package's host: src/packages/forge.test.ts).
+    assert.match((await alice.call("git/pull-request-status", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here reads a pull request on git\.acme\.test/);
+    assert.match((await alice.call("git/merge-pull-request", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here merges a pull request on git\.acme\.test/);
   });
 
   it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {

@@ -350,7 +350,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `kind: "pull_request"`, and the run that reported one says on its
   `run.start` who ran it and which conversation its end woke. A pass reads
   the jobs used in the last 7 days. It reads each pull request as that
-  person, and once every check has finished and one failed, it launches one
+  person, through `git/pull-request-status` (the forge's step for its host,
+  so a GitLab or Forgejo package's pull requests are watched too), and once
+  every check has finished and one failed, it launches one
   turn of the job: the PR card's Fix, naming the conversation, so its end
   wakes it. That happens once per failure: none is sent when a turn told to
   fix it (strut's own, `JobRecord.prFixes`, or a person's Fix click, the same
@@ -553,9 +555,9 @@ CONVERSATIONS (plans/jamie-app.md §2): the assistant's chats as a person reads 
 A JOB'S PULL REQUEST FAILS ITS CHECKS (plans/pr-checks.md), Hive's `check-failures.ts` in strut.
 - **`createPrChecks(deps)`** gives `check({ url? })`, which createStrut puts on the bag as `ctx.services.prChecks` for the `job/pr-checks` step to run. It names no person.
 - **A pass:** `jobsByUse`, newest first, stopping at the first job not used within `PR_WATCH_MS` (7 days). For each job:
-  - its artifacts of `kind: "pull_request"` with a github.com link (`prOf`, the Jamie card's rule), read through the job index (`JobView.artifacts`, each with the run that last reported it);
+  - its artifacts of `kind: "pull_request"` with a pull request's link on any forge (`prOf` over src/git-hosts.ts `pullRequestAt`, the Jamie card's rule), read through the job index (`JobView.artifacts`, each with the run that last reported it);
   - that run's `run.start`: the conversation its end woke (`startedBy.session`, else `conversation`), its actor, principal and `params.model`. With no conversation the PR is not read.
-  - The PR is read with `readPullRequest` and the person's `secrets.git(url)`.
+  - The PR is read by `deps.read(pr, who)`: createStrut runs `git/pull-request-status { url }` outside any run, as a follow-up's look is run — the bag bound to the person (`bindPrincipal`), the registry — so the host's forge step reads the person's own token, then the deployment's (github.com's: github/pr-status and `GITHUB_TOKEN`). pr-checks imports nothing of GitHub's.
 - **The outcome** (`outcomeOf`): merged or closed, a check still running, or none failed — nothing. Otherwise the job gets ONE turn, the job's own workflow (`turnOf`), as that person, `{ input: { prompt, …CARRIED_INPUTS }, job, conversation, wake: true }` (createStrut's `launchJobTurn`, shared with follow-ups: the job's kind, peer and agent carried as a continue carries them) — what the card's Fix sends — so `wake.ts` relays its end.
 - **The words** are `checksFixPrompt` (the card's `fixPrompt`, pinned by a test) for each failed PR, then `STRUT_SENT`.
 - **Once per failure:** a failure is its failed checks, done at the last one's `finishedAt` (`failedAt`). It is in hand once a turn told to fix it started after that: strut's own (`JobRecord.prFixes[url].at`) or a person's Fix click (a turn of the job since then whose `run.start` prompt holds `checksFixPrompt`, read through `deps.reporter`'s `prompt`). A re-run that fails, or a pushed fix that fails, is a new failure (peel#614, 2026-11-26: the one-per-PR wake repeated a Fix click, then the re-run's real failure got nothing). A failure with no time is in hand once marked.
@@ -563,7 +565,7 @@ A JOB'S PULL REQUEST FAILS ITS CHECKS (plans/pr-checks.md), Hive's `check-failur
 - **The mark:** taken under the record's lock before the launch (`editPrFixes`, jobs.ts: not a use), stamped with the run's id once launched, put back as it was when the launch throws.
 - **Never beside a live turn:** a job with a run in flight (createStrut's `jobBusy`, what `job/start` checks) is passed over without taking anything, and the next pass is the retry. The launch checks again with nothing awaited before it (`launchJobTurn`), so a turn that started meanwhile refuses it and the mark is given back.
 - **One pass at a time:** a call while a pass runs gets that pass's result.
-- A missing token or a refused read is warned once per process, not every pass.
+- A refused read (no token for the person, a host no forge step serves) is warned once per process, not every pass.
 
 ### `src/follow-ups.ts`
 

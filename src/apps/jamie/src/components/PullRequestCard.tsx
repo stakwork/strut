@@ -1,11 +1,12 @@
 // A pull request a job made (Hive's `pullRequest.tsx` panel and row): its
-// state, branches and checks as GitHub has them now (`github/pr-status`, read
-// with the viewer's own token, again every 30 s while it is open), its
-// description folded, and two buttons — Merge (`github/merge-pr`, a person's
+// state, branches and checks as its forge has them now
+// (`git/pull-request-status`, the forge's step for its host, read with the
+// viewer's own token, again every 30 s while it is open), its description
+// folded, and two buttons — Merge (`git/merge-pull-request`, a person's
 // click, at the head they saw) and Fix, when checks failed or it conflicts
 // with its base: the job's next turn, told which, naming this conversation so
-// its end wakes it. When
-// GitHub cannot be read, the card says so over what the job reported.
+// its end wakes it. When the forge cannot be read, the card says so over what
+// the job reported.
 import { createContext, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, Wrench } from "lucide-react";
@@ -28,13 +29,13 @@ const LIVE_MS = 30_000;
 /** How often an open pull request in the sidebar is refreshed in the background. */
 const SIDEBAR_LIVE_MS = 120_000;
 
-export const prQueryKey = (pr: Pick<PrRef, "repo" | "number">) => ["jamie", "pr", pr.repo.toLowerCase(), pr.number] as const;
+export const prQueryKey = (pr: Pick<PrRef, "url">) => ["jamie", "pr", prKey(pr)] as const;
 
 export function usePullRequest(pr: PrRef) {
   const client = useStrutClient();
   return useQuery({
     queryKey: prQueryKey(pr),
-    queryFn: () => client.run<PrStatus>("github/pr-status", { repo: pr.repo, number: pr.number }),
+    queryFn: () => client.run<PrStatus>("git/pull-request-status", { url: pr.url }),
     staleTime: 15_000,
     retry: false,
     refetchInterval: (q) => (q.state.error || !prLive(q.state.data?.state) ? false : LIVE_MS),
@@ -57,7 +58,7 @@ export function usePullRequestStatuses(prs: readonly ConversationPr[]): Readonly
   const results = useQueries({
     queries: unique.map((p) => ({
       queryKey: prQueryKey(p),
-      queryFn: () => client.run<PrStatus>("github/pr-status", { repo: p.repo, number: p.number }),
+      queryFn: () => client.run<PrStatus>("git/pull-request-status", { url: p.url }),
       staleTime: (q: { state: { data?: PrStatus } }) => (q.state.data && !prLive(q.state.data.state) ? Infinity : 60_000),
       retry: false,
       refetchInterval: (q: { state: { error: unknown; data?: PrStatus } }) => (q.state.error || !prLive(q.state.data?.state) ? false : SIDEBAR_LIVE_MS),
@@ -96,7 +97,7 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
     staleTime: 10_000,
   });
   const merge = useMutation({
-    mutationFn: () => client.run("github/merge-pr", { repo: pr.repo, number: pr.number, ...(s?.headSha ? { sha: s.headSha } : {}) }),
+    mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(s?.headSha ? { sha: s.headSha } : {}) }),
     onSettled: () => qc.invalidateQueries({ queryKey: prQueryKey(pr) }),
   });
   const fix = useMutation({
@@ -122,7 +123,7 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={s?.title ?? title}>
           {s?.title ?? title ?? "Pull request"}
         </span>
-        <button type="button" onClick={() => void host.openLink(pr.url)} className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline" title="Open on GitHub">
+        <button type="button" onClick={() => void host.openLink(pr.url)} className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline" title="Open">
           #{pr.number}
         </button>
         {s && <Pill tone={pill.tone}>{pill.label}</Pill>}
@@ -133,8 +134,8 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
         {s && ` · ${s.head} → ${s.base}`}
       </div>
 
-      {status.isPending && <p className="border-t px-3 py-2 text-xs text-muted-foreground">Reading it on GitHub…</p>}
-      {status.isError && <div className="border-t px-3 py-2"><Notice>Can't read it on GitHub: {said(status.error)}</Notice></div>}
+      {status.isPending && <p className="border-t px-3 py-2 text-xs text-muted-foreground">Reading it…</p>}
+      {status.isError && <div className="border-t px-3 py-2"><Notice>Can't read it: {said(status.error)}</Notice></div>}
 
       {s && s.checks.length > 0 && (
         <div className="border-t px-3 py-2" data-testid="pr-checks">
