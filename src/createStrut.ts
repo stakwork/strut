@@ -57,6 +57,7 @@ import { taskRoutes } from "./tasks/routes.js";
 import { sphinxCapability, type SphinxDaemon } from "./payments/sphinx-dm.js";
 import { payoutLine, welcomeWorker } from "./steps/lib/support/_shared.js";
 import { dirTestFiles, memoryTestFiles, testFilesRoot } from "./tasks/test-files.js";
+import { dirTutorialFiles, memoryTutorialFiles, tutorialFilesRoot } from "./tasks/tutorial-files.js";
 import { removeAnswerFiles, saveAnswerAttachments } from "./tasks/answer-files.js";
 import { standingTask } from "./tasks/standing.js";
 import { roundItems, roundProblem } from "./tasks/round.js";
@@ -2058,6 +2059,7 @@ export async function createStrut<TServices = unknown>(
   // memory where the run store is, since its tasks are those runs' steps.
   // A test's files (§7.1) beside it, `<dataDir>/tasks/tests/<id>/`.
   const testFiles = store instanceof MemoryRunStore ? memoryTestFiles() : dirTestFiles(testFilesRoot(dataDir));
+  const tutorialFiles = store instanceof MemoryRunStore ? memoryTutorialFiles() : dirTutorialFiles(tutorialFilesRoot(dataDir));
   /** One of a task's files' bytes, where its root keeps them — the job's
    *  directory on a job run, a test instance's test's folder, else the run's
    *  artifacts — or null. Each guard keeps the path inside. */
@@ -2156,6 +2158,7 @@ export async function createStrut<TServices = unknown>(
     // into a test made from it; a step grader — sealed, on an allowlist bag,
     // never kept (src/tasks/grade-step.ts) — billed to the grading principal.
     testFiles,
+    tutorialFiles,
     bytes: taskBytes,
     // Files from a worker (plans/human-steps.md §5.6.3): an answer's files
     // in its task's run's artifacts, `tasks/<task id>/<name>`, written before
@@ -2300,6 +2303,12 @@ export async function createStrut<TServices = unknown>(
           ...(typeof hostTasks.history === "function" ? { history: hostTasks.history.bind(hostTasks) } : {}),
           ...(typeof hostTasks.openFor === "function" ? { openFor: hostTasks.openFor.bind(hostTasks) } : {}),
           ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.tutorials === "function" ? { tutorials: hostTasks.tutorials.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.tutorialFile === "function" ? { tutorialFile: hostTasks.tutorialFile.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.completeSkill === "function" ? { completeSkill: hostTasks.completeSkill.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.tutorials === "function" ? { tutorials: hostTasks.tutorials.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.tutorialFile === "function" ? { tutorialFile: hostTasks.tutorialFile.bind(hostTasks) } : {}),
+          ...(typeof hostTasks.completeSkill === "function" ? { completeSkill: hostTasks.completeSkill.bind(hostTasks) } : {}),
         })
       : undefined;
   /** A worker step's own bag on an app door (§5.2): the worker's calls, and
@@ -8691,7 +8700,7 @@ export async function createStrut<TServices = unknown>(
     // A person's take-back of an earning in its hold (§8.1), a verdict on
     // an answer (§9.6) and the tests (§7.1): the service's, never a
     // capability's. None with a host's own store.
-    ...(hostTasks ? {} : { takeBack: tasks.takeBack, review: tasks.review, reviewGroup: tasks.reviewGroup, adjust: tasks.adjust, setGroupStatus: tasks.setGroupStatus, tests: tasks.tests, owners: tasks.owners }),
+    ...(hostTasks ? {} : { takeBack: tasks.takeBack, review: tasks.review, reviewGroup: tasks.reviewGroup, adjust: tasks.adjust, setGroupStatus: tasks.setGroupStatus, tests: tasks.tests, owners: tasks.owners, skills: tasks.skills }),
     // An owner's deposit (plans/task-owners.md): an invoice into the wallet
     // that credits the owner's account once it settles, read each minute
     // with the admin's Add sats.

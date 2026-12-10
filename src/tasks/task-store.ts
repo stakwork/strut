@@ -60,6 +60,54 @@ export const GRADE_RESULTS = ["pass", "fail", "error"] as const;
 export type GradeResult = (typeof GRADE_RESULTS)[number];
 export const TEST_KINDS = ["check", "practice"] as const;
 export type TestKind = (typeof TEST_KINDS)[number];
+export const SKILL_COMPLETED_VIA = ["viewed", "practice", "staff"] as const;
+export type SkillCompletedVia = (typeof SKILL_COMPLETED_VIA)[number];
+
+/** One card in a skill's tutorial deck. */
+export interface TutorialCard {
+  id: string;
+  title?: LocalText;
+  caption?: LocalText;
+  image?: string;
+  badImage?: string;
+  goodLabel?: LocalText;
+  badLabel?: LocalText;
+  /** Optional reference to an existing practice test (`tests.kind = 'practice'`). */
+  testId?: string;
+}
+
+export interface SkillTutorial {
+  cards: TutorialCard[];
+}
+
+export interface SkillRecord {
+  slug: string;
+  owner?: string;
+  title: LocalText;
+  description?: LocalText;
+  tutorial?: SkillTutorial;
+  tutorialVersion: number;
+  requiredVersion: number;
+  enabled: boolean;
+  changedAt: number;
+  changedBy?: string;
+}
+
+export interface TaskTypeSkillLink {
+  taskType: string;
+  skill: string;
+  sortOrder: number;
+  changedAt: number;
+  changedBy?: string;
+}
+
+export interface WorkerSkillProgress {
+  actor: string;
+  skill: string;
+  tutorialVersion: number;
+  completedAt: number;
+  completedVia: SkillCompletedVia;
+}
 
 /** A task type's test rules (§7.2, §7.5, §7.8): on when the type has them.
  *  Saved whole, every field set (`DEFAULT_TEST_RULES` fills what staff
@@ -966,6 +1014,26 @@ export interface TaskStore {
   putReview(r: ReviewRecord): Promise<ReviewRecord | undefined>;
   /** §9.6: the verdicts on these tasks' answers. */
   reviewsOf(taskIds: string[]): Promise<ReviewRecord[]>;
+
+  // ── skills & tutorials ──────────────────────────────────────────────────
+  /** All skills ordered by slug. */
+  skills(): Promise<SkillRecord[]>;
+  skill(slug: string): Promise<SkillRecord | undefined>;
+  putSkill(s: SkillRecord): Promise<SkillRecord>;
+  /** Atomically removes the skill, its `task_type_skills` links, and its
+   *  `worker_skill_progress` rows. True if a skill row was deleted. */
+  deleteSkill(slug: string): Promise<boolean>;
+  /** Links for one task type (ordered by `sort_order, skill`), or all links
+   *  when `taskType` is omitted (ordered by `task_type, sort_order, skill`). */
+  taskTypeSkills(taskType?: string): Promise<TaskTypeSkillLink[]>;
+  /** Atomically replaces the ordered skill list for `taskType` (`sort_order: 0, 1, 2…`). */
+  setTaskTypeSkills(taskType: string, skills: string[], by: string | undefined, at: number): Promise<TaskTypeSkillLink[]>;
+  /** Progress rows for `actor`, optionally narrowed to `skills`. */
+  workerSkillProgress(actor: string, skills?: string[]): Promise<WorkerSkillProgress[]>;
+  /** Upserts `(actor, skill)` progress. */
+  putWorkerSkillProgress(p: WorkerSkillProgress): Promise<WorkerSkillProgress>;
+  /** Number of workers with a progress row per skill slug. */
+  skillCompletionCounts(): Promise<Record<string, number>>;
 }
 
 /** A copies task's answers, in the order given: its submitted leases by when
@@ -1051,6 +1119,9 @@ export class MemoryTaskStore implements TaskStore {
   private readonly reviewRows = new Map<string, ReviewRecord>();
   private readonly groupStatusRows: GroupStatusRecord[] = [];
   private groupStatusSeq = 0;
+  private readonly skillRows = new Map<string, SkillRecord>();
+  private readonly typeSkillRows = new Map<string, TaskTypeSkillLink[]>();
+  private readonly progressRows = new Map<string, WorkerSkillProgress>();
   private seq = 0;
 
   async types(): Promise<TaskType[]> {
@@ -1861,6 +1932,79 @@ export class MemoryTaskStore implements TaskStore {
   async reviewsOf(taskIds: string[]): Promise<ReviewRecord[]> {
     const ids = new Set(taskIds);
     return [...this.reviewRows.values()].filter((r) => ids.has(r.task)).map(clone);
+  }
+
+  async skills(): Promise<SkillRecord[]> {
+    return [...this.skillRows.values()].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)).map(clone);
+  }
+
+  async skill(slug: string): Promise<SkillRecord | undefined> {
+    return clone(this.skillRows.get(slug));
+  }
+
+  async putSkill(s: SkillRecord): Promise<SkillRecord> {
+    this.skillRows.set(s.slug, clone(s));
+    return clone(s);
+  }
+
+  async deleteSkill(slug: string): Promise<boolean> {
+    if (!this.skillRows.has(slug)) return false;
+    this.skillRows.delete(slug);
+    for (const [taskType, links] of this.typeSkillRows) {
+      const next = links.filter((l) => l.skill !== slug);
+      if (next.length) this.typeSkillRows.set(taskType, next);
+      else this.typeSkillRows.delete(taskType);
+    }
+    for (const [k, p] of this.progressRows) {
+      if (p.skill === slug) this.progressRows.delete(k);
+    }
+    return true;
+  }
+
+  async taskTypeSkills(taskType?: string): Promise<TaskTypeSkillLink[]> {
+    const cmp = (a: TaskTypeSkillLink, b: TaskTypeSkillLink) =>
+      a.taskType !== b.taskType ? (a.taskType < b.taskType ? -1 : 1) : a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.skill < b.skill ? -1 : a.skill > b.skill ? 1 : 0;
+    if (taskType !== undefined) {
+      return [...(this.typeSkillRows.get(taskType) ?? [])].sort(cmp).map(clone);
+    }
+    return [...this.typeSkillRows.values()].flat().sort(cmp).map(clone);
+  }
+
+  async setTaskTypeSkills(taskType: string, skills: string[], by: string | undefined, at: number): Promise<TaskTypeSkillLink[]> {
+    const links: TaskTypeSkillLink[] = skills.map((skill, i) => ({
+      taskType,
+      skill,
+      sortOrder: i,
+      changedAt: at,
+      ...(by !== undefined ? { changedBy: by } : {}),
+    }));
+    if (links.length) this.typeSkillRows.set(taskType, links);
+    else this.typeSkillRows.delete(taskType);
+    return links.map(clone);
+  }
+
+  async workerSkillProgress(actor: string, skills?: string[]): Promise<WorkerSkillProgress[]> {
+    const filter = skills ? new Set(skills) : undefined;
+    const out: WorkerSkillProgress[] = [];
+    for (const p of this.progressRows.values()) {
+      if (p.actor !== actor) continue;
+      if (filter && !filter.has(p.skill)) continue;
+      out.push(clone(p));
+    }
+    return out;
+  }
+
+  async putWorkerSkillProgress(p: WorkerSkillProgress): Promise<WorkerSkillProgress> {
+    this.progressRows.set(`${p.actor}\0${p.skill}`, clone(p));
+    return clone(p);
+  }
+
+  async skillCompletionCounts(): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const p of this.progressRows.values()) {
+      out[p.skill] = (out[p.skill] ?? 0) + 1;
+    }
+    return out;
   }
 
   /** An open instance (§7.1) or standing task (§5.7) whose lease is no

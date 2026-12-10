@@ -152,11 +152,17 @@ import {
   type KeptFile,
   type MarkDo,
   type ReviewMark,
+  type SkillCompletedVia,
+  type SkillRecord,
+  type SkillTutorial,
+  type TutorialCard,
+  type WorkerSkillProgress,
   MARK_DOS,
 } from "./task-store.js";
 import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProblem, sameJson, standingOf, testRulesOf, type Standing, type TestPhase } from "./task-tests.js";
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
+import { isSkillSlug, tutorialFilePathOk, tutorialMediaTypeOf, TUTORIAL_FILE_MAX_BYTES, type TutorialFiles } from "./tutorial-files.js";
 import { answerAttachments, attachmentRuleOf, keptAttachments, KEPT_FILES_MAX, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
 import { levelOf, type Level } from "./levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
@@ -340,6 +346,7 @@ export type TaskErrorCode =
   | "no_file"
   | "in_use"
   | "unknown_test"
+  | "unknown_skill"
   | "bad_grader"
   | "no_answer"
   | "final"
@@ -688,6 +695,62 @@ export interface WorkerTypeView {
   /** `file`: `payMsat` is for each file an answer carries. */
   payPer?: "file";
   waiting: number;
+  /** Linked skills tutorial progress summary (present when the task type has linked enabled skills). */
+  tutorials?: { total: number; done: number; pending: number };
+}
+
+/** One skill merged with a worker's progress (`task/tutorials`). */
+export interface WorkerTutorialSkill {
+  slug: string;
+  title: LocalText;
+  description?: LocalText;
+  tutorialVersion: number;
+  requiredVersion: number;
+  cards: TutorialCard[];
+  completed: boolean;
+  completedAt?: number;
+  stale?: true;
+}
+
+export interface WorkerTutorialsResult {
+  type: string;
+  skills: WorkerTutorialSkill[];
+  pendingCount: number;
+}
+
+export interface TutorialFileResult {
+  mediaType: string;
+  data: string;
+}
+
+export interface CompleteSkillResult {
+  ok: true;
+  skill: string;
+  tutorialVersion: number;
+  completedAt: number;
+}
+
+export interface SkillInput {
+  title?: LocalText;
+  description?: LocalText | null;
+  owner?: string | null;
+  tutorial?: SkillTutorial | null;
+  enabled?: boolean;
+  requireReview?: boolean;
+}
+
+export interface StaffSkillView extends SkillRecord {
+  taskTypes: string[];
+  completedCount: number;
+}
+
+export interface SkillAuthoring {
+  list(q?: { owner?: string }): Promise<StaffSkillView[]>;
+  save(slug: string, input: SkillInput, by?: string): Promise<SkillRecord>;
+  delete(slug: string): Promise<{ ok: true; slug: string }>;
+  setTaskSkills(taskType: string, skills: string[], by?: string): Promise<{ taskType: string; skills: string[] }>;
+  putFile(slug: string, path: string, bytes: Uint8Array): Promise<{ ok: true; skill: string; path: string; bytes: number; mediaType: string }>;
+  getFile(slug: string, path: string): Promise<TutorialFileResult>;
 }
 
 /** One of a worker's tasks as THEY read it (`task/history`): the type, when
@@ -1068,6 +1131,13 @@ export interface TasksCapability {
    *  `submitted` (never to or from `done`: `group_done`). Answers the
    *  worker's `TaskGroup` view (without `workers` / `statusBy`). */
   groupSubmit?(actor: string, o: { type: string; group: string; status?: NonStaffGroupStatus; why?: string; app?: string }): Promise<TaskGroup>;
+  /** Enabled skills linked to `type` ordered by `(sort_order, skill)` merged
+   *  with the worker's own completion progress (`task/tutorials`). */
+  tutorials?(actor: string, o: { type: string; app?: string }): Promise<WorkerTutorialsResult>;
+  /** Reads one tutorial image for an enabled skill (`task/tutorial-file`). */
+  tutorialFile?(actor: string, o: { skill: string; path: string; app?: string }): Promise<TutorialFileResult>;
+  /** Records a worker's completion of a skill's tutorial (`task/complete-skill`). */
+  completeSkill?(actor: string, o: { skill: string; tutorialVersion: number; via?: "viewed" | "practice"; app?: string }): Promise<CompleteSkillResult>;
 
   // Staff's.
   types(): Promise<TaskType[]>;
@@ -1196,6 +1266,8 @@ export interface TasksService {
   owners: OwnersService;
   /** §7.1: the staff's tests, for the test routes alone. */
   tests: TestAuthoring;
+  /** Staff's skills & tutorials authoring, for the skill routes alone. */
+  skills: SkillAuthoring;
   /** §7.9: every test instance graded. Returns the unsubscribe. */
   onGraded(listener: (graded: GradedTest) => void): () => void;
   /** §7.9: every copies task decided — settled by agreement, or disputed.
@@ -1231,6 +1303,12 @@ export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "s
   groupSubmit?: TasksCapability["groupSubmit"];
   /** Strut's own store's; a host's may have none (`task/save` refuses). */
   save?: TasksCapability["save"];
+  /** Strut's own store's; a host's may have none (`task/tutorials` refuses). */
+  tutorials?: TasksCapability["tutorials"];
+  /** Strut's own store's; a host's may have none (`task/tutorial-file` refuses). */
+  tutorialFile?: TasksCapability["tutorialFile"];
+  /** Strut's own store's; a host's may have none (`task/complete-skill` refuses). */
+  completeSkill?: TasksCapability["completeSkill"];
 };
 
 /** What the shared services bag carries (§9.2): the `human` step's call,
@@ -1384,6 +1462,8 @@ export interface TasksDeps {
    *  here, as it reads a real task's from its run, so both come back alike.
    *  Left out: a test may list no files. */
   testFiles?: TestFiles;
+  /** Skill tutorial image files (`tutorial-files.ts`). Left out: no tutorial files. */
+  tutorialFiles?: TutorialFiles;
   /** One of a real task's files' bytes, for a test made from it. */
   bytes?(task: TaskRecord, path: string): Promise<Uint8Array | null>;
   /** §5.6.3: an answer's files written into the task's run's artifacts
@@ -2956,6 +3036,34 @@ export function createTasks(deps: TasksDeps): TasksService {
       // The dashboard: what waits for them of each, and the task in hand.
       const waiting = types.length ? await s.tasks.waitingFor({ worker: w.actor, types: types.map((t) => t.name), now: at }) : {};
       for (const t of types) t.waiting = waiting[t.name] ?? 0;
+      if (types.length) {
+        const [allLinks, allSkills] = await Promise.all([s.tasks.taskTypeSkills(), s.tasks.skills()]);
+        const enabledSkills = new Map(allSkills.filter((sk) => sk.enabled).map((sk) => [sk.slug, sk]));
+        const typeNames = new Set(types.map((t) => t.name));
+        const byType = new Map<string, SkillRecord[]>();
+        const neededSlugs = new Set<string>();
+        for (const link of allLinks) {
+          if (!typeNames.has(link.taskType)) continue;
+          const sk = enabledSkills.get(link.skill);
+          if (!sk) continue;
+          const arr = byType.get(link.taskType) ?? [];
+          arr.push(sk);
+          byType.set(link.taskType, arr);
+          neededSlugs.add(sk.slug);
+        }
+        if (neededSlugs.size) {
+          const prog = new Map((await s.tasks.workerSkillProgress(w.actor, [...neededSlugs])).map((p) => [p.skill, p]));
+          for (const t of types) {
+            const linked = byType.get(t.name);
+            if (!linked?.length) continue;
+            const done = linked.filter((sk) => {
+              const p = prog.get(sk.slug);
+              return p !== undefined && p.tutorialVersion >= sk.requiredVersion;
+            }).length;
+            t.tutorials = { total: linked.length, done, pending: linked.length - done };
+          }
+        }
+      }
       const live = await s.tasks.heldBy(w.actor, at);
       const holding = live && types.some((t) => t.name === live.type) ? { type: live.type, expires: live.expires, lease: live.id } : undefined;
       // A worker's status touches no earning (§8.1): a suspended worker
@@ -2969,6 +3077,80 @@ export function createTasks(deps: TasksDeps): TasksService {
       ]);
       const payout = deps.payouts ? await deps.payouts.view(w.actor, { balance, ...(o.address ? { address: o.address } : {}) }) : undefined;
       return { actor: w.actor, status: w.status, completedTasks, types, ...(holding ? { holding } : {}), balance, ...(pendingMsat > 0 ? { pendingMsat } : {}), ...(payout ? { payout } : {}), ...(xp ? { xp } : {}) };
+    },
+
+    async tutorials(actor, o) {
+      count(actor);
+      const { s, w } = await worker(actor);
+      if (typeof o?.type !== "string" || !o.type) throw new TaskError("bad_request", "type is required");
+      const kind = await s.tasks.type(o.type);
+      if (!kind) throw new TaskError("unknown_type", `no task type ${o.type}`);
+      if (o.app !== undefined && kind.app !== o.app) throw new TaskError("wrong_app", `task type ${o.type} is drawn by ${kind.app}, not ${o.app}`);
+      const [links, allSkills] = await Promise.all([s.tasks.taskTypeSkills(kind.name), s.tasks.skills()]);
+      const enabledMap = new Map(allSkills.filter((sk) => sk.enabled).map((sk) => [sk.slug, sk]));
+      const ordered = links.map((l) => enabledMap.get(l.skill)).filter((sk): sk is SkillRecord => !!sk);
+      const prog = ordered.length
+        ? new Map((await s.tasks.workerSkillProgress(w.actor, ordered.map((sk) => sk.slug))).map((p) => [p.skill, p]))
+        : new Map<string, WorkerSkillProgress>();
+      const skills: WorkerTutorialSkill[] = ordered.map((sk) => {
+        const p = prog.get(sk.slug);
+        const completed = p !== undefined && p.tutorialVersion >= sk.requiredVersion;
+        const stale = completed && p.tutorialVersion < sk.tutorialVersion;
+        return {
+          slug: sk.slug,
+          title: sk.title,
+          ...(sk.description !== undefined ? { description: sk.description } : {}),
+          tutorialVersion: sk.tutorialVersion,
+          requiredVersion: sk.requiredVersion,
+          cards: sk.tutorial?.cards ?? [],
+          completed,
+          ...(p ? { completedAt: p.completedAt } : {}),
+          ...(stale ? { stale: true as const } : {}),
+        };
+      });
+      const pendingCount = skills.filter((sk) => !sk.completed).length;
+      return { type: kind.name, skills, pendingCount };
+    },
+
+    async tutorialFile(actor, o) {
+      count(actor);
+      const { s } = await worker(actor);
+      const slug = skillSlugOk(o?.skill);
+      const path = safeTutorialPath(o?.path);
+      const sk = await s.tasks.skill(slug);
+      if (!sk || !sk.enabled) throw new TaskError("unknown_skill", `no skill ${slug}`);
+      if (!deps.tutorialFiles) throw new TaskError("no_file", "this server keeps no tutorial files");
+      const bytes = await deps.tutorialFiles.read(slug, path);
+      if (!bytes) throw new TaskError("no_file", `${JSON.stringify(path)} is not found for skill ${slug}`);
+      return { mediaType: tutorialMediaTypeOf(path), data: Buffer.from(bytes).toString("base64") };
+    },
+
+    async completeSkill(actor, o) {
+      count(actor);
+      const { s, w } = await worker(actor);
+      const slug = skillSlugOk(o?.skill);
+      const sk = await s.tasks.skill(slug);
+      if (!sk) throw new TaskError("unknown_skill", `no skill ${slug}`);
+      if (!sk.enabled) throw new TaskError("bad_request", `skill ${slug} is disabled`);
+      const ver = o?.tutorialVersion;
+      if (typeof ver !== "number" || !Number.isSafeInteger(ver) || ver < 0 || ver > sk.tutorialVersion) {
+        throw new TaskError("bad_request", `tutorialVersion must be an integer from 0 to ${sk.tutorialVersion}`);
+      }
+      const via: SkillCompletedVia = o?.via === undefined ? "viewed" : o.via === "viewed" || o.via === "practice" ? o.via : (() => {
+        throw new TaskError("bad_request", 'via must be "viewed" or "practice"');
+      })();
+      const existing = (await s.tasks.workerSkillProgress(w.actor, [slug]))[0];
+      if (existing && existing.tutorialVersion > ver) {
+        return { ok: true as const, skill: slug, tutorialVersion: existing.tutorialVersion, completedAt: existing.completedAt };
+      }
+      const saved = await s.tasks.putWorkerSkillProgress({
+        actor: w.actor,
+        skill: slug,
+        tutorialVersion: ver,
+        completedAt: now(),
+        completedVia: via,
+      });
+      return { ok: true as const, skill: slug, tutorialVersion: saved.tutorialVersion, completedAt: saved.completedAt };
     },
 
     async openFor(actor, o = {}) {
@@ -4198,6 +4380,160 @@ export function createTasks(deps: TasksDeps): TasksService {
     }
   };
 
+  const skills: SkillAuthoring = {
+    async list(q = {}) {
+      const s = await storesIfAny();
+      if (!s) return [];
+      const [allSkills, allLinks, counts] = await Promise.all([s.tasks.skills(), s.tasks.taskTypeSkills(), s.tasks.skillCompletionCounts()]);
+      const bySkill = new Map<string, string[]>();
+      for (const l of allLinks) {
+        const arr = bySkill.get(l.skill) ?? [];
+        arr.push(l.taskType);
+        bySkill.set(l.skill, arr);
+      }
+      const filtered = q.owner !== undefined ? allSkills.filter((sk) => sk.owner === q.owner) : allSkills;
+      return filtered.map((sk) => ({
+        ...sk,
+        taskTypes: [...(bySkill.get(sk.slug) ?? [])].sort(),
+        completedCount: counts[sk.slug] ?? 0,
+      }));
+    },
+    async save(slug, input, by) {
+      const sSlug = skillSlugOk(slug);
+      const s = await stores();
+      const prev = await s.tasks.skill(sSlug);
+      const title =
+        input.title !== undefined
+          ? localLabelOk("title", input.title, TYPE_TITLE_MAX, "a skill's title")
+          : prev?.title;
+      if (!title) throw new TaskError("bad_request", "title is required");
+      const description =
+        input.description === null
+          ? undefined
+          : input.description !== undefined
+            ? localParagraphOk("description", input.description, INTRO_MAX)
+            : prev?.description;
+      let owner: string | undefined;
+      if (input.owner === null) owner = undefined;
+      else if (input.owner !== undefined) {
+        const problem = ownerProblem(input.owner);
+        if (problem) throw new TaskError("bad_request", `owner: ${problem}`);
+        owner = input.owner;
+      } else {
+        owner = prev?.owner;
+      }
+      if (prev && owner !== undefined && owner !== prev.owner) {
+        const [allLinks, allTypes] = await Promise.all([s.tasks.taskTypeSkills(), s.tasks.types()]);
+        const typeMap = new Map(allTypes.map((t) => [t.name, t]));
+        for (const l of allLinks) {
+          if (l.skill !== sSlug) continue;
+          const kind = typeMap.get(l.taskType);
+          if (kind && kind.owner !== owner) {
+            throw new TaskError("bad_request", `skill "${sSlug}" is linked to task type "${l.taskType}" whose owner does not match "${owner}"`);
+          }
+        }
+      }
+      const tutorial =
+        input.tutorial === null
+          ? undefined
+          : input.tutorial !== undefined
+            ? tutorialOk(input.tutorial)
+            : prev?.tutorial;
+      if (input.tutorial !== undefined && tutorial) {
+        for (const card of tutorial.cards) {
+          if (card.testId !== undefined) {
+            const t = await s.tasks.test(card.testId);
+            if (!t || t.retired !== undefined || t.kind !== "practice") {
+              throw new TaskError("bad_request", `card ${JSON.stringify(card.id)}: testId ${JSON.stringify(card.testId)} must reference an active practice test`);
+            }
+          }
+        }
+      }
+      if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
+        throw new TaskError("bad_request", "enabled is a boolean");
+      }
+      const enabled = input.enabled !== undefined ? input.enabled : (prev ? prev.enabled : true);
+      if (input.requireReview !== undefined && typeof input.requireReview !== "boolean") {
+        throw new TaskError("bad_request", "requireReview is a boolean");
+      }
+      const requireReview = input.requireReview === true;
+      const prevTutorialJson = JSON.stringify(prev?.tutorial ?? null);
+      const nextTutorialJson = JSON.stringify(tutorial ?? null);
+      const tutorialChanged = prev ? prevTutorialJson !== nextTutorialJson : tutorial !== undefined;
+      let tutorialVersion = (prev?.tutorialVersion ?? 0) + (tutorialChanged ? 1 : 0);
+      let requiredVersion = prev?.requiredVersion ?? 0;
+      if (requireReview) {
+        if (tutorialVersion <= requiredVersion) tutorialVersion = requiredVersion + 1;
+        requiredVersion = tutorialVersion;
+      }
+      return s.tasks.putSkill({
+        slug: sSlug,
+        ...(owner !== undefined ? { owner } : {}),
+        title,
+        ...(description !== undefined ? { description } : {}),
+        ...(tutorial !== undefined ? { tutorial } : {}),
+        tutorialVersion,
+        requiredVersion,
+        enabled,
+        changedAt: now(),
+        ...(by !== undefined ? { changedBy: by } : {}),
+      });
+    },
+    async delete(slug) {
+      const sSlug = skillSlugOk(slug);
+      const s = await storesIfAny();
+      const deleted = s ? await s.tasks.deleteSkill(sSlug) : false;
+      if (!deleted) throw new TaskError("unknown_skill", `no skill ${sSlug}`);
+      await deps.tutorialFiles?.removeAll(sSlug);
+      return { ok: true as const, slug: sSlug };
+    },
+    async setTaskSkills(taskType, slugs, by) {
+      const s = await stores();
+      const kind = await s.tasks.type(taskType);
+      if (!kind) throw new TaskError("unknown_type", `no task type ${taskType}`);
+      if (!Array.isArray(slugs)) throw new TaskError("bad_request", "skills must be an array of skill slugs");
+      const seen = new Set<string>();
+      const valid: string[] = [];
+      for (const raw of slugs) {
+        const slug = skillSlugOk(raw);
+        if (seen.has(slug)) throw new TaskError("bad_request", `duplicate skill slug ${JSON.stringify(slug)}`);
+        seen.add(slug);
+        const sk = await s.tasks.skill(slug);
+        if (!sk) throw new TaskError("unknown_skill", `no skill ${slug}`);
+        if (sk.owner !== undefined && sk.owner !== kind.owner) {
+          throw new TaskError("bad_request", `skill "${slug}" is owned by "${sk.owner}" and cannot be linked to task type "${taskType}"`);
+        }
+        valid.push(slug);
+      }
+      await s.tasks.setTaskTypeSkills(kind.name, valid, by, now());
+      return { taskType: kind.name, skills: valid };
+    },
+    async putFile(slug, path, bytes) {
+      const sSlug = skillSlugOk(slug);
+      const safePath = safeTutorialPath(path);
+      if (bytes.byteLength > TUTORIAL_FILE_MAX_BYTES) {
+        throw new TaskError("bad_request", `${JSON.stringify(safePath)} is ${bytes.byteLength} bytes; a tutorial file is at most ${TUTORIAL_FILE_MAX_BYTES}`);
+      }
+      const s = await stores();
+      const sk = await s.tasks.skill(sSlug);
+      if (!sk) throw new TaskError("unknown_skill", `no skill ${sSlug}`);
+      if (!deps.tutorialFiles) throw new TaskError("bad_request", "this server keeps no tutorial files");
+      await deps.tutorialFiles.put(sSlug, safePath, bytes);
+      return { ok: true as const, skill: sSlug, path: safePath, bytes: bytes.byteLength, mediaType: tutorialMediaTypeOf(safePath) };
+    },
+    async getFile(slug, path) {
+      const sSlug = skillSlugOk(slug);
+      const safePath = safeTutorialPath(path);
+      const s = await storesIfAny();
+      const sk = s ? await s.tasks.skill(sSlug) : undefined;
+      if (!sk) throw new TaskError("unknown_skill", `no skill ${sSlug}`);
+      if (!deps.tutorialFiles) throw new TaskError("no_file", "this server keeps no tutorial files");
+      const bytes = await deps.tutorialFiles.read(sSlug, safePath);
+      if (!bytes) throw new TaskError("no_file", `${JSON.stringify(safePath)} is not found for skill ${sSlug}`);
+      return { mediaType: tutorialMediaTypeOf(safePath), data: Buffer.from(bytes).toString("base64") };
+    },
+  };
+
   const frozen = Object.freeze(capability);
   /** §8.2: the worker's withdrawal — any status, a ban included (ruled) —
    *  counted against their calls; the payer's door decides the rest. */
@@ -4220,7 +4556,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     },
     capability: frozen,
     human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, runAdjust: frozen.runAdjust, runLeases: frozen.runLeases }),
-    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, withdraw }),
+    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, tutorials: frozen.tutorials, tutorialFile: frozen.tutorialFile, completeSkill: frozen.completeSkill, withdraw }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
       listeners.add(listener);
@@ -4252,6 +4588,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     setGroupStatus,
     owners,
     tests,
+    skills,
     onGraded(listener) {
       gradedListeners.add(listener);
       return () => void gradedListeners.delete(listener);
@@ -4577,4 +4914,77 @@ function filesOf(raw: unknown): string[] {
     }
   }
   return out as string[];
+}
+
+function skillSlugOk(v: unknown): string {
+  if (typeof v !== "string" || !isSkillSlug(v)) {
+    throw new TaskError("bad_request", `skill slug must be kebab-case (lowercase letters, digits, hyphens), got ${JSON.stringify(v)}`);
+  }
+  return v;
+}
+
+function safeTutorialPath(v: unknown): string {
+  try {
+    return tutorialFilePathOk(v as string);
+  } catch (err: any) {
+    throw new TaskError("bad_request", err?.message ?? `not a valid tutorial file path: ${JSON.stringify(v)}`);
+  }
+}
+
+const CARD_KEYS = new Set(["id", "title", "caption", "image", "badImage", "goodLabel", "badLabel", "testId"]);
+const TUTORIAL_CARDS_MAX = 50;
+
+function tutorialOk(v: unknown): SkillTutorial {
+  if (!v || typeof v !== "object" || Array.isArray(v)) {
+    throw new TaskError("bad_request", "tutorial must be { cards: [...] }");
+  }
+  const o = v as Record<string, unknown>;
+  for (const k of Object.keys(o)) {
+    if (k !== "cards") throw new TaskError("bad_request", `tutorial has only "cards", not ${JSON.stringify(k)}`);
+  }
+  if (!Array.isArray(o["cards"])) throw new TaskError("bad_request", "tutorial.cards must be an array");
+  if (o["cards"].length > TUTORIAL_CARDS_MAX) {
+    throw new TaskError("bad_request", `tutorial.cards has at most ${TUTORIAL_CARDS_MAX} cards`);
+  }
+  const seenIds = new Set<string>();
+  const cards: TutorialCard[] = [];
+  for (const raw of o["cards"]) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new TaskError("bad_request", "each tutorial card must be an object");
+    }
+    const c = raw as Record<string, unknown>;
+    for (const k of Object.keys(c)) {
+      if (!CARD_KEYS.has(k)) throw new TaskError("bad_request", `tutorial card has unknown field ${JSON.stringify(k)}`);
+    }
+    if (typeof c["id"] !== "string" || !c["id"].trim() || c["id"].length > 128) {
+      throw new TaskError("bad_request", "each tutorial card requires a non-empty string id (at most 128 chars)");
+    }
+    const id = c["id"].trim();
+    if (seenIds.has(id)) throw new TaskError("bad_request", `duplicate tutorial card id ${JSON.stringify(id)}`);
+    seenIds.add(id);
+    const title = c["title"] !== undefined ? localLabelOk("card.title", c["title"], TYPE_TITLE_MAX, "a card title") : undefined;
+    const caption = c["caption"] !== undefined ? localParagraphOk("card.caption", c["caption"], INTRO_MAX) : undefined;
+    const image = c["image"] !== undefined ? safeTutorialPath(c["image"]) : undefined;
+    const badImage = c["badImage"] !== undefined ? safeTutorialPath(c["badImage"]) : undefined;
+    const goodLabel = c["goodLabel"] !== undefined ? localLabelOk("card.goodLabel", c["goodLabel"], TYPE_TITLE_MAX, "a good example label") : undefined;
+    const badLabel = c["badLabel"] !== undefined ? localLabelOk("card.badLabel", c["badLabel"], TYPE_TITLE_MAX, "a bad example label") : undefined;
+    let testId: string | undefined;
+    if (c["testId"] !== undefined) {
+      if (typeof c["testId"] !== "string" || !c["testId"].trim()) {
+        throw new TaskError("bad_request", `card ${JSON.stringify(id)}: testId must be a non-empty string`);
+      }
+      testId = c["testId"].trim();
+    }
+    cards.push({
+      id,
+      ...(title !== undefined ? { title } : {}),
+      ...(caption !== undefined ? { caption } : {}),
+      ...(image !== undefined ? { image } : {}),
+      ...(badImage !== undefined ? { badImage } : {}),
+      ...(goodLabel !== undefined ? { goodLabel } : {}),
+      ...(badLabel !== undefined ? { badLabel } : {}),
+      ...(testId !== undefined ? { testId } : {}),
+    });
+  }
+  return { cards };
 }

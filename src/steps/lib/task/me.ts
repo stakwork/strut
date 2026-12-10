@@ -59,6 +59,7 @@ export default defineStep({
         keep: z.literal(true).optional(),
         payPer: z.literal("file").optional(),
         waiting: z.number(),
+        tutorials: z.object({ total: z.number(), done: z.number(), pending: z.number() }).optional(),
       }),
     ),
     holding: z.object({ type: z.string(), expires: z.number(), lease: z.string() }).optional(),

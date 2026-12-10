@@ -129,6 +129,7 @@ import { TASK_STATUSES, VERDICTS, type GroupStatus, type ReviewMark, type TaskSt
 import { WORKER_STATUSES, type WorkerStatus } from "./worker-store.js";
 import { TaskError, type PayOn, type TaskErrorCode, type TaskTypeInput, type TasksCapability, type TasksService } from "./tasks.js";
 import { TEST_FILE_MAX_BYTES } from "./test-files.js";
+import { TUTORIAL_FILE_MAX_BYTES } from "./tutorial-files.js";
 import { PAYOUT_STATES, type PayoutState } from "../payments/ledger.js";
 import { PayoutError, type PayoutErrorCode, type Payouts } from "../payments/payouts.js";
 import { WithdrawError } from "../payments/withdrawals.js";
@@ -164,6 +165,9 @@ export interface TaskRoutesDeps {
   /** The staff's tests (§7.1): the service's, never on a capability.
    *  Absent (a host's own store): the test routes answer 501. */
   tests?: TasksService["tests"];
+  /** The staff's skills & tutorials authoring: the service's, never on a
+   *  capability. Absent (a host's own store): the skill routes answer 501. */
+  skills?: TasksService["skills"];
   /** §9.4: what is wrong with the app a type names (`taskAppProblem`), for
    *  the queue. Absent: not checked. */
   appProblem?: (app: string) => Promise<string | undefined>;
@@ -210,6 +214,7 @@ const STATUS: Partial<Record<TaskErrorCode, 400 | 404 | 409>> = {
   unknown_group: 404,
   group_done: 409,
   unknown_test: 404,
+  unknown_skill: 404,
   not_listed: 404,
   no_file: 404,
   no_answer: 404,
@@ -792,6 +797,90 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   );
 
   app.delete("/tasks/tests/:id", (c) => testAnswer(c, async (t) => ({ test: await t.retire(c.req.param("id"), (await by(c)).by) })));
+
+  // ── skills & tutorials (before `/tasks/:id`) ──
+  const skillAnswer = async (c: Context, fn: (sk: NonNullable<TaskRoutesDeps["skills"]>) => Promise<Record<string, unknown>>) => {
+    const refused = await refuse(c);
+    if (refused) return refused;
+    if (!deps.skills) return c.json({ error: "this server's task store does not support skills", code: "not_available" }, 501);
+    try {
+      return c.json(await fn(deps.skills));
+    } catch (err) {
+      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
+      throw err;
+    }
+  };
+
+  app.get("/tasks/skills", (c) =>
+    skillAnswer(c, async (sk) => {
+      const owner = c.req.query("owner") || undefined;
+      return { skills: await sk.list(owner !== undefined ? { owner } : {}) };
+    }),
+  );
+
+  app.put("/tasks/skills/:slug/files/*", (c) =>
+    skillAnswer(c, async (sk) => {
+      const slug = c.req.param("slug");
+      const marker = `/tasks/skills/${slug}/files/`;
+      const at = c.req.path.indexOf(marker);
+      let path: string;
+      try {
+        path = c.req.path.slice(at + marker.length).split("/").map(decodeURIComponent).join("/");
+      } catch {
+        throw new TaskError("bad_request", "the file's path is not well encoded");
+      }
+      const length = Number(c.req.header("content-length") ?? "0");
+      if (length > TUTORIAL_FILE_MAX_BYTES) throw new TaskError("bad_request", `a tutorial file is at most ${TUTORIAL_FILE_MAX_BYTES} bytes`);
+      const bytes = new Uint8Array(await c.req.arrayBuffer());
+      return sk.putFile(slug, path, bytes);
+    }),
+  );
+
+  app.get("/tasks/skills/:slug/files/*", (c) =>
+    skillAnswer(c, async (sk) => {
+      const slug = c.req.param("slug");
+      const marker = `/tasks/skills/${slug}/files/`;
+      const at = c.req.path.indexOf(marker);
+      let path: string;
+      try {
+        path = c.req.path.slice(at + marker.length).split("/").map(decodeURIComponent).join("/");
+      } catch {
+        throw new TaskError("bad_request", "the file's path is not well encoded");
+      }
+      return (await sk.getFile(slug, path)) as unknown as Record<string, unknown>;
+    }),
+  );
+
+  app.put("/tasks/skills/:slug", (c) =>
+    skillAnswer(c, async (sk) => {
+      const b = await body(c);
+      only(b, ["title", "description", "owner", "tutorial", "enabled", "requireReview"], "a skill");
+      return {
+        skill: await sk.save(
+          c.req.param("slug"),
+          {
+            ...(b["title"] !== undefined ? { title: b["title"] as never } : {}),
+            ...(b["description"] !== undefined ? { description: b["description"] as never } : {}),
+            ...(b["owner"] !== undefined ? { owner: b["owner"] as never } : {}),
+            ...(b["tutorial"] !== undefined ? { tutorial: b["tutorial"] as never } : {}),
+            ...(b["enabled"] !== undefined ? { enabled: b["enabled"] as boolean } : {}),
+            ...(b["requireReview"] !== undefined ? { requireReview: b["requireReview"] as boolean } : {}),
+          },
+          (await by(c)).by,
+        ),
+      };
+    }),
+  );
+
+  app.delete("/tasks/skills/:slug", (c) => skillAnswer(c, async (sk) => sk.delete(c.req.param("slug"))));
+
+  app.put("/tasks/types/:name/skills", (c) =>
+    skillAnswer(c, async (sk) => {
+      const b = await body(c);
+      only(b, ["skills"], "a task type's skills");
+      return sk.setTaskSkills(c.req.param("name"), b["skills"] as string[], (await by(c)).by);
+    }),
+  );
 
   app.post("/tasks/:id/test", (c) =>
     testAnswer(c, async (t) => {
