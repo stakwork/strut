@@ -137,7 +137,7 @@ export interface RunOptions<TServices = unknown> {
    *  past the chain's end. strut's dispatch is the one site that sets it. */
   onWrite?: OnWriteMark;
   /** Recorded on a check run's `run.start` (see `RunEvent.verify`). */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: NonNullable<RunEvent["verify"]>;
   /** The run is the AI's whatever its workflow (src/reach.ts): the meta
    *  surface's single-step runs, whose config a model wrote. */
   aiAuthored?: boolean;

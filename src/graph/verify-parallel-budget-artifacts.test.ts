@@ -408,6 +408,19 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     assert.equal(smallVerify.checks.filter((c) => "skipped" in c.lastVerify && c.lastVerify.skipped === "budget").length, 8);
     assert.ok(Math.abs(((await jobs.budget!("exp-small"))?.spentUsd ?? 0) - 6) < 1e-9);
 
+    // 3b. What the jobs' budgets paid ($24) never counts toward the subject's
+    // daily cap: today's capped spend is the $21 of passes 1 and 1b, so under a
+    // $35 day an ordinary pass still runs to its $10 run cap (7 checks, the
+    // 7th starting at $30). Counted with them, the day would be at $45.
+    process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"] = "35";
+    try {
+      const afterRun = await strut.run("budget-wf", {});
+      const afterVerify = await verifier.verifyRun("budget-wf", afterRun.runId, { explicit: true });
+      assert.equal(afterVerify.evidence, 7, "an eval's spend left the subject's day to everyone else");
+    } finally {
+      delete process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"];
+    }
+
     // 4. Lifted CASES_MAX (20) & TRIAL_N_MAX (20) for budgeted jobs vs capped for unbudgeted admin calls.
     await backend.nodes.writeMany([{ type: "Concept", data: { name: "EvalRoot", description: "Eval root Concept", docs: "Follow rule V1." } }]);
     await ws.publishWorkflowByContent(

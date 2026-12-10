@@ -24,6 +24,18 @@ describe("check spend tally", () => {
     assert.equal(utcDay(Date.parse("2026-11-19T23:59:59Z")), "2026-11-19");
   });
 
+  it("a cost a job's budget paid counts all-time, never toward the day's capped spend", () => {
+    let s = addSpend({}, "concept:A", 2, day("2026-11-19"));
+    s = addSpend(s, "concept:A", 150, day("2026-11-19"), false);
+    assert.equal(s["concept:A"]!.usd, 152);
+    assert.equal(spentOn(s["concept:A"], "2026-11-19"), 2);
+    // A budgeted cost on a new day moves the day and starts it at nothing capped.
+    s = addSpend(s, "concept:A", 40, day("2026-11-20"), false);
+    assert.equal(s["concept:A"]!.day, "2026-11-20");
+    assert.equal(spentOn(s["concept:A"], "2026-11-20"), 0);
+    assert.equal(s["concept:A"]!.usd, 192);
+  });
+
   it("reads back what was written; none, unreadable or dropped is null", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-spend-"));
     try {

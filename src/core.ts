@@ -848,7 +848,7 @@ export interface RunEvent {
    *  verify budget be computed from the run store alone (plans/claims.md
    *  §4.1): a subject's spend today is the cost of today's runs in its
    *  checks' buckets whose `verify.subject` is that subject. */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: { checkId: string; subject: string; sourceRunId: string; budgeted?: true };
   /** On a `subflow` step's `step.start`: the child workflow it is about to
    *  execute, as resolved at THAT moment — name, pinned version if any, and
    *  the content hash of the version that will run. A nested execution is an

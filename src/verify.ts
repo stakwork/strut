@@ -684,7 +684,7 @@ export function createVerifier(deps: VerifierDeps) {
       const events = await store.getRunEvents(bucket, id);
       const start = events.find((e) => e.type === "run.start");
       const cost = reportedCost(events);
-      if (start?.verify?.subject && cost > 0) spend = addSpend(spend, start.verify.subject, cost, Date.parse(start.ts) || Number(id));
+      if (start?.verify?.subject && cost > 0) spend = addSpend(spend, start.verify.subject, cost, Date.parse(start.ts) || Number(id), !start.verify.budgeted);
     }
     return spend;
   }
@@ -701,7 +701,7 @@ export function createVerifier(deps: VerifierDeps) {
    *  is made BEFORE the run is in the bucket, so a recount never counts it
    *  twice. A tally that cannot be made or written is left absent (dropped),
    *  and the next read recounts — the run itself is kept either way. */
-  function keepPaidRun(checkId: string, subject: string, run: RunStepResult, cost: number): Promise<void> {
+  function keepPaidRun(checkId: string, subject: string, run: RunStepResult, cost: number, capped: boolean): Promise<void> {
     return withSpend(checkId, async () => {
       const spend = await tallyOf(checkId).catch((err) => {
         console.error(`[verify] check ${checkId}: its spend could not be tallied:`, err);
@@ -709,7 +709,7 @@ export function createVerifier(deps: VerifierDeps) {
       });
       await persistRunUnder(store, checkRunKey(checkId), run);
       if (!spend) return;
-      await writeSpend(dataDir(), checkId, addSpend(spend, subject, cost, Date.now())).catch(async (err) => {
+      await writeSpend(dataDir(), checkId, addSpend(spend, subject, cost, Date.now(), capped)).catch(async (err) => {
         console.error(`[verify] check ${checkId}: its spend tally was not written, and is recounted next:`, err);
         await dropSpend(dataDir(), checkId).catch(() => {});
       });
@@ -1135,7 +1135,9 @@ export function createVerifier(deps: VerifierDeps) {
       input,
       workspace,
       origin: "verify",
-      verify: { checkId: check.id, subject: subjectKey(subject), sourceRunId: pass.runId },
+      // A budgeted run says so on its `run.start`: a recount of the check's
+      // tally keeps its cost out of the day's capped spend, as `keepPaidRun` does.
+      verify: { checkId: check.id, subject: subjectKey(subject), sourceRunId: pass.runId, ...(budgeted ? { budgeted: true as const } : {}) },
       // A job check runs UNDER the job (plans/job-claims.md §4): what it
       // writes — a screenshot — lands in the job's directory, served and
       // swept with it. `origin: verify` keeps it off the job's run list; it
@@ -1165,7 +1167,7 @@ export function createVerifier(deps: VerifierDeps) {
       // On record exactly like any agent step — and counted against the caps,
       // which is how a presumed-free check that turns out to cost money is caught.
       pass.result.costUsd += cost;
-      await keepPaidRun(check.id, k, run, cost);
+      await keepPaidRun(check.id, k, run, cost, !budgeted);
     } else if (leftFiles) {
       await persistRunUnder(store, checkRunKey(check.id), run);
     }

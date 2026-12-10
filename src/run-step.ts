@@ -94,7 +94,7 @@ export interface RunStepOptions {
    *  force-cancelled past its time. */
   controller?: RunController;
   /** Recorded on the check run's `run.start` (see `RunEvent.verify`). */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: NonNullable<RunEvent["verify"]>;
   /** The job the run is launched under (`RunOptions.job`): a JOB check
    *  (plans/job-claims.md §4), or `meta/run-step` in a job's run, runs with
    *  the job's id so what it writes lands in the job's directory — recorded

@@ -476,7 +476,10 @@ index. A change in this area updates this file, not AGENTS.md.
   order, spend accounting, and `Evidence` writes deterministic; when
   `budgetJob` is set on the pass, paid checks defer spend enforcement to the
   job's `budgetUsd` instead of the static `STRUT_VERIFY_BUDGET_USD` /
-  `STRUT_VERIFY_BUDGET_USD_PER_DAY` fallbacks.
+  `STRUT_VERIFY_BUDGET_USD_PER_DAY` fallbacks. What a job's budget paid
+  counts in the check's all-time spend, never in the subject's day (its
+  `run.start` says `verify.budgeted`, so a recount agrees): an eval never
+  uses up a subject's daily cap for everyone else's runs.
   A case whose workflow is a job's (`JOB_WORKFLOWS`, src/jobs.ts: `job`,
   `builder`) RUNS AS A JOB OF ITS OWN: each sample a new job id
   (`trial-<batch>-<hex>`), so a tool that needs a job (a pod's `claim`)
