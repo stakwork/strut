@@ -1,5 +1,6 @@
 import { withLock } from "./lock.js";
 import type { GitHost } from "./git-hosts.js";
+import type { ProvidesHuman } from "./human-provider.js";
 import { readFile, writeFile, readdir, mkdir, stat, unlink, rmdir, rm, rename } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import yaml from "js-yaml";
@@ -274,8 +275,9 @@ export interface Upstream {
   /** The manifest's `provides` (src/packages/format.ts): `secrets`, the
    *  ones the package's steps manage — their fence's second list
    *  (src/packages/fence.ts); `git`, the hosts a token it holds serves
-   *  (src/git-hosts.ts). Absent when the package provides nothing. */
-  provides?: { secrets?: string[]; git?: GitHost[] };
+   *  (src/git-hosts.ts); `human`, its steps that answer the `human` step
+   *  (src/human-provider.ts). Absent when the package provides nothing. */
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman };
   /** The manifest's `calls` (src/packages/format.ts): what a group call
    *  records onto, the scribe's job kind and the app Jamie's screen shows
    *  by its full name. Absent when the package declares none. */

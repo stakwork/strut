@@ -125,7 +125,7 @@ import { createAutomations, type Automations } from "./scheduler.js";
 import { AUTOMATION_CALLBACKS_FILE } from "./automations.js";
 import { createVerifyWaker, type VerifyWaker } from "./ai/verify-waker.js";
 import type { RunEndInfo } from "./runner.js";
-import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker } from "./park.js";
+import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker, type ParkingCapability } from "./park.js";
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
@@ -191,6 +191,7 @@ import {
 } from "./packages/install.js";
 import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
+import { boxHumanProvider, humanTargetOf, HUMAN_PARK_PREFIX, type HumanAsks, type HumanProvider } from "./human-provider.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
 import { createServe, lucideIconSvg, SERVE_FILE, SERVE_IMAGE_PATH, SERVE_POLL_MINUTES, serveRefOf, servedHtml, type ServeRef, type ServeService } from "./packages/serve.js";
@@ -1762,6 +1763,9 @@ export async function createStrut<TServices = unknown>(
   // The box's map itself, with each host's forge steps (plans/package-seams.md
   // §4): what `git/repositories` and `git/pull-request` pick by host.
   let boxHosts: readonly GitHost[] = STRUT_GIT_HOSTS;
+  // The package that answers the `human` step here (src/human-provider.ts),
+  // read with the git hosts after every package write.
+  let humanProvider: HumanProvider | undefined;
   // A person's own machine: with no token, git keeps its own credentials.
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
   // One person's own machine: the coding agents installed here are offered.
@@ -1975,6 +1979,18 @@ export async function createStrut<TServices = unknown>(
     // The box's git hosts and their forge steps (src/git-hosts.ts), as the
     // last package write left them.
     gitHosts: { hosts: () => boxHosts } satisfies GitHostsCapability,
+    // Who answers the `human` step (src/human-provider.ts): the package
+    // that says it does, never for a run that spends no credit bought here
+    // — a stranger's public run, one a peer launched with no person's
+    // credential, the runs either started. Those ask the task store, which
+    // counts what a paid one owes its people against what it set aside.
+    humanAsks: {
+      provider: () => humanProvider,
+      refusal: (control) =>
+        runLineage(control).some((c) => noRemoteSpend.has(c))
+          ? "a run anyone may start, a run another strut launched without a person's credential, or a run either started does not ask a package's people"
+          : undefined,
+    } satisfies HumanAsks,
     ...(localAgents ? { localAgents } : {}),
     ...(solo ? { solo } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
@@ -2470,7 +2486,7 @@ export async function createStrut<TServices = unknown>(
   // parked (kept, and its sources asked at once) or really ended.
   {
     const bag = services as Record<string, unknown>;
-    if (!bag["parking"]) bag["parking"] = Object.freeze({ accepts: (on: string) => parking.accepts(on) });
+    if (!bag["parking"]) bag["parking"] = Object.freeze({ accepts: (on: string) => parking.accepts(on), wake: (workflow: string, runId: string) => parking.wake(workflow, runId) } satisfies ParkingCapability);
     const prior = (bag["onRunEnd"] as ((id: string, info?: RunEndInfo) => unknown) | undefined)?.bind(bag);
     bag["onRunEnd"] = async (runId: string, info?: RunEndInfo) => {
       try {
@@ -2823,6 +2839,7 @@ export async function createStrut<TServices = unknown>(
       const packages = (await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) })).filter(holdsItsOwn);
       boxHosts = boxGitHosts(packages);
       boxGitSecret = gitSecretOf(boxHosts);
+      humanProvider = boxHumanProvider(packages);
     } catch (err) {
       console.warn(`[git] could not read the installed packages' git hosts:`, err instanceof Error ? err.message : err);
     }
@@ -13562,6 +13579,30 @@ export async function createStrut<TServices = unknown>(
     });
     tasks.onSettle((settled) => {
       for (const t of settled) taskWaker.wake(t.workflow, t.runId);
+    });
+  }
+  // A package that answers the `human` step is the `human` SOURCE
+  // (src/human-provider.ts): a run parks on `human:<package>:<id>`, and the
+  // package's own step wakes it (`ctx.services.parking.wake`). Its `settled`
+  // step is asked after each park and for every run waiting at boot, so a
+  // wake a restart lost happens now; its `cancel` step hears a waiting
+  // run's cancel. Each is one step run of the server's own: no person, not
+  // kept. A package that is gone answers nothing, and its runs wait.
+  {
+    const providerStep = async (on: string, pick: (p: HumanProvider) => string | undefined, config: (id: string) => Record<string, unknown>): Promise<unknown> => {
+      const target = humanTargetOf(on);
+      const provider = humanProvider;
+      const type = target && provider?.package === target.package ? pick(provider) : undefined;
+      if (!target || !type) return undefined;
+      const r = await runSingleStep(type, registry, services, { config: config(target.id), literalConfig: true, package: target.package });
+      if (r.status !== "success") throw new Error(`${type}: ${r.error?.message ?? r.status}`);
+      return r.output;
+    };
+    parking.register(HUMAN_PARK_PREFIX, {
+      settled: async (on) => (((await providerStep(on, (p) => p.settled, (id) => ({ id }))) as { settled?: unknown } | undefined)?.settled === true),
+      cancelled: async (on, run) => {
+        await providerStep(on, (p) => p.cancel, (id) => ({ id, workflow: run.workflow, runId: run.runId }));
+      },
     });
   }
   // The proposals are the `proposal` SOURCE: a gated step of a workflow
