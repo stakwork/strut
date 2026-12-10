@@ -6236,7 +6236,14 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const removed = await apps.delete(at.name);
     if (!removed) return c.json({ error: `App "${at.name}" not found` }, 404);
-    return c.json({ ok: true, name: at.name });
+    // The app's own tools: the custom steps under its name (`<app>/<step>`).
+    // A package's items sit under the package's prefix, never an app's, so
+    // another item's step is not touched here.
+    const prefix = `${at.name}/`;
+    const steps = Object.keys(await workspace.listStepMetadata()).filter((n) => n.startsWith(prefix));
+    for (const step of steps) await workspace.deleteStep(step);
+    if (steps.length) await rebuildRegistry();
+    return c.json({ ok: true, name: at.name, steps });
   });
 
   // ── Packages (plans/marketplace.md §5, §13) ─────────────────────────────

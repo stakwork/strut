@@ -2376,7 +2376,7 @@ export const takeAppScreenshot = (name: string, opts: { version?: string; viewpo
   });
 
 export const deleteApp = (name: string) =>
-  fetchJSON<{ ok: true; name: string }>(`/apps/${encodeURIComponent(name)}`, { method: "DELETE" });
+  fetchJSON<{ ok: true; name: string; steps: string[] }>(`/apps/${encodeURIComponent(name)}`, { method: "DELETE" });
 
 /** A ticket for an app's channel socket (`POST /apps/:name/channel-ticket`,
  *  plans/app-channels.md §2): what this host opens `GET /channels` with,

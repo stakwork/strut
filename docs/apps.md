@@ -280,7 +280,7 @@ index. A change in this area updates this file, not AGENTS.md.
   Hive's Jamie chat and Peel's DM already draw, and strut records the grant
   on the person's yes (`app/grant` refuses without `ctx.proposal`). A
   person's own `POST /apps` naming a sealed workflow, a package install
-  among them, records the grant too; `GET/POST/DELETE /apps/:name/grants`
+  among them, records the grant too; `DELETE /apps/:name` also deletes the custom steps named under the app (`<app>/<step>`) and answers them as `steps`; `GET/POST/DELETE /apps/:name/grants`
   is the person's door. The grant is on the app's NAME (it may come before
   the first publish; deleting the app drops it). With it, the `run/*`
   doors (`ctx.services.runs`, `openFlow` in createStrut) open the workflow
