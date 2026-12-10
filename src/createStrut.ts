@@ -992,7 +992,7 @@ export interface Strut<TServices = unknown> {
      *  looked up in the indexes this strut follows — the first that lists
      *  its publisher, or the one `index` names. */
     install(ref: string, opts?: Pick<InstallOptions, "digest" | "url" | "commit" | "actor" | "door" | "adoptLocal" | "takeOver" | "progress"> & { index?: string }): Promise<InstallResult>;
-    uninstall(pkg: string, opts?: { door?: PackageDoor }): Promise<UninstallResult>;
+    uninstall(pkg: string, opts?: { door?: PackageDoor; everything?: boolean }): Promise<UninstallResult>;
     /** The first-boot installs (`STRUT_PACKAGES`, `StrutOptions.packages`;
      *  src/packages/boot.ts): settles once each listed package was installed,
      *  found here, or failed. `[]` when none are listed. */
@@ -8048,7 +8048,7 @@ export async function createStrut<TServices = unknown>(
   app.delete("/packages/:publisher/:name", async (c) => {
     const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
     try {
-      const result = await packages.uninstall(pkg);
+      const result = await packages.uninstall(pkg, { everything: true });
       return c.json({ ok: true, ...result });
     } catch (err) {
       return packageError(c, err);
