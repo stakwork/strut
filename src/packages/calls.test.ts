@@ -134,7 +134,7 @@ describe("a package's calls on GET /packages", () => {
     assert.equal("calls" in p, false);
   });
 
-  it("has none once the package is uninstalled and only a fork of its app is left: it records nothing", async () => {
+  it("has none once the package is uninstalled, a fork of its app with it: it records nothing", async () => {
     assert.equal((await install(files(CALLS))).status, 201);
     const draft = join(root, "draft");
     await mkdir(join(draft, "src"), { recursive: true });
@@ -145,8 +145,6 @@ describe("a package's calls on GET /packages", () => {
     assert.deepEqual((await listed())!.calls, { kind: "Call Notes", app: `${PKG}/board` }, "installed, with a fork of its app");
 
     assert.equal((await strut.app.request(`/packages/${PKG}`, { method: "DELETE" })).status, 200);
-    const left = (await listed())!;
-    assert.deepEqual(left.items.map((i) => [i.name, i.modified]), [[`${PKG}/board`, true]], "the fork stays");
-    assert.equal("calls" in left, false);
+    assert.equal(await listed(), undefined, "the fork goes with the package");
   });
 });

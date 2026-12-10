@@ -661,13 +661,13 @@ describe("building and installing a package with apps (filesystem)", () => {
     assert.equal(again.body.packages[0]!.status, "present");
     assert.deepEqual(again.body.packages[0]!.items.filter((i) => i.kind === "app").map((i) => [i.name, i.status]), [["acme/linear/issues", "modified"], ["acme/linear/ui", "present"]]);
 
-    // Uninstall: the fork stays, the rest goes.
+    // Uninstall: everything under the prefix goes, the fork too.
     const gone = await buyer.app.request("/packages/acme/linear", { method: "DELETE" });
     const body = (await gone.json()) as { removed: Array<{ kind: string; name: string }>; kept: Array<{ kind: string; name: string }> };
-    assert.deepEqual(body.kept.map((i) => [i.kind, i.name]), [["app", "acme/linear/issues"]]);
+    assert.deepEqual(body.kept, []);
     assert.ok(body.removed.some((i) => i.kind === "app" && i.name === "acme/linear/ui"));
     assert.equal(await buyer.apps.get("acme/linear/ui"), null);
-    assert.equal((await buyer.apps.get("acme/linear/issues"))?.version, "v2");
+    assert.equal(await buyer.apps.get("acme/linear/issues"), null);
   });
 
   it("refuses an app it cannot carry: an import pinned to a version, a name the format cannot hold", async () => {
