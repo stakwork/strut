@@ -501,7 +501,7 @@ const ENTRIES: Entry[] = [
   },
   {
     name: "WalkthroughPlayer",
-    what: "A browser recording played like a video: play (800 ms a frame), a slider over a bar of one segment per step, the frame's caption and page, a filmstrip, ← → once it has focus; a recording in progress followed to its newest frame. A journey's frame draws its step instead of the caption: a tick for a check, the words it looks for, the elements it names. Compact (no filmstrip, no keys) for inside a claim; a thumb, the newest frame with a play mark.",
+    what: "A browser recording played like a video: play (800 ms a frame), a slider over a bar of one segment per step, the frame's caption and page, a filmstrip, ← → once it has focus; a recording in progress followed to its newest frame. A journey's frame draws its step instead of the caption: a tick for a check, the words it looks for, the elements it names. Compact (no filmstrip, no keys) for inside a claim; a thumb, the newest frame with a play mark. A phone's frames are drawn at their own shape, full height, with `head`, the step, the list of steps and the controls beside them; stacked when narrow.",
     grants: "grants.workflows: the run's workflow (run/files)",
     usage: `<WalkthroughPlayer workflow="research" runId={runId} path={manifest} />  <WalkthroughPlayer … mode="compact" />  <WalkthroughPlayer … mode="thumb" onOpen={…} />`,
     demo: () => (
@@ -512,6 +512,15 @@ const ENTRIES: Entry[] = [
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough-journey-stopped/walkthrough.json" mode="compact" />
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" mode="compact" className="max-w-sm" />
         <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough/walkthrough.json" mode="thumb" onOpen={() => {}} />
+        <WalkthroughPlayer
+          workflow={WORKFLOW}
+          runId={RUN_ID}
+          path="walkthrough-phone/walkthrough.json"
+          mode="compact"
+          className="lg:col-span-2"
+          head={<p className="text-sm">A worker retakes a page before sending and the count holds</p>}
+        />
+        <WalkthroughPlayer workflow={WORKFLOW} runId={RUN_ID} path="walkthrough-phone/walkthrough.json" mode="compact" className="max-w-sm" />
       </div>
     ),
   },

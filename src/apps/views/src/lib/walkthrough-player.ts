@@ -1,8 +1,8 @@
 // The walkthrough player's moves (components/WalkthroughPlayer.tsx), pure so
 // they test without a page: where the manifest is served, which frame shows,
 // what Play does, the step bar under the slider, a key's step, how far the
-// filmstrip scrolls to keep the frame shown in view, and a journey's step
-// drawn as the line under the frame.
+// filmstrip scrolls to keep the frame shown in view, a journey's step
+// drawn as the line under the frame, and whether a frame is a phone's.
 
 /** How long each frame shows while playing. */
 export const STEP_MS = 800;
@@ -21,6 +21,11 @@ export const statusText = (status: string): string => STATUS_WORDS[status] ?? st
 export function servedPath(path: string, runId: string): string {
   return path.startsWith("/") ? path : `/artifacts/${runId}/${path}`;
 }
+
+/** A frame taller than it is wide — a phone's (a journey's `viewport: phone`,
+ *  390×844): the player draws it at its own shape, as tall as there is room
+ *  for, with the words and controls beside it. Square or wider: under it. */
+export const isTall = (size: { width: number; height: number } | undefined): boolean => !!size && size.height > size.width * 1.2;
 
 /** The frame shown: the one picked, else (`at` null) the newest while it
  *  records and the first once it is made — a finished recording is watched

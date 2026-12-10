@@ -6,7 +6,7 @@
 // that one step, a frame as a `data:` URL. Frames are read when wanted —
 // the one shown and its neighbours first, a filmstrip thumbnail once it
 // scrolls into view — and each is read once (react-query keeps it).
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import {
   AppWindow, ArrowDownUp, ArrowLeft, Camera, CircleCheck, CircleX, Clock, Keyboard, MousePointerClick, Pause, Play, RotateCw, SquareDashed, Upload, UserRound, WifiOff, type LucideIcon,
 } from "lucide-react";
@@ -14,9 +14,10 @@ import { parseWalkthrough, type Walkthrough, type WalkthroughFrame } from "@stru
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { errorText } from "../lib/format";
+import { imageSize } from "../lib/png";
 import { dataUrl, relPath, useRunFile, type RunFile } from "../lib/run-file";
 import {
-  RECORDING_POLL_MS, STEP_MS, frameIndex, keyStep, pickFrame, playBeat, playFrom, recordingHost, servedPath, statusText, stepLine, stepSegments, stripScroll,
+  RECORDING_POLL_MS, STEP_MS, frameIndex, isTall, keyStep, pickFrame, playBeat, playFrom, recordingHost, servedPath, statusText, stepLine, stepSegments, stripScroll,
   type StepChip, type StepIcon, type StepLine,
 } from "../lib/walkthrough-player";
 
@@ -35,6 +36,9 @@ export interface WalkthroughPlayerProps {
   onOpen?: () => void;
   /** Play this manifest instead of reading it (and never read it again). */
   file?: RunFile;
+  /** What the recording is of (a journey's claim and verdict): above it, or
+   *  beside a phone's frame at the top of the column. */
+  head?: ReactNode;
   className?: string;
 }
 
@@ -45,9 +49,12 @@ export interface WalkthroughPlayerProps {
  * `stepLine`) and page, and a filmstrip to jump to
  * any frame. A recording still being made is read again every 3 s and the
  * player follows its newest frame until the reader picks one. A frame where
- * the recording failed is outlined red with the reason.
+ * the recording failed is outlined red with the reason. A phone's frames
+ * (`isTall`) are drawn at their own shape, as tall as the player allows,
+ * with the head, the step, the list of steps and the controls in a column
+ * beside them — stacked under them when the player is narrower than 620px.
  */
-export function WalkthroughPlayer({ workflow, runId, path, mode = "full", onOpen, file: given, className }: WalkthroughPlayerProps) {
+export function WalkthroughPlayer({ workflow, runId, path, mode = "full", onOpen, file: given, head, className }: WalkthroughPlayerProps) {
   const q = useRunFile(workflow, runId, relPath(path), given);
   const served = servedPath(path, runId);
   const text = q.data?.text;
@@ -62,13 +69,14 @@ export function WalkthroughPlayer({ workflow, runId, path, mode = "full", onOpen
   }, [recording, refetch]);
 
   if (mode === "thumb") return <Thumb workflow={workflow} runId={runId} w={w} pending={q.isPending} onOpen={onOpen} className={className} />;
+  const alone = (body: ReactNode) => (head ? <div className={cn("flex flex-col gap-2", className)}>{head}{body}</div> : body);
   if (q.data === undefined) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
-    return <Skeleton className={cn("aspect-video w-full", className)} />;
+    if (q.isError) return alone(<p className={cn("text-sm text-destructive", !head && className)}>{errorText(q.error)}</p>);
+    return alone(<Skeleton className={cn("aspect-video w-full", !head && className)} />);
   }
-  if (!q.data) return <p className={cn("text-sm text-muted-foreground", className)}>No recording at {relPath(path)} in run {runId}.</p>;
-  if (!w) return <pre className={cn("rounded-md border p-3 font-mono text-xs whitespace-pre-wrap", className)}>{text ?? `A ${q.data.mediaType} file, not a recording.`}</pre>;
-  return <Player workflow={workflow} runId={runId} w={w} compact={mode === "compact"} className={className} />;
+  if (!q.data) return alone(<p className={cn("text-sm text-muted-foreground", !head && className)}>No recording at {relPath(path)} in run {runId}.</p>);
+  if (!w) return alone(<pre className={cn("rounded-md border p-3 font-mono text-xs whitespace-pre-wrap", !head && className)}>{text ?? `A ${q.data.mediaType} file, not a recording.`}</pre>);
+  return <Player workflow={workflow} runId={runId} w={w} compact={mode === "compact"} head={head} className={className} />;
 }
 
 /** The native range, drawn as a round thumb over the step bar behind it. */
@@ -91,7 +99,12 @@ function useFrame(workflow: string, runId: string, frame: WalkthroughFrame | und
 /** A frame's picture, or null while it is not read — or cannot be drawn (missing, cut at the cap). */
 const srcOf = (f: RunFile | null | undefined) => (f && !f.truncated ? dataUrl(f) : null);
 
-function Player({ workflow, runId, w, compact, className }: { workflow: string; runId: string; w: Walkthrough; compact: boolean; className?: string }) {
+/** A phone's frame and the column beside it: one height, so the column's list scrolls inside it. */
+const TALL_H = "h-[min(62vh,32rem)] @min-[620px]:h-[min(72vh,40rem)]";
+/** Wide enough for the frame and a column beside it. */
+const SIDE = "@min-[620px]:order-none";
+
+function Player({ workflow, runId, w, compact, head, className }: { workflow: string; runId: string; w: Walkthrough; compact: boolean; head?: ReactNode; className?: string }) {
   const count = w.frames.length;
   const recording = w.status === "recording";
   const host = recordingHost(w.url);
@@ -140,6 +153,16 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
   useEffect(() => {
     if (src) setHeld(src);
   }, [src]);
+  // A phone's recording: the first frame read with a size says so for the whole recording (one viewport).
+  const read = cur.data?.base64;
+  const [size, setSize] = useState<{ width: number; height: number } | undefined>(undefined);
+  useEffect(() => {
+    if (size || !read) return;
+    const s = imageSize(read);
+    if (s) setSize(s);
+  }, [size, read]);
+  const tall = isTall(size);
+
   const unread = cur.isError ? errorText(cur.error) : cur.data === null ? "This frame's picture is not there." : cur.data?.truncated ? `This frame is ${Math.round(cur.data.bytes / 1024)} KB, too big to show here.` : null;
 
   // The filmstrip keeps the frame shown in view as it plays or follows.
@@ -152,32 +175,148 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
     if (to !== s.scrollLeft) s.scrollLeft = to;
   }, [i, count]);
 
-  return (
-    <div
-      data-testid="walkthrough"
-      data-mode={compact ? "compact" : "full"}
-      role="group"
-      aria-label={w.title ?? "Walkthrough"}
-      tabIndex={compact ? undefined : 0}
-      onKeyDown={compact ? undefined : onKeyDown}
-      className={cn("flex flex-col gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50", className)}
-    >
-      {!compact && (
-        <div className="flex items-baseline gap-2 text-xs">
-          <span className="min-w-0 truncate font-medium">{w.title ?? "Walkthrough"}</span>
-          {host && <span className="min-w-0 truncate text-muted-foreground">{host}</span>}
-          {w.browser && (
-            <span data-testid="walkthrough-browser" className="min-w-0 truncate text-muted-foreground" title={w.browser}>
-              {w.browser}
-            </span>
-          )}
-          {w.status && (
-            <span data-testid="walkthrough-status" className={cn("ml-auto shrink-0 text-muted-foreground", w.status === "stopped" && "text-destructive")}>
-              {statusText(w.status)}
-            </span>
-          )}
-        </div>
+  // Beside a phone's frame, the list of steps keeps the one shown in view.
+  const trail = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const t = trail.current;
+    const el = t?.children[i] as HTMLElement | undefined;
+    if (!t || !el) return;
+    const to = stripScroll(el.offsetTop, el.offsetHeight, t.scrollTop, t.clientHeight);
+    if (to !== t.scrollTop) t.scrollTop = to;
+  }, [i, count, tall]);
+
+  const titleRow = !compact && (
+    <div className="flex items-baseline gap-2 text-xs">
+      <span className="min-w-0 truncate font-medium">{w.title ?? "Walkthrough"}</span>
+      {host && <span className="min-w-0 truncate text-muted-foreground">{host}</span>}
+      {w.browser && (
+        <span data-testid="walkthrough-browser" className="min-w-0 truncate text-muted-foreground" title={w.browser}>
+          {w.browser}
+        </span>
       )}
+      {w.status && (
+        <span data-testid="walkthrough-status" className={cn("ml-auto shrink-0 text-muted-foreground", w.status === "stopped" && "text-destructive")}>
+          {statusText(w.status)}
+        </span>
+      )}
+    </div>
+  );
+  const picture = frame && (
+    src ? (
+      <img src={src} alt={frame.caption} className={tall ? "size-full object-contain" : "max-h-full max-w-full object-contain"} />
+    ) : unread ? (
+      <p className="p-3 text-xs text-muted-foreground">{unread}</p>
+    ) : held ? (
+      <img src={held} alt="" aria-hidden className={cn(tall ? "size-full" : "max-h-full max-w-full", "object-contain opacity-50")} />
+    ) : (
+      <Skeleton className="size-full rounded-none" />
+    )
+  );
+  const stepRow = frame && (
+    <div className={cn("flex items-baseline gap-2", tall ? "text-sm" : "text-xs")}>
+      <span data-testid="walkthrough-count" className="shrink-0 tabular-nums text-muted-foreground">
+        {i + 1} / {count}
+      </span>
+      {line ? (
+        <StepLineView line={line} failed={!!frame.failed} caption={frame.caption} />
+      ) : (
+        <span className={cn("min-w-0 flex-1 font-medium", !tall && "truncate")} title={frame.caption}>
+          {frame.caption}
+        </span>
+      )}
+      {!compact && frame.pageUrl && (
+        <span className="max-w-[40%] truncate text-muted-foreground" title={frame.pageUrl}>
+          {frame.pageUrl}
+        </span>
+      )}
+    </div>
+  );
+  const failedLine = frame?.failed && <p className="text-xs text-destructive">{frame.failed}</p>;
+  const empty = !frame && <p className="py-6 text-center text-xs text-muted-foreground">{recording ? "Recording — no frames yet." : "The recording has no frames."}</p>;
+  const controls = count > 1 && (
+    <div className={cn("flex items-center gap-1.5", tall && cn("order-4", SIDE, "@min-[620px]:mt-auto"))} onClick={keep}>
+      <button
+        type="button"
+        aria-label={playing ? "Pause" : "Play"}
+        onClick={togglePlay}
+        className="flex size-6 shrink-0 items-center justify-center rounded-full text-brand hover:bg-muted"
+      >
+        {playing ? <Pause className="size-3.5 fill-current" /> : <Play className="size-3.5 fill-current" />}
+      </button>
+      <div className="relative min-w-0 flex-1">
+        {/* A segment per step, two shades of the brand alternating, the ones still ahead faded; inset by the thumb's radius so its ends meet the first and last frame. */}
+        <div data-testid="walkthrough-steps" aria-hidden className="pointer-events-none absolute inset-x-1.5 top-1/2 flex h-1.5 -translate-y-1/2 overflow-hidden rounded-full">
+          {stepSegments(count, i).map((s, n) => (
+            <span key={n} className={cn("flex-1", s.dark ? "bg-primary" : "bg-primary/70", s.ahead && "opacity-40")} />
+          ))}
+        </div>
+        <input type="range" min={0} max={count - 1} value={i} aria-label="Frame" onChange={(e) => pick(Number(e.target.value))} className={RANGE} />
+      </div>
+    </div>
+  );
+  const allFailed = !compact && w.failed.length > 0 && !w.frames.some((f) => f.failed) && <p className={cn("text-xs text-destructive", tall && cn("order-5", SIDE))}>{w.failed.join(" · ")}</p>;
+  const root = {
+    "data-testid": "walkthrough",
+    "data-mode": compact ? "compact" : "full",
+    "data-shape": tall ? "tall" : "wide",
+    role: "group",
+    "aria-label": w.title ?? "Walkthrough",
+    tabIndex: compact ? undefined : 0,
+    onKeyDown: compact ? undefined : onKeyDown,
+  } as const;
+  const focus = "rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+
+  // A phone's: the frame at its own shape, the rest in a column beside it — under it when narrow.
+  if (tall && frame) {
+    return (
+      <div {...root} className={cn("@container", focus, className)}>
+        <div className="flex flex-col gap-2 @min-[620px]:flex-row @min-[620px]:gap-5">
+          <div
+            style={size ? { aspectRatio: `${size.width} / ${size.height}` } : undefined}
+            className={cn(
+              "order-2 flex max-w-full shrink-0 items-center justify-center self-center overflow-hidden rounded-md border bg-muted/40 @min-[620px]:self-start",
+              SIDE,
+              TALL_H,
+              frame.failed && "border-destructive/60",
+            )}
+          >
+            {picture}
+          </div>
+          <div className={cn("contents @min-[620px]:flex @min-[620px]:min-w-0 @min-[620px]:flex-1 @min-[620px]:flex-col @min-[620px]:gap-3", "@min-[620px]:h-[min(72vh,40rem)]")}>
+            {(head || titleRow) && (
+              <div className={cn("order-1 flex flex-col gap-1", SIDE)}>
+                {head}
+                {titleRow}
+              </div>
+            )}
+            <div className={cn("order-3 flex flex-col gap-1", SIDE)}>
+              {stepRow}
+              {failedLine}
+            </div>
+            {count > 1 && (
+              <ol
+                ref={trail}
+                data-testid="walkthrough-trail"
+                className="relative hidden min-h-0 flex-1 overflow-y-auto border-t pt-2 text-xs @min-[620px]:block"
+                onClick={keep}
+              >
+                {w.frames.map((f, n) => (
+                  <TrailRow key={`${n}:${f.path}`} frame={f} n={n} active={n === i} onPick={() => pick(n)} />
+                ))}
+              </ol>
+            )}
+            {controls}
+            {allFailed}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div {...root} className={cn("flex flex-col gap-2", focus, className)}>
+      {head}
+      {titleRow}
       {frame ? (
         <>
           <div
@@ -187,59 +326,15 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
               frame.failed && "border-destructive/60",
             )}
           >
-            {src ? (
-              <img src={src} alt={frame.caption} className="max-h-full max-w-full object-contain" />
-            ) : unread ? (
-              <p className="p-3 text-xs text-muted-foreground">{unread}</p>
-            ) : held ? (
-              <img src={held} alt="" aria-hidden className="max-h-full max-w-full object-contain opacity-50" />
-            ) : (
-              <Skeleton className="size-full rounded-none" />
-            )}
+            {picture}
           </div>
-          <div className="flex items-baseline gap-2 text-xs">
-            <span data-testid="walkthrough-count" className="shrink-0 tabular-nums text-muted-foreground">
-              {i + 1} / {count}
-            </span>
-            {line ? (
-              <StepLineView line={line} failed={!!frame.failed} caption={frame.caption} />
-            ) : (
-              <span className="min-w-0 flex-1 truncate font-medium" title={frame.caption}>
-                {frame.caption}
-              </span>
-            )}
-            {!compact && frame.pageUrl && (
-              <span className="max-w-[40%] truncate text-muted-foreground" title={frame.pageUrl}>
-                {frame.pageUrl}
-              </span>
-            )}
-          </div>
-          {frame.failed && <p className="text-xs text-destructive">{frame.failed}</p>}
+          {stepRow}
+          {failedLine}
         </>
       ) : (
-        <p className="py-6 text-center text-xs text-muted-foreground">{recording ? "Recording — no frames yet." : "The recording has no frames."}</p>
+        empty
       )}
-      {count > 1 && (
-        <div className="flex items-center gap-1.5" onClick={keep}>
-          <button
-            type="button"
-            aria-label={playing ? "Pause" : "Play"}
-            onClick={togglePlay}
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-brand hover:bg-muted"
-          >
-            {playing ? <Pause className="size-3.5 fill-current" /> : <Play className="size-3.5 fill-current" />}
-          </button>
-          <div className="relative min-w-0 flex-1">
-            {/* A segment per step, two shades of the brand alternating, the ones still ahead faded; inset by the thumb's radius so its ends meet the first and last frame. */}
-            <div data-testid="walkthrough-steps" aria-hidden className="pointer-events-none absolute inset-x-1.5 top-1/2 flex h-1.5 -translate-y-1/2 overflow-hidden rounded-full">
-              {stepSegments(count, i).map((s, n) => (
-                <span key={n} className={cn("flex-1", s.dark ? "bg-primary" : "bg-primary/70", s.ahead && "opacity-40")} />
-              ))}
-            </div>
-            <input type="range" min={0} max={count - 1} value={i} aria-label="Frame" onChange={(e) => pick(Number(e.target.value))} className={RANGE} />
-          </div>
-        </div>
-      )}
+      {controls}
       {!compact && count > 1 && (
         <div ref={strip} className="relative flex gap-1 overflow-x-auto pb-1" onClick={keep}>
           {w.frames.map((f, n) => (
@@ -247,8 +342,29 @@ function Player({ workflow, runId, w, compact, className }: { workflow: string; 
           ))}
         </div>
       )}
-      {!compact && w.failed.length > 0 && !w.frames.some((f) => f.failed) && <p className="text-xs text-destructive">{w.failed.join(" · ")}</p>}
+      {allFailed}
     </div>
+  );
+}
+
+/** A step in the list beside a phone's frame: its number and its line; the one shown lit, a click shows it. */
+function TrailRow({ frame, n, active, onPick }: { frame: WalkthroughFrame; n: number; active: boolean; onPick: () => void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        aria-current={active || undefined}
+        onClick={onPick}
+        className={cn(
+          "flex w-full gap-2 rounded px-1.5 py-0.5 text-left text-muted-foreground hover:bg-muted/60",
+          active && "bg-muted text-foreground",
+          frame.failed && "text-destructive",
+        )}
+      >
+        <span className="w-6 shrink-0 text-right tabular-nums">{n + 1}</span>
+        <WalkthroughStep frame={frame} className="min-w-0 flex-1" />
+      </button>
+    </li>
   );
 }
 
