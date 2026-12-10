@@ -158,6 +158,7 @@ import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProbl
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
 import { answerAttachments, attachmentRuleOf, keptAttachments, KEPT_FILES_MAX, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
+import { answerPhotos, imagesToPdf, safeFileSlug, taskPdfFilename, tasksToZip } from "./pdf.js";
 import { levelOf, type Level } from "./levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
 import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant, type WorkerRecord, type WorkerStatus, type WorkerStore } from "./worker-store.js";
@@ -1117,6 +1118,11 @@ export interface TasksCapability {
    *  without a lease: only a path on the task's list, an answer's files or
    *  the reply's (`not_listed`). */
   taskFile(id: string, path: string): Promise<RunFile>;
+  /** Single task's answer photos as one PDF, in sequence order. */
+  taskPdf(id: string): Promise<{ filename: string; mediaType: "application/pdf"; bytes: Buffer; photos: number }>;
+  /** Multiple tasks (explicit `tasks` ids, or every completed task of `type`)
+   *  as a ZIP archive containing one PDF per task. */
+  tasksPdfZip(o: { tasks?: string[]; type?: string }): Promise<{ filename: string; mediaType: "application/zip"; bytes: Buffer; taskCount: number; skipped: number }>;
 }
 
 export interface TasksService {
@@ -3466,6 +3472,111 @@ export function createTasks(deps: TasksDeps): TasksService {
       const f = deps.file ? await deps.file(sent ? (t.root === "test" ? { ...t, test: t.id } : { ...t, root: "run" }) : t, path) : null;
       if (!f) throw new TaskError("no_file", `${JSON.stringify(path)} is no longer there`);
       return f;
+    },
+
+    async taskPdf(id) {
+      if (typeof id !== "string" || !id) throw new TaskError("bad_request", "task id is required");
+      if (!deps.bytes) throw new TaskError("no_file", "this server keeps no task files");
+      const s = await storesIfAny();
+      const t = s ? await s.tasks.task(id) : undefined;
+      if (!t) throw new TaskError("unknown_task", `no task ${id}`);
+      if (t.status !== "settled") throw new TaskError("no_answer", `task ${id} has no completed answer`);
+      const leases = await s!.tasks.leasesOf([t.id]);
+      const photos = answerPhotos(t, leases);
+      if (photos.length === 0) throw new TaskError("no_file", `task ${id}'s answer has no photos`);
+      const root = t.root === "test" ? { ...t, test: t.id } : { ...t, root: "run" as const };
+      const rawImages: Uint8Array[] = [];
+      for (const photo of photos) {
+        const b = await deps.bytes(root, photo.path);
+        if (!b) throw new TaskError("no_file", `${JSON.stringify(photo.path)} is no longer there`);
+        rawImages.push(b);
+      }
+      const pdf = await imagesToPdf(rawImages);
+      return { filename: taskPdfFilename(t), mediaType: "application/pdf", bytes: pdf, photos: rawImages.length };
+    },
+
+    async tasksPdfZip(o) {
+      const hasTasks = Array.isArray(o?.tasks) && o.tasks.length > 0;
+      const hasType = typeof o?.type === "string" && o.type.length > 0;
+      if (hasTasks === hasType) throw new TaskError("bad_request", "provide either tasks (non-empty list of task ids) or type (a task type name)");
+      if (!deps.bytes) throw new TaskError("no_file", "this server keeps no task files");
+      const s = await storesIfAny();
+      if (!s) throw new TaskError(hasType ? "unknown_type" : "unknown_task", hasType ? `no task type ${o.type}` : "no tasks found");
+
+      let records: TaskRecord[] = [];
+      if (hasTasks) {
+        const seen = new Set<string>();
+        for (const rawId of o.tasks!) {
+          if (typeof rawId !== "string" || !rawId) throw new TaskError("bad_request", "every task id must be a non-empty string");
+          if (seen.has(rawId)) continue;
+          seen.add(rawId);
+          const t = await s.tasks.task(rawId);
+          if (!t) throw new TaskError("unknown_task", `no task ${rawId}`);
+          records.push(t);
+        }
+      } else {
+        const typeName = o.type!;
+        const pageSize = 500;
+        let before: number | undefined;
+        while (true) {
+          const batch = await s.tasks.list({ type: typeName, status: "settled", test: false, ...(before !== undefined ? { before } : {}), limit: pageSize });
+          records.push(...batch);
+          if (batch.length < pageSize) break;
+          before = batch[batch.length - 1]!.seq;
+        }
+        if (records.length === 0 && !(await s.tasks.type(typeName))) {
+          throw new TaskError("unknown_type", `no task type ${typeName}`);
+        }
+        records.sort((a, b) => a.seq - b.seq);
+      }
+
+      const allLeases = records.length > 0 ? await s.tasks.leasesOf(records.map((r) => r.id)) : [];
+      const leasesByTask = new Map<string, Lease[]>();
+      for (const l of allLeases) {
+        const arr = leasesByTask.get(l.task);
+        if (arr) arr.push(l);
+        else leasesByTask.set(l.task, [l]);
+      }
+
+      const entries: Array<{ name: string; data: Buffer }> = [];
+      const usedNames = new Set<string>();
+      const includedTypes = new Set<string>();
+      let skipped = 0;
+
+      for (const t of records) {
+        if (t.status !== "settled") {
+          skipped++;
+          continue;
+        }
+        const photos = answerPhotos(t, leasesByTask.get(t.id) ?? []);
+        if (photos.length === 0) {
+          skipped++;
+          continue;
+        }
+        const root = t.root === "test" ? { ...t, test: t.id } : { ...t, root: "run" as const };
+        const rawImages: Uint8Array[] = [];
+        for (const photo of photos) {
+          const b = await deps.bytes(root, photo.path);
+          if (!b) throw new TaskError("no_file", `${JSON.stringify(photo.path)} is no longer there`);
+          rawImages.push(b);
+        }
+        const pdf = await imagesToPdf(rawImages);
+        entries.push({ name: taskPdfFilename(t, usedNames), data: pdf });
+        includedTypes.add(t.type);
+      }
+
+      if (entries.length === 0) {
+        throw new TaskError("no_file", hasType ? `no completed tasks for ${o.type} have answer photos` : "none of the selected tasks have answer photos");
+      }
+
+      const zip = tasksToZip(entries);
+      const filename = hasType
+        ? `${safeFileSlug(o.type!, "tasks")}-pdfs.zip`
+        : includedTypes.size === 1
+          ? `${safeFileSlug([...includedTypes][0]!, "tasks")}-selected-pdfs.zip`
+          : "tasks-pdfs.zip";
+
+      return { filename, mediaType: "application/zip", bytes: zip, taskCount: entries.length, skipped };
     },
   };
 

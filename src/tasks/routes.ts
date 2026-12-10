@@ -124,6 +124,7 @@
  *   Workers page puts online itself, since strut ships it and it calls only
  *   the worker's `task/*` steps
  */
+import { randomUUID } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { TASK_STATUSES, VERDICTS, type GroupStatus, type ReviewMark, type TaskStatus, type Verdict } from "./task-store.js";
 import { WORKER_STATUSES, type WorkerStatus } from "./worker-store.js";
@@ -433,6 +434,135 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
   );
 
   app.delete("/tasks/types/:name", (c) => answer(c, async () => tasks.deleteType(c.req.param("name"), (await by(c)).by)));
+
+  // ── task answer photo PDF & ZIP downloads ──
+  const PDF_PIECE_BYTES = 3 * 1024 * 1024;
+  const PDF_CACHE_TTL_MS = 5 * 60_000;
+  const PDF_CACHE_MAX = 16;
+  const pdfCache = new Map<string, { bytes: Buffer; filename: string; mediaType: string; taskCount: number; actor: string; expiresAt: number }>();
+
+  const prunePdfCache = () => {
+    const now = Date.now();
+    for (const [k, v] of pdfCache) if (v.expiresAt <= now) pdfCache.delete(k);
+    while (pdfCache.size >= PDF_CACHE_MAX) {
+      const oldest = pdfCache.keys().next().value;
+      if (oldest === undefined) break;
+      pdfCache.delete(oldest);
+    }
+  };
+
+  const binaryAnswer = async (
+    c: Context,
+    fn: () => Promise<{ filename: string; mediaType: string; bytes: Buffer; taskCount?: number }>,
+  ) => {
+    const refused = await refuse(c);
+    if (refused) return refused;
+    try {
+      const out = await fn();
+      return c.body(new Uint8Array(out.bytes), 200, {
+        "content-type": out.mediaType,
+        "content-disposition": `attachment; filename="${out.filename.replace(/["\\\r\n]/g, "_")}"`,
+        "content-length": String(out.bytes.length),
+        "cache-control": "no-store",
+        ...(out.taskCount !== undefined ? { "x-strut-task-count": String(out.taskCount) } : {}),
+      });
+    } catch (err) {
+      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, STATUS[err.code] ?? 400);
+      throw err;
+    }
+  };
+
+  // All completed tasks of a task type as a ZIP of per-task PDFs.
+  app.get("/tasks/types/:name/pdf", (c) =>
+    binaryAnswer(c, () => tasks.tasksPdfZip({ type: c.req.param("name") })),
+  );
+
+  // Selected tasks (by id list) or all completed tasks of a type as a ZIP of per-task PDFs.
+  app.post("/tasks/pdf", (c) =>
+    binaryAnswer(c, async () => {
+      const b = await body(c);
+      for (const k of Object.keys(b)) if (k !== "tasks" && k !== "type") throw new TaskError("bad_request", `pdf export takes tasks or type, not ${k}`);
+      return tasks.tasksPdfZip({
+        ...(b["tasks"] !== undefined ? { tasks: b["tasks"] as string[] } : {}),
+        ...(b["type"] !== undefined ? { type: b["type"] as string } : {}),
+      });
+    }),
+  );
+
+  // Chunked JSON preparation for the Workers app (`staff/task-pdf`, under the 5 MB step_run cap).
+  app.post("/tasks/pdf/prepare", (c) =>
+    answer(c, async () => {
+      const b = await body(c);
+      for (const k of Object.keys(b)) if (k !== "task" && k !== "tasks" && k !== "type") throw new TaskError("bad_request", `pdf prepare takes task, tasks or type, not ${k}`);
+      const hasTask = typeof b["task"] === "string" && b["task"].length > 0;
+      const hasTasks = Array.isArray(b["tasks"]) && b["tasks"].length > 0;
+      const hasType = typeof b["type"] === "string" && b["type"].length > 0;
+      if ([hasTask, hasTasks, hasType].filter(Boolean).length !== 1) {
+        throw new TaskError("bad_request", "provide exactly one of task, tasks, or type");
+      }
+      const built = hasTask
+        ? await tasks.taskPdf(b["task"] as string).then((r) => ({ ...r, taskCount: 1 }))
+        : await tasks.tasksPdfZip({
+            ...(hasTasks ? { tasks: b["tasks"] as string[] } : {}),
+            ...(hasType ? { type: b["type"] as string } : {}),
+          });
+      const total = built.bytes.length;
+      const first = built.bytes.subarray(0, Math.min(total, PDF_PIECE_BYTES));
+      const next = first.length < total ? first.length : undefined;
+      let token: string | undefined;
+      if (next !== undefined) {
+        prunePdfCache();
+        token = randomUUID();
+        const actor = (await deps.actorOf(c)) ?? "";
+        pdfCache.set(token, {
+          bytes: built.bytes,
+          filename: built.filename,
+          mediaType: built.mediaType,
+          taskCount: built.taskCount,
+          actor,
+          expiresAt: Date.now() + PDF_CACHE_TTL_MS,
+        });
+      }
+      return {
+        filename: built.filename,
+        mediaType: built.mediaType,
+        bytes: total,
+        taskCount: built.taskCount,
+        offset: 0,
+        base64: first.toString("base64"),
+        ...(token ? { token } : {}),
+        ...(next !== undefined ? { next } : {}),
+      };
+    }),
+  );
+
+  app.get("/tasks/pdf/chunk/:token", (c) =>
+    answer(c, async () => {
+      prunePdfCache();
+      const token = c.req.param("token");
+      const entry = pdfCache.get(token);
+      const actor = (await deps.actorOf(c)) ?? "";
+      if (!entry || entry.actor !== actor) throw new TaskError("no_file", "download expired; start the download again");
+      const rawOffset = c.req.query("offset");
+      const offset = rawOffset === undefined ? 0 : Number(rawOffset);
+      if (!Number.isSafeInteger(offset) || offset < 0 || offset > entry.bytes.length || offset % PDF_PIECE_BYTES !== 0) {
+        throw new TaskError("bad_request", `offset must be a multiple of ${PDF_PIECE_BYTES}`);
+      }
+      const piece = entry.bytes.subarray(offset, Math.min(entry.bytes.length, offset + PDF_PIECE_BYTES));
+      const next = offset + piece.length < entry.bytes.length ? offset + piece.length : undefined;
+      if (next === undefined) pdfCache.delete(token);
+      return {
+        token,
+        filename: entry.filename,
+        mediaType: entry.mediaType,
+        bytes: entry.bytes.length,
+        taskCount: entry.taskCount,
+        offset,
+        base64: piece.toString("base64"),
+        ...(next !== undefined ? { next } : {}),
+      };
+    }),
+  );
 
   // ── rounds: a round type's items, and Send a round ──
   /** The round type named, and the routes' rounds: refused for any other. */
@@ -866,6 +996,11 @@ export function taskRoutes(app: Hono<any>, deps: TaskRoutesDeps): void {
       throw err;
     }
   });
+
+  // Single task's answer photos as one PDF, in sequence order.
+  app.get("/tasks/:id/pdf", (c) =>
+    binaryAnswer(c, () => tasks.taskPdf(c.req.param("id"))),
+  );
 
   // One of a task's files, read by staff without a lease (§9.4).
   app.get("/tasks/:id/files/*", async (c) => {
