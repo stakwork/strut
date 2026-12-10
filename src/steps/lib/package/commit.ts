@@ -89,7 +89,10 @@ export default defineStep({
     const repo = await ctx.services?.packages?.repo?.(cfg.package).catch(() => undefined);
     const plan = repo ? undefined : await ctx.services?.packages?.homePlan?.(cfg.package).catch(() => undefined);
     if (plan) return describeHere(cfg, plan, (await adminStanding(ctx, proposalsOf(ctx.services))) === false);
-    if (!repo) return { title, summary: notOpened(cfg.package, await ctx.services?.packages?.installed?.(cfg.package).catch(() => undefined)) };
+    if (!repo) {
+      const here = await ctx.services?.packages?.installed?.(cfg.package).catch(() => undefined);
+      return { title, summary: notOpened(cfg.package, here, await ctx.services?.packages?.publisherName?.().catch(() => undefined)) };
+    }
     const target = commitBranch(cfg, repo);
     const straight = target === repo.branch;
     // A fork's pull request goes to the repository it was forked from.
@@ -131,7 +134,8 @@ export default defineStep({
     const packages = ctx.services?.packages;
     const kept = !!(await packages?.homePlan?.(cfg.package).catch(() => undefined));
     if (packages?.repo && !kept && !(await packages.repo(cfg.package).catch(() => undefined))) {
-      throw new Error(`package_repo_not_open: ${notOpened(cfg.package, await packages.installed?.(cfg.package).catch(() => undefined))}`);
+      const here = await packages.installed?.(cfg.package).catch(() => undefined);
+      throw new Error(`package_repo_not_open: ${notOpened(cfg.package, here, await packages.publisherName?.().catch(() => undefined))}`);
     }
     const door = packages?.commit;
     if (!door) throw new Error("package/commit needs strut's package door (ctx.services.packages.commit); the standard strut server provides it.");

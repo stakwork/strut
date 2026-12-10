@@ -280,4 +280,16 @@ describe("a package kept on a box", () => {
     assert.equal((await onDesk("/packages/push", { peer: "box", package: "acme/notes" })).status, 201);
     await until(() => said(boxWs, "acme/notes/take"), (s) => s === "Take notes, then sum up", "the next release runs on the box");
   });
+
+  it("a package under another name than the box's is not kept here: its card says why, and offers no release", async () => {
+    await boxWs.publishWorkflow("other/thing/run", "v1", FLOW("other/thing/run", "Run it"));
+    const packages = (box.services as { packages: { homePlan(pkg: string): Promise<unknown> } }).packages;
+    assert.equal(await packages.homePlan("other/thing"), undefined);
+    assert.ok(await packages.homePlan("acme/tool"));
+    await assert.rejects(message("other/thing"), /package_repo_not_open: other\/thing is not under this server's publisher name, acme,/);
+    const card = await propose("evan", { package: "other/thing", message: "Run it" });
+    assert.equal(card.title, "Commit other/thing to its repository");
+    assert.match(card.summary ?? "", /not under this server's publisher name, acme/);
+    assert.equal(card.approver, "admin");
+  });
 });

@@ -359,6 +359,9 @@ export interface PushSenderDeps {
    *  on the box's own latest as a push from elsewhere lands there. Without
    *  it, nothing commits here. */
   box?: Pushes;
+  /** This box's publisher name, when it has one: only a package under it is
+   *  kept here (`homePlan`). */
+  publisherName?(): Promise<string | undefined>;
 }
 
 export interface SendOutcome {
@@ -554,6 +557,10 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
       };
     },
     async homePlan(pkg) {
+      // A box with a publisher name keeps only packages under it: its
+      // catalog refuses any other (`push`), so no Commit… is offered for one.
+      const name = await deps.publisherName?.();
+      if (name && pkg.split("/")[0] !== name) return undefined;
       const installed = await installedOf(pkg);
       if (installed?.door === "repo") return undefined;
       const team = installed ? await deps.subscriptions.team(pkg) : undefined;

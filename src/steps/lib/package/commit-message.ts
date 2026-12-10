@@ -43,7 +43,7 @@ export default defineStep({
     // A package installed here and not opened: the message is kept for the
     // first Commit once it is moved to a repo, and the answer says so.
     const here = repo || kept ? undefined : await packages.installed?.(cfg.package);
-    if (!repo && !kept && !here) throw new Error(`package_repo_not_open: ${notOpened(cfg.package, undefined)}`);
+    if (!repo && !kept && !here) throw new Error(`package_repo_not_open: ${notOpened(cfg.package, undefined, await packages.publisherName?.().catch(() => undefined))}`);
     // A followed package is never moved to a repo: no message waits for one.
     if (here?.door === "distro") throw new Error(`package_distro_owned: ${notOpened(cfg.package, here)}`);
     const changed = repo ? repo.forked.map((i) => i.name) : kept ? kept.changes.filter((c) => c.change !== "set-aside").map((c) => c.name) : here!.edited.map((i) => i.name);

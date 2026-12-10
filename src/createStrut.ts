@@ -7759,6 +7759,7 @@ export async function createStrut<TServices = unknown>(
     subscriptions,
     peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
     box: pushes,
+    publisherName: async () => (await publisher.get())?.name,
   });
   packagesBag["publisherName"] ??= async () => (await publisher.get())?.name;
   // Commit…'s card for a package kept here (package-homes §2.2).
