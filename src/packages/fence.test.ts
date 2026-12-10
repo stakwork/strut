@@ -19,7 +19,9 @@ import { proposeCall, type ProposalsCapability } from "../proposals.js";
 import { MemorySecretStore } from "../secret-store.js";
 import { buildRegistry } from "../steps/registry.js";
 import { ensureEsmScope } from "../workspace.js";
-import { STEP_FUNCTIONS, fenceStep, type Fence } from "./fence.js";
+import { STEP_FUNCTIONS, fenceStep, keepsSphinx, type Fence } from "./fence.js";
+import { supportOnWorkers } from "../apps/tools.js";
+import type { AppManifest } from "../apps/manifest.js";
 
 const PKG = "acme/mail";
 const TYPE = "acme/mail/send";
@@ -170,5 +172,31 @@ export default defineStep({
       { runId: "r0", path: "a", services: { conceptSources } } as unknown as StepContext,
     )) as { status?: string; page?: string };
     assert.deepEqual([answer.status, answer.page], ["refused", "Style"]);
+  });
+});
+
+describe("Support's `sphinx` behind the fence (requires.sphinx)", () => {
+  const sphinx = { send: async () => ({ status: "sent" as const }), delete: async () => {}, setPhoto: async () => ({ url: null }) };
+  const holds = defineStep({ type: "acme/desk/send", input: z.object({}), output: z.any(), run: async (_cfg, ctx) => !!(ctx.services as Record<string, unknown>)["sphinx"] }) as AnyStepDef;
+  const asked: Fence = { package: "acme/desk", secrets: [], sphinx: true };
+  const ran = (fence: Fence, extra: Partial<StepContext<any>>) =>
+    fenceStep(holds, fence).run({}, { runId: "r0", path: "send", scope: {}, input: undefined, emit: async () => {}, services: { secrets: box(), sphinx }, ...extra } as unknown as StepContext<any>);
+
+  it("a package that asks for it keeps it on its own app, and nowhere else", async () => {
+    const own = { app: { name: "acme/desk/workers", version: "v1" } };
+    assert.equal(await ran(asked, own), true, "its own Workers app's call or run");
+    assert.equal(await ran({ ...asked, sphinx: undefined }, own), false, "a package that did not ask (the install showed nothing)");
+    assert.equal(await ran(asked, { app: { name: "acme/staff/workers", version: "v1" } }), false, "another package's app");
+    assert.equal(await ran(asked, { app: { name: "acme/deskette/workers", version: "v1" } }), false, "a name that only starts like it");
+    assert.equal(await ran(asked, {}), false, "a run for no app");
+    assert.equal(await ran(asked, { ...own, agentTool: true }), false, "an agent's tool: a model never decides what Support says");
+    assert.equal(keepsSphinx({ app: { name: "acme/desk/workers", version: "v1" } }, { package: "acme/desk" }), false);
+  });
+
+  it("a package admin app's call carries it only when the app is a Workers app", () => {
+    const doors = { staffAdmin: {}, sphinx };
+    const app = (workers: boolean) => ({ title: "x", admin: true, ...(workers ? { workers: true } : {}), grants: { steps: [], workflows: [], automations: [] } }) as unknown as AppManifest;
+    assert.deepEqual(Object.keys(supportOnWorkers(doors, app(true))), ["staffAdmin", "sphinx"]);
+    assert.deepEqual(Object.keys(supportOnWorkers(doors, app(false))), ["staffAdmin"]);
   });
 });

@@ -1,0 +1,11 @@
+# A test package whose OWN steps are Support (src/apps/support-package.test.ts):
+# its admin app is the box's Workers app, its steps send as Support
+# (requires.sphinx), the daemon's push reaches its own support/receive, and
+# a paid payout runs its payout-line (on: payout.paid).
+package: acme/desk
+version: 0.1.0
+requires:
+  sphinx: true
+on:
+  - event: payout.paid
+    workflow: payout-line
