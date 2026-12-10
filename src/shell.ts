@@ -194,6 +194,9 @@ function shellLine(command: string): { cmd: string; args: string[] } {
 
 // ── capture-and-throw: the agent's search tools, the chat builder's bash ────
 
+/** What `capture` appends to an output it cut at its cap. */
+export const OUTPUT_TRUNCATED = "[... output truncated ...]";
+
 /** Capture a started program's stdout with a timeout + output cap. Exit 1
  *  with no stderr → "No matches found" (grep/rg/find idiom). `withStderr`
  *  appends a non-empty stderr to a SUCCESSFUL result too — for model-authored
@@ -210,7 +213,7 @@ export function capture(
     let stderr = "";
     let done = false;
     const cap = (s: string) =>
-      s.length > maxBytes ? s.slice(0, maxBytes) + "\n\n[... output truncated ...]" : s;
+      s.length > maxBytes ? s.slice(0, maxBytes) + `\n\n${OUTPUT_TRUNCATED}` : s;
     const finish = (fn: () => void) => {
       if (done) return;
       done = true;

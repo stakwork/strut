@@ -105,7 +105,12 @@ index. A change in this area updates this file, not AGENTS.md.
   workflow-*builder* chat above. It explores a working dir (`cwd`;
   without one, the run's artifact dir, as exec's — an error on a host
   with no artifacts capability) with built-in general tools (`repo_overview` — adaptive, token-capped
-  dir tree with build/dep/migration dirs collapsed; `fulltext_search`;
+  dir tree with build/dep/migration dirs collapsed; `fulltext_search` —
+  ripgrep, files by hit count with up to 20 line numbers each, read as
+  `path:line` only (`-M 1`) so one long matching line cannot fill its cap,
+  saying when it shows fewer matches than there are, the query after `--`
+  so it is never a flag (2026-12-10: a 29k-char docs line made it name 1
+  file of 132);
   `bash`; `str_replace_based_edit_tool` — view/create/str_replace/insert
   files, sandboxed to `cwd` and, in `local` mode, strut's temp folder
   (`editRoots`), a link out of either refused (docs/security.md
