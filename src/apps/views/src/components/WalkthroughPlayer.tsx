@@ -17,7 +17,7 @@ import { errorText } from "../lib/format";
 import { imageSize } from "../lib/png";
 import { dataUrl, relPath, useRunFile, type RunFile } from "../lib/run-file";
 import {
-  RECORDING_POLL_MS, STEP_MS, frameIndex, isTall, keyStep, pickFrame, playBeat, playFrom, recordingHost, servedPath, statusText, stepLine, stepSegments, stripScroll,
+  RECORDING_POLL_MS, STEP_MS, centerScroll, frameIndex, isTall, keyStep, pickFrame, playBeat, playFrom, recordingHost, scrollBehavior, servedPath, statusText, stepLine, stepSegments, stripScroll,
   type StepChip, type StepIcon, type StepLine,
 } from "../lib/walkthrough-player";
 
@@ -175,14 +175,18 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
     if (to !== s.scrollLeft) s.scrollLeft = to;
   }, [i, count]);
 
-  // Beside a phone's frame, the list of steps keeps the one shown in view.
+  // Beside a phone's frame, the list of steps keeps the one shown in its middle: a glide a step at a
+  // time while it plays, straight there on a jump. Only the list scrolls — the step shown, its chips
+  // and the controls sit outside it and never move.
   const trail = useRef<HTMLOListElement>(null);
+  const trailAt = useRef<number | null>(null);
   useEffect(() => {
     const t = trail.current;
     const el = t?.children[i] as HTMLElement | undefined;
     if (!t || !el) return;
-    const to = stripScroll(el.offsetTop, el.offsetHeight, t.scrollTop, t.clientHeight);
-    if (to !== t.scrollTop) t.scrollTop = to;
+    const to = centerScroll(el.offsetTop, el.offsetHeight, t.clientHeight, t.scrollHeight);
+    if (to !== t.scrollTop) t.scrollTo({ top: to, behavior: scrollBehavior(trailAt.current, i) });
+    trailAt.current = i;
   }, [i, count, tall]);
 
   const titleRow = !compact && (
@@ -234,7 +238,7 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
   const failedLine = frame?.failed && <p className="text-xs text-destructive">{frame.failed}</p>;
   const empty = !frame && <p className="py-6 text-center text-xs text-muted-foreground">{recording ? "Recording — no frames yet." : "The recording has no frames."}</p>;
   const controls = count > 1 && (
-    <div className={cn("flex items-center gap-1.5", tall && cn("order-4", SIDE, "@min-[620px]:mt-auto"))} onClick={keep}>
+    <div className={cn("flex items-center gap-1.5", tall && cn("order-4 shrink-0", SIDE, "@min-[620px]:mt-auto"))} onClick={keep}>
       <button
         type="button"
         aria-label={playing ? "Pause" : "Play"}
@@ -284,12 +288,12 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
           </div>
           <div className={cn("contents @min-[620px]:flex @min-[620px]:min-w-0 @min-[620px]:flex-1 @min-[620px]:flex-col @min-[620px]:gap-3", "@min-[620px]:h-[min(72vh,40rem)]")}>
             {(head || titleRow) && (
-              <div className={cn("order-1 flex flex-col gap-1", SIDE)}>
+              <div className={cn("order-1 flex shrink-0 flex-col gap-1", SIDE)}>
                 {head}
                 {titleRow}
               </div>
             )}
-            <div className={cn("order-3 flex flex-col gap-1", SIDE)}>
+            <div className={cn("order-3 flex shrink-0 flex-col gap-1", SIDE)}>
               {stepRow}
               {failedLine}
             </div>

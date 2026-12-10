@@ -83,6 +83,16 @@ export function stripScroll(left: number, width: number, scroll: number, view: n
   return scroll;
 }
 
+/** Where the list of steps beside a phone's frame scrolls: the row shown
+ *  in its middle, so the steps around it show too, held at either end. */
+export function centerScroll(top: number, height: number, view: number, total: number): number {
+  return Math.round(Math.max(0, Math.min(top + height / 2 - view / 2, total - view)));
+}
+
+/** A step to the next or the one before glides; a jump (the slider dragged
+ *  far, a click on a far row, the first draw) goes straight there. */
+export const scrollBehavior = (from: number | null, to: number): ScrollBehavior => (from !== null && Math.abs(to - from) === 1 ? "smooth" : "auto");
+
 /** What the header says of the address a recording opened: its host alone.
  *  The address may be a sign-in link whose path is a token (a pod's
  *  `/_pods/open/<token>`), which no page shows. "" for no address. */

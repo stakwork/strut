@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { artifactRel, parseWalkthrough } from "@strut/kit/folds";
 import {
-  STEP_MS, elementChip, frameIndex, isTall, keyStep, pickFrame, playBeat, playFrom, recordingHost, seconds, servedPath, statusText, stepLine, stepSegments, stripScroll,
+  STEP_MS, centerScroll, elementChip, frameIndex, isTall, scrollBehavior, keyStep, pickFrame, playBeat, playFrom, recordingHost, seconds, servedPath, statusText, stepLine, stepSegments, stripScroll,
 } from "./views/src/lib/walkthrough-player.js";
 import { createFixtureClient } from "./views/src/fixtures/client.js";
 import { imageSize } from "./views/src/lib/png.js";
@@ -116,6 +116,23 @@ describe("strut/views — WalkthroughPlayer: the gallery's recording", () => {
 });
 
 describe("strut/views — WalkthroughPlayer: a phone's frame", () => {
+  it("the list of steps keeps the one shown in its middle, held at either end — 50 steps of 24px in a 300px list", () => {
+    const total = 50 * 24;
+    assert.equal(centerScroll(0, 24, 300, total), 0, "the first: at the top");
+    assert.equal(centerScroll(5 * 24, 24, 300, total), 0, "near the top: held");
+    assert.equal(centerScroll(25 * 24, 24, 300, total), 25 * 24 + 12 - 150, "the 26th: in the middle");
+    assert.equal(centerScroll(49 * 24, 24, 300, total), total - 300, "the last: held at the bottom");
+    assert.equal(centerScroll(3 * 24, 24, 300, 10 * 24), 0, "a list that fits never scrolls");
+  });
+
+  it("a step to the next or the one before glides; a jump goes straight there", () => {
+    assert.equal(scrollBehavior(4, 5), "smooth");
+    assert.equal(scrollBehavior(5, 4), "smooth");
+    assert.equal(scrollBehavior(0, 49), "auto", "the slider dragged to the end");
+    assert.equal(scrollBehavior(null, 12), "auto", "the first draw");
+    assert.equal(scrollBehavior(3, 3), "auto");
+  });
+
   it("is tall when clearly taller than wide; square, wide or unknown is not", () => {
     assert.equal(isTall({ width: 390, height: 844 }), true, "phone");
     assert.equal(isTall({ width: 320, height: 568 }), true, "small phone");
