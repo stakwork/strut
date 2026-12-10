@@ -303,11 +303,29 @@ describe("createInvites (§5.8)", () => {
     const named: Array<[string, string]> = [];
     const notesOf = memoryInviteNotes();
     const invites = createInvites({ ...deps(), payer: async () => null, notes: notesOf, setName: async (actor, name) => void named.push([actor, name]) });
-    await assert.rejects(invites.create({ base: BASE, peel: false }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "x".repeat(81) }), refused("bad_request", 400));
+    await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana\nBo" }), refused("bad_request", 400));
     await assert.rejects(invites.create({ base: BASE, app: "court", name: "Ana" }), refused("bad_request", 400));
     await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", app: "drafts" }), refused("no_worker_app", 409));
     await assert.rejects(invites.create({ base: BASE, peel: false, name: "Ana", note: "x".repeat(201) }), refused("bad_request", 400));
     await assert.rejects(invites.create({ base: BASE, note: "a Sphinx invite takes none" }), refused("bad_request", 400));
+    // Unnamed no-Peel invite: name is optional and not stored; claimKey does not call setName.
+    const unnamed = await invites.create({ base: BASE, peel: false, app: "court", types: ["court-work"] });
+    assert.equal(unnamed.peel, false);
+    assert.equal(unnamed.name, undefined);
+    assert.equal("name" in unnamed, false);
+    assert.equal((await notesOf.all())[unnamed.code]!.signIn!.name, undefined);
+    assert.equal("name" in (await notesOf.all())[unnamed.code]!.signIn!, false);
+    const unnamedShort = unnamed.shortLink!.split("/").pop()!;
+    const unnamedBrowser = `p256:02${"aa".repeat(32)}`;
+    assert.deepEqual(await invites.claimKey(unnamedShort, unnamedBrowser), { ok: true, person: unnamedBrowser });
+    assert.deepEqual(named, [], "claiming an unnamed invite does not call setName");
+    const unnamedListed = (await invites.list({ base: BASE })).invites.find((i) => i.code === unnamed.code)!;
+    assert.equal(unnamedListed.name, undefined);
+    assert.equal("name" in unnamedListed, false);
+    assert.equal(unnamedListed.status, "active");
+    assert.equal(unnamedListed.takenBy, unnamedBrowser);
+    // Named no-Peel invite (existing or explicitly named): still stores and applies name.
     const made = await invites.create({ base: BASE, peel: false, name: " Ana ", app: "court", types: ["court-work", "pets"], by: "secp:abc", note: " Night shift " });
     assert.deepEqual(made.types, ["court-work", "pets"]);
     assert.equal(made.type, undefined);
@@ -325,7 +343,7 @@ describe("createInvites (§5.8)", () => {
     // Listed with no wallet behind it.
     const listed = await invites.list({ base: BASE });
     assert.equal(listed.why, "no_pay_credential");
-    assert.deepEqual(listed.invites.map((i) => i.code), [made.code]);
+    assert.deepEqual(listed.invites.map((i) => i.code).sort(), [made.code, unnamed.code].sort());
     // Its short link: the app's single-app link and the short code (no token, no ticket).
     const short = made.shortLink!.split("/").pop()!;
     const r = await invites.resolveShort(short, BASE);
@@ -620,6 +638,17 @@ describe("worker invites on a server (§5.8)", () => {
 
     await assert.rejects(inviteStep.run({ peel: false, name: "Ana", note: "x".repeat(201) }, ctx as never));
     assert.equal((await req("/tasks/invites", { method: "POST", headers: keyed, body: JSON.stringify({ peel: false, name: "Ana", note: "x".repeat(201) }) })).status, 400);
+    // An unnamed no-Peel invite works without name and leaves /people unnamed.
+    const anon = (await inviteStep.run({ peel: false, types: ["court-work"] }, ctx as never)) as Record<string, unknown> & { code: string; shortLink: string };
+    assert.deepEqual([anon.status, anon.peel, anon.name, anon.app, anon.sats], ["unused", false, undefined, TASKS_APP, 0]);
+    assert.equal("name" in anon, false);
+    const anonBrowser = await makeBrowserKey();
+    const anonRes = await signInBrowser(anonBrowser, anon.shortLink.split("/").pop()!);
+    assert.equal(anonRes.status, 200, await anonRes.clone().text());
+    const anonSession = (await anonRes.json()) as { actor: string };
+    const anonPeople = (await (await req(`/people?actor=${encodeURIComponent(anonSession.actor)}`, { headers: keyed })).json()) as { people: Record<string, { name?: string }> };
+    assert.equal(anonPeople.people[anonSession.actor]?.name, undefined);
+
     const made = (await inviteStep.run({ peel: false, name: "Ana", types: ["court-work", "court-other"], note: "Night shift" }, ctx as never)) as Record<string, unknown> & { code: string; shortLink: string };
     assert.deepEqual([made.status, made.peel, made.name, made.app, made.note, made.types, made.sats], ["unused", false, "Ana", TASKS_APP, "Night shift", ["court-work", "court-other"], 0]);
     assert.equal(made.expiresAt, undefined);
