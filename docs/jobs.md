@@ -455,7 +455,7 @@ index. A change in this area updates this file, not AGENTS.md.
   job's files, plans/proposal-links.md; the plain `peer` none); the
   `proposal/list` + `proposal/get` steps are the agent's reads; a step's `describe` may name a WAITING proposal of the same step in the same thread that the new one REPLACES (`replaces`, found with the capability's `waiting(step, { runId, job? })`), and `propose` closes it — `rejected` by `strut`, "Replaced by a newer card", `replacedBy` on the record and its brief, reported at once — only while it is pending, of that step, in that thread (`replaceProposal`), so the thread is left with one card (`task/set-type` builds a partial ask on its waiting card this way; `app/make-public` replaces a waiting card for the same app); `proposal/decide` is strut's own app's door (first-party only). **Only an
   ADMIN accepts some** (plans/member-rights.md): a step with `approver:
-  "admin"` (`StepDef.approver`; `package/install`, `remote/buy-credit`, `task/set-type`; `package/commit` decides it per call, an admin's for a repository) is accepted only
+  "admin"` (`StepDef.approver`; `package/install`, `remote/buy-credit`, `task/set-type`; `package/commit` decides it per call, an admin's for a repository, the person's own for the team's package over their own link) is accepted only
   by full scope — the key, an admin's session, a host's server with the
   key; a member's session (Jamie's `proposal/decide`) or a person token
   gets `403 admin_required:` and may still reject (`acceptRefusal`). The

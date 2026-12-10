@@ -334,6 +334,12 @@ export interface Subscriptions {
   /** The team's subscription that installed `pkg` here, with its state: a
    *  peer's (`peer`), or this box's own (`here`). */
   team(pkg: string): Promise<(SubscriptionState & { id: string; peer?: string; here?: true }) | undefined>;
+  /** A follower on Released moves to Latest (package-homes Decided 24):
+   *  the subscription that follows `pkg` alone from a peer on another
+   *  channel is set to the peer's latest (`main`) and read. Its id when it
+   *  moved; undefined when nothing follows `pkg` that way. Reads the records
+   *  alone until then. */
+  toLatest(pkg: string): Promise<{ id: string; sync: SyncOutcome } | undefined>;
   /** Every subscription — to one publisher key, when named; `git: false`
    *  leaves the `git+` ones out (a publisher's ping: they have none). */
   syncAll(filter?: { key?: string; git?: boolean }): Promise<SyncOutcome[]>;
@@ -981,6 +987,20 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         if (!sub || !followsTeam(sub)) continue;
         const state = await readState(id);
         if (state.applied?.packages.some((p) => p.package === pkg)) return { ...state, id, ...(sub.peer ? { peer: sub.peer } : { here: true as const }) };
+      }
+      return undefined;
+    },
+    async toLatest(pkg) {
+      for (const id of await ids()) {
+        const sub = await read(id);
+        if (!sub?.peer || sub.package !== pkg || sub.channel === "main") continue;
+        // The same peer and key: its state stands, but the catalog it applied
+        // is forgotten, so the next read takes the latest's release even
+        // when the catalog has not moved (`sameAs` compares the set alone).
+        const { id: _id, ...rest } = sub;
+        await deps.secrets.set(keyFor(id), JSON.stringify({ ...rest, channel: "main" }));
+        await amend(id, (s) => (s.applied ? { ...s, applied: { ...s.applied, digest: "" } } : s));
+        return { id, sync: await sync(id) };
       }
       return undefined;
     },

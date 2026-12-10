@@ -16,7 +16,7 @@ import { recentOutput } from "../context/recent.js";
 export default defineStep({
   type: "package/recent",
   description:
-    "This server's publisher name (the first item: a new package is named under it), then the packages on this server you most likely mean: { items: [{ name (publisher/name), what (where it comes from — repo <address>, opened here; installed from <source>; followed from <address> (<branch>), which a subscription keeps up to date; the team's, from <peer>, which package/push shares to; kept here, which package/commit releases here —, what is edited here, what a teammate's change set aside, its version) }] }, " +
+    "This server's publisher name (the first item: a new package is named under it), then the packages on this server you most likely mean: { items: [{ name (publisher/name), what (where it comes from — repo <address>, opened here; installed from <source>; followed from <address> (<branch>), which a subscription keeps up to date; the team's, from <peer>, which package/commit sends back to; kept here, which package/commit releases here —, what is edited here, what a teammate's change set aside, its version) }] }, " +
     "the ones opened as a repo or edited here first, then by name. How a change to one is made is the `Packages` page's: a followed one's is a code change in that repository.",
   effect: "read",
   input: z.object({}),
