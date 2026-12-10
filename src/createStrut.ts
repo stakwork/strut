@@ -3217,9 +3217,8 @@ export async function createStrut<TServices = unknown>(
   // `GET /jobs/:id` and `job/get` carry the same `claims`.
   if (verifier && claimsJobs) {
     claimsJobs.claims = (job) => verifier.jobLedger(job);
-    // A person's two doors onto a job's claims, as steps (`job/verify`,
-    // `job/evidence`: strut's own app): what `POST /jobs/:id/verify` and
-    // `POST /claims/:id/evidence { job }` do.
+    // A person's verify of a job's claims, as a step (`job/verify`:
+    // strut's own app): what `POST /jobs/:id/verify` does.
     claimsJobs.verify = async (job, o = {}) => {
       const opts = o.claims ? { claims: o.claims } : {};
       if (o.detach) {
@@ -3230,7 +3229,6 @@ export async function createStrut<TServices = unknown>(
       const result = await verifier.verifyJob(job, opts);
       return result.skipped === "unknown-job" ? null : result;
     };
-    claimsJobs.evidence = ({ slot, ...input }) => verifier.addEvidence({ ...input, ...(slot ? { slot } : {}), by: "person", mode: "asserted" });
   }
   //
   // The same hook PROJECTS the run into the graph (graph/projector.ts: its

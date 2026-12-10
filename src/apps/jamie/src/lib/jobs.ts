@@ -189,22 +189,6 @@ export function livePicture(
   };
 }
 
-/** A claim's pill: its status, or that it waits on a person's look. */
-export type ClaimPill = LedgerClaim["status"] | "needs a look";
-
-/** The evidence id an external check waits on (a person's look), if any. */
-export function openSlot(claim: Pick<LedgerClaim, "checks">): string | undefined {
-  for (const c of claim.checks) {
-    const v: LastVerify | undefined = c.lastVerify;
-    if (v && "planned" in v) return v.planned;
-  }
-  return undefined;
-}
-
-export function claimPill(claim: LedgerClaim): ClaimPill {
-  return openSlot(claim) && claim.status !== "refuted" ? "needs a look" : claim.status;
-}
-
 /** How a check did on the latest pass, in words. */
 export function checkWords(v: LastVerify | undefined): string | null {
   if (!v) return null;
@@ -225,9 +209,9 @@ export function checkWords(v: LastVerify | undefined): string | null {
   }
 }
 
-/** Claims that need the person first: a look, then refuted, then the rest. */
+/** What is wrong first: refuted, then never verified, then the rest. */
 export function sortClaims(claims: readonly LedgerClaim[]): LedgerClaim[] {
-  const rank = (c: LedgerClaim) => ({ "needs a look": 0, refuted: 1, unknown: 2, stale: 3, supported: 4 })[claimPill(c)];
+  const rank = (c: LedgerClaim) => ({ refuted: 0, unknown: 1, stale: 2, supported: 3 })[c.status];
   return [...claims].sort((a, b) => rank(a) - rank(b));
 }
 
