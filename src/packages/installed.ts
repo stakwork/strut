@@ -81,7 +81,7 @@ export interface InstalledPackage {
    *  its own `admin: true` app the deployment's (src/packages/fence.ts);
    *  `git`, the hosts a token it holds serves (src/git-hosts.ts); `human`,
    *  its steps that answer the `human` step (src/human-provider.ts). */
-  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman };
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[] };
   /** `calls` in its `strut.yaml`: what a group call on the box records
    *  onto — `kind`, the scribe's job kind (a Concept page of the package),
    *  and `app`, what Jamie's screen shows, by its full name

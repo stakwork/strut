@@ -378,7 +378,7 @@ async function installSet(
     ...(m.info.manifest.requires?.sphinx ? { sphinx: true as const } : {}),
     // What it provides, its forge steps by their full types (format.ts `gitHosts`).
     // And the steps that answer `human`, the same way (format.ts `human`).
-    ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}) } } : {}),
+    ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}), ...(m.info.workerSteps ? { worker: m.info.workerSteps } : {}) } } : {}),
     // The graph domains it keeps to itself (format.ts `private.domains`).
     ...(m.info.manifest.private ? { privateDomains: m.info.manifest.private.domains } : {}),
     // What a group call records onto, its app by its full name (format.ts `calls`).

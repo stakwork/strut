@@ -386,6 +386,13 @@ export interface AppToolDeps {
    *  reaches them; the step itself takes the worker from the call's
    *  viewer. */
   workerServices?: Record<string, unknown>;
+  /** A PACKAGE's worker steps (`provides.worker`, src/packages/format.ts):
+   *  whether a step type is one, as the last package write left the box,
+   *  and the server's own services, which such a step runs with on a
+   *  signed-in visitor's call (behind its package's fence) where every
+   *  other step that call reaches has the visitor's. Set by the public
+   *  door alone: a member's page already runs a step on the server's bag. */
+  packageWorker?: { has(type: string): boolean; services: unknown };
   /** The graph's reader, for the node reads a write check needs. Default:
    *  the bag's `graph`, when the server wired one. */
   reader?: Pick<GraphReader, "getNode">;
@@ -562,7 +569,20 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     // claims read, so nothing makes it a kept run. Its bag alone carries
     // the worker's calls of the task store.
     const worker = deps.registry[base]?.worker === true;
-    const bag = worker && deps.workerServices && !deps.host ? { ...(shared as Record<string, unknown>), ...deps.workerServices } : shared;
+    // A PACKAGE's own worker step (`provides.worker` in its strut.yaml), on
+    // a signed-in visitor's call: the server's services, which the step's
+    // fence then holds to its package — its private graph domains, a run's
+    // files, the wake of a parked run — in place of a visitor's few. The
+    // step decides from its caller, as strut's `task/*` do, and holds the
+    // person's own doors (their payouts, their address) but never strut's
+    // own task store's worker calls, which take any actor.
+    const ownReach = worker && deps.visitor && deps.actor && deps.packageWorker?.has(base) ? deps.packageWorker.services : undefined;
+    const { tasks: _storeCalls, ...personDoors } = (deps.workerServices ?? {}) as Record<string, unknown>;
+    const bag = ownReach
+      ? { ...(ownReach as Record<string, unknown>), ...personDoors }
+      : worker && deps.workerServices && !deps.host
+        ? { ...(shared as Record<string, unknown>), ...deps.workerServices }
+        : shared;
     if (GRAPH_WRITES.has(base)) {
       // A per-call bag's own reader: what this caller may see of the graph.
       const own = deps.visitor?.services ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader : undefined;

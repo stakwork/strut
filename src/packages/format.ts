@@ -66,6 +66,15 @@
  * a name the package does not ship; the install refuses a second package
  * that answers on the box.
  *
+ * Its `provides.worker` names the package's WORKER steps: each `worker:
+ * true` on its definition, a step that decides from the person who called
+ * it. A signed-in visitor's page that an app in the public view grants one
+ * to calls it with the package's own reach — the server's services behind
+ * the package's fence — where any other step a visitor calls has a
+ * visitor's few (src/apps/tools.ts `packageWorker`). `readPackage` resolves
+ * them to full types (`workerSteps`) and refuses a name the package does
+ * not ship.
+ *
  * Its `private.domains` names graph DOMAINS the package keeps to itself
  * (src/graph/scope.ts `PrivateDomains`): strut's graph doors read and write
  * the nodes of the types in them for this package's steps, workflows and
@@ -365,6 +374,11 @@ const manifestSchema = z
           .object({ ask: z.string().min(1), settled: z.string().min(1), cancel: z.string().min(1).optional() })
           .strict()
           .optional(),
+        // Its WORKER steps (`worker: true` on each, src/core.ts): the ones a
+        // signed-in visitor's page calls with the package's own reach
+        // (src/apps/tools.ts `packageWorker`), each by its name inside the
+        // package. Shown at install: they answer people who are no members.
+        worker: names.optional(),
       })
       .strict()
       .optional(),
@@ -475,6 +489,8 @@ export interface PackageInfo {
   /** The manifest's `provides.human`, each step by its full type
    *  (`<package>/<name>`). */
   human?: ProvidesHuman;
+  /** The manifest's `provides.worker`, each step by its full type. */
+  workerSteps?: string[];
   /** The manifest's `calls:`, its app by its full name. */
   calls?: PackageCalls;
 }
@@ -681,6 +697,12 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     }
     if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}) };
   }
+  // Its worker steps: the package's own, by their full types.
+  const workerSteps: string[] = [];
+  for (const name of manifest.provides?.worker ?? []) {
+    if (ownSteps.has(`${pkg}/${name}`)) workerSteps.push(`${pkg}/${name}`);
+    else problems.push(`${MANIFEST_FILE}: provides.worker: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
+  }
   const schedules = manifest.schedules ? resolveSchedules(pkg, manifest.schedules, items, manifest.provides?.secrets ?? [], problems) : undefined;
   const on = manifest.on ? resolveOn(pkg, manifest.on, items, problems) : undefined;
   const caps = manifest.maxRunCostUsd ? resolveCaps(pkg, manifest.maxRunCostUsd, items, problems) : undefined;
@@ -707,6 +729,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     ...(on ? { on } : {}),
     ...(gitHosts.length ? { gitHosts } : {}),
     ...(human ? { human } : {}),
+    ...(workerSteps.length ? { workerSteps: [...new Set(workerSteps)].sort() } : {}),
     ...(calls ? { calls } : {}),
   };
 }

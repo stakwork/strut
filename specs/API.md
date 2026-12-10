@@ -3834,10 +3834,11 @@ its `effect` — else the install is `400 bad_package: strut.yaml: job.tools:
 <why>`; a glob that matches none of its steps, a helper or another
 package's step refuses the package, `plans/followed-repos.md` §3, stadeum
 `plans/software.md` §5 item 16, `provides?: {
-secrets?, git?: [{ host, secret, repositories?, pull_request?, pull_request_status?, merge_pull_request? }], human?: { ask, settled, cancel? } }` — the secrets its steps manage, "Secrets a package
+secrets?, git?: [{ host, secret, repositories?, pull_request?, pull_request_status?, merge_pull_request? }], human?: { ask, settled, cancel? }, worker?: [<step>] }` — the secrets its steps manage, "Secrets a package
 provides" below, the hosts a token it holds serves, "Git credentials
-by host" below, and its steps that answer the `human` step, "A package
-answers the human step" below; `requires.git: true` — its steps read the run's token for a
+by host" below, its steps that answer the `human` step, "A package
+answers the human step" below, and its worker steps, "A package's worker
+steps" below; `requires.git: true` — its steps read the run's token for a
 repository's host themselves, the same section; `requires.pay: true` — its
 steps record what people earn here, "A package records pay" below; `requires.sphinx: true` — its steps send as
 Support on its own Workers app's calls and runs, "Support" (§22) — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
@@ -4288,6 +4289,32 @@ step: its run, the card it writes when an agent's call needs approval
 (`describe`), its own answer to such a call (`answerGated`) and a resume's
 `onReplay`. A card that reads past the fence is never proposed: the call
 fails with that error.
+
+**A package's worker steps.** A step that says `worker: true` decides
+from the person who called it (`ctx.actor`), and a signed-in visitor's page
+may call one its app grants. A package lists the ones of its own that need
+more than a visitor's call carries:
+
+```yaml
+provides:
+  worker: [next, submit]     # steps/next.ts, steps/submit.ts
+```
+
+On `POST /public/mcp`, a listed step called by a signed-in visitor runs
+with the server's own services, held to the package by its fence: its
+private graph domains, a run's files (`ctx.services.artifacts`), the wake
+of a parked run (`ctx.services.parking.wake`), `ctx.services.pay` when the
+package has `requires.pay`. Beside them it holds the person's own doors:
+`ctx.services.payouts` (their balance, and a withdrawal to the address
+their session carries). Every other step a visitor's call reaches,
+a `worker: true` step the manifest does not list among them, has only
+`http`, `secrets`, a graph that reads the public view, `runs`, `people`
+and `dataDir`.
+
+Each name is a step of the package (else `bad_package`). Who may call one
+does not change: a signed-in visitor, through an app in the public view
+that grants it; an anonymous call is refused (`… is a worker's: sign in
+first`). `GET /packages` lists them by full type under `provides.worker`.
 
 **Graph domains a package keeps to itself.** A package may name graph
 domains whose nodes only it reads and writes:

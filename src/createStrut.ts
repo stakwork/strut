@@ -1797,6 +1797,9 @@ export async function createStrut<TServices = unknown>(
   // src/graph/scope.ts `PrivateDomains`), read the same way: every graph
   // door asks this map at each call.
   let privateDomains: ReadonlyMap<string, string> = new Map();
+  // The worker steps packages name (`provides.worker`): what a signed-in
+  // visitor's page calls with its package's own reach (src/apps/tools.ts).
+  let packageWorkerSteps: ReadonlySet<string> = new Set();
   const privates: PrivateDomains = { all: () => privateDomains };
   // A person's own machine: with no token, git keeps its own credentials.
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
@@ -2906,6 +2909,7 @@ export async function createStrut<TServices = unknown>(
       boxHosts = boxGitHosts(packages);
       boxGitSecret = gitSecretOf(boxHosts);
       humanProvider = boxHumanProvider(packages);
+      packageWorkerSteps = new Set(packages.flatMap((p) => p.provides?.worker ?? []));
       privateDomains = new Map([...packages].sort((a, b) => b.package.localeCompare(a.package)).flatMap((p) => (p.privateDomains ?? []).map((d) => [d, p.package] as const)));
     } catch (err) {
       console.warn(`[git] could not read the installed packages' git hosts:`, err instanceof Error ? err.message : err);
@@ -13153,6 +13157,9 @@ export async function createStrut<TServices = unknown>(
         // alone (the refusal below), the worker's calls on that call's bag,
         // with the address their session carries (§8.2).
         ...workerServicesOf(signedIn, sessionAddress(session), async () => (await publicSurface.get()).apps.map((a) => a.name)),
+        // A package's own worker step runs on the server's services, behind
+        // its package's fence, where a visitor's call has a visitor's few.
+        packageWorker: { has: (type: string) => packageWorkerSteps.has(type), services: bag },
         runStepDeps: { store, workspace },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),

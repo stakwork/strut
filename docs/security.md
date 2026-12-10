@@ -729,6 +729,24 @@ instead of baked into env at deploy time.
   their OWN value of the secret that serves its host alone — a deployment value of the same name is
   never sent for a person (src/packages/subscriptions.ts `own`). One nobody
   made reads the deployment's value, as before, and its work has no owner.
+  A package's WORKER step runs for a visitor with its package's reach
+  (`provides.worker` in strut.yaml; src/apps/tools.ts `packageWorker`,
+  src/packages/worker-steps.test.ts). A signed-in visitor's call on
+  `POST /public/mcp` carries a visitor's few services (`VISITOR_SERVICES`,
+  src/step-lint.ts), so a step a public app grants reads nothing private
+  and wakes no run. A `worker: true` step that its package LISTS is the
+  exception: it runs on the server's own services, which its fence then
+  holds to its package (its private graph domains, a run's files, the wake
+  of a parked run, the pay door when granted), with the person's own doors
+  beside them (their payouts, the address their session carries) and
+  never strut's own task store's worker calls, which take any actor. The
+  step is the gate: it decides from `ctx.actor`, as strut's `task/*` do.
+  Unchanged around it: only a signed-in visitor reaches one (an anonymous
+  call is `… is a worker's: sign in first`), only through an app in the
+  public view that grants it, and a worker's step the manifest does not
+  list keeps a visitor's few. The install shows the list
+  (`provides.worker` on `GET /packages`). A member's page already runs a
+  step on the server's services.
   A package's step holds the GRAPH as its package (`ownedBy`,
   src/graph/scope.ts): the graph domains its package keeps to itself
   (`private.domains`) are its to read and write through strut's graph
