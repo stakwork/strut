@@ -56,6 +56,7 @@ import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { runConcepts, type RunConcept } from "./run-concepts.js";
+import { objectOf, turnDetails, type TurnDetails } from "./run-details.js";
 import { localRuns, type RunStore } from "./store.js";
 import { replyOf } from "./wake.js";
 
@@ -139,23 +140,12 @@ export interface Delivery extends TurnJob {
   artifacts: ArtifactRef[];
 }
 
+// Still importable from here; src/run-details.ts holds them.
+export { turnDetails, type TurnDetails };
+
 /** `job/start` / `job/continue` as an event names them: an agent's tool call
  *  (`tool:job_start`), or a step. The kit's `assistantJobs` reads the same. */
 const JOB_TOOL = /^(tool:)?job[_/](start|continue)$/;
-
-/** A tool call's logged `output` or `input`: the JSON text the model was
- *  handed, an object only when a caller wrote one. */
-function objectOf(v: unknown): Record<string, unknown> | undefined {
-  if (typeof v === "string") {
-    try {
-      const parsed: unknown = JSON.parse(v);
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  return v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
-}
 
 /** The jobs a turn's log shows it started or continued. */
 export function turnJobs(events: readonly RunEvent[]): TurnJob[] {
@@ -385,54 +375,6 @@ export interface ConversationTurn {
   /** The Concepts its run read or was given, in the order it first did
    *  (`runConcepts`): what a page names under the reply. */
   concepts?: RunConcept[];
-}
-
-/** What a settled turn's run took, read off its summary and log: what a
- *  person sees behind a turn when they ask for its details. */
-export interface TurnDetails {
-  startedAt: string;
-  finishedAt: string;
-  durationMs: number;
-  /** The model and effort its agent ran on, as resolved at its start (a
-   *  turn on the default model names the model it got). A turn a coding
-   *  agent took over ACP names the model the agent said it ran on (the step's
-   *  output `model.name`), else the agent, and no effort: strut's own
-   *  `params.model` and `reasoning` never reach it. */
-  model?: string;
-  reasoning?: string;
-  modelCalls?: number;
-  tokens?: number;
-  /** Dollars. */
-  cost?: number;
-  /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
-  tools?: Record<string, number>;
-}
-
-/** A settled run's details (`TurnDetails`): its timing and spend from the
- *  summary, the model and effort from its first agent step's config — or,
- *  on a coding agent over ACP (its `agent`), the model its output names. */
-export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): TurnDetails {
-  const start = events.find((e) => e.type === "step.start" && e.stepType === "agent");
-  const agent = objectOf(start?.["input"]);
-  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  const coding = text(agent?.["agent"]);
-  const ran = coding ? objectOf(objectOf(events.find((e) => e.type === "step.end" && e.path === start!.path)?.["output"])?.["model"]) : undefined;
-  const model = coding ? (text(ran?.["name"]) ?? coding) : text(agent?.["model"]);
-  const reasoning = coding ? undefined : text(agent?.["reasoning"]);
-  const tools: Record<string, number> = {};
-  for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
-    if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
-  }
-  const spent = summary.totals;
-  return {
-    startedAt: summary.startedAt,
-    finishedAt: summary.finishedAt,
-    durationMs: summary.durationMs,
-    ...(model ? { model } : {}),
-    ...(reasoning ? { reasoning } : {}),
-    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, cost: spent.cost } : {}),
-    ...(Object.keys(tools).length ? { tools } : {}),
-  };
 }
 
 export interface ConversationView {
