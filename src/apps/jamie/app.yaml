@@ -33,6 +33,6 @@ grants:
     - proposal/get
     - proposal/decide
     - sheets/get-values
-    - github/pr-status
-    - github/merge-pr
+    - git/pull-request-status
+    - git/merge-pull-request
     - secret/add

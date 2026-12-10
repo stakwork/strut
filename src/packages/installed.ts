@@ -70,12 +70,18 @@ export interface InstalledPackage {
   /** `requires.git`: its steps read the run's token for a repository's
    *  host themselves (`secrets.git`, src/packages/fence.ts). */
   git?: true;
+  /** `requires.pay`: its steps record what people earn here
+   *  (`ctx.services.pay`, src/payments/package-pay.ts). */
+  pay?: true;
+  /** `requires.sphinx`: its steps send as Support on its own Workers app's
+   *  calls and runs (`ctx.services.sphinx`, src/packages/fence.ts). */
+  sphinx?: true;
   /** What it provides (`provides` in its `strut.yaml`): `secrets`, the ones
    *  its steps manage — a person's own value, and on an admin's call from
    *  its own `admin: true` app the deployment's (src/packages/fence.ts);
    *  `git`, the hosts a token it holds serves (src/git-hosts.ts); `human`,
    *  its steps that answer the `human` step (src/human-provider.ts). */
-  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman };
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[] };
   /** `calls` in its `strut.yaml`: what a group call on the box records
    *  onto — `kind`, the scribe's job kind (a Concept page of the package),
    *  and `app`, what Jamie's screen shows, by its full name
@@ -88,6 +94,9 @@ export interface InstalledPackage {
    *  they were recorded (read off the cache then, src/packages/fence.ts
    *  `graphTypesResolver`). */
   graphTypes?: string[];
+  /** `private.domains` in its `strut.yaml`: the graph domains it keeps to
+   *  itself (src/graph/scope.ts `PrivateDomains`). */
+  privateDomains?: string[];
   /** `GET /packages`'s (`withMissing`): what it requires that this server
    *  lacks, read as an install's `missing` reads it. `secrets`: the
    *  required ones (`secrets` less `optional`) the deployment has no value
@@ -121,7 +130,16 @@ export interface InstalledPackage {
    *  aside and locked here (src/packages/pushes.ts). */
   team?: { peer: string; subscription: string };
   changes?: PackageChange[];
+  /** `GET /packages`'s: where the package is kept, where its newest version
+   *  is and where a change to it goes (package-homes §1). */
+  home?: PackageHome;
 }
+
+/** Where a package is kept (package-homes §1): this box's own catalog, whose
+ *  Commit… releases it here; a git repository, opened here or followed from
+ *  a branch; another strut this box links to (a team's); or its publisher,
+ *  the store or a catalog at an address, where it is never changed. */
+export type PackageHome = { here: true } | { repository: string } | { peer: string } | { publisher: string; url?: string };
 
 /** The doors that write a package's versions: a person's install (`POST
  *  /packages/install`), the operator's distro, which applies a release
@@ -340,13 +358,16 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
       releasedAt.set(upstream.package, at);
       const source = versions[installed]!.source;
       const door: PackageDoor = source === "distro" || source === "repo" ? source : "install";
-      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), ...(upstream.graphTypes ? { graphTypes: upstream.graphTypes } : {}), door });
+      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.pay ? { pay: true } : {}), ...(upstream.sphinx ? { sphinx: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), ...(upstream.graphTypes ? { graphTypes: upstream.graphTypes } : {}), ...(upstream.privateDomains ? { privateDomains: upstream.privateDomains } : {}), door });
       if (!upstream.commit) delete p.commit;
       if (!upstream.optional) delete p.optional;
       if (!upstream.git) delete p.git;
+      if (!upstream.pay) delete p.pay;
+      if (!upstream.sphinx) delete p.sphinx;
       if (!upstream.provides) delete p.provides;
       if (!upstream.calls) delete p.calls;
       if (!upstream.graphTypes) delete p.graphTypes;
+      if (!upstream.privateDomains) delete p.privateDomains;
     }
     const helper = kind === "step" && name.split("/").pop()!.startsWith("_");
     p.items.push({ kind, name, ...(helper ? { helper: true as const } : {}), installed, active, modified: active !== installed });

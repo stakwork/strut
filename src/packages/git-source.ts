@@ -25,6 +25,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { shellCapability, type ShellCapability } from "../capabilities.js";
 import { strutGitSecret, tokenHost, type GitSecretOf } from "../git-hosts.js";
+import { loginOf, type GitLocal } from "../git-login.js";
 import { cachePath, commitOf, fetchCache, git, parseRepo, remoteDefaultBranch, SHA_RE, withLock, type GitAuth, type RepoRef } from "../steps/lib/git/_shared.js";
 import { MANIFEST_FILE } from "./format.js";
 
@@ -131,8 +132,9 @@ export interface GitSourceOptions {
    *  subscriber's own value, the deployment's. Absent: no token. */
   secret?(name: string): Promise<string | undefined>;
   /** A person's own machine (`STRUT_GIT_LOCAL`): with no token for the
-   *  repository's host, git keeps this machine's own credentials. */
-  gitLocal?: boolean;
+   *  repository's host, git keeps this machine's own credentials — the
+   *  machine's own git login read as the token included (src/git-login.ts). */
+  gitLocal?: GitLocal;
   /** The ref must name a branch (a subscription follows one): a tag or a
    *  commit is refused. */
   branch?: boolean;
@@ -158,7 +160,11 @@ export async function fetchGitRef<T>(ref: string, opts: GitSourceOptions, then: 
   const host = tokenHost(parsed.repo.url);
   const secret = (opts.gitSecret ?? strutGitSecret)(parsed.repo.url);
   const token = secret ? (await opts.secret?.(secret)) || undefined : undefined;
-  const auth: GitAuth | undefined = token && host ? { token, host } : undefined;
+  // The machine's own login (what `secret` reads there with none saved) is
+  // not handed to git: git keeps the machine's whole setup, as `gitAccess`.
+  const login = loginOf(opts.gitLocal);
+  const mine = !!token && !!host && !!login && token === (await login(host));
+  const auth: GitAuth | undefined = token && host && !mine ? { token, host } : undefined;
   const o = { ...(auth ? { auth } : opts.gitLocal ? { machine: true } : {}), timeoutMs: opts.timeoutMs ?? 600_000 };
   const masked = <E>(fn: () => Promise<E>) => maskToken(fn, token);
   return masked(() =>

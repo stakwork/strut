@@ -6,7 +6,7 @@ import { hashedUrl } from "../strut-resolve-hook.js";
 import type { AnyStepDef, StepRegistry } from "../core.js";
 import { parseStepRef } from "../step-ref.js";
 import { formatStepLint, lintStepSource } from "../step-lint.js";
-import { fenceStep, holdStep, type Fence } from "../packages/fence.js";
+import { fenceStep, holdStep, type Fence, type FenceDoors } from "../packages/fence.js";
 import type { SandboxedSteps } from "../step-runner.js";
 
 /** Where a registered step type came from. */
@@ -45,6 +45,8 @@ interface Pins {
   cache: Map<string, Promise<ResolvedStep>>;
   /** Container mode: a pinned version's stand-in, as an active step's. */
   sandboxed?: SandboxedSteps;
+  /** What a package's pinned version holds behind its fence, as an active one's. */
+  doors?: FenceDoors;
 }
 type PinnableRegistry = StepRegistry & { [PINS]?: Pins };
 
@@ -86,7 +88,7 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
       await warnPastServices(path, ref);
       // Container mode: a version's code runs in the sandbox, as an active
       // one's; a package's, behind its fence, in this process.
-      const def = upstream ? fenceStep(await importStepDef(path), upstream) : pins.sandboxed ? await sandboxedStep(pins.sandboxed, path) : holdStep(await importStepDef(path));
+      const def = upstream ? fenceStep(await importStepDef(path), upstream, pins.doors) : pins.sandboxed ? await sandboxedStep(pins.sandboxed, path) : holdStep(await importStepDef(path));
       // Also answer a plain `registry["type@vN"]` from now on (still hidden
       // from `Object.keys`): the sync lookups — validate, the agent's tool
       // building — see a pin that has been resolved once.
@@ -101,10 +103,11 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
 }
 
 /** Give a registry a version loader (see `resolveStep`). */
-export function withStepVersions(registry: StepRegistry, sources: StepSources, load: StepVersionLoader, sandboxed?: SandboxedSteps): StepRegistry {
+export function withStepVersions(registry: StepRegistry, sources: StepSources, load: StepVersionLoader, sandboxed?: SandboxedSteps, doors?: FenceDoors): StepRegistry {
   registerStrutResolver(); // an archived version `import "strut"`s like an active one
   const pins: Pins = {
     ...(sandboxed ? { sandboxed } : {}),
+    ...(doors ? { doors } : {}),
     cache: new Map(),
     load: async (name, version) => {
       const tier = sources[name];
@@ -374,6 +377,9 @@ export async function buildRegistry(
     /** Custom steps whose active version came from a package, by type: each
      *  runs behind its package's fence (src/packages/fence.ts). */
     fences?: Record<string, Fence>;
+    /** What strut hands a package's steps behind their fence alone, never
+     *  the shared bag: `pay`, for a package that holds the grant. */
+    doors?: FenceDoors;
     /** Container mode (plans/agent-containers.md §5): no custom step is
      *  imported here. Each is a stand-in built from its definition, read in
      *  a sandbox, whose code runs in the run's sandbox (src/step-runner.ts).
@@ -397,7 +403,7 @@ export async function buildRegistry(
     if (!errors) await loadStepsFrom(customDir, registry, sources, "custom");
     else Object.defineProperty(registry, LOAD_ERRORS, { value: errors, enumerable: false, configurable: true });
     for (const [name, fence] of Object.entries(opts?.fences ?? {})) {
-      if (sources[name] === "custom") registry[name] = fenceStep(registry[name]!, fence);
+      if (sources[name] === "custom") registry[name] = fenceStep(registry[name]!, fence, opts?.doors);
     }
     // Every other custom step: behind what only strut's own steps hold (src/packages/fence.ts `holdStep`).
     for (const name of Object.keys(registry)) {
@@ -406,7 +412,7 @@ export async function buildRegistry(
   }
 
   // `type@vN` references resolve through the workspace's version archive.
-  if (opts?.loadVersion) withStepVersions(registry, sources, opts.loadVersion, opts.sandboxed);
+  if (opts?.loadVersion) withStepVersions(registry, sources, opts.loadVersion, opts.sandboxed, opts.doors);
 
   return { registry, sources };
 }

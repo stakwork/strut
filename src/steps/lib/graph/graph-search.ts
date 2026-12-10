@@ -44,8 +44,8 @@ export default defineStep({
   type: "graph/graph-search",
   effect: "read",
   description:
-    "Search the knowledge graph for nodes of any type it holds — what this deployment ingested (on a swarm: the code parsed from its repositories — File, Function, Endpoint, … with written descriptions — plus documents, concepts, tasks, …) and strut's own workflows, steps, runs and chats. " +
-    "Narrow with `type` to find one kind (e.g. 'Function,File,Endpoint' for code). " +
+    "Search the knowledge graph for nodes of any type it holds — what this deployment ingested (the code of its repositories — files, functions, endpoints, … with written descriptions — plus documents, concepts, tasks, …) and strut's own workflows, steps, runs and chats. " +
+    "Narrow with `type` to find one kind, or with `domains` to find a family of kinds (code is often a domain of its own); graph_get_ontology lists the types and domains this graph has. " +
     "A type whose schema says `untyped_search: false` (graph_get_ontology shows it) is found only by a search that names it in `type` or its domain in `domains`. " +
     "Leave test or mock code out by path with `exclude`. " +
     "Keep only results tied to a kind of node by an edge with `linked`. " +

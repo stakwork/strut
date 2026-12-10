@@ -101,8 +101,11 @@ export interface StepDef<
    *  key — never a member's session or a person token, which may still
    *  reject. A turn whose person is known not to be an admin is refused
    *  the proposal itself (`admin_required:`), so none waits on nobody.
-   *  `package/install` sets it. Absent: whoever may decide the proposal. */
-  approver?: "admin";
+   *  `package/install` sets it. Absent: whoever may decide the proposal.
+   *  A function decides it per call, at proposal time, and the record keeps
+   *  its answer; one that throws is `admin` (`package/commit`: an admin's
+   *  for a repository, the person's own for a release here). */
+  approver?: "admin" | ((cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<"admin" | undefined>);
   /** A WORKER's step (plans/human-steps.md §5.1): one that decides from its
    *  own caller — the page's viewer, `ctx.actor` in `ctx.app` — and is never
    *  kept as a run. A signed-in visitor's page may call one its app grants
@@ -226,7 +229,8 @@ export interface RunTrial {
  * `proposal:<id>`), and how many `on:` runs its chain holds with this one.
  * What fired it is a write — what happened to which node of which type — or
  * an event: a job turn's end (`job.ended`, plans/synthesis.md §3), naming
- * the job. Set by strut's dispatch alone, recorded on `run.start`, read
+ * the job, or a worker's payout paid (`payout.paid`), naming the payout.
+ * Set by strut's dispatch alone, recorded on `run.start`, read
  * back by a resume; what the run does fires no entry of its package, and
  * none past the chain's end.
  */
@@ -245,11 +249,9 @@ export interface OnNodeMark extends OnMarkBase {
   ref_id: string;
 }
 
-/** `on:` started the run for an event: a job turn's end. */
-export interface OnEventMark extends OnMarkBase {
-  event: "job.ended";
-  job: string;
-}
+/** `on:` started the run for an event: a job turn's end, or a payout paid
+ *  (`by` is then `payout:<key>`: no run fired it). */
+export type OnEventMark = (OnMarkBase & { event: "job.ended"; job: string }) | (OnMarkBase & { event: "payout.paid"; payout: string });
 
 /** What a step answers in a trial instead of doing what would leave it. */
 export const TRIAL_HELD = "held: this run is a trial, so nothing it starts leaves it";
@@ -1333,7 +1335,7 @@ export interface AnyStepDef {
   /** Its own answer to a gated call (see `StepDef.answerGated`). */
   answerGated?: (cfg: any, ctx: StepContext<any>) => Promise<unknown>;
   /** Who may accept a proposal of it (see `StepDef.approver`). */
-  approver?: "admin";
+  approver?: "admin" | ((cfg: any, ctx: StepContext<any>) => Promise<"admin" | undefined>);
   /** A worker's step (see `StepDef.worker`). */
   worker?: boolean;
   run: (cfg: any, ctx: StepContext<any>) => Promise<any>;

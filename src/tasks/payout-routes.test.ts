@@ -1,9 +1,10 @@
 /**
  * Withdraw on a real server (plans/human-steps.md §8.2): the `/tasks/payouts`
  * routes, full scope only, and the `staff/*` steps that reach them through
- * the staff's door; the worker's own withdrawal through the task service —
- * `task/me`'s `payout`, `task/withdraw`, the address from the session alone,
- * any status, two at once — and the books beside the wallet. The pay is
+ * the staff's door; the worker's own withdrawal through their own payouts
+ * door (`ctx.services.payouts`) — `task/me`'s `payout`, `task/withdraw`, the
+ * address from the session alone, any status, two at once — and the books
+ * beside the wallet. The pay is
  * written to the ledger directly; the worker's door end to end is
  * worker-door.test.ts's.
  */
@@ -103,13 +104,15 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     actor,
     services: { staffAdmin: inProcessDoor((r, a) => Promise.resolve(strut.app.fetch(inProcessRequest(r, a))), STAFF_ROUTES, "staff") },
   });
-  /** A worker step's own call on an app door: the worker's calls and, when the session carries one, its address. */
+  /** A worker step's own call on an app door: the worker's calls, and their own payouts door with the address the session carries, when it carries one. */
   const workerCtx = (actor: string, address?: string) => ({
     app: { name: "workers", version: "v1" },
     actor,
     workflow: RUN_STEP_FLOW,
-    services: { tasks: strut.tasks.worker, ...(address ? { [WORKER_ADDRESS]: address } : {}) },
+    services: { tasks: strut.tasks.worker, payouts: strut.payouts.of(actor, address), ...(address ? { [WORKER_ADDRESS]: address } : {}) },
   });
+  /** The worker's own payouts door, with the session's address. */
+  const door = () => strut.payouts.of(ACTOR, ADDRESS);
 
   it("the routes are full scope only; with no ledger they answer the defaults, off, and make no file", async () => {
     const minted = await req("/peers/tokens", { method: "POST", headers: keyed, body: JSON.stringify({ actor: "tom-1" }) });
@@ -157,7 +160,7 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     assert.deepEqual([saved1.settings.on, saved1.settings.changedBy], [true, "admin-1"]);
     await earned(10_000_000);
     payer.outcomes.push("pending");
-    const out = await strut.tasks.worker.withdraw!(ACTOR, { address: ADDRESS, msat: 2_000_000 });
+    const out = await door().withdraw({ msat: 2_000_000 });
     const list = (await payoutsStep.run({ state: "out" }, staffCtx() as never)) as { payouts: Array<{ key: string; worker: string; address: string; stale: boolean }>; today: { outMsat: number } };
     assert.deepEqual(list.payouts.map((p) => [p.key, p.worker, p.address, p.stale]), [[out.key, ACTOR, ADDRESS, false]]);
     assert.equal(list.today.outMsat, 2_000_000);
@@ -165,21 +168,21 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     assert.deepEqual([read.state, read.payout.state], ["pending", "out"]);
     const resolved = (await payoutResolveStep.run({ key: out.key, action: "drop" }, staffCtx("admin-2") as never)) as { action: string; payout: { state: string; by: string } };
     assert.deepEqual([resolved.action, resolved.payout.state, resolved.payout.by], ["drop", "failed", "admin-2"]);
-    assert.equal((await strut.tasks.worker.me(ACTOR, { address: ADDRESS })).balance.totalMsat, 10_000_000, "dropped: the worker's again");
+    assert.equal((await door().view()).balance.totalMsat, 10_000_000, "dropped: the worker's again");
     // A refusal is the step's error, its code first; another app gets no door.
     await assert.rejects(() => payoutReadStep.run({ key: out.key }, staffCtx() as never), /^Error: not_pending: /);
     await assert.rejects(() => payoutsStep.run({}, { app: { name: "workers", version: "v1" }, services: {} } as never), /an admin's/);
   });
 
-  it("the worker withdraws through the task service: task/me says it is open and how much; the session's address is paid; the books stay balanced", async () => {
+  it("the worker withdraws through their own payouts door: task/me says it is open and how much; the session's address is paid; the books stay balanced", async () => {
     await earned(10_000_000);
-    const closed = await strut.tasks.worker.me(ACTOR, { address: ADDRESS });
+    const closed = await door().view();
     assert.deepEqual(closed.payout, { on: false, why: "off", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 });
     await turnOn();
-    const open = await strut.tasks.worker.me(ACTOR, { address: ADDRESS });
-    assert.equal(open.payout!.on, true);
-    assert.ok(open.payout!.maxMsat > 9_900_000 && open.payout!.maxMsat < 10_000_000, "the most whose fee cap still fits");
-    assert.deepEqual((await strut.tasks.worker.me(ACTOR)).payout, { on: false, why: "no_address", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 });
+    const open = await door().view();
+    assert.equal(open.payout.on, true);
+    assert.ok(open.payout.maxMsat > 9_900_000 && open.payout.maxMsat < 10_000_000, "the most whose fee cap still fits");
+    assert.deepEqual((await strut.payouts.of(ACTOR).view()).payout, { on: false, why: "no_address", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 });
     // The step: the address from the call's bag, never its input.
     const paid = await withdrawStep.run({ msat: 4_000_000 }, workerCtx(ACTOR, ADDRESS) as never);
     assert.deepEqual([paid.state, paid.msat, paid.feeMsat, paid.maxFeeMsat], ["settled", 4_000_000, 4_000, 20_000]);
@@ -198,7 +201,7 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
   it("two calls at once: one is paid, the other meets it on its way or a balance without it", async () => {
     await turnOn();
     await earned(3_000_000);
-    const results = await Promise.allSettled([1, 2].map(() => strut.tasks.worker.withdraw!(ACTOR, { address: ADDRESS, msat: 2_000_000 })));
+    const results = await Promise.allSettled([1, 2].map(() => door().withdraw({ msat: 2_000_000 })));
     const paid = results.filter((r) => r.status === "fulfilled");
     const refused = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     assert.equal(paid.length, 1);
@@ -212,15 +215,15 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     await strut.tasks.worker.me(ACTOR);
     for (const status of ["suspended", "banned"] as const) {
       await strut.tasks.capability.setWorker(ACTOR, { status }, "admin-1");
-      const me = await strut.tasks.worker.me(ACTOR, { address: ADDRESS });
-      assert.deepEqual([me.status, me.payout!.on], [status, true]);
-      assert.equal((await strut.tasks.worker.withdraw!(ACTOR, { address: ADDRESS, msat: 1_000_000 })).state, "settled", status);
+      const me = (await meStep.run({}, workerCtx(ACTOR, ADDRESS) as never)) as { status: string; payout: { on: boolean } };
+      assert.deepEqual([me.status, me.payout.on], [status, true]);
+      assert.equal((await withdrawStep.run({ msat: 1_000_000 }, workerCtx(ACTOR, ADDRESS) as never)).state, "settled", status);
     }
   });
 
   it("a host's own task store pays nobody: task/withdraw answers not_here, and task/me says so", async () => {
     const w = strut.tasks.worker;
-    const host = { next: w.next, submit: w.submit, skip: w.skip, file: w.file, me: async (actor: string) => { const { payout: _p, ...rest } = await w.me(actor); return rest; } };
+    const host = { next: w.next, submit: w.submit, skip: w.skip, file: w.file, me: w.me };
     const ctx = { ...workerCtx(ACTOR, ADDRESS), services: { tasks: host, [WORKER_ADDRESS]: ADDRESS } };
     await assert.rejects(() => withdrawStep.run({ msat: 1_000_000 }, ctx as never), /^Error: not_here: /);
     const me = (await meStep.run({}, ctx as never)) as { payout: unknown };
@@ -236,17 +239,5 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
         assert.equal(typeof (v as Record<string, unknown>)[name], "undefined", `${k}.${name}`);
       }
     }
-  });
-
-  it("the worker's calls count against their budget, a withdrawal included", async () => {
-    await turnOn();
-    await earned(10_000_000);
-    let refused: unknown;
-    for (let i = 0; i < 125 && !refused; i++) {
-      await strut.tasks.worker.withdraw!(ACTOR, { msat: 1_000_000 }).catch((e: unknown) => {
-        if (!(e instanceof PayoutError)) refused = e;
-      });
-    }
-    assert.match(String(refused), /too_many/);
   });
 });

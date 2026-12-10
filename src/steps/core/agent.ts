@@ -77,7 +77,7 @@ export { answerFromText, buildRegistryTools, expandAgentTools, holdSubAgent, mas
 // Shell plumbing (capture/runCmd/runShell + env scrubbing) lives in shell.ts,
 // shared with the chat builder's bash tool.
 
-import { runCmd, runShellProcess, killGroups, startLocal, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
+import { runCmd, runShellProcess, killGroups, startLocal, OUTPUT_TRUNCATED, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
 import { cwdProblem } from "../../agent-launcher/shape.js";
 import { handToSandbox } from "../../agent-launcher/runs.js";
 /** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
@@ -250,12 +250,26 @@ async function stakgraphSummary(filePath: string, cwd: string, start: StartProgr
   }
 }
 
-/** Ripgrep across cwd, grouped by file with hit counts + line numbers. */
-async function fulltextSearch(query: string, cwd: string, start: StartProgram): Promise<string> {
+/** How much of rg's `path:line:` output `fulltextSearch` reads (a few
+ *  thousand matching lines), how long its answer may be, and how many line
+ *  numbers it gives a file (the count is whole), so a few busy files do not
+ *  crowd the rest out. */
+const SEARCH_RAW_CHARS = 200_000;
+const SEARCH_MAX_CHARS = 10_000;
+const SEARCH_FILE_LINES = 20;
+
+/** Ripgrep across cwd, grouped by file with hit counts + line numbers. rg
+ *  prints `path:line:` and never the line itself (`-M 1`: every matching
+ *  line is "omitted" as too long). With the line, one long one (a docs
+ *  paragraph, minified code) filled the output cap alone and the answer named
+ *  1 file of the 132 that matched, with no sign it was cut (2026-12-10). `--`
+ *  ends the options, so a query is never read as a flag (`--pre=<cmd>` runs a
+ *  command, and the builder has this tool without bash). */
+export async function fulltextSearch(query: string, cwd: string, start: StartProgram): Promise<string> {
   if (!existsSync(cwd)) return "Working directory does not exist";
   let raw: string;
   try {
-    raw = await runCmd("rg", ["--glob", "!dist", "--ignore-file", ".gitignore", "-n", query, "./"], cwd, 5000, 10000, start);
+    raw = await runCmd("rg", ["--glob", "!dist", "--ignore-file", ".gitignore", "-n", "-M", "1", "--", query, "./"], cwd, 5000, SEARCH_RAW_CHARS, start);
   } catch (e) {
     return `Error searching: ${(e as Error).message}`;
   }
@@ -267,9 +281,11 @@ async function fulltextSearch(query: string, cwd: string, start: StartProgram): 
   }
   const out = Object.entries(byFile)
     .sort((a, b) => b[1].length - a[1].length)
-    .map(([file, ls]) => `${ls.length}\t${file} (lines: ${ls.join(", ")})`)
+    .map(([file, ls]) => `${ls.length}\t${file} (lines: ${ls.slice(0, SEARCH_FILE_LINES).join(", ")}${ls.length > SEARCH_FILE_LINES ? ", …" : ""})`)
     .join("\n");
-  return out.length > 10000 ? out.slice(0, 10000) + "\n\n[... truncated ...]" : out;
+  const more = "\n\n[... more matches than shown: narrow the query ...]";
+  if (out.length > SEARCH_MAX_CHARS) return out.slice(0, SEARCH_MAX_CHARS) + more;
+  return raw.endsWith(OUTPUT_TRUNCATED) ? out + more : out;
 }
 
 /** A neutral listing of the working dir's immediate entries, prepended to the

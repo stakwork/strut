@@ -1,0 +1,14 @@
+title: Acme Desk
+admin: true
+workers: true
+grants:
+  sqlite: true
+  workflows:
+    - acme/desk/welcome
+  steps:
+    - acme/desk/send
+    - acme/desk/peek
+hosts:
+  sphinx:
+    steps: [support/receive, acme/desk/peek]
+    unlinked: true

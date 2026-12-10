@@ -272,16 +272,26 @@ export interface Upstream {
    *  token for a repository's host themselves (`secrets.git`,
    *  src/packages/fence.ts). */
   git?: true;
+  /** The manifest's `requires.pay`: the package's steps record what people
+   *  earn here (`ctx.services.pay`, src/payments/package-pay.ts). */
+  pay?: true;
+  /** The manifest's `requires.sphinx`: the package's steps send as Support
+   *  on its own Workers app's calls and runs (`ctx.services.sphinx`,
+   *  src/packages/fence.ts). */
+  sphinx?: true;
   /** The manifest's `provides` (src/packages/format.ts): `secrets`, the
    *  ones the package's steps manage — their fence's second list
    *  (src/packages/fence.ts); `git`, the hosts a token it holds serves
    *  (src/git-hosts.ts); `human`, its steps that answer the `human` step
    *  (src/human-provider.ts). Absent when the package provides nothing. */
-  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman };
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[] };
   /** The manifest's `calls` (src/packages/format.ts): what a group call
    *  records onto, the scribe's job kind and the app Jamie's screen shows
    *  by its full name. Absent when the package declares none. */
   calls?: { kind: string; app: string };
+  /** The manifest's `private.domains` (src/packages/format.ts): the graph
+   *  domains the package keeps to itself (src/graph/scope.ts). */
+  privateDomains?: string[];
   /** The manifest's `maxRunCostUsd` for this workflow: the most one run of
    *  it may spend, in dollars, unless an admin set a cap of their own
    *  (`workflowRunCap`, src/run-cap.ts). Workflow versions only. */

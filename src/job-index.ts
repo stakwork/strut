@@ -30,6 +30,8 @@ import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, typ
 import { jobBudgetOf, jobFilePath, jobHolder, jobRoot, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
 import { runConcepts, type RunConcept } from "./run-concepts.js";
+import { turnDetails, type TurnDetails } from "./run-details.js";
+import type { RunEvent, RunSummary } from "./core.js";
 import { searchWorkflows } from "./search.js";
 
 export interface JobIndexDeps {
@@ -122,6 +124,9 @@ export interface JobRunView extends JobRun {
   /** The Concepts it read or was given (`runConcepts`): with the threads,
    *  or with `concepts: true` alone; for the newest `limit` runs. */
   concepts?: RunConcept[];
+  /** What it took once it settled (`turnDetails`: model, effort, time,
+   *  tokens, cost, calls per tool), off the same log read as `concepts`. */
+  details?: TurnDetails;
 }
 
 /** One current deliverable: a resolved ref, and the run that last reported it. */
@@ -172,15 +177,27 @@ export interface GetJobOptions {
   nodes?: boolean;
   /** How many runs, newest first, the thread fold reads (default 100). */
   limit?: number;
-  /** Each run's Concepts (`runs[].concepts`) without the threads: the
-   *  newest `limit` runs' logs read for them alone, a settled run's once. */
+  /** Each run's Concepts (`runs[].concepts`) and a settled run's
+   *  `details` without the threads: the newest `limit` runs' logs read for
+   *  them alone, a settled run's once. */
   concepts?: boolean;
 }
 
-/** How many settled runs' Concepts the index keeps, so a page polling a
+/** How many settled runs' log folds the index keeps, so a page polling a
  *  job reads again only the log of a run still going. */
 const CONCEPTS_CACHE_MAX = 2_000;
 const SETTLED = new Set(["success", "error", "cancelled"]);
+
+/** What a run's log gives a page: the Concepts it read and, once it
+ *  settled, its details. */
+interface RunLogFold {
+  concepts: RunConcept[];
+  details?: TurnDetails;
+}
+
+function foldRunLog(summary: RunSummary | null | undefined, events: readonly RunEvent[]): RunLogFold {
+  return { concepts: runConcepts(events), ...(summary && SETTLED.has(summary.status) ? { details: turnDetails(summary, events) } : {}) };
+}
 
 /** The thread fold reads this many runs unless told otherwise. */
 export const THREADS_RUN_LIMIT = 100;
@@ -329,13 +346,13 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
 
   /** §1 of plans/jobs-sidebar.md: the newest `limit` readable runs, their
    *  logs and resolved deliverables, folded with the sessions' turn lines;
-   *  and each run's Concepts, off the same logs. */
+   *  and each run's Concepts and details, off the same logs. */
   const threadsOf = async (
     rec: JobRecord,
     sessions: SessionInfo[],
     opts: GetJobOptions,
     readable: (workflow: string) => Promise<boolean>,
-  ): Promise<{ threads: JobThread[]; omittedRuns?: number; concepts: Map<string, RunConcept[]> }> => {
+  ): Promise<{ threads: JobThread[]; omittedRuns?: number; logs: Map<string, RunLogFold> }> => {
     const lines = [...(rec.runs ?? [])].reverse();
     const limit = opts.limit && opts.limit > 0 ? opts.limit : THREADS_RUN_LIMIT;
     const exists = existsIn(rootOf(rec.name));
@@ -358,20 +375,20 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
     // The turn lines alone: a thread's messages are not what the fold reads.
     const turnLines = (await Promise.all(sessions.map((s) => deps.sessions?.turns(s.id).catch(() => [])))).flatMap((t) => t ?? []);
     const omitted = lines.length - Math.min(lines.length, limit);
-    const concepts = new Map(runs.map((r) => [r.runId, runConcepts(r.events)]));
-    return { threads: foldJobThreads(runs, turnLines, { nodes: !!opts.nodes }), ...(omitted > 0 ? { omittedRuns: omitted } : {}), concepts };
+    const logs = new Map(runs.map((r) => [r.runId, foldRunLog(r.summary, r.events)]));
+    return { threads: foldJobThreads(runs, turnLines, { nodes: !!opts.nodes }), ...(omitted > 0 ? { omittedRuns: omitted } : {}), logs };
   };
 
-  /** Each run's Concepts, off its log (`runConcepts`): the newest `limit`
-   *  readable runs, a settled one's read once and kept. */
-  const settledConcepts = new Map<string, RunConcept[]>();
-  const conceptsOf = async (runs: JobRunView[], opts: GetJobOptions): Promise<Map<string, RunConcept[]>> => {
+  /** Each run's Concepts and details, off its log (`foldRunLog`): the
+   *  newest `limit` readable runs, a settled one's read once and kept. */
+  const settledLogs = new Map<string, RunLogFold>();
+  const logsOf = async (runs: JobRunView[], summaries: ReadonlyMap<string, RunSummary | null>, opts: GetJobOptions): Promise<Map<string, RunLogFold>> => {
     const limit = opts.limit && opts.limit > 0 ? opts.limit : THREADS_RUN_LIMIT;
-    const out = new Map<string, RunConcept[]>();
+    const out = new Map<string, RunLogFold>();
     for (const run of runs.slice(0, limit)) {
       if (run.sealed) continue;
       const key = `${run.workflow}/${run.runId}`;
-      const kept = settledConcepts.get(key);
+      const kept = settledLogs.get(key);
       if (kept) {
         out.set(run.runId, kept);
         continue;
@@ -380,11 +397,11 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
         if (err instanceof RunArchiveError) return [];
         throw err;
       });
-      const concepts = runConcepts(events);
-      out.set(run.runId, concepts);
+      const fold = foldRunLog(summaries.get(run.runId), events);
+      out.set(run.runId, fold);
       if (SETTLED.has(run.status)) {
-        if (settledConcepts.size >= CONCEPTS_CACHE_MAX) settledConcepts.delete(settledConcepts.keys().next().value!);
-        settledConcepts.set(key, concepts);
+        if (settledLogs.size >= CONCEPTS_CACHE_MAX) settledLogs.delete(settledLogs.keys().next().value!);
+        settledLogs.set(key, fold);
       }
     }
     return out;
@@ -564,8 +581,10 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       const root = rootOf(job);
       const readable = readableOnce();
       const runs: JobRunView[] = [];
+      const summaries = new Map<string, RunSummary | null>();
       for (const line of [...(rec.runs ?? [])].reverse()) {
         const summary = await deps.store.getRunSummary(line.workflow, line.runId);
+        summaries.set(line.runId, summary);
         const view: JobRunView = {
           ...line,
           status: summary?.status ?? (deps.isLive && !deps.isLive(line.workflow, line.runId) ? "stale" : "running"),
@@ -582,10 +601,11 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       const { settled: _s, ...folded } = await fold(rec, readable);
       const read = opts.threads === false ? undefined : await threadsOf(rec, sessions, opts, readable);
       // Off the logs the threads were folded from, else read for them alone.
-      const concepts = read?.concepts ?? (opts.concepts ? await conceptsOf(runs, opts) : undefined);
+      const logs = read?.logs ?? (opts.concepts ? await logsOf(runs, summaries, opts) : undefined);
       for (const r of runs) {
-        const own = concepts?.get(r.runId);
-        if (own?.length) r.concepts = own;
+        const own = logs?.get(r.runId);
+        if (own?.concepts.length) r.concepts = own.concepts;
+        if (own?.details) r.details = own.details;
       }
       return {
         ...head,

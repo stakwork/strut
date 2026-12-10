@@ -42,11 +42,13 @@ import { runProcess, startLocal, type ProcessRequest, type ProcessResult, type S
 import { bootEnv, hiddenFromSteps } from "./env.js";
 import { pathInside } from "./links.js";
 import { isValidSecretName } from "./secret-store.js";
-import { strutGitSecret, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
+import { strutGitSecret, tokenHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
+import { loginOf, type GitLocal, type MachineLogin } from "./git-login.js";
 import type { LightningCapability } from "./payments/lightning.js";
 import type { SphinxCapability } from "./payments/sphinx-dm.js";
 import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
+import type { PayCapability } from "./payments/package-pay.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
 import type { HumanAsks } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
@@ -174,6 +176,9 @@ export interface SecretScopes {
   /** A person's own machine (`STRUT_GIT_LOCAL`): with no token for a
    *  host, git keeps this machine's own credentials (`gitLocalOf`). */
   gitLocal?: true;
+  /** There, the machine's own git login for a host (src/git-login.ts):
+   *  what a secret serving that host reads with no value of its own. */
+  login?: MachineLogin;
 }
 const SCOPES = new WeakMap<SecretsCapability, SecretScopes>();
 
@@ -204,7 +209,8 @@ export function gitTokens(cap: SecretsCapability | undefined): (url: string) => 
  *  token — and hand it only through `via`, the run's own shell and http,
  *  whatever the step puts in the ctx it calls them with. */
 export function keepGitTokens(view: SecretsCapability, from: SecretsCapability, via: { shell?: ShellCapability; http?: HttpCapability }): void {
-  SCOPES.set(view, { ...SCOPES.get(view), git: gitTokens(from), gitVia: via, ...(gitLocalOf(from) ? { gitLocal: true as const } : {}) });
+  const login = machineLoginOf(from);
+  SCOPES.set(view, { ...SCOPES.get(view), git: gitTokens(from), gitVia: via, ...(gitLocalOf(from) ? { gitLocal: true as const } : {}), ...(login ? { login } : {}) });
 }
 
 /** Whether a run with no token for a host keeps this machine's own git
@@ -212,6 +218,11 @@ export function keepGitTokens(view: SecretsCapability, from: SecretsCapability, 
  *  (`STRUT_GIT_LOCAL`). Only strut sets it, on a capability it builds:
  *  never a step. */
 export const gitLocalOf = (cap: SecretsCapability | undefined): boolean => !!(cap && SCOPES.get(cap)?.gitLocal);
+
+/** On a person's own machine, its git login for a host (src/git-login.ts):
+ *  what `cap` reads for a secret serving that host with no value. Git
+ *  itself is not handed it (`gitAccess`): it keeps the machine's own setup. */
+export const machineLoginOf = (cap: SecretsCapability | undefined): MachineLogin | undefined => (cap ? SCOPES.get(cap)?.login : undefined);
 
 /** The doors a token read through `cap` may go through, when they are not
  *  the caller's to choose (`keepGitTokens`). */
@@ -274,9 +285,10 @@ export function secretsCapability(
     /** Which secret serves a repository URL's host (src/git-hosts.ts):
      *  the box's map; default strut's own. */
     gitSecret?: GitSecretOf;
-    /** A person's own machine: with no token for a host, git keeps this
-     *  machine's own credentials (`STRUT_GIT_LOCAL`). */
-    gitLocal?: boolean;
+    /** A person's own machine (`STRUT_GIT_LOCAL`): with no token for a
+     *  host, git keeps this machine's own credentials, and a secret that
+     *  serves a host reads the machine's git login for it (src/git-login.ts). */
+    gitLocal?: GitLocal;
   } = {},
 ): SecretsCapability {
   return hideSecrets(unhiddenSecrets(source, opts), opts.gitSecret, opts.gitLocal);
@@ -291,13 +303,25 @@ const HIDDEN = Symbol("strut.hiddenSecrets");
  *  wrapped too. It also answers `git(url)` over `gitSecret`, the box's map
  *  of which secret serves which host (src/git-hosts.ts; default strut's
  *  own), and says whether git keeps this machine's own credentials with no
- *  token (`gitLocal`): wrapping again with others replaces them. */
-export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = strutGitSecret, gitLocal = false): SecretsCapability {
-  if ((cap as { [HIDDEN]?: GitSecretOf })[HIDDEN] === gitSecret && gitLocalOf(cap) === gitLocal) return cap;
-  const get = (name: string) => (hiddenFromSteps(name) ? Promise.resolve(undefined) : cap.get(name));
+ *  token (`gitLocal`): wrapping again with others replaces them.
+ *
+ *  On a person's own machine (`gitLocal`) a secret that serves a git host
+ *  and has no value reads the machine's own git login for that host
+ *  (src/git-login.ts), by its name (`get`, a forge step's own read) or by
+ *  a URL (`git`). So a forge's API steps — strut's `github/*`, a package's
+ *  for its own host — work with the login the person's git already has. */
+export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = strutGitSecret, gitLocal: GitLocal = false): SecretsCapability {
+  const login = loginOf(gitLocal);
+  if ((cap as { [HIDDEN]?: GitSecretOf })[HIDDEN] === gitSecret && machineLoginOf(cap) === login) return cap;
+  const saved = (name: string) => (hiddenFromSteps(name) ? Promise.resolve(undefined) : cap.get(name));
+  const orLogin = async (name: string, host: string | undefined) => {
+    const value = await saved(name);
+    return value || !login || !host || hiddenFromSteps(name) ? value : ((await login(host)) ?? value);
+  };
+  const get = login ? (name: string) => orLogin(name, gitSecret.hostOf?.(name)) : saved;
   const git = (url: string) => {
     const name = gitSecret(url);
-    return name ? get(name) : Promise.resolve(undefined);
+    return name ? orLogin(name, tokenHost(url)) : Promise.resolve(undefined);
   };
   const hidden: SecretsCapability = {
     get,
@@ -306,8 +330,8 @@ export function hideSecrets(cap: SecretsCapability, gitSecret: GitSecretOf = str
   };
   Object.defineProperty(hidden, HIDDEN, { value: gitSecret });
   // A scope refuses a hidden name itself (`secretScope`).
-  const { gitLocal: _was, ...scopes } = SCOPES.get(cap) ?? {};
-  SCOPES.set(hidden, { ...scopes, git, ...(gitLocal ? { gitLocal: true as const } : {}) });
+  const { gitLocal: _was, login: _read, ...scopes } = SCOPES.get(cap) ?? {};
+  SCOPES.set(hidden, { ...scopes, git, ...(login ? { gitLocal: true as const, login } : {}) });
   return hidden;
 }
 
@@ -758,6 +782,13 @@ export interface StrutCapabilities {
    *  the read `GET /earnings` answers, what the `earnings/read` step is thin
    *  over. Reads only: nothing on it pays — the payer is never on the bag. */
   earnings?: { read(q?: EarningsQuery): Promise<EarningsView> };
+  /** THE PAY DOOR (src/payments/package-pay.ts): what people earn, recorded
+   *  as the calling package's own rows of the ledger's worker pay. Only on
+   *  the steps of a package whose `strut.yaml` says `requires.pay: true`,
+   *  put there by its fence (src/packages/fence.ts); never on the shared
+   *  bag. Nothing on it sends money: a person withdraws through strut's own
+   *  door. */
+  pay?: PayCapability;
   /** Another strut's public door (plans/paid-runs.md §10, src/remote.ts):
    *  what it sells, a run or a tool call there with the credit this strut
    *  holds — injected, never handed out — and the door an ACCEPTED
@@ -837,13 +868,14 @@ export function standardServices(
      *  `secrets.git`'s map; default strut's own. */
     gitSecret?: GitSecretOf;
     /** A person's own machine: with no token for a host, git keeps this
-     *  machine's own credentials (`STRUT_GIT_LOCAL`). */
-    gitLocal?: boolean;
+     *  machine's own credentials (`STRUT_GIT_LOCAL`), and a secret serving
+     *  a host reads the machine's git login for it. */
+    gitLocal?: GitLocal;
     dataDir?: string;
   } = {},
 ): StrutCapabilities {
   const actors = opts.actorSecretStore;
-  const git = { ...(opts.gitSecret ? { gitSecret: opts.gitSecret } : {}), ...(opts.gitLocal ? { gitLocal: true } : {}) };
+  const git = { ...(opts.gitSecret ? { gitSecret: opts.gitSecret } : {}), ...(opts.gitLocal ? { gitLocal: opts.gitLocal } : {}) };
   const secrets = opts.secretStore
     ? secretsCapability(opts.secretStore, { envFallback: bootEnv(), ...(actors ? { actors } : {}), ...git })
     : secretsCapability(opts.secretsSource, { ...(actors ? { actors } : {}), ...git });

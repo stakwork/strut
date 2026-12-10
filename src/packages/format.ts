@@ -38,13 +38,26 @@
  * any host the box serves (`secrets.git`); without it they never see one,
  * though strut's git steps they call still use it (src/packages/fence.ts).
  *
+ * Its `requires.pay: true` says its steps record what people earn here
+ * (`ctx.services.pay`, src/payments/package-pay.ts): rows of its own in the
+ * ledger's worker pay, which a person withdraws through strut's own door.
+ * Without it no step of the package holds `pay` (src/packages/fence.ts).
+ *
+ * Its `requires.sphinx: true` says its own steps send as SUPPORT, the
+ * treasury daemon's Sphinx account (`ctx.services.sphinx`,
+ * src/payments/sphinx-dm.ts), where strut's `support/*` steps do: on an
+ * admin's call from the package's own Workers app, and on a run that app
+ * launched (src/packages/fence.ts). Without it they never hold it.
+ *
  * An entry may also name the FORGE'S STEPS for its host
- * (plans/package-seams.md §4): `repositories`, what the token reaches, and
- * `pull_request`, opening one — each the package's own step by its name
- * inside the package first, else strut's by its type (`github/create-pr`),
- * never another package's. `readPackage` resolves them to full types
- * (`gitHosts`); the install checks each exists; strut's `git/repositories`
- * and `git/pull-request` pick them by host.
+ * (plans/package-seams.md §4): `repositories`, what the token reaches,
+ * `pull_request`, opening one, `pull_request_status`, reading one, and
+ * `merge_pull_request`, merging one — each the package's own step by its
+ * name inside the package first, else strut's by its type
+ * (`github/create-pr`), never another package's. `readPackage` resolves them
+ * to full types (`gitHosts`); the install checks each exists; strut's
+ * `git/repositories`, `git/pull-request`, `git/pull-request-status` and
+ * `git/merge-pull-request` pick them by host.
  *
  * Its `provides.human` says the package ANSWERS THE `human` STEP
  * (src/human-provider.ts): `ask`, `settled` and, when it has something to
@@ -52,6 +65,22 @@
  * package. `readPackage` resolves them to full types (`human`) and refuses
  * a name the package does not ship; the install refuses a second package
  * that answers on the box.
+ *
+ * Its `provides.worker` names the package's WORKER steps: each `worker:
+ * true` on its definition, a step that decides from the person who called
+ * it. A signed-in visitor's page that an app in the public view grants one
+ * to calls it with the package's own reach — the server's services behind
+ * the package's fence — where any other step a visitor calls has a
+ * visitor's few (src/apps/tools.ts `packageWorker`). `readPackage` resolves
+ * them to full types (`workerSteps`) and refuses a name the package does
+ * not ship.
+ *
+ * Its `private.domains` names graph DOMAINS the package keeps to itself
+ * (src/graph/scope.ts `PrivateDomains`): strut's graph doors read and write
+ * the nodes of the types in them for this package's steps, workflows and
+ * apps alone. Each is the `domain:` of a graph type the package ships, and
+ * of no type that is not its own, which the install checks
+ * (`checkPrivateDomains`, ./graph-types.ts).
  *
  * Its `schedules:` names workflows of the package strut runs on a schedule,
  * each an automation's draft (`name?`, `trigger`, `input?`) with the
@@ -74,10 +103,10 @@
  * entry one op, one graph type and one of the package's OWN workflows, by
  * its name inside the package (`{ created: Workspace, workflow: setup }`).
  * An entry may name an EVENT instead (plans/synthesis.md §3): `job.ended`,
- * a job turn's end (`{ event: job.ended, workflow: link }`), the one event
- * strut sends. `readPackage` resolves them and refuses a workflow the
- * package does not carry; strut matches them at each graph write and job
- * turn's end it hears (./on.ts).
+ * a job turn's end (`{ event: job.ended, workflow: link }`), or
+ * `payout.paid`, a worker's payout paid and booked. `readPackage` resolves
+ * them and refuses a workflow the package does not carry; strut matches
+ * them at each graph write, job turn's end and payout it hears (./on.ts).
  *
  * Its `calls:` says what a group call on the box records onto (stadeum
  * plans/call-canvas.md §8): `kind`, the scribe's job kind, the name of a
@@ -139,6 +168,10 @@ export const MANIFEST_FILE = "strut.yaml";
 
 /** A graph type's name: `graph/<Type>.yaml`. */
 export const GRAPH_TYPE_NAME = /^[A-Za-z][A-Za-z0-9_]*$/;
+
+/** A domain a package keeps to itself (`private.domains`): as a type file
+ *  writes it, in lowercase. */
+export const PRIVATE_DOMAIN = /^[a-z][a-z0-9_]*$/;
 
 /** `sha256:<64 hex>` — how a package is pinned. */
 export const PACKAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -233,8 +266,9 @@ const scheduleTrigger = z.unknown().transform((raw, ctx): TriggerDraft => {
 export const ON_OPS = ["created", "updated", "deleted"] as const;
 export type OnOp = (typeof ON_OPS)[number];
 
-/** The events an `on:` entry may name instead: a job turn's end. */
-export const ON_EVENTS = ["job.ended"] as const;
+/** The events an `on:` entry may name instead: a job turn's end, a
+ *  worker's payout paid (./on.ts). */
+export const ON_EVENTS = ["job.ended", "payout.paid"] as const;
 export type OnEvent = (typeof ON_EVENTS)[number];
 
 const graphTypeName = z.string().regex(GRAPH_TYPE_NAME, "a graph type is a letter then letters, digits or _ (Workspace)");
@@ -255,7 +289,7 @@ const onEntry = z
       ctx.addIssue({ code: "custom", message: `an entry names one op — created, updated or deleted — and its type, or one event (${ON_EVENTS.join(", ")})${named.length ? `, not ${named.join(" and ")}` : ""}` });
     }
     if (e.event !== undefined && !(ON_EVENTS as readonly string[]).includes(e.event)) {
-      ctx.addIssue({ code: "custom", path: ["event"], message: `${JSON.stringify(e.event)} is not an event strut sends — the one is ${ON_EVENTS.join(", ")}` });
+      ctx.addIssue({ code: "custom", path: ["event"], message: `${JSON.stringify(e.event)} is not an event strut sends — they are ${ON_EVENTS.join(", ")}` });
     }
   });
 
@@ -287,6 +321,14 @@ const manifestSchema = z
         // (`secrets.git(url)`), to hand git where strut does not run it (a
         // pod). Shown at install; without it a step never sees a token.
         git: z.literal(true, { message: "requires.git is true or left out" }).optional(),
+        // Its steps record what people earn here (`ctx.services.pay`,
+        // src/payments/package-pay.ts), which they withdraw from this
+        // server's wallet. Shown at install; without it no step holds `pay`.
+        pay: z.literal(true, { message: "requires.pay is true or left out" }).optional(),
+        // Its steps send as Support (`ctx.services.sphinx`) on its own
+        // Workers app's calls and runs (src/packages/fence.ts). Shown at
+        // install; without it a step never holds it.
+        sphinx: z.literal(true, { message: "requires.sphinx is true or left out" }).optional(),
       })
       .strict()
       .optional(),
@@ -320,6 +362,8 @@ const manifestSchema = z
                 // the package's own by <name>, else strut's by its type.
                 repositories: z.string().min(1).optional(),
                 pull_request: z.string().min(1).optional(),
+                pull_request_status: z.string().min(1).optional(),
+                merge_pull_request: z.string().min(1).optional(),
               })
               .strict(),
           )
@@ -330,6 +374,11 @@ const manifestSchema = z
           .object({ ask: z.string().min(1), settled: z.string().min(1), cancel: z.string().min(1).optional() })
           .strict()
           .optional(),
+        // Its WORKER steps (`worker: true` on each, src/core.ts): the ones a
+        // signed-in visitor's page calls with the package's own reach
+        // (src/apps/tools.ts `packageWorker`), each by its name inside the
+        // package. Shown at install: they answer people who are no members.
+        worker: names.optional(),
       })
       .strict()
       .optional(),
@@ -366,7 +415,7 @@ const manifestSchema = z
     // The package's own workflows strut runs when a node of a type is
     // created, updated or deleted (plans/package-seams.md §2, ./on.ts): one
     // op, one type, one workflow an entry; or an event, a job turn's end
-    // (`event: job.ended`). Strict like the rest: an older strut refuses the
+    // (`event: job.ended`) or a payout paid (`event: payout.paid`). Strict like the rest: an older strut refuses the
     // package instead of installing it without them.
     on: z.array(onEntry).optional(),
     // What a group call on the box records onto (stadeum
@@ -376,6 +425,17 @@ const manifestSchema = z
     // the rest: an older strut refuses the package instead of installing
     // it with no recording.
     calls: z.object({ kind: z.string().min(1), app: z.string().min(1) }).strict().optional(),
+    // Graph domains the package keeps to itself (src/graph/scope.ts
+    // `PrivateDomains`): the nodes of the types in them are read and written
+    // through strut's graph doors by this package alone. Each is a domain
+    // of one of its own graph types (`graph/<Type>.yaml`, `domain:`), which
+    // the install checks against the graph. Strict like the rest: an older
+    // strut refuses the package instead of installing it with its nodes
+    // open to every reader.
+    private: z
+      .object({ domains: z.array(z.string().regex(PRIVATE_DOMAIN, "a private domain is lowercase letters, digits and _, starting with a letter")).min(1, "private.domains names at least one domain") })
+      .strict()
+      .optional(),
     // The packages a bundle lists, each by the `git+` branch it is followed
     // at (./subscriptions.ts). A bundle holds nothing else (`readPackage`).
     bundle: z.array(z.string().min(1)).min(1, "a bundle lists at least one package").optional(),
@@ -385,7 +445,7 @@ const manifestSchema = z
 export type PackageManifest = z.infer<typeof manifestSchema>;
 
 /** What a bundle may not carry: what belongs to a package's own items. */
-const NOT_IN_A_BUNDLE = ["requires", "job", "provides", "schedules", "maxRunCostUsd", "on", "calls"] as const;
+const NOT_IN_A_BUNDLE = ["requires", "job", "provides", "schedules", "maxRunCostUsd", "on", "calls", "private"] as const;
 
 /** Every secret a package's steps may read: `requires.secrets` and
  *  `requires.optional` — its fence. */
@@ -429,6 +489,8 @@ export interface PackageInfo {
   /** The manifest's `provides.human`, each step by its full type
    *  (`<package>/<name>`). */
   human?: ProvidesHuman;
+  /** The manifest's `provides.worker`, each step by its full type. */
+  workerSteps?: string[];
   /** The manifest's `calls:`, its app by its full name. */
   calls?: PackageCalls;
 }
@@ -635,6 +697,12 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     }
     if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}) };
   }
+  // Its worker steps: the package's own, by their full types.
+  const workerSteps: string[] = [];
+  for (const name of manifest.provides?.worker ?? []) {
+    if (ownSteps.has(`${pkg}/${name}`)) workerSteps.push(`${pkg}/${name}`);
+    else problems.push(`${MANIFEST_FILE}: provides.worker: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
+  }
   const schedules = manifest.schedules ? resolveSchedules(pkg, manifest.schedules, items, manifest.provides?.secrets ?? [], problems) : undefined;
   const on = manifest.on ? resolveOn(pkg, manifest.on, items, problems) : undefined;
   const caps = manifest.maxRunCostUsd ? resolveCaps(pkg, manifest.maxRunCostUsd, items, problems) : undefined;
@@ -642,6 +710,10 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
   if (manifest.calls && !pages.has(manifest.calls.kind)) {
     problems.push(`${MANIFEST_FILE}: calls.kind: ${JSON.stringify(manifest.calls.kind)} is not a Concept page of the package — the kind is the name of a page it ships (concepts/<file>.md)`);
   }
+  if (manifest.private && !items.some((i) => i.kind === "type")) {
+    problems.push(`${MANIFEST_FILE}: private.domains: the package ships no graph type (graph/<Type>.yaml) — a private domain is the domain of its own types`);
+  }
+  if (manifest.private && new Set(manifest.private.domains).size !== manifest.private.domains.length) problems.push(`${MANIFEST_FILE}: private.domains names a domain twice`);
   if (manifest.calls && !apps.has(manifest.calls.app)) {
     problems.push(`${MANIFEST_FILE}: calls.app: ${JSON.stringify(manifest.calls.app)} is not an app of the package — name one of its apps by its folder (apps/<name>/)`);
   }
@@ -657,6 +729,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     ...(on ? { on } : {}),
     ...(gitHosts.length ? { gitHosts } : {}),
     ...(human ? { human } : {}),
+    ...(workerSteps.length ? { workerSteps: [...new Set(workerSteps)].sort() } : {}),
     ...(calls ? { calls } : {}),
   };
 }
