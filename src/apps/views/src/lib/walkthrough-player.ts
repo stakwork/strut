@@ -1,8 +1,8 @@
 // The walkthrough player's moves (components/WalkthroughPlayer.tsx), pure so
 // they test without a page: where the manifest is served, which frame shows,
 // what Play does, the step bar under the slider, a key's step, how far the
-// filmstrip scrolls to keep the frame shown in view, and a journey's step
-// drawn as the line under the frame.
+// filmstrip scrolls to keep the frame shown in view, a journey's step
+// drawn as the line under the frame, and whether a frame is a phone's.
 
 /** How long each frame shows while playing. */
 export const STEP_MS = 800;
@@ -21,6 +21,11 @@ export const statusText = (status: string): string => STATUS_WORDS[status] ?? st
 export function servedPath(path: string, runId: string): string {
   return path.startsWith("/") ? path : `/artifacts/${runId}/${path}`;
 }
+
+/** A frame taller than it is wide — a phone's (a journey's `viewport: phone`,
+ *  390×844): the player draws it at its own shape, as tall as there is room
+ *  for, with the words and controls beside it. Square or wider: under it. */
+export const isTall = (size: { width: number; height: number } | undefined): boolean => !!size && size.height > size.width * 1.2;
 
 /** The frame shown: the one picked, else (`at` null) the newest while it
  *  records and the first once it is made — a finished recording is watched
@@ -77,6 +82,16 @@ export function stripScroll(left: number, width: number, scroll: number, view: n
   if (left + width > scroll + view) return Math.min(left, left + width - view);
   return scroll;
 }
+
+/** Where the list of steps beside a phone's frame scrolls: the row shown
+ *  in its middle, so the steps around it show too, held at either end. */
+export function centerScroll(top: number, height: number, view: number, total: number): number {
+  return Math.round(Math.max(0, Math.min(top + height / 2 - view / 2, total - view)));
+}
+
+/** A step to the next or the one before glides; a jump (the slider dragged
+ *  far, a click on a far row, the first draw) goes straight there. */
+export const scrollBehavior = (from: number | null, to: number): ScrollBehavior => (from !== null && Math.abs(to - from) === 1 ? "smooth" : "auto");
 
 /** What the header says of the address a recording opened: its host alone.
  *  The address may be a sign-in link whose path is a token (a pod's
