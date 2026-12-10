@@ -221,7 +221,8 @@ export interface RunTrial {
  * `proposal:<id>`), and how many `on:` runs its chain holds with this one.
  * What fired it is a write — what happened to which node of which type — or
  * an event: a job turn's end (`job.ended`, plans/synthesis.md §3), naming
- * the job. Set by strut's dispatch alone, recorded on `run.start`, read
+ * the job, or a worker's payout paid (`payout.paid`), naming the payout.
+ * Set by strut's dispatch alone, recorded on `run.start`, read
  * back by a resume; what the run does fires no entry of its package, and
  * none past the chain's end.
  */
@@ -240,11 +241,9 @@ export interface OnNodeMark extends OnMarkBase {
   ref_id: string;
 }
 
-/** `on:` started the run for an event: a job turn's end. */
-export interface OnEventMark extends OnMarkBase {
-  event: "job.ended";
-  job: string;
-}
+/** `on:` started the run for an event: a job turn's end, or a payout paid
+ *  (`by` is then `payout:<key>`: no run fired it). */
+export type OnEventMark = (OnMarkBase & { event: "job.ended"; job: string }) | (OnMarkBase & { event: "payout.paid"; payout: string });
 
 /** What a step answers in a trial instead of doing what would leave it. */
 export const TRIAL_HELD = "held: this run is a trial, so nothing it starts leaves it";

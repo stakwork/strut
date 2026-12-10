@@ -19,10 +19,15 @@
  * from strut's own capability, out of a step's sight (`secretScopesOf`), so
  * no other step has them. And it takes `secretBlanks` off the step's bag: a
  * package's step writes a secret through its own scopes, or not at all, so
- * a member's call never sets the deployment's. The admin doors and
- * Support's `sphinx` come off too: an admin's page call carries them for
- * strut's own `staff/*`, `earnings/*` and `support/*` steps (a package's
- * Workers app calls those), never for a package's code. The view has no
+ * a member's call never sets the deployment's. The admin doors come off
+ * too: an admin's page call carries them for strut's own `staff/*` and
+ * `earnings/*` steps (a package's Workers app calls those), never for a
+ * package's code. So does Support's `sphinx`, except for a package whose
+ * manifest says `requires.sphinx: true` (shown at install): its steps keep
+ * it where the bag holds it — an admin's call from the box's Workers app, a
+ * run that app launched (src/apps/tools.ts, createStrut `sendsAsSupport`) —
+ * when that app is the package's own (`ctx.app` under its name) and the
+ * step is not an agent's tool (`keepsSphinx` below). The view has no
  * `forPrincipal`: the runner binds the bag to the run's person before the
  * step runs, and a package's step works for that person alone — it never
  * reads or manages another person's value by re-binding.
@@ -67,7 +72,7 @@ import type { Upstream, WorkspaceStore } from "../workspace.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "provides">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "sphinx" | "provides">;
 
 /** What strut hands the fence for a package's steps alone, never the shared
  *  bag: `pay`, for a package that holds the grant. */
@@ -81,8 +86,8 @@ export async function workspaceFences(workspace: Pick<WorkspaceStore, "listSteps
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
-      const { package: pkg, secrets, git, pay, provides } = s.upstream;
-      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(pay ? { pay } : {}), ...(provides ? { provides } : {}) };
+      const { package: pkg, secrets, git, pay, sphinx, provides } = s.upstream;
+      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(pay ? { pay } : {}), ...(sphinx ? { sphinx } : {}), ...(provides ? { provides } : {}) };
     }
   }
   return out;
@@ -187,8 +192,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // through the run's graph view, which holds it already). Nor the admin
   // doors and Support's `sphinx` an admin's page call carries
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
-  // `support/*` steps use them for the page, a package's code never. And
-  // any `pay` on the bag: a package's is its own, from `doors`, or none.
+  // `support/*` steps use them for the page, a package's code never — but
+  // `sphinx` for a package that asked for it, on its own app. And any `pay`
+  // on the bag: a package's is its own, from `doors`, or none.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -211,6 +217,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
         }
       : {}),
     ...heldToItsRun(services, ctx, type, fence),
+    ...(services["sphinx"] && keepsSphinx(ctx, fence) ? { sphinx: services["sphinx"] } : {}),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),
     // What people earn, recorded as this package's rows (src/payments/package-pay.ts).
@@ -218,6 +225,17 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
       ? { pay: doors.pay(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }
       : {}),
   };
+}
+
+/**
+ * Does a package's step keep Support's `sphinx` (src/payments/sphinx-dm.ts)
+ * where its bag holds it? Only when its package says `requires.sphinx`, the
+ * call or run is for one of that package's own apps (`ctx.app` under its
+ * name: the bag holds it only for the box's Workers app), and the step is
+ * not running as an agent's tool: a model never decides what Support says.
+ */
+export function keepsSphinx(ctx: Pick<StepContext<any>, "app" | "agentTool">, fence: Pick<Fence, "package" | "sphinx">): boolean {
+  return fence.sphinx === true && !!ctx.app?.name.startsWith(`${fence.package}/`) && ctx.agentTool !== true;
 }
 
 /**

@@ -682,13 +682,15 @@ instead of baked into env at deploy time.
   connection's scope (`AppRef.admin`) and the app version's `upstream` — and
   binds that ONE call's `secrets` (`adminSecrets`); a run the page launches
   takes the shared bag, so it has none. The same call is marked
-  `AppRef.packageAdmin` and its bag carries strut's staff door and
-  Support's `sphinx` (`packageAdminServices`): the `staff/*`,
-  `support/*` and `earnings/read` steps its page grants answer it as they
-  answer strut's own admin pages (a package's Workers app,
-  src/apps/workers-app.ts). Never the earnings door, which pays out of the
-  wallet, and never to the package's own steps: the fence takes
-  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. The one money
+  `AppRef.packageAdmin` and its bag carries strut's staff door and, on a
+  Workers app's call (`workers: true`, `supportOnWorkers`), Support's
+  `sphinx` (`packageAdminServices`): the `staff/*`, `support/*` and
+  `earnings/read` steps its page grants answer it as they answer strut's
+  own admin pages (a package's Workers app, src/apps/workers-app.ts).
+  Never the earnings door, which pays out of the wallet, and never the
+  staff door to the package's own steps: the fence takes `staffAdmin` and
+  `earningsAdmin` off their bag, and `sphinx` too unless the package says
+  `requires.sphinx: true` (below). The one money
   door a package's step may hold is `pay` (src/payments/package-pay.ts,
   docs/payments.md "The pay door"): only when its `strut.yaml` says
   `requires.pay: true`, which the install card shows as **Pays people:
@@ -816,6 +818,25 @@ instead of baked into env at deploy time.
   beside the run's own `shell` and `http` (`gitVia`), and those steps send
   the token to its host alone, through those alone — a shell or http the
   step puts in the ctx it calls them with never carries it.
+
+- **A package's steps sending as Support** (`requires.sphinx: true`,
+  2026-12-10; src/packages/fence.ts `keepsSphinx`). The `sphinx`
+  capability (src/payments/sphinx-dm.ts: DMs from the treasury daemon's
+  account over its message token) is on a bag in three places only: an
+  admin's call from a package's own Workers app (`workers: true`), a run
+  the box's Workers app launched (createStrut `sendsAsSupport`), and a
+  `payout.paid` run launched for that app (docs/packages.md). Never the
+  shared bag, a host's push (the Sphinx daemon's call), a member's call (an
+  admin's app answers admins alone) or another app's run. Strut's own
+  `support/*` steps use it there. A PACKAGE's step keeps it only when its
+  package says `requires.sphinx: true` — shown on the store page ("Sends
+  messages as Support") and `GET /packages` (`sphinx: true`), recorded on
+  each version as `upstream.sphinx` — the call or run is for one of that
+  package's OWN apps (`ctx.app` under its name), and the step is not
+  running as an agent's tool (`ctx.agentTool`): a model never decides what
+  Support says. Otherwise the fence takes it off, as before. So another
+  package's step in the Workers app's run, a package's step in a job, and
+  a package that did not ask never hold it.
 
 - **A package's grant of strut's steps** (stadeum plans/software.md §5,
   item 16). A package's `strut.yaml` `job:` may name strut's own steps for

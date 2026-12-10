@@ -3839,7 +3839,8 @@ provides" below, the hosts a token it holds serves, "Git credentials
 by host" below, and its steps that answer the `human` step, "A package
 answers the human step" below; `requires.git: true` — its steps read the run's token for a
 repository's host themselves, the same section; `requires.pay: true` — its
-steps record what people earn here, "A package records pay" below — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
+steps record what people earn here, "A package records pay" below; `requires.sphinx: true` — its steps send as
+Support on its own Workers app's calls and runs, "Support" (§22) — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
 the package strut runs on its own, "Schedules a package ships" below;
 `maxRunCostUsd?: { <workflow>: <dollars> }` — the most one run of a
 workflow of the package may spend, "A run cap a package ships" below;
@@ -4563,6 +4564,7 @@ has `aheadCount` 0.
   //                                  // requires.images as its strut.yaml declares them (plans/package-images.md §1), read with `missing`: what a host that can run a container offers an admin to add
   // "provides": { "secrets": ["LINEAR_API_KEY"] },  // its strut.yaml's provides, when it has one (`git` too)
   // "git": true,                     // requires.git: its steps read the run's token for a repository's host
+  // "sphinx": true,                  // requires.sphinx: its steps send as Support on its own Workers app's calls and runs
   // "calls": { "kind": "Call Canvas", "app": "stadeum/canvas/canvas" },  // its strut.yaml's calls, the app by its full name: what a group call records onto (absent when it has none, and once only forks of the package are left)
   // "commit": "8f2c…",               // a git+ ref: the commit its newest installed version was read at
   "door": "install",                  // or "distro": the distro wrote it (absent for a package of Concepts alone)
@@ -4681,7 +4683,7 @@ on:
 `readPackage` refuses (`bad_package: strut.yaml: on[i]…`) a workflow the
 package does not carry, an entry with no op or two, a type that is not one
 (`graph/<Type>.yaml`'s grammar), the same entry twice, and a key it does not
-know, and an event that is not `job.ended`; a bundle has none. Strut reads them at boot and
+know, and an event that is not `job.ended` or `payout.paid`; a bundle has none. Strut reads them at boot and
 after every package write, from the packages that still hold their own
 items, so an uninstall drops them.
 
@@ -4717,6 +4719,19 @@ summary? }] }` (`text` the job's reply, cut as the wake cuts it), and its
 depth }`. The guards are the same; a job run on a Concept branch or in a
 trial fires nothing, and a job's end on another strut fires nothing here.
 The detail says it as `"when a job's turn ends, as the job's person"`.
+
+Or `{ event: payout.paid, workflow: line }`: a worker's payout paid and
+booked (the withdrawals' `paid` hook, which also sends strut's own payout
+line). Each match is launched detached with input `{ event: "payout.paid",
+key, worker, msat }` — the payout's key, the worker's actor and the amount
+paid — as the workflow's OWNER (no person: a payout is the box's own act,
+as a schedule's fire is), and, when the box's Workers app is the entry's
+package's, for that app, as a run it launched (`origin: "app"`): its
+database, and Support's `sphinx` for the package's steps that say
+`requires.sphinx` (§22). Its `run.start` carries `onWrite: { package,
+event: "payout.paid", payout, by: "payout:<key>", depth: 1 }`; what the
+run does fires no entry of its package. The detail says it as `"when a
+worker's payout is paid, as the workflow's owner"`.
 
 A scheduled run of a package's workflow acts as the workflow's OWNER —
 whoever installed the package through a person's door — and reads secrets
@@ -8291,8 +8306,24 @@ a newer one. Each call tells the app's channel `support` (a state, `key:
 
 `support/send`, `support/delete` and `support/set-photo` need the `sphinx`
 capability (`plans/people-and-hosts.md` §4): on a first-party page's bag
-shown to an admin and on a run such an app launched, nowhere else. With no
-message token, or an NWC wallet, they refuse `not_available`.
+shown to an admin, on a package's Workers app's call shown to an admin
+(`workers: true` alone), and on a run the box's Workers app launched,
+nowhere else. With no message token, or an NWC wallet, they refuse
+`not_available`.
+
+**A package's own steps as Support.** A package whose `strut.yaml` says
+`requires.sphinx: true` (shown at install; `GET /packages` lists
+`sphinx: true`, §16) has its OWN steps hold `sphinx` in those places when
+the call or run is for one of its own apps and the step is not an agent's
+tool; any other package's step, and one that did not ask, never holds it.
+The daemon's call names `support/receive` as above; it runs the Workers
+app's package's own `support/receive` when the package ships one (a step
+name in an app of a package is that package's own first), else strut's,
+and its bag holds no `sphinx` either way. A package hears a payout paid
+through `on: [{ event: payout.paid, workflow }]` (§16, "Workflows on graph
+writes"), which runs for its Workers app, so it writes its own line.
+Strut's payout line and welcome go only to a Workers app whose database
+holds the tables above.
 
 **What the page reads and writes.** Conversations (`actor` is the worker:
 `secp:` and their pubkey without its first byte), unread counts

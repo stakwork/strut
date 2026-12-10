@@ -1,6 +1,7 @@
 import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
+import type { DatabaseSync } from "node:sqlite";
 import { compress } from "hono/compress";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -129,7 +130,7 @@ import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, t
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
-import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, type EventBy, type InstalledTrigger } from "./packages/on.js";
+import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
 import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
@@ -1452,6 +1453,10 @@ export async function createStrut<TServices = unknown>(
    *  the runs a dead process left. `end` reads the end once, shared with
    *  the wake. Never throws. */
   let onJobEnded: ((end: () => Promise<WakeEnd>, by: EventBy & { job: string }) => void) | undefined;
+  /** A worker's payout paid and booked, told to the packages' `on: { event:
+   *  payout.paid }` entries by the withdrawals' `paid` hook: set once the
+   *  entries are read, below. Never throws. */
+  let onPayoutPaid: ((p: PaidPayout) => void) | undefined;
   /** The runs that never spend credit this strut BOUGHT (plans/paid-runs.md
    *  §10, decision 16 — no ask is for this strut's own agents): a stranger's
    *  public run, a run a peer launched with no person's credential, and a
@@ -1727,14 +1732,24 @@ export async function createStrut<TServices = unknown>(
       (await workspace.listApps().catch(() => [])).filter((a) => a.admin).map((a) => a.name),
       (name) => apps.manifestOf(name),
     );
+  /** The Workers app's database, while it holds Support's tables as
+   *  strut's `support/*` steps write them (`db/001-support.sql`) — a package
+   *  whose own steps are Support keeps its own, and hears a payout through
+   *  `on: payout.paid` (src/packages/on.ts) — and the daemon has its message
+   *  token. */
+  const strutSupportDb = async (): Promise<DatabaseSync | null> => {
+    const at = await workersApp();
+    if (!at || !appDb.has(at) || !(await sphinxDaemon())) return null;
+    const db = await appDb.open(at);
+    return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations'").get() ? db : null;
+  };
   /** A settled payout's line from Support, the engine's own (§4): to a
    *  worker who is Support's contact, while the Workers app has its tables
    *  and the daemon its message token. */
   const supportPayoutLine = async (p: { key: string; worker: string; msat: number }): Promise<void> => {
     try {
-      const at = await workersApp();
-      if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
-      await payoutLine(await appDb.open(at), sphinx, p);
+      const db = await strutSupportDb();
+      if (db) await payoutLine(db, sphinx, p);
     } catch (err) {
       console.warn(`[support] the payout's line could not be sent: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1743,9 +1758,8 @@ export async function createStrut<TServices = unknown>(
    *  address (plans/support-chat.md §11), while the Workers app has its
    *  tables and the daemon its message token. */
   const supportWelcome = async (w: { actor: string; address: string }): Promise<void> => {
-    const at = await workersApp();
-    if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
-    await welcomeWorker(await appDb.open(at), sphinx, w);
+    const db = await strutSupportDb();
+    if (db) await welcomeWorker(db, sphinx, w);
   };
   /** Does a run for this app carry `sphinx` (§4)? The box's Workers app's
    *  (an installed package's, src/apps/workers-app.ts), so its
@@ -2394,8 +2408,12 @@ export async function createStrut<TServices = unknown>(
     balance: () => walletBalanceMsat(payments.lightning(), 5_000),
     sweep: () => payouts.sweep(),
     // A line from Support to the worker (plans/people-and-hosts.md §4), on
-    // its own: the payout is booked whatever becomes of it.
-    paid: (p) => void supportPayoutLine(p),
+    // its own: the payout is booked whatever becomes of it. And the
+    // packages' `on: { event: payout.paid }` entries (src/packages/on.ts).
+    paid: (p) => {
+      void supportPayoutLine(p);
+      onPayoutPaid?.(p);
+    },
   });
   // A worker's withdrawal (plans/human-steps.md §8.2, src/payments/payouts.ts):
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
@@ -11152,6 +11170,35 @@ export async function createStrut<TServices = unknown>(
       })().catch((err) => console.warn(`[on] job.ended ${by.job} (run ${by.runId}): its end was not read —`, err instanceof Error ? err.message : err));
     } catch (err) {
       console.warn(`[on] job.ended ${by.job} (run ${by.runId}):`, err instanceof Error ? err.message : err);
+    }
+  };
+  // A WORKER'S PAYOUT PAID (src/packages/on.ts): the withdrawals' `paid`
+  // hook tells it here; each `on: { event: payout.paid }` entry is launched
+  // detached, as the workflow's owner (a payout is the box's own act, as a
+  // schedule's fire is), with the payout as the hook has it — and, when the
+  // box's Workers app is the entry's package's, for that app, as a run it
+  // launched: its database, and Support's `sphinx` (`sendsAsSupport`).
+  onPayoutPaid = (p) => {
+    try {
+      const launches = payoutMatches(packageTriggers, p);
+      if (!launches.length) return;
+      void (async () => {
+        const at = await workersApp().catch(() => null);
+        const live = at ? await apps.manifestOf(at).catch(() => null) : null;
+        for (const { trigger, mark } of launches) {
+          try {
+            await assertWorkflowEnabled(workspace, trigger.workflow);
+            const flow = await workspace.getWorkflow(trigger.workflow);
+            const app: AppRef | undefined = at && live?.package === trigger.package ? { name: at, version: live.version } : undefined;
+            const runId = launchDetached(flow, { input: payoutPaidInput(p) }, { onWrite: mark, ...(app ? { origin: "app" as const, app } : {}) });
+            console.log(`[on] payout.paid ${p.key} started ${trigger.workflow} run ${runId}${app ? ` for ${app.name}` : ""}`);
+          } catch (err) {
+            console.warn(`[on] payout.paid ${p.key} did not start ${trigger.workflow}:`, err instanceof Error ? err.message : err);
+          }
+        }
+      })();
+    } catch (err) {
+      console.warn(`[on] payout.paid ${p.key}:`, err instanceof Error ? err.message : err);
     }
   };
   const onWrites: OnWrites = {
