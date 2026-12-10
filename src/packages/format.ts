@@ -46,6 +46,13 @@
  * (`gitHosts`); the install checks each exists; strut's `git/repositories`
  * and `git/pull-request` pick them by host.
  *
+ * Its `provides.human` says the package ANSWERS THE `human` STEP
+ * (src/human-provider.ts): `ask`, `settled` and, when it has something to
+ * close, `cancel`, each the package's own step by its name inside the
+ * package. `readPackage` resolves them to full types (`human`) and refuses
+ * a name the package does not ship; the install refuses a second package
+ * that answers on the box.
+ *
  * Its `schedules:` names workflows of the package strut runs on a schedule,
  * each an automation's draft (`name?`, `trigger`, `input?`) with the
  * `workflow` it runs, by its name inside the package. `readPackage`
@@ -121,6 +128,7 @@ import { validateAppName } from "../apps/files.js";
 import { checkInputTemplates, triggerSchema, type TriggerDraft } from "../automations.js";
 import { globToRegExp } from "../closure.js";
 import { FORGE_STEPS, GIT_HOST_RE, type GitHost } from "../git-hosts.js";
+import { HUMAN_STEPS, type HumanStep, type ProvidesHuman } from "../human-provider.js";
 import { parseConceptFile } from "../concept-seed.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { hashTree } from "../version.js";
@@ -316,6 +324,12 @@ const manifestSchema = z
               .strict(),
           )
           .optional(),
+        // The package answers the `human` step (src/human-provider.ts):
+        // its own steps strut calls, each by its name inside the package.
+        human: z
+          .object({ ask: z.string().min(1), settled: z.string().min(1), cancel: z.string().min(1).optional() })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -412,6 +426,9 @@ export interface PackageInfo {
   /** The manifest's `provides.git`, each forge step resolved to its full
    *  type: the package's own (`<package>/<name>`) or strut's. */
   gitHosts?: GitHost[];
+  /** The manifest's `provides.human`, each step by its full type
+   *  (`<package>/<name>`). */
+  human?: ProvidesHuman;
   /** The manifest's `calls:`, its app by its full name. */
   calls?: PackageCalls;
 }
@@ -606,6 +623,18 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     }
     return out;
   });
+  // The steps that answer `human`: the package's own, by their full types.
+  let human: ProvidesHuman | undefined;
+  if (manifest.provides?.human) {
+    const named: Partial<Record<HumanStep, string>> = {};
+    for (const field of HUMAN_STEPS) {
+      const name = manifest.provides.human[field];
+      if (!name) continue;
+      if (ownSteps.has(`${pkg}/${name}`)) named[field] = `${pkg}/${name}`;
+      else problems.push(`${MANIFEST_FILE}: provides.human.${field}: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
+    }
+    if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}) };
+  }
   const schedules = manifest.schedules ? resolveSchedules(pkg, manifest.schedules, items, manifest.provides?.secrets ?? [], problems) : undefined;
   const on = manifest.on ? resolveOn(pkg, manifest.on, items, problems) : undefined;
   const caps = manifest.maxRunCostUsd ? resolveCaps(pkg, manifest.maxRunCostUsd, items, problems) : undefined;
@@ -627,6 +656,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     ...(caps ? { maxRunCostUsd: caps } : {}),
     ...(on ? { on } : {}),
     ...(gitHosts.length ? { gitHosts } : {}),
+    ...(human ? { human } : {}),
     ...(calls ? { calls } : {}),
   };
 }
