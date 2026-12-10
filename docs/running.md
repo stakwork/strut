@@ -17,7 +17,7 @@ index. A change in this area updates this file, not AGENTS.md.
 # Engine
 cd strut
 npm install
-npm test                    # ~4,800 tests
+npm test                    # ~4,800 tests; a test still running after 2 minutes fails with its name, and a file that left something open still ends
 STRUT_TEST_SHARD=1/3 npm test   # one shard of the files (node's --test-shard), as CI's unit job runs three
 npm run render:concepts     # after changing the builder's rules (src/ai/prompts.ts): rewrites src/concepts/Workflow Language.md, which a test holds to them
 npm run dev                 # starts Hono server on :3000 (workspace in Neo4j — see Environment)
