@@ -332,6 +332,25 @@ for (const tb of testBackends()) describe(`Item 3 parallel checks, budgetJob & r
     assert.equal(maxInFlight, 6, `verifyNode must run concurrently up to default limit 6 (got ${maxInFlight})`);
     assert.deepEqual(nodeRes.checks.map((c) => c.claimId), nodeClaimIds, "verifyNode result.checks preserves deterministic order");
     assert.ok(nodeRes.claims.every((c) => c.status === "supported"));
+
+    // 4. A job's checks take turns: they run in its directory and against its pod.
+    // The job's turn runs a workflow with no claims of its own, so no pass the
+    // run's end schedules runs slow checks beside the job's.
+    await ws.publishWorkflowByContent("job-par-wf", ["name: job-par-wf", "steps:", "  - id: echo", "    type: pack", '    config: { text: "turn" }', ""].join("\n"));
+    const jobRun = await strut.run("job-par-wf", {}, { job: "j-par" });
+    assert.equal(jobRun.status, "success");
+    const jobClaims = buildClaimsAuthoring({ graph: backend, workspace: ws, getRegistry: async () => ({ ...coreRegistry(), [slowCheck.type]: slowCheck }) as StepRegistry, jobs });
+    for (let i = 0; i < 4; i++) {
+      ok(await jobClaims.addClaim({
+        subjects: [{ kind: "job", name: "j-par" }],
+        text: `job claim ${i}`,
+        checks: [{ type: "item3/slow-check", name: `job-slow-${i}`, config: { idx: i, delayMs: 20 }, policy: "manual" }],
+      }, admin));
+    }
+    resetWave(1);
+    const jobRes = await verifier.verifyJob("j-par");
+    assert.equal(jobRes.evidence, 4);
+    assert.equal(maxInFlight, 1, `a job's checks run one at a time (got ${maxInFlight})`);
   });
 
   it("(b) defers verify budget to budgetJob (> $10 allowed, stops when budgetUsd spent) and lifts CASES_MAX / TRIAL_N_MAX only for budgeted jobs", async () => {

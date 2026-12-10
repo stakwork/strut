@@ -1341,7 +1341,11 @@ export function createVerifier(deps: VerifierDeps) {
       return;
     }
 
-    const concurrency = verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
+    // A job's checks run under the job (`spendAndRun`): in its directory and
+    // against its pod, so one that builds, checks a branch out or writes a
+    // file would race another. They take turns; any other subject's checks
+    // each run in their own run's folder, side by side.
+    const concurrency = o.subject.kind === "job" ? 1 : verifyConcurrency(env()["STRUT_VERIFY_CONCURRENCY"]);
     const dirtied = new Set<string>();
     // Each check's turn in the paid lane, in the claims' order, whichever
     // check reaches its spend first: the cap stops the same checks at any

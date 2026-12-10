@@ -477,7 +477,8 @@ index. A change in this area updates this file, not AGENTS.md.
   sets a workspace up) feeds all its claims at once. Within each subject
   verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
   `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
-  `STRUT_VERIFY_CONCURRENCY` (integer 1–32, default 6) while keeping check
+  `STRUT_VERIFY_CONCURRENCY` (integer 1–32, default 6; a JOB's checks one at a
+  time, since they run in its directory and against its pod) while keeping check
   order, spend accounting, and `Evidence` writes deterministic; when
   `budgetJob` is set on the pass, paid checks defer spend enforcement to the
   job's `budgetUsd` instead of the static `STRUT_VERIFY_BUDGET_USD` /
