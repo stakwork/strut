@@ -1,0 +1,22 @@
+claim: Go sends the card as it stands, in one message to the job — a requirement dropped, another option picked and a value changed all in it
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job.yaml }
+  files: { journey/prd.json: fixtures/prd.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - press: Enter
+  - expect: { text: [Custom cake orders, A deposit when ordering] }
+  - tap: { text: Drop, near: You see every upcoming order in one place }
+  - tap: A deposit when ordering
+  - fill: { label: "How many days' notice do you need?", value: "5" }
+  - tap: { text: Go, exact: true }
+  - expect: { text: ["4 things it must do · A deposit · A daily limit · A list page · 5 days"] }
+  - tap: What Go sent
+  - expect:
+      text:
+        - "- keep: r1, r2, r3, r4"
+        - "- drop: r5"
+        - '- d1 "Do customers pay when they order?": b "A deposit when ordering"'
+        - "- q1 \"How many days' notice do you need?\": \"5\" days"

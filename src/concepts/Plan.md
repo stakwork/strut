@@ -47,8 +47,18 @@ It holds:
   differently from the plan.
 
 The person reads only your reply, in the same words: a short overview as
-your `text`, and the questions as your `ask`, since you cannot go on
-without their go. The detail is in `plan.md` for whoever wants it.
+your `text`, the plan's requirements and open questions as the
+Requirements card, and one line of `ask` saying it waits for them, since
+you cannot go on without their go. Write the card as `prd.json` in your
+directory, in the shape plans/requirements-card.md gives (the kit's
+`parsePrd` holds it to it): the why, the requirements most important
+first, each open question a decision of a few options with your
+suggestion, or a value with its default, and what the plan leaves out.
+List it as `{ id: "prd", kind: "prd", title, path: "prd.json", label:
+"Requirements" }`, the same id every turn. Its Go comes back as one
+`[prd] Go on …` message holding every answer: those are the person's, so
+move them to **Decided** and write the card's next version.
+The detail is in `plan.md` for whoever wants it.
 "Go" takes every default, once the person has seen the questions: a go
 sent before them started the plan, not the work.
 

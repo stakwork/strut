@@ -246,7 +246,10 @@ describe("concept files (pure)", () => {
     // The questions are the reply's `ask`, named beside `text`, and tied to the job's own rule for one ("if you
     // cannot go on without a decision"): with defaults on every question, the real briefs left them in the text
     // 4 times of 6 on main's page; with the reason, 13 of 15 cases sent `ask` (2026-11-22).
-    assert.match(plan.docs!, /a short overview as\s+your `text`, and the questions as your `ask`, since you cannot go on\s+without their go/);
+    // Since 2026-12-09 the questions are a Requirements card (plans/requirements-card.md), still tied to the reply's
+    // `ask`, one line of it, so the job stops for the person's go.
+    assert.match(plan.docs!, /a short overview as\s+your `text`, the plan's requirements and open questions as the\s+Requirements card, and one line of `ask` saying it waits for them, since\s+you cannot go on without their go/);
+    assert.match(plan.docs!, /\{ id: "prd", kind: "prd", title, path: "prd\.json", label:\s+"Requirements" \}/);
     assert.match(plan.docs!, /The detail is in `plan\.md`\s+for whoever wants it/);
     // The review reads the item's work (its job, what it published), not the reply that hands it back: told
     // "finished and verified", the plan's job only edited its file (2026-11-22, a whole conversation).

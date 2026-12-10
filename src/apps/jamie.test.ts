@@ -27,7 +27,7 @@ import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
-import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
@@ -520,6 +520,8 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(place({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), { show: "link", href: "https://github.com/a/b/pull/1", external: true, what: "github.com" });
     assert.deepEqual(place({ id: "n", kind: "markdown", title: "Note", content: "# Hi" }), { show: "content", kind: "markdown", text: "# Hi" });
     assert.deepEqual(place({ id: "k", kind: "captcha", title: "Captcha", url: "/jobs/j1/files/shots/captcha-1.json" }), { show: "captcha", job: "j1", path: "shots/captcha-1.json", run: { workflow: "job", runId: "r-job" } });
+    assert.deepEqual(place({ id: "prd", kind: "prd", title: "Cakes", label: "Requirements", url: "/jobs/j1/files/prd.json" }), { show: "prd", job: "j1", path: "prd.json", run: { workflow: "job", runId: "r-job" } }, "a Requirements card is drawn in place, to answer");
+    assert.deepEqual(place({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/prd.json" }), { show: "file", kind: "text", path: "prd.json", run: { workflow: "job", runId: "r-job" }, job: "j1" }, "only a declared prd is a card: never read off the name");
     assert.deepEqual(place({ id: "m", kind: "markdown", title: "Gone", error: "not found: x.md" }), { show: "missing", text: "not found: x.md" });
     // The declared kind where it says more than the path: a recording listed
     // by its directory plays from its manifest; a spreadsheet file is the host's.
@@ -594,6 +596,22 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(split.delivered.map((d) => d.artifact.id), ["c1"]);
     assert.deepEqual(split.own.map((s) => s.artifact.id), ["c2"]);
     assert.deepEqual(turnDeliverables({}), { delivered: [], own: [] });
+  });
+
+  it("the thread shows one card per pull request and per Requirements card, in the newest turn naming it; a card's count is its version", () => {
+    const prd = (q = "") => ({ id: "prd", kind: "prd", title: "Cakes", label: "Requirements", url: `/jobs/j1/files/prd.json${q}` });
+    const pr = { id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" };
+    const cards = threadCards([
+      { runId: "t1", delivered: [{ job: "j1", runId: "r1", workflow: "job", artifacts: [prd("?t=1")] }] },
+      { runId: "t2", artifacts: [pr, { id: "plan", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md" }] },
+      { runId: "t3", delivered: [{ job: "j1", runId: "r2", workflow: "job", artifacts: [prd("?t=2"), pr] }], artifacts: [prd()] },
+      { runId: "t4", delivered: [{ job: "j2", runId: "r3", workflow: "job", artifacts: [{ ...prd(), url: "/jobs/j2/files/prd.json" }] }] },
+    ]);
+    assert.deepEqual([...cards], [
+      ["prd:/jobs/j1/files/prd.json", { runId: "t3", count: 2 }],
+      ["a/b#1", { runId: "t3", count: 2 }],
+      ["prd:/jobs/j2/files/prd.json", { runId: "t4", count: 1 }],
+    ]);
   });
 
   it("a job card reads its run as the workflow it is: the turn's word, else the job's record; `job` only for a job not on file", () => {

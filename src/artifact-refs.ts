@@ -35,6 +35,9 @@
  *   `docx`     `path` the .docx, `render` its HTML
  *   `redline`  `path` the tracked-changes .docx, `render` its HTML with the
  *              changes as `<ins>` / `<del>`
+ *   `prd`      `path` a Requirements card, `prd.json` (plans/requirements-
+ *              card.md; the kit's `parsePrd`): always declared, never read
+ *              off a name
  *
  * A host that does not know a kind shows the link (`url`, or the file a
  * `path` resolved to): so a product of these kinds carries a `path` or a
