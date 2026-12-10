@@ -47,6 +47,7 @@ import type { LightningCapability } from "./payments/lightning.js";
 import type { SphinxCapability } from "./payments/sphinx-dm.js";
 import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
+import type { PayCapability } from "./payments/package-pay.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
 import type { HumanAsks } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
@@ -744,6 +745,13 @@ export interface StrutCapabilities {
    *  the read `GET /earnings` answers, what the `earnings/read` step is thin
    *  over. Reads only: nothing on it pays — the payer is never on the bag. */
   earnings?: { read(q?: EarningsQuery): Promise<EarningsView> };
+  /** THE PAY DOOR (src/payments/package-pay.ts): what people earn, recorded
+   *  as the calling package's own rows of the ledger's worker pay. Only on
+   *  the steps of a package whose `strut.yaml` says `requires.pay: true`,
+   *  put there by its fence (src/packages/fence.ts); never on the shared
+   *  bag. Nothing on it sends money: a person withdraws through strut's own
+   *  door. */
+  pay?: PayCapability;
   /** Another strut's public door (plans/paid-runs.md §10, src/remote.ts):
    *  what it sells, a run or a tool call there with the credit this strut
    *  holds — injected, never handed out — and the door an ACCEPTED

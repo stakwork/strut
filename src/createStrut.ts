@@ -176,7 +176,8 @@ import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposPro
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
-import { workspaceFences } from "./packages/fence.js";
+import { workspaceFences, type FenceDoors } from "./packages/fence.js";
+import { payDoor } from "./payments/package-pay.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME } from "./packages/format.js";
 import {
   installPackage,
@@ -2778,12 +2779,17 @@ export async function createStrut<TServices = unknown>(
 
   // What the AI may publish, when the host says (src/reach.ts).
   const reach = opts.builder ? opts.builder.reach : undefined;
+  /** The pay door (src/payments/package-pay.ts): what people earn, booked
+   *  by a package that holds `requires.pay`. Handed to the fence for those
+   *  packages' steps alone, never put on the shared bag. */
+  const fenceDoors: FenceDoors = { pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }) };
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
   const workspaceRegistry = async () =>
     buildRegistry(await workspace.materializeCustomSteps(), {
       loadVersion: loadStepVersion,
       fences: await workspaceFences(workspace),
+      doors: fenceDoors,
       ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
     });
   async function rebuildRegistry(): Promise<void> {

@@ -3838,7 +3838,8 @@ secrets?, git?: [{ host, secret, repositories?, pull_request? }], human?: { ask,
 provides" below, the hosts a token it holds serves, "Git credentials
 by host" below, and its steps that answer the `human` step, "A package
 answers the human step" below; `requires.git: true` — its steps read the run's token for a
-repository's host themselves, the same section — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
+repository's host themselves, the same section; `requires.pay: true` — its
+steps record what people earn here, "A package records pay" below — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
 the package strut runs on its own, "Schedules a package ships" below;
 `maxRunCostUsd?: { <workflow>: <dollars> }` — the most one run of a
 workflow of the package may spend, "A run cap a package ships" below;
@@ -3868,7 +3869,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. Each with `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }` and `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }` and `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |
@@ -4327,6 +4328,50 @@ run on the same ask, and one for a run that does not wait is dropped.
 with no person, and are kept nowhere. A run anyone may start, a run another
 strut launched with no person's credential, and the runs either started
 are never handed to the package: they ask the task store.
+
+**A package records pay** (`src/payments/package-pay.ts`). A package
+whose `strut.yaml` says
+
+```yaml
+requires:
+  pay: true
+```
+
+has `ctx.services.pay` on its steps, and no other step has it: not strut's
+own, not the workspace's, not another package's. The install card says "It
+records what people earn here, paid from this server's wallet." with the
+field **Pays people: yes**; the store page lists it under Needs; `GET
+/packages` reports `pay: true`. It books into the ledger's worker pay, the
+same balance strut's task store books into, so a person withdraws what a
+package recorded through strut's own door (`task/withdraw`, `POST
+/visitors/withdraw`), inside the payout settings and the solvency check.
+
+| Method | Takes | Answers |
+| --- | --- | --- |
+| `book` | `{ to, msat, ref, label?, holdUntil? }`: the person's actor, whole msat, the package's own reference, a label for reports (lowercase letters, digits, `.`, `_`, `-`, `/`; default `pay`), held until then (epoch ms; absent or past: withdrawable at once) | `{ earning, existing }`. The same `ref` again books nothing and answers the first (`existing: true`) |
+| `takeBack` | `{ ref, why }` | `{ ref, result: taken \| released \| none, earning? }`: `taken` now or already, `released` past its hold (the person's), `none` when the ref booked nothing |
+| `restore` | `{ ref }` | `{ ref, result: restored \| released \| none, earning? }`: a take-back undone while still held |
+| `adjust` | `{ to, msat, key, label?, ref?, capMsat?, note? }`: paid at once, no hold, no take-back | `{ adjustment, existing }`. The same `key` again writes nothing. With `capMsat` (needs `ref`): `over_cap: …` when what `to` was already given on that ref and this would pass it |
+| `earnings` | `refs` | `PackageEarning[]`: the package's own rows for those refs |
+| `balance` | `actor` | `{ totalMsat, heldMsat, withdrawableMsat, nextReleaseAt? }`: the person's one balance, whoever booked it |
+| `balances` | `actors` | `{ [actor]: balance }`; one with nothing earned is left out |
+| `earned` | `actor` | msat: everything they ever earned here (a withdrawal never lowers it) |
+
+`PackageEarning` is `{ ref, to, msat, label, at, releases, workflow?,
+runId?, path?, takenBack?, takenBackWhy?, takenBackBy? }`: the run that
+booked it, and `by` on a take-back, a restore and an adjustment is the
+run's person. A bad input is `bad_request: …`.
+
+Every row is the package's own: a ref is kept as `<package>:<ref>`, a label
+as `<package>:<label>`, and every call prefixes the calling package, so a
+package never reaches another's rows or the task store's. Nothing on it
+sends money, reads the wallet, changes the payout settings or names a
+destination.
+
+```ts
+// steps/accept.ts of a package with requires.pay: true
+const { earning } = await ctx.services.pay!.book({ to: answer.worker, msat: 5_000, ref: answer.id, label: "transcribe", holdUntil: Date.now() + 24 * 3600_000 });
+```
 
 **Secrets a package provides.** A package names the secrets its steps
 MANAGE, each one they may read (else `bad_package`):
