@@ -1,3 +1,4 @@
+import type { CardField } from "../../../core.js";
 import { followedFrom, refRepository } from "../../../packages/origin.js";
 
 /** The label of `package/push`'s card field that names the locked edits a
@@ -15,7 +16,7 @@ export function notOpened(pkg: string, here: { door?: string; version?: string; 
   }
   if (!here) return `${pkg} is neither installed nor opened here as a repo, and nothing here is under its name, so there is nothing to commit. A package starts here as itself: make its first item under ${pkg}/, then package/commit releases it here. To put it in git instead, propose package/create-repo (an EMPTY repository, the items to carry; an admin accepts), or an admin uses Create repo on its page (Packages).`;
   if (here.team) {
-    return `${pkg} is the team's, followed here from the peer ${here.team}: nothing commits it. A change made here reaches the team with package/push { peer: "${here.team}", package: "${pkg}" }, which the person accepts on a card.`;
+    return `${pkg} is the team's, followed here from the peer ${here.team}: it is not opened as a repo. A change made here goes back to ${here.team} with package/commit { package: "${pkg}" }, which the person accepts on a card.`;
   }
   if (here.door === "distro") {
     const edited = here.edited.length ? ` Edited here already: ${here.edited.map((i) => i.name).join(", ")}.` : "";
@@ -31,6 +32,60 @@ export function notOpened(pkg: string, here: { door?: string; version?: string; 
     `Next: move it to a repo — propose package/move-to-repo with the package's repository, the person's fork of it, or an empty one (an admin accepts), or an admin uses Move to a repo… on its row in Packages. ` +
     `The edits made here are kept as the repo's pending edits, and a Commit then pushes them.${edits}`
   );
+}
+
+/** What a push to a peer would do (`packages.pushPlan`), for a card. */
+export interface PushPlan {
+  base?: { version?: string; digest: string };
+  changes: Array<{ name: string; change: string; replaces?: boolean }>;
+  reachable: boolean;
+  membersPush?: string;
+}
+
+/** The card of a change sent to the server a package is followed from —
+ *  `package/push`'s, and `package/commit`'s for the team's package: where it
+ *  goes, the release it builds on, what is changed here, and what that
+ *  server does with it. A locked edit the team has since changed is named
+ *  in its own field (`PUSH_REPLACES`): the door sends over theirs only what
+ *  the accepted card named. */
+export function describeSend(pkg: string, peer: string, plan: PushPlan | undefined, o: { title: string; verb: string; version?: string; message?: string; accept: string; reject: string }) {
+  if (!plan) return { title: o.title, summary: `Builds ${pkg} as it is here and sends it to ${peer}.` };
+  const onto = !plan.reachable
+    ? `${peer} did not answer just now, so what it does with it is not known`
+    : plan.membersPush === "on"
+      ? `it goes straight onto the team's latest on ${peer}, where every teammate's machine takes it at its next sync`
+      : plan.membersPush === "review"
+        ? `it waits on ${peer} for an admin there to review and merge it`
+        : `${peer} takes no changes from its members now, so it will be refused until an admin there turns that on`;
+  const from = plan.base ? `${plan.base.version ?? plan.base.digest.slice(7, 19)}` : `nothing: a first ${o.verb}`;
+  const named = (change: string) => plan.changes.filter((c) => c.change === change).map((c) => c.name);
+  const sent = [...named("edited"), ...named("new")];
+  const changed = sent.length ? sent.join(", ") : "nothing yet";
+  const replaces = plan.changes.filter((c) => c.replaces).map((c) => c.name);
+  const aside = named("set-aside");
+  const fields: CardField[] = [
+    { label: "Package", value: `${pkg}${o.version ? ` ${o.version}` : ""}`, kind: "ref" },
+    { label: "Goes to", value: peer },
+    { label: "Builds on", value: from },
+    { label: "Changed here", value: changed },
+    ...(replaces.length ? [{ label: PUSH_REPLACES, value: replaces.join(", "), danger: true }] : []),
+    ...(aside.length ? [{ label: "Set aside, not sent", value: aside.join(", ") }] : []),
+  ];
+  const summary =
+    `Builds ${pkg} as it is here and sends it to ${peer}: ${onto}. Changed here since ${plan.base ? `${from}` : "it was made"}: ${changed}.` +
+    (replaces.length ? ` Locked here, and the team changed ${replaces.length === 1 ? "it" : "them"} since: ${replaces.join(", ")}. This ${o.verb} replaces the team's change.` : "") +
+    (aside.length ? ` Not sent: the team changed ${aside.join(", ")}, and the edit here was set aside in its history.` : "") +
+    (o.message ? ` Message: ${o.message.split("\n")[0]}` : "");
+  return { title: o.title, summary, fields, actions: { accept: o.accept, reject: o.reject } };
+}
+
+/** `package/follow`'s `from` as a subscription's ref when it is a
+ *  repository's link, or undefined for a linked strut server (a peer id).
+ *  The card (`describe`) and the door (createStrut) both read it here. */
+export function followRef(from: string): string | undefined {
+  if (from.startsWith("git+")) return from;
+  if (/^https?:\/\//i.test(from)) return `git+${from}`;
+  return undefined;
 }
 
 /** Where `package/commit` pushes: the branch it names, else straight to the

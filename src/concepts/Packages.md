@@ -16,8 +16,8 @@ step listings) say which:
   Repos lists it, a GitHub fork shows "fork of …"). The repository is its
   home; this server holds its working copy.
 - **The team's** (`the team's, from <peer>`): a subscription follows it
-  from the server this one is linked to, which is its home, and the people
-  linked there push their changes to it.
+  from the server this one is linked to, which is its home, and a change
+  made here goes back there with `package/commit`.
 - **Followed from a repository** (`followed from <address>`): a
   subscription keeps it up to date from that repository's branch.
 - **Installed** (`installed from <source>`) by a person, from the store or
@@ -47,10 +47,19 @@ reaches this server when the branch it follows moves: say so. An edit
 here would stay this server's own, that item would stop taking the
 package's updates, and a followed package is never moved to a repo.
 
+FOLLOWING A PACKAGE another server keeps: `package/search` lists, under
+`peers`, what each server this one is linked to keeps on its latest.
+`package/follow { from, package }` follows one, a card an admin accepts:
+it is installed here, and each later release installs by itself. `from`
+can be a repository's link too, for a package kept in git. A package
+followed on its released version moves to the latest before its first
+edit, so the change is made on what it goes back onto. When the item you
+write changed in that move, the write is refused
+(`package_moved_to_latest:`): read it again and make the change on it.
+
 THE TEAM'S package, and one KEPT HERE, is changed here and goes home
-through the team's rules. The team's goes with `package/push { peer,
-package }`, a card the person accepts; one kept here with `package/commit`
-(below). Either takes the latest first. When someone else changed an item
+through the team's rules, with `package/commit` (below), a card the
+person accepts. Either takes the latest first. When someone else changed an item
 the person had edited and not committed, theirs is active here and the
 person's edit is SET ASIDE, kept in the item's version history (Recent
 Packages says `set aside`): say so plainly. Their edit comes back by
@@ -58,8 +67,8 @@ making that version active again, or by making the change again on the
 latest. Never send an old edit over someone's change unless the person
 asks for exactly that. `package/lock { package, name }` keeps one edit
 active through others' changes: only when the person asks to keep theirs.
-A push of a locked edit the team has since changed replaces their change,
-and its card says so.
+A commit of a locked edit the team has since changed replaces their
+change, and its card says so.
 
 How:
 1. Edit the items in place with meta/* and app/*: `acme/pkg/score`, not
@@ -77,6 +86,12 @@ How:
    this server reviews its members' changes first, a member's release
    waits for an admin, and the card says so; when it takes none, only an
    admin commits it (admin_required:).
+   The team's: say the change is live here and not yet sent. Propose
+   `package/commit` only when the person asks for it: it goes to the
+   server the package is followed from, onto its latest or waiting there
+   for an admin's review, as that server takes its members' changes; the
+   card says which. It is the person's own yes over their own link to that
+   server; without one, an admin commits it (admin_required:).
 5. Opened as a repo: say the change is on this server and not yet in the
    repository. Propose `package/commit` only when the person asks for it.
    It pushes straight to the branch the repo follows; ask for a pull

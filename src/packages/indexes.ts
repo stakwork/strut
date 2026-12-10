@@ -33,8 +33,8 @@ import { Z32_KEY, type IndexCatalog, type IndexRow } from "./card.js";
 import { PACKAGE_NAME } from "./format.js";
 import { sameRepoFolder } from "./git-source.js";
 import type { ConceptDetail, IndexConcept, IndexConceptPage, IndexHit, IndexPackage, PackageDetail } from "./index.js";
-import type { InstalledPackage } from "./installed.js";
 import { fetchCatalog } from "./pk.js";
+import { PUSH_CHANNEL } from "./pushes.js";
 
 export interface IndexSubscription {
   /** A short name of this strut's choosing (`stakwork`). */
@@ -126,13 +126,14 @@ export interface IndexSearchHit extends IndexHit {
   index: string;
 }
 
-/** A package a peer has installed. */
+/** A package a peer keeps: on its catalog's latest (`main`), what
+ *  `package/follow` follows from it (package-homes §2.4, Decided 27). */
 export interface PeerSearchHit {
   peer: string;
   package: string;
-  version?: string;
-  digest?: string;
-  source?: { ref: string };
+  version: string;
+  digest: string;
+  description?: string;
 }
 
 export interface PackageSearch {
@@ -220,8 +221,10 @@ export interface PackageIndexes {
    *  one — and that index strut's base; undefined when none does (or none
    *  could be read). What a box's install ping goes to (./install-pings.ts). */
   listedAt(name: string, source: string): Promise<{ index: string; base: string } | undefined>;
-  /** The indexes' packages and the peers' installed ones, every word of `q` matched. */
-  search(q: string, opts?: { limit?: number; peers?: boolean }): Promise<PackageSearch>;
+  /** The indexes' packages and what each peer keeps on its latest (its
+   *  catalog), every word of `q` matched. `actor`: the peers as that person
+   *  reaches them (their own link, else the box's). */
+  search(q: string, opts?: { limit?: number; peers?: boolean; actor?: string }): Promise<PackageSearch>;
   /** One package's page from the first followed index whose card lists its
    *  publisher (or the one `index` names): what `GET
    *  /index/packages/:publisher/:name` serves there, `detail` included.
@@ -246,6 +249,14 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  code without a person's yes. `ref` is a name through the followed
    *  indexes, or a `pk:` ref with its `url`. */
   install?(ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string; actor?: string }): Promise<unknown>;
+  /** `package/follow`'s door (package-homes §2.4): writes the subscription
+   *  and reads it once, ONLY as the apply of an ACCEPTED proposal of that
+   *  step for this very `from` and package, checked as `install`'s is. */
+  follow?(target: { from: string; package?: string }, opts: { proposal: string; actor?: string }): Promise<unknown>;
+  /** Whether the person has a link of their own to a peer: a request of
+   *  theirs to it carries their token, never the box's. Whose yes a
+   *  follower's Commit… needs (package/commit's `approver`). */
+  ownLink?(peer: string, actor: string): Promise<boolean>;
   /** A package opened here as a git repo (src/packages/repos.ts): where it
    *  is, the commit installed, what the workspace changed since, and the
    *  commit message saved for those edits. */
@@ -516,20 +527,30 @@ export function createIndexes(deps: IndexesDeps): PackageIndexes {
         }),
       );
       if (opts.peers !== false && deps.peers) {
-        const peers = await deps.peers.list().catch(() => []);
+        // What a linked strut KEEPS, not what it installed: its catalog's
+        // latest, read through the link as a follower reads it.
+        const reach = opts.actor && deps.peers.forPrincipal ? deps.peers.forPrincipal(opts.actor) : deps.peers;
+        const peers = await reach.list().catch(() => []);
         await Promise.all(
           peers.map(async (peer) => {
             try {
-              const res = await deps.peers!.fetch(peer.id, "/packages", { signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
+              const res = await reach.fetch(peer.id, "/packages/catalog", { signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
+              // Published nothing yet: nothing to find there.
+              if (res.status === 404) {
+                await res.body?.cancel();
+                return;
+              }
               if (!res.ok) {
                 await res.body?.cancel();
                 throw new Error(`answered ${res.status}`);
               }
-              const body = (await res.json()) as { packages?: InstalledPackage[] };
-              const listed = (body.packages ?? []).map((p) => ({ type: p.package, p }));
-              for (const { p } of searchSteps(listed, q)) {
-                out.peers.push({ peer: peer.id, package: p.package, ...(p.version ? { version: p.version } : {}), ...(p.digest ? { digest: p.digest } : {}), ...(p.source ? { source: p.source } : {}) });
-              }
+              const card = (await res.json()) as { packages?: Record<string, { description?: string; releases?: Array<{ version: string; digest: string }> }>; channels?: Record<string, Record<string, string>> };
+              const listed = Object.entries(card.channels?.[PUSH_CHANNEL] ?? {}).flatMap(([pkg, digest]) => {
+                const entry = card.packages?.[pkg];
+                const release = entry?.releases?.find((r) => r.digest === digest);
+                return release ? [{ type: pkg, ...(entry?.description ? { description: entry.description } : {}), hit: { peer: peer.id, package: pkg, version: release.version, digest, ...(entry?.description ? { description: entry.description } : {}) } }] : [];
+              });
+              for (const { hit } of searchSteps(listed, q)) out.peers.push(hit);
             } catch (err) {
               out.errors.push({ peer: peer.id, error: err instanceof Error ? err.message : String(err) });
             }
