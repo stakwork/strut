@@ -80,6 +80,10 @@ describe("proposal card", () => {
     assert.deepEqual(c.fields.map((f) => [f.label, f.value]), [["Under", "Place"], ["Description", "An airport, by its code."], ["Fields", "code: string, city: string (optional)"]]);
     const known = { services: { graph: { kind: "neo4j", schemas: { schema: async (t: string) => (t === "Airport" ? { type: "Airport" } : null) } } } } as unknown as StepContext<any>;
     assert.equal((await createSchema.describe!(createSchema.input.parse(cfg), known))?.title, "Add fields to node type: Airport");
+    // A type a package keeps names it: the fields go into that package.
+    const kept = { services: { ...known.services, packages: { typePackages: async (t: string) => (t === "Airport" ? ["acme/travel"] : []) } } } as unknown as StepContext<any>;
+    const add = createSchema.input.parse({ type: "Airport", attributes: { gate: "?string" } });
+    assert.deepEqual((await createSchema.describe!(add, kept))?.fields?.map((f) => [f.label, f.value]), [["Package", "acme/travel"], ["Fields", "gate: string (optional)"]]);
   });
 
   it("graph/edit-node", async () => {

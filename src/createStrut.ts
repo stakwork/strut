@@ -7005,6 +7005,16 @@ export async function createStrut<TServices = unknown>(
     }
     return rows;
   };
+  // graph/create-schema's card: the packages whose release carries a type.
+  // A repo's record is read too: a package of graph types alone leaves no
+  // workflow, step, app or page for the installed fold to find it by.
+  packagesBag["typePackages"] ??= async (type: string) => {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(type)) return [];
+    const digests = new Map<string, string>();
+    for (const r of await repos.records().catch(() => [])) digests.set(r.package, r.digest);
+    for (const p of await listInstalledPackages(packageDeps).catch(() => [])) if (p.digest && !digests.has(p.package)) digests.set(p.package, p.digest);
+    return [...digests].filter(([, digest]) => existsSync(join(packageStore.dirOf(digest), "graph", `${type}.yaml`))).map(([pkg]) => pkg).sort();
+  };
   // `package/commit-message`'s door: a note on the repo's record (or, for a
   // package not opened, beside it until it is moved to one) that the
   // person's Commit starts from — nothing leaves the server, so no ask.
