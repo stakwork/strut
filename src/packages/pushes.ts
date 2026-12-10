@@ -68,6 +68,9 @@ import { packageTorrent } from "./torrent.js";
 
 /** The channel a push lands on. */
 export const PUSH_CHANNEL = "main";
+/** A push's message on `POST /packages/releases`, URI-encoded (a header
+ *  carries no line break): a follower's Commit… (package-homes §2.5). */
+export const RELEASE_MESSAGE_HEADER = "x-strut-message";
 /** The channel an admin releases to. */
 export const RELEASE_CHANNEL = "stable";
 /** The yank a push waiting for review carries, and a declined one's. */
@@ -496,7 +499,7 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
     try {
       res = await deps.peers(input.actor).fetch(input.peer, `/packages/releases${base ? `?base=${encodeURIComponent(base)}` : ""}`, {
         method: "POST",
-        headers: { "content-type": "application/x-tar" },
+        headers: { "content-type": "application/x-tar", ...(input.message?.trim() ? { [RELEASE_MESSAGE_HEADER]: encodeURIComponent(input.message.trim()) } : {}) },
         body: new Uint8Array(tar),
         signal: AbortSignal.timeout(120_000),
       });
