@@ -4,7 +4,7 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
 import { adminStanding, proposalsOf } from "../../../proposals.js";
-import { commitBranch, notOpened } from "./_shared.js";
+import { commitBranch, describeSend, notOpened } from "./_shared.js";
 
 /**
  * An AGENT asks to commit a package this strut works on as a git repo; a
@@ -43,10 +43,21 @@ import { commitBranch, notOpened } from "./_shared.js";
  * on, a member's is refused while it is off, waits for an admin's review on
  * Review first, and goes on when it is on. While it is off only an admin
  * commits one (`approver`, per call).
+ *
+ * THE TEAM'S package (followed here from a linked strut's latest, package-
+ * homes §2.5) goes home as `package/push` sends it (Decided 22: Commit… is
+ * the one verb): built here, sent to that server, where its "Members can
+ * push" decides. Its yes is the person's own when their own link carries it
+ * (`packages.ownLink`); one that would go out with the box's token is an
+ * admin's, as a repository's commit is.
  */
 
+type Packages = NonNullable<StrutCapabilities["packages"]>;
+/** The linked strut a package is the team's from, when it is. */
+const teamOf = async (packages: Packages | undefined, pkg: string) => (await packages?.installed?.(pkg).catch(() => undefined))?.team;
+
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo (Packages → Repos), or kept here (made here under its name, or released here before)."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo (Packages → Repos), kept here (made here under its name, or released here before), or the team's (followed here from a linked server)."),
   message: z
     .string()
     .min(1)
@@ -69,6 +80,7 @@ export default defineStep({
     "Commit a package to its home. Opened here as a git repository: write this server's edits of its workflows, steps, apps and Concepts into the repository's " +
     "working copy and push them straight to the branch it follows (a new branch with a pull request when the person asks for one, for a fork, or when that branch is protected). " +
     "Kept here (made here under its name, or released here before): release everything under its name on this server's latest, version counted on, where every strut that follows it takes it. " +
+    "The team's (followed here from a linked server): send this server's edits back to that server, which takes the team's latest first; there it goes onto the latest or waits for an admin's review. " +
     "The call becomes a proposal the person approves on a card that says where it goes and what changed; strut commits it when they accept and tells you the result on a later turn. " +
     "Put what changed in `message` and why in `rationale`, in the person's terms. Never commits on its own: a direct call is refused. " +
     "Only an ADMIN accepts a repository's commit, and a release here while this server takes no changes from its members: when the person is not one, the call is refused (admin_required:) — tell them an admin commits it. " +
@@ -78,17 +90,27 @@ export default defineStep({
   // A repository's commit may push with the deployment's token: an admin's.
   // A release here leaves nothing out of the box: the person's own, with the
   // box's setting as the check — an admin's alone while members may not push.
+  // The team's goes out over a link: the person's own yes when their own
+  // link carries it, an admin's when it would carry the box's token.
   async approver(cfg, ctx: StepContext<StrutCapabilities>) {
     const packages = ctx.services?.packages;
     if (!packages?.homePlan || (await packages.repo?.(cfg.package))) return "admin";
     const plan = await packages.homePlan(cfg.package);
-    return plan && plan.membersPush !== "off" ? undefined : "admin";
+    if (plan) return plan.membersPush !== "off" ? undefined : "admin";
+    const team = await teamOf(packages, cfg.package);
+    const actor = ctx.actor ?? ctx.principal;
+    return team && actor && (await packages.ownLink?.(team, actor)) ? undefined : "admin";
   },
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
     const title = `Commit ${cfg.package} to its repository`;
     const repo = await ctx.services?.packages?.repo?.(cfg.package).catch(() => undefined);
     const plan = repo ? undefined : await ctx.services?.packages?.homePlan?.(cfg.package).catch(() => undefined);
     if (plan) return describeHere(cfg, plan, (await adminStanding(ctx, proposalsOf(ctx.services))) === false);
+    const team = repo ? undefined : await teamOf(ctx.services?.packages, cfg.package);
+    if (team) {
+      const sent = await ctx.services?.packages?.pushPlan?.(cfg.package, team, ctx.actor).catch(() => undefined);
+      return describeSend(cfg.package, team, sent, { title: `Commit ${cfg.package} to ${team}`, verb: "commit", message: cfg.message, accept: "Commit", reject: "Don't commit" });
+    }
     if (!repo) {
       const here = await ctx.services?.packages?.installed?.(cfg.package).catch(() => undefined);
       return { title, summary: notOpened(cfg.package, here, await ctx.services?.packages?.publisherName?.().catch(() => undefined)) };
@@ -113,7 +135,12 @@ export default defineStep({
   },
   // What the person reads once it applied: above all, a pull request still
   // to merge, since until then the change is live here and nowhere else.
-  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string; package?: string; version?: string; state?: string }) {
+  outcome(out: { committed?: boolean; commit?: string; branch?: string; pushed?: boolean; pr?: { url: string; number: number }; prSkipped?: string; protectedBranch?: string; package?: string; version?: string; state?: string; to?: string; caughtUp?: boolean }) {
+    // The team's, sent to the server it is followed from.
+    if (out?.state && out.to) {
+      const again = out.caughtUp ? ` ${out.to} had a newer release: this server took it first, and the change went in on it.` : "";
+      return (out.state === "waiting" ? `${out.package} ${out.version} waits for an admin's review on ${out.to}.` : `Committed ${out.package} ${out.version} to ${out.to}'s latest.`) + again;
+    }
     // A release here.
     if (out?.state) return out.state === "waiting" ? `${out.package} ${out.version} waits for an admin's review here.` : `Released ${out.package} ${out.version} here.`;
     if (!out?.committed) return "Nothing to commit.";
@@ -132,7 +159,7 @@ export default defineStep({
       );
     }
     const packages = ctx.services?.packages;
-    const kept = !!(await packages?.homePlan?.(cfg.package).catch(() => undefined));
+    const kept = !!(await packages?.homePlan?.(cfg.package).catch(() => undefined)) || !!(await teamOf(packages, cfg.package));
     if (packages?.repo && !kept && !(await packages.repo(cfg.package).catch(() => undefined))) {
       const here = await packages.installed?.(cfg.package).catch(() => undefined);
       throw new Error(`package_repo_not_open: ${notOpened(cfg.package, here, await packages.publisherName?.().catch(() => undefined))}`);

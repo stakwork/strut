@@ -52,7 +52,7 @@ describe("conversations: the pure parts", () => {
     ]);
   });
 
-  it("pullRequestsOf: a run output's pull_request artifacts with a GitHub link, each once", () => {
+  it("pullRequestsOf: a run output's pull_request artifacts with a link on any forge, each once", () => {
     assert.deepEqual(
       pullRequestsOf({
         artifacts: [
@@ -61,11 +61,13 @@ describe("conversations: the pure parts", () => {
           { id: "c", kind: "pull_request", content: '{"url":"https://github.com/a/c/pull/7","state":"merged"}' },
           { id: "x", kind: "pull_request", url: "https://example.com/pull/1" },
           { id: "m", kind: "markdown", url: "https://github.com/a/b/pull/9" },
+          { id: "g", kind: "pull_request", url: "https://gitlab.com/g/app/-/merge_requests/3/diffs" },
         ],
       }),
       [
         { url: "https://github.com/a/b/pull/5", title: "Fix login", repo: "a/b", number: 5 },
         { url: "https://github.com/a/c/pull/7", repo: "a/c", number: 7, state: "merged" },
+        { url: "https://gitlab.com/g/app/-/merge_requests/3", repo: "g/app", number: 3 },
       ],
     );
     assert.deepEqual(pullRequestsOf(undefined), []);

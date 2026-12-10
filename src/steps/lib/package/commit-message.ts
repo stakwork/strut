@@ -14,7 +14,7 @@ import { notOpened } from "./_shared.js";
  */
 
 const input = z.object({
-  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo, kept here (made here under its name, or released here before), or installed here — the message then waits for its move to a repo."),
+  package: z.string().regex(PACKAGE_NAME, "a package is named publisher/name").describe("The package, `publisher/name`: opened here as a repo, kept here (made here under its name, or released here before), the team's (followed here from a linked server), or installed here — the message then waits for its move to a repo."),
   message: z
     .string()
     .optional()
@@ -25,7 +25,7 @@ export default defineStep({
   type: "package/commit-message",
   effect: "write",
   description:
-    "The commit message for edits to a package this strut server works on — opened as a git repository, or kept here: what the person's Commit starts from. " +
+    "The commit message for edits to a package this strut server works on — opened as a git repository, kept here, or the team's (followed from a linked server): what the person's Commit starts from. " +
     "After you change its workflows, steps, apps or Concepts, save what changed, in the person's terms. " +
     "It covers every edit not yet committed and a call replaces it, so read it first (leave `message` out; the answer also lists what changed here) and keep what is still true. " +
     "A package installed here and not opened as a repo keeps the message too, for its first Commit once moved (package/move-to-repo); the answer's `next` says so. " +
@@ -44,10 +44,13 @@ export default defineStep({
     // first Commit once it is moved to a repo, and the answer says so.
     const here = repo || kept ? undefined : await packages.installed?.(cfg.package);
     if (!repo && !kept && !here) throw new Error(`package_repo_not_open: ${notOpened(cfg.package, undefined, await packages.publisherName?.().catch(() => undefined))}`);
-    // A followed package is never moved to a repo: no message waits for one.
-    if (here?.door === "distro") throw new Error(`package_distro_owned: ${notOpened(cfg.package, here)}`);
+    // The team's (followed from a linked server): the message waits for the
+    // Commit… that sends it back there.
+    const team = !!here?.team;
+    // Any other followed package is never moved to a repo: no message waits for one.
+    if (here?.door === "distro" && !team) throw new Error(`package_distro_owned: ${notOpened(cfg.package, here)}`);
     const changed = repo ? repo.forked.map((i) => i.name) : kept ? kept.changes.filter((c) => c.change !== "set-aside").map((c) => c.name) : here!.edited.map((i) => i.name);
-    const next = repo || kept ? {} : { next: notOpened(cfg.package, here) };
+    const next = repo || kept || team ? {} : { next: notOpened(cfg.package, here) };
     if (cfg.message === undefined) return { package: cfg.package, message: (repo ? repo.message : kept ? kept.message : here!.message) ?? null, changed, ...next };
     await packages.saveMessage(cfg.package, cfg.message);
     return { package: cfg.package, message: cfg.message.trim() || null, changed, ...next };

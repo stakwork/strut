@@ -169,7 +169,7 @@ describe("a package's own steps send as Support (requires.sphinx, on: payout.pai
     await ledger.pay({ lease: "lease-1", task: "task-1", worker: ADA_ACTOR, type: "desk", msat: 5_000_000, at: now - 3_600_000, releases: now });
     const on = await strut.app.request("/tasks/payouts/settings", { method: "PUT", headers: { authorization: `Bearer ${KEY}`, ...json }, body: JSON.stringify({ on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000 }) });
     assert.equal(on.status, 200, await on.text());
-    const paid = await strut.tasks!.worker.withdraw!(ADA_ACTOR, { address: ADA_ADDRESS, msat: 2_000_000 });
+    const paid = await strut.payouts.of(ADA_ACTOR, ADA_ADDRESS).withdraw({ msat: 2_000_000 });
     assert.equal(paid.state, "settled", JSON.stringify(paid));
 
     const line = await until("the desk's payout line", async () => (await feed()).find((d) => d.fromMe && d.text === "Paid you 2000 sats"));
