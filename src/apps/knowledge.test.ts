@@ -646,6 +646,16 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
       assert.match((await ada(step, config)).error!, /claims layer/, step);
     }
 
+    // A page's text written in place: an admin's page alone, the docs it had replaced whole, the history keeping it.
+    assert.match((await mo("knowledge/use", { ref_id: apps!.ref_id, docs: "Mine." })).error!, /is an admin's/);
+    const wrote = await ada("knowledge/use", { ref_id: apps!.ref_id, docs: "Every app strut ships.\n\nAnd the ones it builds.", description: "The apps." });
+    assert.equal(wrote.error, undefined, wrote.error);
+    assert.equal(wrote.result.status, "Success");
+    const now = (await b.reader.getNode(apps!.ref_id))!.properties;
+    assert.equal(now["docs"], "Every app strut ships.\n\nAnd the ones it builds.");
+    assert.equal(now["description"], "The apps.");
+    assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, docs: "Every app strut ships.\n\nAnd the ones it builds." })).result.status, "unchanged");
+
     // What the dream learned: granted, and an admin's alone (its lessons quote what people said); a member's page
     // is refused before anything is read, and sees no button. With no claims layer there is no dream to read.
     assert.equal(cyclesUnavailable((await mo(CYCLES_STEP, {})).error!), null);

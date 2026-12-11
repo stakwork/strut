@@ -50,11 +50,8 @@ interface JobCardProps {
   /** The workflow the run is, as the turn recorded it. */
   workflow?: string;
   conversation?: string;
-  /** New Concepts first touched by this job run. */
+  /** The Concepts this job run read or was given. */
   concepts?: readonly RunConcept[];
-  onSelectConcept?: (refId: string, name: string, peer?: string) => void;
-  /** Every Concept the conversation read, in the artifacts panel. */
-  onOpenConcepts?: () => void;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -65,7 +62,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConcept, onOpenConcepts }: JobCardProps) {
+function JobRunCard({ job, runId, workflow, conversation, concepts }: JobCardProps) {
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
@@ -165,9 +162,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
       {stopError && <p className="border-t px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300" data-testid="job-stop-error">{stopError}</p>}
       {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} {...(view.data?.holds ? { holds: view.data.holds } : {})} />}
       {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
-      {concepts && concepts.length > 0 && onSelectConcept && (
-        <ConceptStrip concepts={concepts} onSelect={onSelectConcept} {...(onOpenConcepts ? { onShowAll: onOpenConcepts } : {})} className="border-t px-3 py-1.5" />
-      )}
+      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} className="border-t px-3 py-1.5" />}
       {!open && ask && (
         <div className="border-t px-3 py-2">
           <Markdown text={askMarkdown(ask)} />

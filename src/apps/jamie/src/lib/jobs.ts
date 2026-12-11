@@ -448,8 +448,9 @@ export function holdRows(job: string, holds: readonly JobHold[] | undefined, url
   });
 }
 
-/** Opens a Concept page in the Knowledge app, by its ref_id. */
-export const conceptLink = (refId: string) => `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}`;
+/** A Concept's page in the Knowledge app, alone in a new tab (`open=tab`,
+ *  @strut/kit `appLink`): its graph is too big for a side panel. */
+export const conceptLink = (refId: string) => `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}&open=tab`;
 
 /** When a hold was taken, short: the time today, else the day and time. */
 export function sinceWords(since: string | undefined, now = new Date()): string | undefined {

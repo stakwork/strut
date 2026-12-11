@@ -9,8 +9,8 @@
 // to it waiting on a person, decided here (./Learning); and, for an admin,
 // what the dream learned about it, cycle by cycle (./Cycles).
 import { useState } from "react";
-import { ArrowLeft, History, Maximize2, Minimize2, X } from "lucide-react";
-import { ConceptDiff, DocumentView, useNode } from "strut/views";
+import { ArrowLeft, BookOpen, History, Maximize2, Minimize2, Pencil, X } from "lucide-react";
+import { ConceptDiff, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useLinks } from "../lib/read";
@@ -21,6 +21,7 @@ import { Chip, Dot, SectionLabel, type Picked } from "./bits";
 import { ChangesSection } from "./Learning";
 import { ChecksSection } from "./Checks";
 import { ConceptCycles } from "./Cycles";
+import { Docs, EditText, WithParents } from "./ConceptText";
 
 export interface NodeDetailProps {
   id: string;
@@ -44,6 +45,12 @@ export function NodeDetail({ id, tree, path, onSelect, onClose, wide, onWide, na
   const q = useNode(id);
   const links = useLinks(id);
   const [history, setHistory] = useState(false);
+  /** The text of each Concept up its path, root first, then its own. */
+  const [parents, setParents] = useState(false);
+  /** An admin writing its text in place. */
+  const [editing, setEditing] = useState(false);
+  /** What a save said, when it did not simply land (a page from git). */
+  const [note, setNote] = useState<string | null>(null);
   if (q.isLoading) return <Skeleton className="m-4 h-32" />;
   if (!q.data) return <p className="p-4 text-sm text-muted-foreground">That node isn't in the graph any more.</p>;
   const n = q.data;
@@ -64,10 +71,48 @@ export function NodeDetail({ id, tree, path, onSelect, onClose, wide, onWide, na
           {n.node_type}
         </span>
         <span className="flex-1" />
+        {n.node_type === TREE_TYPE && path && path.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              setParents(!parents);
+              setHistory(false);
+              setEditing(false);
+              if (!parents) onWide(true);
+            }}
+            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", parents && "bg-muted text-foreground")}
+            aria-pressed={parents}
+            title="Read its text under each of its parents', from the root down"
+            data-testid="concept-parents-toggle"
+          >
+            <BookOpen className="size-3.5" />
+            With parents
+          </button>
+        )}
+        {n.node_type === TREE_TYPE && admin && (
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(!editing);
+              setParents(false);
+              setHistory(false);
+              setNote(null);
+              if (!editing) onWide(true);
+            }}
+            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", editing && "bg-muted text-foreground")}
+            aria-pressed={editing}
+            data-testid="concept-edit-toggle"
+          >
+            <Pencil className="size-3.5" />
+            Edit
+          </button>
+        )}
         {n.node_type === TREE_TYPE && n.name && (
           <button
             type="button"
             onClick={() => {
+              setParents(false);
+              setEditing(false);
               setHistory(!history);
               if (!history) onWide(true);
             }}
@@ -95,30 +140,41 @@ export function NodeDetail({ id, tree, path, onSelect, onClose, wide, onWide, na
         <header className="space-y-1">
           {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
           <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{n.name}</h1>
-          {t.description && !history && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
+          {t.description && !history && !parents && !editing && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
         </header>
 
         {history && <ConceptDiff page={{ name: n.name }} />}
 
-        {!history && <ChangesSection changes={changes} wide={wide} onWide={onWide} />}
+        {note && <p className="rounded-md border px-3 py-2 text-xs text-muted-foreground" data-testid="edit-note">{note}</p>}
 
-        {!history && n.node_type === TREE_TYPE && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
+        {parents && path && <WithParents path={path} tree={tree} onSelect={onSelect} />}
 
-        {!history && n.node_type === TREE_TYPE && n.name && <ConceptCycles name={n.name} tree={tree} />}
+        {editing && (
+          <EditText
+            id={id}
+            description={t.description ?? ""}
+            docs={t.docs ?? ""}
+            onDone={(said) => {
+              setEditing(false);
+              setNote(said);
+            }}
+          />
+        )}
 
-        {wide && !history && (
+        {!history && !parents && !editing && <ChangesSection changes={changes} wide={wide} onWide={onWide} />}
+
+        {!history && !parents && !editing && n.node_type === TREE_TYPE && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
+
+        {!history && !parents && !editing && n.node_type === TREE_TYPE && n.name && <ConceptCycles name={n.name} tree={tree} />}
+
+        {wide && !history && !parents && !editing && (
           <section className="space-y-2">
             <SectionLabel>Docs</SectionLabel>
-            {t.docs ? (
-              // The card scrolls, so the docs are not a box of their own.
-              <DocumentView text={t.docs} kind="markdown" className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />
-            ) : (
-              <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
-            )}
+            <Docs text={t.docs} />
           </section>
         )}
 
-        <section className={cn("space-y-3", history && "hidden")}>
+        <section className={cn("space-y-3", (history || parents || editing) && "hidden")}>
           {links.isLoading && <Skeleton className="h-16" />}
           {links.data?.length === 0 && <p className="text-xs text-muted-foreground">Not linked to anything yet.</p>}
           {links.data?.map((g) => (

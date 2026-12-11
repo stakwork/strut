@@ -208,6 +208,21 @@ export function pageOpen(params: Record<string, string>): { app: string; input?:
   return { app, ...(params["input"] ? { input: params["input"] } : {}) };
 }
 
+/** The address a link that asks for an app ALONE IN A NEW TAB opens
+ *  (`open=tab`, @strut/kit `appLink(name, input, { open: "tab" })`): this
+ *  strut's page (`here`'s origin and path) with that app and its input,
+ *  alone (`solo=1`, ./components/SoloApp), the whole window its own. Null
+ *  for any other link, and for one whose key names nothing. */
+export function tabAddress(params: Record<string, string>, here: { origin: string; pathname: string }): string | null {
+  const app = params["app"];
+  if (params["open"] !== "tab" || !app || !parseAppKey(app)) return null;
+  const url = new URL(here.pathname, here.origin);
+  url.searchParams.set("app", app);
+  if (params["input"]) url.searchParams.set("input", params["input"]);
+  url.searchParams.set("solo", "1");
+  return url.href;
+}
+
 /** Where the page alone (./components/SoloApp) goes for app `to` as the
  *  page when no host frames it to ask (Peel's web view): this page's own
  *  address (`href`) with that app and its input in place of this one's,

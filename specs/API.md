@@ -2633,6 +2633,17 @@ page too. A link to the page on screen is its input in place, as without
 it; a file or a job's hold still opens in the panel. A visitor's page
 reads no `open` (below). `open` never reaches the address bar.
 
+**Opening another app in a new tab.** A link to another app with
+`&open=tab` (the kit's `appLink(name, input, { open: "tab" })`) asks for
+that app ALONE IN A NEW BROWSER TAB, the whole window its own: the host
+(`web/src/app-host.ts`) opens this strut's page with that app, its
+`input` and `solo=1` (`tabAddress` in `web/src/app-links.ts`) in a tab
+that starts with a copy of the page's sessionStorage, so it opens signed
+in as the page is; nothing in the panel or the page changes. Never from
+a remote page. Jamie opens a Concept in the Knowledge app so: its graph
+is too big for a side panel. A host that does not read `open=tab` opens
+the link as it opens any link to the app.
+
 **Opening another app from a visitor's page.** On a visitor's page alone
 (`?app=<name>&solo=1&public=1`), a link to ANOTHER app of this server's
 public view (a plain name: not a peer's, not a pinned version) opens that

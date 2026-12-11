@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabAddress } from "./app-links";
 import { appLink } from "../../kit/src/links";
 
 /** The pure parts of the app host's relay (./app-links, what ./app-host
@@ -114,6 +114,18 @@ describe("the app host", () => {
     assert.deepEqual(panelTarget({ artifact: "/artifacts/1/a.png", open: "page" }, [bench]), { artifact: "/artifacts/1/a.png" });
     // A peer's page asks the same of its apps.
     assert.deepEqual(peerAppLink({ app: "bench", open: "page" }, "acme"), { app: "@acme/bench", open: "page" });
+  });
+
+  it("an app link with open=tab opens that app alone in a new tab, never the panel", () => {
+    const params = strutLink(appLink("strut/knowledge", { node: "c1" }, { open: "tab" }), here)!;
+    assert.deepEqual(params, { app: "strut/knowledge", input: "node=c1", open: "tab" });
+    const tab = new URL(tabAddress(params, here)!);
+    assert.equal(tab.origin + tab.pathname, here.origin + here.pathname);
+    assert.deepEqual(Object.fromEntries(tab.searchParams), { app: "strut/knowledge", input: "node=c1", solo: "1" });
+    assert.equal(pageOpen(params), null, "not the page in place of this one");
+    for (const p of [{ app: "strut/knowledge" }, { app: "strut/knowledge", open: "page" }, { open: "tab" }, { app: "@acme", open: "tab" }]) {
+      assert.equal(tabAddress(p, here), null, JSON.stringify(p));
+    }
   });
 
   it("alone with no host to ask, the page goes to that app's page itself", () => {
