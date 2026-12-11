@@ -14,6 +14,7 @@
  * anything outside the categories (steps, apps, packages, history.git,
  * people.db, secrets, grants, conversations, payments, tasks…) is out of reach.
  */
+import { tmpdir } from "node:os";
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -384,8 +385,12 @@ export function createDisk(deps: DiskDeps) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   let ticking: Promise<void> | undefined;
-  /** Every `checkEveryMin`, from boot. */
-  const start = () => {
+  /** Every `checkEveryMin`, from boot. Never in a temp dir (a test's or a
+   *  scratch strut's data dir is deleted while the timer lives, and a low
+   *  disk would write the alert into it): returns whether it started. */
+  const start = (): boolean => {
+    const tmp = resolve(tmpdir());
+    if (dataDir === tmp || dataDir.startsWith(tmp + sep)) return false;
     stopped = false;
     const once = async () => {
       try {
@@ -400,6 +405,7 @@ export function createDisk(deps: DiskDeps) {
     const tick = () => void (ticking = once());
     timer = setTimeout(tick, 5_000);
     timer.unref?.();
+    return true;
   };
   /** Stops the timer and waits for a check in flight, which writes into dataDir. */
   const stop = async () => {

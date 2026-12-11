@@ -178,3 +178,11 @@ test("a job skipped by both job categories is listed once", async () => {
   assert.equal(r.skipped.filter((k) => k.path === "jobs/j1").length, 1);
   await rm(dataDir, { recursive: true });
 });
+
+test("the timer does not start in a temp data dir, so a low disk writes nothing there", async () => {
+  const { disk, dataDir } = await setup(10);
+  assert.equal(disk.start(), false);
+  await disk.stop();
+  assert.equal(await exists(join(dataDir, "disk")), false);
+  await rm(dataDir, { recursive: true });
+});
