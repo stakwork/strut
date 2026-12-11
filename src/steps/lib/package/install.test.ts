@@ -270,4 +270,24 @@ describe("package/install's card — the job agent's tools", () => {
     assert.doesNotMatch(plain.summary!, /what people earn/);
     assert.equal(plain.fields!.find((f) => f.label === "Pays people"), undefined);
   });
+
+  it("says when the package invites people here (requires.invites)", async () => {
+    const def = (await import("./install.js")).default;
+    const hit = (invites: boolean) => ({
+      package: "acme/work",
+      publisher: "acme",
+      key: "k".repeat(52),
+      index: "idx",
+      version: "0.1.0",
+      digest: `sha256:${"c".repeat(64)}`,
+      ...(invites ? { requires: { invites: true } } : {}),
+    });
+    const cardOf = async (invites: boolean) => def.describe!({ package: "acme/work" }, { services: { packages: { search: async () => ({ packages: [hit(invites)], peers: [] }) } } } as unknown as StepContext);
+    const inviting = await cardOf(true);
+    assert.match(inviting.summary!, /It invites people here, a Peel invite with starting sats from this server's wallet\./);
+    assert.deepEqual(inviting.fields!.find((f) => f.label === "Invites people"), { label: "Invites people", value: "yes", danger: true });
+    const plain = await cardOf(false);
+    assert.doesNotMatch(plain.summary!, /invites people/);
+    assert.equal(plain.fields!.find((f) => f.label === "Invites people"), undefined);
+  });
 });

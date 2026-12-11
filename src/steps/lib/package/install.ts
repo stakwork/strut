@@ -111,6 +111,7 @@ export default defineStep({
     if (req?.packages?.length) lines.push(`It installs ${req.packages.map((p) => p.package).join(", ")} with it.`);
     if (req?.binaries?.length || req?.runtimes?.length) lines.push(`It needs on this machine: ${[...(req.binaries ?? []), ...(req.runtimes ?? [])].join(", ")}.`);
     if (req?.pay) lines.push("It records what people earn here, paid from this server's wallet.");
+    if (req?.invites) lines.push("It invites people here, a Peel invite with starting sats from this server's wallet.");
     lines.push("Read off the index's copy, unsigned; the install re-verifies every file against the publisher's own catalog, and the key above is pinned.");
     const fields: CardField[] = [
       { label: "Version and license", value: `${hit.package} ${hit.version}${hit.license ? ` (${hit.license})` : " (no license named)"}` },
@@ -129,6 +130,7 @@ export default defineStep({
       if (d.job?.tools.length) fields.push({ label: "Job agent's tools", value: jobTools(d.job) });
     }
     if (req?.pay) fields.push({ label: "Pays people", value: "yes", danger: true });
+    if (req?.invites) fields.push({ label: "Invites people", value: "yes", danger: true });
     return { title, summary: lines.join(" "), fields, actions: { accept: "Install", reject: "Don't install" }, full: !!d };
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

@@ -3883,7 +3883,8 @@ by host" below, its steps that answer the `human` step, "A package
 answers the human step" below, and its worker steps, "A package's worker
 steps" below; `requires.git: true` — its steps read the run's token for a
 repository's host themselves, the same section; `requires.pay: true` — its
-steps record what people earn here, "A package records pay" below; `requires.sphinx: true` — its steps send as
+steps record what people earn here, "A package records pay" below; `requires.invites: true` — its
+steps invite people to its own pages, "A package invites people" below; `requires.sphinx: true` — its steps send as
 Support on its own Workers app's calls and runs, "Support" (§22) — `schedules?: [{ workflow, name?, trigger, input? }]` — workflows of
 the package strut runs on its own, "Schedules a package ships" below;
 `maxRunCostUsd?: { <workflow>: <dollars> }` — the most one run of a
@@ -4347,7 +4348,8 @@ On `POST /public/mcp`, a listed step called by a signed-in visitor runs
 with the server's own services, held to the package by its fence: its
 private graph domains, a run's files (`ctx.services.artifacts`), the wake
 of a parked run (`ctx.services.parking.wake`), `ctx.services.pay` when the
-package has `requires.pay`. Beside them it holds the person's own doors:
+package has `requires.pay`, `ctx.services.invites` when it has
+`requires.invites`. Beside them it holds the person's own doors:
 `ctx.services.payouts` (their balance, and a withdrawal to the address
 their session carries). Every other step a visitor's call reaches,
 a `worker: true` step the manifest does not list among them, has only
@@ -4481,6 +4483,43 @@ destination.
 ```ts
 // steps/accept.ts of a package with requires.pay: true
 const { earning } = await ctx.services.pay!.book({ to: answer.worker, msat: 5_000, ref: answer.id, label: "transcribe", holdUntil: Date.now() + 24 * 3600_000 });
+```
+
+**A package invites people** (`src/payments/package-invites.ts`). A
+package whose `strut.yaml` says
+
+```yaml
+requires:
+  invites: true
+```
+
+has `ctx.services.invites` on its steps, and no other step has it. The
+install card says "It invites people here, a Peel invite with starting sats
+from this server's wallet." with the field **Invites people: yes**; the
+store page lists it under Needs; `GET /packages` reports `invites: true`.
+An invite is the same way in as staff's (§17.2, "Worker invites"): a
+Sphinx invite through Peel with starting sats, or a web link that is its
+person's key. It opens an app in the public view: the package's own worker
+page, or any page that calls its steps. Strut never hears what an invite is for: the package keeps
+that by the invite's `code`, and learns who came in by it.
+
+| Method | Who | Takes | Answers |
+| --- | --- | --- | --- |
+| `create` | an admin's call from one of the package's own pages (`ctx.app.admin`, the app under its name), never an agent's tool | `{ app, peel?, sats?, name?, note?, label?, lang? }`: `app` the app its link opens, in the public view; `peel: false` a web invite (`name` its person's name); `sats` a Sphinx invite's starting sats (the payout settings' `inviteSats` when left out) | the invite: `{ code, link, shortLink, qrSvg, sats, status, createdAt?, expiresAt?, app, note?, label?, by?, lang?, peel?, name? }`. A Sphinx invite's `link` carries a token to the page it opens (`input=invite=…`) |
+| `list` | the same | | `{ invites, sats, why? }`: the package's own, newest first, each as `create` answers it (a web invite with its `qrSvg`), with `takenBy` once someone came in by it (a Sphinx invite is then `used`; a web invite `active`, `firstUsedAt`) |
+| `cancel` | the same | `code` | `{ code, status }`: a Sphinx invite cancelled at the daemon while it is `ready`; a web invite `revoked` (its link and its person's sign-in by it stop) |
+| `take` | a call with a person (`ctx.actor`) | `{ token? }`: what a Sphinx invite's link carried, which the page hands the step | `{ invites: [{ code, app, takenAt? }] }`: every invite of the package the caller came in by. With `token`, that Sphinx invite becomes theirs when nobody took it and the daemon still has it, and its unused starting sats come back (an account Peel already had). A web invite's person is the one its link signs in, until it is revoked |
+
+A refusal is `forbidden: …`, `bad_request: …`, `unknown_invite: …` (not
+the package's), or one of staff's (`no_worker_app`, `no_pay_credential`,
+`no_invites`, `wallet_refused`, …). A token that is not strut's, or names
+strut's own invite, another package's, one cancelled or one another person
+took, gives nothing.
+
+```ts
+// steps/next.ts of a package with requires.invites: true
+const { invites } = await ctx.services.invites!.take({ token: cfg.invite });
+for (const { code } of invites) await openWorkOf(code, ctx.actor);
 ```
 
 **Secrets a package provides.** A package names the secrets its steps

@@ -55,6 +55,12 @@
  * never put on the shared bag, so no other step holds it; a `pay` a host
  * put on the bag comes off every package step's.
  *
+ * And INVITES (src/payments/package-invites.ts) the same way: a package whose
+ * `strut.yaml` says `requires.invites: true` has `ctx.services.invites`,
+ * bound to the package and to the call (its person, its page), so it makes,
+ * lists and cancels only its own invites, on an admin's call from its own
+ * page, and learns which of them a person came in by.
+ *
  * And the graph: its `graph` is the bag's view as ITS package (`ownedBy`,
  * src/graph/scope.ts), so the graph domains its package keeps to itself
  * (`private.domains`) are its to read and write, and every other
@@ -79,15 +85,17 @@ import type { PackageCache } from "./cache.js";
 import { readPackage } from "./format.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
+import type { InvitesDoor } from "../payments/package-invites.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "sphinx" | "provides" | "graphTypes">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
 
 /** What strut hands the fence for a package's steps alone, never the shared
- *  bag: `pay`, for a package that holds the grant. */
+ *  bag: `pay` and `invites`, each for a package that holds its grant. */
 export interface FenceDoors {
   pay?: PayDoor;
+  invites?: InvitesDoor;
 }
 
 /** The fence of every custom step whose ACTIVE version came from a package,
@@ -99,13 +107,14 @@ export async function workspaceFences(
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
-      const { package: pkg, secrets, git, pay, sphinx, provides } = s.upstream;
+      const { package: pkg, secrets, git, pay, invites, sphinx, provides } = s.upstream;
       const graphTypes = graphTypesOf ? await graphTypesOf(s.upstream) : s.upstream.graphTypes;
       out[s.type] = {
         package: pkg,
         secrets: secrets ?? [],
         ...(git ? { git } : {}),
         ...(pay ? { pay } : {}),
+        ...(invites ? { invites } : {}),
         ...(sphinx ? { sphinx } : {}),
         ...(provides ? { provides } : {}),
         ...(graphTypes?.length ? { graphTypes } : {}),
@@ -301,7 +310,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
   // `support/*` steps use them for the page, a package's code never — but
   // `sphinx` for a package that asked for it, on its own app. And any `pay`
-  // on the bag: a package's is its own, from `doors`, or none.
+  // or `invites` on the bag: a package's is its own, from `doors`, or none.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -311,6 +320,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     earningsAdmin: _earnings,
     sphinx: _sphinx,
     pay: _pay,
+    invites: _invites,
     ...rest
   } = services;
   return {
@@ -335,6 +345,10 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     // What people earn, recorded as this package's rows (src/payments/package-pay.ts).
     ...(fence.pay && doors.pay
       ? { pay: doors.pay(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }
+      : {}),
+    // Its invites, bound to this call's person and page (src/payments/package-invites.ts).
+    ...(fence.invites && doors.invites
+      ? { invites: doors.invites(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.agentTool ? { agentTool: true } : {}) }) }
       : {}),
   };
 }

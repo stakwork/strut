@@ -73,6 +73,9 @@ export interface InstalledPackage {
   /** `requires.pay`: its steps record what people earn here
    *  (`ctx.services.pay`, src/payments/package-pay.ts). */
   pay?: true;
+  /** `requires.invites`: its steps invite people to its own pages
+   *  (`ctx.services.invites`, src/payments/package-invites.ts). */
+  invites?: true;
   /** `requires.sphinx`: its steps send as Support on its own Workers app's
    *  calls and runs (`ctx.services.sphinx`, src/packages/fence.ts). */
   sphinx?: true;
@@ -358,11 +361,12 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
       releasedAt.set(upstream.package, at);
       const source = versions[installed]!.source;
       const door: PackageDoor = source === "distro" || source === "repo" ? source : "install";
-      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.pay ? { pay: true } : {}), ...(upstream.sphinx ? { sphinx: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), ...(upstream.graphTypes ? { graphTypes: upstream.graphTypes } : {}), ...(upstream.privateDomains ? { privateDomains: upstream.privateDomains } : {}), door });
+      Object.assign(p, { version: upstream.version, digest: upstream.digest, source: upstream.source, ...(upstream.commit ? { commit: upstream.commit } : {}), secrets: upstream.secrets, ...(upstream.optional ? { optional: upstream.optional } : {}), ...(upstream.git ? { git: true } : {}), ...(upstream.pay ? { pay: true } : {}), ...(upstream.invites ? { invites: true } : {}), ...(upstream.sphinx ? { sphinx: true } : {}), ...(upstream.provides ? { provides: upstream.provides } : {}), ...(upstream.calls ? { calls: upstream.calls } : {}), ...(upstream.graphTypes ? { graphTypes: upstream.graphTypes } : {}), ...(upstream.privateDomains ? { privateDomains: upstream.privateDomains } : {}), door });
       if (!upstream.commit) delete p.commit;
       if (!upstream.optional) delete p.optional;
       if (!upstream.git) delete p.git;
       if (!upstream.pay) delete p.pay;
+      if (!upstream.invites) delete p.invites;
       if (!upstream.sphinx) delete p.sphinx;
       if (!upstream.provides) delete p.provides;
       if (!upstream.calls) delete p.calls;

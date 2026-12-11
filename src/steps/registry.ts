@@ -378,7 +378,8 @@ export async function buildRegistry(
      *  runs behind its package's fence (src/packages/fence.ts). */
     fences?: Record<string, Fence>;
     /** What strut hands a package's steps behind their fence alone, never
-     *  the shared bag: `pay`, for a package that holds the grant. */
+     *  the shared bag: `pay` and `invites`, each for a package that holds
+     *  its grant. */
     doors?: FenceDoors;
     /** Container mode (plans/agent-containers.md §5): no custom step is
      *  imported here. Each is a stand-in built from its definition, read in
