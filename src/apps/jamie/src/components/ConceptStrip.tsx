@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { conceptLink } from "../lib/jobs";
 import { USE_WORDS } from "../lib/trace";
 import type { RunConcept } from "../lib/types";
+import { ConceptHoverCard } from "./ConceptHoverCard";
 
 export function ConceptStrip({ concepts, className }: { concepts: readonly RunConcept[]; className?: string }) {
   const host = useHost();
@@ -35,22 +36,23 @@ export function ConceptStrip({ concepts, className }: { concepts: readonly RunCo
         <ul className="mt-1 space-y-0.5 border-l pl-3 ml-1.5" data-testid="concept-list">
           {concepts.map((c) => (
             <li key={c.peer ? `@${c.peer}:${c.ref_id}` : c.ref_id} className="flex min-w-0 items-baseline gap-1.5">
-              {c.peer ? (
-                <span className="min-w-0 truncate text-foreground/85" title={`In @${c.peer}'s graph`}>
-                  {c.name} <span className="text-muted-foreground">@{c.peer}</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
-                  title="Open in Knowledge, in a new tab"
-                  className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 text-foreground/85 hover:text-foreground hover:underline"
-                  data-testid="concept-pill"
-                >
-                  <span className="truncate">{c.name}</span>
-                  <ArrowUpRight aria-hidden className="size-3 shrink-0 opacity-60" />
-                </button>
-              )}
+              <ConceptHoverCard concept={c}>
+                {c.peer ? (
+                  <span className="min-w-0 truncate text-foreground/85" data-testid="concept-pill">
+                    {c.name} <span className="text-muted-foreground">@{c.peer}</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
+                    className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 text-foreground/85 hover:text-foreground hover:underline"
+                    data-testid="concept-pill"
+                  >
+                    <span className="truncate">{c.name}</span>
+                    <ArrowUpRight aria-hidden className="size-3 shrink-0 opacity-60" />
+                  </button>
+                )}
+              </ConceptHoverCard>
               <span className="shrink-0">{c.uses.map((u) => USE_WORDS[u]).join(", ")}</span>
             </li>
           ))}

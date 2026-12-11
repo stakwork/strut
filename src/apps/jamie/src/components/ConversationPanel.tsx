@@ -13,6 +13,7 @@ import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { conceptKey, conceptsRead, groupDeliverables, type ConversationConcept, type ConversationDeliverable } from "../lib/trace";
 import { ArtifactCard, artifactLook, type TurnRuns } from "./ArtifactCard";
+import { ConceptHoverCard } from "./ConceptHoverCard";
 import { ConceptReader, type SelectedConcept } from "./ConceptReader";
 import { IconButton } from "./bits";
 
@@ -327,15 +328,17 @@ function ConceptsRead({
         <ol className="-mx-1">
           {read.map(({ concept: c, turn }) => (
             <li key={conceptKey(c)}>
-              <button
-                type="button"
-                onClick={() => onSelect(c.ref_id, c.name, c.peer)}
-                data-testid="concept-read-row"
-                className="flex w-full cursor-pointer items-baseline gap-2 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <span className="min-w-0 flex-1 truncate text-sm">{c.name}</span>
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">Turn {turn}</span>
-              </button>
+              <ConceptHoverCard concept={c} onSelect={onSelect} side="left">
+                <button
+                  type="button"
+                  onClick={() => onSelect(c.ref_id, c.name, c.peer)}
+                  data-testid="concept-read-row"
+                  className="flex w-full cursor-pointer items-baseline gap-2 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <span className="min-w-0 flex-1 truncate text-sm">{c.name}</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">Turn {turn}</span>
+                </button>
+              </ConceptHoverCard>
             </li>
           ))}
         </ol>
@@ -361,9 +364,11 @@ function NameLine({
       {concepts.map((c, i) => (
         <Fragment key={conceptKey(c)}>
           {i > 0 && ", "}
-          <button type="button" onClick={() => onSelect(c.ref_id, c.name, c.peer)} className="cursor-pointer transition-colors hover:text-foreground">
-            {c.name}
-          </button>
+          <ConceptHoverCard concept={c} onSelect={onSelect} side="left">
+            <button type="button" onClick={() => onSelect(c.ref_id, c.name, c.peer)} className="cursor-pointer transition-colors hover:text-foreground">
+              {c.name}
+            </button>
+          </ConceptHoverCard>
         </Fragment>
       ))}
     </p>
