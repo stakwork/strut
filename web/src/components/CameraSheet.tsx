@@ -5,6 +5,7 @@ import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { useHostWords } from "../use-host-words";
 import { sharedCamera } from "../camera-stream";
 import { CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom } from "../camera-pile";
+import { cameraMark, encodeFrame } from "../camera-encode";
 
 // ── The host's camera (@strut/kit/camera) ──────────────────────────────────
 //
@@ -30,7 +31,8 @@ import { CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom } from "../camera-
 // The shot shows the moment it is taken: the video stops on that frame while
 // the JPEG is made behind it (a phone's web view takes seconds to encode one,
 // and the live picture kept moving meanwhile, as if nothing was taken), and
-// Use photo waits for it only if it is not done yet. The camera stays on
+// Use photo waits for it only if it is not done yet. The JPEG is made in a
+// worker (../camera-encode), so the page stays free while it is. The camera stays on
 // while the person looks, so Retake is the live picture again at once.
 //
 // SCAN MODE (`scan`, off unless the page asks): a reticle over the live
@@ -59,6 +61,9 @@ export function streamSize(maxSide: number): { width: { ideal: number }; height:
   const side = Math.max(640, Math.min(1920, Math.round(maxSide)));
   return { width: { ideal: side }, height: { ideal: side } };
 }
+
+/** The shot's JPEG quality; the scanner apps rely on it, and on `maxSide`, for legibility. */
+const JPEG_QUALITY = 0.88;
 
 const base64Of = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -196,9 +201,13 @@ export function CameraSheet(props: {
       // Let the loading state paint before the heavy part (waiting on the
       // JPEG, reading it to base64) can keep the main thread.
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const t0 = performance.now();
       const blob = await jpeg;
       if (!blob) throw new Error("could not make the photo");
-      props.onDone({ name: "photo.jpg", mediaType: "image/jpeg", data: await base64Of(blob), width: size.width, height: size.height });
+      const data = await base64Of(blob);
+      cameraMark("base64", performance.now() - t0);
+      props.onDone({ name: "photo.jpg", mediaType: "image/jpeg", data, width: size.width, height: size.height });
+      cameraMark("handoff", performance.now() - t0);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       handing.current = false;
@@ -206,9 +215,10 @@ export function CameraSheet(props: {
     }
   };
   /** The shot, as a small card that flies from the middle of the viewfinder
-   *  to the pile. Small enough to make at once, before the JPEG is. */
-  const toPile = (shot: HTMLCanvasElement) => {
-    const crop = cardCrop(shot.width, shot.height);
+   *  to the pile. Small enough to make at once, before the JPEG is: drawn from
+   *  the frame the JPEG is made from, before it goes to the worker. */
+  const toPile = (shot: CanvasImageSource, width: number, height: number) => {
+    const crop = cardCrop(width, height);
     const card = document.createElement("canvas");
     card.width = CARD_WIDTH;
     card.height = CARD_HEIGHT;
@@ -228,16 +238,10 @@ export function CameraSheet(props: {
     // Felt as well as seen, where the page can play one (Peel, a phone's browser).
     if (props.haptics !== false) pageHaptics()?.play("light");
     const size = photoSize(v.videoWidth, v.videoHeight, props.maxSide);
-    const c = document.createElement("canvas");
-    c.width = size.width;
-    c.height = size.height;
-    c.getContext("2d", { alpha: false })!.drawImage(v, 0, 0, size.width, size.height);
-    const jpeg = new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", 0.88));
-    if (!props.review) {
-      if (props.pile !== false) toPile(c);
-      return void hand(jpeg, size);
-    }
-    // The picture stops on the shot at once; the JPEG is made behind it.
+    // The frame is taken here, before the video pauses; the JPEG is made behind the tap.
+    const jpeg = encodeFrame(v, size, JPEG_QUALITY, !props.review && props.pile !== false ? toPile : undefined);
+    if (!props.review) return void hand(jpeg, size);
+    // The picture stops on the shot at once.
     v.pause();
     setShot({ jpeg, ...size });
   };

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { CAMERA_ACTIONS_MAX, CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_DEFAULT_SIDE, CAMERA_SCAN_DEFAULT_FORMATS, NO_CAMERA, cameraTitle, createBridgeCamera, parseCaptureParams, scannedCode } from "./index.js";
+import { CAMERA_ACTIONS_MAX, CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_DEFAULT_SIDE, CAMERA_SCAN_DEFAULT_FORMATS, NO_CAMERA, cameraTitle, bytesOfBase64, createBridgeCamera, parseCaptureParams, scannedCode } from "./index.js";
 
 describe("the host's camera contract", () => {
   it("is available only when the host offers it; capture asks the host and answers a File, null when cancelled", async () => {
@@ -137,5 +137,25 @@ describe("the host's camera contract", () => {
     await older.captureOrAction({ title: "t", scan: true });
     assert.deepEqual(asked[0]!.params, { title: "t" });
     assert.equal(NO_CAMERA.scanAvailable(), false);
+  });
+});
+
+describe("bytesOfBase64", () => {
+  const raw = Uint8Array.from([0, 1, 2, 250, 251, 255, 72, 105]);
+  const b64 = Buffer.from(raw).toString("base64");
+  it("decodes with the engine's decoder where it has one, and with atob where it has not", () => {
+    const ctor = Uint8Array as unknown as { fromBase64?: unknown };
+    const had = Object.getOwnPropertyDescriptor(ctor, "fromBase64");
+    try {
+      let used = 0;
+      ctor.fromBase64 = (s: string) => (used++, Uint8Array.from(Buffer.from(s, "base64")));
+      assert.deepEqual([...bytesOfBase64(b64)], [...raw]);
+      assert.equal(used, 1);
+      ctor.fromBase64 = undefined;
+      assert.deepEqual([...bytesOfBase64(b64)], [...raw]);
+    } finally {
+      if (had) Object.defineProperty(ctor, "fromBase64", had);
+      else delete ctor.fromBase64;
+    }
   });
 });
