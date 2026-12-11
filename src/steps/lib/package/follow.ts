@@ -43,36 +43,26 @@ export default defineStep({
   output: z.any(),
   approver: "admin",
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
+    const actions = { accept: "Follow", reject: "Don't follow" };
     const ref = followRef(cfg.from);
     if (ref) {
-      const where = ref.slice("git+".length);
       return {
-        title: `Follow ${where}`,
-        summary: `The package on ${where} is installed on this server, and every commit to its branch installs here by itself. A change to it is a code change in that repository.`,
-        fields: [
-          { label: "Repository", value: where, kind: "ref" },
-          { label: "Follows", value: "its branch" },
-        ],
-        actions: { accept: "Follow", reject: "Don't follow" },
+        title: `Follow ${ref.slice("git+".length)}`,
+        summary: "Every commit to its branch installs here by itself.",
+        fields: [{ label: "A change to it", value: "is a code change in that repository" }],
+        actions,
       };
     }
     const pkg = cfg.package ?? "a package";
-    const title = `Follow ${pkg} from ${cfg.from}`;
     const actor = ctx.principal ?? ctx.actor;
     const found = cfg.package ? await ctx.services?.packages?.search(cfg.package, { limit: 50, ...(actor ? { actor } : {}) }).catch(() => null) : null;
     const hit = found?.peers.find((h) => h.peer === cfg.from && h.package === cfg.package);
-    const lines = [
-      hit ? `${pkg} ${hit.version}${hit.description ? ` (${hit.description})` : ""} is on ${cfg.from}'s latest.` : `${pkg} was not found on ${cfg.from}'s latest just now; the follow reads it again.`,
-      `It is installed on this server, and every release ${cfg.from} gets of it later installs here by itself.`,
-      `A change made to it here goes back to ${cfg.from} with Commit….`,
-    ];
     const fields: CardField[] = [
-      { label: "From", value: cfg.from },
-      { label: "Package", value: pkg, kind: "ref" },
-      ...(hit ? [{ label: "Version", value: hit.version }] : []),
-      { label: "Follows", value: "its latest" },
+      { label: "Version", value: hit ? `${hit.version}, on ${cfg.from}'s latest` : `not found on ${cfg.from}'s latest just now; the follow reads it again` },
+      ...(hit?.description ? [{ label: "What it is", value: hit.description }] : []),
+      { label: "A change to it", value: `goes back to ${cfg.from} with Commit…` },
     ];
-    return { title, summary: lines.join(" "), fields, actions: { accept: "Follow", reject: "Don't follow" } };
+    return { title: `Follow ${pkg} from ${cfg.from}`, summary: `Every release ${cfg.from} gets of it installs here by itself.`, fields, actions };
   },
   // What the person reads once it applied.
   outcome(out: { package?: string; from?: string; status?: string; version?: string; error?: string; waiting?: { secrets: string[] }; held?: Array<{ package: string; by: string }> }) {

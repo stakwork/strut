@@ -1,5 +1,5 @@
 import type { CardField } from "../../../core.js";
-import { followedFrom, refRepository } from "../../../packages/origin.js";
+import { followedFrom, refRepository, repoAddress } from "../../../packages/origin.js";
 
 /** The label of `package/push`'s card field that names the locked edits a
  *  push sends over the team's change, joined by ", ". The door (createStrut)
@@ -34,6 +34,36 @@ export function notOpened(pkg: string, here: { door?: string; version?: string; 
   );
 }
 
+/** A package's items as a card lists them: each name once, without the
+ *  package's own prefix, which the card says already (`stadeum/canvas/calls`
+ *  in stadeum/canvas is `calls`). "none" when there are none. */
+export function itemNames(pkg: string, names: string[]): string {
+  return names.length ? names.map((n) => (n.startsWith(`${pkg}/`) ? n.slice(pkg.length + 1) : n)).join(", ") : "none";
+}
+
+/** A repository as a card's headline names it: without its host
+ *  (https://github.com/stakwork/strut-canvas is stakwork/strut-canvas). */
+export function repoName(url: string): string {
+  return repoAddress(url).replace(/^[^/]+\//, "");
+}
+
+/** "15 changes" — the count of a card's headline. */
+export function changesCount(n: number): string {
+  return `${n} change${n === 1 ? "" : "s"}`;
+}
+
+/** A commit message's first line: the card's one line under its headline. */
+export function messageTitle(message: string | undefined): string | undefined {
+  return message?.split("\n")[0]?.trim() || undefined;
+}
+
+/** The rest of a message, under its first line (the card's summary), as a
+ *  card field: none when the message is one line. */
+export function messageField(message: string | undefined): CardField[] {
+  const body = message?.trim().split("\n").slice(1).join("\n").trim();
+  return body ? [{ label: "Message body", value: body }] : [];
+}
+
 /** What a push to a peer would do (`packages.pushPlan`), for a card. */
 export interface PushPlan {
   base?: { version?: string; digest: string };
@@ -49,34 +79,31 @@ export interface PushPlan {
  *  in its own field (`PUSH_REPLACES`): the door sends over theirs only what
  *  the accepted card named. */
 export function describeSend(pkg: string, peer: string, plan: PushPlan | undefined, o: { title: string; verb: string; version?: string; message?: string; accept: string; reject: string }) {
-  if (!plan) return { title: o.title, summary: `Builds ${pkg} as it is here and sends it to ${peer}.` };
-  const onto = !plan.reachable
-    ? `${peer} did not answer just now, so what it does with it is not known`
+  const summary = messageTitle(o.message);
+  const actions = { accept: o.accept, reject: o.reject };
+  if (!plan) return { title: o.title, ...(summary ? { summary } : {}), fields: messageField(o.message), actions };
+  const there = !plan.reachable
+    ? `${peer} did not answer just now, so what it does with it is not known.`
     : plan.membersPush === "on"
-      ? `it goes straight onto the team's latest on ${peer}, where every teammate's machine takes it at its next sync`
+      ? `It goes straight onto the team's latest, where every teammate's machine takes it at its next sync.`
       : plan.membersPush === "review"
-        ? `it waits on ${peer} for an admin there to review and merge it`
-        : `${peer} takes no changes from its members now, so it will be refused until an admin there turns that on`;
-  const from = plan.base ? `${plan.base.version ?? plan.base.digest.slice(7, 19)}` : `nothing: a first ${o.verb}`;
+        ? `It waits for an admin there to review and merge it.`
+        : `${peer} takes no changes from its members now: it is refused until an admin there turns that on.`;
   const named = (change: string) => plan.changes.filter((c) => c.change === change).map((c) => c.name);
   const sent = [...named("edited"), ...named("new")];
-  const changed = sent.length ? sent.join(", ") : "nothing yet";
   const replaces = plan.changes.filter((c) => c.replaces).map((c) => c.name);
   const aside = named("set-aside");
   const fields: CardField[] = [
-    { label: "Package", value: `${pkg}${o.version ? ` ${o.version}` : ""}`, kind: "ref" },
-    { label: "Goes to", value: peer },
-    { label: "Builds on", value: from },
-    { label: "Changed here", value: changed },
+    ...(o.version ? [{ label: "Version", value: o.version }] : []),
+    { label: `On ${peer}`, value: there },
+    { label: "Builds on", value: plan.base ? (plan.base.version ?? plan.base.digest.slice(7, 19)) : `nothing: a first ${o.verb}` },
+    { label: "Changes", value: itemNames(pkg, sent) },
+    // Its value is what the door sends over the team's change: full names, as accepted.
     ...(replaces.length ? [{ label: PUSH_REPLACES, value: replaces.join(", "), danger: true }] : []),
-    ...(aside.length ? [{ label: "Set aside, not sent", value: aside.join(", ") }] : []),
+    ...(aside.length ? [{ label: "Set aside, not sent", value: itemNames(pkg, aside) }] : []),
+    ...messageField(o.message),
   ];
-  const summary =
-    `Builds ${pkg} as it is here and sends it to ${peer}: ${onto}. Changed here since ${plan.base ? `${from}` : "it was made"}: ${changed}.` +
-    (replaces.length ? ` Locked here, and the team changed ${replaces.length === 1 ? "it" : "them"} since: ${replaces.join(", ")}. This ${o.verb} replaces the team's change.` : "") +
-    (aside.length ? ` Not sent: the team changed ${aside.join(", ")}, and the edit here was set aside in its history.` : "") +
-    (o.message ? ` Message: ${o.message.split("\n")[0]}` : "");
-  return { title: o.title, summary, fields, actions: { accept: o.accept, reject: o.reject } };
+  return { title: o.title, ...(summary ? { summary } : {}), fields, actions };
 }
 
 /** `package/follow`'s `from` as a subscription's ref when it is a

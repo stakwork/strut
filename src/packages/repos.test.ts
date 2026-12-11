@@ -588,7 +588,10 @@ describe("a repo", () => {
     git(view.workdir, "add", "-A");
     git(view.workdir, "-c", "user.name=strut", "-c", "user.email=strut@strut.invalid", "commit", "-q", "-m", "agent's own");
     const first = await propose({ package: "acme/moon", message: "Say two" });
-    assert.match(first.card?.summary ?? "", /^Pushes straight to main on .* \(if main is protected, to a new branch with a pull request instead\)\./);
+    assert.match(first.card?.title ?? "", /^Commit \d+ changes? to .* → main$/);
+    assert.equal(first.card?.summary, "Say two");
+    assert.equal(first.card?.fields.find((f) => f.label === "Branch")?.value, "main, pushed as whoever accepts (a new branch with a pull request instead, if main is protected)");
+    assert.ok(first.card?.fields.every((f) => !f.danger), "a push to the branch it follows is no error");
     const one = await accept(first.id);
     assert.deepEqual([one.out.branch, one.out.pushed, one.out.pr, one.out.protectedBranch], ["main", true, undefined, undefined]);
     assert.match(remoteFile(remote.dir, "main", "workflows/score.yaml"), /"two"/);
@@ -597,7 +600,7 @@ describe("a repo", () => {
     assert.equal(git(remote.dir, "log", "--format=%an", "main").split("\n").filter((n) => n === "strut").length, 0, "the agent's own commit is folded in");
     assert.equal(git(remote.dir, "show", "main:NOTES.md"), "agent notes");
     assert.equal(one.p.result?.outcome, `Pushed to main (${one.out.commit.slice(0, 7)}).`);
-    assert.match(proposalResultLines([one.p])[0]!, /applied · package\/commit "Commit acme\/moon to its repository" · Pushed to main \(/, "the session is told where it went");
+    assert.match(proposalResultLines([one.p])[0]!, /applied · package\/commit "Commit .* → main" · Pushed to main \(/, "the session is told where it went");
 
     // main protected: the same yes lands on a new branch, and says it is not merged.
     await protect(remote.dir, "main");

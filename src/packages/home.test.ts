@@ -234,7 +234,8 @@ describe("a package kept on a box", () => {
     assert.equal((await box.app.request("/publisher", json({ membersPush: "review" }, "PUT"))).status, 200);
     const asked = await propose("ann", { message: "First" });
     assert.equal(asked.approver, undefined);
-    assert.match(asked.summary ?? "", /Releases acme\/tool 1\.0\.0 here/);
+    assert.equal(asked.title, "Release acme/tool 1.0.0 here");
+    assert.equal(asked.summary, "First", "the message's first line, under the title");
     const waits = await acceptAsMember(asked, "ann");
     assert.equal(waits.body.status, "applied", JSON.stringify(waits.body));
     assert.equal(waits.body.result?.outcome, "acme/tool 1.0.0 waits for an admin's review here.");

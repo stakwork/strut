@@ -74,12 +74,13 @@ async function describePage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Prom
   if (!name || !isConcept(cfg.target_type) || String(cfg.edge_type ?? "").toUpperCase().replace(/ /g, "_") !== "PARENT_OF") return createTriplet.describe?.(cfg, ctx);
   const parent = (cfg.source_ref_id ? (await namesOf(ctx, [cfg.source_ref_id])).get(cfg.source_ref_id) : undefined) ?? (cfg.source_data as Record<string, unknown> | undefined)?.["name"];
   const text = (k: string) => (typeof data?.[k] === "string" && (data[k] as string).trim() ? (data[k] as string).trim() : undefined);
+  // Its description is the line under the title; the rest is under Details.
   const fields: CardField[] = [];
   if (typeof parent === "string" && parent) fields.push({ label: "Under", value: parent });
-  if (text("description")) fields.push({ label: "Description", value: text("description")! });
   if (text("docs")) fields.push({ label: "Text", value: text("docs")! });
   return {
     title: `Add Concept: ${name}`,
+    ...(text("description") ? { summary: text("description")! } : {}),
     fields,
     editable: [
       { key: "name", label: "Name", value: name, required: true },

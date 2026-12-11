@@ -28,11 +28,8 @@ export default defineStep({
     const who = cfg.worker ? `the worker ${cfg.worker}` : "you";
     return {
       title: `Give ${who} the "${cfg.type}" work`,
-      summary: `${cfg.worker ? `The worker ${cfg.worker}` : "You"} can take tasks of "${cfg.type}" from now on, and ${cfg.worker ? "is" : "are"} paid for them like any worker. Revoke it in Workers.`,
-      fields: [
-        { label: "Task type", value: cfg.type },
-        { label: "Who", value: cfg.worker ?? "you, as you are signed in here" },
-      ],
+      summary: "Paid for them like any worker, from now on. Revoke it in Workers.",
+      fields: [],
     };
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {

@@ -63,16 +63,12 @@ export default defineStep({
     // The store shows what is Released: a package on it moves with the release.
     const store = ch.store && ch.store.digest !== release.digest ? ch.store : undefined;
     const fields: CardField[] = [
-      { label: "Package", value: cfg.package, kind: "ref" },
-      { label: back ? "Rolls back to" : "Releases", value: release.version },
-      { label: "Replaces", value: replaces },
-      ...(store ? [{ label: "Store", value: `${release.version}, in place of ${store.version}` }] : []),
+      // Withdrawn here: the yes fails.
+      ...(release.yanked ? [{ label: "Refused", value: `${release.version} is withdrawn here (${release.yanked})`, danger: true }] : []),
+      { label: "In place of", value: replaces },
+      ...(store ? [{ label: "On the store", value: `too, in place of ${store.version}` }] : []),
     ];
-    const summary =
-      `Puts ${cfg.package} ${release.version} out to everyone who follows released packages from this server, at their next sync` +
-      (ch.released && ch.released.digest !== release.digest ? `, in place of ${ch.released.version}.` : ".") +
-      (store ? ` It goes on the store too, in place of ${store.version}.` : "") +
-      (release.yanked ? ` That release is withdrawn here (${release.yanked}), so the release will be refused.` : "");
+    const summary = "Out to everyone who follows released packages from this server, at their next sync.";
     return { title, summary, fields, actions: { accept: back ? "Roll back" : "Release", reject: "Don't release" } };
   },
   outcome(out: { package?: string; version?: string; store?: boolean }) {

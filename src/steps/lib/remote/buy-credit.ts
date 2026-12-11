@@ -78,34 +78,26 @@ export default defineStep({
     const remote = ctx.services?.remote;
     if (!remote) return { title };
     const [listing, canPay] = await Promise.all([within(remote.list(seller), DESCRIBE_WAIT_MS), remote.canPay().catch(() => false)]);
-    const lines: string[] = [];
-    const fields: CardField[] = [{ label: "Seller", value: seller, kind: "ref" }, { label: "Amount", value: `${usdText(cfg.usd)} of credit, paid in sats at the rate when it is bought` }];
+    // The title names the host: the seller's address only when it says more.
+    const fields: CardField[] = seller === `https://${host}` ? [] : [{ label: "Seller", value: seller, kind: "ref" }];
+    fields.push({ label: "Amount", value: `${usdText(cfg.usd)} of credit, paid in sats at the rate when it is bought; it lasts a year` });
+    // Nothing to buy, or no way to pay: the yes fails, so those are dangers.
     if (listing instanceof Error) {
-      lines.push(`${seller} could not be read (${listing.message.slice(0, 200)}): what it sells is not known.`);
-      fields.push({ label: "Sells", value: "could not be read", danger: true });
+      fields.push({ label: "Sells", value: `could not be read (${listing.message.slice(0, 200)})`, danger: true });
     } else {
       const l = listing as RemoteListing;
-      const priced = l.runnable.filter((i) => i.base || i.markup);
-      lines.push(
-        l.runnable.length
-          ? `${seller} sells ${l.runnable.length} thing${l.runnable.length === 1 ? "" : "s"} to run (${priced.length} priced): ${l.runnable.slice(0, 5).map(priceLine).join("; ")}${l.runnable.length > 5 ? `; and ${l.runnable.length - 5} more` : ""}.`
-          : `${seller} lists nothing anyone may run.`,
-      );
-      fields.push({ label: "Sells", value: l.runnable.length ? l.runnable.slice(0, 8).map(priceLine).join("\n") : "nothing", ...(l.runnable.length ? {} : { danger: true }) });
+      fields.push({ label: "Sells", value: l.runnable.length ? l.runnable.slice(0, 8).map(priceLine).join("\n") : "nothing anyone may run", ...(l.runnable.length ? {} : { danger: true }) });
       const c = l.credit;
-      const held = c.held ? (c.remaining_usd !== undefined ? `${usdText(c.remaining_usd)} of credit${c.expires ? `, until ${c.expires.slice(0, 10)}` : ""}` : `a token${c.error ? ` the seller did not read (${c.error.slice(0, 120)})` : ""}`) : "no credit";
-      lines.push(`This strut server holds ${held} there${c.held && c.remaining_usd !== undefined ? "; what is left carries to the new token" : ""}.`);
+      const held = c.held ? (c.remaining_usd !== undefined ? `${usdText(c.remaining_usd)} of credit${c.expires ? `, until ${c.expires.slice(0, 10)}` : ""}; what is left carries to the new token` : `a token${c.error ? ` the seller did not read (${c.error.slice(0, 120)})` : ""}`) : "no credit";
       fields.push({ label: "Held there now", value: held });
-      if (c.buying) lines.push(`A purchase of ${usdText(c.buying.usd)} from it is still being paid: this one waits for it.`);
+      if (c.buying) fields.push({ label: "Waits for", value: `a purchase of ${usdText(c.buying.usd)} still being paid there` });
     }
-    if (canPay) {
-      lines.push("Paid from this strut server's wallet; the sats show as a purchase in Earnings. Credit lasts a year from its purchase.");
-      fields.push({ label: "Pays from", value: "this strut server's wallet" });
-    } else {
-      lines.push("This strut server's wallet has no pay credential: accepting pays nothing until one is set (Earnings → Wallet).");
-      fields.push({ label: "Pays from", value: "nothing — the wallet cannot pay", danger: true });
-    }
-    return { title, summary: lines.join(" "), fields, actions: { accept: "Buy", reject: "Don't buy" }, full: !(listing instanceof Error) };
+    fields.push(
+      canPay
+        ? { label: "Pays from", value: "this server's wallet; the sats show as a purchase in Earnings" }
+        : { label: "Pays from", value: "nothing: the wallet has no pay credential (Earnings → Wallet)", danger: true },
+    );
+    return { title, fields, actions: { accept: "Buy", reject: "Don't buy" }, full: !(listing instanceof Error) };
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     if (!ctx.proposal) {
