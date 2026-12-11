@@ -51,6 +51,7 @@
  */
 import type { AnyStepDef, StepContext } from "../core.js";
 import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
+import { inPackageSecrets } from "../secret-store.js";
 import type { AuthoringCapability } from "../authoring.js";
 import type { JobsCapability } from "../jobs.js";
 import type { PeersCapability } from "../peers.js";
@@ -86,7 +87,7 @@ export function fencedSecrets(
   const allowed = new Set(fence.secrets);
   const view: SecretsCapability = {
     async get(name: string) {
-      if (!allowed.has(name)) {
+      if (!allowed.has(name) && !inPackageSecrets(fence.package, name)) {
         const declared = fence.secrets.length ? `declares only ${fence.secrets.join(", ")}` : "declares no secrets";
         throw new Error(`secret_fenced: ${type} came from the package ${fence.package}, which ${declared} — it may not read ${name}`);
       }

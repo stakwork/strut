@@ -77,7 +77,28 @@ export interface SecretBlanks {
    *  ACTOR's (actor-secrets.ts): set unless the actor has a value of its own
    *  — what `ssh/keygen` stores a person's key in. */
   fill(name: string, value: string, actor?: string): Promise<{ name: string }>;
+  /** Store `value` under `name`, replacing any: a package's own secret, named by
+   *  `packageSecretName`, rotated by an admin (`secret/add` from a package's app).
+   *  Same name, value and hidden-name rules as `fill`; never for a name that is
+   *  not a package's (`secret_name:`). */
+  put(name: string, value: string): Promise<{ name: string }>;
+  /** Whether the store holds `name`, and when it last changed — never the value. */
+  status(name: string): Promise<{ name: string; set: boolean; updatedAt?: string }>;
 }
+
+/** The deployment secret name a package's app or workflow uses for `name`:
+ *  `<publisher>__<package>__<NAME>`, with `-` as `_` (`stadeum/devops` +
+ *  `GOOGLE_WORKSPACE_SA_KEY` → `stadeum__devops__GOOGLE_WORKSPACE_SA_KEY`).
+ *  `/` and `-` are not secret-name characters; package names hold no `_`, so
+ *  two packages never share a prefix. Throws `secret_name:` for a `name` that
+ *  is not a plain secret name, so an app can never name another package's. */
+export function packageSecretName(pkg: string, name: string): string {
+  if (!isValidSecretName(name)) throw new Error(`secret_name: "${name.slice(0, 80)}" is not a secret name — letters, digits and _, not starting with a digit`);
+  return `${pkg.split("/").map((p) => p.replace(/-/g, "_")).join("__")}__${name}`;
+}
+
+/** Is `name` under `pkg`'s secret prefix (`packageSecretName`)? */
+export const inPackageSecrets = (pkg: string, name: string): boolean => name.startsWith(packageSecretName(pkg, "X").slice(0, -1)) && isValidSecretName(name);
 
 /** The part of an actor-secret store (actor-secrets.ts) a fill needs. */
 interface ActorBlanks {
@@ -96,7 +117,25 @@ export function secretBlanks(
   actors?: ActorBlanks,
 ): SecretBlanks {
   let last: Promise<unknown> = Promise.resolve();
+  const checked = (name: string, value: string) => {
+    if (!isValidSecretName(name)) throw new Error(`secret_name: "${name.slice(0, 80)}" is not a secret name — letters, digits and _, not starting with a digit`);
+    if (hiddenFromSteps(name)) throw new Error(`secret_name: ${name} is read by the server alone, never by a step — an admin sets it`);
+    if (!value.trim()) throw new Error(`secret_empty: no value for ${name}`);
+  };
   return {
+    put(name, value) {
+      const run = last.then(async () => {
+        checked(name, value);
+        await store.set(name, value);
+        return { name };
+      });
+      last = run.catch(() => {});
+      return run;
+    },
+    async status(name) {
+      const info = (await store.list()).find((i) => i.name === name);
+      return { name, set: !!info, ...(info ? { updatedAt: info.updatedAt } : {}) };
+    },
     fill(name, value, actor) {
       const run = last.then(async () => {
         if (!isValidSecretName(name)) throw new Error(`secret_name: "${name.slice(0, 80)}" is not a secret name — letters, digits and _, not starting with a digit`);

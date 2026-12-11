@@ -617,6 +617,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       version: named.version,
       ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) ? { firstParty: true as const } : {}),
       ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
+      ...(found.package && !deps.visitor && !isPreviewLabel(named.version) ? { package: found.package } : {}),
     };
     if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
     return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}) };

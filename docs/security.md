@@ -707,6 +707,29 @@ instead of baked into env at deploy time.
   Uninstalling the package leaves the values. Not isolation — a step has
   `shell` — but the door it is given says what it may do.
 
+- **A package's app sets its own secrets** (`secret/add`, `secret/status`,
+  src/steps/lib/secret/_shared.ts, `packageSecretName` in
+  src/secret-store.ts). A page of an app installed from a package
+  (`AppRef.package`, set by the app door from the version's `upstream`, never
+  the request) shown to an ADMIN (`AppRef.admin`) may call `secret/add
+  { name, value }` and `secret/status { name }` (grant them in `grants.steps`;
+  the app need not be `admin: true`). The `name` is a plain name
+  (`GOOGLE_WORKSPACE_SA_KEY`); strut stores it as
+  `<publisher>__<package>__<NAME>` — `/` and `-` are not secret-name
+  characters, so `stadeum/devops` gives
+  `stadeum__devops__GOOGLE_WORKSPACE_SA_KEY` (package names hold no `_`, so two
+  packages never share a prefix). A name that is not plain (`/`, `-`, a
+  digit first) is `secret_name:`; whatever the app gives lands under its own
+  prefix, so it cannot reach `GITHUB_TOKEN` or another package's. There a
+  call REPLACES the value (rotation); a first-party page still only fills a
+  blank. `secret/status` answers `{ name, set, updatedAt }`, never the value,
+  and only for an admin's page. Members, visitors, agents, workflow steps and
+  apps of no package are refused. Workflows of the package read the full name
+  as any secret: `secretsEnv: [stadeum__devops__NAME]` on `exec`/`agent`, or
+  `secrets.get(...)`; the package's own steps (fenced to `requires.secrets`)
+  may read the names under their package's prefix with no declaration
+  (`fencedSecrets`, src/packages/fence.ts), and no other package's.
+
 - **Work nobody launched runs as a person** (stadeum plans/software.md §5,
   item 15; the owner's rule of 2026-11-20: there is no box token, every
   token is a person's). `runsAs` (src/workspace.ts) names that person for

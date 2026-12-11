@@ -688,6 +688,11 @@ export interface WorkspaceAppRef {
    *  package's Workers app, src/apps/workers-app.ts). Set by the app door
    *  alone, like `firstParty`, and carried by every run the page launches. */
   packageAdmin?: true;
+  /** The PACKAGE this app version was installed from (its `upstream`), e.g.
+   *  `stadeum/devops`: what a package's app may name secrets under
+   *  (`secret/add`, src/secret-store.ts `packageSecretName`). Set by the app
+   *  door alone, from the version's record, never from a request. */
+  package?: string;
   /** The VIEWER is an ADMIN of this strut server (plans/member-rights.md):
    *  the page's calls came with its full scope — the deployment key, an
    *  admin's session. Never for a member's session, a person token or a
