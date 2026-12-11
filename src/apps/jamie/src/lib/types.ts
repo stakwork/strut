@@ -159,7 +159,7 @@ export interface ProposalBrief {
 /** `proposal/get`: the whole record. */
 export interface Proposal extends Omit<ProposalBrief, "url" | "decidedAt"> {
   input: unknown;
-  decision?: { action: "accept" | "reject"; by?: string; at: string; reason?: string };
+  decision?: { action: "accept" | "reject"; by?: string; at: string; input?: unknown; reason?: string };
   /** `outcome`: what the apply did, in a line of markdown (the step's `outcome`). */
   result?: { output?: unknown; outcome?: string; error?: string; at: string };
   /** Whose ask made it (`by.actor`): who decides it, unless only an admin accepts it. */

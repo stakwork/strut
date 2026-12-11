@@ -31,7 +31,7 @@ import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, con
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, appliedConceptView, applyConceptEdits, conceptDecisionInput, conceptDraftFromAdd, conceptDraftFromEdit, conceptEditTarget, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { conceptsRead, conversationDeliverables, conversationLive, foldConversationConcepts, groupDeliverables } from "./jamie/src/lib/trace.js";
 
@@ -933,6 +933,85 @@ describe("strut/jamie — the pure parts", () => {
     // Someone else's card in a shared conversation: whose ask it was, by name.
     assert.equal(waitingFor("evanfeenstra-cd06a17ecfb5779b4a71"), "Waiting for evanfeenstra to decide: it was their ask.");
     assert.equal(waitingFor(undefined), "Waiting for the person who asked to decide.");
+  });
+
+  it("Concept proposal Edit & Accept: eligible targets, full-text prefill, decision overrides, and applied view", () => {
+    // Only inline knowledge/add-page and knowledge/edit-page are editable.
+    const addTarget = conceptEditTarget({
+      step: "knowledge/add-page",
+      input: { source_ref_id: "p1", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Release Checklist", description: "Checks", docs: "Line 1", extra: 42 } },
+    });
+    assert.equal(addTarget?.kind, "add");
+    assert.equal(conceptEditTarget({ step: "knowledge/add-page", input: { source_ref_id: "p1", edge_type: "PARENT_OF", target_ref_id: "c1" } }), undefined, "link-only add-page has no target_data");
+    assert.equal(conceptEditTarget({ step: "knowledge/write-pages", input: { checkout: "strut", pages: [] } }), undefined, "git-backed write-pages excluded in v1");
+    assert.equal(conceptEditTarget({ step: "package/install", input: { package: "a/b" } }), undefined);
+
+    // knowledge/add-page prefill + override preserves extra keys in target_data.
+    assert.deepEqual(conceptDraftFromAdd(addTarget!.kind === "add" ? addTarget!.targetData : {}), { name: "Release Checklist", description: "Checks", docs: "Line 1" });
+    assert.deepEqual(conceptDecisionInput(addTarget!, { name: "   ", description: "Checks", docs: "Line 1" }), { error: "Name cannot be empty." });
+    assert.deepEqual(conceptDecisionInput(addTarget!, { name: "Ship Checklist", description: "Updated", docs: "Line 1\nLine 2" }), {
+      input: { target_data: { name: "Ship Checklist", description: "Updated", docs: "Line 1\nLine 2", extra: 42 } },
+    });
+
+    // knowledge/edit-page: applies proposed edits onto current Concept to pre-fill full resulting text.
+    const editTarget = conceptEditTarget({
+      step: "knowledge/edit-page",
+      input: {
+        ref_id: "c-deploy",
+        node_data: { description: "New desc" },
+        edits: [{ property: "docs", old: "Tue-Thu", new: "Mon-Thu" }],
+      },
+    });
+    assert.equal(editTarget?.kind, "edit");
+    const prefill = conceptDraftFromEdit(
+      { name: "Deployment Policy", properties: { description: "Old desc", docs: "Deploy Tue-Thu.\nWatch 15m." } },
+      editTarget!.kind === "edit" ? editTarget! : (() => { throw new Error("unreachable"); })(),
+    );
+    assert.deepEqual(prefill.draft, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu.\nWatch 15m." });
+
+    // Save & accept on edit-page emits a single full-replacement edit when base docs are non-empty.
+    assert.deepEqual(
+      conceptDecisionInput(editTarget!, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu.\nWatch 30m." }, prefill.base),
+      {
+        input: {
+          node_data: { description: "New desc" },
+          edits: [{ property: "docs", old: "Deploy Tue-Thu.\nWatch 15m.", new: "Deploy Mon-Thu.\nWatch 30m." }],
+        },
+      },
+    );
+
+    // When base docs are empty, new text goes in node_data.docs with empty edits.
+    assert.deepEqual(
+      conceptDecisionInput(editTarget!, { name: "Deployment Policy", description: "Old desc", docs: "First docs" }, { name: "Deployment Policy", description: "Old desc", docs: "" }),
+      { input: { node_data: { docs: "First docs" }, edits: [] } },
+    );
+
+    // Reverting every field back to current Concept reports no changes.
+    assert.deepEqual(
+      conceptDecisionInput(editTarget!, { name: "Deployment Policy", description: "Old desc", docs: "Deploy Tue-Thu.\nWatch 15m." }, prefill.base),
+      { error: "No changes to save — edit at least one field or cancel." },
+    );
+
+    // Stale edit mismatch throws clearly.
+    assert.throws(() => applyConceptEdits({ docs: "Changed elsewhere" }, [{ old: "Tue-Thu", new: "Mon-Thu" }]), /no longer matches/);
+
+    // Applied view reflects decision.input so the settled card shows what was actually saved.
+    const appliedAdd = appliedConceptView({
+      step: "knowledge/add-page",
+      status: "applied",
+      card: { fields: [{ label: "Under", value: "Job" }] },
+      decision: { input: { target_data: { name: "Ship Checklist", description: "Updated", docs: "Body" } } },
+    });
+    assert.deepEqual(appliedAdd, {
+      edited: true,
+      title: "Add Concept: Ship Checklist",
+      fields: [
+        { label: "Under", value: "Job" },
+        { label: "Description", value: "Updated" },
+        { label: "Text", value: "Body" },
+      ],
+    });
+    assert.deepEqual(appliedConceptView({ step: "knowledge/add-page", status: "applied" }), { edited: false });
   });
 
   it("an attached file: an image a thumbnail, text to read, the rest a chip; nothing without a path", () => {
