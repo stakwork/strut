@@ -90,7 +90,7 @@ export function SpotCheck({ workflow, runId, subject, onOpenStep, onOpenNode, on
       {q.isPending ? (
         <Skeleton className="h-40 w-full" />
       ) : q.isError ? (
-        <p className="text-sm text-destructive">{errorText(q.error)}</p>
+        <p className="text-sm text-warning">{errorText(q.error)}</p>
       ) : p ? (
         <>
           {(p.formula || p.refs.length > 0 || p.figures.length > 0) && (

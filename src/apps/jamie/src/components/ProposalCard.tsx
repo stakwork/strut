@@ -44,7 +44,7 @@ export const stepLabel = (step: string) => {
   return ns ? `${ns[0]!.toUpperCase()}${ns.slice(1)} · ${words}` : words;
 };
 
-/** A card's fields, label beside value; a danger's label in red. */
+/** A card's fields, label beside value; a danger's label in amber. */
 function Fields({ fields }: { fields: CardField[] }) {
   return (
     <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs">
@@ -207,7 +207,7 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
           ) : null}
           {!showEdit && (p?.rationale ?? brief.rationale) && <p className="text-xs italic text-muted-foreground">{p?.rationale ?? brief.rationale}</p>}
           {!showEdit && p?.decision?.reason && status === "rejected" && <p className="text-xs text-muted-foreground">Reason: {p.decision.reason}</p>}
-          {!showEdit && p?.result?.error && <p className="text-xs text-rose-700 dark:text-rose-300">{p.result.error}</p>}
+          {!showEdit && p?.result?.error && <p className="text-xs text-amber-700 dark:text-amber-300">{p.result.error}</p>}
           {!showEdit && status === "applied" && p?.result?.outcome && <Markdown text={p.result.outcome} className="text-xs" />}
           {!showEdit && note && <Notice tone="error">{note}</Notice>}
           {!showEdit && others && !readOnly && status === "pending" && (

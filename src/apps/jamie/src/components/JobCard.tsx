@@ -164,7 +164,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
             aria-label={isStopping ? "Stopping job…" : "Stop job"}
             title={isStopping ? "Stopping…" : "Stop job"}
             data-testid="job-stop"
-            className="mr-2 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 dark:hover:text-rose-300"
+            className="mr-2 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 dark:hover:text-amber-300"
           >
             {isStopping ? <Loader2 className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
             <span>{isStopping ? "Stopping…" : "Stop"}</span>

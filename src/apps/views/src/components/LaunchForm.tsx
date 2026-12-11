@@ -140,7 +140,7 @@ export function LaunchForm({ workflow, fields: given, initial, dedupe, label = "
     <form onSubmit={submit} className={cn("flex flex-col gap-3 text-sm", className)} data-testid="launch-form">
       <fieldset disabled={locked} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
       {info.data?.description && !given && <p className="text-muted-foreground">{info.data.description}</p>}
-      {info.isError && !given && <p className="text-destructive">{errorText(info.error)}</p>}
+      {info.isError && !given && <p className="text-warning">{errorText(info.error)}</p>}
       {fields ? (
         Object.entries(fields).map(([k, f]) => {
           const id = `launch-${workflow}-${k}`;
@@ -156,7 +156,7 @@ export function LaunchForm({ workflow, fields: given, initial, dedupe, label = "
                 <>
                   <Label htmlFor={id}>
                     {k}
-                    {required && <span className="text-destructive">*</span>}
+                    {required && <span className="text-warning">*</span>}
                   </Label>
                   {f.type === "json" ? (
                     <Textarea id={id} className="font-mono text-xs" rows={4} value={String(values[k] ?? "")} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} />
@@ -175,7 +175,7 @@ export function LaunchForm({ workflow, fields: given, initial, dedupe, label = "
           <Textarea id={`launch-${workflow}-raw`} className="font-mono text-xs" rows={4} value={raw} onChange={(e) => setRaw(e.target.value)} />
         </div>
       )}
-      {(problem || error) && <p className="text-destructive">{problem ?? errorText(error)}</p>}
+      {(problem || error) && <p className="text-warning">{problem ?? errorText(error)}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={pending}>
           {pending ? <Loader2 className="animate-spin" /> : <Play />}

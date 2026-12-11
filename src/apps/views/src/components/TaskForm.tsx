@@ -172,7 +172,7 @@ export function TaskForm({ task, onSubmit, onSkip, readOnly = false, value, labe
           <Field key={f.name} field={f} long={long(schema, f.name)} scale={scaleOf(schema, f.name)} value={content[f.name]} set={(v) => set(f.name, v)} />
         ))}
         {(error || (waitingFor && !readOnly)) && (
-          <p className={cn("rounded-xl px-3 py-2", error ? "border border-destructive/30 bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground")} role={error ? "alert" : undefined}>
+          <p className={cn("rounded-xl px-3 py-2", error ? "border border-warning/30 bg-warning/10 text-warning" : "bg-muted text-muted-foreground")} role={error ? "alert" : undefined}>
             {error ?? waitingFor}
           </p>
         )}
@@ -189,7 +189,7 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
     <div className="grid gap-1">
       <Label htmlFor={id} id={`${id}-label`} className="text-sm font-semibold">
         {f.label ?? f.name}
-        {f.required && <span className="text-destructive">*</span>}
+        {f.required && <span className="text-warning">*</span>}
       </Label>
       {f.description && <p className="text-[13px] leading-snug text-muted-foreground">{f.description}</p>}
     </div>

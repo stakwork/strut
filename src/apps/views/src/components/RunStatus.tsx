@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 const LOOK: Record<string, { icon: typeof CheckCircle2; className: string; spin?: true }> = {
   success: { icon: CheckCircle2, className: "border-success/40 text-success" },
-  error: { icon: XCircle, className: "border-destructive/40 text-destructive" },
+  error: { icon: XCircle, className: "border-warning/40 text-warning" },
   cancelled: { icon: Ban, className: "text-muted-foreground" },
   paused: { icon: PauseCircle, className: "border-warning/40 text-warning" },
   running: { icon: Loader2, className: "border-primary/40 text-brand", spin: true },
