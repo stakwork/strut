@@ -11,7 +11,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, Loader2, LoaderCircle, Monitor, Square } from "lucide-react";
-import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
+import { useHost, useJobUpdates, useRun, useRunFile, useStrutClient, type RunFile } from "@strut/kit";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
@@ -299,6 +299,19 @@ function Checklist({ items }: { items: LiveItem[] }) {
   );
 }
 
+const liveDataUrls = new WeakMap<RunFile, string>();
+
+/** A run file as a `data:` URL, made once per file object and never revoked. */
+function runFileDataUrl(f: RunFile | null | undefined): string | null {
+  if (!f || f.truncated) return null;
+  let url = liveDataUrls.get(f);
+  if (url === undefined) {
+    url = f.base64 !== undefined ? `data:${f.mediaType};base64,${f.base64}` : `data:${f.mediaType};charset=utf-8,${encodeURIComponent(f.text ?? "")}`;
+    liveDataUrls.set(f, url);
+  }
+  return url;
+}
+
 /** The newest picture the job took, small: a shot, or a recording's newest
  *  frame. Read through the turn's run: a job run's files are the job's
  *  directory. A click opens it beside the chat. */
@@ -315,27 +328,60 @@ function LiveShot({ shot, job, workflow, runId }: { shot: LiveUpdate; job: strin
     if (first?.manifest) void refetch();
   }, [shot.at, first?.manifest]);
   const where = first?.manifest ? livePicture(shot, job, manifest.data?.text) : first;
-  const image = useRunFileUrl(workflow, runId, where?.picture);
-  // The picture in sight stays until the next one is read, so a new frame
-  // (or a new recording) replaces it in place and the card never jumps. Its
-  // blob: URL is let go of by then, but an <img> keeps what it drew while its
-  // src stays; the frame's words and the click go with the picture shown.
-  const shown = useRef<{ url: string; open: string; frame?: NonNullable<typeof where>["frame"] } | null>(null);
-  if (!where) shown.current = null;
-  else if (image.url) shown.current = { url: image.url, open: where.open, ...(where.frame ? { frame: where.frame } : {}) };
-  if (!shown.current) return null;
-  const { url, open, frame } = shown.current;
+  const image = useRunFile(workflow, runId, where?.picture);
+  const nextUrl = runFileDataUrl(image.data);
+  // Keep the current data: URL painted until the next frame is fetched AND
+  // decoded, so swapping screenshots never flashes blank or hits a revoked
+  // blob: URL. The frame's words and click target swap together with it.
+  const [shown, setShown] = useState<{ url: string; open: string; frame?: NonNullable<typeof where>["frame"] } | null>(null);
+  const open = where?.open;
+  const frame = where?.frame;
+  const frameRef = useRef(frame);
+  frameRef.current = frame;
+  const frameCaption = frame?.caption;
+  const frameFailed = frame?.failed;
+  useEffect(() => {
+    if (!open) {
+      setShown(null);
+      return;
+    }
+    if (!nextUrl) return;
+    let cancelled = false;
+    const latestFrame = frameRef.current;
+    const commit = () => {
+      if (!cancelled) setShown({ url: nextUrl, open, ...(latestFrame ? { frame: latestFrame } : {}) });
+    };
+    if (typeof Image === "undefined") {
+      commit();
+      return;
+    }
+    const probe = new Image();
+    probe.src = nextUrl;
+    if (typeof probe.decode === "function") {
+      void probe.decode().then(commit, commit);
+    } else {
+      probe.onload = commit;
+      probe.onerror = commit;
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [nextUrl, open, frameCaption, frameFailed]);
+  if (!shown) return null;
   return (
     <button
       type="button"
-      onClick={() => void host.openLink(artifactLink(open))}
+      onClick={() => void host.openLink(artifactLink(shown.open))}
       title="Open beside the chat"
-      className="block cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="block w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       data-testid="job-live-shot"
     >
-      <img src={url} alt={frame?.caption ?? "The newest screenshot"} className="max-h-32 max-w-full rounded-md border bg-muted/40 object-contain" />
+      {/* Fixed stage dimensions so swapping frames or aspect ratios never resizes the card. */}
+      <div className="flex h-32 w-56 max-w-full items-center justify-center overflow-hidden rounded-md border bg-muted/40">
+        <img src={shown.url} alt={shown.frame?.caption ?? "The newest screenshot"} className="max-h-full max-w-full object-contain" />
+      </div>
       {/* Two lines kept for it, so a step of one line after one of two moves nothing under the card. */}
-      {frame && <WalkthroughStep frame={frame} className="mt-0.5 line-clamp-2 min-h-10 text-left text-xs text-muted-foreground" />}
+      {shown.frame && <WalkthroughStep frame={shown.frame} className="mt-0.5 line-clamp-2 min-h-10 text-left text-xs text-muted-foreground" />}
     </button>
   );
 }
