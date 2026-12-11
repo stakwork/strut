@@ -81,6 +81,10 @@ export interface StepDef<
    *  leaves the description's first sentence as the title — except the
    *  package fence's refusal, which fails the call (src/packages/fence.ts). */
   describe?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>) => Promise<ProposalDescription | undefined>;
+  /** For a gated step whose card declares `editable` fields: map the person's
+   *  edited field values (`decision.edits`, keyed by `EditableField.key`) back
+   *  onto the step's input before validation and apply. */
+  applyEdits?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>, edits: Record<string, string>) => Promise<unknown> | unknown;
   /** For a gated step: one line saying what its apply DID, read from its
    *  output (markdown, a link allowed): kept on the applied proposal as
    *  `result.outcome`, shown on the card and in the agent's
@@ -137,6 +141,9 @@ export interface ProposalDescription {
   actions?: { accept: string; reject: string };
   /** False when `fields` leave part of what will run out. */
   full?: boolean;
+  /** Inline-editable fields shown when a person clicks Edit on the card.
+   *  Values are un-clamped and mapped back to input by `StepDef.applyEdits`. */
+  editable?: EditableField[];
   /** The input to KEEP on the record in place of the one asked: the same
    *  input with a default the step read now filled in (`app/make-public`
    *  names the app's version live when asked), so the yes applies what the
@@ -152,6 +159,14 @@ export interface ProposalDescription {
 }
 
 /** One line of a proposal's card (`ProposalCard.fields`). */
+export interface EditableField {
+  key: string;
+  label: string;
+  value: string;
+  kind?: "text" | "multiline";
+  required?: boolean;
+}
+
 export interface CardField {
   label: string;
   value: string;
@@ -1330,6 +1345,8 @@ export interface AnyStepDef {
   after?: { step: string; when: (cfg: any, input: unknown) => boolean };
   /** The person's card's title and summary (see `StepDef.describe`). */
   describe?: (cfg: any, ctx: StepContext<any>) => Promise<ProposalDescription | undefined>;
+  /** Map inline card edits back onto the step's input (see `StepDef.applyEdits`). */
+  applyEdits?: (cfg: any, ctx: StepContext<any>, edits: Record<string, string>) => Promise<unknown> | unknown;
   /** What an applied proposal of it did, in a line (see `StepDef.outcome`). */
   outcome?: (output: any) => string | undefined;
   /** Its own answer to a gated call (see `StepDef.answerGated`). */

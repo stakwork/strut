@@ -8609,7 +8609,7 @@ export async function createStrut<TServices = unknown>(
 
   app.post("/proposals/:id/decide", async (c) => {
     const id = c.req.param("id");
-    let body: { action?: unknown; input?: unknown; reason?: unknown };
+    let body: { action?: unknown; input?: unknown; edits?: unknown; reason?: unknown };
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
@@ -8618,6 +8618,9 @@ export async function createStrut<TServices = unknown>(
     if (body.action !== "accept" && body.action !== "reject") return c.json({ error: "action must be 'accept' or 'reject'" }, 400);
     if (body.input !== undefined && (typeof body.input !== "object" || body.input === null || Array.isArray(body.input))) {
       return c.json({ error: "input must be an object: the edits merged onto the proposal's input" }, 400);
+    }
+    if (body.edits !== undefined && (typeof body.edits !== "object" || body.edits === null || Array.isArray(body.edits) || Object.values(body.edits).some((v) => typeof v !== "string"))) {
+      return c.json({ error: "edits must be a string map: inline card field values" }, 400);
     }
     if (body.reason !== undefined && typeof body.reason !== "string") return c.json({ error: "reason must be a string" }, 400);
     // A host decides as the person it names, and only a proposal made in one
@@ -8634,6 +8637,7 @@ export async function createStrut<TServices = unknown>(
     const outcome = await decide(id, {
       action: body.action,
       ...(body.input ? { input: body.input as Record<string, unknown> } : {}),
+      ...(body.edits ? { edits: body.edits as Record<string, string> } : {}),
       ...(body.reason ? { reason: body.reason } : {}),
       ...(actor ? { by: actor } : {}),
       scope: await scopeOf(c),

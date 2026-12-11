@@ -27,7 +27,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -697,6 +697,35 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(answeredSince(runs, "1793900000000"), false);
     assert.equal(answeredSince([...runs, { runId: "1793900009000" }], "1793900000000"), true);
     assert.equal(answeredSince(undefined, "1793900000000"), false);
+    // A Requirements card is answered once the job has taken a turn after the run that delivered it,
+    // reading the artifact's own runId from job/get even when the caller holds a newer job run.
+    const prdUrl = "/jobs/j1/files/prd.json";
+    const jobRuns = [
+      { workflow: "job", runId: "1793900009000", status: "success" },
+      { workflow: "job", runId: "1793900005000", status: "success", parentRunId: "1793900000000" },
+      { workflow: "job", runId: "1793900000000", status: "success" },
+    ];
+    assert.equal(
+      artifactAnswered({ runs: jobRuns.slice(1), artifacts: [{ id: "prd", kind: "prd", title: "Cakes", url: prdUrl, runId: "1793900000000" }] }, prdUrl, "1793900000000"),
+      false,
+      "no turn after the delivering run",
+    );
+    assert.equal(
+      artifactAnswered({ runs: jobRuns, artifacts: [{ id: "prd", kind: "prd", title: "Cakes", url: prdUrl, runId: "1793900000000" }] }, `${prdUrl}?t=1`, "1793900009000"),
+      true,
+      "later top-level turn answered it, even when fallbackRunId is newer",
+    );
+    assert.equal(
+      artifactAnswered({ runs: jobRuns, artifacts: [{ id: "prd", kind: "prd", title: "Cakes", url: prdUrl, runId: "1793900009000" }] }, prdUrl, "1793900009000"),
+      false,
+      "a newer version delivered by the newest turn is open again",
+    );
+    assert.equal(
+      artifactAnswered({ runs: jobRuns, artifacts: [] }, prdUrl, "1793900000000"),
+      true,
+      "falls back to the turn's runId when job/get omits the artifact",
+    );
+    assert.equal(artifactAnswered(undefined, prdUrl, "1793900000000"), false);
   });
 
   it("a job's card: a row for each hold with an address, opened beside the chat by the job and kind — never the address", () => {
