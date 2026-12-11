@@ -13734,7 +13734,7 @@ export async function createStrut<TServices = unknown>(
     await served?.close();
     if (bootTimer) clearTimeout(bootTimer);
     bootTimer = undefined;
-    disk.stop();
+    await disk.stop();
     if (ledgerSweepTimer) clearInterval(ledgerSweepTimer);
     ledgerSweepTimer = undefined;
     if (nodeFilesSweepTimer) clearInterval(nodeFilesSweepTimer);

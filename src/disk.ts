@@ -383,10 +383,11 @@ export function createDisk(deps: DiskDeps) {
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  let ticking: Promise<void> | undefined;
   /** Every `checkEveryMin`, from boot. */
   const start = () => {
     stopped = false;
-    const tick = async () => {
+    const once = async () => {
       try {
         await check();
       } catch (err) {
@@ -396,13 +397,16 @@ export function createDisk(deps: DiskDeps) {
       timer = setTimeout(tick, (await settings().catch(() => DEFAULT_SETTINGS)).checkEveryMin * 60_000);
       timer.unref?.();
     };
+    const tick = () => void (ticking = once());
     timer = setTimeout(tick, 5_000);
     timer.unref?.();
   };
-  const stop = () => {
+  /** Stops the timer and waits for a check in flight, which writes into dataDir. */
+  const stop = async () => {
     stopped = true;
     if (timer) clearTimeout(timer);
     timer = undefined;
+    await ticking;
   };
 
   const audit = async (limit = 50): Promise<SweepResult[]> => {
