@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Info, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
-  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, withdrawState,
-  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
+  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, useWorkerSteps, withdrawState,
+  type FormSchema, type Formats, type LocalText, type PracticeFeedback, type SubmitTaskResult, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -421,6 +421,15 @@ export interface WorkerPageProps {
    *  Default true. When false, the header only appears when navigating back
    *  from a task or showing onboarding progress. */
   header?: boolean;
+  /** More of the dashboard, under the wallet and the task in hand: what
+   *  this app adds (work sent back to fix, a list to pick from). `start`
+   *  opens a kind of work as tapping its row does, or one task of it (a
+   *  task picked from a list, or work of theirs to go on with). */
+  home?: (start: (type: string, task?: string) => void) => ReactNode;
+  /** A task this app draws itself, or undefined for `WorkerTask` to draw
+   *  it: answered with `submit` and passed on with `skip`, so what comes
+   *  after (what it earned, Next task) is this page's. */
+  view?: (task: Task, act: { submit: UseTask["submit"]; skip: UseTask["skip"] }) => ReactNode | undefined;
   className?: string;
 }
 
@@ -478,7 +487,7 @@ interface OnboardingState {
  * admin — the page shown in their assistant's chat — is signed in already,
  * and works and earns as themselves.
  */
-export function WorkerPage({ type, title: named, subtitle: line, icon, intro, everyApp = false, header = true, className }: WorkerPageProps) {
+export function WorkerPage({ type, title: named, subtitle: line, icon, intro, everyApp = false, header = true, home: added, view, className }: WorkerPageProps) {
   const locale = useLocale();
   const w = useWorkerWords();
   const visitor = useVisitor();
@@ -517,6 +526,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const [working, setWorking] = useState<string | null | undefined>(undefined);
   /** Explicitly requesting practice tests via `task/next({ practice: true })`. */
   const [practiceMode, setPracticeMode] = useState(false);
+  /** The one task they opened (`home`'s `start(type, task)`): that one alone, then their work again. */
+  const [picked, setPicked] = useState<string>();
   /** First-open intro screen for a type before leasing its first task. */
   const [introType, setIntroType] = useState<string | null>(null);
   /** A first-time worker's starter run (level 0, no task done yet). */
@@ -539,6 +550,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const work = useTask(working ?? type, {
     enabled: signedIn && working !== undefined && !paused && !introType,
     practice: practiceMode,
+    ...(picked ? { task: picked } : {}),
   });
   /** The task in hand shown once its photo is there (`WorkerTask`'s
    *  `onReady`), or after `PHOTO_WAIT_MS`: until then it loads hidden,
@@ -560,8 +572,9 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const markIntroSeen = (kind: string) => {
     setSeenIntros((prev) => (prev[kind] ? prev : { ...prev, [kind]: true }));
   };
-  /** Work on a kind: here when this app draws it, else in the app that does. */
-  const start = (kind: string | null, opts?: { practice?: boolean }) => {
+  /** Work on a kind: here when this app draws it, else in the app that does.
+   *  `task`: that one task of it alone. */
+  const start = (kind: string | null, opts?: { practice?: boolean; task?: string }) => {
     const app = kind === null ? undefined : drawnElsewhere(kind);
     if (app) {
       void host.openLink(appLink(app, { type: kind }));
@@ -570,6 +583,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     const found = kind ? me.data?.types.find((t) => t.name === kind) : undefined;
     if (found?.locked) return;
     setPracticeMode(!!opts?.practice);
+    setPicked(opts?.task);
     if (found?.intro && !seenIntros[found.name] && !me.data?.holding) {
       setIntroType(found.name);
       setWorking(found.name);
@@ -619,7 +633,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const submit: UseTask["submit"] = async (answer, files) => {
     const held = work.task;
     setPaused(true);
-    let result: { ok: true; practice?: PracticeFeedback };
+    let result: SubmitTaskResult;
     try {
       result = await work.submit(answer, files);
     } catch (err) {
@@ -636,7 +650,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     setSent({
       ...(held ? { lease: held.lease } : {}),
       ...(answeredType ? { type: answeredType } : {}),
-      msat: held?.payMsat ?? 0,
+      // What this answer earns, as the step says (pay for each file: the files sent); else the task's pay.
+      msat: typeof result.payMsat === "number" ? result.payMsat : (held?.payMsat ?? 0),
       ...(held?.payOn === "ok" ? { onOk: true } : {}),
       answer: (answer ?? {}) as Record<string, unknown>,
       schema: held?.answer,
@@ -651,6 +666,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     return result;
   };
   const next = () => {
+    setPicked(undefined);
     setSent(null);
     setPaused(false);
   };
@@ -669,6 +685,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     setOnboarding(null);
     setIntroType(null);
     setPracticeMode(false);
+    setPicked(undefined);
     setSent(null);
     setPaused(false);
     setWorking(undefined);
@@ -682,6 +699,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const activeType = activeTypeName ? me.data?.types.find((t) => t.name === activeTypeName) : undefined;
 
   let body: ReactNode;
+  /** A task this app draws itself (`view`). */
+  let own: ReactNode | undefined;
   if (!signedIn && ((known && me.isLoading) || signingIn)) {
     body = <Screen icon={<Loader2 className="size-10 animate-spin" />} heading={w.oneMoment} />;
   } else if (!signedIn) {
@@ -718,7 +737,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   } else if (handingOff && working === undefined && !me.isError) {
     body = <Screen icon={<Loader2 className="size-10 animate-spin" />} heading={w.oneMoment} />;
   } else if (working === undefined) {
-    body = <WorkHome only={type} all={everyApp} onStart={start} seenIntros={seenIntros} {...(opened ? { first: opened } : {})} />;
+    body = <WorkHome only={type} all={everyApp} onStart={start} seenIntros={seenIntros} {...(opened ? { first: opened } : {})} {...(added ? { more: added((t, task) => start(t, task ? { task } : undefined)) } : {})} />;
   } else if (introType) {
     const introTarget = me.data?.types.find((t) => t.name === introType);
     const introText = localText(introTarget?.intro, locale);
@@ -764,6 +783,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     } else {
       body = <SentScreen sent={sent} next={more} onNext={next} onHome={home} />;
     }
+  } else if (work.task && view && (own = view(work.task, { submit, skip: work.skip }))) {
+    body = <div className="flex flex-1 flex-col">{own}</div>;
   } else if (work.task) {
     const bannerText = work.task.practice ? practiceBannerText(activeType, w) : qualifyingBannerText(activeType, w);
     const shown = work.task.lease;
@@ -888,12 +909,15 @@ export function WorkHome({
   all = false,
   first,
   seenIntros,
+  more,
   onStart,
 }: {
   only?: string;
   all?: boolean;
   first?: string;
   seenIntros?: Record<string, boolean>;
+  /** More of the dashboard, under the wallet and the task in hand: what the app adds (`WorkerPage`'s `home`). */
+  more?: ReactNode;
   onStart: (type: string | null) => void;
 }) {
   const w = useWorkerWords();
@@ -955,6 +979,7 @@ export function WorkHome({
           }}
         />
       )}
+      {more}
 
       {(ready.length > 0 || later.length === 0) && (
         <section className="flex flex-col gap-2.5">
@@ -1184,7 +1209,7 @@ const ALREADY_GONE = new Set(["no_lease", "lease_closed", "lease_expired", "task
 function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<WorkerInfo["holding"]>; title?: LocalText | undefined; onContinue: () => void; onGone: () => void }) {
   const w = useWorkerWords();
   const locale = useLocale();
-  const skip = useStep("task/skip");
+  const skip = useStep(useWorkerSteps().skip);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const letGo = async () => {

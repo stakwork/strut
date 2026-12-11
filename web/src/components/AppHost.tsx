@@ -9,7 +9,7 @@ import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
-import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, type PlacementController } from "../account-widget";
+import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, workerPackageOf, type PlacementController } from "../account-widget";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import { LiveVideoLayer } from "./LiveVideoLayer";
@@ -263,8 +263,10 @@ export function AppHost(props: {
         conn = await connectAppHost({
           frame,
           // The identity whether or not a widget is drawn: the host's own
-          // `task/me` behind its withdraw sheet calls as the app's viewer.
+          // `task/me` (or the page's package's `me`) behind its withdraw sheet calls as the app's viewer.
           ...(visitor ? { identity: appIdentityOf(html) } : {}),
+          // Whose worker steps the widget and the withdraw sheet call: the page's package's, when it names one.
+          ...(workerPackageOf(html) ? { worker: workerPackageOf(html)! } : {}),
           ...(placement ? { account: placement } : {}),
           theme: props.theme ?? "dark",
           brand: resolvedBrand,

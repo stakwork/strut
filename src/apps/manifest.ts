@@ -329,6 +329,12 @@ export const manifestSchema = z
     wallet: walletRequestSchema.optional(),
     /** Where the visitor's account widget sits by default. */
     account: accountSchema.optional(),
+    /** The package whose worker steps answer this page (its strut.yaml's
+     *  `provides.worker`): strut's worker screen (strut/views' WorkerPage,
+     *  the kit's worker hooks), the account widget and its withdraw sheet
+     *  call `<package>/<job>` where they call `task/<job>`, and the app
+     *  grants those. Written into the document (`<meta name="strut-worker">`). */
+    worker: z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "worker: names a package, publisher/name").optional(),
     /** Browser features the frame grants beyond every app's (`DECLARED_PERMISSIONS`). */
     permissions: permissionsSchema.optional(),
     csp: z

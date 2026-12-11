@@ -1,3 +1,5 @@
+import { WORKER_META } from "./folds/worker-steps.js";
+
 /** The client every hook calls (plans/apps.md §3.2): ONE call, the §5 tool —
  *  `step_run { type, config?, input? }` under the app's grants. In an app the
  *  client is the MCP Apps bridge (`createBridgeClient`); in a host's own page
@@ -31,6 +33,15 @@ export const SERVER_NAME_META = "strut-name";
 /** The server's name, when it has one. */
 export function serverName(doc: Document | undefined = typeof document !== "undefined" ? document : undefined): string | undefined {
   const name = doc?.querySelector(`meta[name="${SERVER_NAME_META}"]`)?.getAttribute("content")?.trim();
+  return name || undefined;
+}
+
+/** The package whose worker steps answer this page (`worker:` in its
+ *  app.yaml, `<meta name="strut-worker">`), when it names one: the kit's
+ *  worker hooks call `<package>/<job>` (folds' `workerSteps`), else strut's
+ *  own `task/<job>`. */
+export function workerPackage(doc: Document | undefined = typeof document !== "undefined" ? document : undefined): string | undefined {
+  const name = doc?.querySelector(`meta[name="${WORKER_META}"]`)?.getAttribute("content")?.trim();
   return name || undefined;
 }
 

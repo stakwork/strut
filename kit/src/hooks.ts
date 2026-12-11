@@ -6,7 +6,8 @@ import {
   useMutation, useQueries, useQuery, useQueryClient,
   type QueryKey, type UseQueryResult,
 } from "@tanstack/react-query";
-import { StrutError, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
+import { StrutError, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, workerPackage, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
+import { workerSteps, type WorkerSteps } from "./folds/worker-steps.js";
 import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
 import { appLink, pageOf, shareLink, type AppLinkInput } from "./links.js";
 import { useStrutClient, useStrutHost } from "./provider.js";
@@ -851,20 +852,22 @@ export function useGraphChanges(types: readonly string[] | undefined, opts: UseG
 // `task/file` and `task/me` in app.yaml's `grants.steps` (`task/history` for
 // a list of what they did, `task/withdraw` to take their earnings out,
 // `task/list` for a list of tasks they pick from, `task/save` for a KEPT type's
-// task, saved to as they go: `useKept`).
+// task, saved to as they go: `useKept`). A page whose app.yaml names a
+// package (`worker: acme/work`) calls that package's worker steps instead,
+// `acme/work/next` and so on (`useWorkerSteps`), and grants those.
 
-/** The worker's steps. */
-export const TASK_STEPS = {
-  next: "task/next",
-  submit: "task/submit",
-  skip: "task/skip",
-  file: "task/file",
-  me: "task/me",
-  history: "task/history",
-  withdraw: "task/withdraw",
-  list: "task/list",
-  save: "task/save",
-} as const;
+/** Strut's own worker steps (`task/*`). */
+export const TASK_STEPS: WorkerSteps = workerSteps();
+
+/** The worker steps this page calls: those of the package its app.yaml
+ *  names (`worker:`), else strut's own `task/*` (`TASK_STEPS`). Every worker
+ *  hook calls through these. */
+export function useWorkerSteps(): WorkerSteps {
+  return useMemo(() => workerSteps(workerPackage()), []);
+}
+
+/** The same, outside a component. */
+const steps = (): WorkerSteps => workerSteps(workerPackage());
 
 /** The token a worker's invite link opened the app with (its tool input's
  *  `invite`, plans/human-steps.md §5.8): `useTask` and `useWorker` send it,
@@ -993,6 +996,9 @@ export interface PracticeFeedback {
 export interface SubmitTaskResult {
   ok: true;
   practice?: PracticeFeedback;
+  /** What this answer earns, msat, when the step says: with pay for each
+   *  file, the task's pay times the files sent. Absent: the task's `payMsat`. */
+  payMsat?: number;
 }
 
 /** Feedback attached to a `task/history` item: graded practice tests carry
@@ -1338,7 +1344,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
         if (stopped) return;
         try {
           const got = await client.run<WorkerTask | { none: true }>(
-            TASK_STEPS.next,
+            steps().next,
             compact({ type, task: pick, wait: held ? TASK_WAIT_S : undefined, invite, practice: practice || undefined }),
           );
           if (stopped) return;
@@ -1414,13 +1420,13 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   const submit = useCallback(
     async (answer: unknown, files?: readonly File[]): Promise<SubmitTaskResult> => {
       const attachments = files?.length ? await Promise.all(files.map(fileData)) : undefined;
-      const result = await send<SubmitTaskResult | undefined>(TASK_STEPS.submit, compact({ answer, attachments }));
+      const result = await send<SubmitTaskResult | undefined>(steps().submit, compact({ answer, attachments }));
       return result && typeof result === "object" && "ok" in result ? result : { ok: true };
     },
     [send],
   );
   const skip = useCallback(async (reason?: string) => {
-    await send(TASK_STEPS.skip, compact({ reason }));
+    await send(steps().skip, compact({ reason }));
   }, [send]);
   return { task, submit, skip, status, empty, error };
 }
@@ -1435,7 +1441,7 @@ export function useWorker(opts: { enabled?: boolean; all?: boolean } = {}): UseQ
   const invite = useInvite();
   return useQuery({
     queryKey: [...WORKER_QUERY_KEY, ...(opts.all ? ["all"] : []), invite ?? ""],
-    queryFn: () => client.run<WorkerInfo>(TASK_STEPS.me, compact({ invite, all: opts.all || undefined })),
+    queryFn: () => client.run<WorkerInfo>(steps().me, compact({ invite, all: opts.all || undefined })),
     enabled: opts.enabled ?? true,
   });
 }
@@ -1455,7 +1461,7 @@ export function useOpenTasks(
   const client = useStrutClient();
   return useQuery({
     queryKey: [...OPEN_QUERY_KEY, type ?? ""],
-    queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(TASK_STEPS.list, compact({ type })),
+    queryFn: () => client.run<{ tasks: OpenTask[]; more?: true }>(steps().list, compact({ type })),
     enabled: opts.enabled ?? true,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
@@ -1479,7 +1485,7 @@ export function useTaskHistory(
   return useQuery({
     // Under the history's key, so an answer's refresh reaches every read of it.
     queryKey: Object.keys(input).length ? [...HISTORY_QUERY_KEY, input] : HISTORY_QUERY_KEY,
-    queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(TASK_STEPS.history, input),
+    queryFn: () => client.run<{ items: WorkerHistoryItem[]; groups?: WorkerTaskGroup[] }>(steps().history, input),
     enabled: opts.enabled ?? true,
     ...(opts.refetchInterval ? { refetchInterval: opts.refetchInterval } : {}),
   });
@@ -1554,7 +1560,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   const changed = useCallback(() => void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY }), [qc]);
   const start = useCallback(
     async (o: { from?: string } = {}): Promise<WorkerTask> => {
-      const got = await client.run<WorkerTask | { none: true }>(TASK_STEPS.next, compact({ type, from: o.from, invite }));
+      const got = await client.run<WorkerTask | { none: true }>(steps().next, compact({ type, from: o.from, invite }));
       if ("none" in got) throw new Error(`type_disabled: no task of ${type} can be started now`);
       if (got.saved) qc.setQueryData<KeptSaved>([...KEPT_QUERY_KEY, got.lease], got.saved);
       changed();
@@ -1568,7 +1574,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
         ? await Promise.all(change.add.map(async (x) => ("file" in x ? { ...(await fileData(x.file)), ...(x.at === undefined ? {} : { at: x.at }) } : fileData(x))))
         : undefined;
       const r = await client.run<{ ok: true } & KeptSaved>(
-        TASK_STEPS.save,
+        steps().save,
         compact({ lease, answer: change.answer, add, remove: change.remove?.length ? [...change.remove] : undefined, done: change.done?.length ? [...change.done] : undefined }),
       );
       const saved: KeptSaved = { ...(r.answer !== undefined ? { answer: r.answer } : {}), files: r.files };
@@ -1593,7 +1599,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   );
   const submit = useCallback(
     async (lease: string, answer?: unknown): Promise<void> => {
-      await client.run(TASK_STEPS.submit, compact({ lease, answer }));
+      await client.run(steps().submit, compact({ lease, answer }));
       changed();
       void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
     },
@@ -1601,7 +1607,7 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   );
   const discard = useCallback(
     async (lease: string): Promise<void> => {
-      await client.run(TASK_STEPS.skip, { lease });
+      await client.run(steps().skip, { lease });
       qc.removeQueries({ queryKey: [...KEPT_QUERY_KEY, lease] });
       changed();
     },
@@ -1620,7 +1626,7 @@ export function useKeptTask(lease: string | null | undefined, opts: { enabled?: 
   return useQuery({
     queryKey: [...KEPT_QUERY_KEY, lease ?? ""],
     queryFn: async (): Promise<KeptSaved> => {
-      const r = await client.run<{ items: WorkerHistoryItem[] }>(TASK_STEPS.history, { lease });
+      const r = await client.run<{ items: WorkerHistoryItem[] }>(steps().history, { lease });
       const kept = r.items[0]?.kept;
       if (!kept) throw new Error("no_lease: no kept task of yours has this lease");
       return { ...(kept.answer !== undefined ? { answer: kept.answer } : {}), files: kept.files ?? [] };
@@ -1677,7 +1683,7 @@ export function useWithdraw(): UseWithdraw {
     async (msat: number) => {
       setStatus("sending");
       try {
-        const r = await client.run<WithdrawResult>(TASK_STEPS.withdraw, { msat });
+        const r = await client.run<WithdrawResult>(steps().withdraw, { msat });
         setError(null);
         setStatus("idle");
         return r;
@@ -1706,7 +1712,7 @@ export function useTaskFile(task: Pick<WorkerTask, "lease"> | null | undefined, 
   const lease = task?.lease;
   return useQuery({
     queryKey: ["strut", "task", "file", lease ?? "", path ?? "", !!opts.all],
-    queryFn: () => client.run<RunFile>(TASK_STEPS.file, { lease, path, ...(opts.all ? { all: true } : {}) }),
+    queryFn: () => client.run<RunFile>(steps().file, { lease, path, ...(opts.all ? { all: true } : {}) }),
     enabled: (opts.enabled ?? true) && !!lease && !!path,
     staleTime: Infinity,
   });
