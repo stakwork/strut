@@ -301,14 +301,16 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  package and message, checked against the record on disk. For a
    *  package kept here (`homePlan`), a release onto this box's latest. */
   commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }): Promise<unknown>;
-  /** A package in this box's catalog as its two channels hold it
+  /** A package in this box's catalog as its channels hold it
    *  (plans/private-registry.md §2): the latest (`main`), the released
-   *  (`stable`), every release newest first, and the pushes waiting for
-   *  review. None: the catalog has no such package. */
+   *  (`stable`), the store's (`public`, which a Release moves for a package
+   *  on it: package-homes Decided 28), every release newest first, and the
+   *  pushes waiting for review. None: the catalog has no such package. */
   channels?(pkg: string): Promise<
     | {
         latest?: { version: string; digest: string };
         released?: { version: string; digest: string };
+        store?: { version: string; digest: string };
         releases: Array<{ version: string; digest: string; yanked?: string }>;
         waiting: Array<{ version: string; digest: string; actor?: string; at: string }>;
       }
@@ -316,7 +318,8 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   >;
   /** `package/release`'s door: points `stable` at a release (none: what
    *  `main` holds) ONLY as the apply of an ACCEPTED proposal of that step
-   *  for this very package and digest. */
+   *  for this very package and digest. A package on the store goes there
+   *  too (`store: true` in the answer). */
   release?(pkg: string, opts: { proposal: string; digest?: string; actor?: string }): Promise<unknown>;
   /** A push this box took (src/packages/pushes.ts): its record and the
    *  files it changed since the release it was built on. */

@@ -71,8 +71,8 @@ export const PUSH_CHANNEL = "main";
 /** A push's message on `POST /packages/releases`, URI-encoded (a header
  *  carries no line break): a follower's Commit… (package-homes §2.5). */
 export const RELEASE_MESSAGE_HEADER = "x-strut-message";
-/** The channel an admin releases to. */
-export const RELEASE_CHANNEL = "stable";
+/** The channel an admin releases to (kept beside the store's, src/packages/publisher.ts). */
+export { RELEASE_CHANNEL } from "./publisher.js";
 /** The yank a push waiting for review carries, and a declined one's. */
 export const WAITING = "waiting for review";
 export const DECLINED = "declined";

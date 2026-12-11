@@ -298,17 +298,29 @@ describe("a box that takes its members' pushes", () => {
     assert.equal((await catalog()).channels?.["stable"]?.["acme/tool"], v1.digest);
     await assert.rejects(doors.release("acme/tool", { proposal: rec.id }), /package_release_needs_person: .*is applied/, "spent");
 
-    // A newer release, then a roll back to the first.
+    // On the store at 1.0.0 (Make public): the store shows what is Released from now on (package-homes Decided 28).
+    assert.equal((await box.app.request("/packages/channels/public", json({ package: "acme/tool", digest: v1.digest, public: true }, "PUT"))).status, 200);
+
+    // A newer release, then a roll back to the first: the store moves with each.
     const v2 = await build("acme/tool", "1.1.0", "two");
     assert.equal((await push(v2.tar, v1.digest)).status, 202);
     assert.equal((await box.app.request(`/packages/releases/${encodeURIComponent(v2.digest)}/merge`, json({}))).status, 200);
     asked = (await gated("package/release").execute({ package: "acme/tool" }, { strutToolPath: "orchestrator/turn/003-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Release acme/tool 1.1.0");
-    assert.equal((await accept(asked["proposal"] as string)).status, "applied");
+    rec = await record(asked["proposal"] as string);
+    assert.match(rec.summary!, /in place of 1\.0\.0\. It goes on the store too, in place of 1\.0\.0\.$/);
+    assert.equal(rec.card?.fields.find((f) => f.label === "Store")?.value, "1.1.0, in place of 1.0.0");
+    const released = await accept(rec.id);
+    assert.equal(released.status, "applied");
+    assert.equal(released.result?.outcome, "Released acme/tool 1.1.0, on the store too.");
+    assert.equal((await catalog()).channels?.["public"]?.["acme/tool"], v2.digest);
+    const store = async () => ((await (await box.app.request("/packages/catalog?public=1")).json()) as { channels?: Record<string, Record<string, string>> }).channels?.["public"]?.["acme/tool"];
+    assert.equal(await store(), v2.digest, "the public catalog, as the index reads it");
     asked = (await gated("package/release").execute({ package: "acme/tool", digest: v1.digest }, { strutToolPath: "orchestrator/turn/004-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Roll back acme/tool to 1.0.0");
     assert.equal((await accept(asked["proposal"] as string)).status, "applied");
     assert.equal((await catalog()).channels?.["stable"]?.["acme/tool"], v1.digest);
+    assert.equal(await store(), v1.digest, "rolled back on the store too");
   });
 });
 
