@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Background, Controls, MarkerType, ReactFlow, useStore, type Edge, type EdgeTypes, type Node, type ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ChevronsDownUp, ChevronsUpDown, Loader2 } from "lucide-react";
+import { Check, ChevronsDownUp, ChevronsUpDown, Filter, Loader2 } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { nodeColor } from "../lib/colors";
 import { errorText } from "../lib/format";
 import { getNeighbors, getNodes } from "../lib/graph";
+import { clearNodeEdgeTypes, edgeTypesForNode, isLinkHiddenByNode, reachableFrom, toggleNodeEdgeType, type GraphLink } from "../lib/node-graph-filter";
 import { FloatingEdge } from "./FloatingEdge";
 
 const EDGE_TYPES: EdgeTypes = { floating: FloatingEdge };
@@ -39,14 +40,11 @@ interface Placed {
   from?: string;
 }
 
-interface Link {
-  source: string;
-  target: string;
-  type: string;
-}
+type Link = GraphLink;
 
 const RING = 230;
 const ARC = 230;
+const MENU_WIDTH = 240;
 
 const degreeOf = (edges: Record<string, number> | undefined, only?: string[]) =>
   Object.entries(edges ?? {}).reduce((n, [t, c]) => (!only?.length || only.includes(t) ? n + c : n), 0);
@@ -92,13 +90,33 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
   const [placed, setPlaced] = useState<Map<string, Placed>>(new Map());
   const [links, setLinks] = useState<Map<string, Link>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [hiddenEdgeTypes, setHiddenEdgeTypes] = useState<Map<string, Set<string>>>(new Map());
+  const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const edgeKey = useMemo(() => (edgeTypes ?? []).join(","), [edgeTypes]);
   const flow = useRef<ReactFlowInstance | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
   const fitPending = useRef(false);
   const fit = useCallback(() => requestAnimationFrame(() => void flow.current?.fitView({ duration: 300, maxZoom: 1, padding: 0.15 })), []);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const away = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as globalThis.Node)) setContextMenu(null);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [contextMenu]);
 
   /** Read `id`'s neighbours and place the new ones around it, away from where it sits. */
   const expand = useCallback(
@@ -154,6 +172,15 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
       const gone = placedUnder(placed, id);
       setPlaced(new Map([...placed].filter(([k]) => !gone.has(k))));
       setExpanded((prev) => new Set([...prev].filter((k) => k !== id && !gone.has(k))));
+      setHiddenEdgeTypes((prev) => {
+        if (!prev.size) return prev;
+        const next = new Map<string, Set<string>>();
+        for (const [k, v] of prev) {
+          if (!gone.has(k)) next.set(k, v);
+        }
+        return next;
+      });
+      setContextMenu((prev) => (prev && gone.has(prev.nodeId) ? null : prev));
       fit();
     },
     [placed, fit],
@@ -164,6 +191,8 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
     setPlaced(new Map());
     setLinks(new Map());
     setExpanded(new Set());
+    setHiddenEdgeTypes(new Map());
+    setContextMenu(null);
     (async () => {
       try {
         const n = (await getNodes(client, [refId])).get(refId);
@@ -184,14 +213,29 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
 
   /** What is drawn: the centre, and every placed node of a type not hidden. */
   const visible = useMemo(() => new Map([...placed].filter(([id, p]) => id === refId || !hiddenTypes?.has(p.node_type))), [placed, hiddenTypes, refId]);
+  const visibleIds = useMemo(() => new Set(visible.keys()), [visible]);
   /** Edges among placed nodes, drawn or not: what an opening would add is counted against these. */
   const known = useMemo(() => [...links.values()].filter((e) => placed.has(e.source) && placed.has(e.target)), [links, placed]);
+  /** Edges both of whose ends are visible and not hidden by a node's edge-type filter. */
+  const activeLinks = useMemo(
+    () => [...links.entries()].filter(([, e]) => visible.has(e.source) && visible.has(e.target) && !isLinkHiddenByNode(e, hiddenEdgeTypes, placed)),
+    [links, visible, hiddenEdgeTypes, placed],
+  );
+  /** Nodes reachable from the centre over `activeLinks`. */
+  const reachable = useMemo(() => reachableFrom(refId, activeLinks.map(([, e]) => e)), [refId, activeLinks]);
   /** The edges both of whose ends are drawn. */
-  const shown = useMemo(() => [...links.entries()].filter(([, e]) => visible.has(e.source) && visible.has(e.target)), [links, visible]);
+  const shown = useMemo(() => activeLinks.filter(([, e]) => reachable.has(e.source) && reachable.has(e.target)), [activeLinks, reachable]);
   // A filter change moves what is drawn: refit to it.
   useEffect(() => {
     fit();
-  }, [hiddenTypes, fit]);
+  }, [hiddenTypes, hiddenEdgeTypes, fit]);
+
+  const openMenuAt = useCallback((nodeId: string, clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const x = rect ? clientX - rect.left : clientX;
+    const y = rect ? clientY - rect.top : clientY;
+    setContextMenu({ nodeId, x, y });
+  }, []);
 
   const flowNodes = useMemo<Node[]>(() => {
     const drawn = new Map<string, number>();
@@ -199,19 +243,36 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
       drawn.set(e.source, (drawn.get(e.source) ?? 0) + 1);
       drawn.set(e.target, (drawn.get(e.target) ?? 0) + 1);
     }
-    const linked = new Set(shown.flatMap(([, e]) => [e.source, e.target]));
-    // A node whose only way back runs through a hidden one is not drawn either.
-    return [...visible.values()].filter((p) => p.ref_id === refId || linked.has(p.ref_id)).map((p) => {
+    return [...visible.values()].filter((p) => reachable.has(p.ref_id)).map((p) => {
       const open = expanded.has(p.ref_id);
       const more = p.degree - (drawn.get(p.ref_id) ?? 0);
       const canFold = open && [...placed.values()].some((q) => q.from === p.ref_id);
       const toggle = canFold || (!open && more > 0);
+      const hiddenForNode = hiddenEdgeTypes.get(p.ref_id);
+      const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, links.values(), visibleIds, p.from) : null;
+      const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
       return {
         id: p.ref_id,
         position: { x: p.x, y: p.y },
         data: {
           label: (
             <span className="flex flex-col items-center gap-0.5">
+              {edgeCounts && edgeCounts.length > 0 && (
+                <button
+                  type="button"
+                  className="nodrag absolute -right-2 -top-2.5 flex h-5 items-center gap-0.5 rounded-full border border-primary/50 bg-card px-1.5 text-[10px] tabular-nums text-foreground shadow-sm hover:bg-muted"
+                  aria-label={`Filtered edges on ${p.name}: ${shownTypeCount} of ${edgeCounts.length} edge types shown`}
+                  title={`Showing ${shownTypeCount} of ${edgeCounts.length} edge types`}
+                  data-testid="node-edge-filter-badge"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openMenuAt(p.ref_id, e.clientX, e.clientY);
+                  }}
+                >
+                  <Filter className="size-2.5" />
+                  {shownTypeCount}/{edgeCounts.length}
+                </button>
+              )}
               <span className="max-w-36 truncate text-xs font-medium">{p.name || p.ref_id.slice(0, 8)}</span>
               <span className="text-[10px] text-muted-foreground">{p.node_type}</span>
               {toggle && (
@@ -250,7 +311,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
         },
       };
     });
-  }, [placed, visible, known, shown, expanded, refId, loading, selected, collapse, expand]);
+  }, [placed, visible, visibleIds, links, known, reachable, expanded, hiddenEdgeTypes, refId, loading, selected, collapse, expand, openMenuAt]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     // One edge type throughout says nothing per edge: no labels.
@@ -266,9 +327,27 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
     }));
   }, [shown]);
 
+  const menuNode = contextMenu ? placed.get(contextMenu.nodeId) : undefined;
+  const menuEdgeTypes = useMemo(
+    () => (menuNode ? edgeTypesForNode(menuNode.ref_id, links.values(), visibleIds, menuNode.from) : []),
+    [menuNode, links, visibleIds],
+  );
+  const menuHidden = menuNode ? hiddenEdgeTypes.get(menuNode.ref_id) : undefined;
+  const menuPos = useMemo(() => {
+    if (!contextMenu) return null;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const estHeight = Math.min(320, 76 + Math.max(1, menuEdgeTypes.length) * 32);
+    const maxLeft = rect ? Math.max(8, rect.width - MENU_WIDTH - 8) : contextMenu.x;
+    const maxTop = rect ? Math.max(8, rect.height - estHeight - 8) : contextMenu.y;
+    return {
+      left: Math.max(8, Math.min(contextMenu.x, maxLeft)),
+      top: Math.max(8, Math.min(contextMenu.y, maxTop)),
+    };
+  }, [contextMenu, menuEdgeTypes.length]);
+
   return (
     // No handles: nothing is connected by hand, and edges meet the border (FloatingEdge).
-    <div className={cn("relative rounded-lg border [&_[data-handlepos]]:invisible", className)} style={{ height }} data-testid="node-graph">
+    <div ref={containerRef} className={cn("relative rounded-lg border [&_[data-handlepos]]:invisible", className)} style={{ height }} data-testid="node-graph">
       {error && <p className="absolute left-3 top-3 z-10 rounded bg-card px-2 py-1 text-sm text-warning shadow">{error}</p>}
       {loading && <Loader2 className="absolute right-3 top-3 z-10 size-4 animate-spin text-muted-foreground" />}
       <ReactFlow
@@ -290,15 +369,77 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
         }}
         nodesConnectable={false}
         proOptions={{ hideAttribution: true }}
+        onPaneClick={() => setContextMenu(null)}
+        onMoveStart={(e) => {
+          if (e) setContextMenu(null);
+        }}
         onNodeClick={(_e, n) => {
+          setContextMenu(null);
           const p = placed.get(n.id);
           if (p) onSelect?.({ ref_id: p.ref_id, node_type: p.node_type, name: p.name });
+        }}
+        onNodeContextMenu={(e, n) => {
+          e.preventDefault();
+          openMenuAt(n.id, e.clientX, e.clientY);
         }}
       >
         <Background />
         <Controls showInteractive={false} />
         <FitOnResize fit={fit} />
       </ReactFlow>
+      {menuNode && menuPos && (
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label={`Edge types for ${menuNode.name || menuNode.ref_id}`}
+          data-testid="node-edge-menu"
+          style={{ left: menuPos.left, top: menuPos.top }}
+          className="absolute z-30 w-60 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg"
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <p className="truncate px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Edge types</p>
+          {menuEdgeTypes.length === 0 ? (
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">No linked edges shown</p>
+          ) : (
+            <>
+              <div className="max-h-60 overflow-y-auto">
+                {menuEdgeTypes.map(({ type, count }) => {
+                  const on = !menuHidden?.has(type);
+                  return (
+                    <button
+                      key={type}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={on}
+                      data-testid={`edge-type-${type}`}
+                      onClick={() => setHiddenEdgeTypes((prev) => toggleNodeEdgeType(prev, menuNode.ref_id, type))}
+                      className={cn("flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted", !on && "text-muted-foreground")}
+                    >
+                      <Check className={cn("size-3.5 shrink-0", on ? "opacity-100" : "opacity-0")} />
+                      <span className="flex-1 truncate font-mono text-xs">{type}</span>
+                      <span className="text-xs tabular-nums text-muted-foreground">{count.toLocaleString()}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-1 border-t px-1 pt-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="edge-type-show-all"
+                  onClick={() => setHiddenEdgeTypes((prev) => clearNodeEdgeTypes(prev, menuNode.ref_id))}
+                  className={cn(
+                    "flex w-full items-center rounded-md px-2 py-1 text-left text-xs hover:bg-muted",
+                    menuHidden?.size ? "font-medium text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  Show all
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
