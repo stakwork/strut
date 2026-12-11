@@ -54,7 +54,7 @@ import type { AppRef, StepRegistry } from "../core.js";
 import { globToRegExp } from "../closure.js";
 import { withLock } from "../jobs.js";
 import { isSealedStep } from "../sealed.js";
-import { servicesPastVisitor } from "../step-lint.js";
+import { servicesPastVisitor, servicesPastWorker } from "../step-lint.js";
 import { treeHash } from "../version.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { newestVersion, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
@@ -605,9 +605,22 @@ export function createApps(deps: AppsDeps): AppsCapability {
     ...(deps.now ? { now: deps.now } : {}),
   });
 
+  /** The upstream of a package's WORKER step: `worker: true` on its
+   *  definition and named in its package's `provides.worker`, which a
+   *  signed-in visitor's call runs with the package's own reach
+   *  (src/apps/tools.ts `packageWorker`). */
+  const workerUpstream = async (type: string, registry: StepRegistry) => {
+    if (registry[type]?.worker !== true) return undefined;
+    const meta = await workspace.getStepMetadata(type).catch(() => null);
+    const up = meta?.versions[meta.active]?.upstream;
+    return up?.provides?.worker?.includes(type) ? up : undefined;
+  };
+
   /** A WARNING for each custom step the app grants that reaches a service a
    *  visitor's call never carries (src/step-lint.ts `servicesPastVisitor`):
-   *  a member's page runs it, a public page's — every worker's — fails. */
+   *  a member's page runs it, a public page's — every worker's — fails. A
+   *  package's worker step is warned only for what even a worker's call
+   *  lacks (`servicesPastWorker`). */
   const pastVisitor = async (manifest: AppManifest): Promise<string[]> => {
     const registry = deps.getRegistry?.() ?? {};
     const types = new Set<string>();
@@ -618,10 +631,17 @@ export function createApps(deps: AppsDeps): AppsCapability {
     const out: string[] = [];
     for (const type of types) {
       const src = await workspace.getStepSource(type).catch(() => null);
-      const past = src?.origin === "custom" ? servicesPastVisitor(src.code) : [];
+      if (src?.origin !== "custom") continue;
+      const worker = await workerUpstream(type, registry);
+      const past = worker ? servicesPastWorker(src.code, worker) : servicesPastVisitor(src.code);
       if (!past.length) continue;
+      const uses = past.map((s) => `ctx.services.${s}`).join(", ");
+      if (worker) {
+        out.push(`grants.steps: "${type}" uses ${uses}, which a worker's call never carries — it fails for every worker`);
+        continue;
+      }
       out.push(
-        `grants.steps: "${type}" uses ${past.map((s) => `ctx.services.${s}`).join(", ")}, which a visitor's call never carries — ` +
+        `grants.steps: "${type}" uses ${uses}, which a visitor's call never carries — ` +
           `a member's page runs it, but on a public page it fails for every visitor, each worker who signs in through Peel included. ` +
           `Keep what the page lists in rows of a type the app declares (data.graph) or in useAppState, and do shell, file or ` +
           `app-database work in a workflow the app grants and launches (the App Concept, "Signed-in visitors")`,

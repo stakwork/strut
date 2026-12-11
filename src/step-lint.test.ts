@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { lintStepSource, formatStepLint, servicesPastVisitor, VISITOR_SERVICES } from "./step-lint.js";
+import { lintStepSource, formatStepLint, PAST_WORKER, servicesPastVisitor, servicesPastWorker, VISITOR_SERVICES } from "./step-lint.js";
 import { buildRegistry } from "./steps/registry.js";
 
 describe("lintStepSource", () => {
@@ -88,6 +88,28 @@ describe("servicesPastVisitor", () => {
   it("is empty for a step on a visitor's bag alone", () => {
     assert.deepEqual(servicesPastVisitor("async run(cfg, ctx) { return ctx.services.http(cfg.url, { headers: { a: await ctx.services.secrets.get('K') } }); }"), []);
     assert.ok(VISITOR_SERVICES.includes("http") && !VISITOR_SERVICES.includes("shell"));
+  });
+});
+
+describe("servicesPastWorker", () => {
+  const src = `async run(cfg, ctx) {
+  ctx.services.parking.wake(cfg.workflow, cfg.runId);
+  await ctx.services.payouts.view();
+  await ctx.services.pay.balance(ctx.actor);
+  await ctx.services.artifacts.write(cfg.runId, "a.json", "{}");
+  return ctx.services.shell("ls");
+}`;
+
+  it("is empty for a worker's step on what a worker's call carries: the wake, payouts, pay its package asks for, files, the shell", () => {
+    assert.deepEqual(servicesPastWorker(src, { pay: true }), []);
+    assert.deepEqual(servicesPastVisitor(src), ["artifacts", "parking", "pay", "payouts", "shell"], "a visitor's call carries none of them");
+  });
+
+  it("names what even a worker's call lacks: what the fence takes off, and pay or invites its package does not ask for", () => {
+    assert.deepEqual(servicesPastWorker(src), ["pay"]);
+    assert.deepEqual(servicesPastWorker("async run(cfg, ctx) { const { trials, invites } = ctx.services; return ctx.services.sphinx.send(cfg) && ctx.services.automations; }", { pay: true }), ["automations", "invites", "sphinx", "trials"]);
+    assert.deepEqual(servicesPastWorker("async run(cfg, ctx) { return ctx.services.invites.list(); }", { invites: true }), []);
+    assert.ok(PAST_WORKER.includes("secretBlanks") && !PAST_WORKER.includes("parking"));
   });
 });
 

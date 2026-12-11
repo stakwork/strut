@@ -435,6 +435,40 @@ export default {
     assert.ok(published.ok, "a warning: a member's page still runs it");
     assert.deepEqual(flagged(published.warnings).map((w) => w.split(" uses ")[0]), ['grants.steps: "book/ledger"']);
   });
+
+  it("a package's worker step is warned only for what even a worker's call lacks; any other step as before", async () => {
+    // stakwork/stakwork, 2026-12-11: its worker's page calls steps that wake
+    // a run (parking), pay (pay) and withdraw (payouts), and was warned for
+    // each — though a signed-in visitor's call runs them with the package's reach.
+    const dataDir = fresh("ws");
+    const ws = new FileWorkspaceStore(dataDir);
+    const worker = (type: string) => ({ type, worker: true });
+    const registry = { ...REGISTRY, "acme/people/next": worker("acme/people/next"), "acme/people/sweep": worker("acme/people/sweep"), "acme/people/unlisted": worker("acme/people/unlisted") } as unknown as Record<string, never>;
+    const apps = createApps({ workspace: ws, kit, getRegistry: () => registry, now: () => new Date(0) });
+    const upstream = { package: "acme/people", version: "0.1.0", digest: "d", source: { ref: "file:/acme" }, secrets: [], pay: true as const, provides: { worker: ["acme/people/next", "acme/people/sweep"] } };
+    const step = (type: string, body: string) => `export default { type: "${type}", async run(cfg, ctx) { ${body} } };\n`;
+    const publish = (type: string, body: string) => ws.publishStep(type, step(type, body), undefined, undefined, { source: "install", upstream });
+    await publish("acme/people/next", "ctx.services.parking.wake(cfg.workflow, cfg.runId); await ctx.services.pay.balance(ctx.actor); return ctx.services.payouts.view();");
+    await publish("acme/people/sweep", "return ctx.services.trials.start(cfg);");
+    // `worker: true` but not in provides.worker: a visitor's call gives it a visitor's few.
+    await publish("acme/people/unlisted", "return ctx.services.parking.wake(cfg.workflow, cfg.runId);");
+    // In provides.worker but no `worker: true`: no worker's step either.
+    await ws.publishStep("acme/people/plain", step("acme/people/plain", "return ctx.services.artifacts.list(cfg.runId);"), undefined, undefined, { source: "install", upstream: { ...upstream, provides: { worker: ["acme/people/plain"] } } });
+    const dir = await writeApp(fresh(), app("title: Desk\ngrants:\n  steps: [acme/people/*]\n"));
+    const built = await apps.build(dir, { name: "acme/people/desk" });
+    assert.ok(built.ok, built.ok ? "" : built.errors.join("\n"));
+    assert.deepEqual(built.warnings.filter((w) => w.startsWith("grants.steps:")).sort(), [
+      'grants.steps: "acme/people/sweep" uses ctx.services.trials, which a worker\'s call never carries — it fails for every worker',
+      'grants.steps: "acme/people/unlisted" uses ctx.services.parking, which a visitor\'s call never carries — ' +
+        "a member's page runs it, but on a public page it fails for every visitor, each worker who signs in through Peel included. " +
+        "Keep what the page lists in rows of a type the app declares (data.graph) or in useAppState, and do shell, file or " +
+        'app-database work in a workflow the app grants and launches (the App Concept, "Signed-in visitors")',
+    ]);
+    // `acme/people/plain` is not in the registry the glob reads: named, it is warned as any step.
+    const plain = await apps.build(await writeApp(fresh(), app("title: Plain\ngrants:\n  steps: [acme/people/plain]\n")), { name: "acme/people/plain-page" });
+    assert.ok(plain.ok);
+    assert.deepEqual(plain.warnings.map((w) => w.split(", which ")[0]), ['grants.steps: "acme/people/plain" uses ctx.services.artifacts']);
+  });
 });
 
 describe("what the app door remembers (appManifests)", () => {
