@@ -250,6 +250,7 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
+import { createDisk } from "./disk.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
@@ -11495,6 +11496,14 @@ export async function createStrut<TServices = unknown>(
   // Scheduling adopts an ownerless workflow: the scheduler's runs are billed
   // to the owner, and whoever schedules it just made it spend (§2).
   automationsRoutes(app, automations, { adopt: async (name, c) => adoptWorkflow(name, await resolveActor(c)) });
+
+  // The disk guard (src/disk.ts): free space, the threshold an admin set,
+  // and the sizes by folder — an admin's door. It deletes nothing.
+  const disk = createDisk({ dataDir });
+  const diskAdmin = async (c: Context): Promise<Response | null> =>
+    carriesApiKey(c) && (await scopeOf(c)) === "full" ? null : c.json({ error: "forbidden: the disk page is an admin's" }, 403);
+  app.get("/disk", async (c) => (await diskAdmin(c)) ?? c.json(await disk.state()));
+  app.put("/disk/settings", async (c) => (await diskAdmin(c)) ?? c.json(await disk.setSettings(await c.req.json().catch(() => null))));
 
   // Delete a workflow: every version, its metadata (category, owner, cap,
   // schedules) and its run records. Refused while one of its runs is in

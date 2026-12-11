@@ -6843,3 +6843,27 @@ details[open] > summary > .pick-list-chev { transform: rotate(90deg); }
 .pick-list .package-group[open] { padding-bottom: var(--sp-2); }
 .picked-more { padding: 3px 10px; border: 1px dashed var(--border-strong); border-radius: 999px; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 .picked-more:hover { border-color: var(--accent); }
+
+/* ─── disk ────────────────────────────────────────────────────── */
+.disk-banner {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--danger);
+  color: #fff;
+  font-size: 12px;
+}
+.disk-dialog { width: min(520px, 94vw); max-height: 88vh; overflow: auto; }
+.disk-row { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin: var(--sp-1) 0; font-size: 12px; }
+.disk-row input[type="number"] { width: 70px; }
+.disk-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.disk-table td { padding: 2px var(--sp-1); }
+.disk-table td:last-child { text-align: right; }
+.disk-error { color: var(--danger); }

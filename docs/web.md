@@ -440,3 +440,7 @@ palette (CSS vars on :root), reset, type
 shell grid, sidebar, flyout, dialog, events, chat, badges
 
 Workflow bundles (`src/workflow-bundle.ts`, tested by workflow-bundle.test.ts): a workflow's flyout footer has **Export** (`GET /workflows/:name/export`: one JSON bundle of its active YAML plus, recursively, every literal `subflow` child — de-duplicated, cycle-safe; templated or absent children are listed in `missing`; a pinned child `version` exports the child's active version) and the sidebar's Workflows header has **Import** (ImportDialog.tsx → `POST /workflows/import { bundle, mode }`: new names are created at v1; for names already here `mode` `skip` leaves them, `version` publishes the next version unless the YAML is identical; one result per workflow).
+
+## Disk
+
+`GET /disk` answers an admin only (src/disk.ts, docs/server.md), so the shell learns who is an admin by asking it once: whoever it answers gets the topbar's **Disk** button and the banner. `components/DiskBanner.tsx`: a fixed, non-dismissible bar at the bottom while free space is below the threshold ("Disk space is low: 12.3% free (5.0 GB)." and a Disk button), re-read every minute and when the page closes. `components/DiskDialog.tsx`: free space, the size of each folder by its label (`disk.ts` `AREA_LABELS`), and the threshold with **Save** (`PUT /disk/settings`). Nothing on it deletes. `api.diskState()` answers null to a refusal, and to a 200 that is not the disk's (the vite dev server's page for a path it does not proxy), so neither shows the button.

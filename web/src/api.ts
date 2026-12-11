@@ -3822,3 +3822,30 @@ async function withdrawCall(path: string, body: unknown): Promise<WithdrawResult
   if (res.ok) return { ok: true, ...(out as Omit<Extract<WithdrawResult, { ok: true }>, "ok">) };
   return { ok: false, status: res.status, error: String(out["error"] ?? `${res.status} ${res.statusText}`), ...(out["code"] ? { code: String(out["code"]) } : {}), ...(out["walletCode"] ? { walletCode: String(out["walletCode"]) } : {}) };
 }
+
+// ── Disk (src/disk.ts) ─────────────────────────────────────────────────────
+// An admin's door: any other caller gets 403 (`diskState` answers null).
+
+export type DiskArea = "jobs" | "workflows" | "artifacts" | "steps" | "repos" | "sessions" | "chats";
+export interface DiskSettings { minFreePct: number; minFreeGB: number | null }
+export interface DiskUsage { totalBytes: number; freeBytes: number; freePct: number; freeGB: number }
+export interface DiskState {
+  usage: DiskUsage;
+  settings: DiskSettings;
+  low: boolean;
+  sizes: { measuredAt: string | null; bytes: Partial<Record<DiskArea, number>> };
+}
+
+/** `GET /disk`; null when the caller is not an admin (403) or the answer is not the disk's. */
+export async function diskState(): Promise<DiskState | null> {
+  const res = await apiFetch("/disk");
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => null)) as DiskState | null;
+  return body?.usage ? body : null;
+}
+export async function putDiskSettings(patch: Partial<DiskSettings>): Promise<DiskSettings> {
+  const res = await apiFetch("/disk/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+  const body = (await res.json().catch(() => ({}))) as DiskSettings & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+  return body;
+}
