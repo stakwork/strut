@@ -27,12 +27,11 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
-import { conversationDeliverables, conversationLive, foldConversationConcepts } from "../lib/trace";
-import type { ConversationTurn, RunConcept, WakeMark } from "../lib/types";
+import { conceptsReadBy, conversationDeliverables, conversationLive } from "../lib/trace";
+import type { ConversationTurn, WakeMark } from "../lib/types";
 import { useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
-import type { SelectedConcept } from "./ConceptReader";
-import { ConceptStrip } from "./ConceptStrip";
+import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
 import { DetailsLine } from "./DetailsLine";
@@ -94,7 +93,6 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const [details, setDetails] = useAppState<boolean>("turnDetails", false);
   /** The artifacts panel beside the thread, and what it shows. */
   const [panel, setPanel] = useState<PanelView | null>(null);
-  const [selectedConcept, setSelectedConcept] = useState<SelectedConcept | null>(null);
   const [panelNarrow, setPanelNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 1024);
   useEffect(() => {
     const onResize = () => setPanelNarrow(window.innerWidth < 1024);
@@ -106,7 +104,6 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
     setRefusal(null);
     setStoppingRunId(null);
     setRestore(null);
-    setSelectedConcept(null);
     stoppedByUser.current = null;
     stop.reset();
     rename.reset();
@@ -120,23 +117,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
-  // Each job's view: its titles, its runs' Concepts and its artifacts. A
-  // turn's own Concepts are on the turn (strut folds them off the log).
-  const convJobs = useConversationJobs(turns, conv.view?.conversation.jobs, !draft && turns.length > 0);
+  // Each job's view, for its artifacts and whether it still runs.
+  const convJobs = useConversationJobs(turns, !draft && turns.length > 0);
   const live = conversationLive(turns, convJobs.jobsById);
-  const concepts = useMemo(
-    () => foldConversationConcepts(turns, convJobs.jobsById, convJobs.jobTitles),
-    [turns, convJobs.jobsById, convJobs.jobTitles],
-  );
   const allDeliverables = useMemo(
     () => conversationDeliverables(turns, convJobs.jobsById),
     [turns, convJobs.jobsById],
   );
-  const openConcept = (next: SelectedConcept) => {
-    setSelectedConcept(next);
-    setPanel("concept");
-  };
-  const onSelectConcept = (ref_id: string, name: string, peer?: string) => openConcept({ ref_id, name, ...(peer ? { peer } : {}) });
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // The jobs whose cards the thread shows: a wake on one of them needs no line.
@@ -310,7 +297,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
               <Info />
             </IconButton>
-            {/* Hive's ArtifactsToggle: what this chat made, and the Concepts it read, beside it. */}
+            {/* Hive's ArtifactsToggle: what this chat made, beside it. */}
             <button
               type="button"
               onClick={() => setPanel((cur) => (cur ? null : "index"))}
@@ -364,10 +351,6 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   details={details}
                   cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
                   stopping={stopping && t.runId === running?.runId}
-                  concepts={concepts.byTurn.get(t.runId)}
-                  conceptsByJob={concepts.byJob}
-                  onSelectConcept={onSelectConcept}
-                  onOpenConcepts={() => setPanel("concepts")}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
                   onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent && pickedAgent(remembered) === startedAgent ? remembered : "")}
@@ -431,11 +414,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             narrow={panelNarrow}
             conversation={session}
             live={live}
-            concepts={concepts.all}
             deliverables={allDeliverables.items}
             runs={allDeliverables.runs}
-            selectedConcept={selectedConcept}
-            onSelectConcept={openConcept}
           />
         )}
       </div>
@@ -477,10 +457,6 @@ function Turn({
   details,
   cacheExpiresAt,
   stopping,
-  concepts,
-  conceptsByJob,
-  onSelectConcept,
-  onOpenConcepts,
   onSecretStored,
   onEditPrompt,
   onRetry,
@@ -495,11 +471,6 @@ function Turn({
    *  newest turn's details line. */
   cacheExpiresAt?: string;
   stopping?: boolean;
-  concepts?: readonly RunConcept[];
-  conceptsByJob?: ReadonlyMap<string, RunConcept[]>;
-  onSelectConcept: (refId: string, name: string, peer?: string) => void;
-  /** Every Concept the conversation read, in the artifacts panel. */
-  onOpenConcepts: () => void;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
   /** Send this turn's message again, on the conversation's agent. */
@@ -518,6 +489,7 @@ function Turn({
   // continued there and refuses the turn naming it.
   const secret = onSecretStored && newest && turn.status === "success" && !ownedByCard ? turn.secret : undefined;
   const runs = useMemo(() => turnRuns(turn), [turn]);
+  const orchestratorReads = useMemo(() => conceptsReadBy(turn.concepts), [turn.concepts]);
   const silent = silentReply(turn.text);
   const showReply = !working && !!turn.text && !silent && !ownedByCard;
   const showAsk = !working && !!turn.ask && !ownedByCard;
@@ -556,6 +528,8 @@ function Turn({
           <span className="text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : "Jamie is working on it"}</span>
         </div>
       )}
+      {/* What the turn read itself, before any job it starts reads its own. */}
+      <ConceptGroup who="Orchestrator" concepts={orchestratorReads} defaultOpen className="px-1" />
       {showReply && (
         <div data-chat-bubble="assistant" className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
           {/* The question shows once, in the ask box below. */}
@@ -598,7 +572,6 @@ function Turn({
         </div>
       )}
       {turn.status === "stale" && <Notice>This turn was cut off when the server restarted.</Notice>}
-      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} onSelect={onSelectConcept} onShowAll={onOpenConcepts} />}
       {turn.jobs.map((j) => (
         <JobCard
           key={`${j.job}:${j.runId}`}
@@ -606,9 +579,6 @@ function Turn({
           runId={j.runId}
           {...(j.workflow ? { workflow: j.workflow } : {})}
           conversation={conversation}
-          {...(conceptsByJob?.get(j.runId) ? { concepts: conceptsByJob.get(j.runId) } : {})}
-          onSelectConcept={onSelectConcept}
-          onOpenConcepts={onOpenConcepts}
           showDetails={!!details}
         />
       ))}

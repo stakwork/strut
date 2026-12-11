@@ -1,47 +1,51 @@
-// A conversation's Concepts and deliverables, folded for its artifacts
-// panel (pure; tested by src/apps/jamie.test.ts). Each run's Concepts come
-// from strut, already folded off its log (`concepts` on a turn and on each
-// run of `job/get`, src/run-concepts.ts): the page reads no event log.
+// A conversation's deliverables, folded for its artifacts panel, and each
+// run's Concepts under its plan (pure; tested by src/apps/jamie.test.ts).
+// Each run's Concepts come from strut, already folded off its log
+// (`concepts` on a turn and on each run of `job/get`, src/run-concepts.ts):
+// the page reads no event log.
 import { carded, turnDeliverables, type FileRun, type Shown } from "./artifacts";
 import { inFlight } from "./chat";
 import { prKey, prOf } from "./pr";
+import type { LiveItem } from "./jobs";
 import type { ConceptUse, ConversationTurn, JobView, RunConcept } from "./types";
-
-const ORDER: Record<ConceptUse, number> = { proposed: 0, opened: 1, neighbors: 2, injected: 3, searched: 4 };
-
-/** One run's use of a Concept, shown on the Concept's page. */
-export interface ConceptRunUse {
-  runId: string;
-  turn: number;
-  job?: string;
-  /** "Orchestrator", or the job's title. */
-  actor: string;
-  uses: ConceptUse[];
-  at: string;
-}
-
-/** Everything the conversation did with one Concept. */
-export interface ConversationConcept {
-  ref_id: string;
-  name: string;
-  peer?: string;
-  /** Every way any run touched it, strongest first. */
-  uses: ConceptUse[];
-  runs: ConceptRunUse[];
-}
-
-/** The key a Concept is filed under: its ref, or `@<peer>:<ref>`. */
-export function conceptKey(c: { ref_id: string; peer?: string }): string {
-  return c.peer ? `@${c.peer}:${c.ref_id}` : c.ref_id;
-}
 
 /** Opened, listed the neighbours of, or edited: the Concept's page was read. */
 export function isRead(use: ConceptUse): boolean {
   return use === "opened" || use === "neighbors" || use === "proposed";
 }
 
-function jobLabel(jobId: string, jobTitles?: ReadonlyMap<string, string>): string {
-  return jobTitles?.get(jobId)?.trim() || `Job ${jobId.slice(0, 8)}`;
+/** What a run READ, in the order it first did: a page it was only given
+ *  (every turn is handed Orchestrator's or Job's) or saw in a search is not
+ *  a read. */
+export function conceptsReadBy(concepts: readonly RunConcept[] | undefined): RunConcept[] {
+  return (concepts ?? []).filter((c) => c.uses.some(isRead));
+}
+
+/** One step of a job run's plan, and the Concepts read while it was under way. */
+export interface PlanStep {
+  text: string;
+  /** Where it stands in the newest plan; absent for a step only a read names. */
+  state?: LiveItem["state"];
+  concepts: RunConcept[];
+}
+
+/** A job run's plan (`job/status` items, newest) with each Concept it read
+ *  under the step under way then (`RunConcept.step`, folded by strut off the
+ *  run's log), and the Concepts read before any plan in `before`. A step a
+ *  read names that the newest plan no longer has keeps its place at the end. */
+export function planConcepts(items: readonly LiveItem[], concepts: readonly RunConcept[] | undefined): { before: RunConcept[]; steps: PlanStep[] } {
+  const before: RunConcept[] = [];
+  const steps: PlanStep[] = items.map((i) => ({ text: i.text, state: i.state, concepts: [] }));
+  for (const c of conceptsReadBy(concepts)) {
+    if (!c.step) {
+      before.push(c);
+      continue;
+    }
+    let step = steps.find((s) => s.text === c.step);
+    if (!step) steps.push((step = { text: c.step, concepts: [] }));
+    step.concepts.push(c);
+  }
+  return { before, steps };
 }
 
 /** The job runs a turn names: what it started, continued or woke on. */
@@ -58,96 +62,6 @@ export function conversationJobIds(turns: readonly ConversationTurn[]): string[]
 /** Is anything in the conversation still running: a turn, or a run of one of its jobs? */
 export function conversationLive(turns: readonly ConversationTurn[], jobsById?: ReadonlyMap<string, JobView>): boolean {
   return turns.some((t) => inFlight(t.status)) || [...(jobsById?.values() ?? [])].some((v) => v.runs.some((r) => inFlight(r.status)));
-}
-
-export interface ConversationConcepts {
-  /** The Concepts each turn read first in the conversation, by the turn's runId. */
-  byTurn: Map<string, RunConcept[]>;
-  /** The same for each job run, by its runId. */
-  byJob: Map<string, RunConcept[]>;
-  /** Every Concept the conversation read or was given, by `conceptKey`. */
-  all: Map<string, ConversationConcept>;
-}
-
-/** Oldest turn first, each turn then the job runs it names: a turn's or a
- *  job's line names the Concepts it was the first in the conversation to
- *  READ (one every run is given, the Orchestrator's and Job's pages, is not
- *  a read), while `all` keeps every run's use for "Concepts read" and each
- *  Concept's page. A page is given once per thread (the conversation's, or
- *  one job's): every turn reads it again, but the thread keeps its first
- *  turn's system prompt and the prompts before, so a later turn's "given"
- *  is left off the page. A job run's Concepts are on its job's view
- *  (`job/get`). */
-export function foldConversationConcepts(
-  turns: readonly ConversationTurn[],
-  jobsById?: ReadonlyMap<string, JobView>,
-  jobTitles?: ReadonlyMap<string, string>,
-): ConversationConcepts {
-  const seen = new Set<string>();
-  const given = new Set<string>();
-  const byTurn = new Map<string, RunConcept[]>();
-  const byJob = new Map<string, RunConcept[]>();
-  const all = new Map<string, ConversationConcept>();
-
-  const record = (concepts: readonly RunConcept[], thread: string, run: Omit<ConceptRunUse, "uses" | "at">): RunConcept[] => {
-    const fresh: RunConcept[] = [];
-    for (const c of concepts) {
-      const key = conceptKey(c);
-      if (c.uses.some(isRead) && !seen.has(key)) {
-        seen.add(key);
-        fresh.push(c);
-      }
-      const once = `${thread}\n${key}`;
-      const uses = given.has(once) ? c.uses.filter((u) => u !== "injected") : c.uses;
-      if (c.uses.includes("injected")) given.add(once);
-      const use: ConceptRunUse = { ...run, uses, at: c.at };
-      const had = all.get(key);
-      if (!had) {
-        all.set(key, { ref_id: c.ref_id, name: c.name, ...(c.peer ? { peer: c.peer } : {}), uses: [...c.uses], runs: [use] });
-      } else {
-        if (had.name === had.ref_id.slice(0, 8)) had.name = c.name;
-        had.uses = [...new Set([...had.uses, ...c.uses])].sort((a, b) => ORDER[a] - ORDER[b]);
-        if (uses.length) had.runs.push(use);
-      }
-    }
-    return fresh;
-  };
-
-  for (const turn of turns) {
-    const n = turn.turn + 1;
-    const own = record(turn.concepts ?? [], "", { runId: turn.runId, turn: n, actor: "Orchestrator" });
-    if (own.length) byTurn.set(turn.runId, own);
-    for (const j of turnJobRuns(turn)) {
-      const concepts = jobsById?.get(j.job)?.runs.find((r) => r.runId === j.runId)?.concepts ?? [];
-      const fresh = record(concepts, `job:${j.job}`, { runId: j.runId, turn: n, job: j.job, actor: jobLabel(j.job, jobTitles) });
-      if (fresh.length) byJob.set(j.runId, fresh);
-    }
-  }
-  return { byTurn, byJob, all };
-}
-
-/** One line of "Concepts read": the Concept, and the turn that first read it. */
-export interface ConceptRead {
-  concept: ConversationConcept;
-  turn: number;
-}
-
-/** The conversation's Concepts, as "Concepts read" shows them: what was
- *  read, in the order first read, and the pages every run is given. */
-export function conceptsRead(all: Iterable<ConversationConcept>): { read: ConceptRead[]; given: ConversationConcept[] } {
-  const read: Array<ConceptRead & { at: string }> = [];
-  const given: ConversationConcept[] = [];
-  for (const c of all) {
-    if (!c.uses.some(isRead)) {
-      if (c.uses.includes("injected")) given.push(c);
-      continue;
-    }
-    const first = c.runs.find((r) => r.uses.some(isRead))!;
-    read.push({ concept: c, turn: first.turn, at: first.at });
-  }
-  // Within a turn, a job's reads interleave with the Orchestrator's by time.
-  read.sort((a, b) => a.turn - b.turn || a.at.localeCompare(b.at));
-  return { read: read.map(({ concept, turn }) => ({ concept, turn })), given };
 }
 
 export interface ConversationDeliverable {

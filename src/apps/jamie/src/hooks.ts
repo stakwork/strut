@@ -398,16 +398,11 @@ export function jobViewQuery(client: StrutClient, job: string) {
 
 /** Read `job/get` for every job in the conversation (`jobViewQuery`, the
  *  entry `JobCard`'s `useJob` refetches while the job runs), so nothing is
- *  fetched twice. Supplies job titles, each job run's Concepts
- *  (`runs[].concepts`) and every job's artifacts, for the artifacts panel
- *  and the Concept lines. Folded only when a read lands: `useQueries` hands
- *  back a new array every render, and the thread renders every second while
- *  a turn's cache counts down. */
-export function useConversationJobs(
-  turns: readonly ConversationTurn[],
-  knownJobs?: ReadonlyArray<{ job: string; title?: string }>,
-  enabled = true,
-) {
+ *  fetched twice: every job's runs and artifacts, for the artifacts panel.
+ *  Folded only when a read lands: `useQueries` hands back a new array every
+ *  render, and the thread renders every second while a turn's cache counts
+ *  down. */
+export function useConversationJobs(turns: readonly ConversationTurn[], enabled = true) {
   const client = useStrutClient();
   const jobIds = useMemo(() => (enabled ? conversationJobIds(turns) : []), [turns, enabled]);
   const combine = useCallback(
@@ -428,18 +423,6 @@ export function useConversationJobs(
     })),
     combine,
   });
-
-  const jobTitles = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const j of knownJobs ?? []) {
-      if (j.title?.trim()) map.set(j.job, j.title.trim());
-    }
-    for (const [id, view] of jobsById) {
-      if (view.title?.trim()) map.set(id, view.title.trim());
-    }
-    return map;
-  }, [knownJobs, jobsById]);
-
-  return { jobsById, jobTitles };
+  return { jobsById };
 }
 

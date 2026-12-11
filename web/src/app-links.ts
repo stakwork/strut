@@ -34,6 +34,21 @@ export function strutLink(url: string, here: { origin: string; pathname: string 
   return Object.keys(params).length ? params : null;
 }
 
+/** A strut link that asks for a new tab (`open=tab`, @strut/kit `appLink`'s
+ *  option): the address that tab opens — the link resolved against `here`,
+ *  without `open` — else null. */
+export function tabAddress(url: string, here: { origin: string; pathname: string }): string | null {
+  let u: URL;
+  try {
+    u = new URL(url, `${here.origin}${here.pathname}`);
+  } catch {
+    return null;
+  }
+  if (u.searchParams.get("open") !== "tab") return null;
+  u.searchParams.delete("open");
+  return u.href;
+}
+
 /** What `?input=` opens an app with (plans/apps.md §7.1): the app's own
  *  query string inside the one param, read back as flat strings —
  *  `view=%2Fruns&run=123` is `{ view: "/runs", run: "123" }` — which the

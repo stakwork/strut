@@ -1,23 +1,22 @@
 // The conversation's artifacts, beside the thread (Hive's org-chat
 // ArtifactPanel): docked on wide screens, a drawer over the thread on narrow
-// ones. It opens on an INDEX: the Concepts the conversation read, then what
-// each job made under the job's title, and what Jamie made itself. One open,
-// ← goes back to the index and its title is a dropdown of the others. A
-// Concept opens in its place, and ← goes back to "Concepts read". What its
+// ones. It opens on an INDEX: what each job made under the job's title, and
+// what Jamie made itself. One open, ← goes back to the index and its title
+// is a dropdown of the others. The Concepts each run read are in the thread,
+// under the turn and the job's plan (Concepts.tsx), not here. What its
 // card hands to the host (a page, markdown, text, a PDF, an app, a link) a
 // click hands there too, as in the thread, rather than opening here.
-import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, BookOpen, Bot, ChevronDown, Maximize2, Minimize2, X, type LucideIcon } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, X, type LucideIcon } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { conceptKey, conceptsRead, groupDeliverables, type ConversationConcept, type ConversationDeliverable } from "../lib/trace";
+import { groupDeliverables, type ConversationDeliverable } from "../lib/trace";
 import { ArtifactCard, artifactLook, type TurnRuns } from "./ArtifactCard";
-import { ConceptReader, type SelectedConcept } from "./ConceptReader";
 import { IconButton } from "./bits";
 
-/** What the panel shows: its index, "Concepts read", one Concept, or one deliverable by its key. */
-export type PanelView = "index" | "concepts" | "concept" | `artifact:${string}`;
+/** What the panel shows: its index, or one deliverable by its key. */
+export type PanelView = "index" | `artifact:${string}`;
 
 export interface ConversationPanelProps {
   view: PanelView;
@@ -26,13 +25,8 @@ export interface ConversationPanelProps {
   narrow: boolean;
   conversation: string;
   live: boolean;
-  /** Every Concept the conversation touched, by `conceptKey`. */
-  concepts: ReadonlyMap<string, ConversationConcept>;
   deliverables: readonly ConversationDeliverable[];
   runs: TurnRuns;
-  /** The Concept the "concept" view shows. */
-  selectedConcept: SelectedConcept | null;
-  onSelectConcept: (next: SelectedConcept) => void;
 }
 
 /** A deliverable's key in the panel: the same one the thread gives its card. */
@@ -53,8 +47,6 @@ interface Entry {
   external?: boolean;
 }
 
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
-
 export function ConversationPanel({
   view,
   onViewChange,
@@ -62,11 +54,8 @@ export function ConversationPanel({
   narrow,
   conversation,
   live,
-  concepts,
   deliverables,
   runs,
-  selectedConcept,
-  onSelectConcept,
 }: ConversationPanelProps) {
   const [wide, setWide] = useState(false);
   const host = useHost();
@@ -81,7 +70,6 @@ export function ConversationPanel({
     onViewChange(e.view);
   };
 
-  const split = useMemo(() => conceptsRead(concepts.values()), [concepts]);
   const groups = useMemo(() => groupDeliverables(deliverables), [deliverables]);
   const made = useMemo(
     () =>
@@ -101,17 +89,9 @@ export function ConversationPanel({
       })),
     [groups, runs],
   );
-  const read: Entry = {
-    view: "concepts",
-    title: "Concepts read",
-    word: plural(split.read.length, "Concept"),
-    Icon: BookOpen,
-    ...(live ? { live: true } : {}),
-  };
-  const entries = [read, ...made.flatMap((g) => g.entries)];
+  const entries = made.flatMap((g) => g.entries);
   const open = entries.find((e) => e.view === view);
   const openDeliverable = view.startsWith("artifact:") ? deliverables.find((d) => `artifact:${deliverableKey(d)}` === view) : undefined;
-  const select = (refId: string, name: string, peer?: string) => onSelectConcept({ ref_id: refId, name, ...(peer ? { peer } : {}) });
 
   const sizeAndClose = (
     <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -128,23 +108,7 @@ export function ConversationPanel({
 
   let header: ReactNode;
   let body: ReactNode;
-  if (view === "concept" && selectedConcept) {
-    const concept = concepts.get(conceptKey(selectedConcept));
-    header = (
-      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b pl-1.5 pr-2">
-        <IconButton label="Concepts read" onClick={() => onViewChange("concepts")} className="size-7 [&_svg]:size-4">
-          <ArrowLeft />
-        </IconButton>
-        <h2 className="min-w-0 truncate text-sm font-medium">{concept?.name ?? selectedConcept.name}</h2>
-        {sizeAndClose}
-      </div>
-    );
-    body = (
-      <div className="h-full overflow-y-auto">
-        <ConceptReader key={conceptKey(selectedConcept)} selected={selectedConcept} onSelect={onSelectConcept} concept={concept} />
-      </div>
-    );
-  } else if (open) {
+  if (open) {
     const others = entries.filter((e) => e.view !== open.view);
     header = (
       <div className="flex h-11 shrink-0 items-center gap-1.5 border-b pl-1.5 pr-2">
@@ -178,7 +142,7 @@ export function ConversationPanel({
         {sizeAndClose}
       </div>
     );
-    body = openDeliverable ? (
+    body = openDeliverable && (
       <div className="h-full overflow-y-auto p-3" data-testid="panel-artifact">
         <ArtifactCard
           key={view}
@@ -190,8 +154,6 @@ export function ConversationPanel({
           {...(openDeliverable.item.job ? { job: openDeliverable.item.job } : {})}
         />
       </div>
-    ) : (
-      <ConceptsRead split={split} live={live} onSelect={select} />
     );
   } else {
     header = (
@@ -203,9 +165,9 @@ export function ConversationPanel({
     );
     body = (
       <div className="h-full overflow-y-auto px-2 pb-4" data-testid="panel-index">
-        <IndexGroup label="This conversation">
-          <IndexRow entry={read} onOpen={() => onViewChange(read.view)} />
-        </IndexGroup>
+        {entries.length === 0 && (
+          <p className="py-12 text-center text-xs text-muted-foreground">{live ? "Nothing made yet: it shows here once it is." : "This conversation hasn't made anything yet."}</p>
+        )}
         {made.map((g) => (
           <IndexGroup key={g.key} label={g.label} count={g.entries.length} job={g.key !== "jamie"}>
             {g.entries.map((e) => (
@@ -301,71 +263,4 @@ function SwitcherItem({ entry, onSelect }: { entry: Entry; onSelect: () => void 
 
 function LiveDot() {
   return <span className="size-1.5 shrink-0 rounded-full bg-sky-500 motion-safe:animate-pulse" title="Live" />;
-}
-
-/** "Concepts read": each Concept the conversation read, in the order first
- *  read, with the turn, under one line of the pages every turn is handed.
- *  A name opens the Concept's page. */
-function ConceptsRead({
-  split,
-  live,
-  onSelect,
-}: {
-  split: ReturnType<typeof conceptsRead>;
-  live: boolean;
-  onSelect: (refId: string, name: string, peer?: string) => void;
-}) {
-  const { read, given } = split;
-  return (
-    <div className="h-full overflow-y-auto p-3" data-testid="panel-concepts">
-      {given.length > 0 && <NameLine label="Given every turn" concepts={given} onSelect={onSelect} className="mb-2" />}
-      {read.length === 0 ? (
-        <p className="py-12 text-center text-xs text-muted-foreground">
-          {live ? "Waiting for the first Concept…" : "This conversation hasn't read a Concept yet."}
-        </p>
-      ) : (
-        <ol className="-mx-1">
-          {read.map(({ concept: c, turn }) => (
-            <li key={conceptKey(c)}>
-              <button
-                type="button"
-                onClick={() => onSelect(c.ref_id, c.name, c.peer)}
-                data-testid="concept-read-row"
-                className="flex w-full cursor-pointer items-baseline gap-2 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <span className="min-w-0 flex-1 truncate text-sm">{c.name}</span>
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">Turn {turn}</span>
-              </button>
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
-  );
-}
-
-function NameLine({
-  label,
-  concepts,
-  onSelect,
-  className,
-}: {
-  label: string;
-  concepts: readonly ConversationConcept[];
-  onSelect: (refId: string, name: string, peer?: string) => void;
-  className?: string;
-}) {
-  return (
-    <p className={cn("text-xs leading-5 text-muted-foreground", className)}>
-      {label}:{" "}
-      {concepts.map((c, i) => (
-        <Fragment key={conceptKey(c)}>
-          {i > 0 && ", "}
-          <button type="button" onClick={() => onSelect(c.ref_id, c.name, c.peer)} className="cursor-pointer transition-colors hover:text-foreground">
-            {c.name}
-          </button>
-        </Fragment>
-      ))}
-    </p>
-  );
 }

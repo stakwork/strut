@@ -559,6 +559,7 @@ describe("the host hooks", () => {
     assert.deepEqual([...q.keys()], ["app", "input"], "the input stays inside its one param");
     assert.equal(appLink("strut/jamie", { session: "ann/abc" }, { open: "page" }), "?app=strut%2Fjamie&input=session%3Dann%252Fabc&open=page", "as the page, not beside it");
     assert.equal(appLink("strut/jamie", undefined, { open: "page" }), "?app=strut%2Fjamie&open=page");
+    assert.equal(appLink("strut/knowledge", { node: "c1" }, { open: "tab" }), "?app=strut%2Fknowledge&input=node%3Dc1&open=tab", "in a new tab");
     assert.equal(appLink("strut/jamie", { session: "x" }, {}), appLink("strut/jamie", { session: "x" }), "no option: as before");
 
     const { client } = fakeClient();

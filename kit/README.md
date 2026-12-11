@@ -246,7 +246,8 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   UI opens a link to ANOTHER app beside the page, in its side panel;
   `{ open: "page" }` (`&open=page`) opens it as the page instead, and a host
   that frames the page is asked to (`strut:open`, strut `specs/API.md`
-  §14.3).
+  §14.3); `{ open: "tab" }` (`&open=tab`) opens it as the page of a new
+  browser tab, the one the person is on left as it is.
 - **`src/bootstrap.ts`** (`@strut/kit/bootstrap`) — §2.4: connects the MCP Apps
   client (`@modelcontextprotocol/ext-apps`, never a hand-rolled postMessage),
   which sends `ui/initialize`; applies the host context to the document; reads

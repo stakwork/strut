@@ -449,6 +449,15 @@ export function holdRows(job: string, holds: readonly JobHold[] | undefined, url
 /** Opens a Concept page in the Knowledge app, by its ref_id. */
 export const conceptLink = (refId: string) => `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}`;
 
+/** A Concept in the Knowledge app's graph, drawn round it, as the page of a
+ *  NEW TAB (the link @strut/kit's `appLink` builds with `open: "tab"`):
+ *  full-screen to debug, the conversation left as it is. Another strut's
+ *  Concept, in that strut's app. */
+export function conceptTab(c: { ref_id: string; peer?: string }): string {
+  const app = c.peer ? `@${c.peer}/strut/knowledge` : "strut/knowledge";
+  return `?${new URLSearchParams({ app, input: new URLSearchParams({ node: c.ref_id }).toString(), open: "tab" })}`;
+}
+
 /** When a hold was taken, short: the time today, else the day and time. */
 export function sinceWords(since: string | undefined, now = new Date()): string | undefined {
   const t = since ? new Date(since) : null;

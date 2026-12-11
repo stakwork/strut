@@ -25,7 +25,24 @@ export interface RunConcept {
   uses: ConceptUse[];
   /** When the run first read it; one it was only given, when it was given it. */
   at: string;
+  /** The step of the run's plan (`job/status` `items`) under way when it
+   *  first read it, by the step's words: absent when read before any plan. */
+  step?: string;
 }
+
+/** The plan step under way in a `job/status` call's `items`: the one
+ *  `doing`, else the first still to do, else the last. */
+export function stepUnderWay(items: unknown): string | undefined {
+  if (!Array.isArray(items)) return undefined;
+  const steps = items.flatMap((i) => {
+    const { text, state } = (i ?? {}) as { text?: unknown; state?: unknown };
+    return typeof text === "string" && text ? [{ text, state }] : [];
+  });
+  return (steps.find((s) => s.state === "doing") ?? steps.find((s) => s.state === "todo") ?? steps.at(-1))?.text;
+}
+
+/** A `job/status` step or tool (`tool:job_status`, `job/status`). */
+const isStatus = (stepType: string) => /^(tool:)?job[/_]status$/.test(stepType);
 
 // The kit's rule for a write and a search (kit/src/folds/run-graph/project.ts
 // `accessOf`, `isSearch`): the same words, so a page and the server agree.
@@ -45,8 +62,13 @@ export function conceptUse(stepType: string): ConceptUse {
 
 /** The Concepts a run read or was given, in the order it first did. */
 export function runConcepts(events: readonly RunEvent[]): RunConcept[] {
-  const byKey = new Map<string, { c: Omit<RunConcept, "uses" | "at">; uses: Set<ConceptUse>; read?: string; given?: string }>();
+  const byKey = new Map<string, { c: Omit<RunConcept, "uses" | "at" | "step">; uses: Set<ConceptUse>; read?: string; given?: string; step?: string }>();
+  let step: string | undefined;
   for (const e of events) {
+    if (e.type === "step.start" && isStatus(String(e["stepType"] ?? ""))) {
+      step = stepUnderWay((e["input"] as { items?: unknown } | undefined)?.items) ?? step;
+      continue;
+    }
     if (e.type !== "step.end" || !Array.isArray(e["nodes"])) continue;
     const use = conceptUse(String(e["stepType"] ?? ""));
     for (const n of e["nodes"] as Array<{ ref_id?: unknown; node_type?: unknown; name?: unknown; peer?: unknown }>) {
@@ -59,14 +81,17 @@ export function runConcepts(events: readonly RunEvent[]): RunConcept[] {
       else if (name) entry.c.name = name;
       entry.uses.add(use);
       if (use === "injected") entry.given ??= e.ts;
-      else if (use !== "searched") entry.read ??= e.ts;
+      else if (use !== "searched" && entry.read === undefined) {
+        entry.read = e.ts;
+        if (step !== undefined) entry.step = step;
+      }
     }
   }
   const out: RunConcept[] = [];
-  for (const { c, uses, read, given } of byKey.values()) {
+  for (const { c, uses, read, given, step } of byKey.values()) {
     const at = read ?? given;
     if (at === undefined) continue;
-    out.push({ ...c, uses: [...uses].sort((a, b) => ORDER[a] - ORDER[b]), at });
+    out.push({ ...c, uses: [...uses].sort((a, b) => ORDER[a] - ORDER[b]), at, ...(step !== undefined ? { step } : {}) });
   }
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }

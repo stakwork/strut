@@ -27,13 +27,13 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, conceptTab, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
-import { conceptsRead, conversationDeliverables, conversationLive, foldConversationConcepts, groupDeliverables } from "./jamie/src/lib/trace.js";
+import { conceptsReadBy, conversationDeliverables, conversationLive, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -61,91 +61,32 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({}), undefined);
   });
 
-  it("foldConversationConcepts: a turn's or job's line names what it was first to READ; every use is kept for Concepts read and each page", () => {
-    const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
-    const t1 = {
-      turn: 1,
-      runId: "r-t1",
-      workflow: "orchestrator",
-      at: "2026-12-07T10:00:00Z",
-      status: "success",
-      proposals: [],
-      jobs: [{ job: "j1", runId: "r-j1", workflow: "job" }],
-      // What strut folded off the turn's log (src/run-concepts.ts).
-      concepts: [c("c-job", "Job", ["injected"], "10:00:01"), c("c-code", "Code Change", ["opened", "searched"], "10:00:03")],
-    };
-    const t2 = {
-      turn: 2,
-      runId: "r-t2",
-      workflow: "orchestrator",
-      at: "2026-12-07T10:02:00Z",
-      status: "success",
-      proposals: [],
-      jobs: [],
-      concepts: [c("c-pod", "Pod", ["proposed"], "10:02:01"), c("c-arch", "Architecture Principles", ["proposed"], "10:02:01")],
-    };
-    // A job run's, from its job's view (job/get `runs[].concepts`).
-    const jobsById = new Map([
-      ["j1", {
-        job: "j1",
-        title: "Fix login bug",
-        runs: [{ workflow: "job", runId: "r-j1", status: "success", concepts: [c("c-code", "Code Change", ["opened"], "10:00:10"), c("c-pod", "Pod", ["opened"], "10:00:10"), c("c-job", "Job", ["opened"], "10:00:10")] }],
-      }],
-    ]);
-    const res = foldConversationConcepts([t1, t2] as never, jobsById as never, new Map([["j1", "Fix login bug"]]));
-    // A turn's line names what it READ, never what every run is handed (given)…
-    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => x.name), ["Code Change"]);
-    // …which does not count as seen: the job that opens it is the first to name it.
-    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Pod", "Job"]);
-    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Architecture Principles"], "Pod was read before");
-    assert.deepEqual(res.all.get("c-job")?.uses, ["opened", "injected"], "every use kept");
-    assert.deepEqual(res.all.get("c-pod")?.runs.map((r) => [r.actor, r.turn, r.uses]), [["Fix login bug", 2, ["opened"]], ["Orchestrator", 3, ["proposed"]]]);
-    assert.deepEqual(res.all.get("c-pod")?.uses, ["proposed", "opened"]);
-
-    // "Concepts read": in the order first read, with the turn.
-    const split = conceptsRead(res.all.values());
-    assert.deepEqual(split.read.map((r) => [r.concept.name, r.turn]), [
-      ["Code Change", 2],
-      ["Job", 2], // read by the job in the same step as Pod
-      ["Pod", 2],
-      ["Architecture Principles", 3],
-    ]);
-    assert.deepEqual(split.given.map((x) => x.name), [], "Job was given, then read");
-    // Given and never read: on the line above the list.
-    const given = foldConversationConcepts([t1] as never);
-    assert.deepEqual(conceptsRead(given.all.values()).given.map((x) => x.name), ["Job"]);
+  it("conceptsReadBy: what a run READ, in order; a page it was only given or saw in a search is left out", () => {
+    const c = (ref_id: string, name: string, uses: string[]) => ({ ref_id, name, uses, at: "t" });
+    const concepts = [c("c-job", "Job", ["injected"]), c("c-code", "Code Change", ["opened", "searched"]), c("c-hit", "Email", ["searched"]), c("c-pod", "Pod", ["proposed"]), c("c-orch", "Orchestrator", ["neighbors", "injected"])];
+    assert.deepEqual(conceptsReadBy(concepts as never).map((x) => x.name), ["Code Change", "Pod", "Orchestrator"]);
+    assert.deepEqual(conceptsReadBy(undefined), []);
   });
 
-  it("foldConversationConcepts: a page is given once per thread, not on every turn that read it again", () => {
-    const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
-    const turn = (n: number, concepts: unknown[], jobs: unknown[] = []) => ({
-      turn: n,
-      runId: `r-t${n}`,
-      workflow: "orchestrator",
-      at: `2026-12-07T10:0${n}:00Z`,
-      status: "success",
-      proposals: [],
-      jobs,
-      concepts,
-    });
-    const orch = (at: string) => c("c-orch", "Orchestrator", ["injected"], at);
-    const turns = [
-      turn(0, [orch("10:00:01")], [{ job: "j1", runId: "r-j1a", workflow: "job" }]),
-      turn(1, [orch("10:01:01")], [{ job: "j1", runId: "r-j1b", workflow: "job" }, { job: "j2", runId: "r-j2", workflow: "job" }]),
-      // Opened as well as given: the row says it was opened, not given again.
-      turn(2, [c("c-orch", "Orchestrator", ["opened", "injected"], "10:02:01")]),
+  it("planConcepts: each read under the plan step under way then; read before any plan, before it", () => {
+    const c = (name: string, step?: string, uses = ["opened"]) => ({ ref_id: `c-${name}`, name, uses, at: "t", ...(step ? { step } : {}) });
+    const items = [
+      { text: "Find the repository", state: "done" as const },
+      { text: "Make the change", state: "doing" as const },
+      { text: "Open the pull request", state: "todo" as const },
     ];
-    const job = (id: string, runIds: string[]) => ({
-      job: id,
-      runs: runIds.map((runId) => ({ workflow: "job", runId, status: "success", concepts: [c("c-job", "Job", ["injected"], "10:00:05")] })),
-    });
-    const jobsById = new Map([["j1", job("j1", ["r-j1a", "r-j1b"])], ["j2", job("j2", ["r-j2"])]]);
-    const res = foldConversationConcepts(turns as never, jobsById as never, new Map([["j1", "First"], ["j2", "Second"]]));
-
-    assert.deepEqual(res.all.get("c-orch")?.runs.map((r) => [r.turn, r.uses]), [[1, ["injected"]], [3, ["opened"]]]);
-    assert.deepEqual(res.all.get("c-orch")?.uses, ["opened", "injected"], "every use still kept");
-    // Each job is its own thread: given once to each.
-    assert.deepEqual(res.all.get("c-job")?.runs.map((r) => [r.actor, r.turn]), [["First", 1], ["Second", 2]]);
+    const concepts = [c("Code Change"), c("Job", undefined, ["injected"]), c("strut workspace", "Find the repository"), c("Pod", "Make the change"), c("Architecture Principles", "Make the change"), c("Old", "A step since reworded")];
+    const plan = planConcepts(items, concepts as never);
+    assert.deepEqual(plan.before.map((x) => x.name), ["Code Change"], "given pages are not reads");
+    assert.deepEqual(plan.steps.map((s) => [s.text, s.state, s.concepts.map((x) => x.name)]), [
+      ["Find the repository", "done", ["strut workspace"]],
+      ["Make the change", "doing", ["Pod", "Architecture Principles"]],
+      ["Open the pull request", "todo", []],
+      // A step the newest plan no longer names keeps its reads, at the end.
+      ["A step since reworded", undefined, ["Old"]],
+    ]);
+    // No plan at all (the orchestrator's, or a job's before it set one out): everything before it.
+    assert.deepEqual(planConcepts([], [c("Code Change")] as never), { before: [c("Code Change")], steps: [] });
   });
 
   it("conversationLive: a turn in flight, or a run of one of its jobs", () => {
@@ -767,6 +708,9 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(rows[2]!.page, "web workspace");
     assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
     assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");
+    // A Concept to debug: Knowledge's graph round it, in a new tab (@strut/kit appLink's open: "tab").
+    assert.equal(conceptTab({ ref_id: "abc 1" }), "?app=strut%2Fknowledge&input=node%3Dabc%2B1&open=tab");
+    assert.equal(conceptTab({ ref_id: "c1", peer: "acme" }), "?app=%40acme%2Fstrut%2Fknowledge&input=node%3Dc1&open=tab");
     const now = new Date(2026, 10, 4, 18, 0);
     assert.match(sinceWords(new Date(2026, 10, 4, 14, 2).toISOString(), now)!, /14:02|2:02/);
     assert.match(sinceWords(new Date(2026, 10, 2, 9, 5).toISOString(), now)!, /2.*(09:05|9:05)/, "another day: the day too");
