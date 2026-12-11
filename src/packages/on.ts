@@ -32,6 +32,17 @@
  * on a Concept branch or in a trial fires nothing, and neither does a
  * job's end on another strut (it reaches this one only as a wake).
  *
+ * Or `payout.paid`: a worker's payout paid and booked, where the
+ * withdrawals' `paid` hook hears it (src/payments/withdrawals.ts). Each
+ * match is launched detached with the payout as the hook has it, `{ event,
+ * key, worker, msat }` (`payoutPaidInput`), as the workflow's owner — a
+ * payout is the box's own act, nobody's turn, so it runs as a package's
+ * schedule does — and, when the entry's package's app is the box's Workers
+ * app, for that app, as a run it launched: its database, and Support's
+ * `sphinx` for the package's steps that ask for it (src/packages/fence.ts).
+ * Its mark names the payout (`by: "payout:<key>"`, depth 1): what the run
+ * does fires no entry of its own package (`payoutMatches`).
+ *
  * Read like the schedules (./schedules.ts): each installed package's
  * manifest from the cache by the digest installed, while something of the
  * package is still its own (`holdsItsOwn`); createStrut reads them again at
@@ -40,7 +51,7 @@
 import type { OnEventMark, OnNodeMark, OnWriteMark } from "../core.js";
 import type { NodeWrite, WriteBy } from "../graph-writes.js";
 import { WAKE_REPLY_MAX, type WakeEnd } from "../wake.js";
-import type { OnEvent, PackageTrigger } from "./format.js";
+import type { PackageTrigger } from "./format.js";
 import { holdsItsOwn, listInstalledPackages, type InstalledDeps } from "./installed.js";
 
 /** The most runs one chain of `on:` launches holds: the third run's
@@ -108,7 +119,7 @@ export interface EventBy {
  *  nothing past the chain's end. */
 export function eventMatches(
   triggers: readonly InstalledTrigger[],
-  event: OnEvent,
+  event: "job.ended",
   job: string,
   by: EventBy,
 ): { launches: Array<{ trigger: InstalledTrigger; mark: OnEventMark }>; stopped: InstalledTrigger[] } {
@@ -126,6 +137,26 @@ export function eventMatches(
     launches.push({ trigger, mark: { package: trigger.package, event, job, by: by.runId, depth } });
   }
   return { launches, stopped };
+}
+
+/** A payout as the withdrawals' `paid` hook has it. */
+export interface PaidPayout {
+  key: string;
+  worker: string;
+  msat: number;
+}
+
+/** What a payout paid starts: each `payout.paid` entry, with its mark. No
+ *  run fired it, so there is no person to guard on and no chain before it. */
+export function payoutMatches(triggers: readonly InstalledTrigger[], payout: PaidPayout): Array<{ trigger: InstalledTrigger; mark: OnEventMark }> {
+  return triggers
+    .filter((t) => "event" in t && t.event === "payout.paid")
+    .map((trigger) => ({ trigger, mark: { package: trigger.package, event: "payout.paid" as const, payout: payout.key, by: `payout:${payout.key}`, depth: 1 } }));
+}
+
+/** A `payout.paid` run's input: the payout as the hook has it. */
+export function payoutPaidInput(p: PaidPayout): Record<string, unknown> {
+  return { event: "payout.paid", key: p.key, worker: p.worker, msat: p.msat };
 }
 
 /** The most of a deliverable's summary a `job.ended` input carries. */

@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { forgeStepsOf, tokenHost } from "../../../git-hosts.js";
-import { boxHostsOf, callForgeStep, pullRequestOutput } from "./_forge.js";
+import { callForgeStep, forgeStepFor, pullRequestOutput } from "./_forge.js";
 
 const EXAMPLE = `- id: pr
   type: git/pull-request
@@ -35,10 +34,7 @@ export default defineStep({
   }),
   output: pullRequestOutput,
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    const host = tokenHost(cfg.url);
-    if (!host) throw new Error(`pr_bad_url: ${cfg.url} is not a repository on a git host — https://<host>/<owner>/<repo>`);
-    const step = forgeStepsOf(boxHostsOf(ctx), host).pull_request;
-    if (!step) throw new Error(`pr_no_provider: nothing here opens a pull request on ${host} — a package that serves it names a pull_request step on its provides.git entry`);
+    const step = forgeStepFor(ctx, cfg.url, "pull_request", "opens a pull request");
     return pullRequestOutput.parse(await callForgeStep(ctx, step, { url: cfg.url, head: cfg.head, base: cfg.base, title: cfg.title, ...(cfg.body !== undefined ? { body: cfg.body } : {}) }));
   },
 });

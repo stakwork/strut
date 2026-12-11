@@ -19,7 +19,7 @@ export default defineStep({
     `(once per pull request, as the person who opened it; its end wakes their conversation): { jobs, sent }. ` +
     `With url, that pull request alone. A call while a pass runs gets that pass's result.`,
   input: z.object({
-    url: z.string().optional().describe("A pull request's URL (https://github.com/<owner>/<repo>/pull/<n>): look at that one alone."),
+    url: z.string().optional().describe("A pull request's URL (https://github.com/<owner>/<repo>/pull/<n>, or its page on another forge): look at that one alone."),
   }),
   output: z.object({
     jobs: z.number().describe("Jobs whose pull requests were read."),

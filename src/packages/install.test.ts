@@ -195,7 +195,7 @@ describe("installing a package on a filesystem workspace", () => {
     assert.deepEqual(run.output, { greeting: "hello", LINEAR_API_KEY: "lin_123" });
 
     const [listed] = await api.list();
-    assert.deepEqual({ ...listed, items: undefined }, { package: "acme/linear", version: "1.4.0", digest, source: { ref: `file:${dir}` }, secrets: ["LINEAR_API_KEY"], missing: { secrets: [], binaries: [], runtimes: [] }, door: "install", items: undefined });
+    assert.deepEqual({ ...listed, items: undefined }, { package: "acme/linear", version: "1.4.0", digest, source: { ref: `file:${dir}` }, secrets: ["LINEAR_API_KEY"], missing: { secrets: [], binaries: [], runtimes: [] }, door: "install", home: { publisher: "acme" }, items: undefined });
     const light = (await (await api.req("/packages?light=1")).json()) as { packages: InstalledPackage[] };
     assert.equal(light.packages[0]!.package, "acme/linear");
     assert.equal(light.packages[0]!.missing, undefined, "?light=1 leaves out the per-package status");

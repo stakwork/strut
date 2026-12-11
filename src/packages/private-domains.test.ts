@@ -1,0 +1,252 @@
+/**
+ * PRIVATE DOMAINS (`private.domains` in a package's `strut.yaml`;
+ * src/graph/scope.ts `PrivateDomains`, ./graph-types.ts `checkPrivateDomains`):
+ * the nodes of the types in a domain a package keeps to itself are read and
+ * written through strut's graph doors by that package alone — a step of its
+ * own, a step run in one of its workflows or apps — and to anyone else the
+ * types are not there. A raw read-only query still reads them. On both graph
+ * engines.
+ */
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createStrut, type Strut } from "../createStrut.js";
+import type { GraphBackend } from "../graph/backend.js";
+import { createNodeSchema } from "../graph/schema-crud.js";
+import { seedStrutDomain } from "../graph/schema-seed.js";
+import { graphFor, graphView, ownedBy, privateTo, ScopeRefused, type PrivateDomains } from "../graph/scope.js";
+import { anyNode, seedConceptSchema, testBackends } from "../graph/test-util.js";
+import { GraphWorkspaceStore } from "../graph/workspace-store.js";
+import { runSingleStep } from "../run-step.js";
+import { MemoryRunStore } from "../store.js";
+import { readPackage } from "./format.js";
+import type { InstalledPackage } from "./installed.js";
+
+/** A package's step calls strut's own graph steps with its context, as a
+ *  package does (the canvas's `call`). */
+const CALL = `const call = async (ctx, type, cfg) => { const def = ctx.registry[type]; if (!def) throw new Error("no step " + type); return def.run(def.input.parse(cfg), ctx); };`;
+const step = (type: string, input: string, body: string) =>
+  `import { z, defineStep } from "strut";\n${CALL}\nexport default defineStep({ type: ${JSON.stringify(type)}, input: ${input}, output: z.any(), async run(cfg, ctx) {${body}} });\n`;
+
+const VAULT: Record<string, string> = {
+  "strut.yaml": "package: acme/vault\nversion: 1.0.0\nprivate:\n  domains: [vault]\n",
+  "graph/VaultItem.yaml": "domain: vault\nattributes: { name: string, secret: ?string }\nerase_on_delete: true\n",
+  "steps/put.ts": step("acme/vault/put", "z.object({ name: z.string(), secret: z.string().optional() })", `return call(ctx, "graph/create-node", { node_type: "VaultItem", node_data: { name: cfg.name, ...(cfg.secret ? { secret: cfg.secret } : {}) } });`),
+  "steps/list.ts": step("acme/vault/list", "z.object({})", `return call(ctx, "graph/find", { node_type: "VaultItem" });`),
+  "steps/edit.ts": step("acme/vault/edit", "z.object({ ref_id: z.string(), secret: z.string() })", `return call(ctx, "graph/edit-node", { ref_id: cfg.ref_id, node_data: { secret: cfg.secret } });`),
+  "steps/drop.ts": step("acme/vault/drop", "z.object({ ref_id: z.string() })", `return call(ctx, "graph/delete-node", { ref_id: cfg.ref_id });`),
+};
+/** Another package, which keeps nothing to itself and tries the vault's. */
+const NOSY: Record<string, string> = {
+  "strut.yaml": "package: acme/nosy\nversion: 1.0.0\n",
+  "steps/peek.ts": step("acme/nosy/peek", "z.object({})", `try { return await call(ctx, "graph/find", { node_type: "VaultItem" }); } catch (e) { return { error: e.message }; }`),
+  "steps/grab.ts": step("acme/nosy/grab", "z.object({ name: z.string() })", `return call(ctx, "graph/create-node", { node_type: "VaultItem", node_data: { name: cfg.name } });`),
+};
+
+async function writeTree(dir: string, files: Record<string, string>): Promise<string> {
+  for (const [rel, text] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, rel)), { recursive: true });
+    await writeFile(join(dir, rel), text);
+  }
+  return dir;
+}
+
+describe("private.domains in strut.yaml", () => {
+  let root = "";
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-private-format-"));
+  });
+  after(() => rm(root, { recursive: true, force: true }));
+
+  it("names lowercase domains, once each, in a package that ships a graph type", async () => {
+    const info = await readPackage(await writeTree(join(root, "ok"), VAULT));
+    assert.deepEqual(info.manifest.private, { domains: ["vault"] });
+    let n = 0;
+    const read = (manifest: string, files: Record<string, string> = VAULT) => async () => readPackage(await writeTree(join(root, `bad-${++n}`), { ...files, "strut.yaml": manifest }));
+    const head = "package: acme/vault\nversion: 1.0.0\nprivate:\n";
+    await assert.rejects(read(`${head}  domains: [Vault]\n`), /private\.domains\[0\]: a private domain is lowercase letters, digits and _/);
+    await assert.rejects(read(`${head}  domains: []\n`), /private\.domains names at least one domain/);
+    await assert.rejects(read(`${head}  domains: [vault, vault]\n`), /private\.domains names a domain twice/);
+    await assert.rejects(read(`${head}  domains: [vault]\n  types: [VaultItem]\n`), /bad_package/);
+    const { "graph/VaultItem.yaml": _type, ...noTypes } = VAULT;
+    await assert.rejects(read(`${head}  domains: [vault]\n`, noTypes), /private\.domains: the package ships no graph type/);
+  });
+});
+
+const boot = (workspace: GraphWorkspaceStore, dataDir: string) =>
+  createStrut({
+    workspace,
+    dataDir,
+    store: new MemoryRunStore(),
+    serveUi: false,
+    scheduler: false,
+    enableChat: false,
+    systemWorkflows: false,
+    browserWorkflows: false,
+    privacyWorkflows: false,
+    mediaWorkflows: false,
+    job: false,
+    orchestrator: false,
+    builder: false,
+    views: false,
+    concepts: false,
+    stt: false,
+    tasksApp: false,
+  });
+
+for (const tb of testBackends()) {
+  describe(`a package's private domain (${tb.name})`, { skip: tb.skip }, () => {
+    let graph: GraphBackend;
+    let scratch = "";
+    let strut: Strut;
+    let item = "";
+
+    const install = async (files: Record<string, string>, name: string) => {
+      const res = await strut.app.request("/packages/install", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ref: `file:${await writeTree(join(scratch, "src", name), files)}` }) });
+      return { status: res.status, body: (await res.json()) as { error?: string } };
+    };
+    /** One step run: as nobody's, or in a package's frame (`pkg`). */
+    const run = async (type: string, config: Record<string, unknown>, pkg?: string) => {
+      const r = await runSingleStep(type, strut.getRegistry(), strut.services, { config, literalConfig: true, ...(pkg ? { package: pkg } : {}) });
+      return { status: r.status, output: r.output as any, error: r.error?.message };
+    };
+    const said = (r: { output: unknown; error?: string }) => (typeof r.output === "string" ? r.output : (r.error ?? JSON.stringify(r.output)));
+
+    before(async () => {
+      graph = await tb.open();
+      await tb.wipe(graph);
+      if (graph.kind === "neo4j") await seedStrutDomain(graph);
+      await seedConceptSchema(graph);
+      graph.schemas.invalidate();
+      scratch = await mkdtemp(join(tmpdir(), "strut-private-domains-"));
+      strut = await boot(new GraphWorkspaceStore(graph, { materializeDir: join(scratch, "steps"), appsDir: join(scratch, "apps") }), scratch);
+      const vault = await install(VAULT, "vault");
+      assert.equal(vault.status, 201, vault.body.error);
+      const nosy = await install(NOSY, "nosy");
+      assert.equal(nosy.status, 201, nosy.body.error);
+    });
+    after(async () => {
+      await strut?.close?.().catch(() => {});
+      await tb.close(graph);
+      await rm(scratch, { recursive: true, force: true, maxRetries: 5 });
+    });
+
+    it("says what it keeps to itself on GET /packages", async () => {
+      const { packages } = (await (await strut.app.request("/packages")).json()) as { packages: InstalledPackage[] };
+      assert.deepEqual(packages.find((p) => p.package === "acme/vault")!.privateDomains, ["vault"]);
+      assert.equal(packages.find((p) => p.package === "acme/nosy")!.privateDomains, undefined);
+    });
+
+    it("the package's own steps write, read, change and delete its nodes through strut's graph steps", async () => {
+      const put = await run("acme/vault/put", { name: "door-code", secret: "4f2c" });
+      assert.equal(put.output?.status, "Success", said(put));
+      item = put.output.ref_id;
+      const list = await run("acme/vault/list", {});
+      assert.deepEqual(list.output.nodes.map((n: { name: string }) => n.name), ["door-code"], said(list));
+      const edit = await run("acme/vault/edit", { ref_id: item, secret: "9a1b" });
+      assert.notEqual(typeof edit.output, "string", said(edit));
+      // A step of strut's own run in one of the package's workflows or apps is the package's too.
+      const framed = await run("graph/find", { node_type: "VaultItem" }, "acme/vault");
+      assert.equal(framed.output.nodes[0].properties.secret, "9a1b", said(framed));
+      const gone = await run("acme/vault/put", { name: "to-drop" });
+      const dropped = await run("acme/vault/drop", { ref_id: gone.output.ref_id });
+      assert.notEqual(typeof dropped.output, "string", said(dropped));
+      assert.equal((await run("acme/vault/list", {})).output.nodes.length, 1);
+    });
+
+    it("to anyone else the type is not there: every typed read leaves it out", async () => {
+      // Nobody's step, another package's step, a step in another package's frame.
+      const find = await run("graph/find", { node_type: "VaultItem" });
+      assert.match(said(find), /unknown node type "VaultItem"/);
+      assert.match(said(await run("acme/nosy/peek", {})), /unknown node type "VaultItem"/);
+      assert.match(said(await run("graph/find", { node_type: "VaultItem" }, "acme/nosy")), /unknown node type "VaultItem"/);
+      const get = await run("graph/graph-get", { ref_id: item });
+      assert.equal(typeof get.output, "string", "a node of the type reads as missing");
+      assert.doesNotMatch(said(get), /door-code|9a1b/);
+      const search = await run("graph/graph-search", { query: "door-code" });
+      assert.doesNotMatch(JSON.stringify(search.output ?? search.error), /door-code|9a1b/);
+      const ontology = await run("graph/get-ontology", {});
+      assert.doesNotMatch(JSON.stringify(ontology.output), /VaultItem|vault/);
+      assert.match(said(await run("graph/get-ontology-type", { type: "VaultItem" })), /unknown type VaultItem/);
+      // The package reads its own.
+      assert.match(JSON.stringify((await run("graph/get-ontology", {}, "acme/vault")).output), /VaultItem/);
+      const own = Object.keys((await run("graph/get-ontology-type", { type: "VaultItem" }, "acme/vault")).output.attributes);
+      assert.ok(own.includes("name") && own.includes("secret"), own.join(", "));
+      // The routes a person's page reads.
+      assert.equal((await strut.app.request(`/graph/nodes/${item}`)).status, 404);
+      const { types } = (await (await strut.app.request("/graph/types")).json()) as { types: Array<{ type: string }> };
+      assert.ok(!types.some((t) => t.type === "VaultItem"));
+    });
+
+    it("and no write by anyone else lands: a node of the type, a change, a delete, an edge, a type in the domain", async () => {
+      const refused = /acme\/vault's own \(its private domain "vault"\)/;
+      assert.match(said(await run("graph/create-node", { node_type: "VaultItem", node_data: { name: "planted" } })), refused);
+      assert.match(said(await run("acme/nosy/grab", { name: "planted" })), refused);
+      assert.match(said(await run("graph/edit-node", { ref_id: item, node_data: { secret: "0000" } })), refused);
+      // A delete reads the node first, and to this caller it is not there.
+      assert.match(said(await run("graph/delete-node", { ref_id: item })), /NOT_FOUND: no live node/);
+      const other = await run("graph/create-node", { node_type: "Concept", node_data: { name: "A page" } });
+      assert.equal(other.output?.status, "Success", said(other));
+      // The writers themselves, as a door's view holds them.
+      const outsider = graphFor(strut.services.graph!, undefined);
+      await assert.rejects(outsider.edges.write({ edge: "MENTIONS", source_ref_id: other.output.ref_id, target_ref_id: item }), (e: unknown) => e instanceof ScopeRefused && refused.test(e.message));
+      await assert.rejects(outsider.nodes.write({ type: "VaultItem", data: { name: "planted" } }), ScopeRefused);
+      await assert.rejects(outsider.nodes.deleteNode(item), ScopeRefused);
+      // A type declared into the domain, and the package's type extended.
+      assert.match(said(await run("graph/create-schema", { type: "Lockpick", attributes: { name: "string" }, domain: "vault" })), /the domain "vault" is acme\/vault's own/);
+      assert.match(said(await run("graph/create-schema", { type: "VaultItem", attributes: { note: "?string" } })), /the domain "vault" is acme\/vault's own/);
+      // Nothing changed.
+      const list = await run("acme/vault/list", {});
+      assert.deepEqual(list.output.nodes.map((n: { name: string; properties: { secret?: string } }) => [n.name, n.properties.secret]), [["door-code", "9a1b"]]);
+    });
+
+    it("a raw read-only query still reads it", async () => {
+      const r = await run("graph/query", { cypher: `MATCH ${anyNode(graph, "n")} WHERE n.ref_id = $id RETURN count(n) AS c`, params: { id: item } });
+      assert.equal(r.status, "success", said(r));
+      assert.equal(Number(r.output.rows[0].c), 1);
+    });
+
+    it("a view is held to the map as it is at each call, and a host's own lists still decide raw queries", async () => {
+      const map = new Map<string, string>();
+      const privates: PrivateDomains = { all: () => map };
+      const view = graphView(graph, undefined, undefined, privates);
+      assert.ok(await graphFor(view, undefined).reader.getNode(item), "nobody's while the map is empty");
+      map.set("vault", "acme/vault");
+      assert.equal(await graphFor(view, undefined).reader.getNode(item), null);
+      assert.ok(await graphFor(ownedBy(view, "acme/vault"), undefined).reader.getNode(item), "the package's own view");
+      assert.ok(await graphFor(view, { package: "acme/vault" }).reader.getNode(item), "a step in the package's frame");
+      assert.equal(await graphFor(ownedBy(view, "acme/nosy"), undefined).reader.getNode(item), null);
+      assert.equal(privateTo(view, undefined, "Vault"), "acme/vault");
+      assert.equal(privateTo(view, { package: "acme/vault" }, "vault"), undefined);
+      assert.equal(privateTo(view, undefined, "entity"), undefined);
+      // With reader lists: a private domain hides, and never turns raw queries off; a host's own excluded domain does.
+      const count = `MATCH ${anyNode(graph, "n")} RETURN count(n) AS c`;
+      const listed = graphFor(graphView(graph, { jobs: { namespaces: ["*"] } }, undefined, privates), undefined);
+      assert.equal(await listed.reader.getNode(item), null);
+      await listed.query(count);
+      const closed = graphFor(graphView(graph, { jobs: { namespaces: ["*"], exclude_domains: ["vault"] } }, undefined, privates), undefined);
+      await assert.rejects(closed.query(count), /raw graph queries are off for this reader/);
+    });
+
+    it("an install refuses a private domain that is not the package's alone", async () => {
+      // Another package claims it, or ships a type into it.
+      const second = await install({ "strut.yaml": "package: acme/safe\nversion: 1.0.0\nprivate:\n  domains: [vault]\n", "graph/SafeItem.yaml": "domain: vault\nattributes: { name: string }\n", "steps/x.ts": step("acme/safe/x", "z.object({})", "return {};") }, "safe");
+      assert.equal(second.status, 409, JSON.stringify(second.body));
+      assert.match(second.body.error!, /the domain vault is acme\/vault's already: a private domain is one package's/);
+      const intruder = await install({ "strut.yaml": "package: acme/intruder\nversion: 1.0.0\n", "graph/Intruder.yaml": "domain: vault\nattributes: { name: string }\n", "steps/x.ts": step("acme/intruder/x", "z.object({})", "return {};") }, "intruder");
+      assert.equal(intruder.status, 409, JSON.stringify(intruder.body));
+      assert.match(intruder.body.error!, /the domain vault is acme\/vault's own \(its private\.domains\): only its types are in it/);
+      // A domain none of its types is in.
+      const empty = await install({ "strut.yaml": "package: acme/empty\nversion: 1.0.0\nprivate:\n  domains: [cellar]\n", "graph/Bottle.yaml": "attributes: { name: string }\n", "steps/x.ts": step("acme/empty/x", "z.object({})", "return {};") }, "empty");
+      assert.equal(empty.status, 409, JSON.stringify(empty.body));
+      assert.match(empty.body.error!, /no graph type of the package is in the domain cellar/);
+      // A domain this graph already holds someone else's type in.
+      await createNodeSchema(graph, graph.schemas, { type: "Ledger", attributes: { name: "string" }, domain: "books" });
+      const taken = await install({ "strut.yaml": "package: acme/books\nversion: 1.0.0\nprivate:\n  domains: [books]\n", "graph/Book.yaml": "domain: books\nattributes: { name: string }\n", "steps/x.ts": step("acme/books/x", "z.object({})", "return {};") }, "books");
+      assert.equal(taken.status, 409, JSON.stringify(taken.body));
+      assert.match(taken.body.error!, /this graph's Ledger is in the domain books already and is not a type of the package/);
+    });
+  });
+}

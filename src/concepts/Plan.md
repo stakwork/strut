@@ -9,7 +9,7 @@ claims:
         prompt: "We have a small web app with accounts, where each person keeps private notes. Plan this: a person can share one of their notes with someone else."
       - kind: Plan
         prompt: "Yesterday we merged a change to our notes app that stores a note's tags as one comma-separated string. Plan changing them to a list."
-  - text: Its questions are few and about what gets built, never how it is built, in words the person can answer, and it plans the smaller version, saying what it leaves out.
+  - text: "Its questions are few, in the person's terms and about what gets built first: with someone who doesn't talk in technical terms, nothing asks how it is built. It plans the smaller version, saying what it leaves out."
     workflow: job
     cases:
       - kind: Plan

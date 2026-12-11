@@ -155,9 +155,11 @@ runs:
 - a command, a script or a file you deliver: exec with `cwd: "{{
   input.dir }}"`, running it as its user would, exiting 0 when the
   claim holds.
-- what cannot run here (no running app holds it) or only a person can
-  judge: an external check ({ description }) saying what the person
-  should open and look at. They accept or reject it.
+A check runs on its own; never one that waits on the person's look.
+When nothing here runs what you made, run it (start the app, build
+the page) and check it there. When it still cannot be checked, write
+no claim for it, and say in `text` what the person should open and
+look at.
 Never a check that reads your own diff or code to confirm you wrote
 what you meant to: it only says your work agrees with itself.
 meta/list-claims shows the job's contract and what the person claimed
@@ -165,8 +167,7 @@ from their side; hang your check on their claim rather than writing a
 second. When you believe the work is ready, call meta/verify-job: it
 runs the checks against the job as it is now and returns the ledger.
 Refuted means not done — fix the work (or a wrong check,
-meta/edit-check), verify again, and only then answer. A claim waiting
-on the person is theirs: say in `text` what to look at. A later turn
+meta/edit-check), verify again, and only then answer. A later turn
 makes the ledger `stale` until someone verifies again. On the checklist
 the person watches, making something and checking it are two steps.
 

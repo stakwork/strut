@@ -29,6 +29,7 @@ export default defineStep({
     id: z.string().min(1).describe("The proposal id."),
     action: z.enum(["accept", "reject"]),
     input: z.record(z.string(), z.any()).optional().describe("The person's edits, merged one level onto the proposal's input on accept."),
+    edits: z.record(z.string(), z.string()).optional().describe("Inline card edits keyed by EditableField.key, mapped onto input by StepDef.applyEdits on accept."),
     reason: z.string().optional().describe("Why, on a reject."),
   }),
   output: z.any(),
@@ -48,6 +49,7 @@ export default defineStep({
     const outcome = await cap.decide(cfg.id, {
       action: cfg.action,
       ...(cfg.input ? { input: cfg.input } : {}),
+      ...(cfg.edits ? { edits: cfg.edits } : {}),
       ...(cfg.reason ? { reason: cfg.reason } : {}),
       by: ctx.actor,
       scope: unthreaded ? "full" : "peer:person",

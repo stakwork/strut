@@ -2517,6 +2517,12 @@ export interface PackageRequires {
   optional?: string[];
   /** Its steps read the person's token for a repository's host themselves. */
   git?: true;
+  /** Its steps record what people earn here (`ctx.services.pay`). */
+  pay?: true;
+  /** Its steps invite people to its pages (`ctx.services.invites`). */
+  invites?: true;
+  /** Its steps send messages as Support. */
+  sphinx?: true;
   binaries?: string[];
   runtimes?: Array<{ name: string; image?: string; binaries?: string[] }>;
   packages?: Array<{ package: string; digest: string; source: string }>;
@@ -2961,10 +2967,11 @@ export const listPackageIndexes = () =>
   fetchJSON<{ indexes: PackageIndexInfo[] }>("/packages/indexes").then((r) => r.indexes);
 
 /** `GET /packages/search?q=`: the indexes' packages (unsigned — installing
- *  one goes by its name, through the index's card) and the peers' installs. */
+ *  one goes by its name, through the index's card) and what each peer keeps
+ *  on its latest (its catalog). */
 export interface PackageSearch {
   packages: Array<{ package: string; publisher: string; key: string; version: string; digest: string; description?: string; license?: string; index: string; detail?: DetailSummary }>;
-  peers: Array<{ peer: string; package: string; version?: string; digest?: string }>;
+  peers: Array<{ peer: string; package: string; version: string; digest: string; description?: string }>;
   errors: Array<{ index?: string; peer?: string; error: string }>;
 }
 

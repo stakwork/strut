@@ -682,13 +682,26 @@ instead of baked into env at deploy time.
   connection's scope (`AppRef.admin`) and the app version's `upstream` — and
   binds that ONE call's `secrets` (`adminSecrets`); a run the page launches
   takes the shared bag, so it has none. The same call is marked
-  `AppRef.packageAdmin` and its bag carries strut's staff door and
-  Support's `sphinx` (`packageAdminServices`): the `staff/*`,
-  `support/*` and `earnings/read` steps its page grants answer it as they
-  answer strut's own admin pages (a package's Workers app,
-  src/apps/workers-app.ts). Never the earnings door, which pays out of the
-  wallet, and never to the package's own steps: the fence takes
-  `staffAdmin`, `earningsAdmin` and `sphinx` off their bag. And an
+  `AppRef.packageAdmin` and its bag carries strut's staff door and, on a
+  Workers app's call (`workers: true`, `supportOnWorkers`), Support's
+  `sphinx` (`packageAdminServices`): the `staff/*`, `support/*` and
+  `earnings/read` steps its page grants answer it as they answer strut's
+  own admin pages (a package's Workers app, src/apps/workers-app.ts).
+  Never the earnings door, which pays out of the wallet, and never the
+  staff door to the package's own steps: the fence takes `staffAdmin` and
+  `earningsAdmin` off their bag, and `sphinx` too unless the package says
+  `requires.sphinx: true` (below). The one money
+  door a package's step may hold is `pay` (src/payments/package-pay.ts,
+  docs/payments.md "The pay door"): only when its `strut.yaml` says
+  `requires.pay: true`, which the install card shows as **Pays people:
+  yes**, handed to the fence by the registry and never on the shared bag;
+  it records what a person is owed as the package's own rows and sends
+  nothing. The invite door (src/payments/package-invites.ts, docs/payments.md
+  "The invite door") is granted the same way, by `requires.invites: true`
+  (**Invites people: yes**): a Sphinx invite spends the wallet's starting
+  sats, so it is made only on an admin's call from one of the package's own
+  pages (`ctx.app.admin`, the app under the package's name), never an
+  agent's tool, and a package lists, cancels and takes only its own. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,
@@ -744,6 +757,29 @@ instead of baked into env at deploy time.
   their OWN value of the secret that serves its host alone — a deployment value of the same name is
   never sent for a person (src/packages/subscriptions.ts `own`). One nobody
   made reads the deployment's value, as before, and its work has no owner.
+  A package's WORKER step runs for a visitor with its package's reach
+  (`provides.worker` in strut.yaml; src/apps/tools.ts `packageWorker`,
+  src/packages/worker-steps.test.ts). A signed-in visitor's call on
+  `POST /public/mcp` carries a visitor's few services (`VISITOR_SERVICES`,
+  src/step-lint.ts), so a step a public app grants reads nothing private
+  and wakes no run. A `worker: true` step that its package LISTS is the
+  exception: it runs on the server's own services, which its fence then
+  holds to its package (its private graph domains, a run's files, the wake
+  of a parked run, the pay and invite doors when granted), with the person's own doors
+  beside them (their payouts, the address their session carries) and
+  never strut's own task store's worker calls, which take any actor. The
+  step is the gate: it decides from `ctx.actor`, as strut's `task/*` do.
+  Unchanged around it: only a signed-in visitor reaches one (an anonymous
+  call is `… is a worker's: sign in first`), only through an app in the
+  public view that grants it, and a worker's step the manifest does not
+  list keeps a visitor's few. The install shows the list
+  (`provides.worker` on `GET /packages`). A member's page already runs a
+  step on the server's services.
+  A package's step holds the GRAPH as its package (`ownedBy`,
+  src/graph/scope.ts): the graph domains its package keeps to itself
+  (`private.domains`) are its to read and write through strut's graph
+  steps, and every other package's are hidden from it and refuse its
+  writes, as they do everyone's (docs/graph.md "Private domains").
   A package's STEP starts work only as its own run's person
   (`heldToItsRun`, src/packages/fence.ts): `runs.launch` takes the run's own
   caller, `authoring.runWorkflow` / `resumeRun` / `controlRun`,
@@ -818,9 +854,22 @@ instead of baked into env at deploy time.
   prompts, a keychain dialog on a Mac, and the step waits for its person
   until its timeout, as `git` in a terminal would; with nothing saved it
   fails at once. With a token the token wins there too, for its host
-  alone, and nothing of the machine's goes beside it. Never inferred
-  from the operating system or a hostname: a server never uses its
-  machine's credentials unless someone turned this on. `git/push` asks GitHub who the token is (`GET /user`, the
+  alone, and nothing of the machine's goes beside it. A forge's API
+  needs the token itself, where git reads its own setup, so there a
+  secret that serves a git host and has no value (the person's own nor
+  the deployment's) reads the MACHINE'S OWN GIT LOGIN for that host
+  (src/git-login.ts, 2026-12-10): what `git credential fill` answers
+  from the helpers its person set up — the keychain, `gh auth
+  setup-git`, glab, a credential manager — never a prompt, read again at
+  most once a minute a host. By name (`get`: strut's `github/*` steps
+  read `GITHUB_TOKEN`, a package's step its own secret) or by URL
+  (`git`); a secret that serves two hosts names no one host by name. Git
+  itself is not handed that login (`gitAccess`, `fetchGitRef`): it keeps
+  the machine's whole setup, ~/.netrc and ssh included. Before it, Jamie's
+  PR card read GitHub with no token on a person's own machine and spent
+  GitHub's 60-an-hour limit for an address in about ten minutes. Never
+  inferred from the operating system or a hostname: a server never uses
+  its machine's credentials unless someone turned this on. `git/push` asks GitHub who the token is (`GET /user`, the
   commit's author) only with GitHub's own token — the one
   `https://github.com` gets — and a token for another host is never sent
   there. A PACKAGE's step holds `secrets.git` only when its package says
@@ -833,6 +882,25 @@ instead of baked into env at deploy time.
   beside the run's own `shell` and `http` (`gitVia`), and those steps send
   the token to its host alone, through those alone — a shell or http the
   step puts in the ctx it calls them with never carries it.
+
+- **A package's steps sending as Support** (`requires.sphinx: true`,
+  2026-12-10; src/packages/fence.ts `keepsSphinx`). The `sphinx`
+  capability (src/payments/sphinx-dm.ts: DMs from the treasury daemon's
+  account over its message token) is on a bag in three places only: an
+  admin's call from a package's own Workers app (`workers: true`), a run
+  the box's Workers app launched (createStrut `sendsAsSupport`), and a
+  `payout.paid` run launched for that app (docs/packages.md). Never the
+  shared bag, a host's push (the Sphinx daemon's call), a member's call (an
+  admin's app answers admins alone) or another app's run. Strut's own
+  `support/*` steps use it there. A PACKAGE's step keeps it only when its
+  package says `requires.sphinx: true` — shown on the store page ("Sends
+  messages as Support") and `GET /packages` (`sphinx: true`), recorded on
+  each version as `upstream.sphinx` — the call or run is for one of that
+  package's OWN apps (`ctx.app` under its name), and the step is not
+  running as an agent's tool (`ctx.agentTool`): a model never decides what
+  Support says. Otherwise the fence takes it off, as before. So another
+  package's step in the Workers app's run, a package's step in a job, and
+  a package that did not ask never hold it.
 
 - **A package's grant of strut's steps** (stadeum plans/software.md §5,
   item 16). A package's `strut.yaml` `job:` may name strut's own steps for
@@ -1051,7 +1119,11 @@ SecretStore iface + FileSecretStore (AES-256-GCM, STRUT_SECRET_KEY; optional fil
 
 ### `src/git-hosts.ts`
 
-GIT CREDENTIALS BY HOST (stadeum plans/software.md §5, item 9): `STRUT_GIT_HOSTS` (strut's own `github.com` → `GITHUB_TOKEN`), `tokenHost(url)` (the host a URL's token would serve: https, or http to this machine; else none), `gitSecretOf(hosts)` (the lookup, URL → secret NAME), `boxGitHosts(packages)` (strut's own entry, then each package's `provides.git`), `gitHostProblems` (a host two holders serve with different secrets, or name different forge steps for: what an install refuses). The map reaches steps as `secrets.git(url)` (src/capabilities.ts `hideSecrets`); "Git credentials by host" above. An entry also names its host's FORGE STEPS (plans/package-seams.md §4): `repositories` and `pull_request`, full step types — strut's own entry `github.com` → `pull_request: github/create-pr` — read through `forgeStepsOf(hosts, host)` (the first holder's per field) by `git/repositories` and `git/pull-request` (docs/steps.md); the box's map itself is on the bag as `gitHosts.hosts()`, made again with the secrets' map after every package write
+GIT CREDENTIALS BY HOST (stadeum plans/software.md §5, item 9): `STRUT_GIT_HOSTS` (strut's own `github.com` → `GITHUB_TOKEN`), `tokenHost(url)` (the host a URL's token would serve: https, or http to this machine; else none), `gitSecretOf(hosts)` (the lookup, URL → secret NAME; its `hostOf(secret)`, the one host a secret serves, else undefined), `boxGitHosts(packages)` (strut's own entry, then each package's `provides.git`), `gitHostProblems` (a host two holders serve with different secrets, or name different forge steps for: what an install refuses). The map reaches steps as `secrets.git(url)` (src/capabilities.ts `hideSecrets`); "Git credentials by host" above. An entry also names its host's FORGE STEPS (plans/package-seams.md §4): `repositories`, `pull_request`, `pull_request_status` and `merge_pull_request`, full step types — strut's own entry `github.com` → `github/create-pr`, `github/pr-status`, `github/merge-pr` — read through `forgeStepsOf(hosts, host)` (the first holder's per field) by `git/repositories`, `git/pull-request`, `git/pull-request-status` and `git/merge-pull-request` (docs/steps.md); `pullRequestAt(url)` reads a pull request's page on any forge (Jamie's card, `pr-checks`, the conversation list's `prs`); the box's map itself is on the bag as `gitHosts.hosts()`, made again with the secrets' map after every package write
+
+### `src/git-login.ts`
+
+THE MACHINE'S OWN GIT LOGIN (`STRUT_GIT_LOCAL`, 2026-12-10): `machineLogin(run?)` reads a host's login as `git credential fill` answers it (`protocol=https`, no terminal prompt, `GIT_ASKPASS=""`, `credential.interactive=false`, 15 s), kept a minute a host, one read at a time; `machineGitLogin`, this machine's; `GitLocal` (`true`, or a test's read) and `loginOf`. `hideSecrets` reads it for a secret that serves a git host with no value (`machineLoginOf(cap)`); `gitAccess` and `fetchGitRef` keep git on the machine's own setup when the token is that login. "Git credentials by host" above
 
 ### `src/actor-secrets.ts`
 

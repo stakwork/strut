@@ -27,6 +27,7 @@ import type { FactTrust } from "./fact-score.js";
 import { randomUUID } from "node:crypto";
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows, type Row } from "./bolt.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
 import { EDGE_LIVE, NODE_LIVE } from "./deletion.js";
 import { typeLabelOf } from "./edge-writer.js";
 import { renderVectorField, type Embedder } from "./node-writer.js";
@@ -795,9 +796,13 @@ export function serializeEdge(type: string, props: Record<string, unknown>, sour
   return out;
 }
 
-/** A node a reader shows: live, not muted or blocked, and no record strut
- *  keeps hidden (`HIDDEN_TYPES`: dictation's `Mishearing`, the one a Neo4j
- *  graph holds), as a Ladybug file's reader leaves them out. */
+/** A node or edge not in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+const NOT_SEALED_NEO4J = (alias: string) => `(${alias}.namespace IS NULL OR ${alias}.namespace <> '${SEALED_CLAIMS_NAMESPACE}')`;
+
+/** A node a reader shows: live, not muted or blocked, not in the sealed
+ *  namespace, and no record strut keeps hidden (`HIDDEN_TYPES`: dictation's
+ *  `Mishearing`, the one a Neo4j graph holds), as a Ladybug file's reader
+ *  leaves them out. */
 function visibility(alias: string): string {
   return [
     NODE_LIVE(alias),
@@ -926,11 +931,14 @@ export class Neo4jReader implements GraphReader {
   /** This reader's scope on one node alias, with its leading AND; empty
    *  when unscoped. A Neo4j edge holds no namespace, so an edge is seen
    *  when both its ends are. A domain is its `Domain_<d>` label. */
+  /** A reader's scope on an alias: the default's (every namespace but
+   *  `sealed`, an eval's claims), then its list's. */
   private sc(alias: string): string {
-    if (!this.scope) return "";
+    const open = ` AND ${NOT_SEALED_NEO4J(alias)}`;
+    if (!this.scope) return open;
     const domains = this.scope.exclude_domains?.length ? ` AND NONE(lbl IN labels(${alias}) WHERE lbl IN $scope_domain_labels)` : "";
     const concepts = this.scope.concepts ? ` AND (${alias}:Concept) = (coalesce(${alias}.namespace, $default_ns) = $scope_concepts)` : "";
-    return `${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}`;
+    return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}`;
   }
 
   private get scParams(): Record<string, unknown> {
@@ -970,7 +978,7 @@ export class Neo4jReader implements GraphReader {
    *  more than one (`registerNamespace`). `default` is implicit. */
   async listNamespaces(): Promise<string[]> {
     const rows = await this.bolt.run(`MATCH (n:NameSpace) RETURN n.data AS data ORDER BY elementId(n)`);
-    return [...registeredNames(rows)].filter((ns) => !this.scope?.namespaces || this.scope.namespaces.includes(ns));
+    return [...registeredNames(rows)].filter((ns) => !isSealedNamespace(ns) && (!this.scope?.namespaces || this.scope.namespaces.includes(ns)));
   }
 
   /** Idempotent `POST /namespace`: append the lowercased name to the
@@ -983,6 +991,7 @@ export class Neo4jReader implements GraphReader {
   async registerNamespace(name: string): Promise<{ namespace: string; created: boolean }> {
     const ns = String(name).toLowerCase();
     if (!ns) throw new GraphReadError("INVALID_INPUT", "namespace is required");
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
     return this.bolt.write(async (tx) => {
       const rows = await txRows(
         tx,
@@ -1000,9 +1009,10 @@ export class Neo4jReader implements GraphReader {
   }
 
   /** `NameSpaceHelper.get_request_namespace`: `default` always resolves;
-   *  anything else must be registered. */
+   *  anything else must be registered. `SEALED_CLAIMS_NAMESPACE` is always refused. */
   async resolveNamespace(namespace: string | undefined): Promise<string> {
     const ns = namespace ?? this.bolt.namespace;
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // Lenient on the implicit partition only: agents write "DEFAULT" (jarvis
     // would 400 that); everything else must be registered, exactly as-is.
     if (ns.toLowerCase() === DEFAULT_NAMESPACE) return DEFAULT_NAMESPACE;
@@ -1028,6 +1038,7 @@ export class Neo4jReader implements GraphReader {
    *  Same envelope as `getNode`; null when absent/hidden. `type` is a
    *  resolved schema type. */
   async getNodeByKey(type: string, key: string, namespace?: string): Promise<NodeEnvelope | null> {
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {node_key: $node_key})
        WHERE $type IN labels(n) AND coalesce(n.namespace, $default_ns) = $ns AND ${visibility("n")}${this.sc("n")}
@@ -1046,6 +1057,7 @@ export class Neo4jReader implements GraphReader {
    *  `getNodeByKey`. Same visibility as every read; the backend's namespace
    *  unless one is given. */
   async namesLike(type: string, q: string, limit = 8, namespace?: string): Promise<NameHit[]> {
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const frag = q.trim().toLowerCase();
     if (!frag || !type.trim()) return [];
     const cap = Math.min(50, Math.max(1, Math.floor(Number(limit) || 8)));
@@ -1071,11 +1083,13 @@ export class Neo4jReader implements GraphReader {
    *  both directions as one; the direction is ours, so a reader can tell a
    *  node's parent from its children. */
   async connectionCounts(ref_id: string, namespace?: string): Promise<ConnectionCount[]> {
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     let ns = namespace;
     if (!ns) {
       const r = await this.bolt.run(`MATCH (n:Data_Bank {ref_id: $ref_id}) RETURN n.namespace AS ns LIMIT 1`, { ref_id });
       ns = (r[0]?.["ns"] as string | null | undefined) || DEFAULT_NAMESPACE;
     }
+    if (isSealedNamespace(ns)) return [];
     const visible = await this.visibleDomainLabels();
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
@@ -1103,6 +1117,7 @@ export class Neo4jReader implements GraphReader {
   /** `_batch_edge_type_counts`: `{ref_id: {EDGE_TYPE: count}}`. */
   async edgeCounts(ref_ids: string[], namespace: string, pinNamespace = false, tx?: ManagedTransaction): Promise<Record<string, Record<string, number>>> {
     if (ref_ids.length === 0) return {};
+    if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const visible = await this.visibleDomainLabels(tx);
     const nsCond = pinNamespace
       ? "coalesce(n.namespace, $default_ns) = $namespace AND coalesce(m.namespace, $default_ns) = $namespace"
@@ -1128,6 +1143,7 @@ export class Neo4jReader implements GraphReader {
    * node included in `nodes`, like jarvis.
    */
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
+    if (isSealedNamespace(p.namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // A deleted source shows nothing, though its soft delete may have kept its edges.
     const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
     const params: Record<string, unknown> = { ref_id, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams };

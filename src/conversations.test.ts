@@ -52,7 +52,7 @@ describe("conversations: the pure parts", () => {
     ]);
   });
 
-  it("pullRequestsOf: a run output's pull_request artifacts with a GitHub link, each once", () => {
+  it("pullRequestsOf: a run output's pull_request artifacts with a link on any forge, each once", () => {
     assert.deepEqual(
       pullRequestsOf({
         artifacts: [
@@ -61,11 +61,13 @@ describe("conversations: the pure parts", () => {
           { id: "c", kind: "pull_request", content: '{"url":"https://github.com/a/c/pull/7","state":"merged"}' },
           { id: "x", kind: "pull_request", url: "https://example.com/pull/1" },
           { id: "m", kind: "markdown", url: "https://github.com/a/b/pull/9" },
+          { id: "g", kind: "pull_request", url: "https://gitlab.com/g/app/-/merge_requests/3/diffs" },
         ],
       }),
       [
         { url: "https://github.com/a/b/pull/5", title: "Fix login", repo: "a/b", number: 5 },
         { url: "https://github.com/a/c/pull/7", repo: "a/c", number: 7, state: "merged" },
+        { url: "https://gitlab.com/g/app/-/merge_requests/3", repo: "g/app", number: 3 },
       ],
     );
     assert.deepEqual(pullRequestsOf(undefined), []);
@@ -652,6 +654,22 @@ describe("conversations through a whole strut", () => {
       ],
     }]);
     assert.equal(person.delivered, undefined, "a person's turn woke on nothing");
+    assert.equal(wake.wakeAsked, undefined, "the job did not stop with an ask");
+  });
+
+  it("a wake turn marks wakeAsked when every woken local job stopped with an ask", async () => {
+    const { strut, say, get, idle } = await boot({
+      reply: () => ({ text: "Planning it.", start: { brief: "Make a plan", title: "Plan" }, artifacts: [] }),
+    });
+    await strut.workspace.publishWorkflow("job", "v2", {
+      steps: [{ id: "result", type: "pack", config: { text: "Drafted the plan.", ask: { message: "Confirm the 2 defaults?" } } }],
+    });
+    await say("alice", "c-1", "plan it?", { wake: true });
+    await until(async () => ((await get("alice", "c-1")).body.turns.length === 2 ? true : undefined), "the wake turn");
+    await idle();
+    const [wake, person] = (await get("alice", "c-1")).body.turns;
+    assert.equal(wake.wakeAsked, true, "the woken local job stopped with an ask");
+    assert.equal(person.wakeAsked, undefined, "a person's turn is not a wake");
   });
 
   it("a list row shows the jobs its turns started — title, running, the pull requests they delivered — and an older record gets them on its next list", async () => {
