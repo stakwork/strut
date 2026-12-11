@@ -5,7 +5,7 @@ import { WaitingOn } from "./WaitingOn";
 import { Who } from "./Who";
 import { artifactKind, isArtifactPath } from "@strut/kit/folds";
 import { formatTokens } from "../context-meter";
-import { foldRunOverview, type OverviewRow, type RowKind } from "@strut/kit/folds";
+import { foldRunOverview, friendlyError, type OverviewRow, type RowKind } from "@strut/kit/folds";
 import { AgentIcon, DownloadIcon, ExternalIcon, EyeIcon, FileIcon, ImageIcon, LoopIcon, RunLinkIcon, SparkIcon, StepIcon, SubflowIcon } from "../icons";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { ProposalList } from "./ProposalList";
