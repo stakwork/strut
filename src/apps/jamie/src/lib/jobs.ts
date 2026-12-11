@@ -346,6 +346,20 @@ export function answeredSince(runs: Array<{ runId: string; parentRunId?: string 
   return !!runs?.some((r) => !r.parentRunId && r.runId !== runId && Number(r.runId) > Number(runId));
 }
 
+/** Has the job taken a turn since it delivered the artifact at `url` (using
+ *  `view.artifacts`'s own `runId` when present, else `fallbackRunId`)? */
+export function artifactAnswered(
+  view: Pick<JobView, "runs" | "artifacts"> | undefined,
+  url: string | undefined,
+  fallbackRunId: string | undefined,
+): boolean {
+  const path = url?.split(/[?#]/, 1)[0];
+  const delivered =
+    (path ? view?.artifacts?.find((a) => a.url?.split(/[?#]/, 1)[0] === path && a.runId)?.runId : undefined) ??
+    fallbackRunId;
+  return !!delivered && answeredSince(view?.runs, delivered);
+}
+
 // ── What the job holds (plans/job-claims.md §3) ──────────────────────────
 // `job/get`'s `holds`: what the job keeps alive beyond a run, as the tool
 // that claimed it wrote it — a pod, with its workspace's name in `note`, its
