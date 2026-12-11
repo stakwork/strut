@@ -767,6 +767,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(rows[2]!.page, "web workspace");
     assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
     assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");
+    assert.equal(conceptLink("abc 1", { open: "tab" }), "?app=strut%2Fknowledge&input=node%3Dabc%201&open=tab");
     const now = new Date(2026, 10, 4, 18, 0);
     assert.match(sinceWords(new Date(2026, 10, 4, 14, 2).toISOString(), now)!, /14:02|2:02/);
     assert.match(sinceWords(new Date(2026, 10, 2, 9, 5).toISOString(), now)!, /2.*(09:05|9:05)/, "another day: the day too");
