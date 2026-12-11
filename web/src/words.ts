@@ -181,7 +181,7 @@ const en = {
 
   // First-visit link-safety card & Account panel recovery (web visitors only).
   linkSafetyInviteTitle: "Keep your link safe",
-  linkSafetyInviteKeepTitle: "Keep it",
+  linkSafetyInviteKeepTitle: "Save your link",
   linkSafetyInviteKeepBody: "Reopen the link or QR we sent you anytime on any phone to return to your work and balance.",
   linkSafetyInvitePrivateTitle: "Don't share it",
   linkSafetyInvitePrivateBody: "Anyone with the link can open your account and withdraw your balance.",
@@ -292,8 +292,8 @@ const es: HostWords = {
   paused: "Los retiros están en pausa en este servidor hasta mañana.",
   collapse: "Reducir a un punto",
 
-  linkSafetyInviteTitle: "Guarda tu enlace",
-  linkSafetyInviteKeepTitle: "Guárdalo",
+  linkSafetyInviteTitle: "Mantén tu enlace seguro",
+  linkSafetyInviteKeepTitle: "Guarda este enlace",
   linkSafetyInviteKeepBody: "Abre el enlace o QR que te enviamos cuando quieras, desde cualquier teléfono, para volver a tu trabajo y saldo.",
   linkSafetyInvitePrivateTitle: "No lo compartas",
   linkSafetyInvitePrivateBody: "Cualquier persona con el enlace puede entrar a tu cuenta y retirar tu saldo.",
@@ -401,7 +401,7 @@ const zhHans: HostWords = {
   collapse: "收起为圆点",
 
   linkSafetyInviteTitle: "请妥善保管你的链接",
-  linkSafetyInviteKeepTitle: "妥善保存",
+  linkSafetyInviteKeepTitle: "保存你的链接",
   linkSafetyInviteKeepBody: "随时在任意手机上重新打开我们发给你的链接或二维码，即可回到你的工作和余额。",
   linkSafetyInvitePrivateTitle: "请勿分享",
   linkSafetyInvitePrivateBody: "任何拥有此链接的人都可以打开你的账号并提现你的余额。",
@@ -509,7 +509,7 @@ const zhHant: HostWords = {
   collapse: "收合為圓點",
 
   linkSafetyInviteTitle: "請妥善保管你的連結",
-  linkSafetyInviteKeepTitle: "妥善保存",
+  linkSafetyInviteKeepTitle: "儲存你的連結",
   linkSafetyInviteKeepBody: "隨時在任意手機上重新開啟我們傳給你的連結或 QR 碼，即可回到你的工作和餘額。",
   linkSafetyInvitePrivateTitle: "請勿分享",
   linkSafetyInvitePrivateBody: "任何擁有此連結的人都可以開啟你的帳號並提領你的餘額。",
@@ -618,7 +618,7 @@ const de: HostWords = {
   collapse: "Zu einem Punkt einklappen",
 
   linkSafetyInviteTitle: "Bewahre deinen Link sicher auf",
-  linkSafetyInviteKeepTitle: "Aufbewahren",
+  linkSafetyInviteKeepTitle: "Link speichern",
   linkSafetyInviteKeepBody: "Öffne den Link oder QR-Code, den wir dir geschickt haben, jederzeit auf jedem Handy, um zu deiner Arbeit und deinem Guthaben zurückzukehren.",
   linkSafetyInvitePrivateTitle: "Nicht teilen",
   linkSafetyInvitePrivateBody: "Jeder mit diesem Link kann dein Konto öffnen und dein Guthaben auszahlen.",

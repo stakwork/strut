@@ -196,8 +196,10 @@ describe("UI contracts: layering, copy, branding tokens, and component structure
 
   it("Spanish translations use natural phrasing for both modes and the Account panel", () => {
     assert.equal(HOST_WORDS.en.linkSafetyInviteTitle, "Keep your link safe");
+    assert.equal(HOST_WORDS.en.linkSafetyInviteKeepTitle, "Save your link");
     assert.equal(HOST_WORDS.en.linkSafetyBrowserTitle, "Saved on this browser only");
-    assert.equal(HOST_WORDS.es.linkSafetyInviteTitle, "Guarda tu enlace");
+    assert.equal(HOST_WORDS.es.linkSafetyInviteTitle, "Mantén tu enlace seguro");
+    assert.equal(HOST_WORDS.es.linkSafetyInviteKeepTitle, "Guarda este enlace");
     assert.equal(HOST_WORDS.es.linkSafetyBrowserTitle, "Guardado solo en este navegador");
     assert.equal(HOST_WORDS.es.linkSafetyGotIt, "Entendido");
     assert.equal(HOST_WORDS.es.accountLinkTitle, "El enlace de tu cuenta");
