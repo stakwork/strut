@@ -13,6 +13,7 @@ import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { conceptKey, conceptsRead, groupDeliverables, type ConversationConcept, type ConversationDeliverable } from "../lib/trace";
 import { ArtifactCard, artifactLook, type TurnRuns } from "./ArtifactCard";
+import { ConceptHoverCard } from "./ConceptHoverCard";
 import { ConceptReader, type SelectedConcept } from "./ConceptReader";
 import { IconButton } from "./bits";
 
@@ -361,9 +362,11 @@ function NameLine({
       {concepts.map((c, i) => (
         <Fragment key={conceptKey(c)}>
           {i > 0 && ", "}
-          <button type="button" onClick={() => onSelect(c.ref_id, c.name, c.peer)} className="cursor-pointer transition-colors hover:text-foreground">
-            {c.name}
-          </button>
+          <ConceptHoverCard concept={c} onSelect={onSelect} side="left">
+            <button type="button" onClick={() => onSelect(c.ref_id, c.name, c.peer)} className="cursor-pointer transition-colors hover:text-foreground">
+              {c.name}
+            </button>
+          </ConceptHoverCard>
         </Fragment>
       ))}
     </p>
