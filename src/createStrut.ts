@@ -7239,7 +7239,7 @@ export async function createStrut<TServices = unknown>(
   /** A publisher refusal's code → its status, else as a package refusal. */
   const catalogError = (c: Context, err: unknown) => {
     const code = /^([a-z_]+):/.exec(err instanceof Error ? err.message : String(err))?.[1] ?? "";
-    const status = ({ publisher_unsafe_key: 409, publisher_name: 400, catalog_no_release: 404, catalog_channel: 400, catalog_channel_public: 409, catalog_private_requirement: 409, publisher_not_public: 409 } as Record<string, 400 | 404 | 409>)[code];
+    const status = ({ publisher_unsafe_key: 409, publisher_name: 400, catalog_no_release: 404, catalog_channel: 400, catalog_channel_public: 409, catalog_private_requirement: 409, catalog_name_not_held: 409, publisher_not_public: 409 } as Record<string, 400 | 404 | 409>)[code];
     return status ? c.json({ error: (err as Error).message }, status) : packageError(c, err);
   };
   app.get("/publisher", async (c) => {
@@ -7359,11 +7359,9 @@ export async function createStrut<TServices = unknown>(
     if (typeof req === "string") return c.json({ error: req }, 400);
     try {
       const { built, catalog, publicBefore } = await oneAtATime(async () => {
-        const { info } = await publisher.ensure(); // refused before a build when the key cannot be kept safely
-        // With a name set, every package published here is under it.
-        if (info.name && req.package.split("/")[0] !== info.name) {
-          throw new Error(`package_build_refused: ${req.package} is not under this strut server's publisher ${info.name}: a package published here is named ${info.name}/<name>`);
-        }
+        await publisher.ensure(); // refused before a build when the key cannot be kept safely
+        // Any name is kept here (package-homes Decided 36); the store alone
+        // binds a name to this publisher (publisher.ts `commit`).
         const built = await buildPackage(buildDeps, req);
         const publicBefore = (await catalogDeps.publicCatalogs.current())?.digest;
         // The release names its plain tar's sha256 and infohash (§13).
@@ -7901,7 +7899,6 @@ export async function createStrut<TServices = unknown>(
     subscriptions,
     peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
     box: pushes,
-    publisherName: async () => (await publisher.get())?.name,
   });
   packagesBag["publisherName"] ??= async () => (await publisher.get())?.name;
   // Commit…'s card for a package kept here (package-homes §2.2).

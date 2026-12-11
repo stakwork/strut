@@ -140,6 +140,36 @@ export interface BuildRequest {
    *  visitor may read and run. Written as the package's top-level file and
    *  checked against what the build carries. */
   serve?: Record<string, unknown>;
+  /** The release this one builds on (a Commit… here, a push): every
+   *  `strut.yaml` key and top-level file of it that a build does not write
+   *  — a schedule, job tools, `serve.yaml` — is carried forward as it is
+   *  (package-homes Decided 34), so a package that has them can be kept on
+   *  a strut server, not only in git. */
+  keep?: { manifest: PackageManifest; dir: string; files: readonly string[] };
+}
+
+/** The `strut.yaml` keys a build writes, and of `requires` the ones it reads
+ *  off the items: every other one a release carries is its author's, kept
+ *  forward by `keep`. A bundle is never built, so `bundle` is never kept. */
+export const BUILT_KEYS: ReadonlySet<string> = new Set(["package", "version", "description", "license", "requires", "bundle"]);
+export const BUILT_REQUIRES: ReadonlySet<string> = new Set(["secrets", "binaries", "runtimes", "packages"]);
+
+/** `built` with what `from` carries that a build does not write, and the
+ *  top-level files of `from` the build left out, in `files`. */
+async function keepUnwritten(files: Map<string, string | Buffer>, built: PackageManifest, from: NonNullable<BuildRequest["keep"]>): Promise<PackageManifest> {
+  // As its author wrote it: the file's own keys, not the parsed manifest's.
+  const raw = ((await readFile(join(from.dir, MANIFEST_FILE), "utf8").then(loadYaml).catch(() => undefined)) ?? from.manifest) as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...built };
+  const requires = Object.fromEntries(Object.entries((raw["requires"] ?? {}) as Record<string, unknown>).filter(([k]) => !BUILT_REQUIRES.has(k)));
+  if (Object.keys(requires).length) out["requires"] = { ...(built.requires ?? {}), ...requires };
+  for (const [k, v] of Object.entries(raw)) if (!BUILT_KEYS.has(k)) out[k] = v;
+  const manifest = out as PackageManifest;
+  files.set(MANIFEST_FILE, dumpYaml(manifest));
+  for (const f of from.files) {
+    if (f.includes("/") || f === MANIFEST_FILE || files.has(f)) continue;
+    files.set(f, await readFile(join(from.dir, f)));
+  }
+  return manifest;
 }
 
 export interface BuildResult {
@@ -215,7 +245,8 @@ export interface LeftToInstaller {
  *  files and their digest — with nothing kept in the cache: what the
  *  package page shows as "comes along" while a person picks. */
 export async function buildPackage(deps: BuildDeps, req: BuildRequest, opts: { dryRun?: boolean } = {}): Promise<BuildResult> {
-  const { files, manifest, warnings, suggested, leftToInstaller = [] } = await packageFiles(deps, req);
+  const { files, manifest: written, warnings, suggested, leftToInstaller = [] } = await packageFiles(deps, req);
+  const manifest = req.keep ? await keepUnwritten(files, written, req.keep) : written;
   const pkg = manifest.package;
   // Written beside the cache, then in through it: the cache re-reads and hashes it.
   const scratch = join(deps.cache.root, ".build", randomBytes(8).toString("hex"));
@@ -228,8 +259,9 @@ export async function buildPackage(deps: BuildDeps, req: BuildRequest, opts: { d
     // A package that cannot travel is refused here, dry run included, never
     // kept for an archive route that could not serve it.
     const read = await readPackage(scratch);
-    // A `serve.yaml` names what the package carries (its app, its workflows).
-    if (req.serve !== undefined) {
+    // A `serve.yaml` names what the package carries (its app, its workflows),
+    // written or kept from the release it builds on.
+    if (files.has(SERVE_FILE)) {
       try {
         planServe(parseServeFile(String(files.get(SERVE_FILE))), read);
       } catch (err) {
