@@ -11,10 +11,11 @@ import { cn } from "@/lib/utils";
 import { conceptLink, type LiveItem } from "../lib/jobs";
 import type { PlanStep } from "../lib/trace";
 import type { RunConcept } from "../lib/types";
+import { ConceptHoverCard } from "./ConceptHoverCard";
 
 const plural = (n: number) => `${n} ${n === 1 ? "Concept" : "Concepts"}`;
 
-/** The names, each opening its Concept in Knowledge in a new tab. */
+/** The names, each previewing on hover and opening its Concept in Knowledge in a new tab. */
 export function ConceptNames({ concepts, className }: { concepts: readonly RunConcept[]; className?: string }) {
   const host = useHost();
   return (
@@ -22,15 +23,16 @@ export function ConceptNames({ concepts, className }: { concepts: readonly RunCo
       {concepts.map((c, i) => (
         <Fragment key={c.peer ? `@${c.peer}:${c.ref_id}` : c.ref_id}>
           {i > 0 && ", "}
-          <button
-            type="button"
-            onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
-            title={`Open ${c.name} in Knowledge, in a new tab`}
-            data-testid="concept-pill"
-            className="cursor-pointer underline-offset-2 transition-colors hover:text-foreground hover:underline"
-          >
-            {c.name}
-          </button>
+          <ConceptHoverCard concept={c}>
+            <button
+              type="button"
+              onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
+              data-testid="concept-pill"
+              className="cursor-pointer underline-offset-2 transition-colors hover:text-foreground hover:underline"
+            >
+              {c.name}
+            </button>
+          </ConceptHoverCard>
         </Fragment>
       ))}
     </p>

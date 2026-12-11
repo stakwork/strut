@@ -30,6 +30,7 @@ import { DetailsLine } from "./DetailsLine";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
+import { ConceptHoverCard } from "./ConceptHoverCard";
 import { ConceptGroup, Plan } from "./Concepts";
 import { ErrorCard } from "./ErrorCard";
 import { SecretBox } from "./SecretBox";
@@ -267,10 +268,12 @@ function HoldRow({ hold }: { hold: HoldView }) {
         <span className="shrink-0 capitalize">{hold.kind}</span>
         {name && <span className="shrink-0 text-muted-foreground">·</span>}
         {name && page.data ? (
-          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!, { open: "tab" }))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
-            <span className="truncate">{name}</span>
-            <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
-          </button>
+          <ConceptHoverCard concept={{ ref_id: page.data, name }}>
+            <button type="button" onClick={() => void host.openLink(conceptLink(page.data!, { open: "tab" }))} className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
+              <span className="truncate">{name}</span>
+              <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          </ConceptHoverCard>
         ) : (
           name && <span className="truncate">{name}</span>
         )}
