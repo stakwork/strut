@@ -836,7 +836,7 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     }
     try {
       const { ctx: editCtx } = await proposalContext(rec, rec.input, decision.by, deps);
-      merged = await def.applyEdits(rec.input, decision.edits, editCtx);
+      merged = await def.applyEdits(rec.input, editCtx, decision.edits);
     } catch (e) {
       return { status: 400, body: { error: e instanceof Error ? e.message : String(e), proposal: rec } };
     }

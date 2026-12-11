@@ -71,8 +71,8 @@ describe("proposal card", () => {
     assert.deepEqual(
       addPage.applyEdits!(
         addPage.input.parse({ source_ref_id: "p1", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Release Notes", extra: 1 } }),
-        { name: "Ship Notes", description: "Updated", docs: "Two lines." },
         {} as StepContext<any>,
+        { name: "Ship Notes", description: "Updated", docs: "Two lines." },
       ),
       { source_ref_id: "p1", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Ship Notes", description: "Updated", docs: "Two lines.", extra: 1 }, create_schema_if_missing: false },
     );
@@ -108,7 +108,7 @@ describe("proposal card", () => {
       { key: "docs", label: "Text", value: "Deploy Mon-Thu.\nWatch 15m.", kind: "multiline" },
     ]);
     assert.deepEqual(
-      await editPage.applyEdits!(editCfg, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu.\nWatch 30m." }, graphCtxMock),
+      await editPage.applyEdits!(editCfg, graphCtxMock, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu.\nWatch 30m." }),
       {
         ref_id: "c-deploy",
         node_data: { description: "New desc" },
@@ -116,12 +116,12 @@ describe("proposal card", () => {
       },
     );
     await assert.rejects(
-      () => editPage.applyEdits!(editCfg, { name: "Deployment Policy", description: "Old desc", docs: liveDocs }, graphCtxMock),
+      () => editPage.applyEdits!(editCfg, graphCtxMock, { name: "Deployment Policy", description: "Old desc", docs: liveDocs }),
       /No changes to save/,
     );
     liveDocs = "Changed by someone else.";
     await assert.rejects(
-      () => editPage.applyEdits!(editCfg, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu." }, graphCtxMock),
+      () => editPage.applyEdits!(editCfg, graphCtxMock, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu." }),
       /not in docs/,
     );
   });

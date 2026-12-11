@@ -100,7 +100,7 @@ export default defineStep({
   input: createTriplet.input,
   output: createTriplet.output,
   describe: describePage,
-  applyEdits(cfg, edits) {
+  applyEdits(cfg, _ctx, edits) {
     const data = (cfg.target_data as Record<string, unknown> | undefined) ?? {};
     return {
       ...cfg,

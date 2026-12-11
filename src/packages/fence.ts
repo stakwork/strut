@@ -260,7 +260,7 @@ function fencedScope(scope: SecretScope, type: string, fence: Fence, whose: stri
  *  (`AnyStepDef`, src/core.ts): its run, the card it writes for a person,
  *  its own answer to a gated call, what a replay puts back. A test reads
  *  core.ts and fails when one is added there and not here. */
-export const STEP_FUNCTIONS = ["run", "describe", "answerGated", "onReplay"] as const;
+export const STEP_FUNCTIONS = ["run", "describe", "applyEdits", "answerGated", "onReplay"] as const;
 
 /** The step, every function of it running behind its package's fence. */
 export function fenceStep(def: AnyStepDef, fence: Fence, doors: FenceDoors = {}): AnyStepDef {

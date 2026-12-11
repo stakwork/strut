@@ -57,7 +57,7 @@ export default defineStep({
       ...(editable ? { editable } : {}),
     };
   },
-  async applyEdits(cfg, edits, ctx: StepContext<StrutCapabilities>) {
+  async applyEdits(cfg, ctx: StepContext<StrutCapabilities>, edits) {
     const b = await graphCtx(ctx);
     const node = await b.reader.getNode(cfg.ref_id);
     if (!node) throw new Error(`Concept "${cfg.ref_id}" was not found.`);

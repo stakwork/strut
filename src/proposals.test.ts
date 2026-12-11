@@ -241,7 +241,7 @@ describe("proposals", () => {
             ],
           };
         },
-        applyEdits(cfg, edits) {
+        applyEdits(cfg, _ctx, edits) {
           return { ...cfg, title: (edits["title"] ?? "").trim(), body: (edits["body"] ?? "").trim() };
         },
         async run(cfg) {

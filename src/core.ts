@@ -84,7 +84,7 @@ export interface StepDef<
   /** For a gated step whose card declares `editable` fields: map the person's
    *  edited field values (`decision.edits`, keyed by `EditableField.key`) back
    *  onto the step's input before validation and apply. */
-  applyEdits?: (cfg: z.infer<TInput>, edits: Record<string, string>, ctx: StepContext<TServices>) => Promise<unknown> | unknown;
+  applyEdits?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>, edits: Record<string, string>) => Promise<unknown> | unknown;
   /** For a gated step: one line saying what its apply DID, read from its
    *  output (markdown, a link allowed): kept on the applied proposal as
    *  `result.outcome`, shown on the card and in the agent's
@@ -1346,7 +1346,7 @@ export interface AnyStepDef {
   /** The person's card's title and summary (see `StepDef.describe`). */
   describe?: (cfg: any, ctx: StepContext<any>) => Promise<ProposalDescription | undefined>;
   /** Map inline card edits back onto the step's input (see `StepDef.applyEdits`). */
-  applyEdits?: (cfg: any, edits: Record<string, string>, ctx: StepContext<any>) => Promise<unknown> | unknown;
+  applyEdits?: (cfg: any, ctx: StepContext<any>, edits: Record<string, string>) => Promise<unknown> | unknown;
   /** What an applied proposal of it did, in a line (see `StepDef.outcome`). */
   outcome?: (output: any) => string | undefined;
   /** Its own answer to a gated call (see `StepDef.answerGated`). */
