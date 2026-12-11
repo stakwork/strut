@@ -78,6 +78,8 @@ export interface ChecksView {
   running: Batch[];
   /** The last run left samples with no verdict: how many and why, in a line. */
   problem?: string;
+  /** Of those, the samples whose run never opened the concept, by case id. */
+  unopened?: Record<string, number>;
 }
 
 /** The most dots a row draws: the newest. The rest are a count to their left. */
@@ -261,6 +263,24 @@ export function replyOf(out: { output?: unknown; error?: string }): string {
   if (o && typeof o === "object" && typeof (o as { text?: unknown }).text === "string") return (o as { text: string }).text;
   if (o !== undefined) return line(o);
   return out.error ? `The run failed: ${out.error}` : "";
+}
+
+/** The question a trial's reply asked (the orchestrator's `ask`, shown apart from `text`); null when it asked none. */
+export function askOf(out: { output?: unknown }): string | null {
+  const o = out.output;
+  const ask = o && typeof o === "object" ? (o as { ask?: unknown }).ask : undefined;
+  const message = ask && typeof ask === "object" ? (ask as { message?: unknown }).message : undefined;
+  return typeof message === "string" && message.trim() ? message : null;
+}
+
+/** The last run's samples of a check's cases whose run never opened the concept: ran, but nothing judged them. */
+export function unopenedOf(check: Pick<Check, "cases">, view: Pick<ChecksView, "unopened">): number {
+  return check.cases.reduce((n, c) => n + ((c.id && view.unopened?.[c.id]) || 0), 0);
+}
+
+/** Runs of a case that never opened the concept, so nothing judged them: "2 runs never opened the concept". */
+export function unopenedWords(n: number): string {
+  return `${n} run${n === 1 ? "" : "s"} never opened the concept`;
 }
 
 /** The job a trial's reply would have started, which was held: its title, its brief and the rest of what it named, a line each. */

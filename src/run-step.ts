@@ -94,7 +94,7 @@ export interface RunStepOptions {
    *  force-cancelled past its time. */
   controller?: RunController;
   /** Recorded on the check run's `run.start` (see `RunEvent.verify`). */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: NonNullable<RunEvent["verify"]>;
   /** The job the run is launched under (`RunOptions.job`): a JOB check
    *  (plans/job-claims.md §4), or `meta/run-step` in a job's run, runs with
    *  the job's id so what it writes lands in the job's directory — recorded
@@ -112,6 +112,9 @@ export interface RunStepOptions {
    *  (`step_run`) stamp, the twin of `job` — `ctx.app` for the step, `app`
    *  on the kept run's summary. */
   app?: AppRef;
+  /** The package the step runs in when no app says (`RunOptions.package`):
+   *  strut's own call of a package's step (src/human-provider.ts). */
+  package?: string;
   /** The HOST whose call this is (plans/people-and-hosts.md §3): `ctx.host`
    *  for the step, set by the host's door alone. */
   host?: HostRef;
@@ -139,7 +142,7 @@ export interface RunStepResult {
 /** The package a single-step run looks names up in first: the app's, for
  *  the app door (src/package-lookup.ts) — so a page in a package calls its
  *  package's steps and workflows by their bare names. */
-const packageOfRun = (opts: Pick<RunStepOptions, "app">) => (opts.app ? packagePrefixOf(opts.app.name) : undefined);
+const packageOfRun = (opts: Pick<RunStepOptions, "app" | "package">) => opts.package ?? (opts.app ? packagePrefixOf(opts.app.name) : undefined);
 
 export async function runSingleStep(
   named: string,
@@ -298,7 +301,7 @@ export async function runStep(
   let wanted = keep === true;
   if (!wanted && deps.claims) {
     try {
-      wanted = (await deps.claims.claimsFor({ kind: "step", type })).length > 0;
+      wanted = (await deps.claims.claimsFor({ kind: "step", type }, { includeSealed: true })).length > 0;
     } catch (err) {
       // The run's result must not depend on the graph being reachable.
       console.error(`[run-step] could not read claims for ${type} — run not kept:`, err);

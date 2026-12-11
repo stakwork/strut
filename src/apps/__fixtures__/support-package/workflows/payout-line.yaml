@@ -1,0 +1,8 @@
+name: acme/desk/payout-line
+steps:
+  - id: line
+    type: acme/desk/payout-line
+    config:
+      key: "{{ input.key }}"
+      worker: "{{ input.worker }}"
+      msat: "{{ input.msat }}"

@@ -63,6 +63,7 @@ export default defineConfig({
       // as SSE.
       "/mcp": { target: "http://localhost:3000", configure: sseConfigure },
       "/graph": "http://localhost:3000",
+      "/nodes": "http://localhost:3000",
       "/health": "http://localhost:3000",
       "/llm": "http://localhost:3000",
       "/actor": "http://localhost:3000",

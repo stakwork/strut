@@ -746,7 +746,12 @@ edited and run again in real sandboxes, as uid 1000).
   coalesced (`createStrut({ wakeDelayMs })`, 1 s), held while the run is
   live or the server drains, and checked against each source right after a
   park; the waiting runs are kept on file so a registration at the next
-  boot wakes what settled meanwhile. `POST …/cancel` on a waiting run
+  boot wakes what settled meanwhile. A source kept by STEPS wakes with
+  `ctx.services.parking.wake(workflow, runId)`: "look again", for a run
+  whose own steps then decide (one that comes early costs a replay, one
+  for a run that does not wait is dropped). The package that answers the
+  `human` step is such a source (`human:<package>:<id>`,
+  src/human-provider.ts, docs/tasks.md). `POST …/cancel` on a waiting run
   finalizes it as cancelled at once and tells the sources; `POST …/resume`
   wakes it by hand. A LIVE run whose controller is cancelling ends
   `cancelled`, never `waiting`, even when every branch left open parked
@@ -828,7 +833,7 @@ an error a step lets ESCAPE (a callback's throw, a promise it never awaits) fail
 
 ### `src/park.ts`
 
-PARKED RUNS (plans/human-steps.md §2, RUN_CONTROL_SPEC §5.6): a run that waits for something outside it leaves memory and comes back by durable resume. `ParkedError` / `isParkedError` / `mergeParked` (what `ctx.park("<prefix>:<id>")` throws; the runner's `step.parked`, `run.waiting`, the `waiting` summary with `waitingOn`), `parkPrefix`, the WAITING INDEX (`FileWaitingIndex`: one file a run under `<dataDir>/parking/` until it really ends; `MemoryWaitingIndex`) and `createParking` — the wake's bookkeeping over seams createStrut fills: `register(prefix, { settled, cancelled? })` → `{ wake(workflow, runId) }` (registering asks the source about every run already waiting on its prefix: a settle across a restart wakes at the next boot), `parked` (indexed, each target asked whether it settled: no lost wake), `released` (a wake held while the run was live goes when its controller lets go), `ended`, `cancelled` (each source told), `flush` (the drain lifted); wakes for one run within `wakeDelayMs` are one resume. `strut.parking.register` is the door; the bag's `parking` (`accepts(on)`) is what `ctx.park` asks
+PARKED RUNS (plans/human-steps.md §2, RUN_CONTROL_SPEC §5.6): a run that waits for something outside it leaves memory and comes back by durable resume. `ParkedError` / `isParkedError` / `mergeParked` (what `ctx.park("<prefix>:<id>")` throws; the runner's `step.parked`, `run.waiting`, the `waiting` summary with `waitingOn`), `parkPrefix`, the WAITING INDEX (`FileWaitingIndex`: one file a run under `<dataDir>/parking/` until it really ends; `MemoryWaitingIndex`) and `createParking` — the wake's bookkeeping over seams createStrut fills: `register(prefix, { settled, cancelled? })` → `{ wake(workflow, runId) }` (registering asks the source about every run already waiting on its prefix: a settle across a restart wakes at the next boot), `parked` (indexed, each target asked whether it settled: no lost wake), `released` (a wake held while the run was live goes when its controller lets go), `ended`, `cancelled` (each source told), `flush` (the drain lifted); wakes for one run within `wakeDelayMs` are one resume. `strut.parking.register` is the door; the bag's `parking` is what `ctx.park` asks (`accepts(on)`) and how a source kept by steps wakes a run (`wake(workflow, runId)`, the same wake a registered source's waker makes)
 
 ### `src/journal.ts`
 
@@ -904,7 +909,7 @@ dumpYaml / loadYaml: js-yaml with strut's own dump options (lineWidth 120, no an
 
 ### `src/steps/core/`
 
-13 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, wait, human, pack (static import). `human` (plans/human-steps.md §3; specs/SPEC.md §4.1.9): a PERSON as a step — makes a task of a task type in the task store (`ctx.services.tasks.ensure`, keyed by workflow + run id + step path, so a wake finds it) and PARKS the run on `task:<id>`; open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership — plans/human-steps.md §8.1), expired → `task_expired:`, cancelled → `task_cancelled:` (so `onError` applies; a `retry` reads the same task). `files` resolved when the task is made (src/tasks/files.ts: the job's directory on a job run, else the run's artifacts; `*` / `?` within one folder; a missing path or an empty pattern fails the step). Refused before any task is made where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, through the store's `refusal`)
+13 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, wait, human, pack (static import). `human` (plans/human-steps.md §3; specs/SPEC.md §4.1.9): a PERSON as a step — a package that answers `human` on the box is handed the ask first and the run parks on `human:<package>:<id>` (src/human-provider.ts, docs/tasks.md); with none, or for a task type that package does not hold, it makes a task of a task type in the task store (`ctx.services.tasks.ensure`, keyed by workflow + run id + step path, so a wake finds it) and PARKS the run on `task:<id>`; open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership — plans/human-steps.md §8.1), expired → `task_expired:`, cancelled → `task_cancelled:` (so `onError` applies; a `retry` reads the same task). `files` resolved when the task is made (src/tasks/files.ts: the job's directory on a job run, else the run's artifacts; `*` / `?` within one folder; a missing path or an empty pattern fails the step). Refused before any task is made where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, through the store's `refusal`)
 
 ### `src/steps/lib/run/`
 

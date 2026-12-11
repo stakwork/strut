@@ -105,8 +105,8 @@ export interface InviteNote {
   short?: string;
   /** Optional language tag carried as `?lang=<lang>` on `shortLink` for localized link previews and join handoff. */
   lang?: JoinLang;
-  /** A no-Peel invite's: the app its link opens, the person's `name`, the person (`actor`: the `p256:…` key of the first browser to sign in by it), and the keys of the browsers that signed in by it after (`keys`, newest last, at most SIGN_IN_KEYS_MAX). */
-  signIn?: { app: string; actor?: string; name: string; keys?: string[] };
+  /** A no-Peel invite's: the app its link opens, an optional `name` for the person, the person (`actor`: the `p256:…` key of the first browser to sign in by it), and the keys of the browsers that signed in by it after (`keys`, newest last, at most SIGN_IN_KEYS_MAX). */
+  signIn?: { app: string; actor?: string; name?: string; keys?: string[] };
   /** When a no-Peel invite was made (the daemon keeps a Sphinx invite's). */
   createdAt?: string;
   /** A no-Peel invite's free note from staff (at most NOTE_MAX characters). */
@@ -299,7 +299,7 @@ export interface Invites {
   cancel(code: string): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
   /** A `link_` code's: false once staff revoked it (a grant link made before notes: true). */
   linkLive(code: string): Promise<boolean>;
-  /** A browser signs in by no-Peel invite `short` with its verified `p256:…` `key`: the `person` it signs in as. The first browser's key becomes the person (setting `firstUsedAt`); a later browser's is kept on the invite (`signIn.keys`). Names the person. Refused once revoked. */
+  /** A browser signs in by no-Peel invite `short` with its verified `p256:…` `key`: the `person` it signs in as. The first browser's key becomes the person (setting `firstUsedAt`); a later browser's is kept on the invite (`signIn.keys`). Names the person when the invite carries a name. Refused once revoked. */
   claimKey(short: string, key: string): Promise<{ ok: true; person: string } | { ok: false; reason: string }>;
   /** Whether `key` signed in by a live no-Peel invite whose person is `person`, so it signs that person's withdrawals. */
   holdsKey(person: string, key: string): Promise<boolean>;
@@ -379,7 +379,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       ...(note.by ? { by: note.by } : {}),
       ...(note.label ? { label: note.label } : {}),
       peel: false,
-      name: note.signIn.name,
+      ...(note.signIn.name ? { name: note.signIn.name } : {}),
       app: note.signIn.app,
       ...(note.note ? { note: note.note } : {}),
       ...(note.firstUsedAt ? { firstUsedAt: note.firstUsedAt } : {}),
@@ -431,7 +431,9 @@ export function createInvites(deps: InvitesDeps): Invites {
       }
       if (noPeel) {
         const name = typeof o.name === "string" ? o.name.trim() : "";
-        if (!name || name.length > 80 || /[\r\n]/.test(name)) throw new InviteError("bad_request", "a no-Peel invite names the person it signs in: name, one line of at most 80 characters");
+        if (o.name !== undefined && (typeof o.name !== "string" || name.length > 80 || /[\r\n]/.test(name))) {
+          throw new InviteError("bad_request", "name is one line of at most 80 characters");
+        }
         const text = typeof o.note === "string" ? o.note.trim() : "";
         if (o.note !== undefined && (typeof o.note !== "string" || text.length > NOTE_MAX)) throw new InviteError("bad_request", `note is a text of at most ${NOTE_MAX} characters`);
         const code = `${GRANT_LINK_PREFIX}${randomBytes(9).toString("hex")}`;
@@ -441,7 +443,7 @@ export function createInvites(deps: InvitesDeps): Invites {
           ...(o.by ? { by: o.by } : {}),
           ...(o.label ? { label: o.label } : {}),
           short: randomBytes(8).toString("base64url"),
-          signIn: { app: opens, name },
+          signIn: { app: opens, ...(name ? { name } : {}) },
           ...(text ? { note: text } : {}),
           createdAt: new Date().toISOString(),
         };
@@ -566,7 +568,7 @@ export function createInvites(deps: InvitesDeps): Invites {
           firstUsedAt: note.firstUsedAt ?? new Date().toISOString(),
         });
       }
-      await deps.setName?.(person, note.signIn.name).catch(() => undefined);
+      if (note.signIn.name) await deps.setName?.(person, note.signIn.name).catch(() => undefined);
       return { ok: true, person };
     },
 

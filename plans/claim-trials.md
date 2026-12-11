@@ -144,7 +144,8 @@ agent has is not held. A trial's work is what it ran: a turn that would
 have started a job is judged on its own, with the brief it wrote (the
 orchestrator's result carries it as `held`).
 
-A sample that ends with no verdict (its run failed, the judge gave none)
+A sample that ends with no verdict (its run failed, its run never opened
+the page, the judge gave none)
 is said on the page, not left as a missing dot.
 
 ## 4. In the Knowledge app

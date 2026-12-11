@@ -34,6 +34,11 @@
  * each task it makes is counted against what it set aside, one worker a
  * task, never a type that pays on a later OK.
  *
+ * A PACKAGE MAY ANSWER INSTEAD (src/human-provider.ts): one that names
+ * `provides.human` in its `strut.yaml` is handed each ask first, and the run
+ * parks on `human:<package>:<id>` until that package wakes it. A task type
+ * the package does not hold is the task store's, as above.
+ *
  * The answer's shape, the app that draws the task, how long a lease lasts
  * and what an answer earns are the TASK TYPE's, an admin's (§6): the
  * workflow names a type and cannot set them.
@@ -60,6 +65,7 @@ import { z } from "zod";
 import { defineStep, withUsage, workflowOf, type StepContext } from "../../core.js";
 import { emptyUsage } from "../../pricing.js";
 import type { StrutCapabilities } from "../../capabilities.js";
+import { askProvider, humanTarget, HUMAN_PARK_PREFIX } from "../../human-provider.js";
 import { COPIES_MAX, FILES_MAX, TASK_PARK_PREFIX, WITHIN_HOURS_MAX } from "../../tasks/tasks.js";
 import { resolveTaskFiles, taskFilesRoot } from "../../tasks/files.js";
 
@@ -121,12 +127,41 @@ export default defineStep({
     // Nothing is made where nothing could wake the run.
     if (!ctx?.park) throw new Error("park_refused: the human step waits for a person, so it runs only as a step of a workflow run");
     if (ctx.agentTool) throw new Error("park_refused: an agent cannot wait in the middle of a turn — run the human step as a step of the workflow");
+    const job = ctx.job;
+
+    // A PACKAGE that answers `human` here is asked first
+    // (src/human-provider.ts): its people, its task types, its rules. A
+    // type that is not one of its own is strut's task store's, below. So is
+    // every ask of a run anyone may start: what such a run pays its people
+    // is counted against what it set aside, which only the store does.
+    const asks = ctx.services?.humanAsks;
+    const provider = asks?.provider();
+    if (provider && !asks!.refusal(ctx.control)) {
+      const refused = ctx.parkRefusal?.(HUMAN_PARK_PREFIX);
+      if (refused) throw new Error(`park_refused: ${refused}`);
+      const answer = await askProvider(ctx, provider, {
+        task: cfg.task,
+        workflow: workflowOf(ctx),
+        runId: ctx.runId,
+        path: ctx.path,
+        ...(cfg.show === undefined ? {} : { show: cfg.show }),
+        ...(cfg.files?.length ? { files: cfg.files } : {}),
+        ...(job ? { job } : {}),
+        ...(cfg.withinHours === undefined ? {} : { withinHours: cfg.withinHours }),
+        ...(cfg.copies === undefined ? {} : { copies: cfg.copies }),
+      });
+      if (answer.status === "open") return ctx.park(humanTarget(provider.package, answer.id));
+      if (answer.status === "settled") {
+        const out = answer.output;
+        return out.pay?.usd ? withUsage(out, { modelCalls: 0, usage: emptyUsage(), cost: out.pay.usd }) : out;
+      }
+    }
+
     const refused = ctx.parkRefusal?.(TASK_PARK_PREFIX);
     if (refused) throw new Error(`park_refused: ${refused}`);
     const tasks = ctx.services?.tasks;
     if (!tasks) throw new Error("human: this server keeps no task store (ctx.services.tasks)");
 
-    const job = ctx.job;
     const { task, pay, answers, attachments } = await tasks.ensure(
       {
         type: cfg.task,

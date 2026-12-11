@@ -14,7 +14,7 @@ import { accessedNodesOf, defineStep, type RunSummary } from "./core.js";
 import { createRegistry } from "./steps/registry.js";
 import { readRun } from "./authoring.js";
 import { peerStore, peersCapability, type PeerFetch } from "./peers.js";
-import { listPeerRuns } from "./peer-reads.js";
+import { listPeerRuns, readPeerNode } from "./peer-reads.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { seedConceptSchema, testBackends } from "./graph/test-util.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
@@ -341,5 +341,19 @@ for (const tb of testBackends()) describe(`graph/graph-get with \`peer\`, across
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { message: "node not found: nope" });
     assert.equal((await peer.app.request("/graph/get?ref_id=nope")).status, 401);
+  });
+});
+
+describe("a peer's node read keeps our tag", () => {
+  it("a node that names a peer of its own is still tagged as the peer read, so its Concept never counts as local", async () => {
+    const answer = { node: { ref_id: "r-1", node_type: "Concept", name: "Law", peer: "" }, version: "v-remote" };
+    const peers = { fetch: async () => new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } }) } as unknown as Parameters<typeof readPeerNode>[0];
+    const node = await readPeerNode(peers, "openlaw", { node_type: "Concept", name: "Law" });
+    assert.ok(typeof node !== "string", String(node));
+    assert.equal(node.peer, "openlaw");
+    assert.equal(accessedNodesOf(node)?.[0]?.peer, "openlaw");
+    const viaStep = await graphGet.run({ node_type: "Concept", name: "Law", peer: "openlaw" } as never, { services: { peers } } as never);
+    assert.equal((viaStep as { peer?: string }).peer, "openlaw");
+    assert.equal(accessedNodesOf(viaStep)?.[0]?.peer, "openlaw");
   });
 });

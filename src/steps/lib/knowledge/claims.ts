@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
-import { requireKnowledge } from "./_shared.js";
+import { requireKnowledge, sealedCaller } from "./_shared.js";
 
 export default defineStep({
   type: "knowledge/claims",
@@ -11,6 +11,6 @@ export default defineStep({
   input: z.object({}),
   output: z.any(),
   async run(_cfg, ctx: StepContext) {
-    return { concepts: await requireKnowledge(ctx, "knowledge/claims").claims() };
+    return { concepts: await requireKnowledge(ctx, "knowledge/claims").claims(sealedCaller(ctx) ? { includeSealed: true } : {}) };
   },
 });

@@ -43,7 +43,16 @@
  */
 import { toSubjectRef, type ClaimActor, type ClaimListing, type ClaimsAuthoring } from "./claims-authoring.js";
 import type { GraphBackend } from "./graph/backend.js";
-import type { ClaimSide, EvidenceRow } from "./graph/claims.js";
+import {
+  compareClaimStats,
+  fisherExactTwoSided,
+  type CaseRunVerdict,
+  type ClaimCount,
+  type ClaimSide,
+  type CompareOutcome,
+  type ConceptVersionScope,
+  type EvidenceRow,
+} from "./graph/claims.js";
 import type { RunStatus, RunSummary } from "./core.js";
 import type { RunStore } from "./store.js";
 import { conceptsOpenedIn, type Verifier } from "./verify.js";
@@ -79,8 +88,12 @@ export interface KnowledgeClaim {
   id: string;
   text: string;
   status: ClaimListing["status"];
+  /** Current-version verdict count and one-sided 95% Clopper–Pearson lower bound. */
+  count?: ClaimCount;
   /** Who wrote it (`ai`, `person`, a name). */
   speaker?: string;
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE`. */
+  sealed?: true;
   /** The newest evidence carrying the verdict: what was observed or said. */
   latest?: { content?: string; mode?: string; by?: string };
 }
@@ -186,12 +199,14 @@ export function cycleOf(s: RunSummary): DreamCycle | null {
 
 /** One side of a claim in `compare`: main, or the branch. */
 export interface CompareSide {
-  /** The page's version on this side; absent: no page of that name here. */
+  /** The Concept's version (or subtree version for `scope: "tree"`) on this side; absent: none here. */
   version?: string;
   status: ClaimListing["status"];
-  /** The verdicts on this side's CURRENT page, one per check per work. */
+  /** The verdicts on this side's CURRENT Concept (or subtree), one per check per work. */
   supports: number;
   refutes: number;
+  /** Count of current-version verdicts with one-sided 95% Clopper–Pearson lower bound. */
+  count: ClaimCount;
   /** The works judged on this side, any version, newest first: the run (a
    *  work's root), its verdict, what was observed or said. */
   works: Array<{ workflow?: string; run?: string; version?: string; current: boolean; supports: boolean; content?: string; by?: string; at?: number }>;
@@ -202,21 +217,66 @@ export interface CompareClaim {
   concept: string;
   id: string;
   text: string;
-  /** The branch's page reads otherwise than main's (their versions differ). */
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE`. */
+  sealed?: true;
+  /** The branch's Concept (or subtree for `scope: "tree"`) reads otherwise than main's (their versions differ). */
   changed: boolean;
   main: CompareSide;
   branch: CompareSide;
-  /** The branch against main on this claim: the share of verdicts that
-   *  support it on each side's current page. `unmeasured`: a side has none. */
-  outcome: "better" | "worse" | "same" | "unmeasured";
+  /** The branch against main on this claim: `better` or `worse` only when
+   *  two-sided Fisher exact `p < 0.05` (Contract §3); `unmeasured` when either side has none. */
+  outcome: CompareOutcome;
+  /** Two-sided Fisher exact p-value comparing branch vs main; null when unmeasured. */
+  p: number | null;
+  /** Raw pass-rate difference (`branchShare - mainShare`); null when unmeasured. */
+  shareDelta: number | null;
 }
 
-/** `compare`: main against a branch over the same claims (item d). */
+/** One side of a `TestCase` rollup in `compare`. */
+export interface CompareCaseSide {
+  runs: number;
+  passed: number;
+  judged: number;
+  mean_pass_rate: number | null;
+}
+
+/** Per-`TestCase` fractional `pass_rate` rollup in `compare` (Contract §3). */
+export interface CompareCase {
+  caseId: string;
+  workflow: string;
+  name?: string;
+  main: CompareCaseSide;
+  branch: CompareCaseSide;
+}
+
+/** Suite-level reward & pooled Fisher rollup in `compare` (Contract §3). */
+export interface CompareSuite {
+  /** Unweighted mean across measured cases (RL reward). */
+  main_pass_rate: number | null;
+  branch_pass_rate: number | null;
+  delta: number | null;
+  passed_main: number;
+  judged_main: number;
+  passed_branch: number;
+  judged_branch: number;
+  /** The case runs on each side, and those every verdict on supported. */
+  runs_main: number;
+  runs_passed_main: number;
+  runs_branch: number;
+  runs_passed_branch: number;
+  /** Two-sided Fisher exact p over the RUNS above (verdicts on one run are
+   *  not independent); over the verdicts only when no case ran. */
+  p: number | null;
+}
+
+/** `compare`: main against a branch over the same claims (item d; Contract §3). */
 export interface KnowledgeCompare {
   branch: string;
-  /** One page, or a tree (its root and every page under it, on main); neither: every page that carries claims. */
+  /** One Concept, or a tree (its root and every Concept under it, on main); neither: every Concept that carries claims. */
   concept?: string;
   tree?: string;
+  /** Version scope used: `"node"` (each Concept's own version) unless `"tree"` was asked. */
+  scope: ConceptVersionScope;
   claims: CompareClaim[];
   totals: {
     better: number;
@@ -226,13 +286,15 @@ export interface KnowledgeCompare {
     main: { supports: number; refutes: number };
     branch: { supports: number; refutes: number };
   };
+  cases: CompareCase[];
+  suite: CompareSuite;
 }
 
 export interface KnowledgeCapability {
   /** One Concept, by its exact name; null when there is none. */
   page(name: string): Promise<KnowledgePage | null>;
   /** Every Concept of the tree's namespace that carries claims, by name. */
-  claims(): Promise<KnowledgeClaimed[]>;
+  claims(opts?: { includeSealed?: boolean }): Promise<KnowledgeClaimed[]>;
   /** The Concepts a run opened, by name; null when its log does not say. */
   opened(workflow: string, runId: string): Promise<string[] | null>;
   addClaim(input: { concept: string; text: string }, by?: { runId?: string }): Promise<{ ok: true; id: string; existing?: true } | { error: string }>;
@@ -240,12 +302,13 @@ export interface KnowledgeCapability {
   /** The dream's recent cycles, newest first: its runs that read something
    *  (`cycleOf`), at most `limit`, only one tree's when `tree` is given. */
   cycles(opts?: { limit?: number; tree?: string }): Promise<DreamCycle[]>;
-  /** Main against Concept branch `branch` over the same claims: one page
-   *  (`concept`), a tree (`tree`, its root's name), or every page that
-   *  carries claims. Each claim's status on both sides, the verdicts on each
-   *  side's current page, the works judged there (at most `works` a side).
-   *  Optional: a host's own door may have none. */
-  compare?(input: { branch: string; concept?: string; tree?: string; works?: number }): Promise<KnowledgeCompare | { error: string }>;
+  /** Main against Concept branch `branch` over the same claims: one Concept
+   *  (`concept`), a tree (`tree`, its root's name; each Concept's own version
+   *  unless `scope: "tree"`, the whole subtree's, which trials record),
+   *  or every Concept that carries claims. Each claim's status on both sides,
+   *  current-version counts with Clopper–Pearson lower bound, Fisher exact `p`,
+   *  per-`TestCase` fractional `pass_rate`, and suite reward rollup. */
+  compare?(input: { branch: string; concept?: string; tree?: string; scope?: ConceptVersionScope; works?: number; includeSealed?: boolean }): Promise<KnowledgeCompare | { error: string }>;
   /** The door as a run on a Concept branch has it (src/branches.ts): pages
    *  are the branch's (`namespace`), and so is each claim's status (item
    *  d); a claim added is main's, shared, and evidence is about the run it
@@ -283,41 +346,149 @@ export function claimOf(c: ClaimListing): KnowledgeClaim {
     id: c.id,
     text: c.text,
     status: c.status,
+    ...(c.count ? { count: c.count } : {}),
     ...(c.speaker ? { speaker: c.speaker } : {}),
+    ...(c.sealed ? { sealed: true as const } : {}),
     ...(l ? { latest: { ...(l.content ? { content: l.content } : {}), ...(l.mode ? { mode: l.mode } : {}), ...(l.by ? { by: l.by } : {}) } } : {}),
   };
 }
 
 /** One side of a claim as `compare` answers it: the newest `cap` works. */
-function sideOf(side: ClaimSide, cap: number): CompareSide {
-  const work = (e: EvidenceRow): CompareSide["works"][number] => ({
-    ...(e.source?.run_key ? { workflow: e.source.run_key } : {}),
-    ...(e.source?.run_id ? { run: e.source.run_id } : {}),
-    ...(e.about?.content_hash ? { version: e.about.content_hash } : {}),
-    current: side.version !== null && e.about?.content_hash === side.version,
-    supports: (e.strength ?? 0) > 0,
-    ...(e.content ? { content: e.content } : {}),
-    ...(typeof e.source?.context?.by === "string" ? { by: e.source.context.by } : {}),
-    ...(typeof e.observed_at === "number" ? { at: e.observed_at } : {}),
-  });
+function sideOf(side: ClaimSide, cap: number, scope: ConceptVersionScope = "node"): CompareSide {
+  const work = (e: EvidenceRow): CompareSide["works"][number] => {
+    const ver = scope === "tree" ? (e.source?.context?.treeVersion ?? e.about?.content_hash) : e.about?.content_hash;
+    return {
+      ...(e.source?.run_key ? { workflow: e.source.run_key } : {}),
+      ...(e.source?.run_id ? { run: e.source.run_id } : {}),
+      ...(ver ? { version: ver } : {}),
+      current: side.version !== null && ver === side.version,
+      supports: (e.strength ?? 0) > 0,
+      ...(e.content ? { content: e.content } : {}),
+      ...(typeof e.source?.context?.by === "string" ? { by: e.source.context.by } : {}),
+      ...(typeof e.observed_at === "number" ? { at: e.observed_at } : {}),
+    };
+  };
   return {
     ...(side.version ? { version: side.version } : {}),
     status: side.status.status,
     supports: side.supports,
     refutes: side.refutes,
+    count: side.count,
     works: side.works.slice(0, cap).map(work),
   };
 }
 
-/** The branch against main on one claim: the share of supporting verdicts
- *  on each side's current page. Either side with none: `unmeasured`. */
+/** The branch against main on one claim: `better` or `worse` only when a
+ *  two-sided Fisher exact test on the two sides' current counts is under 0.05
+ *  (`plans/claim-trials.md` §2; Contract §3). Either side with none: `unmeasured`. */
 export function outcomeOf(main: Pick<ClaimSide, "supports" | "refutes">, branch: Pick<ClaimSide, "supports" | "refutes">): CompareClaim["outcome"] {
-  const m = main.supports + main.refutes;
-  const b = branch.supports + branch.refutes;
-  if (!m || !b) return "unmeasured";
-  // branch.supports / b against main.supports / m, without dividing.
-  const diff = branch.supports * m - main.supports * b;
-  return diff > 0 ? "better" : diff < 0 ? "worse" : "same";
+  return compareClaimStats(
+    { passed: main.supports, judged: main.supports + main.refutes },
+    { passed: branch.supports, judged: branch.supports + branch.refutes },
+  ).outcome;
+}
+
+/** Pure: compute per-`TestCase` fractional `pass_rate` rollups and suite-level
+ *  reward + pooled Fisher exact `p` from current-version verdicts (Contract §3). */
+export function rollupCasesAndSuite(input: {
+  mainVerdicts: readonly CaseRunVerdict[];
+  branchVerdicts: readonly CaseRunVerdict[];
+  caseMeta: ReadonlyMap<string, { workflow: string; name?: string }>;
+  totals: { passed_main: number; judged_main: number; passed_branch: number; judged_branch: number };
+}): { cases: CompareCase[]; suite: CompareSuite } {
+  const summarize = (verdicts: readonly CaseRunVerdict[]): CompareCaseSide => {
+    const byRun = new Map<string, { passed: number; judged: number }>();
+    for (const v of verdicts) {
+      const cur = byRun.get(v.runId) ?? { passed: 0, judged: 0 };
+      cur.judged++;
+      if (v.supports) cur.passed++;
+      byRun.set(v.runId, cur);
+    }
+    const runs = [...byRun.values()].filter((r) => r.judged > 0);
+    const passed = runs.reduce((acc, r) => acc + r.passed, 0);
+    const judged = runs.reduce((acc, r) => acc + r.judged, 0);
+    const mean_pass_rate = runs.length > 0 ? runs.reduce((acc, r) => acc + r.passed / r.judged, 0) / runs.length : null;
+    return { runs: runs.length, passed, judged, mean_pass_rate };
+  };
+
+  const mainByCase = new Map<string, CaseRunVerdict[]>();
+  const branchByCase = new Map<string, CaseRunVerdict[]>();
+  const ids = new Set<string>(input.caseMeta.keys());
+  for (const v of input.mainVerdicts) {
+    ids.add(v.caseId);
+    const list = mainByCase.get(v.caseId);
+    if (list) list.push(v);
+    else mainByCase.set(v.caseId, [v]);
+  }
+  for (const v of input.branchVerdicts) {
+    ids.add(v.caseId);
+    const list = branchByCase.get(v.caseId);
+    if (list) list.push(v);
+    else branchByCase.set(v.caseId, [v]);
+  }
+
+  const cases: CompareCase[] = [...ids].sort().map((caseId) => {
+    const mainV = mainByCase.get(caseId) ?? [];
+    const branchV = branchByCase.get(caseId) ?? [];
+    const meta = input.caseMeta.get(caseId);
+    const workflow = meta?.workflow ?? mainV[0]?.workflow ?? branchV[0]?.workflow ?? "";
+    return {
+      caseId,
+      workflow,
+      ...(meta?.name ? { name: meta.name } : {}),
+      main: summarize(mainV),
+      branch: summarize(branchV),
+    };
+  });
+
+  const measuredMain = cases.filter((c) => c.main.mean_pass_rate !== null);
+  const measuredBranch = cases.filter((c) => c.branch.mean_pass_rate !== null);
+  const { passed_main, judged_main, passed_branch, judged_branch } = input.totals;
+  const main_pass_rate =
+    measuredMain.length > 0
+      ? measuredMain.reduce((acc, c) => acc + c.main.mean_pass_rate!, 0) / measuredMain.length
+      : cases.length === 0 && judged_main > 0
+        ? passed_main / judged_main
+        : null;
+  const branch_pass_rate =
+    measuredBranch.length > 0
+      ? measuredBranch.reduce((acc, c) => acc + c.branch.mean_pass_rate!, 0) / measuredBranch.length
+      : cases.length === 0 && judged_branch > 0
+        ? passed_branch / judged_branch
+        : null;
+  const delta = main_pass_rate !== null && branch_pass_rate !== null ? branch_pass_rate - main_pass_rate : null;
+  // The suite's p counts RUNS, not verdicts: the claims that judge one run
+  // judge the same work, so their verdicts are not independent trials. A run
+  // passed when every verdict on it did. Verdicts only when no case was run.
+  const runsOf = (verdicts: readonly CaseRunVerdict[]) => {
+    const byRun = new Map<string, boolean>();
+    for (const v of verdicts) byRun.set(v.runId, (byRun.get(v.runId) ?? true) && v.supports);
+    return { runs: byRun.size, passed: [...byRun.values()].filter(Boolean).length };
+  };
+  const mainRuns = runsOf(input.mainVerdicts);
+  const branchRuns = runsOf(input.branchVerdicts);
+  const p =
+    mainRuns.runs && branchRuns.runs
+      ? fisherExactTwoSided(mainRuns.passed, mainRuns.runs, branchRuns.passed, branchRuns.runs)
+      : fisherExactTwoSided(passed_main, judged_main, passed_branch, judged_branch);
+
+  return {
+    cases,
+    suite: {
+      main_pass_rate,
+      branch_pass_rate,
+      delta,
+      passed_main,
+      judged_main,
+      passed_branch,
+      judged_branch,
+      runs_main: mainRuns.runs,
+      runs_passed_main: mainRuns.passed,
+      runs_branch: branchRuns.runs,
+      runs_passed_branch: branchRuns.passed,
+      p,
+    },
+  };
 }
 
 /** The standard check: the ROOT run of a work that opened the page, handed
@@ -444,8 +615,9 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       };
     },
 
-    async claims() {
-      const names = await claims.reader.claimedSubjects("concept");
+    async claims(opts = {}) {
+      const sealed = opts.includeSealed ? { includeSealed: true } : {};
+      const names = await claims.reader.claimedSubjects("concept", sealed);
       const out: KnowledgeClaimed[] = [];
       for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
         const read = await Promise.all(
@@ -453,7 +625,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
             const subject = { kind: "concept" as const, name: concept };
             const [ref, listed] = await Promise.all([
               on.branch ? claims.reader.pageOn(concept, on.branch) : claims.reader.subjectRefId(toSubjectRef(subject)),
-              claims.listClaims(subject, where),
+              claims.listClaims(subject, { ...where, ...sealed }),
             ]);
             return ref && "ok" in listed && listed.claims.length ? { concept, ref_id: ref, claims: listed.claims.map(claimOf) } : null;
           }),
@@ -510,7 +682,12 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const branch = input.branch;
       if (!branch || (deps.branches && !(await deps.branches.get(branch)))) return { error: `no Concept branch "${branch}" — GET /branches lists them` };
       if (input.concept && input.tree) return { error: "name a concept or a tree, not both" };
-      const claimed = await claims.reader.claimedSubjects("concept");
+      // A tree's whole-tree version is an eval's measure (a trial records it):
+      // a compare reads it when asked for (`scope: "tree"`), and a tree's
+      // compare otherwise reads each Concept's own, as ordinary runs record.
+      const scope: ConceptVersionScope = input.scope ?? "node";
+      const sealed = input.includeSealed ? { includeSealed: true } : {};
+      const claimed = await claims.reader.claimedSubjects("concept", sealed);
       let names = claimed;
       if (input.concept) names = claimed.filter((n) => n === input.concept);
       else if (input.tree) {
@@ -520,36 +697,85 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       }
       const cap = Math.max(1, Math.min(Math.trunc(input.works ?? COMPARE_WORKS), 50));
       const out: CompareClaim[] = [];
+      const mainVerdicts: CaseRunVerdict[] = [];
+      const branchVerdicts: CaseRunVerdict[] = [];
+      const claimIds: string[] = [];
       for (let i = 0; i < names.length; i += CLAIMS_AT_ONCE) {
-        const read = await Promise.all(names.slice(i, i + CLAIMS_AT_ONCE).map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap).then((rows) => ({ concept, rows }))));
+        const read = await Promise.all(
+          names
+            .slice(i, i + CLAIMS_AT_ONCE)
+            .map((concept) => claims.reader.compareFor({ kind: "concept", name: concept }, branch, cap, { ...sealed, scope }).then((rows) => ({ concept, rows }))),
+        );
         for (const { concept, rows } of read) {
           for (const r of rows) {
+            claimIds.push(r.claim.id);
+            mainVerdicts.push(...r.main.caseVerdicts);
+            branchVerdicts.push(...r.branch.caseVerdicts);
+            const stats = compareClaimStats(r.main.count, r.branch.count);
             out.push({
               concept,
               id: r.claim.id,
               text: r.claim.claim_text,
+              ...(r.claim.sealed ? { sealed: true as const } : {}),
               changed: r.main.version !== r.branch.version,
-              main: sideOf(r.main, cap),
-              branch: sideOf(r.branch, cap),
-              outcome: outcomeOf(r.main, r.branch),
+              main: sideOf(r.main, cap, scope),
+              branch: sideOf(r.branch, cap, scope),
+              outcome: stats.outcome,
+              p: stats.p,
+              shareDelta: stats.shareDelta,
             });
           }
         }
       }
+      // Look up TestCase metadata (workflow + name) for cases linked to compared claims or seen in verdicts.
+      const caseMeta = new Map<string, { workflow: string; name?: string }>();
+      for (let i = 0; i < claimIds.length; i += CLAIMS_AT_ONCE) {
+        const linked = await Promise.all(claimIds.slice(i, i + CLAIMS_AT_ONCE).map((id) => claims.reader.testCasesFor(id, sealed)));
+        for (const rows of linked) {
+          for (const t of rows) {
+            if (!caseMeta.has(t.id)) caseMeta.set(t.id, { workflow: t.workflow, ...(t.name ? { name: t.name } : {}) });
+          }
+        }
+      }
+      const extraIds = [...new Set([...mainVerdicts, ...branchVerdicts].map((v) => v.caseId))].filter((id) => !caseMeta.has(id));
+      if (extraIds.length) {
+        for (const [id, t] of await claims.reader.testCasesByIds(extraIds)) {
+          caseMeta.set(id, { workflow: t.workflow, ...(t.name ? { name: t.name } : {}) });
+        }
+      }
+
       const sum = (side: "main" | "branch", k: "supports" | "refutes") => out.reduce((n, c) => n + c[side][k], 0);
+      const passed_main = sum("main", "supports");
+      const refutes_main = sum("main", "refutes");
+      const passed_branch = sum("branch", "supports");
+      const refutes_branch = sum("branch", "refutes");
+      const { cases, suite } = rollupCasesAndSuite({
+        mainVerdicts,
+        branchVerdicts,
+        caseMeta,
+        totals: {
+          passed_main,
+          judged_main: passed_main + refutes_main,
+          passed_branch,
+          judged_branch: passed_branch + refutes_branch,
+        },
+      });
       return {
         branch,
         ...(input.concept ? { concept: input.concept } : {}),
         ...(input.tree ? { tree: input.tree } : {}),
+        scope,
         claims: out,
         totals: {
           better: out.filter((c) => c.outcome === "better").length,
           worse: out.filter((c) => c.outcome === "worse").length,
           same: out.filter((c) => c.outcome === "same").length,
           unmeasured: out.filter((c) => c.outcome === "unmeasured").length,
-          main: { supports: sum("main", "supports"), refutes: sum("main", "refutes") },
-          branch: { supports: sum("branch", "supports"), refutes: sum("branch", "refutes") },
+          main: { supports: passed_main, refutes: refutes_main },
+          branch: { supports: passed_branch, refutes: refutes_branch },
         },
+        cases,
+        suite,
       };
     },
 

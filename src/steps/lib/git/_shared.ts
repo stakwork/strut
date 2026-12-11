@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { StepContext } from "../../../core.js";
 import { SANDBOX_CACHE_DIR, withLock } from "../../../jobs.js";
-import { gitLocalOf, gitTokens, gitVia, shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability, type ShellResult, type StrutCapabilities } from "../../../capabilities.js";
+import { gitLocalOf, gitTokens, gitVia, machineLoginOf, shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability, type ShellResult, type StrutCapabilities } from "../../../capabilities.js";
 import { tokenHost } from "../../../git-hosts.js";
 
 // One writer per cache: the same in-process lock the job directory uses
@@ -68,7 +68,10 @@ export async function gitAuth(secrets: SecretsCapability | undefined, url: strin
 
 /** What git may use for the repository at `url`: the run's token for its
  *  host (`auth`), else — on a person's own machine (`STRUT_GIT_LOCAL`,
- *  `gitLocalOf`) — the machine's own credentials (`machine`), else none. */
+ *  `gitLocalOf`) — the machine's own credentials (`machine`), else none.
+ *  There the token may be the machine's own git login (`machineLoginOf`,
+ *  what a forge's API reads): git is not handed that one, it keeps the
+ *  machine's whole setup — helpers, ~/.netrc, ssh, its config. */
 export interface GitAccess {
   auth?: GitAuth;
   machine?: true;
@@ -76,7 +79,9 @@ export interface GitAccess {
 
 export async function gitAccess(secrets: SecretsCapability | undefined, url: string): Promise<GitAccess> {
   const auth = await gitAuth(secrets, url);
-  return auth ? { auth } : gitLocalOf(secrets) ? { machine: true } : {};
+  const local = gitLocalOf(secrets);
+  if (auth && !(local && auth.token === (await machineLoginOf(secrets)?.(auth.host)))) return { auth };
+  return local ? { machine: true } : {};
 }
 
 /** `gitAccess` from a step's ctx. */

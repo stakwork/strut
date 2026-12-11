@@ -25,7 +25,7 @@ FILES ON A NODE (plans/package-seams.md §1): a package keeps files on any node,
 
 ### `src/steps/lib/node/`
 
-node/files { ref_id, package?, version?, list? } (`effect: "read"`): one package's folder at a version — the calling workflow's package's (`ctx.package`, strut's outside a package) unless `package` names one — as `{ package, version, at, note?, files }` (a file's text, or `{ base64 }` when it is not UTF-8; `version: null` and `files: {}` when there is none), or with `list: true` `{ versions }`, every package's kept versions. node/write-files { ref_id, files, note? } (`effect: "write"`, so a `job:` grant shows it): replaces the calling workflow's package's folder on the node (`files`: path → text or `{ base64 }`) as its next version → `{ ref_id, package, version }`; a package's step that calls it with its own ctx keeps its package's folder (_shared.ts `nodeFilesOf`). An app reads through node/files like any step
+node/files { ref_id, package?, version?, list? } (`effect: "read"`): one package's folder at a version — the calling workflow's package's (`ctx.package`, strut's outside a package) unless `package` names one — as `{ package, version, at, note?, files }` (a file's text, or `{ base64 }` when it is not UTF-8; `version: null` and `files: {}` when there is none), or with `list: true` `{ versions }`, every package's kept versions. node/write-files { ref_id, files, note? } (`effect: "write"`, so a `job:` grant shows it): replaces the calling workflow's package's folder on the node (`files`: path → text or `{ base64 }`) as its next version → `{ ref_id, package, version }`; a package's step that calls it with its own ctx keeps its package's folder (_shared.ts `nodeFilesOf`). An app reads through node/files like any step. node/add-claim { node, text, checks, sealed? } (`effect: "write"`) and node/verify { node, version, input, claims?, explicit? } (`effect: "write"`): author and verify Claims on package-owned graph nodes (`<Type>/<name>`) through `ctx.services.nodeClaims`, fenced per package (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in that package's `graph/*.yaml`
 
 ### `src/steps/lib/memory/`
 
@@ -126,6 +126,52 @@ TEST FIXTURES only, left out of the build (tsconfig): jarvis's ontology library 
 ### `src/graph/fixtures/`
 
 Python-produced MiniLM golden vectors + jarvis sanitize_node_key parity cases
+
+## Private domains
+
+A package may keep graph DOMAINS to itself (`private: { domains: [vault] }`
+in its `strut.yaml`; `PrivateDomains` in `src/graph/scope.ts`). The nodes of
+the types in such a domain are read and written through strut's graph doors
+by that package alone. It is for what a package's rules trust or must not
+show: a task store's leases, verdicts and test answers.
+
+- **Who the package is.** A step of its own: the fence hands it the bag's
+  graph as its package (`ownedBy`, src/packages/fence.ts), and it carries
+  that to every strut graph step it calls with its context. And a step run
+  in one of the package's workflows or apps (`ctx.package`: a workflow's
+  `graph/find`, a tool call of an agent in it, the own call of a page of
+  its app). Everyone else is not: a person's page or route, Jamie and every
+  other agent, another package, a visitor.
+- **Reads.** `graphFor` adds the box's private domains, less the caller's
+  own, to the list its reader is held to (`ReaderList.private_domains`), and
+  they hide as a host's `exclude_domains` do, on both engines: get, find
+  (`unknown node type`), search, neighbors, walk, resolve, merge. The
+  ontology steps and `GET /graph/types` leave the types out too
+  (`withoutPrivate`). `GET /graph/nodes/:ref_id` is a 404.
+- **Writes.** The same view's writers are guarded (`guardedWriters`): a node
+  write that names a type of a hidden domain, an update, delete or restore
+  of a node of one, and an edge to or from one are refused (`… is
+  <package>'s own (its private domain "<d>")`), before anything is written.
+  A write by ref_id costs one read of the node, only on a box that has a
+  private domain. `graph/create-schema` refuses a type declared into the
+  domain, and an extension of one in it (`privateTo`).
+- **The map** is the box's installed packages, read after every package
+  write as the git hosts are (createStrut's `privateDomains`); every door
+  asks it at each call, so an install takes effect at once.
+- **What it does not hold.** A raw read-only query (`graph/query`, the
+  builder's `graph_query`) still reads the nodes: its rows carry nothing to
+  filter by, and a private domain never turns raw queries off (ruled
+  2026-12-10; a host's own `exclude_domains` still does). Code that takes
+  the backend off the bag itself (`ctx.services.graph.nodes`, a step a
+  member wrote) is no door. The change feed still lists a private node's
+  id, type and time. An app in the public view shows the types it
+  declares, whoever keeps them. A package that is uninstalled keeps
+  nothing: its nodes stay, open to every reader.
+- **At install** (`checkPrivateDomains`, src/packages/graph-types.ts): a
+  private domain is one package's, is the `domain:` of a graph type that
+  package ships, and holds no type that is not its own, in the set or on
+  this graph already. Each refusal is a `409`.
+- Tests: `src/packages/private-domains.test.ts`, on both engines.
 
 ## Types an untyped search leaves out
 

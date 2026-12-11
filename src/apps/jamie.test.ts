@@ -23,14 +23,14 @@ import { JAMIE_APP, JAMIE_DIR, RETIRED_APP, seedJamieApp } from "./jamie-seed.js
 import { VIEWS_APP } from "./views-seed.js";
 import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
-import evidenceStep from "../steps/lib/job/evidence.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, claimPill, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, openSlot, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
+import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { conceptsRead, conversationDeliverables, conversationLive, foldConversationConcepts, groupDeliverables } from "./jamie/src/lib/trace.js";
@@ -523,11 +523,14 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(cacheCountdown(expires, at + 60_000), "Cache expired");
   });
 
-  it("where a deliverable shows: what strut/views draws inline, the rest handed to the host", () => {
+  it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
     const place = (ref: Parameters<typeof placeArtifact>[0]) => placeArtifact(ref, runs);
     assert.deepEqual(servedFile("/jobs/a%2Fb/files/plan.md?t=x"), { job: "a/b", rel: "plan.md" });
     assert.deepEqual(servedFile("/artifacts/r1/out/x.png"), { runId: "r1", rel: "out/x.png" });
-    assert.deepEqual(place({ id: "p", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md?t=tok" }), { show: "file", kind: "markdown", path: "plan.md", run: { workflow: "job", runId: "r-job" }, job: "j1" });
+    // A page, markdown or text opens beside the chat, whole: in place it would be a stripped copy.
+    assert.deepEqual(place({ id: "p", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md?t=tok" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&title=Plan", external: false, what: "" });
+    assert.deepEqual(place({ id: "h", kind: "html", title: "Mockup", url: "/jobs/j1/files/mockup/index.html" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fmockup%2Findex.html&title=Mockup", external: false, what: "page" });
+    assert.deepEqual(place({ id: "l", kind: "log", title: "Build log", url: "/artifacts/r-turn/build.log" }), { show: "link", href: "?artifact=%2Fartifacts%2Fr-turn%2Fbuild.log&title=Build+log", external: false, what: "log" });
     assert.deepEqual(place({ id: "c", kind: "table", title: "Rows", url: "/jobs/j9/files/rows.csv" }), { show: "file", kind: "table", path: "rows.csv", job: "j9" }, "a job the turn did not start: the card finds its run");
     assert.deepEqual(place({ id: "s", kind: "image", title: "Shot", url: "/artifacts/r-turn/shot.png" }), { show: "file", kind: "image", path: "shot.png", run: { workflow: "orchestrator", runId: "r-turn" } });
     assert.deepEqual(place({ id: "pdf", kind: "pdf", title: "Brief", url: "/jobs/j1/files/brief.pdf?t=x" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fbrief.pdf&title=Brief", external: false, what: "PDF" }, "a PDF the page cannot frame: the host's");
@@ -549,14 +552,15 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(place({ id: "n", kind: "markdown", title: "Note", content: "# Hi" }), { show: "content", kind: "markdown", text: "# Hi" });
     assert.deepEqual(place({ id: "k", kind: "captcha", title: "Captcha", url: "/jobs/j1/files/shots/captcha-1.json" }), { show: "captcha", job: "j1", path: "shots/captcha-1.json", run: { workflow: "job", runId: "r-job" } });
     assert.deepEqual(place({ id: "prd", kind: "prd", title: "Cakes", label: "Requirements", url: "/jobs/j1/files/prd.json" }), { show: "prd", job: "j1", path: "prd.json", run: { workflow: "job", runId: "r-job" } }, "a Requirements card is drawn in place, to answer");
-    assert.deepEqual(place({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/prd.json" }), { show: "file", kind: "text", path: "prd.json", run: { workflow: "job", runId: "r-job" }, job: "j1" }, "only a declared prd is a card: never read off the name");
+    assert.deepEqual(place({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/prd.json" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fprd.json&title=Data", external: false, what: "JSON" }, "only a declared prd is a card: never read off the name");
     assert.deepEqual(place({ id: "m", kind: "markdown", title: "Gone", error: "not found: x.md" }), { show: "missing", text: "not found: x.md" });
     // The declared kind where it says more than the path: a recording listed
     // by its directory plays from its manifest; a spreadsheet file is the host's.
     assert.deepEqual(place({ id: "w", kind: "walkthrough", title: "Sign in", url: "/jobs/j1/files/walkthroughs/001" }), { show: "file", kind: "walkthrough", path: "walkthroughs/001/walkthrough.json", run: { workflow: "job", runId: "r-job" }, job: "j1" });
     assert.equal(place({ id: "x", kind: "table", title: "Book", url: "/jobs/j1/files/book.xlsx" }).show, "link", "an .xlsx is no CSV");
     assert.equal(inlineKind("rows.json", "table"), "table");
-    assert.equal(inlineKind("src/App.tsx"), "text", "source reads as text");
+    assert.equal(inlineKind("src/App.tsx"), null, "source opens beside the chat");
+    assert.equal(inlineKind("shots/001.png"), "image");
     // A document's HTML rendition draws inline.
     assert.deepEqual(place({ id: "d", kind: "docx", title: "Contract", url: "/jobs/j1/files/c.docx", render: "/jobs/j1/files/c.html" }), { show: "file", kind: "html", path: "c.html", run: { workflow: "job", runId: "r-job" }, job: "j1" });
     // Words of a plain-text kind are text, not markdown: a diff's lines are no list.
@@ -574,6 +578,8 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(lay({ id: "w", kind: "walkthrough", title: "Flow", url: "/jobs/j1/files/walkthroughs/001/walkthrough.json" }), "thumb");
     assert.equal(lay({ id: "v", kind: "video", title: "Clip", url: "/jobs/j1/files/clip.mp4" }), "thumb");
     assert.equal(lay({ id: "l", kind: "log", title: "Build log", url: "/jobs/j1/files/build.log" }), "folded");
+    assert.equal(lay({ id: "j", kind: "json", title: "Data", url: "/jobs/j1/files/data.json" }), "folded", "a file of reference material, opening beside the chat");
+    assert.equal(lay({ id: "c", kind: "code", title: "Gist", url: "https://example.com/gist.ts" }), "row", "a link out is no reference file");
     assert.equal(lay({ id: "d", kind: "diff", title: "Patch", content: "- a" }), "folded");
     assert.equal(lay({ id: "p", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md" }), "row");
     assert.equal(lay({ id: "n", kind: "text", title: "Notes", url: "/jobs/j1/files/notes.txt" }), "row", "notes are no log");
@@ -637,7 +643,7 @@ describe("strut/jamie — the pure parts", () => {
     ]);
     assert.deepEqual([...cards], [
       ["prd:/jobs/j1/files/prd.json", { runId: "t3", count: 2 }],
-      ["a/b#1", { runId: "t3", count: 2 }],
+      ["https://github.com/a/b/pull/1", { runId: "t3", count: 2 }],
       ["prd:/jobs/j2/files/prd.json", { runId: "t4", count: 1 }],
     ]);
   });
@@ -828,20 +834,10 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(livePicture({ kind: "image", at }, "j"), null);
   });
 
-  it("a claim waiting on a person's look comes first, with its slot", () => {
-    const claim = (id: string, status: LedgerClaim["status"], planned?: string): LedgerClaim => ({
-      id,
-      text: id,
-      status,
-      assertedOnly: false,
-      unverified: 0,
-      checks: [{ id: `k-${id}`, name: "eyes", ...(planned ? { lastVerify: { planned } } : { lastVerify: { ran: true as const } }) }],
-    });
-    const look = claim("look", "unknown", "ev-1");
-    assert.equal(claimPill(look), "needs a look");
-    assert.equal(openSlot(look), "ev-1");
-    assert.equal(claimPill(claim("r", "refuted", "ev-2")), "refuted", "a refutation stands over a pending look");
-    assert.deepEqual(sortClaims([claim("ok", "supported"), claim("bad", "refuted"), look]).map((c) => c.id), ["look", "bad", "ok"]);
+  it("claims: what is wrong first — refuted, then never verified, then stale, then supported", () => {
+    const claim = (id: string, status: LedgerClaim["status"]): LedgerClaim => ({ id, text: id, status, assertedOnly: false, unverified: 0, checks: [] });
+    const sorted = sortClaims([claim("ok", "supported"), claim("old", "stale"), claim("new", "unknown"), claim("bad", "refuted")]);
+    assert.deepEqual(sorted.map((c) => c.id), ["bad", "new", "old", "ok"]);
   });
 
   it("a captcha: its manifest, taps on a grid toggle cells, the answer is the job's next turn", () => {
@@ -863,8 +859,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prOf({ kind: "pull_request", content: '{"url":"https://github.com/a/b/pull/5","state":"open"}' }), at);
     assert.deepEqual(prOf({ kind: "pull_request", content: "https://github.com/a/b/pull/5" }), at, "a bare link");
     assert.equal(prOf({ kind: "markdown", url: "https://github.com/a/b/pull/5" }), null);
-    assert.equal(prOf({ kind: "pull_request", url: "https://gitlab.com/a/b/-/merge_requests/5" }), null);
-    assert.equal(prKey({ repo: "A/B", number: 5 }), prKey(at), "one card per pull request, whatever the case");
+    // Any forge's, read as the server reads one (src/git-hosts.ts pullRequestAt).
+    for (const url of ["https://gitlab.com/g/sub/b/-/merge_requests/5/diffs", "https://codeberg.org/a/b/pulls/5", "http://localhost:3000/a/b/pulls/5", "http://git.acme.test/a/b/pulls/5", "https://example.com/pull/5"]) {
+      assert.deepEqual(prOf({ kind: "pull_request", url }), pullRequestAt(url), url);
+    }
+    assert.deepEqual(prOf({ kind: "pull_request", url: "https://gitlab.com/g/sub/b/-/merge_requests/5/diffs" }), { repo: "g/sub/b", number: 5, url: "https://gitlab.com/g/sub/b/-/merge_requests/5" });
+    assert.equal(prKey({ url: "https://github.com/A/B/pull/5" }), prKey(at), "one card per pull request, whatever the case");
+    assert.notEqual(prKey({ url: "https://codeberg.org/a/b/pulls/5" }), prKey(at), "a repository's #5 on another forge is another");
     assert.deepEqual(prPill("merged"), { label: "Merged", tone: "merged" });
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
     assert.match(prIconColor("open"), /emerald/);
@@ -885,7 +886,7 @@ describe("strut/jamie — the pure parts", () => {
           { url: "https://github.com/A/B/pull/5", repo: "A/B", number: 5 },
           { url: "https://github.com/a/b/pull/6", repo: "a/b", number: 6 },
         ],
-        new Map([[prKey({ repo: "a/b", number: 5 }), { title: "Live title", state: "merged" }]]),
+        new Map([[prKey({ url: "https://github.com/a/b/pull/5" }), { title: "Live title", state: "merged" }]]),
       ),
       [
         { url: "https://github.com/a/b/pull/5", repo: "a/b", number: 5, title: "Live title", state: "merged" },
@@ -1249,10 +1250,14 @@ describe("strut/jamie — its steps, as its viewer", () => {
     }
   });
 
-  it("Merge is the viewer's own: strut's page reaches github/merge-pr with the viewer's GitHub token, a model-written page never", async () => {
-    // No token on file for alice: the step's own refusal, past the app's grant and the person gate.
-    assert.match((await page(JAMIE_APP, "alice").call("github/merge-pr", { repo: "a/b", number: 5 })).error!, /no GitHub token for you|github_/, "a GITHUB_TOKEN in this env reaches GitHub, which knows no a/b");
-    assert.match((await page("acme/other", "alice").call("github/merge-pr", { repo: "a/b", number: 5 })).error!, /not|no app/i, "another app holds no grant of it");
+  it("the card reads and merges through the host's forge steps; Merge is the viewer's own, a model-written page never", async () => {
+    const alice = page(JAMIE_APP, "alice");
+    // No token on file for alice: github/merge-pr's own refusal, past the app's grant and both person gates.
+    assert.match((await alice.call("git/merge-pull-request", { url: "https://github.com/a/b/pull/5" })).error!, /no GitHub token for you|github_/, "a GITHUB_TOKEN in this env reaches GitHub, which knows no a/b");
+    assert.match((await page("acme/other", "alice").call("git/merge-pull-request", { url: "https://github.com/a/b/pull/5" })).error!, /not|no app/i, "another app holds no grant of it");
+    // A host nothing here serves: the seam says so (a forge package's host: src/packages/forge.test.ts).
+    assert.match((await alice.call("git/pull-request-status", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here reads a pull request on git\.acme\.test/);
+    assert.match((await alice.call("git/merge-pull-request", { url: "https://git.acme.test/a/b/pulls/5" })).error!, /pr_no_provider: nothing here merges a pull request on git\.acme\.test/);
   });
 
   it("a job turn names the viewer's own conversation (a captcha's answer): strut's own app only, never another's", async () => {
@@ -1362,7 +1367,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     }
   });
 
-  it("job/verify and job/evidence: a person's acts, from strut's own app, on a job they ran", async () => {
+  it("job/verify: a person's act, from strut's own app, on a job they ran", async () => {
     const dataDir = (strut.services as { dataDir: string }).dataDir;
     await (strut.services as { jobs: JobsCapability }).jobs.recordRun!("alice-jobs", { runId: "r1", workflow: "job", at: new Date().toISOString(), actor: "alice" } as never);
     const fp = { name: JAMIE_APP, version: "v1", firstParty: true as const };
@@ -1371,7 +1376,6 @@ describe("strut/jamie — its steps, as its viewer", () => {
       dataDir,
       jobs: {
         verify: async (job: string, o: unknown) => (calls.push(["verify", job, o]), { job, started: true }),
-        evidence: async (input: unknown) => (calls.push(["evidence", input]), { ok: true, evidence: "e1", filled: true }),
       },
     };
     const ctx = (over: Record<string, unknown> = {}) => ({ app: fp, actor: "alice", workflow: "__run_step__", services, ...over }) as never;
@@ -1381,9 +1385,7 @@ describe("strut/jamie — its steps, as its viewer", () => {
     await assert.rejects(() => verifyStep.run(cfg, ctx({ actor: "bob" })), /not one you started/);
     await assert.rejects(() => verifyStep.run({ job: "nope" }, ctx()), /No job "nope"/);
     assert.deepEqual(await verifyStep.run(cfg, ctx()), { job: "alice-jobs", started: true });
-    const ev = { job: "alice-jobs", claim: "c1", runId: "r1", supports: false, content: "it 404s", slot: "ev-9" };
-    assert.deepEqual(await evidenceStep.run(ev, ctx()), { ok: true, evidence: "e1", filled: true });
-    assert.deepEqual(calls, [["verify", "alice-jobs", { detach: true }], ["evidence", { job: "alice-jobs", claim: "c1", runId: "r1", supports: false, content: "it 404s", slot: "ev-9" }]]);
+    assert.deepEqual(calls, [["verify", "alice-jobs", { detach: true }]]);
     // A filesystem workspace keeps no claims: the step says so.
     await assert.rejects(() => verifyStep.run(cfg, ctx({ services: { dataDir, jobs: {} } })), /Claims need a graph/);
     // And through the page's door, on this (filesystem) strut.

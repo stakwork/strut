@@ -75,10 +75,11 @@ import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
 import { FORGE_STEPS, gitHostProblems, STRUT_GIT_HOSTS, type GitSecretOf } from "../git-hosts.js";
+import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
-import { checkPackageTypes, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
+import { checkPackageTypes, checkPrivateDomains, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
 import {
   conceptHash,
   conceptPrefix,
@@ -363,24 +364,37 @@ async function installSet(
 
   /** When this release went in: on every version it writes or stamps. */
   const at = new Date().toISOString();
-  const upstreamOf = (m: Member, item: Pick<PackageItem, "kind" | "name">): Upstream => ({
-    ...(m.key ? { key: m.key } : {}),
-    ...(m.commit ? { commit: m.commit } : {}),
-    package: m.info.manifest.package,
-    version: m.info.manifest.version,
-    digest: m.info.digest,
-    source: m.source,
-    secrets: readableSecrets(m.info.manifest),
-    ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
-    ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
-    // What it provides, its forge steps by their full types (format.ts `gitHosts`).
-    ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) } } : {}),
-    // What a group call records onto, its app by its full name (format.ts `calls`).
-    ...(m.info.calls ? { calls: m.info.calls } : {}),
-    // A workflow's run cap (`maxRunCostUsd:`), on its own version.
-    ...(item.kind === "workflow" && m.info.maxRunCostUsd?.[item.name] !== undefined ? { maxRunCostUsd: m.info.maxRunCostUsd[item.name] } : {}),
-    at,
-  });
+  const upstreamOf = (m: Member, item: Pick<PackageItem, "kind" | "name">): Upstream => {
+    const graphTypes = m.info.items
+      .filter((i) => i.kind === "type")
+      .map((i) => i.name)
+      .sort();
+    return {
+      ...(m.key ? { key: m.key } : {}),
+      ...(m.commit ? { commit: m.commit } : {}),
+      package: m.info.manifest.package,
+      version: m.info.manifest.version,
+      digest: m.info.digest,
+      source: m.source,
+      secrets: readableSecrets(m.info.manifest),
+      ...(m.info.manifest.requires?.optional?.length ? { optional: m.info.manifest.requires.optional } : {}),
+      ...(m.info.manifest.requires?.git ? { git: true as const } : {}),
+      ...(m.info.manifest.requires?.pay ? { pay: true as const } : {}),
+      ...(m.info.manifest.requires?.sphinx ? { sphinx: true as const } : {}),
+      // What it provides, its forge steps by their full types (format.ts `gitHosts`).
+      // And the steps that answer `human`, the same way (format.ts `human`).
+      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}), ...(m.info.workerSteps ? { worker: m.info.workerSteps } : {}) } } : {}),
+      // The graph domains it keeps to itself (format.ts `private.domains`).
+      ...(m.info.manifest.private ? { privateDomains: m.info.manifest.private.domains } : {}),
+      // What a group call records onto, its app by its full name (format.ts `calls`).
+      ...(m.info.calls ? { calls: m.info.calls } : {}),
+      // A workflow's run cap (`maxRunCostUsd:`), on its own version.
+      ...(item.kind === "workflow" && m.info.maxRunCostUsd?.[item.name] !== undefined ? { maxRunCostUsd: m.info.maxRunCostUsd[item.name] } : {}),
+      // The package's declared `graph/*.yaml` types (node/add-claim & node/verify fence).
+      ...(graphTypes.length ? { graphTypes } : {}),
+      at,
+    };
+  };
   const publish = { source: opts.door, ...(opts.actor ? { actor: opts.actor } : {}) };
   const reports = new Map(members.map((m) => [m.info.manifest.package, [] as PackageInstallReport["items"]]));
   const wrote: Wrote[] = [];
@@ -924,6 +938,13 @@ async function checkSet(
       ...members.map((m) => ({ by: m.info.manifest.package, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}) })),
     ]),
   );
+  // One package answers the `human` step on the box (src/human-provider.ts).
+  problems.push(
+    ...humanProviderProblems([
+      ...[...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
+      ...members.map((m) => ({ package: m.info.manifest.package, ...(m.info.human ? { provides: { human: m.info.human } } : {}) })),
+    ]),
+  );
   if (problems.length) throw conflict(problems.join("; "));
 
   // The files: what each workflow names must be here or in the set; claims parse.
@@ -1099,6 +1120,15 @@ async function checkSet(
     members.map((m) => ({ pkg: m.info.manifest.package, dir: m.info.dir, items: m.info.items, read: (path: string) => readFile(join(m.info.dir, path), "utf-8") })),
     typeProblems,
     out.warnings,
+  );
+  if (typeProblems.length) throw conflict(typeProblems.join("; "));
+  // The domains a package keeps to itself: one package's, its own types alone.
+  await checkPrivateDomains(
+    deps.graph,
+    members.map((m) => ({ pkg: m.info.manifest.package, domains: m.info.manifest.private?.domains ?? [] })),
+    out.types,
+    [...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
+    typeProblems,
   );
   if (typeProblems.length) throw conflict(typeProblems.join("; "));
   return { ...out, members: withClaims };
