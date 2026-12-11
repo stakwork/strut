@@ -4,7 +4,7 @@ import { formats } from "@strut/kit/folds";
 import { ACCOUNT_CORNERS } from "@strut/kit/visitor";
 import { HOST_WORDS } from "./words";
 import {
-  appIdentityOf, createPlacementController, creditOf, initialState, parsePlacement, PLACEMENT_INTERVAL_MS, serverNameOf, workerOf, drawsAccount } from "./account-widget";
+  appIdentityOf, createPlacementController, creditOf, initialState, parsePlacement, PLACEMENT_INTERVAL_MS, serverNameOf, workerOf, workerPackageOf, drawsAccount } from "./account-widget";
 
 /** A controller on a clock and timers the test drives. */
 function rig(initial = initialState()) {
@@ -140,6 +140,9 @@ describe("what the panel shows", () => {
   it("reads the server's name out of its document, unescaped: what a visitor signs in to", () => {
     assert.equal(serverNameOf('<head><meta name="strut-name" content="Acme &amp; Co &lt;Labels&gt;"><meta name="strut-app-token" content="t"></head>'), "Acme & Co <Labels>");
     assert.equal(serverNameOf("<head></head>"), undefined);
+    // The package whose worker steps answer the page (app.yaml `worker:`): the widget reads its `me` and withdraws by its `withdraw`.
+    assert.equal(workerPackageOf('<head><meta name="strut-worker" content="acme/work"><meta name="strut-app-token" content="t"></head>'), "acme/work");
+    assert.equal(workerPackageOf("<head></head>"), undefined);
     assert.equal(serverNameOf('<meta name="strut-name" content="  ">'), undefined);
   });
 

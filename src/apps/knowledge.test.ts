@@ -625,7 +625,7 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  it("pages the Concepts, reads PARENT_OF among them and builds the tree; the ontology, counts, searches and neighbours pass; a graph write is refused", async () => {
+  it("pages the Concepts, reads PARENT_OF among them and builds the tree; the ontology, counts, searches and neighbours pass; a member's graph write is refused, an admin's lands", async () => {
     const write = async (name: string, docs?: string) => (await b.nodes.write({ type: "Concept", data: { name, description: `About ${name}`, ...(docs ? { docs } : {}) } })).ref_id;
     const cb = await write("Codebase", "# Codebase\n\nEvery repository the team builds.");
     const st = await write("strut");
@@ -672,33 +672,47 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const all = await call("graph/graph-neighbors", { ref_id: st });
     assert.deepEqual(groupLinks(all.result).map((g) => g.label).sort(), ["Children", "Parents"]);
 
-    // CRUD on domain nodes (including Concept and custom domain types like Repository) works for a signed-in person.
+    // A member's page writes nothing: not a Concept, not a domain node (it declares no graph types).
     await createNodeSchema(b, b.schemas, {
       type: "Repository",
       attributes: { url: "string", name: "string", description: "?string" },
       key_spec: "url",
       index: ["name", "description"],
     });
-    const createdRepo = await call("graph/create-node", {
+    for (const [type, config] of [
+      ["graph/edit-node", { ref_id: ap, node_data: { docs: "x" } }],
+      ["graph/delete-node", { ref_id: ap }],
+      ["graph/create-node", { node_type: "Concept", node_data: { name: "New" } }],
+      ["graph/create-node", { node_type: "Repository", node_data: { url: "https://example.com/r", name: "r" } }],
+      ["graph/create-triplet", { source_ref_id: lo, edge_type: "PARENT_OF", target_ref_id: ap }],
+    ] as const) assert.match((await call(type, config)).error!, /not granted|refused/i, `a member's page: ${type}`);
+    assert.equal((await b.reader.getNode(ap))?.properties["docs"], undefined, "a member's edit did not land");
+
+    // An admin's page creates, edits and deletes any domain node, Concept included.
+    const admin = page("ada", true);
+    const createdRepo = await admin("graph/create-node", {
       node_type: "Repository",
       node_data: { url: "https://github.com/stakwork/strut", name: "strut", description: "Initial" },
     });
     assert.equal(createdRepo.error, undefined, createdRepo.error);
     assert.ok(createdRepo.result.ref_id);
+    // A member may not touch the node an admin made either.
+    assert.match((await call("graph/edit-node", { ref_id: createdRepo.result.ref_id, node_data: { description: "Mine" } })).error!, /refused/i);
+    assert.match((await call("graph/delete-node", { ref_id: createdRepo.result.ref_id })).error!, /refused/i);
 
-    const editedRepo = await call("graph/edit-node", {
+    const editedRepo = await admin("graph/edit-node", {
       ref_id: createdRepo.result.ref_id,
       node_data: { description: "Workflow engine" },
     });
     assert.equal(editedRepo.error, undefined, editedRepo.error);
     assert.equal((await b.reader.getNode(createdRepo.result.ref_id))?.properties["description"], "Workflow engine");
 
-    const createdConcept = await call("graph/create-node", {
+    const createdConcept = await admin("graph/create-node", {
       node_type: "Concept",
       node_data: { name: "TempNote", description: "Draft", docs: "# Draft" },
     });
     assert.equal(createdConcept.error, undefined, createdConcept.error);
-    const editedConcept = await call("graph/edit-node", {
+    const editedConcept = await admin("graph/edit-node", {
       ref_id: createdConcept.result.ref_id,
       node_data: { description: "Updated" },
       edits: [{ property: "docs", old: "# Draft", new: "# Updated" }],
@@ -708,21 +722,21 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     assert.equal(updatedConcept?.properties["description"], "Updated");
     assert.equal(updatedConcept?.properties["docs"], "# Updated");
 
-    const deletedConcept = await call("graph/delete-node", { ref_id: createdConcept.result.ref_id });
+    const deletedConcept = await admin("graph/delete-node", { ref_id: createdConcept.result.ref_id });
     assert.equal(deletedConcept.error, undefined, deletedConcept.error);
     assert.equal(await b.reader.getNode(createdConcept.result.ref_id), null);
 
-    const deletedRepo = await call("graph/delete-node", { ref_id: createdRepo.result.ref_id });
+    const deletedRepo = await admin("graph/delete-node", { ref_id: createdRepo.result.ref_id });
     assert.equal(deletedRepo.error, undefined, deletedRepo.error);
     assert.equal(await b.reader.getNode(createdRepo.result.ref_id), null);
 
-    // System/reserved types remain refused even from strut/knowledge; non-granted writes remain refused.
+    // Strut's own types, the ontology's roots and the claims layer stay refused, even to an admin's page.
     for (const [type, config] of [
       ["graph/create-node", { node_type: "StrutRun", node_data: { name: "x" } }],
       ["graph/create-node", { node_type: "Claim", node_data: { id: "c1", claim_text: "x" } }],
       ["graph/create-node", { node_type: "Thing", node_data: { name: "x" } }],
       ["graph/create-triplet", { source_ref_id: lo, edge_type: "PARENT_OF", target_ref_id: ap }],
-    ] as const) assert.match((await call(type, config)).error!, /not granted|refused/i, `refused: ${type}`);
+    ] as const) assert.match((await admin(type, config)).error!, /not granted|refused/i, `refused: ${type}`);
     assert.match((await call("run/list", { workflow: "job" })).error!, /grant/i);
 
     // A non-signed-in caller (no actor, not admin) cannot write through strut/knowledge.
@@ -822,6 +836,16 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
       assert.match((await mo(step, config)).error!, /is an admin's/, step);
       assert.match((await ada(step, config)).error!, /claims layer/, step);
     }
+
+    // A page's text written in place: an admin's page alone, the docs it had replaced whole, the history keeping it.
+    assert.match((await mo("knowledge/use", { ref_id: apps!.ref_id, docs: "Mine." })).error!, /is an admin's/);
+    const wrote = await ada("knowledge/use", { ref_id: apps!.ref_id, docs: "Every app strut ships.\n\nAnd the ones it builds.", description: "The apps." });
+    assert.equal(wrote.error, undefined, wrote.error);
+    assert.equal(wrote.result.status, "Success");
+    const now = (await b.reader.getNode(apps!.ref_id))!.properties;
+    assert.equal(now["docs"], "Every app strut ships.\n\nAnd the ones it builds.");
+    assert.equal(now["description"], "The apps.");
+    assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, docs: "Every app strut ships.\n\nAnd the ones it builds." })).result.status, "unchanged");
 
     // What the dream learned: granted, and an admin's alone (its lessons quote what people said); a member's page
     // is refused before anything is read, and sees no button. With no claims layer there is no dream to read.

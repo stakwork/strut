@@ -65,7 +65,7 @@ import { tool, type ToolSet } from "ai";
 import { appOfIdentity } from "../auth.js";
 import { globToRegExp } from "../closure.js";
 import { adminSecrets, type SecretsCapability } from "../capabilities.js";
-import type { AppRef, HostRef, StepRegistry } from "../core.js";
+import { isFirstParty, type AppRef, type HostRef, type StepRegistry } from "../core.js";
 import type { Automations } from "../scheduler.js";
 import type { GraphReader } from "../graph/search.js";
 import type { GraphBackend } from "../graph/backend.js";
@@ -79,6 +79,7 @@ import { resolveStep } from "../steps/registry.js";
 import type { AppsCapability } from "./apps.js";
 import { automationRefusal, type AppAutomationCall, isAppAutomationType, runAppAutomation } from "./automations.js";
 import { isFirstPartyName, isPreviewLabel } from "./files.js";
+import { KNOWLEDGE_APP } from "./knowledge-seed.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
@@ -318,9 +319,15 @@ export async function graphWriteTypes(
   return problem ?? types;
 }
 
+/** Strut's own Knowledge page shown to an ADMIN of this server (as
+ *  src/sealed.ts `isAdminPage` reads a page): the one page that writes any
+ *  domain node, `Concept` included. A member's page writes none. */
+export function knowledgeAdminPage(app: AppRef | undefined): boolean {
+  return app?.name === KNOWLEDGE_APP && isFirstParty(app) && app.admin === true;
+}
+
 /** The reason a graph write is refused on this app's declared types, or null.
- *  First-party `strut/knowledge` (shown to a signed-in person or admin, never
- *  a visitor or host) edits any domain type in the ontology, `Concept`
+ *  `knowledgeAdminPage` writes any domain type in the ontology, `Concept`
  *  included — still never strut's own bookkeeping, ontology roots or the
  *  claims layer. */
 export async function graphWriteRefusal(
@@ -330,7 +337,7 @@ export async function graphWriteRefusal(
   reader: Pick<GraphReader, "getNode"> | undefined,
   app?: AppRef,
 ): Promise<string | null> {
-  const knowledge = app?.name === "strut/knowledge" && (app.firstParty === true || app.admin === true);
+  const knowledge = knowledgeAdminPage(app);
   const declared = Object.keys(manifest.data?.graph?.types ?? {});
   const touched = await graphWriteTypes(type, config, reader);
   if (typeof touched === "string") return touched;
@@ -594,9 +601,10 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         : shared;
     if (GRAPH_WRITES.has(base)) {
       // A per-call bag's own reader: what this caller may see of the graph.
+      // Knowledge's admin page writes the tree's nodes, so it reads them where the UI does.
       const own = deps.visitor?.services
         ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader
-        : app.firstParty
+        : knowledgeAdminPage(app)
           ? (deps.reader ?? (pinnedTo(wired, "ui") ?? wired)?.reader)
           : undefined;
       const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app), app);

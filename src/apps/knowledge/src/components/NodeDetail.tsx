@@ -7,10 +7,14 @@
 // A Concept's CHECKS — what its readers are held to, each run and judged
 // here, and the changes tested against the page (./Checks) — and the changes
 // to it waiting on a person, decided here (./Learning); and, for an admin,
-// what the dream learned about it, cycle by cycle (./Cycles).
-import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, DocumentView, useNode } from "strut/views";
+// what the dream learned about it, cycle by cycle (./Cycles). An ADMIN edits
+// and deletes the node here: a Concept's text through `knowledge/use`
+// (./ConceptText), any other node's attributes through `graph/edit-node`.
+// A member sees neither button, and the server refuses their writes
+// (src/apps/tools.ts `knowledgeAdminPage`).
+import { useMemo, useState } from "react";
+import { AlertCircle, ArrowLeft, BookOpen, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
+import { ConceptDiff, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
@@ -30,6 +34,7 @@ import { ChangesSection } from "./Learning";
 import { ChecksSection } from "./Checks";
 import { ConceptCycles } from "./Cycles";
 import { AttributeInputs } from "./NodeForm";
+import { Docs, EditText, WithParents } from "./ConceptText";
 
 export interface NodeDetailProps {
   id: string;
@@ -61,20 +66,15 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
   const editNode = useEditNode();
   const deleteNode = useDeleteNode();
   const [history, setHistory] = useState(false);
+  /** The text of each Concept up its path, root first, then its own. */
+  const [parents, setParents] = useState(false);
+  /** An admin writing it in place: a Concept's text, any other node's attributes. */
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    setHistory(false);
-    setEditing(false);
-    setConfirmDelete(false);
-    setError(null);
-    setNotice(null);
-  }, [id]);
-
+  /** What a save said, when it did not simply land (a page from git). */
+  const [note, setNote] = useState<string | null>(null);
   const n = q.data;
   const schema = useMemo(() => (n ? schemas.find((s) => s.type === n.node_type) : undefined), [schemas, n]);
   const fields = useMemo(() => (n ? editableFields(schema, n.properties, "edit") : []), [schema, n]);
@@ -84,12 +84,15 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
   if (!n) return <p className="p-4 text-sm text-muted-foreground">That node isn't in the graph any more.</p>;
   const t = textOf(n.properties);
   const above = path && path.length > 1 ? path.slice(0, -1).map((p) => tree?.nodes[p]?.name ?? p).join(" › ") : null;
+  /** A Concept's text is written through `knowledge/use` (./ConceptText `EditText`); any other node's attributes here. */
+  const concept = n.node_type === TREE_TYPE;
 
   const startEdit = () => {
-    setDraft(initialDraft(fields, n.properties));
+    if (!concept) setDraft(initialDraft(fields, n.properties));
     setError(null);
-    setNotice(null);
+    setNote(null);
     setHistory(false);
+    setParents(false);
     setConfirmDelete(false);
     setEditing(true);
     onWide(true);
@@ -97,7 +100,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
 
   const saveEdit = async () => {
     setError(null);
-    setNotice(null);
+    setNote(null);
     const built = buildEditPayload(n.node_type, fields, n.properties, draft);
     if ("error" in built) {
       setError(built.error);
@@ -110,7 +113,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
     try {
       const res = await editNode.mutateAsync({ ref_id: id, ...built.payload });
       if (res.note && res.status !== "Success") {
-        setNotice(res.note);
+        setNote(res.note);
         setEditing(false);
         return;
       }
@@ -149,33 +152,56 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           {n.node_type}
         </span>
         <span className="flex-1" />
-        <button
-          type="button"
-          onClick={() => (editing ? setEditing(false) : startEdit())}
-          className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground", editing && "bg-muted text-foreground")}
-          aria-pressed={editing}
-          aria-label="Edit node"
-          title="Edit node"
-          data-testid="edit-node"
-        >
-          <Pencil className="size-3.5" />
-          {wide && "Edit"}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setConfirmDelete(!confirmDelete);
-            setEditing(false);
-            setError(null);
-          }}
-          className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-destructive", confirmDelete && "bg-destructive/10 text-destructive")}
-          aria-label="Delete node"
-          title="Delete node"
-          data-testid="delete-node"
-        >
-          <Trash2 className="size-3.5" />
-          {wide && "Delete"}
-        </button>
+        {n.node_type === TREE_TYPE && path && path.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              setParents(!parents);
+              setHistory(false);
+              setEditing(false);
+              setConfirmDelete(false);
+              if (!parents) onWide(true);
+            }}
+            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", parents && "bg-muted text-foreground")}
+            aria-pressed={parents}
+            title="Read its text under each of its parents', from the root down"
+            data-testid="concept-parents-toggle"
+          >
+            <BookOpen className="size-3.5" />
+            With parents
+          </button>
+        )}
+        {admin && (
+          <button
+            type="button"
+            onClick={() => (editing ? setEditing(false) : startEdit())}
+            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground", editing && "bg-muted text-foreground")}
+            aria-pressed={editing}
+            aria-label="Edit"
+            title="Edit"
+            data-testid="edit-node"
+          >
+            <Pencil className="size-3.5" />
+            {wide && "Edit"}
+          </button>
+        )}
+        {admin && (
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmDelete(!confirmDelete);
+              setEditing(false);
+              setError(null);
+            }}
+            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-destructive", confirmDelete && "bg-destructive/10 text-destructive")}
+            aria-label="Delete"
+            title="Delete"
+            data-testid="delete-node"
+          >
+            <Trash2 className="size-3.5" />
+            {wide && "Delete"}
+          </button>
+        )}
         {n.node_type === TREE_TYPE && n.name && (
           <button
             type="button"
@@ -183,6 +209,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
               const next = !history;
               setHistory(next);
               if (next) {
+                setParents(false);
                 setEditing(false);
                 setConfirmDelete(false);
                 onWide(true);
@@ -243,10 +270,10 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           </div>
         )}
 
-        {notice && (
-          <p className="flex items-start gap-1.5 rounded-md border bg-muted/50 px-3 py-2 text-xs text-muted-foreground" data-testid="node-notice">
+        {note && (
+          <p className="flex items-start gap-1.5 rounded-md border bg-muted/50 px-3 py-2 text-xs text-muted-foreground" data-testid="edit-note">
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-            <span>{notice}</span>
+            <span>{note}</span>
           </p>
         )}
 
@@ -257,7 +284,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           </p>
         )}
 
-        {editing ? (
+        {editing && !concept ? (
           <div className="space-y-4" data-testid="edit-node-form">
             <header className="space-y-1">
               {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
@@ -304,30 +331,39 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             <header className="space-y-1">
               {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
               <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{n.name}</h1>
-              {t.description && !history && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
+              {t.description && !history && !parents && !editing && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
             </header>
 
             {history && <ConceptDiff page={{ name: n.name }} />}
 
-            {!history && <ChangesSection changes={changes} wide={wide} onWide={onWide} />}
+            {parents && path && <WithParents path={path} tree={tree} onSelect={onSelect} />}
 
-            {!history && n.node_type === TREE_TYPE && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
+            {editing && (
+              <EditText
+                id={id}
+                description={t.description ?? ""}
+                docs={t.docs ?? ""}
+                onDone={(said) => {
+                  setEditing(false);
+                  setNote(said);
+                }}
+              />
+            )}
 
-            {!history && n.node_type === TREE_TYPE && n.name && <ConceptCycles name={n.name} tree={tree} />}
+            {!history && !parents && !editing && <ChangesSection changes={changes} wide={wide} onWide={onWide} />}
 
-            {wide && !history && (t.docs || n.node_type === TREE_TYPE) && (
+            {!history && !parents && !editing && concept && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
+
+            {!history && !parents && !editing && concept && n.name && <ConceptCycles name={n.name} tree={tree} />}
+
+            {wide && !history && !parents && !editing && (t.docs || concept) && (
               <section className="space-y-2">
                 <SectionLabel>Docs</SectionLabel>
-                {t.docs ? (
-                  // The card scrolls, so the docs are not a box of their own.
-                  <DocumentView text={t.docs} kind="markdown" className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />
-                ) : (
-                  <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
-                )}
+                <Docs text={t.docs} />
               </section>
             )}
 
-            <section className={cn("space-y-3", history && "hidden")}>
+            <section className={cn("space-y-3", (history || parents || editing) && "hidden")}>
               {links.isLoading && <Skeleton className="h-16" />}
               {links.data?.length === 0 && <p className="text-xs text-muted-foreground">Not linked to anything yet.</p>}
               {links.data?.map((g) => (
@@ -344,7 +380,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
               ))}
             </section>
 
-            {wide && !history && attrs.length > 0 && (
+            {wide && !history && !parents && !editing && attrs.length > 0 && (
               <section className="space-y-2" data-testid="node-attributes">
                 <SectionLabel>Attributes</SectionLabel>
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">

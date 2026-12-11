@@ -7,14 +7,15 @@
  *
  * They keep jarvis's names and key specs, so a fresh graph's ids and keys
  * match a swarm's, but declare exactly the attributes strut writes and
- * reads (`claims.ts`'s field lists, `concept-seed.ts`). Beside them,
- * dictation's vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's
- * own names. Every other type is created at runtime (`graph/create-schema`,
- * an app's `data.graph`, a package).
+ * reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
+ * the projector links to the runs they launch. Beside them, dictation's
+ * vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's own names.
+ * Every other type is created at runtime (`graph/create-schema`, an app's
+ * `data.graph`, a package).
  *
  *   - A Ladybug file seeds them at open with the rest of its ontology
- *     (`ladybug/registry.ts`), adding its own types on top (`Person`, the
- *     record types).
+ *     (`ladybug/registry.ts`), adding its own types on top (the record
+ *     types).
  *   - Neo4j seeds each one at boot ONLY WHEN IT IS MISSING
  *     (`schema-seed.ts`), through `createNodeSchema`, the call an agent
  *     makes. On a swarm jarvis's own rows for these names are already
@@ -29,6 +30,8 @@ import type { NodeSchema } from "./schema-resolver.js";
 import type { AttrType } from "./strut-schemas.js";
 
 export const CONCEPT_TYPE = "Concept";
+/** A person; the user is the one Person marked `is_owner` (no `Self` type). */
+export const PERSON_TYPE = "Person";
 
 /** A seed type under `Thing`, as the resolver reports one. */
 export const seedType = (
@@ -54,7 +57,7 @@ export const seedType = (
   ...rules,
 });
 
-/** Claim, Check, Evidence, TestCase, Concept. */
+/** Claim, Check, Evidence, TestCase, Concept, Person. */
 export const SEED_TYPES: readonly NodeSchema[] = [
   seedType(CLAIM_TYPE, "claim-id", ["name", "claim_text", "speaker_name"], "name", "claim_text", {
     id: "string",
@@ -118,6 +121,19 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     // plans/recent-work.md §2): a page under `Recent Work` names one.
     step: "?string",
   }, { role: "concept" }),
+  // Anyone: someone memory knows of, or someone who signs in here. Two
+  // people may share a name, so a Person is keyed by its ref_id and found by
+  // its email or its `actor`: the id this strut knows them by when they
+  // sign in (src/people.ts), whose runs the projector links to it
+  // (`LAUNCHED`). The user is the Person whose `is_owner` is true.
+  seedType(PERSON_TYPE, "ref_id", ["name", "description", "email"], "name", "description", {
+    name: "string",
+    description: "?string",
+    email: "?string",
+    actor: "?string",
+    is_owner: "?boolean",
+    alt_names: "?list",
+  }, { role: "entity", identifiers: ["email", "actor"] }),
 ];
 
 /** A word or phrase dictation learns (src/audio's fixer reads the type). */
@@ -177,6 +193,7 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [EVIDENCE_TYPE]: "Epistemic",
   [TESTCASE_TYPE]: "Epistemic",
   [CONCEPT_TYPE]: "General",
+  [PERSON_TYPE]: "Entity",
 };
 
 export interface SeedEdgeDef {
@@ -226,4 +243,9 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   // at its children (graph/graph-get `children: "PARENT_OF"`, the seeded
   // pages).
   { edge: "PARENT_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
+  // Who launched a run, for the runs a person launches themself (the
+  // projector, `personOf`): their Jamie turns, a page's or an app's runs.
+  { edge: "LAUNCHED", source: PERSON_TYPE, target: "StrutRun" },
+  // Who started a job: the actor of its first run, wherever it started.
+  { edge: "STARTED", source: PERSON_TYPE, target: "StrutJob" },
 ];

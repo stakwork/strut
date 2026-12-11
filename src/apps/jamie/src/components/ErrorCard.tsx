@@ -25,6 +25,7 @@ export function ErrorCard({
   const [busy, setBusy] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const Icon = error.kind === "rate_limit" || error.kind === "timeout" ? Clock : error.kind === "api" ? TriangleAlert : CloudOff;
+  const serverError = typeof error.statusCode === "number" && error.statusCode >= 500;
   const metaParts: string[] = [];
   if (error.attempts) metaParts.push(`Tried ${error.attempts} times`);
   if (error.statusCode) metaParts.push(`HTTP ${error.statusCode}`);
@@ -36,7 +37,7 @@ export function ErrorCard({
         compact
           ? "text-card-foreground"
           : "rounded-lg border bg-card p-3 text-card-foreground",
-        !compact && (error.retryable ? "border-amber-500/30" : "border-rose-500/30"),
+        !compact && (serverError ? "border-rose-500/30" : "border-amber-500/30"),
       )}
       data-testid="error-card"
       data-error-kind={error.kind}
@@ -46,7 +47,7 @@ export function ErrorCard({
           className={cn(
             "shrink-0",
             compact ? "size-3.5" : "size-4",
-            error.retryable ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400",
+            serverError ? "text-rose-600 dark:text-rose-400" : "text-amber-600 dark:text-amber-400",
           )}
         />
         <span className={cn("min-w-0 flex-1 truncate font-medium", compact ? "text-xs" : "text-sm")}>{error.title}</span>

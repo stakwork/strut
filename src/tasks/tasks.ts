@@ -154,7 +154,7 @@ import { checkRuleOf, gradeRuleOf, openPayProblem, phaseOf, revokeWhy, RuleProbl
 import { COPIES_MAX, copiesRuleOf, decideCopies, decidingRule, groupsOf, groupsOfAsync } from "./task-copies.js";
 import { TEST_FILE_MAX_BYTES, type TestFiles } from "./test-files.js";
 import { answerAttachments, attachmentRuleOf, keptAttachments, KEPT_FILES_MAX, saveTestAnswerAttachments, type AttachmentRule } from "./answer-files.js";
-import { levelOf, type Level } from "./levels.js";
+import { levelOf, type Level } from "../payments/levels.js";
 import { MAX_ATTACHMENTS, type Attachment } from "../ai/attachments.js";
 import { liveGrants, MemoryWorkerStore, noStatuses, WORKER_STATUSES, type Grant, type WorkerRecord, type WorkerStatus, type WorkerStore } from "./worker-store.js";
 

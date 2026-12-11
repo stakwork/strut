@@ -61,7 +61,7 @@ export function conversationLive(turns: readonly ConversationTurn[], jobsById?: 
 }
 
 export interface ConversationConcepts {
-  /** The Concepts each turn read first in the conversation, by the turn's runId. */
+  /** The Concepts each turn read or was given, by the turn's runId. */
   byTurn: Map<string, RunConcept[]>;
   /** The same for each job run, by its runId. */
   byJob: Map<string, RunConcept[]>;
@@ -69,37 +69,42 @@ export interface ConversationConcepts {
   all: Map<string, ConversationConcept>;
 }
 
-/** Oldest turn first, each turn then the job runs it names: a turn's or a
- *  job's line names the Concepts it was the first in the conversation to
- *  READ (one every run is given, the Orchestrator's and Job's pages, is not
- *  a read), while `all` keeps every run's use for "Concepts read" and each
- *  Concept's page. A page is given once per thread (the conversation's, or
- *  one job's): every turn reads it again, but the thread keeps its first
- *  turn's system prompt and the prompts before, so a later turn's "given"
- *  is left off the page. A job run's Concepts are on its job's view
- *  (`job/get`). */
+/** How a run used a Concept, in a person's words. */
+export const USE_WORDS: Record<ConceptUse, string> = {
+  proposed: "edited",
+  opened: "opened",
+  neighbors: "listed its neighbours",
+  injected: "given",
+  searched: "in search results",
+};
+
+/** Oldest turn first, each turn then the job runs it names: each turn's and
+ *  each job run's own list is every Concept it READ or was GIVEN, with how
+ *  (a search hit it never opened is left out), so a turn shows on its own
+ *  what it read, whatever an earlier turn read. A page is given once per
+ *  thread (the conversation's, or one job's): every turn reads it again,
+ *  but the thread keeps its first turn's system prompt and the prompts
+ *  before, so a later turn's "given" is left off. `all` keeps every run's
+ *  use for "Concepts read" and each Concept's page. A job run's Concepts
+ *  are on its job's view (`job/get`). */
 export function foldConversationConcepts(
   turns: readonly ConversationTurn[],
   jobsById?: ReadonlyMap<string, JobView>,
   jobTitles?: ReadonlyMap<string, string>,
 ): ConversationConcepts {
-  const seen = new Set<string>();
   const given = new Set<string>();
   const byTurn = new Map<string, RunConcept[]>();
   const byJob = new Map<string, RunConcept[]>();
   const all = new Map<string, ConversationConcept>();
 
   const record = (concepts: readonly RunConcept[], thread: string, run: Omit<ConceptRunUse, "uses" | "at">): RunConcept[] => {
-    const fresh: RunConcept[] = [];
+    const own: RunConcept[] = [];
     for (const c of concepts) {
       const key = conceptKey(c);
-      if (c.uses.some(isRead) && !seen.has(key)) {
-        seen.add(key);
-        fresh.push(c);
-      }
       const once = `${thread}\n${key}`;
       const uses = given.has(once) ? c.uses.filter((u) => u !== "injected") : c.uses;
       if (c.uses.includes("injected")) given.add(once);
+      if (uses.some((u) => u !== "searched")) own.push({ ...c, uses });
       const use: ConceptRunUse = { ...run, uses, at: c.at };
       const had = all.get(key);
       if (!had) {
@@ -110,7 +115,7 @@ export function foldConversationConcepts(
         if (uses.length) had.runs.push(use);
       }
     }
-    return fresh;
+    return own;
   };
 
   for (const turn of turns) {
@@ -119,8 +124,8 @@ export function foldConversationConcepts(
     if (own.length) byTurn.set(turn.runId, own);
     for (const j of turnJobRuns(turn)) {
       const concepts = jobsById?.get(j.job)?.runs.find((r) => r.runId === j.runId)?.concepts ?? [];
-      const fresh = record(concepts, `job:${j.job}`, { runId: j.runId, turn: n, job: j.job, actor: jobLabel(j.job, jobTitles) });
-      if (fresh.length) byJob.set(j.runId, fresh);
+      const mine = record(concepts, `job:${j.job}`, { runId: j.runId, turn: n, job: j.job, actor: jobLabel(j.job, jobTitles) });
+      if (mine.length) byJob.set(j.runId, mine);
     }
   }
   return { byTurn, byJob, all };

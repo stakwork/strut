@@ -74,15 +74,15 @@ export function WithdrawDialog(props: { wallet: Wallet; outstandingUsd: number; 
         {stage === "paste" && (
           <div className="flex flex-col gap-3">
             <Textarea placeholder="lnbc… — an invoice from the wallet the sats should go to" className="h-24 w-full min-w-0 resize-none font-mono text-xs break-all [field-sizing:fixed]" value={text} onChange={(e) => setText(e.target.value)} />
-            {reading && !reading.ok && reading.error && <div className="text-sm text-destructive">{reading.error}</div>}
+            {reading && !reading.ok && reading.error && <div className="text-sm text-warning">{reading.error}</div>}
             {reading?.ok && (
               <div className="flex flex-col gap-1 text-sm">
                 <div className="text-lg font-semibold">{fmtSats(reading.msat)}{reading.usd !== undefined ? ` ≈ ${fmtUsd(reading.usd)}` : ""}</div>
                 {reading.invoice.description && <div>“{reading.invoice.description}”</div>}
                 <div className="text-muted-foreground">Ends {fmtExpiresIn(reading.expiresIn)} · routing fee at most {fmtSats(reading.maxFeeMsat)}</div>
                 {reading.network && <div className="text-muted-foreground">A {reading.network} invoice: the wallet decides whether it pays one.</div>}
-                {reading.shortOfWorkers && <div className="text-destructive" role="alert">{shortOfWorkersRefusal(reading.shortOfWorkers, reading.msat)}</div>}
-                {reading.overBalance && <div className="text-destructive">More than this wallet can send.</div>}
+                {reading.shortOfWorkers && <div className="text-warning" role="alert">{shortOfWorkersRefusal(reading.shortOfWorkers, reading.msat)}</div>}
+                {reading.overBalance && <div className="text-warning">More than this wallet can send.</div>}
               </div>
             )}
             <div className="flex justify-end gap-2">
@@ -110,12 +110,12 @@ export function WithdrawDialog(props: { wallet: Wallet; outstandingUsd: number; 
               answer.state === "settled" ? (
                 <div>Paid {fmtSats(answer.msat)}, fee {fmtSats(answer.feeMsat)}.</div>
               ) : answer.state === "failed" ? (
-                <div className="text-destructive">It failed: {answer.error ?? "nothing was paid"}.</div>
+                <div className="text-warning">It failed: {answer.error ?? "nothing was paid"}.</div>
               ) : (
                 <div>Sent, not settled yet{answer.error ? `: ${answer.error}` : ""}. It shows under “On their way” and is read again every minute.</div>
               )
             ) : (
-              <div className="text-destructive">{withdrawRefusal(answer)}</div>
+              <div className="text-warning">{withdrawRefusal(answer)}</div>
             )}
             <div className="flex justify-end gap-2">
               {answer.ok && answer.state === "pending" && <Button variant="outline" onClick={() => void askAgain()}>Ask again</Button>}

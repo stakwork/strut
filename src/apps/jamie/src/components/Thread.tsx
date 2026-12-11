@@ -138,7 +138,6 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
     setSelectedConcept(next);
     setPanel("concept");
   };
-  const onSelectConcept = (ref_id: string, name: string, peer?: string) => openConcept({ ref_id, name, ...(peer ? { peer } : {}) });
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // The jobs whose cards the thread shows: a wake on one of them needs no line.
@@ -368,8 +367,6 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   stopping={stopping && t.runId === running?.runId}
                   concepts={concepts.byTurn.get(t.runId)}
                   conceptsByJob={concepts.byJob}
-                  onSelectConcept={onSelectConcept}
-                  onOpenConcepts={() => setPanel("concepts")}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
                   onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
@@ -481,8 +478,6 @@ function Turn({
   stopping,
   concepts,
   conceptsByJob,
-  onSelectConcept,
-  onOpenConcepts,
   onSecretStored,
   onEditPrompt,
   onRetry,
@@ -499,9 +494,6 @@ function Turn({
   stopping?: boolean;
   concepts?: readonly RunConcept[];
   conceptsByJob?: ReadonlyMap<string, RunConcept[]>;
-  onSelectConcept: (refId: string, name: string, peer?: string) => void;
-  /** Every Concept the conversation read, in the artifacts panel. */
-  onOpenConcepts: () => void;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
   /** Send this turn's message again, on the conversation's agent. */
@@ -607,7 +599,7 @@ function Turn({
         </div>
       )}
       {turn.status === "stale" && <Notice>This turn was cut off when the server restarted.</Notice>}
-      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} onSelect={onSelectConcept} onShowAll={onOpenConcepts} />}
+      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} />}
       {turn.jobs.map((j) => (
         <JobCard
           key={`${j.job}:${j.runId}`}
@@ -616,8 +608,6 @@ function Turn({
           {...(j.workflow ? { workflow: j.workflow } : {})}
           conversation={conversation}
           {...(conceptsByJob?.get(j.runId) ? { concepts: conceptsByJob.get(j.runId) } : {})}
-          onSelectConcept={onSelectConcept}
-          onOpenConcepts={onOpenConcepts}
           showDetails={!!details}
         />
       ))}

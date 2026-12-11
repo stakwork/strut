@@ -256,11 +256,12 @@ export function buildCreateData(
   return { node_data };
 }
 
-export interface EditPayload {
+// A type, not an interface: it goes to `client.run` as a config (a Record).
+export type EditPayload = {
   node_data?: Record<string, unknown>;
   edits?: Array<{ property: string; old: string; new: string }>;
   properties_to_be_deleted?: string[];
-}
+};
 
 /** Build the minimal `graph/edit-node` payload for changes in `draft`, or an error / empty. */
 export function buildEditPayload(

@@ -2,8 +2,11 @@
 // only its Concepts. The sidebar is one search over every type and, under
 // it, the ontology: each type and how many, opening its nodes (Concepts as
 // the tree). The graph is the page, drawn round what was picked and
-// following every link; "Types" over it ticks node types on and off. The
-// picked node floats on the right, the trail back along the bottom.
+// following every link; "Types" over it ticks node types on and off. A tap
+// on a node moves there: the graph is drawn round it, with its neighbours.
+// The picked node floats on the right — its text, read with its parents'
+// (the whole PARENT_OF path), and an admin's Edit to write it in place — the
+// trail back along the bottom.
 // `?input=node%3D<ref_id>` (or the older `concept%3D`) opens that node, and
 // every pick is reported back so the host's address bar follows it. Narrow
 // (a phone, a side panel), the sidebar and the graph take the page in turn.
@@ -101,6 +104,8 @@ function Knowledge() {
   const claimed = useClaimed();
   // What the dream learned, cycle by cycle: an admin's read (refused to anyone else, who sees no button).
   const cycles = useCycles();
+  /** Only an admin's page reads the dream's cycles: what says the viewer is one. Creating, editing and deleting nodes are an admin's. */
+  const admin = !!cycles.data;
   const proposedFor = useMemo(() => changesByConcept(proposed.data ?? [], tree), [proposed.data, tree]);
   const waiting = useMemo(() => (tree ? waitingAcross(tree, proposedFor, claimed.data ?? []) : []), [tree, proposedFor, claimed.data]);
   const input = useToolInput<{ node?: string; concept?: string }>();
@@ -123,7 +128,7 @@ function Knowledge() {
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   }, [search.data]);
 
-  /** The picked node (in the card) and the node the graph is drawn round: a pick on the graph moves only the first. */
+  /** The picked node (in the card) and the node the graph is drawn round: every pick, a tap on the graph too, moves both. */
   const [sel, setSel] = useState<Picked | null>(null);
   const [centre, setCentre] = useState<string | null>(null);
   const [trail, setTrail] = useState<Picked[]>([]);
@@ -156,22 +161,22 @@ function Knowledge() {
 
   const linked = input?.node ?? input?.concept;
 
-  /** Pick `n`: into the card, the graph round it (unless picked on the graph), the trail, revealed in the sidebar, reported. */
+  /** Pick `n`: into the card, the graph round it, the trail, revealed in the sidebar, reported. */
   const pick = useCallback(
-    (n: Picked, opts: { from?: "graph" | "link"; quiet?: boolean } = {}) => {
+    (n: Picked, opts: { from?: "link"; quiet?: boolean } = {}) => {
       setSel(n);
       setChanges(false);
       setDreams(false);
       setCreating(false);
       if (!opts.quiet) setCard(true);
-      if (opts.from !== "graph") setCentre(n.ref_id);
+      setCentre(n.ref_id);
       setTrail((t) => (t[t.length - 1]?.ref_id === n.ref_id ? t : [...t.filter((x) => x.ref_id !== n.ref_id), n].slice(-TRAIL)));
       if (n.node_type) setOpenType(n.node_type);
       if (n.node_type === TREE_TYPE && tree) {
         const above = opening(pathToRoot(tree, n.ref_id) ?? [n.ref_id]).filter((k) => !open.has(k));
         if (above.length) setOpenList([...open, ...above]);
       }
-      if (narrow && opts.from !== "graph") setRailOpen(false);
+      if (narrow) setRailOpen(false);
       if (opts.from !== "link" && linked !== n.ref_id) {
         try {
           void host.openLink(link({ node: n.ref_id }));
@@ -211,7 +216,7 @@ function Knowledge() {
         {total > 0 && <span className="text-xs tabular-nums text-muted-foreground">{total.toLocaleString()} nodes</span>}
         <span className="flex-1" />
         {(q.isFetching || ontology.isFetching) && tree && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
-        {schemas.length > 0 && (
+        {admin && schemas.length > 0 && (
           <button
             type="button"
             onClick={() => {
@@ -340,7 +345,8 @@ function Knowledge() {
         selected={sel?.ref_id ?? null}
         height={Math.max(320, graphH)}
         className="rounded-none border-0"
-        onSelect={(n) => pick(n, { from: "graph" })}
+        // A tap moves to the node: the graph is drawn again round it, with its neighbours.
+        onSelect={(n) => pick(n)}
       />
     );
   }
@@ -413,7 +419,7 @@ function Knowledge() {
               </div>
             )}
 
-            {!changes && !dreams && creating && schemas.length > 0 && (
+            {!changes && !dreams && creating && admin && schemas.length > 0 && (
               <section
                 className={cn(
                   "absolute z-40 flex flex-col overflow-hidden bg-background",
@@ -474,8 +480,7 @@ function Knowledge() {
                       }
                     }}
                     changes={proposedFor.get(sel.ref_id)}
-                    // Only an admin's page reads the dream's cycles: what says the viewer is one.
-                    admin={!!cycles.data}
+                    admin={admin}
                   />
                 </div>
               </section>

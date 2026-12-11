@@ -220,7 +220,7 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   `task/next`'s `payOn`, and WorkerPage's "Waiting for OK" figure, badge
   and sent screen. Staff set it in the type editor ("Paid when"), and
   `task/set-type` takes it (its card says "for each one marked OK").
-- **Levels** (plans/worker-progress.md; `src/tasks/levels.ts`, `xpOf` in
+- **Levels** (plans/worker-progress.md; `src/payments/levels.ts`, `xpOf` in
   tasks.ts, the ledger's `payeeEarned`). A worker's XP is everything they
   ever earned here, in whole sats: accepted pay less what was taken back (a
   restore gives it back; a held earning counts; a payout never lowers it;
