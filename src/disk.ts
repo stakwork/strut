@@ -14,10 +14,10 @@
  * anything outside the categories (steps, apps, packages, history.git,
  * people.db, secrets, grants, conversations, payments, tasks…) is out of reach.
  */
-import { execFile } from "node:child_process";
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
+import { runCmd } from "./shell.js";
 
 export const CATEGORIES = ["job-checkouts", "run-logs", "artifacts", "sessions", "job-dirs", "git-cache"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -140,7 +140,7 @@ const mergeSettings = (base: DiskSettings, patch: unknown): DiskSettings => {
 };
 
 const du = (path: string): Promise<number> =>
-  new Promise((ok) => execFile("du", ["-sk", path], { timeout: 10 * 60_000 }, (err, out) => ok(err && !out ? 0 : (parseInt(String(out), 10) || 0) * 1024)));
+  runCmd("du", ["-sk", path], "/", 10 * 60_000, 1000).then((out) => (parseInt(out, 10) || 0) * 1024, () => 0);
 
 export function createDisk(deps: DiskDeps) {
   const dataDir = resolve(deps.dataDir);
