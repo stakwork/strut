@@ -1,8 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { workerOf, type CreditView, type PlacementController, type WorkerView } from "../account-widget";
 import { hostWallet, type AccountApi } from "../app-host";
+import { copyText, inviteCodeOf, inviteUrlOf, urlQrSvg, webAccountMode } from "../link-safety";
 import { signOutVisitor, visitorInfo } from "../visitor-signin";
-import { satsWithFiat } from "@strut/kit/folds";
+import { fiatOfMsat, fiatText } from "@strut/kit/folds";
 import { useHostFormats, useHostWords } from "../use-host-words";
 
 // ── The visitor's account widget ───────────────────────────────────────────
@@ -19,6 +20,7 @@ import { useHostFormats, useHostWords } from "../use-host-words";
 // it is not drawn. In the page's language (../words).
 
 export function AccountWidget(props: {
+  appName: string;
   placement: PlacementController;
   api: AccountApi;
   from?: string;
@@ -29,7 +31,7 @@ export function AccountWidget(props: {
 }) {
   const words = useHostWords();
   const fmt = useHostFormats();
-  const { placement, api, from } = props;
+  const { appName, placement, api, from } = props;
   const [state, setState] = useState(placement.state());
   useEffect(() => placement.subscribe(() => setState(placement.state())), [placement]);
   const [open, setOpen] = useState(false);
@@ -40,6 +42,18 @@ export function AccountWidget(props: {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [walletName, setWalletName] = useState<string | undefined>(undefined);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  useEffect(() => {
+    if (!open) {
+      setQrOpen(false);
+      setCopied(false);
+    }
+  }, [open, actor]);
 
   useEffect(() => {
     let on = true;
@@ -123,6 +137,25 @@ export function AccountWidget(props: {
     }
   };
 
+  const inviteCode = from ? undefined : inviteCodeOf(appName);
+  const inviteUrl = from ? undefined : inviteUrlOf(appName);
+  const webMode = webAccountMode({ visitor: true, actor, walletName, inviteCode });
+  const qrMarkup = useMemo(() => (qrOpen && inviteUrl ? urlQrSvg(inviteUrl) : ""), [qrOpen, inviteUrl]);
+  const workerFiat = useMemo(() => {
+    if (!worker) return null;
+    const v = fiatOfMsat(worker.withdrawableMsat, worker.rate);
+    return v !== undefined ? fiatText(v, undefined, fmt.locale) : null;
+  }, [worker, fmt.locale]);
+
+  const onCopyLink = async () => {
+    if (!inviteUrl) return;
+    if (await copyText(inviteUrl)) {
+      setCopied(true);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
   return (
     <div class={`account-widget at-${state.corner}${state.collapsed ? " is-collapsed" : ""}`} data-testid="account-widget">
       {state.collapsed ? (
@@ -164,11 +197,14 @@ export function AccountWidget(props: {
           </button>
           {open && (
             <div class="account-panel" role="dialog" aria-label={words.account}>
-              <div class="account-row">
+              <div class="account-row account-head">
                 {actor ? (
                   <>
-                    <span title={actor}>{words.signedIn}</span>
-                    <button type="button" class="btn" onClick={() => void signOut()}>{words.signOut}</button>
+                    <span class="account-status" title={actor}>
+                      <span class="account-status-dot" aria-hidden="true" />
+                      {words.signedIn}
+                    </span>
+                    <button type="button" class="account-ghost-btn" onClick={() => void signOut()}>{words.signOut}</button>
                   </>
                 ) : (
                   <>
@@ -185,25 +221,87 @@ export function AccountWidget(props: {
                 </div>
               )}
               {worker && (
-                <>
-                  <div class="account-row"><span>{words.held}</span><span class="account-num">{satsWithFiat(worker.heldMsat, worker.rate, fmt)}</span></div>
-                  <div class="account-row">
-                    <span>{words.withdrawable}</span>
-                    <span class="account-num">{satsWithFiat(worker.withdrawableMsat, worker.rate, fmt)}</span>
+                <div class="account-balance-card" data-testid="account-balance">
+                  <div class="account-balance-line">
+                    <span class="account-balance-sats">{fmt.sats(worker.withdrawableMsat)}</span>
+                    {workerFiat && <span class="account-balance-fiat">{workerFiat}</span>}
                   </div>
                   {worker.canWithdraw ? (
-                    <>
-                      <button type="button" class="btn btn-primary" disabled={busy} onClick={() => void withdraw()}>
-                        {words.withdraw(fmt.sats(worker.maxMsat))}
-                      </button>
-                      <div class="account-note" data-testid="withdraw-hint">{worker.lightning ? words.withdrawLightningHint : words.withdrawHint(walletName)}</div>
-                    </>
+                    <button type="button" class="btn btn-primary account-withdraw-btn" disabled={busy} onClick={() => void withdraw()}>
+                      {words.withdrawTitle}
+                    </button>
                   ) : (
                     worker.blocked && <div class="account-note" data-testid="withdraw-blocked">{worker.blocked}</div>
                   )}
-                </>
+                </div>
               )}
               {note && <div class="account-note">{note}</div>}
+              {webMode && (
+                <div class="account-recovery" data-testid="account-recovery" data-mode={webMode}>
+                  <div class="account-recovery-head">
+                    {webMode === "invite" ? (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="7.5" cy="15.5" r="4.5" />
+                        <path d="m21 2-9.6 9.6" />
+                        <path d="m15.5 7.5 3 3L22 7l-3-3" />
+                      </svg>
+                    ) : (
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" />
+                        <path d="M12 16v-4" />
+                        <path d="M12 8h.01" />
+                      </svg>
+                    )}
+                    <span>{webMode === "invite" ? words.accountLinkTitle : words.browserOnlyTitle}</span>
+                  </div>
+                  <p class="account-recovery-text">{webMode === "invite" ? words.accountLinkBody : words.browserOnlyBody}</p>
+                  {webMode === "invite" && inviteUrl && (
+                    <>
+                      <div class="account-recovery-actions">
+                        <button
+                          type="button"
+                          class={`account-soft-btn${copied ? " is-ok" : ""}`}
+                          data-testid="account-copy-link"
+                          onClick={() => void onCopyLink()}
+                        >
+                          {copied ? (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path d="M20 6 9 17l-5-5" />
+                            </svg>
+                          ) : (
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <rect x="9" y="9" width="13" height="13" rx="2" />
+                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                            </svg>
+                          )}
+                          <span>{copied ? words.copied : words.copyLink}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="account-soft-btn"
+                          data-testid="account-show-qr"
+                          aria-expanded={qrOpen}
+                          onClick={() => setQrOpen((v) => !v)}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="7" height="7" />
+                            <rect x="14" y="3" width="7" height="7" />
+                            <rect x="3" y="14" width="7" height="7" />
+                            <path d="M14 14h3v3h-3zM20 14v3h-1M14 20h6" />
+                          </svg>
+                          <span>{qrOpen ? words.hideQr : words.showQr}</span>
+                        </button>
+                      </div>
+                      {qrOpen && qrMarkup && (
+                        <div class="account-qr-wrap" data-testid="account-link-qr">
+                          <div class="account-qr-card" role="img" aria-label={words.accountLinkQrLabel} dangerouslySetInnerHTML={{ __html: qrMarkup }} />
+                          <div class="account-qr-cap">{words.accountLinkQrCaption}</div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
               <button type="button" class="account-collapse" onClick={() => placement.user(true)}>{words.collapse}</button>
             </div>
           )}
