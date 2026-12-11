@@ -5158,6 +5158,12 @@ html.solo-light .app-solo {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.app-panel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
 /* The versions of the app in the panel, under its bar: a click views one
    there; for anyone but a member, the mode and each row's Make live or
    Restore, confirmed under the row (components/AppWithPanel.tsx

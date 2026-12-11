@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -53,6 +53,22 @@ describe("the app host", () => {
   it("an app's page address is this UI's page with ?app=<key> alone", () => {
     assert.equal(appPageAddress("https://strut.test/?app=strut%2Fjamie&input=session%3Dx&lang=es#top", "strut/jamie"), "https://strut.test/?app=strut%2Fjamie");
     assert.equal(appPageAddress("https://swarm.test/lab/?wf=bench", "@peer/bench"), "https://swarm.test/lab/?app=%40peer%2Fbench");
+  });
+
+  it("a side panel app's new-tab address opens it solo, keeping its version, input and theme and dropping the rest", () => {
+    const embedded = "https://strut.test/?app=strut%2Fjamie&solo=1&embed_page=https%3A%2F%2Fstadeum.test%2F&apps=1&chat=c1";
+    assert.equal(
+      panelAppTabAddress(embedded, { app: "product-design" }),
+      "https://strut.test/?app=product-design&solo=1",
+    );
+    assert.equal(
+      panelAppTabAddress(embedded, { app: "product-design@v2", input: "view=%2Fhistory" }, "light"),
+      "https://strut.test/?app=product-design%40v2&input=view%3D%252Fhistory&solo=1&theme=light",
+    );
+    assert.equal(
+      panelAppTabAddress("https://swarm.test/lab/?wf=bench", { app: "@acme/hive/ui@v3" }, "dark"),
+      "https://swarm.test/lab/?app=%40acme%2Fhive%2Fui%40v3&solo=1&theme=dark",
+    );
   });
 
   it("a peer's page names apps on that peer; its other links are the peer's", () => {
