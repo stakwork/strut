@@ -226,6 +226,58 @@ describe("proposals", () => {
       assert.deepEqual((ok.body as Proposal).decision?.input, { n: 5 });
     });
 
+    it("inline card edits (`decision.edits`) validate required fields, run `applyEdits`, and rebuild `card` on accept", async () => {
+      const editableStep = defineStep({
+        type: "dev/note",
+        input: z.object({ title: z.string(), body: z.string() }),
+        output: z.any(),
+        async describe(cfg) {
+          return {
+            title: `Add note: ${cfg.title}`,
+            fields: [{ label: "Body", value: cfg.body }],
+            editable: [
+              { key: "title", label: "Title", value: cfg.title, required: true },
+              { key: "body", label: "Body", value: cfg.body, kind: "multiline" },
+            ],
+          };
+        },
+        applyEdits(cfg, edits) {
+          return { ...cfg, title: (edits["title"] ?? "").trim(), body: (edits["body"] ?? "").trim() };
+        },
+        async run(cfg) {
+          return { saved: cfg };
+        },
+      });
+      const card = {
+        v: 1 as const,
+        title: "Add note: Draft",
+        fields: [{ label: "Body", value: "Old" }],
+        actions: { accept: "Accept", reject: "Reject" },
+        full: true,
+        editable: [
+          { key: "title", label: "Title", value: "Draft", required: true },
+          { key: "body", label: "Body", value: "Old", kind: "multiline" as const },
+        ],
+      };
+      const q = await cap().propose({ step: "dev/note", input: { title: "Draft", body: "Old" }, title: card.title, card, by: { workflow: "wf", runId: "r1", path: "wf/turn/002", session: "s1" } });
+      const d = { ...deps(), registry: { "dev/note": editableStep } };
+
+      const empty = await decideProposal(root(), q.id, { action: "accept", edits: { title: "  ", body: "New" } }, d);
+      assert.equal(empty.status, 400);
+      assert.match((empty.body as { error: string }).error, /Title cannot be empty/);
+      assert.equal((await readProposal(root(), q.id))!.status, "pending");
+
+      const applied = await decideProposal(root(), q.id, { action: "accept", edits: { title: "Final", body: "Updated body" } }, d);
+      assert.equal(applied.status, 200);
+      const out = applied.body as Proposal;
+      assert.equal(out.status, "applied");
+      assert.deepEqual(out.decision?.edits, { title: "Final", body: "Updated body" });
+      assert.deepEqual(out.result?.output, { saved: { title: "Final", body: "Updated body" } });
+      assert.equal(out.title, "Add note: Final");
+      assert.equal(out.card?.title, "Add note: Final");
+      assert.deepEqual(out.card?.fields, [{ label: "Body", value: "Updated body" }]);
+    });
+
     it("a final decision tells `decided` once: the rejection, the applied apply, the failed apply — never the accepted state in between", async () => {
       const seen: string[] = [];
       const d = { ...deps(), decided: (q: Proposal) => void seen.push(q.status) };

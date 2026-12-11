@@ -59,18 +59,71 @@ describe("proposal card", () => {
   });
 
   it("knowledge/add-page and knowledge/edit-page: a card about a PAGE, in the person's words, where the graph steps under them say link and node", async () => {
-    // A new page: its name, the page it goes under, and what it says.
+    // A new page: its name, the page it goes under, and what it says — plus inline editable fields.
     const added = await describeOf(addPage, { source_type: "Concept", source_data: { name: "Job" }, edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Release Notes", description: "Writing release notes.", docs: "One line per change." } });
     assert.equal(added.title, "Add Concept: Release Notes");
     assert.deepEqual(added.fields.map((f) => [f.label, f.value]), [["Under", "Job"], ["Description", "Writing release notes."], ["Text", "One line per change."]]);
+    assert.deepEqual(added.editable, [
+      { key: "name", label: "Name", value: "Release Notes", required: true },
+      { key: "description", label: "Description", value: "Writing release notes." },
+      { key: "docs", label: "Text", value: "One line per change.", kind: "multiline" },
+    ]);
+    assert.deepEqual(
+      addPage.applyEdits!(
+        addPage.input.parse({ source_ref_id: "p1", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Release Notes", extra: 1 } }),
+        { name: "Ship Notes", description: "Updated", docs: "Two lines." },
+        {} as StepContext<any>,
+      ),
+      { source_ref_id: "p1", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Ship Notes", description: "Updated", docs: "Two lines.", extra: 1 }, create_schema_if_missing: false },
+    );
     // The same call as the graph's own step is a link between two nodes.
     assert.match((await describeOf(createTriplet, { source_type: "Concept", source_data: { name: "Job" }, edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Release Notes" } })).title, /^Add link: /);
-    // An existing page put under a parent is no new page: the link's card.
-    assert.match((await describeOf(addPage, { source_ref_id: "p1", edge_type: "PARENT_OF", target_ref_id: "c1" })).title, /^Add link: /);
+    // An existing page put under a parent is no new page: the link's card, not editable.
+    const linkOnly = await describeOf(addPage, { source_ref_id: "p1", edge_type: "PARENT_OF", target_ref_id: "c1" });
+    assert.match(linkOnly.title, /^Add link: /);
+    assert.equal(linkOnly.editable, undefined);
     // An edit: the same fields as graph/edit-node's, titled as a page's.
     const edited = await describeOf(editPage, { ref_id: "abc", edits: [{ old: "a", new: "b" }], node_data: { description: "d" } });
     assert.equal(edited.title, "Edit Concept: abc");
     assert.deepEqual(edited.fields.map((f) => f.label), ["description", "Change text"]);
+
+    // With a graph backend, edit-page prepares full resulting text in `editable` and guards stale overwrites in `applyEdits`.
+    let liveDocs = "Deploy Tue-Thu.\nWatch 15m.";
+    const graphCtxMock = {
+      services: {
+        graph: {
+          reader: {
+            getNode: async (id: string) =>
+              id === "c-deploy" ? { ref_id: "c-deploy", name: "Deployment Policy", properties: { description: "Old desc", docs: liveDocs } } : null,
+            getNodes: async () => [],
+          },
+        },
+      },
+    } as unknown as StepContext<any>;
+    const editCfg = editPage.input.parse({ ref_id: "c-deploy", node_data: { description: "New desc" }, edits: [{ property: "docs", old: "Tue-Thu", new: "Mon-Thu" }] });
+    const editDesc = await editPage.describe!(editCfg, graphCtxMock);
+    assert.deepEqual(editDesc?.editable, [
+      { key: "name", label: "Name", value: "Deployment Policy", required: true },
+      { key: "description", label: "Description", value: "New desc" },
+      { key: "docs", label: "Text", value: "Deploy Mon-Thu.\nWatch 15m.", kind: "multiline" },
+    ]);
+    assert.deepEqual(
+      await editPage.applyEdits!(editCfg, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu.\nWatch 30m." }, graphCtxMock),
+      {
+        ref_id: "c-deploy",
+        node_data: { description: "New desc" },
+        edits: [{ property: "docs", old: "Deploy Tue-Thu.\nWatch 15m.", new: "Deploy Mon-Thu.\nWatch 30m." }],
+      },
+    );
+    await assert.rejects(
+      () => editPage.applyEdits!(editCfg, { name: "Deployment Policy", description: "Old desc", docs: liveDocs }, graphCtxMock),
+      /No changes to save/,
+    );
+    liveDocs = "Changed by someone else.";
+    await assert.rejects(
+      () => editPage.applyEdits!(editCfg, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu." }, graphCtxMock),
+      /not in docs/,
+    );
   });
 
   it("graph/create-schema: a node type's card, its fields in the person's words; a type that exists only gains fields", async () => {

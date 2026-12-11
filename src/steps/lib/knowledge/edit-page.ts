@@ -1,7 +1,11 @@
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { defineStep, type StepContext } from "../../../core.js";
+import { defineStep, type EditableField, type StepContext } from "../../../core.js";
+import { applyTextEdits } from "../../../graph/text-edits.js";
+import { graphCtx } from "../graph/_shared.js";
 import editNode from "../graph/edit-node.js";
 import { requireTree } from "./_shared.js";
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 /**
  * The way to CHANGE a page of the Concept tree — the dream's, which tends
@@ -30,11 +34,61 @@ export default defineStep({
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
     const card = await editNode.describe?.(cfg, ctx);
     if (!card) return card;
+    let editable: EditableField[] | undefined;
+    try {
+      const node = ctx.services?.graph ? await (await graphCtx(ctx)).reader.getNode(cfg.ref_id) : null;
+      if (node) {
+        const props = node.properties ?? {};
+        const baseDocs = str(props["docs"]);
+        const edited = cfg.edits?.length ? applyTextEdits({ ...props, docs: baseDocs }, cfg.edits) : {};
+        editable = [
+          { key: "name", label: "Name", value: typeof cfg.node_data?.["name"] === "string" ? cfg.node_data["name"] : (node.name ?? str(props["name"])), required: true },
+          { key: "description", label: "Description", value: typeof cfg.node_data?.["description"] === "string" ? cfg.node_data["description"] : str(props["description"]) },
+          { key: "docs", label: "Text", value: typeof cfg.node_data?.["docs"] === "string" ? cfg.node_data["docs"] : (edited["docs"] ?? baseDocs), kind: "multiline" },
+        ];
+      }
+    } catch {
+      // leave editable off if the current Concept cannot be read or edits don't apply
+    }
     return {
       ...card,
       ...(card.title ? { title: card.title.replace(/^Edit node /, "Edit Concept: ") } : {}),
       ...(card.fields ? { fields: card.fields.map((f) => (f.label === "Change docs" ? { ...f, label: "Change text" } : f)) } : {}),
+      ...(editable ? { editable } : {}),
     };
+  },
+  async applyEdits(cfg, edits, ctx: StepContext<StrutCapabilities>) {
+    const b = await graphCtx(ctx);
+    const node = await b.reader.getNode(cfg.ref_id);
+    if (!node) throw new Error(`Concept "${cfg.ref_id}" was not found.`);
+    const props = node.properties ?? {};
+    const baseName = node.name ?? str(props["name"]);
+    const baseDesc = str(props["description"]);
+    const baseDocs = str(props["docs"]);
+    // Stale-overwrite guard: if the original proposal's hunks no longer match
+    // the live Concept, refuse before applying edited text on top of it.
+    if (cfg.edits?.length) applyTextEdits({ ...props, docs: baseDocs }, cfg.edits);
+
+    const name = (edits["name"] ?? baseName).trim();
+    const description = (edits["description"] ?? baseDesc).trim();
+    const docs = (edits["docs"] ?? baseDocs).trim();
+    const nodeData: Record<string, unknown> = { ...(cfg.node_data ?? {}) };
+    delete nodeData["docs"];
+    if (name !== baseName) nodeData["name"] = name;
+    else delete nodeData["name"];
+    if (description !== baseDesc) nodeData["description"] = description;
+    else delete nodeData["description"];
+
+    const nextEdits: Array<{ property?: string; old: string; new: string }> = [];
+    if (baseDocs.trim()) {
+      if (docs !== baseDocs) nextEdits.push({ property: "docs", old: baseDocs, new: docs });
+    } else if (docs) {
+      nodeData["docs"] = docs;
+    }
+    if (!Object.keys(nodeData).length && !nextEdits.length && !cfg.properties_to_be_deleted?.length) {
+      throw new Error("No changes to save — edit at least one field or cancel.");
+    }
+    return { ...cfg, node_data: nodeData, edits: nextEdits };
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");

@@ -1,4 +1,4 @@
-import type { CardField, ProposalDescription } from "./core.js";
+import type { CardField, EditableField, ProposalDescription } from "./core.js";
 
 /**
  * The CARD of a proposal (specs/API.md §12): what a person decides on, as
@@ -10,7 +10,7 @@ import type { CardField, ProposalDescription } from "./core.js";
  * `rationale` is never in it.
  */
 
-export type { CardField };
+export type { CardField, EditableField };
 
 export interface ProposalCard {
   v: 1;
@@ -19,6 +19,8 @@ export interface ProposalCard {
   fields: CardField[];
   actions: { accept: string; reject: string };
   full: boolean;
+  /** Ready-to-edit inline fields for Edit & Accept (un-clamped). */
+  editable?: EditableField[];
 }
 
 export const CARD_MAX_FIELDS = 12;
@@ -89,5 +91,6 @@ export function buildCard(a: BuildCardArgs): ProposalCard {
     fields: clamped.fields,
     actions: d?.actions ?? { accept: "Accept", reject: "Reject" },
     full: clamped.full && d?.full !== false,
+    ...(d?.editable?.length ? { editable: d.editable } : {}),
   };
 }

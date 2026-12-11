@@ -127,6 +127,14 @@ export interface CardField {
   detail?: boolean;
 }
 
+export interface EditableField {
+  key: string;
+  label: string;
+  value: string;
+  kind?: "text" | "multiline";
+  required?: boolean;
+}
+
 export interface ProposalCard {
   v: 1;
   title: string;
@@ -134,6 +142,7 @@ export interface ProposalCard {
   fields: CardField[];
   actions: { accept: string; reject: string };
   full: boolean;
+  editable?: EditableField[];
 }
 
 export type ProposalStatus = "pending" | "accepted" | "rejected" | "applied" | "failed";
@@ -159,7 +168,7 @@ export interface ProposalBrief {
 /** `proposal/get`: the whole record. */
 export interface Proposal extends Omit<ProposalBrief, "url" | "decidedAt"> {
   input: unknown;
-  decision?: { action: "accept" | "reject"; by?: string; at: string; input?: unknown; reason?: string };
+  decision?: { action: "accept" | "reject"; by?: string; at: string; input?: unknown; edits?: Record<string, string>; reason?: string };
   /** `outcome`: what the apply did, in a line of markdown (the step's `outcome`). */
   result?: { output?: unknown; outcome?: string; error?: string; at: string };
   /** Whose ask made it (`by.actor`): who decides it, unless only an admin accepts it. */
