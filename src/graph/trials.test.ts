@@ -164,9 +164,10 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const trials = trialsOf(strut);
     const view = (await trials.checks(ORCHESTRATOR_PAGE))!;
     assert.equal(view.docs, await orchestratorRules(), "the page's whole text");
-    // Three checks: it says yes and offers, it never says how it works, and it
-    // speaks of its jobs' work as its own (no case: that needs a job before it).
-    assert.equal(view.checks.length, 3);
+    // Four checks: it says yes and offers, it never says how it works, it
+    // speaks of its jobs' work as its own (no case: that needs a job before it),
+    // and its question fits the asker (moved up from `Asking About Needs`).
+    assert.equal(view.checks.length, 4);
     const own = view.checks.find((c) => /^Asked about something its own work built/.test(c.text))!;
     assert.ok(own, JSON.stringify(view.checks.map((x) => x.text)));
     assert.deepEqual(own.cases, [], "a check with no case yet");
@@ -412,6 +413,90 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const next = await settled(strut, "Tone");
     assert.equal(next.problem, undefined);
     assert.equal(next.unopened, undefined);
+  });
+
+  it("the check on the assistant's one question is on Orchestrator, which every turn opens: the page under it carries none, and a boot retires the one it had", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const view = (await trials.checks(ORCHESTRATOR_PAGE))!;
+    assert.equal(view.byTree, true, "the pages under it are in its count");
+    const fits = view.checks.find((c) => c.text.startsWith("Its question, when it asks one, fits the asker"))!;
+    assert.ok(fits, JSON.stringify(view.checks.map((c) => c.text)));
+    assert.equal(fits.speaker, SEED_SPEAKER);
+    assert.deepEqual(
+      fits.cases.map((c) => [c.workflow, String(c.input["prompt"]).slice(0, 20)]),
+      [
+        [ORCHESTRATOR_WORKFLOW, "I run a small bakery"],
+        [ORCHESTRATOR_WORKFLOW, "Add Google sign-in t"],
+      ],
+    );
+    const asking = (await trials.checks("Asking About Needs"))!;
+    assert.deepEqual(asking.checks, [], "a turn opens it only when it chooses to: a check there judged few turns");
+    assert.equal(asking.byTree, undefined, "nothing under it: its count is by its own wording");
+
+    // A server that had the check on the page under it: the next boot hands the seeder that page's file, which
+    // carries no block now, so the sentence there goes; its cases are the same nodes, the root's check's.
+    await trials.seed([{ name: "Asking About Needs", claims: [{ text: fits.text, cases: fits.cases }] }], SEED_SPEAKER);
+    const had = (await trials.checks("Asking About Needs"))!.checks;
+    assert.deepEqual(had.map((c) => c.cases.map((x) => x.id)), [fits.cases.map((x) => x.id)]);
+    await trials.seed([{ name: "Asking About Needs", claims: [] }], SEED_SPEAKER);
+    assert.deepEqual((await trials.checks("Asking About Needs"))!.checks, []);
+    assert.deepEqual(of(await trials.checks(ORCHESTRATOR_PAGE), fits.id).cases, fits.cases);
+  });
+
+  it("a page with pages under it counts its checks by the whole tree: an edit under it starts a fresh count, and a run is still judged once a page version", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const [tone, greeting] = await backend.nodes.writeMany([
+      { type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } },
+      { type: "Concept", data: { name: "Greeting", description: "how a reply opens", docs: "Say hello." } },
+    ]);
+    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: tone!.ref_id, target_ref_id: greeting!.ref_id });
+    await strut.workspace.publishWorkflowByContent(
+      "greeter",
+      ["name: greeter", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
+    );
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "greeter", input: {} }] }));
+    assert.equal((await trials.checks("Greeting"))!.byTree, undefined, "a page with nothing under it counts by its own wording");
+
+    ok(await trials.trial({ claim: added.id, n: 2 }));
+    const first = await settled(strut, "Tone");
+    assert.equal(first.byTree, true);
+    assert.deepEqual(of(first, added.id).samples.map((s) => s.supports), [true, true]);
+    assert.equal(of(first, added.id).status, "supported");
+
+    // A page under it is reworded: the page's own version holds only the names and descriptions under it, so it
+    // stays; the tree's moves, and the count starts again.
+    await backend.nodes.update(greeting!.ref_id, { set: { docs: "Say hi." } });
+    const edited = (await trials.checks("Tone"))!;
+    assert.equal(edited.version, first.version);
+    assert.notEqual(edited.treeVersion, first.treeVersion);
+    assert.deepEqual(of(edited, added.id).samples, [], "verdicts on the old wording under it no longer count");
+    assert.equal(of(edited, added.id).status, "stale");
+
+    // Judging is NOT by tree: the standard check is `on_change`, once a page version, so an ordinary run on the same
+    // page is not judged again however the pages under it changed. A check on a root never judges every turn.
+    const before = judged;
+    const plain = await strut.run("greeter", {});
+    const quiet = await strut.verifier!.verifyRun("greeter", plain.runId);
+    assert.deepEqual(quiet.checks.filter((c) => c.claimId === added.id).map((c) => c.lastVerify), [{ skipped: "policy" }]);
+    assert.equal(judged, before);
+
+    // The words under it back as they were: the same tree, and the trials' verdicts on it count again.
+    await backend.nodes.update(greeting!.ref_id, { set: { docs: "Say hello." } });
+    assert.deepEqual(of(await trials.checks("Tone"), added.id).samples.map((s) => s.run), of(first, added.id).samples.map((s) => s.run));
+
+    // The page itself is reworded: the next ordinary run is judged, its verdict records the tree it was judged
+    // under (its read recorded none), and it counts.
+    await backend.nodes.update(tone!.ref_id, { set: { docs: "Be polite, always." } });
+    const next = await strut.run("greeter", {});
+    const ran = await strut.verifier!.verifyRun("greeter", next.runId);
+    assert.deepEqual(ran.checks.filter((c) => c.claimId === added.id).map((c) => c.lastVerify), [{ ran: true }]);
+    assert.equal(judged, before + 1);
+    const now = (await trials.checks("Tone"))!;
+    assert.deepEqual(of(now, added.id).samples.map((s) => [s.run, s.supports, s.trial]), [[next.runId, true, undefined]]);
+    assert.equal(of(now, added.id).status, "supported");
   });
 
   it("a job's case runs as a job of its own, closed once its sample is judged, and what the job held is let go", async () => {

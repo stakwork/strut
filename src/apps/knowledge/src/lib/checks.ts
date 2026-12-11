@@ -32,7 +32,8 @@ export interface Sample {
 
 export interface Check extends PageClaim {
   cases: Case[];
-  /** Its verdicts on the page's wording now, oldest first. */
+  /** Its verdicts on the page's wording now, oldest first: on the pages under
+   *  it as they are now too, when it has some (`ChecksView.byTree`). */
   samples: Sample[];
 }
 
@@ -71,6 +72,9 @@ export interface ChecksView {
   concept: string;
   ref_id: string;
   version: string;
+  /** It has pages under it, so its checks count runs on it and on them as
+   *  they are now: an edit to one starts a fresh count. */
+  byTree?: true;
   docs: string;
   fromGit?: { set: string; checkout?: string; why?: string };
   checks: Check[];
@@ -99,6 +103,12 @@ export function tally(samples: readonly Pick<Sample, "supports">[]): { passed: n
 export function tallyWords(samples: readonly Pick<Sample, "supports">[]): string {
   const { passed, judged } = tally(samples);
   return judged ? `${passed} of ${judged} passed` : "Not run yet";
+}
+
+/** What a check's count is on, after "14 of 16 passed": the concept, and the
+ *  ones under it when it counts by them. */
+export function countedOn(view: Pick<ChecksView, "byTree">): string {
+  return view.byTree ? "on the concept and those under it" : "on the concept";
 }
 
 /** What the runs behind some verdicts took and cost, on average: each run

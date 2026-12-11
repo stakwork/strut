@@ -129,8 +129,11 @@ export interface ObservedSubject {
   /** A CONCEPT subject: the node the run read. A subject is a name, and a
    *  Concept of that name in another namespace is not this graph's own. */
   ref?: string;
-  /** A CONCEPT subject's whole-tree version (`readConceptTreeVersion`, Contract §2). */
-  treeVersion?: string;
+  /** A CONCEPT subject's whole-tree version (`readConceptTreeVersion`, Contract §2):
+   *  the one its reads recorded (a trial's do), else read when a check on it
+   *  is judged (`withTree`). `null`: the work read the page under more than
+   *  one tree, so no one tree made it. */
+  treeVersion?: string | null;
   /** Read-only provenance of remote peer Concepts accessed across the work
    *  (`"<peer>:<name>" -> "<version>"`, Contract §2). */
   remoteConcepts?: Record<string, string>;
@@ -755,6 +758,8 @@ export function createVerifier(deps: VerifierDeps) {
       /** A job check's input, built once per pass; `null` = not on file. */
       jobInput: new Map<string, Promise<JobCheckSubject | null>>(),
       activeTurn: new Map<string, Promise<string | null>>(),
+      /** A Concept's whole-tree version by its node, read once a pass (`withTree`). */
+      trees: new Map<string, Promise<string | null>>(),
       activeStepHashesPromise: undefined as Promise<Record<string, string>> | undefined,
       registryPromise: undefined as Promise<StepRegistry> | undefined,
       // The source run's principal: its checks are billed to the same person
@@ -888,6 +893,22 @@ export function createVerifier(deps: VerifierDeps) {
         }),
     ...(branch ? { branch } : {}),
   });
+
+  /** A Concept subject with its whole-tree version, when its reads recorded
+   *  none (an ordinary run's graph/graph-get pays nothing for it): read here,
+   *  once a pass, so only a turn a check judges pays for it. What the page
+   *  of a tree counts its checks by (`trials.checks`, `byTree`). */
+  const withTree = async (pass: Pass, o: ObservedSubject): Promise<ObservedSubject> => {
+    if (o.subject.kind !== "concept" || o.treeVersion !== undefined || !o.ref) return o;
+    const ref = o.ref;
+    let read = pass.trees.get(ref);
+    if (!read) {
+      read = readConceptTreeVersion(graph, ref).catch(() => null);
+      pass.trees.set(ref, read);
+    }
+    const treeVersion = await read;
+    return treeVersion ? { ...o, treeVersion } : o;
+  };
 
   /** The page a run on `branch` (none: main) opens by a claim's Concept
    *  name: main's own, or the branch's of that name. Once per pass. */
@@ -1258,8 +1279,10 @@ export function createVerifier(deps: VerifierDeps) {
     });
     if (!fires) return { skipped: "policy" };
     if (held) markFired(held, every);
+    // What it was judged on: a Concept's whole tree too, read only now that a check fires.
+    const judged = await withTree(pass, o);
     if (isExternalCheck(check)) {
-      return openSlot(pass, o, claim, check, id, seen);
+      return openSlot(pass, judged, claim, check, id, seen);
     }
 
     const ran = await runCheck(pass, check, o.subject, input, turn);
@@ -1276,7 +1299,7 @@ export function createVerifier(deps: VerifierDeps) {
       node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: o.at },
       strength: ran.mapped.supports ? 1 : -1,
       context: {
-        ...contextOf(o, pass.result.branch),
+        ...contextOf(judged, pass.result.branch),
         ...(pass.trial ? { trial: true as const, ...(replayed && typeof pass.trial.case === "string" ? { case: pass.trial.case } : {}) } : {}),
         checkVersion: ran.checkVersion,
         ...(ran.model ? { model: ran.model } : {}),
@@ -1543,14 +1566,14 @@ export function createVerifier(deps: VerifierDeps) {
       const versions = [...new Set(matched.map((r) => r.version))];
       if (!ref || !versions.length) continue;
       const recordedTrees = [...new Set(matched.map((r) => r.treeVersion).filter((v): v is string => !!v))];
-      // The whole-tree version a tree's test compares by: a trial's alone (its
-      // reads recorded it, else it is read now); an ordinary run pays nothing for it.
-      const treeVersion =
-        recordedTrees.length === 1 ? recordedTrees[0] : recordedTrees.length === 0 && pass.trial ? ((await readConceptTreeVersion(graph, ref)) ?? undefined) : undefined;
+      // The whole-tree version a tree's test, and the checks of a page with
+      // pages under it, count by: what the reads recorded, else read when a
+      // check is judged (`withTree`), so a turn no check judges pays nothing for it.
+      const treeVersion = recordedTrees.length === 1 ? recordedTrees[0] : recordedTrees.length > 1 ? null : undefined;
       const o: ObservedSubject = {
         subject,
         version: versions[0]!,
-        ...(treeVersion ? { treeVersion } : {}),
+        ...(treeVersion !== undefined ? { treeVersion } : {}),
         ...(hasRemote ? { remoteConcepts } : {}),
         ref,
         path: conceptSubjectPath(name),
