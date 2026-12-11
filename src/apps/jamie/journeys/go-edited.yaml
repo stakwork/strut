@@ -1,0 +1,25 @@
+claim: Editing the brief and a requirement's wording inline on the requirements card sends both edits to the job on Go
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job.yaml }
+  files: { journey/prd.json: fixtures/prd.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - press: Enter
+  - expect: { text: [Custom cake orders, You get a text within a minute of each order] }
+  - tap: "You take cake orders by phone and messages, and details get lost."
+  - fill: { label: Edit brief, value: "Online custom cake orders with instant notifications." }
+  - press: Enter
+  - tap: "You get a text within a minute of each order"
+  - fill: { label: Edit requirement, value: "You get an SMS or WhatsApp within a minute of each order" }
+  - press: Enter
+  - expect: { text: ["Online custom cake orders with instant notifications.", "You get an SMS or WhatsApp within a minute of each order"] }
+  - tap: { text: Go, exact: true }
+  - expect: { text: ["5 things it must do · Pay at pickup · A daily limit · A list page · 3 days"] }
+  - tap: What Go sent
+  - expect:
+      text:
+        - '- why: "Online custom cake orders with instant notifications."'
+        - "- keep: r1, r2, r3, r4, r5"
+        - '- edit r2: "You get an SMS or WhatsApp within a minute of each order"'

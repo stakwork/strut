@@ -157,6 +157,21 @@ describe("prdStanding", () => {
     assert.deepEqual(s.decisions.map((d) => d.option.id), ["b", "b"]);
     assert.deepEqual(s.questions.map((q) => q.value), ["7"]);
   });
+
+  it("carries inline edits to the brief and requirements, ignoring blank or unchanged edits", () => {
+    const prd = parsed(CAKES);
+    const unchanged = prdStanding(prd, { why: `  ${prd.why}  `, edited: { r1: ` ${prd.requirements[0]!.text} `, r2: "   " } });
+    assert.equal(unchanged.whyEdited, false);
+    assert.equal(unchanged.why, prd.why);
+    assert.deepEqual(unchanged.requirements.map((r) => r.edited), [false, false, false, false, false]);
+
+    const changed = prdStanding(prd, { why: "  Online cake orders with instant alerts. ", edited: { r2: "You get a text or WhatsApp within a minute" } });
+    assert.equal(changed.whyEdited, true);
+    assert.equal(changed.why, "Online cake orders with instant alerts.");
+    assert.equal(changed.requirements[1]!.text, "You get a text or WhatsApp within a minute");
+    assert.equal(changed.requirements[1]!.edited, true);
+    assert.equal(changed.requirements[0]!.edited, false);
+  });
 });
 
 describe("prdAnswers", () => {
@@ -189,6 +204,27 @@ describe("prdAnswers", () => {
         '- d1 "Do customers pay when they order?": b "A deposit when ordering"',
         '- d2 "Where do you see your orders?": b "Texts and a list page"',
         '- q1 "How many days\' notice do you need?": "5" days',
+      ].join("\n"),
+    );
+  });
+
+  it("sends inline edits to the brief and kept requirements, omitting edits on dropped ones", () => {
+    const message = prdAnswers(parsed(CAKES), {
+      why: "Online cake orders with instant SMS alerts.",
+      keep: { r5: false },
+      edited: { r2: "You get an SMS or WhatsApp within a minute", r5: "Edited then dropped" },
+    });
+    assert.equal(
+      message,
+      [
+        '[prd] Go on "Custom cake orders" (prd v1):',
+        '- why: "Online cake orders with instant SMS alerts."',
+        "- keep: r1, r2, r3, r4",
+        '- edit r2: "You get an SMS or WhatsApp within a minute"',
+        "- drop: r5",
+        '- d1 "Do customers pay when they order?": a "They pay at pickup"',
+        '- d2 "Where do you see your orders?": b "Texts and a list page"',
+        '- q1 "How many days\' notice do you need?": "3" days',
       ].join("\n"),
     );
   });

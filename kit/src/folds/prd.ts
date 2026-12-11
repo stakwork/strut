@@ -229,8 +229,12 @@ export function parsePrd(value: unknown): PrdParse {
 
 /** What the person changed on the card, over what its file holds. */
 export interface PrdPicks {
+  /** The person's edited brief (blank falls back to the file's). */
+  why?: string;
   /** A requirement's id → kept (true) or dropped (false). */
   keep?: Readonly<Record<string, boolean>>;
+  /** A requirement's id → the person's edited wording (blank falls back to the file's). */
+  edited?: Readonly<Record<string, string>>;
   /** Requirements the person added, in their words, in order, each kept or dropped. */
   added?: ReadonlyArray<{ text: string; keep: boolean }>;
   /** A decision's id → the option picked. */
@@ -241,8 +245,12 @@ export interface PrdPicks {
 
 /** The card as it stands: each answer, the person's change or else what the file holds. */
 export interface PrdStanding {
-  /** The card's own, in order: kept unless dropped (on the card, or in the file). */
-  requirements: Array<{ id: string; text: string; keep: boolean }>;
+  /** The brief: the person's edit, else what the file holds. */
+  why: string;
+  /** True when the person changed the brief from the file's. */
+  whyEdited: boolean;
+  /** The card's own, in order: kept unless dropped (on the card, or in the file), with edited text when changed. */
+  requirements: Array<{ id: string; text: string; keep: boolean; edited: boolean }>;
   /** The person's own lines, blank ones left out. */
   added: Array<{ text: string; keep: boolean }>;
   /** Each decision and its option picked: the person's, else what Go sent, else the suggestion. */
@@ -252,8 +260,16 @@ export interface PrdStanding {
 }
 
 export function prdStanding(prd: Prd, picks: PrdPicks = {}): PrdStanding {
+  const editedWhy = picks.why?.trim();
+  const whyEdited = Boolean(editedWhy && editedWhy !== prd.why.trim());
   return {
-    requirements: prd.requirements.map((r) => ({ id: r.id, text: r.text, keep: picks.keep?.[r.id] ?? r.status !== "dropped" })),
+    why: whyEdited ? editedWhy! : prd.why,
+    whyEdited,
+    requirements: prd.requirements.map((r) => {
+      const next = picks.edited?.[r.id]?.trim();
+      const edited = Boolean(next && next !== r.text.trim());
+      return { id: r.id, text: edited ? next! : r.text, keep: picks.keep?.[r.id] ?? r.status !== "dropped", edited };
+    }),
     added: (picks.added ?? []).map((a) => ({ text: a.text.trim(), keep: a.keep })).filter((a) => a.text),
     decisions: prd.decisions.map((decision) => {
       const pick = [picks.chosen?.[decision.id], decision.chosen, decision.suggested].find((o) => o && decision.options.some((x) => x.id === o));
@@ -272,7 +288,9 @@ const quoted = (s: string) => JSON.stringify(s);
  * they changed, so nothing marks it.
  *
  *   [prd] Go on "<title>" (prd v<N>):
+ *   - why: "<edited brief>"
  *   - keep: r1, r2, r3, r4
+ *   - edit r2: "<edited requirement>"
  *   - drop: r5
  *   - add: "<the person's words>"
  *   - d1 "<question>": a "<option text>"
@@ -286,7 +304,9 @@ export function prdAnswers(prd: Prd, picks: PrdPicks = {}, version = 1): string 
   const dropped = s.requirements.filter((r) => !r.keep).map((r) => r.id);
   return [
     `[prd] Go on ${quoted(prd.title)} (prd v${version}):`,
+    ...(s.whyEdited ? [`- why: ${quoted(s.why)}`] : []),
     `- keep: ${kept.join(", ") || "none"}`,
+    ...s.requirements.filter((r) => r.keep && r.edited).map((r) => `- edit ${r.id}: ${quoted(r.text)}`),
     ...(dropped.length ? [`- drop: ${dropped.join(", ")}`] : []),
     ...s.added.filter((a) => a.keep).map((a) => `- add: ${quoted(a.text)}`),
     ...s.decisions.map(({ decision, option }) => `- ${decision.id} ${quoted(decision.question)}: ${option.id} ${quoted(option.text)}`),
