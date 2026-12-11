@@ -24,12 +24,15 @@ import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AppsCapability } from "../apps/apps.js";
+import { readBuildInfo } from "../apps/build.js";
 import { takeLock } from "../apps/releases.js";
 import { updateAppState } from "../apps/state.js";
 import type { KitLocation } from "../apps/kit.js";
 import type { Step, StepRegistry } from "../core.js";
 import { walkSteps } from "../closure.js";
+import { packagePrefixOf } from "../package-lookup.js";
 import { baseType } from "../step-ref.js";
+import { treeFiles, treeHash } from "../version.js";
 import yaml from "js-yaml";
 import { inProcessRequest } from "../auth.js";
 import type { StrutFetch } from "../browser/service.js";
@@ -121,7 +124,7 @@ export async function openCopy(
       builder: false,
       // Jamie only for a journey that reaches it: it is the copy's own seed,
       // as on every server (its assistant and jobs are the journey's to seed).
-      ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) ? {} : { jamie: false as const }),
+      ...(o.apps.some((a) => a.name === "strut/jamie" && !a.dir) || o.journey.apps.includes("strut/jamie") ? {} : { jamie: false as const }),
       knowledge: false,
       browserWorkflows: false,
       journeyWorkflows: false,
@@ -242,15 +245,42 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
     for (const [name, at] of Object.entries(lock.workflows)) if (!out.workflows.has(name)) out.workflows.set(name, at.version);
     for (const type of Object.keys(lock.steps)) out.steps.add(type);
   };
-  for (const app of apps) {
-    if (app.name.startsWith("strut/") && !app.dir) continue; // the copy's own seed
+  const queued = new Set<string>();
+  const queue: CopiedApp[] = [];
+  const enqueue = (a: CopiedApp) => {
+    if (a.name.startsWith("strut/") && !a.dir) return; // the copy's own seed
+    if (queued.has(a.name)) return;
+    queued.add(a.name);
+    queue.push(a);
+  };
+  for (const app of apps) enqueue(app);
+  for (const name of journey.apps) enqueue({ name });
+
+  let installedCache: Set<string> | undefined;
+  const installedApps = async (): Promise<ReadonlySet<string>> => {
+    if (!installedCache) installedCache = new Set((await source.apps.list()).map((a) => a.name));
+    return installedCache;
+  };
+
+  const collected: CopyClosure["apps"] = [];
+  const depsOf = new Map<string, string[]>();
+  while (queue.length) {
+    const app = queue.shift()!;
     const from = app.dir ?? (await source.apps.versionDir(app.name, app.version))?.path;
     if (!from) throw new Error(`journey copy: no app "${app.name}"${app.version ? ` at ${app.version}` : ""} on this server`);
     const manifest = app.dir ? (await source.apps.getDir(app.dir)).manifest : (await source.apps.manifestOf(app.name, app.version))?.manifest;
     const upstream = (await source.workspace.getApp(app.name, app.version))?.upstream;
     await lockOf([...(manifest?.grants?.workflows ?? [])], app.name);
-    out.apps.push({ name: app.name, from, ...(upstream ? { upstream } : {}) });
+    const deps: string[] = [];
+    for (const imp of await appImports(app.name, from, installedApps)) {
+      if (imp.name === app.name) continue;
+      deps.push(imp.name);
+      enqueue({ name: imp.name, ...(imp.version ? { version: imp.version } : {}) });
+    }
+    depsOf.set(app.name, deps);
+    collected.push({ name: app.name, from, ...(upstream ? { upstream } : {}) });
   }
+  out.apps = orderApps(collected, depsOf);
   const wanted = journey.seed?.task_types ?? [];
   let types: Array<Record<string, unknown>> | undefined;
   for (const want of wanted) {
@@ -270,6 +300,82 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
     out.taskTypes.push(t);
   }
   return out;
+}
+
+const SOURCE_RE = /\.(tsx?|jsx?|mjs)$/;
+const IMPORT_RE = /(?:(?:from|import)\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\))/g;
+
+/** The installed apps `dir` imports: read off a fresh `dist/build.json`, or
+ *  scanned from `src/` against the server's installed apps for an unbuilt or
+ *  edited local directory. */
+async function appImports(
+  appName: string,
+  dir: string,
+  installedApps: () => Promise<ReadonlySet<string>>,
+): Promise<Array<{ name: string; version?: string }>> {
+  const built = await readBuildInfo(dir);
+  if (built && built.hash === (await treeHash(dir))) {
+    return built.imports.map((i) => ({ name: i.name, ...(i.pinned ? { version: i.version } : {}) }));
+  }
+  const installed = await installedApps();
+  const seen = new Map<string, string | undefined>();
+  for (const rel of await treeFiles(join(dir, "src")).catch(() => [] as string[])) {
+    if (!SOURCE_RE.test(rel)) continue;
+    const raw = await readFile(join(dir, "src", rel), "utf8");
+    const stripped = raw
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+      .replace(/(^|[^:\\])\/\/[^\n]*/g, (_m, lead: string) => lead);
+    for (const m of stripped.matchAll(IMPORT_RE)) {
+      const spec = m[1] ?? m[2];
+      if (!spec) continue;
+      const hit = matchInstalledApp(spec, appName, installed);
+      if (hit && !seen.has(hit.name)) seen.set(hit.name, hit.version);
+    }
+  }
+  return [...seen.entries()].map(([name, version]) => ({ name, ...(version ? { version } : {}) }));
+}
+
+/** Match an import specifier against installed app names using the same
+ *  longest-prefix and package-local rules as `src/apps/build.ts`. */
+function matchInstalledApp(spec: string, fromName: string, installed: ReadonlySet<string>): { name: string; version?: string } | null {
+  if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("@/") || /^https?:/i.test(spec)) return null;
+  const segs = spec.split("/");
+  const pkg = packagePrefixOf(fromName);
+  for (let n = segs.length; n >= 1; n--) {
+    const head = segs.slice(0, n).join("/");
+    const m = /^(.+?)(?:@(v\d+))?$/.exec(head);
+    if (!m) continue;
+    const name = m[1]!;
+    const version = m[2];
+    if (pkg && !name.startsWith(`${pkg}/`) && installed.has(`${pkg}/${name}`)) {
+      return { name: `${pkg}/${name}`, ...(version ? { version } : {}) };
+    }
+    if (installed.has(name)) {
+      return { name, ...(version ? { version } : {}) };
+    }
+  }
+  return null;
+}
+
+/** Order apps so each is published after every app in the set it imports. */
+function orderApps(apps: CopyClosure["apps"], depsOf: ReadonlyMap<string, readonly string[]>): CopyClosure["apps"] {
+  const names = new Set(apps.map((a) => a.name));
+  const sorted: CopyClosure["apps"] = [];
+  const placed = new Set<string>();
+  for (let progress = true; progress; ) {
+    progress = false;
+    for (const app of apps) {
+      if (placed.has(app.name)) continue;
+      const deps = depsOf.get(app.name) ?? [];
+      if (!deps.every((d) => !names.has(d) || placed.has(d))) continue;
+      placed.add(app.name);
+      sorted.push(app);
+      progress = true;
+    }
+  }
+  // Leave any cycle in place so `copy.apps.publish` reports it cleanly.
+  for (const app of apps) if (!placed.has(app.name)) sorted.push(app);
+  return sorted;
 }
 
 /** Refuse a closure with a step that keeps data at a fixed path (./guard.ts).
