@@ -7,7 +7,7 @@
 // (`canvas.link`, opened through the host). Closed, its title and a line of
 // the answers. Nothing else is drawn: no counts, badges or help, the
 // filled-in values say it all.
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ListChecks, Loader2, Plus, X } from "lucide-react";
 import { parsePrd, prdAnswers, prdStanding, useHost, type PrdPicks, type PrdStanding } from "@strut/kit";
 import { cn } from "@/lib/utils";
@@ -55,10 +55,130 @@ function KeepDrop({ keep, onKeep }: { keep: boolean; onKeep: (keep: boolean) => 
   );
 }
 
-function Requirement({ text, keep, onKeep }: { text: string; keep: boolean; onKeep: (keep: boolean) => void }) {
+/** Click-to-edit text: renders inline text (button when editable), switches to an auto-sized textarea on click. */
+function InlineText({
+  value,
+  onChange,
+  disabled,
+  label,
+  className,
+  testId,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  disabled?: boolean;
+  label: string;
+  className?: string;
+  testId?: string;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const beforeRef = useRef(value);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = areaRef.current;
+    if (!editing || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [editing, draft]);
+
+  const start = () => {
+    if (disabled) return;
+    beforeRef.current = value;
+    setDraft(value);
+    setEditing(true);
+    requestAnimationFrame(() => {
+      const el = areaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+
+  const commit = () => {
+    const next = draft.trim() || beforeRef.current;
+    onChange(next);
+    setEditing(false);
+  };
+
+  const cancel = () => {
+    onChange(beforeRef.current);
+    setEditing(false);
+  };
+
+  if (editing) {
+    return (
+      <textarea
+        ref={areaRef}
+        rows={1}
+        aria-label={label}
+        data-testid={testId}
+        value={draft}
+        onChange={(e) => {
+          const next = e.target.value;
+          setDraft(next);
+          if (next.trim()) onChange(next);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancel();
+          }
+        }}
+        className="block min-w-0 flex-1 resize-none overflow-hidden rounded-md border border-primary bg-card px-1.5 py-0.5 text-sm text-foreground outline-none ring-2 ring-ring"
+      />
+    );
+  }
+
+  if (disabled) {
+    return (
+      <span className={cn("min-w-0 flex-1 whitespace-pre-wrap text-sm", className)} data-testid={testId}>
+        {value}
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={start}
+      title="Click to edit"
+      data-testid={testId}
+      className={cn("min-w-0 flex-1 cursor-text text-left whitespace-pre-wrap text-sm", className)}
+    >
+      {value}
+    </button>
+  );
+}
+
+function Requirement({
+  text,
+  keep,
+  disabled,
+  onKeep,
+  onEdit,
+}: {
+  text: string;
+  keep: boolean;
+  disabled?: boolean;
+  onKeep: (keep: boolean) => void;
+  onEdit: (text: string) => void;
+}) {
   return (
     <div className="flex items-start gap-2 rounded-md px-1.5 py-1 hover:bg-muted" data-testid="prd-requirement" data-state={keep ? "keep" : "drop"}>
-      <span className={cn("min-w-0 flex-1 text-sm", !keep && "text-muted-foreground line-through")}>{text}</span>
+      <InlineText
+        value={text}
+        onChange={onEdit}
+        disabled={disabled}
+        label="Edit requirement"
+        testId="prd-requirement-text"
+        className={cn(!keep && "text-muted-foreground line-through")}
+      />
       <KeepDrop keep={keep} onKeep={onKeep} />
     </div>
   );
@@ -95,6 +215,7 @@ export function PrdCard({ prd: value, version = 1, onGo, defaultOpen = true, cla
     setAdding("");
   };
   const done = sent.state === "sent";
+  const locked = done || sent.state === "busy";
   const link = prd.canvas?.link;
   const go = async () => {
     if (!onGo) return;
@@ -128,12 +249,26 @@ export function PrdCard({ prd: value, version = 1, onGo, defaultOpen = true, cla
       {open && (
         <>
           <div className="flex flex-col gap-4 border-t px-3 py-3">
-            <p className="text-sm">{prd.why}</p>
+            <InlineText
+              value={shown.why}
+              onChange={(why) => set((p) => ({ ...p, why }))}
+              disabled={locked}
+              label="Edit brief"
+              testId="prd-why"
+              className="-mx-1.5 rounded-md px-1.5 py-1 transition-colors hover:bg-muted"
+            />
 
             <div>
               <Heading>What it must do</Heading>
               {shown.requirements.map((r) => (
-                <Requirement key={r.id} text={r.text} keep={r.keep} onKeep={(keep) => set((p) => ({ ...p, keep: { ...p.keep, [r.id]: keep } }))} />
+                <Requirement
+                  key={r.id}
+                  text={r.text}
+                  keep={r.keep}
+                  disabled={locked}
+                  onKeep={(keep) => set((p) => ({ ...p, keep: { ...p.keep, [r.id]: keep } }))}
+                  onEdit={(text) => set((p) => ({ ...p, edited: { ...p.edited, [r.id]: text } }))}
+                />
               ))}
               {(picks.added ?? []).map((a, i) =>
                 a.text.trim() ? (
@@ -141,7 +276,9 @@ export function PrdCard({ prd: value, version = 1, onGo, defaultOpen = true, cla
                     key={`added-${i}`}
                     text={a.text}
                     keep={a.keep}
+                    disabled={locked}
                     onKeep={(keep) => set((p) => ({ ...p, added: (p.added ?? []).map((x, j) => (j === i ? { ...x, keep } : x)) }))}
+                    onEdit={(text) => set((p) => ({ ...p, added: (p.added ?? []).map((x, j) => (j === i ? { ...x, text } : x)) }))}
                   />
                 ) : null,
               )}
