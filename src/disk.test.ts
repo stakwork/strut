@@ -170,3 +170,11 @@ test("scheduled check sweeps only in sweep+alert and records sweptBytes on the a
   assert.equal((await disk.audit())[0]?.trigger, "schedule");
   await rm(dataDir, { recursive: true });
 });
+
+test("a job skipped by both job categories is listed once", async () => {
+  const { disk, put, dataDir } = await setup(100, { jobInfo: async () => ({ busy: true, repos: {} }) });
+  await put("jobs/j1", 40);
+  const r = await disk.sweep({ dryRun: true, trigger: "manual" });
+  assert.equal(r.skipped.filter((k) => k.path === "jobs/j1").length, 1);
+  await rm(dataDir, { recursive: true });
+});

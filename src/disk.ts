@@ -222,7 +222,7 @@ export function createDisk(deps: DiskDeps) {
     const cands: Cand[] = [];
     const skipped: Array<{ path: string; reason: string }> = [];
     const t = now();
-    const skip = (path: string, reason: string) => skipped.push({ path, reason });
+    const skip = (path: string, reason: string) => { if (!skipped.some((k) => k.path === path && k.reason === reason)) skipped.push({ path, reason }); };
     const ageOk = (c: Category, at: number): boolean => t - at > Math.max(MIN_IDLE_MS, s.categories[c].olderThanDays * DAY);
     const never = (c: Category, name: string) => s.categories[c].neverDelete.includes(name);
     const rm1 = (p: string) => () => rm(p, { recursive: true, force: true });
