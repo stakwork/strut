@@ -86,7 +86,19 @@ index. A change in this area updates this file, not AGENTS.md.
   `actor`, `principal`, `parent_run_id`, `app` + `app_version`), what its
   model calls spent (`cost_usd`, `model_calls`, `input_tokens`,
   `output_tokens`, from `RunSummary.totals`, else summed from the log) and,
-  when it failed, `failed_step` (the run overview's rule). Then the
+  when it failed, `failed_step` (the run overview's rule). WHO: a run a
+  person launched themself (`personOf`: no `parentRunId`, `startedBy`,
+  `wake`, `onWrite`, `automation`, `verify` or `trial`, and a person's
+  origin — none, `app`, `host`, or `peer` on a person's credential) gets
+  `Person -LAUNCHED->` from the `Person` with that `actor`, and a Jamie
+  turn `Person -SENT->` its session (Neo4j); a job gets `Person -STARTED->`
+  from its record's `createdBy`, wherever it started. The Person is made
+  the first time (`personNode`, one at a time per actor), named by
+  `people.db`'s name, else the actor; a name still the bare actor takes
+  the person's name once one is known, and one the graph gave them since
+  is kept. A graph whose `Person` is not strut's (jarvis's, keyed by its
+  name, with no `actor`) gets none. `people.db` stays the record of who
+  someone is (docs/security.md "People"). Then the
   workflow's RUN COUNTS are
   recounted onto its `StrutWorkflow` (`refreshWorkflowUsage`, one at a time
   per workflow): `usage_count`, `usage_count_30d`, `success_count`,

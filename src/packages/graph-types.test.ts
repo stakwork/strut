@@ -335,20 +335,31 @@ for (const tb of testBackends()) {
       assert.deepEqual([hint["key_spec"], hint["index"], hint["title_key"]], ["ref_id", ["question", "answer"], undefined]);
       assert.equal((await file("Person"))["title_key"], undefined);
 
-      // A graph strut alone holds: they install, parents first, and each writes.
+      // The same without Person, built before the buyer's graph is made.
+      const others = named.filter((t) => t !== "Person");
+      const builtOthers = await build(src, source, { types: others });
+      const otherFiles = builtOthers.files.filter((f) => f.startsWith("graph/"));
+
+      // A graph strut alone holds keeps its own Person, keyed by its ref_id:
+      // jarvis's, keyed by its name, is refused, and nothing installs.
       const buyerGraph = await freshGraph();
       assert.equal(await buyerGraph.schemas.resolveType("ComputedFigure"), null);
       const buyer = await strutOn(buyerGraph, "buyer");
-      const r = await install(buyer, `file:${built.dir}`);
+      const refused = await install(buyer, `file:${built.dir}`);
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.match(refused.body.error!, /graph\/Person\.yaml: key_spec: Person is keyed by \[\] in the graph, and this package declares \[name\]/);
+      assert.equal(await buyerGraph.schemas.resolveType("ComputedFigure"), null);
+
+      // Without Person: they install, parents first, and each writes.
+      const r = await install(buyer, `file:${builtOthers.dir}`);
       assert.equal(r.status, 201, JSON.stringify(r.body));
       const installed = r.body.packages[0]!.items.filter((i) => i.kind === "type");
-      assert.deepEqual(installed.map((i) => i.name).sort(), files.map((f) => f.slice("graph/".length, -".yaml".length)).sort());
+      assert.deepEqual(installed.map((i) => i.name).sort(), otherFiles.map((f) => f.slice("graph/".length, -".yaml".length)).sort());
       assert.ok(installed.every((i) => i.status === "installed"), JSON.stringify(installed));
       assert.deepEqual((await buyerGraph.schemas.schema("ComputedFigure"))?.index, ["label", "discrepancy_flag"]);
       assert.equal((await buyerGraph.schemas.schema("Hint"))?.title_key, "name");
-      assert.equal((await buyerGraph.schemas.schema("Person"))?.title_key, "title");
       const sample: Record<string, unknown> = { boolean: false, int: 1, float: 1.5, datetime: "2026-11-09T00:00:00Z", list: ["x"] };
-      for (const type of named) {
+      for (const type of others) {
         const s = (await buyerGraph.schemas.schema(type))!;
         const data: Record<string, unknown> = { name: `A ${type}` };
         for (const [k, v] of Object.entries(s.attributes)) if (!v.startsWith("?")) data[k] = sample[v] ?? `${k} of ${type}`;
