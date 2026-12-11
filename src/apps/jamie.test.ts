@@ -529,7 +529,17 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(place({ id: "x", kind: "table", title: "Book", url: "/jobs/j1/files/book.xlsx" }).show, "link", "an .xlsx is no CSV");
     assert.equal(inlineKind("rows.json", "table"), "table");
     assert.equal(inlineKind("src/App.tsx"), "text", "source reads as text");
-    // A document's HTML rendition draws inline.
+    assert.equal(inlineKind("index.html", "html"), null, "standalone HTML opens in the host's sandboxed frame");
+    assert.deepEqual(
+      place({ id: "index.html", kind: "html", title: "How Strut Packages Work", label: "Explainer", url: "/jobs/j1/files/index.html?t=x" }),
+      { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Findex.html&title=How+Strut+Packages+Work", external: false, what: "Explainer" },
+      "standalone HTML opens beside the chat directly",
+    );
+    assert.deepEqual(
+      place({ id: "page", kind: "html", title: "Report", url: "/jobs/j1/files/report.html" }),
+      { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Freport.html&title=Report", external: false, what: "page" },
+    );
+    // A document's HTML rendition still draws inline.
     assert.deepEqual(place({ id: "d", kind: "docx", title: "Contract", url: "/jobs/j1/files/c.docx", render: "/jobs/j1/files/c.html" }), { show: "file", kind: "html", path: "c.html", run: { workflow: "job", runId: "r-job" }, job: "j1" });
     // Words of a plain-text kind are text, not markdown: a diff's lines are no list.
     assert.deepEqual(place({ id: "df", kind: "diff", title: "Patch", content: "- a\n+ b" }), { show: "content", kind: "text", text: "- a\n+ b" });

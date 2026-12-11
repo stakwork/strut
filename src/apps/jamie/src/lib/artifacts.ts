@@ -1,8 +1,8 @@
 // Where a deliverable shows (plans/jamie-app.md §4): what `strut/views`
-// draws — markdown, text, an HTML page from its safe elements, an image, a
+// draws — markdown, text, a document's HTML rendition, an image, a
 // table, a recording's frames, a Google Sheet, a Requirements card — inline in the thread, read
-// through `run/files` (or `sheets/get-values`); the rest — a PDF, a video, a
-// page whose scripts should run, an app, another workspace's file — handed
+// through `run/files` (or `sheets/get-values`); the rest — a standalone HTML
+// page, a PDF, a video, an app, another workspace's file — handed
 // to the HOST as a strut deep link (`?artifact=<served path>`, `?app=<key>`),
 // which opens it beside the app (the host's panel) or in its own page. Pure;
 // tested by src/apps/jamie.test.ts.
@@ -58,8 +58,10 @@ export function servedFile(url: string): { job: string; rel: string } | { runId:
 
 /** What a file reads as inline, or null for one the host shows: the kind
  *  the entry declares where it says more than the extension (a recording,
- *  a table), else the extension's. A table is drawn from CSV, TSV or JSON
- *  only: a spreadsheet file (`.xlsx`) goes to the host. */
+ *  a table), else the extension's. A standalone HTML page goes to the host
+ *  so its CSS, SVG and scripts render in a real sandboxed frame; only a
+ *  document's `render` HTML rendition draws inline. A table is drawn from
+ *  CSV, TSV or JSON only: a spreadsheet file (`.xlsx`) goes to the host. */
 export function inlineKind(path: string, kind?: string): InlineKind | null {
   if (kind === "captcha" || kind === "prd") return null;
   if (/\.(csv|tsv)$/i.test(path)) return "table";
@@ -68,7 +70,6 @@ export function inlineKind(path: string, kind?: string): InlineKind | null {
   const k = artifactKind(path);
   switch (k) {
     case "markdown":
-    case "html":
     case "text":
     case "image":
     case "walkthrough":
