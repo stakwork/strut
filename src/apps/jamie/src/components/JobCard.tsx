@@ -12,6 +12,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, Loader2, LoaderCircle, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
+import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
@@ -28,6 +29,7 @@ import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
 import { ConceptStrip } from "./ConceptStrip";
+import { ErrorCard } from "./ErrorCard";
 import { SecretBox } from "./SecretBox";
 import type { RunConcept } from "../lib/types";
 import { useReadOnly, useViewer } from "../viewer";
@@ -103,6 +105,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
     return pr && !threadCards.has(prKey(pr));
   });
   const error = run.data?.error?.message;
+  const friendly = error ? friendlyError(error) : null;
   // A secret the build asks for (`ask.secret`): a box under the question,
   // for the person who started the job, until the job takes another turn —
   // never for a build that ran on another strut, whose secret is there.
@@ -180,7 +183,15 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
         </div>
       )}
       {!open && secretBox && <div className="px-3 pb-2">{secretBox}</div>}
-      {!open && error && status === "error" && <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+      {!open && error && status === "error" && (
+        friendly ? (
+          <div className="border-t px-3 py-2">
+            <ErrorCard error={friendly} compact />
+          </div>
+        ) : (
+          <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>
+        )
+      )}
       {!open && [...prs, ...captchas].map((a) => (
         <div key={a.id} className="border-t px-3 py-2">
           <ArtifactCard artifact={a} runs={runs} job={job} {...(conversation ? { conversation } : {})} />
@@ -195,7 +206,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
             </div>
           )}
           {secretBox}
-          {error && <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+          {error && (friendly ? <ErrorCard error={friendly} compact /> : <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>)}
           <Deliverables
             items={artifacts.map((artifact) => ({ artifact, job }))}
             runs={runs}
