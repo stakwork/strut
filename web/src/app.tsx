@@ -276,7 +276,7 @@ function Shell() {
   const [showSecrets, setShowSecrets] = useState(initialUrl.get("secrets") === "1");
   const [showSettings, setShowSettings] = useState(false);
   const [showDisk, setShowDisk] = useState(false);
-  // GET /disk answers an admin only: whoever it answers gets the Disk button.
+  // GET /disk answers an admin only: whoever it answers gets the Disk button and banner.
   const [diskAdmin, setDiskAdmin] = useState(false);
   useEffect(() => { void api.diskState().then((s) => setDiskAdmin(!!s)).catch(() => {}); }, []);
   // `?install=<name>` — the store front's link into this strut (store-links.ts):
@@ -1874,7 +1874,7 @@ function Shell() {
       </div>
 
       {/* Topbar */}
-      <DiskBanner onOpen={() => setShowDisk(true)} refreshKey={showDisk ? 0 : 1} />
+      {diskAdmin && <DiskBanner onOpen={() => setShowDisk(true)} refreshKey={showDisk ? 0 : 1} />}
       <div class="shell-topbar">
         <span class="topbar-title">
           {wf ?? (selectedJob ? (job?.title ?? selectedJob) : appOpen ? (appEntry?.title ?? selectedApp) : "Select a workflow")}
@@ -2093,7 +2093,7 @@ function Shell() {
             >Edit with the builder</button>
           )}
           <button class="btn" onClick={() => setShowSecrets(true)}>Secrets</button>
-          {diskAdmin && <button class="btn" onClick={() => setShowDisk(true)} title="Disk usage, alerts and cleanup">Disk</button>}
+          {diskAdmin && <button class="btn" onClick={() => setShowDisk(true)} title="Free space and what takes it">Disk</button>}
           <button
             class={`btn${publishOpen ? " is-active" : ""}`}
             title="Publish your apps and workflows for others, or install packages others built"

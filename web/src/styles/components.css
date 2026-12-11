@@ -6844,7 +6844,7 @@ details[open] > summary > .pick-list-chev { transform: rotate(90deg); }
 .picked-more { padding: 3px 10px; border: 1px dashed var(--border-strong); border-radius: 999px; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 .picked-more:hover { border-color: var(--accent); }
 
-/* ─── disk guard ──────────────────────────────────────────────── */
+/* ─── disk ────────────────────────────────────────────────────── */
 .disk-banner {
   position: fixed;
   left: 0;
@@ -6853,19 +6853,17 @@ details[open] > summary > .pick-list-chev { transform: rotate(90deg); }
   z-index: 60;
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-3);
   background: var(--danger);
   color: #fff;
   font-size: 12px;
 }
-.disk-banner ol { margin: var(--sp-1) 0 0 var(--sp-4); padding: 0; }
-.disk-dialog { width: min(820px, 94vw); max-height: 88vh; overflow: auto; }
+.disk-dialog { width: min(520px, 94vw); max-height: 88vh; overflow: auto; }
 .disk-row { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin: var(--sp-1) 0; font-size: 12px; }
+.disk-row input[type="number"] { width: 70px; }
 .disk-table { width: 100%; font-size: 12px; border-collapse: collapse; }
-.disk-table th, .disk-table td { text-align: left; padding: 2px var(--sp-1); }
-.disk-table input[type="number"] { width: 70px; }
-.disk-table input[type="text"] { width: 100%; }
-.disk-list { font-size: 11px; color: var(--text-dim); margin: var(--sp-1) 0; padding-left: var(--sp-4); max-height: 160px; overflow: auto; }
+.disk-table td { padding: 2px var(--sp-1); }
+.disk-table td:last-child { text-align: right; }
 .disk-error { color: var(--danger); }

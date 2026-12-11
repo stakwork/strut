@@ -86,6 +86,8 @@ export default defineConfig({
       "/tasks": "http://localhost:3000",
       // People's names (plans/people-and-hosts.md §1).
       "/people": "http://localhost:3000",
+      // The admin's disk page (src/disk.ts).
+      "/disk": "http://localhost:3000",
       // The index role's open reads: the store front (`?store=1`).
       "/index": index ? { target: index, changeOrigin: true } : "http://localhost:3000",
       // Model downloads are SSE; /audio/stream is a WebSocket.

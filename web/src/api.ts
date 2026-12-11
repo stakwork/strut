@@ -3823,56 +3823,29 @@ async function withdrawCall(path: string, body: unknown): Promise<WithdrawResult
   return { ok: false, status: res.status, error: String(out["error"] ?? `${res.status} ${res.statusText}`), ...(out["code"] ? { code: String(out["code"]) } : {}), ...(out["walletCode"] ? { walletCode: String(out["walletCode"]) } : {}) };
 }
 
-// ── Disk guard (src/disk.ts) ───────────────────────────────────────────────
+// ── Disk (src/disk.ts) ─────────────────────────────────────────────────────
 // An admin's door: any other caller gets 403 (`diskState` answers null).
 
-export type DiskCategory = "job-checkouts" | "run-logs" | "artifacts" | "sessions" | "job-dirs" | "git-cache";
-export interface DiskCategorySettings { enabled: boolean; olderThanDays: number; keepLastN: number; neverDelete: string[] }
-export interface DiskSettings {
-  enabled: boolean;
-  mode: "alert" | "sweep+alert";
-  minFreePct: number;
-  minFreeGB: number | null;
-  checkEveryMin: number;
-  categories: Record<DiskCategory, DiskCategorySettings>;
-}
+export type DiskArea = "jobs" | "workflows" | "artifacts" | "steps" | "repos" | "sessions" | "chats";
+export interface DiskSettings { minFreePct: number; minFreeGB: number | null }
 export interface DiskUsage { totalBytes: number; freeBytes: number; freePct: number; freeGB: number }
-export interface DiskAlert { kind: "disk-low"; freePct: number; freeGB: number; sweptBytes: number; since: string }
 export interface DiskState {
   usage: DiskUsage;
   settings: DiskSettings;
-  alert: DiskAlert | null;
-  categories: { measuredAt: string | null; bytes: Partial<Record<DiskCategory, number>> };
-}
-export interface DiskSweep {
-  id: string;
-  at: string;
-  trigger: "schedule" | "manual";
-  dryRun: boolean;
-  freeBefore: DiskUsage;
-  freeAfter: DiskUsage;
-  items: Array<{ category: DiskCategory; path: string; bytes: number; reason: string }>;
-  skipped: Array<{ path: string; reason: string }>;
+  low: boolean;
+  sizes: { measuredAt: string | null; bytes: Partial<Record<DiskArea, number>> };
 }
 
-async function diskJSON<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await apiFetch(path, init);
-  const body = (await res.json().catch(() => ({}))) as { error?: string };
-  if (!res.ok) throw Object.assign(new Error(body.error ?? `${res.status} ${res.statusText}`), { status: res.status });
-  return body as T;
-}
-const diskPost = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-
-/** `GET /disk`; null when the caller is not an admin (403) or the server has no guard. */
+/** `GET /disk`; null when the caller is not an admin (403) or the answer is not the disk's. */
 export async function diskState(): Promise<DiskState | null> {
-  try {
-    return await diskJSON<DiskState>("/disk");
-  } catch (e) {
-    if ((e as { status?: number }).status) return null;
-    throw e;
-  }
+  const res = await apiFetch("/disk");
+  if (!res.ok) return null;
+  const body = (await res.json().catch(() => null)) as DiskState | null;
+  return body?.usage ? body : null;
 }
-export const putDiskSettings = (patch: unknown) => diskJSON<DiskSettings>("/disk/settings", diskPost("PUT", patch));
-/** `POST /disk/sweep`: a dry run by default; a real one answers 409 `sweep_off:` in alert mode. */
-export const diskSweep = (dryRun: boolean) => diskJSON<DiskSweep>("/disk/sweep", diskPost("POST", { dryRun }));
-export const diskAudit = (limit = 50) => diskJSON<{ audit: DiskSweep[] }>(`/disk/audit?limit=${limit}`).then((r) => r.audit);
+export async function putDiskSettings(patch: Partial<DiskSettings>): Promise<DiskSettings> {
+  const res = await apiFetch("/disk/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+  const body = (await res.json().catch(() => ({}))) as DiskSettings & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+  return body;
+}

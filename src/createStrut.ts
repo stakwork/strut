@@ -250,8 +250,8 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
-import { createDisk, jobDiskDeps } from "./disk.js";
-import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobHolder, jobsByUse, removeJobRepo, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
+import { createDisk } from "./disk.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -11497,39 +11497,13 @@ export async function createStrut<TServices = unknown>(
   // to the owner, and whoever schedules it just made it spend (§2).
   automationsRoutes(app, automations, { adopt: async (name, c) => adoptWorkflow(name, await resolveActor(c)) });
 
-  // The disk guard (src/disk.ts): usage, settings, sweep and audit — an
-  // admin's door — and the check every `checkEveryMin` from boot.
-  const disk = createDisk({
-    dataDir,
-    ...jobDiskDeps(dataDir, {
-      readRecord: readJobRecord,
-      held: jobHolder,
-      runsOf: async (name) => (await jobIndex.get(name, { threads: false }))?.runs ?? [],
-      deliverables: async () => {
-        const set = new Set<string>();
-        for (const j of (await jobIndex.list({ artifacts: true, limit: 100_000 })).jobs ?? []) for (const a of j.artifacts ?? []) set.add(a.runId);
-        return set;
-      },
-      records: () => jobsByUse(dataDir),
-      removeCheckout: (dir, cache) => removeJobRepo(shellCapability(), dir, cache),
-    }),
-  });
+  // The disk guard (src/disk.ts): free space, the threshold an admin set,
+  // and the sizes by folder — an admin's door. It deletes nothing.
+  const disk = createDisk({ dataDir });
   const diskAdmin = async (c: Context): Promise<Response | null> =>
-    carriesApiKey(c) && (await scopeOf(c)) === "full" ? null : c.json({ error: "forbidden: the disk guard is an admin's" }, 403);
+    carriesApiKey(c) && (await scopeOf(c)) === "full" ? null : c.json({ error: "forbidden: the disk page is an admin's" }, 403);
   app.get("/disk", async (c) => (await diskAdmin(c)) ?? c.json(await disk.state()));
   app.put("/disk/settings", async (c) => (await diskAdmin(c)) ?? c.json(await disk.setSettings(await c.req.json().catch(() => null))));
-  app.post("/disk/sweep", async (c) => {
-    const refused = await diskAdmin(c);
-    if (refused) return refused;
-    const b = (await c.req.json().catch(() => null)) as { dryRun?: boolean } | null;
-    try {
-      return c.json(await disk.sweep({ dryRun: b?.dryRun !== false, trigger: "manual" }));
-    } catch (err) {
-      return c.json({ error: (err as Error).message }, 409);
-    }
-  });
-  app.get("/disk/audit", async (c) => (await diskAdmin(c)) ?? c.json({ audit: await disk.audit(Number(c.req.query("limit")) || 50) }));
-  if (bootEnv()["STRUT_DISK_GUARD"] !== "0") disk.start();
 
   // Delete a workflow: every version, its metadata (category, owner, cap,
   // schedules) and its run records. Refused while one of its runs is in
@@ -13734,7 +13708,6 @@ export async function createStrut<TServices = unknown>(
     await served?.close();
     if (bootTimer) clearTimeout(bootTimer);
     bootTimer = undefined;
-    await disk.stop();
     if (ledgerSweepTimer) clearInterval(ledgerSweepTimer);
     ledgerSweepTimer = undefined;
     if (nodeFilesSweepTimer) clearInterval(nodeFilesSweepTimer);

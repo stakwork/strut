@@ -1053,6 +1053,33 @@ While draining:
   paused), the verify pass and the graph projection after a run (best
   effort).
 
+### 8.1.1 Disk — free space and what takes it (`src/disk.ts`)
+
+An admin's page: the deployment's key at full scope; anyone else is 403.
+Nothing here deletes anything: what leaves the disk is retention's and the
+job sweep's.
+
+| Method | Path             | Description |
+| ------ | ---------------- | ----------- |
+| GET    | `/disk`          | `DiskState` (below). A stale size measure (over an hour) starts a new one in the background |
+| PUT    | `/disk/settings` | `Partial<DiskSettings>` → `DiskSettings`. A value out of range is ignored, the rest saved |
+
+```ts
+interface DiskSettings {
+  minFreePct: number;        // 0–100, default 20
+  minFreeGB: number | null;  // default null: no GB threshold
+}
+interface DiskState {
+  usage: { totalBytes: number; freeBytes: number; freePct: number; freeGB: number }; // the filesystem dataDir is on, now
+  settings: DiskSettings;
+  low: boolean;              // freePct < minFreePct, or freeBytes < minFreeGB
+  sizes: {
+    measuredAt: string | null;  // ISO; null until the first measure ends
+    bytes: Partial<Record<"jobs" | "workflows" | "artifacts" | "steps" | "repos" | "sessions" | "chats", number>>; // each folder of dataDir
+  };
+}
+```
+
 ### 8.2 Secrets — the deployment's and each person's (`src/secret-store.ts`, `src/actor-secrets.ts`)
 
 A step reads both through `ctx.services.secrets.get(NAME)`: the run's
