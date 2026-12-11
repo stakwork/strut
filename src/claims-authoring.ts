@@ -1215,8 +1215,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 }
 
 /**
- * Behind `node/add-claim`, `node/set-claims`, `node/verify`, `node/judge`,
- * `node/vouch` and `node/verdicts`: claims on package-owned graph
+ * Behind `node/add-claim`, `node/set-claims`, `node/verify` and
+ * `node/judge`: claims on package-owned graph
  * nodes (`<Type>/<name>`). Who asks is read off the step's context, never
  * the input: an installed package's workflow or app is held to the graph
  * types its package declares (`graph/*.yaml`); an agent's call, or an
@@ -1225,17 +1225,16 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
  * Whatever the stamp, only a sealed caller writes a check that reaches a
  * sealed grader: a step's checks may be what its launcher passed in.
  *
- * ONE RULE, MANY INSTANCES (`setClaims`, `judge`, `vouch`, `verdicts`): a
+ * ONE RULE, MANY INSTANCES (`setClaims`, `judge`): a
  * keeper says what must hold of a node that names a kind of thing it makes,
  * and has each one it makes judged against it. The instance is a node of
  * the keeper's too (`source`, held to the same fence), and each verdict's
  * source (src/verify.ts `judgeNode`). A check said for a person runs as
- * that person, read off the call that said it: no input names whom to bill,
- * or who vouches.
+ * that person, read off the call that said it: no input names whom to bill.
  */
 export function nodeClaimsCapability(deps: {
   claims: ClaimsAuthoring;
-  verifier: Pick<Verifier, "verifyNode" | "judgeNode" | "vouchNode" | "verdictsOn" | "reader">;
+  verifier: Pick<Verifier, "verifyNode" | "judgeNode" | "reader">;
   workspace: Pick<WorkspaceStore, "getWorkflowMetadata" | "getApp">;
   /** The graph types an installed release declares (`graphTypesResolver`). */
   graphTypesOf?: (upstream: Upstream) => Promise<string[]>;
@@ -1325,26 +1324,6 @@ export function nodeClaimsCapability(deps: {
         ...(input.claims ? { claims: input.claims } : {}),
         ...(input.version ? { version: input.version } : {}),
       });
-    },
-    async vouch(input, ctx) {
-      const { speaker, keeper, isAi } = await speakerOf([input.node, input.source], ctx);
-      if (typeof input.supports !== "boolean") return { error: "supports is true or false" };
-      return deps.verifier.vouchNode({
-        node: input.node,
-        source: await found(input.source, "the source"),
-        speaker,
-        claim: input.claim,
-        ...(input.check ? { check: input.check } : {}),
-        supports: input.supports,
-        content: input.content,
-        // Who vouches is who called: a person, else whoever keeps the node.
-        by: isAi ? AI_STAMP : ctx.actor ?? ctx.principal ?? keeper ?? "person",
-        ...(input.version ? { version: input.version } : {}),
-      });
-    },
-    async verdicts(input, ctx) {
-      await speakerOf([input.source], ctx);
-      return deps.verifier.verdictsOn(await found(input.source, "the source"));
     },
     async addClaim(input, ctx) {
       if (input.sealed && !sealedCaller(ctx)) {

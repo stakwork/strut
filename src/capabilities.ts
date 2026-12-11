@@ -61,7 +61,6 @@ import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
 import type { CheckSpecInput, ClaimSpecInput, ClaimsResult } from "./claims-authoring.js";
-import type { SourceVerdict } from "./graph/claims.js";
 import type { NodeJudged, NodeVerifyResult } from "./verify.js";
 import type { StepContext } from "./core.js";
 
@@ -650,15 +649,10 @@ export interface NodeClaimsCapability {
   /** One instance (`source`, a node of the keeper's too) judged against the
    *  node's claims now: each verdict's source is the instance (`node/judge`). */
   judge(input: { node: string; source: string; input?: Record<string, unknown>; claims?: readonly string[]; version?: string }, ctx: StepContext): Promise<NodeJudged>;
-  /** Someone's word on one instance, always `asserted` (`node/vouch`): the
-   *  caller's, never a name the input gives. */
-  vouch(input: { node: string; source: string; claim: string; check?: string; supports: boolean; content: string; version?: string }, ctx: StepContext): Promise<ClaimsResult<{ evidence: string }>>;
-  /** The verdicts on one instance, by claim (`node/verdicts`). */
-  verdicts(input: { source: string }, ctx: StepContext): Promise<SourceVerdict[]>;
 }
 
-/** A claim as it stands after `setClaims`: its id (what `judge` narrows to
- *  and `vouch` answers) and its checks'. */
+/** A claim as it stands after `setClaims`: its id (what `judge` narrows to)
+ *  and its checks'. */
 export interface NodeSaidClaim {
   id: string;
   text: string;

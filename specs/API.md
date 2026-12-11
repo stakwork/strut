@@ -775,7 +775,7 @@ Two doors write and verify a node's claims:
   verifying run. Both `node/add-claim` and `node/verify` are fenced per package
   (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in
   the calling package's `graph/*.yaml`.
-- **One rule, many instances:** four more steps on the same capability and
+- **One rule, many instances:** two more steps on the same capability and
   fence, for a node that names a KIND of thing its package makes and the
   nodes of what it made. `node/set-claims { node, claims: [{ text, checks }] }`
   is the caller's whole word on the node: a claim it said before that the list
@@ -790,12 +790,9 @@ Two doors write and verify a node's claims:
   mode, evidence }`, `{ …, external: true }` for a check nothing runs, or
   `{ …, skipped, reason }` when it gave none. A check written through
   `node/set-claims` from a person's call runs as that person; no input names
-  whom to bill. `node/vouch { node, source, claim, check?, supports, content }`
-  records the caller's own word on the instance, always `asserted`, and
-  answers `{ evidence }`. `node/verdicts { source }` answers `{ verdicts:
-  [{ claim, text, status: "supported" | "refuted", assertedOnly, verdicts:
-  [{ evidence, check?, supports, content?, mode?, by?, observedAt? }] }] }`:
-  each check's newest verdict on the instance, a refutation winning.
+  whom to bill. One instance's verdicts are found from the instance, with a
+  query of the package's own (`Evidence —HAS_SOURCE→` it). Someone's own word
+  on an instance (a person's review) is not built: only a step judges.
 
 `GET /claims?kind=node&name=<Type>/<name>` reads them (`ClaimListing`; sealed
 claims require admin auth + `?includeSealed=true`, same on `GET /claims`,

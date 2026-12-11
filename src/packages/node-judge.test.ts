@@ -1,11 +1,11 @@
 /**
- * ONE RULE, MANY INSTANCES (`node/set-claims`, `node/judge`, `node/vouch`,
- * `node/verdicts`; src/claims-authoring.ts `nodeClaimsCapability`,
- * src/verify.ts `judgeNode` / `vouchNode`): a package says what must hold
- * of a node that names a kind of thing it makes, strut checks each one it
- * makes against it, and the package reads the verdicts. The evidence is
- * about the kind and its source is the answer, a node. On both graph
- * engines.
+ * ONE RULE, MANY INSTANCES (`node/set-claims`, `node/judge`;
+ * src/claims-authoring.ts `nodeClaimsCapability`, src/verify.ts
+ * `judgeNode`): a package says what must hold of a node that names a kind
+ * of thing it makes, and strut checks each one it makes against it. The
+ * evidence is about the kind and its source is the answer, a node, so the
+ * package finds one answer's verdicts from the answer, with a query of its
+ * own. On both graph engines.
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -37,6 +37,14 @@ const DESK: Record<string, string> = {
   "steps/long-enough.ts": step("acme/desk/long-enough", "z.object({ text: z.string(), min: z.number() })", `return { supports: cfg.text.length >= cfg.min, content: cfg.text.length + " characters, " + cfg.min + " asked" };`),
   "steps/who.ts": step("acme/desk/who", "z.object({ source: z.string() })", `return { supports: true, content: cfg.source + " ran for " + (ctx.principal ?? "nobody") };`),
   "steps/broken.ts": step("acme/desk/broken", "z.object({})", `return { verdict: "fine" };`),
+  // One answer's verdicts, read from the answer with the package's own query: oldest first.
+  "steps/verdicts.ts": step(
+    "acme/desk/verdicts",
+    "z.object({ name: z.string() })",
+    `const g = ctx.services.graph; const d = g.dialect;
+     const rows = await g.query("MATCH " + d.node("a", "DeskAnswer", { name: "$name" }) + "<-[hs:\`HAS_SOURCE\`]-" + d.node("e", "Evidence") + "<-[eb:\`EVIDENCED_BY\`]-" + d.node("c", "Claim") + " RETURN c.id AS claim, eb.strength AS strength, e.content AS content, e.evidence_mode AS mode, e.created_at AS at ORDER BY at", { name: cfg.name });
+     return rows.map((r) => ({ claim: r.claim, supports: r.strength > 0, content: r.content, mode: r.mode }));`,
+  ),
 };
 /** Another package, which tries the desk's nodes. */
 const NOSY: Record<string, string> = {
@@ -86,7 +94,6 @@ describe("node/judge where claims are not kept", () => {
     for (const [type, config] of [
       ["node/judge", { node: "DeskKind/essay", source: "DeskAnswer/a1" }],
       ["node/set-claims", { node: "DeskKind/essay", claims: [] }],
-      ["node/verdicts", { source: "DeskAnswer/a1" }],
     ] as const) {
       const r = await runSingleStep(type, strut.getRegistry(), strut.services, { config, literalConfig: true });
       assert.match(r.error?.message ?? "", /node_claims_unavailable/);
@@ -131,8 +138,12 @@ for (const tb of testBackends()) {
       return r.ok;
     };
     const refused = async (pkg: string, type: string, config: Record<string, unknown>, why: RegExp) => assert.match((await call(pkg, type, config)).error ?? "(answered)", why);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const verdicts = async (source: string): Promise<any[]> => (await ok("node/verdicts", { source })).verdicts;
+    /** One answer's verdicts, oldest first, as the package reads them itself. */
+    const verdicts = async (name: string): Promise<Array<{ claim: string; supports: boolean; content: string; mode: string }>> => {
+      const r = await runSingleStep("acme/desk/verdicts", strut.getRegistry(), strut.services, { config: { name }, literalConfig: true });
+      assert.equal(r.error, undefined, r.error?.message);
+      return r.output as Array<{ claim: string; supports: boolean; content: string; mode: string }>;
+    };
     const make = async (pkg: string, type: string, name: string) => {
       const r = await call(pkg, "graph/create-node", { node_type: type, node_data: { name } });
       assert.equal(r.ok?.status, "Success", JSON.stringify(r));
@@ -161,7 +172,7 @@ for (const tb of testBackends()) {
     });
 
     it("node/set-claims: what must hold of a node, exactly, spoken by its package", async () => {
-      assert.deepEqual(await verdicts(answer("a1")), []);
+      assert.deepEqual(await verdicts("a1"), []);
       const said = (await ok("node/set-claims", { node: KIND, claims: [LENGTH, READS] }, "ada")).claims;
       assert.deepEqual(said.map((c: { text: string; checks: Array<{ name: string; external: boolean; type?: string }> }) => [c.text, c.checks.map((k) => [k.name, k.external, k.type])]), [
         [LENGTH.text, [["acme/desk/long-enough", false, "acme/desk/long-enough"]]],
@@ -202,39 +213,21 @@ for (const tb of testBackends()) {
       );
       const short = await ok("node/judge", { node: KIND, source: answer("a2"), input: { text: "Too short." }, claims: [length.id] });
       assert.deepEqual(short.verdicts.map((v: Record<string, unknown>) => [v["supports"], v["content"]]), [[false, "10 characters, 20 asked"]]);
-      // Each answer has its own verdict: read from the answer, never from the claim's whole history.
-      assert.deepEqual((await verdicts(answer("a1"))).map((c) => [c.text, c.status, c.assertedOnly]), [[LENGTH.text, "supported", false]]);
-      const [refuted] = await verdicts(answer("a2"));
-      assert.deepEqual([refuted.claim, refuted.status, refuted.verdicts.map((v: { check: string; supports: boolean; content: string }) => [v.check, v.supports, v.content])], [length.id, "refuted", [[length.check, false, "10 characters, 20 asked"]]]);
-      assert.deepEqual(await verdicts(answer("a3")), []);
-      const rows = await strut.verifier!.reader.evidenceOfSource({ type: "DeskAnswer", ref: (await strut.verifier!.reader.subjectRefId({ kind: "node", name: "DeskAnswer/a2" }))! });
+      // Each answer has its own verdict, found from the answer: never from the claim's whole history.
+      assert.deepEqual(await verdicts("a1"), [{ claim: length.id, supports: true, content: "31 characters, 20 asked", mode: "observed" }]);
+      assert.deepEqual(await verdicts("a2"), [{ claim: length.id, supports: false, content: "10 characters, 20 asked", mode: "observed" }]);
+      assert.deepEqual(await verdicts("a3"), []);
+      // It is evidence about the kind, as strut's own reader has it, and its source is the answer's node.
+      const rows = (await strut.verifier!.reader.evidenceFor(length.id, { kind: "node", name: KIND })).filter((e) => e.content === "10 characters, 20 asked");
       assert.deepEqual(rows.map((e) => [e.about?.kind, e.about?.name, e.source?.node_type, e.check_id]), [["node", KIND, "DeskAnswer", length.check]]);
     });
 
     it("node/judge: an answer judged again is measured again, and the newest verdict decides", async () => {
       await ok("node/judge", { node: KIND, source: answer("a2"), input: { text: "Now it is long enough to say something." }, claims: [length.id] });
-      const [now] = await verdicts(answer("a2"));
-      assert.deepEqual([now.status, now.verdicts.length, now.verdicts[0].supports], ["supported", 1, true]);
+      assert.deepEqual((await verdicts("a2")).map((v) => v.supports), [false, true]);
       // The kind's own ledger still reads: its newest measurement, as any subject's.
       const ledger = await strut.verifier!.nodeLedger(KIND);
       assert.equal(ledger.find((c) => c.id === length.id)?.status, "supported");
-    });
-
-    it("node/vouch: the caller's own word on one answer, asserted, answering an external check", async () => {
-      const no = await ok("node/vouch", { node: KIND, source: answer("a1"), claim: reads.id, check: reads.check, supports: false, content: "The second paragraph repeats the first" }, "cy");
-      assert.match(no.evidence, /^[a-z0-9]+$/);
-      const mine = await verdicts(answer("a1"));
-      assert.deepEqual(mine.map((c) => [c.text, c.status, c.assertedOnly]), [
-        [LENGTH.text, "supported", false],
-        [READS.text, "refuted", true],
-      ]);
-      assert.deepEqual(mine[1].verdicts.map((v: Record<string, unknown>) => [v["check"], v["supports"], v["content"], v["mode"], v["by"]]), [[reads.check, false, "The second paragraph repeats the first", "asserted", "cy"]]);
-      // A later word is the newest, which decides; with nobody on the call, it is the package's.
-      await ok("node/vouch", { node: KIND, source: answer("a1"), claim: reads.id, check: reads.check, supports: true, content: "Fixed: it reads well now" });
-      const after = await verdicts(answer("a1"));
-      assert.deepEqual([after.map((c) => c.status), after[1].verdicts[0].by], [["supported", "supported"], "acme/desk"]);
-      await refused("desk", "node/vouch", { node: KIND, source: answer("a1"), claim: "nope", supports: true, content: "x" }, /claim "nope" is not an active claim/);
-      await refused("desk", "node/vouch", { node: KIND, source: answer("a1"), claim: reads.id, check: length.check, supports: true, content: "x" }, /is not an active check of that claim/);
     });
 
     it("a check runs as whoever it was said for, read off their call: no input names anyone", async () => {
@@ -256,16 +249,17 @@ for (const tb of testBackends()) {
     });
 
     it("said again: a sentence the list drops is retired, a changed check is edited in place, and verdicts given stay", async () => {
-      assert.equal((await verdicts(answer("a3"))).length, 3);
+      assert.equal((await verdicts("a3")).length, 3);
       const stricter = { ...LENGTH, checks: [{ type: "acme/desk/long-enough", config: { text: "{{ input.text }}", min: 200 } }] };
       const said = (await ok("node/set-claims", { node: KIND, claims: [stricter] }, "bob")).claims;
       assert.deepEqual(said.map((c: { id: string; text: string }) => [c.id, c.text]), [[length.id, LENGTH.text]]);
       assert.notEqual(said[0].checks[0].id, length.check);
-      // An answer accepted under the old check was accepted: its verdict stands.
-      assert.deepEqual((await verdicts(answer("a2"))).map((c) => c.status), ["supported"]);
+      // An answer accepted under the old check was accepted: its verdict is still there.
+      assert.deepEqual((await verdicts("a2")).map((v) => v.supports), [false, true]);
       // Judged now, it is held to the new one.
       const again = await ok("node/judge", { node: KIND, source: answer("a2"), input: { text: "Now it is long enough to say something." } });
       assert.deepEqual(again.verdicts.map((v: { supports: boolean; content: string }) => [v.supports, v.content]), [[false, "39 characters, 200 asked"]]);
+      assert.deepEqual((await verdicts("a2")).map((v) => v.content).at(-1), "39 characters, 200 asked");
       // The journey's claim on the node is not the list's.
       assert.deepEqual((await listed(KIND)).map((c) => c.speaker).sort(), ["acme/desk", "yaml"]);
       assert.equal((await ok("node/set-claims", { node: "DeskKind/letter", claims: [] })).claims.length, 0);
@@ -278,24 +272,23 @@ for (const tb of testBackends()) {
       const judged = await ok("node/judge", { node: "DeskKind/note", source: answer("n1") });
       assert.deepEqual(judged.verdicts.map((v: { skipped: string; supports?: boolean }) => [v.skipped, v.supports]), [["cannot-launch", undefined]]);
       assert.equal(judged.evidence, 0);
-      assert.deepEqual(await verdicts(answer("n1")), []);
+      assert.deepEqual(await verdicts("n1"), []);
     });
 
     it("is held to the types the calling package declares, node and source alike", async () => {
       await make("nosy", "NosyThing", "t1");
       await refused("nosy", "node/set-claims", { node: KIND, claims: [LENGTH] }, /node_claims_fenced: .*acme\/nosy, which declares only NosyThing/);
-      await refused("nosy", "node/verdicts", { source: answer("a1") }, /node_claims_fenced: .*may not author or verify claims on DeskAnswer/);
+      await refused("nosy", "node/judge", { node: KIND, source: answer("a1") }, /node_claims_fenced: .*may not author or verify claims on DeskKind/);
       await refused("nosy", "node/judge", { node: "NosyThing/t1", source: answer("a1") }, /node_claims_fenced: .*DeskAnswer/);
-      await refused("nosy", "node/vouch", { node: "NosyThing/t1", source: answer("a1"), claim: length.id, supports: true, content: "x" }, /node_claims_fenced: .*DeskAnswer/);
       // Its own are its to say; strut's own types have kinds of their own.
       assert.equal((await call("nosy", "node/set-claims", { node: "NosyThing/t1", claims: [{ text: "A thing is a thing", checks: [{ description: "Someone looks" }] }] })).ok.claims.length, 1);
       await refused("nosy", "node/set-claims", { node: "Concept/Job", claims: [LENGTH] }, /node_claims_fenced/);
       // A node that is not there.
       await refused("desk", "node/set-claims", { node: "DeskKind/no-such", claims: [LENGTH] }, /node "DeskKind\/no-such" is not in the graph/);
       await refused("desk", "node/judge", { node: KIND, source: answer("no-such") }, /node_claims_no_node: the source DeskAnswer\/no-such is not in the graph/);
-      // A claim is its speaker's: another's is not vouched for here.
+      // A claim is its speaker's: a journey's on the node is not judged by the package's ask.
       const journey = (await listed(KIND)).find((c) => c.speaker === "yaml")!.id;
-      await refused("desk", "node/vouch", { node: KIND, source: answer("a1"), claim: journey, supports: true, content: "x" }, /is not acme\/desk's/);
+      assert.deepEqual((await ok("node/judge", { node: KIND, source: answer("a1"), claims: [journey] })).verdicts, []);
       // These checks fire when asked, and are real steps with a config that fits.
       await refused("desk", "node/set-claims", { node: KIND, claims: [{ ...LENGTH, checks: [{ ...LENGTH.checks[0], policy: "always" }] }] }, /these checks run when the node's keeper asks/);
       await refused("desk", "node/set-claims", { node: KIND, claims: [{ text: "No step", checks: [{ type: "acme/desk/nope", config: {} }] }] }, /step type "acme\/desk\/nope" not found/);

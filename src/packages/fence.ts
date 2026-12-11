@@ -153,15 +153,6 @@ function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, chec
       check?.(source);
       return cap.judge({ node, source, ...(input ? { input } : {}), ...(claims ? { claims } : {}), ...(version ? { version } : {}) }, held);
     },
-    vouch({ node, source, claim, check: answers, supports, content, version }) {
-      check?.(node);
-      check?.(source);
-      return cap.vouch({ node, source, claim, ...(answers ? { check: answers } : {}), supports, content, ...(version ? { version } : {}) }, held);
-    },
-    verdicts({ source }) {
-      check?.(source);
-      return cap.verdicts({ source }, held);
-    },
   });
 }
 

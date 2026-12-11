@@ -74,7 +74,6 @@ import {
   newEpistemicId,
   newestFirst,
   nodeOfSubject,
-  verdictsOfSource,
   subjectName,
   type CheckNotEvaluated,
   type CheckResult,
@@ -86,7 +85,6 @@ import {
   type PublishCheckSubject,
   type RunCheckSubject,
   type SourceContext,
-  type SourceVerdict,
   type SubjectRef,
   type VersionRef,
 } from "./graph/claims.js";
@@ -599,7 +597,7 @@ export interface NodeVerdict {
   text: string;
   check: string;
   name: string;
-  /** An external check: nothing runs it; someone's word answers it (`vouchNode`). */
+  /** An external check: nothing runs it. It is listed, and waits on someone's word. */
   external?: true;
   supports?: boolean;
   content?: string;
@@ -619,22 +617,6 @@ export interface NodeJudged {
   /** Evidence written, and what the checks reported spending. */
   evidence: number;
   costUsd: number;
-}
-
-/** Someone's word on one instance: what `vouchNode` records. */
-export interface NodeVouchInput {
-  node: string;
-  source: NodeRef;
-  speaker: string;
-  /** The claim, by id; and the check it answers, when it answers one (an
-   *  external check's question). */
-  claim: string;
-  check?: string;
-  supports: boolean;
-  content: string;
-  /** Who vouches. */
-  by: string;
-  version?: string;
 }
 
 export interface AddEvidenceInput {
@@ -1953,16 +1935,15 @@ export function createVerifier(deps: VerifierDeps) {
    * this measures one thing the node's keeper made, and reads nothing of
    * the claim's history to do it (no policy, no count: the caller asked
    * for this instance, and judged again it is measured again, the newest
-   * verdict deciding, `verdictsOfSource`). Awaited: the caller decides on
-   * what comes back.
+   * verdict deciding). Awaited: the caller decides on what comes back.
    *
    * A check runs as whoever it was written for, when its keeper's claims
    * were said for a person (`Check.publisher` differs from the speaker:
    * `setNodeClaims`), and otherwise as nobody; never as the caller, who is
    * whoever made the instance (a worker's answer is not the worker's to pay
    * for). One that cannot run writes nothing and says why. An external
-   * check runs nothing: it is listed, for someone's word (`vouchNode`).
-   * A sealed claim is not judged here.
+   * check runs nothing and is listed: recording someone's word on an
+   * instance is not built. A sealed claim is not judged here.
    */
   function judgeNode(o: NodeJudgeInput): Promise<NodeJudged> {
     const judging = nodeJudge(o).finally(() => inflightApps.delete(judging));
@@ -2017,43 +1998,6 @@ export function createVerifier(deps: VerifierDeps) {
       }
     }
     return { node: o.node, source, version, verdicts, evidence: pass.result.evidence, costUsd: pass.result.costUsd };
-  }
-
-  /**
-   * Someone's word on one instance (`node/vouch`: a person's review of an
-   * answer): `asserted`, always, ABOUT the node and sourced to the
-   * instance. It answers `check` when it names one of the claim's, an
-   * external check's question; else no check produced it. Said again, it is
-   * the newest word, which decides.
-   */
-  async function vouchNode(o: NodeVouchInput): Promise<{ ok: true; evidence: string } | { error: string }> {
-    const content = o.content?.trim();
-    if (!content) return { error: "content is empty: say what was found" };
-    const claim = await reader.getClaim(o.claim);
-    if (!claim || claim.belief_valid_to !== undefined) return { error: `claim "${o.claim}" is not an active claim` };
-    if (claim.speaker_name !== o.speaker) return { error: `claim "${o.claim}" is not ${o.speaker}'s` };
-    if (!(await reader.subjectsOf(claim.id)).some((s) => s.subject.kind === "node" && s.subject.name === o.node)) return { error: `claim "${o.claim}" is not about ${o.node}` };
-    const check = o.check ? (await reader.checksFor(claim.id)).find((k) => k.id === o.check) : undefined;
-    if (o.check && !check) return { error: `check "${o.check}" is not an active check of that claim` };
-    await ensureSourceRule(o.source.type);
-    const id = newEpistemicId();
-    const version = o.version ?? "1";
-    const written = await writeEvidence({
-      id,
-      claim,
-      ...(check ? { check } : {}),
-      version: { kind: "node", name: o.node, content_hash: version },
-      sourceRef: o.source.ref,
-      node: { content: bound(content), evidence_mode: "asserted", evidence_status: "collected", observed_at: new Date().toISOString() },
-      strength: o.supports ? 1 : -1,
-      context: { path: `node:${o.node}`, version, by: o.by },
-    });
-    return written === "written" ? { ok: true, evidence: id } : { error: `${o.node} is not in the graph` };
-  }
-
-  /** The verdicts on one instance, by claim (`verdictsOfSource`). */
-  async function verdictsOn(source: Pick<NodeRef, "type" | "ref">): Promise<SourceVerdict[]> {
-    return verdictsOfSource(await reader.evidenceOfSource(source));
   }
 
   /** A node's ledger alone: its claims (its journeys) and their status. */
@@ -2267,7 +2211,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, judgeNode, vouchNode, verdictsOn, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, judgeNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

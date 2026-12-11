@@ -224,8 +224,8 @@ index. A change in this area updates this file, not AGENTS.md.
   its checks are held as the AI's (`ClaimActor.checksAsAi`: a closure that
   resolves, reaching no sealed grader) unless a sealed caller writes them,
   since a step's checks may be what its launcher passed in.
-  ONE RULE, MANY INSTANCES (2026-12-10; `node/set-claims`, `node/judge`,
-  `node/vouch`, `node/verdicts`, the same capability and the same fence):
+  ONE RULE, MANY INSTANCES (2026-12-10; `node/set-claims` and
+  `node/judge`, on the same capability and the same fence):
   a package keeps a node that names a KIND of thing it makes (a kind of
   task) and a node for each one made (an answer). A claim is about the
   first, each instance is judged against it, and a verdict is an Evidence
@@ -249,21 +249,21 @@ index. A change in this area updates this file, not AGENTS.md.
   awaited, and reads nothing of the claim's history to do it: no policy and
   no count, where `node/verify` measures the node itself at a version
   through the pass every subject gets. A check that gives no verdict writes
-  nothing and says why; an external check is listed, for `node/vouch`
-  (`verifier.vouchNode`: the caller's own word, always `asserted`, `by`
-  read off the call). `node/verdicts` reads one instance's verdicts FROM
-  the instance (`reader.evidenceOfSource`, folded by `verdictsOfSource`:
-  each check's newest, a refutation wins, a check retired since still
-  measured it then, a sealed claim's left out), so it costs what the
-  instance was judged, never what the claim has been judged in all.
+  nothing and says why; an external check runs nothing and is listed.
+  Nothing more reads the verdicts: `node/judge` answers them, and one
+  instance's are found FROM the instance with a query of the keeper's own
+  (`Evidence —HAS_SOURCE→` it, `Claim —EVIDENCED_BY→` the evidence), so a
+  read costs what the instance was judged, never what the claim has been
+  judged in all.
   Measured on Neo4j 5.19 with 200,000 verdicts on one claim (raw Cypher):
   a write and a read by source are as fast as on a new claim (about 1 ms
   and 0.5 ms), and only the whole claim's status grows, about 1 ms per
   1,000 verdicts, which is what `GET /claims?kind=node` and `node/verify`
-  read of a busy node. Not built: a cap or a time limit of a judge's own
-  (the deployment's verify budgets hold, a subject's day included), a rate
-  across instances (a keeper counts what it decided on its own nodes), and
-  a slot opened for an external check. Tests:
+  read of a busy node. Not built: someone's own word on an instance (a
+  person's review: nothing records it yet, so only a step judges), a cap
+  or a time limit of a judge's own (the deployment's verify budgets hold,
+  a subject's day included), and a rate across instances (a keeper counts
+  what it decided on its own nodes). Tests:
   src/packages/node-judge.test.ts, on both engines.
   The node keeps no version node:
   evidence is ABOUT the node and the version rides on its source, the
