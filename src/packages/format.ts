@@ -61,7 +61,8 @@
  *
  * Its `provides.human` says the package ANSWERS THE `human` STEP
  * (src/human-provider.ts): `ask`, `settled` and, when it has something to
- * close, `cancel`, each the package's own step by its name inside the
+ * close, `cancel`, and, when it takes the kinds of work an app declares,
+ * `declare`, each the package's own step by its name inside the
  * package. `readPackage` resolves them to full types (`human`) and refuses
  * a name the package does not ship; the install refuses a second package
  * that answers on the box.
@@ -376,7 +377,7 @@ const manifestSchema = z
         // The package answers the `human` step (src/human-provider.ts):
         // its own steps strut calls, each by its name inside the package.
         human: z
-          .object({ ask: z.string().min(1), settled: z.string().min(1), cancel: z.string().min(1).optional() })
+          .object({ ask: z.string().min(1), settled: z.string().min(1), cancel: z.string().min(1).optional(), declare: z.string().min(1).optional() })
           .strict()
           .optional(),
         // Its WORKER steps (`worker: true` on each, src/core.ts): the ones a
@@ -700,7 +701,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
       if (ownSteps.has(`${pkg}/${name}`)) named[field] = `${pkg}/${name}`;
       else problems.push(`${MANIFEST_FILE}: provides.human.${field}: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
     }
-    if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}) };
+    if (named.ask && named.settled) human = { ask: named.ask, settled: named.settled, ...(named.cancel ? { cancel: named.cancel } : {}), ...(named.declare ? { declare: named.declare } : {}) };
   }
   // Its worker steps: the package's own, by their full types.
   const workerSteps: string[] = [];

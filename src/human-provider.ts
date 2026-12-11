@@ -11,6 +11,7 @@
  *       ask: ask            # steps/ask.ts
  *       settled: settled    # steps/settled.ts
  *       cancel: cancel      # steps/cancel.ts, optional
+ *       declare: declare    # steps/declare.ts, optional
  *
  * - `ask` is handed the `human` step's ask (`HumanAsk`) each time that step
  *   runs: when the run first reaches it, and again each time the run wakes.
@@ -27,6 +28,14 @@
  *   still happens.
  * - `cancel` is told `{ id, workflow, runId }` when the run that waited on
  *   an ask is cancelled.
+ * - `declare` is handed the kinds of work an app declares (`tasks:` in its
+ *   app.yaml) when the app's `worker:` names this package: `{ app, tasks }`,
+ *   each declaration as the app wrote it, at the app's publish, before its
+ *   version is recorded (src/tasks/app-types.ts). It answers `{ created,
+ *   changed }` (`humanDeclared`), the names it made and the ones whose
+ *   app's fields it changed; a throw refuses the publish with its message.
+ *   Which fields an app may write, and what a new one starts as, are the
+ *   package's to say. Without it, an app on this package declares none.
  *
  * When an ask leaves `open`, the package's step wakes its run:
  * `ctx.services.parking.wake(workflow, runId)`. The run replays, its `human`
@@ -45,7 +54,7 @@ import type { RunControl } from "./run-control.js";
 export const HUMAN_PARK_PREFIX = "human";
 
 /** The steps a `provides.human` entry names. */
-export const HUMAN_STEPS = ["ask", "settled", "cancel"] as const;
+export const HUMAN_STEPS = ["ask", "settled", "cancel", "declare"] as const;
 export type HumanStep = (typeof HUMAN_STEPS)[number];
 
 /** The package that answers `human` on a box, its steps by their full types. */
@@ -54,7 +63,18 @@ export interface HumanProvider {
   ask: string;
   settled: string;
   cancel?: string;
+  declare?: string;
 }
+
+/** What a `declare` step is handed: the app, by its full name, and its
+ *  `tasks:` as written. */
+export interface HumanDeclare {
+  app: string;
+  tasks: Record<string, Record<string, unknown>>;
+}
+
+/** What a `declare` step answers. */
+export const humanDeclared = z.object({ created: z.array(z.string()), changed: z.array(z.string()) });
 
 /** A `provides.human` entry as an install records it: full step types. */
 export type ProvidesHuman = Omit<HumanProvider, "package">;

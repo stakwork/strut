@@ -853,6 +853,13 @@ package is installed. Whether one is on, who takes it and what it pays
 are the server's admin's (the Workers app, or `task/set-type`): say so
 when the publish makes a type.
 
+A worker app whose `worker:` names a package (its page calls that
+package's worker steps) declares the same way, and its `tasks:` go to that
+package, never to the task store. The package says which fields it takes
+beyond those, and its refusal is the publish's error: read it, fix the
+declaration and publish again. The admin turns the kind of work on in that
+package's admin page.
+
 Work a person does over hours or days and comes back to (a document scanned
 a page at a time, a long form) is ONE task of a KEPT type, never a task a
 page or a ledger of your own: save the type with `keep: true` and a
