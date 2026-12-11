@@ -592,7 +592,9 @@ index. A change in this area updates this file, not AGENTS.md.
   (`orient`: the side whose version is the page's is `page`, the other
   `change`; `live` when one of them is the page now), what is running, and
   `problem`, what the last run left with no verdict (a run that failed, a
-  judge that gave none). `use({ test })` puts the other wording on the
+  run that never opened the page — its verify pass observed no such page
+  — a judge that gave none), with `unopened`, those runs by case
+  (`unjudgedLine`). `use({ test })` puts the other wording on the
   page, when a person asks: an ordinary page is written at once and the
   history told; a page whose text comes from git becomes a
   `knowledge/write-pages` proposal into its checkout (dev mode, a repo
