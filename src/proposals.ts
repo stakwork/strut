@@ -723,6 +723,8 @@ export interface Decision {
   action: ProposalAction;
   /** The person's edits, merged one level onto the recorded input on accept. */
   input?: Record<string, unknown>;
+  /** Inline card edits keyed by `EditableField.key`, mapped onto input by `StepDef.applyEdits`. */
+  edits?: Record<string, string>;
   reason?: string;
   /** Who decided (the request's actor). */
   by?: string;
@@ -822,7 +824,25 @@ export async function decideProposal(root: string, id: string, decision: Decisio
   const refused = acceptRefusal(rec, def, admin);
   if (refused) return { status: 403, body: { error: refused, proposal: rec } };
   if (!def) return { status: 400, body: { error: `The step "${rec.step}" is not in this strut server's registry; the proposal cannot be applied.`, proposal: rec } };
-  const merged = decision.input && typeof rec.input === "object" && rec.input !== null ? { ...(rec.input as object), ...decision.input } : decision.input ?? rec.input;
+  let merged: unknown = rec.input;
+  if (decision.edits) {
+    for (const f of rec.card?.editable ?? []) {
+      if (f.required && !(decision.edits[f.key] ?? "").trim()) {
+        return { status: 400, body: { error: `${f.label} cannot be empty.`, proposal: rec } };
+      }
+    }
+    if (!def.applyEdits) {
+      return { status: 400, body: { error: `The step "${rec.step}" does not support inline edits.`, proposal: rec } };
+    }
+    try {
+      const { ctx: editCtx } = await proposalContext(rec, rec.input, decision.by, deps);
+      merged = await def.applyEdits(rec.input, editCtx, decision.edits);
+    } catch (e) {
+      return { status: 400, body: { error: e instanceof Error ? e.message : String(e), proposal: rec } };
+    }
+  } else if (decision.input) {
+    merged = typeof rec.input === "object" && rec.input !== null ? { ...(rec.input as object), ...decision.input } : decision.input;
+  }
   let input: unknown;
   try {
     input = def.input.parse(merged);
@@ -841,9 +861,38 @@ export async function decideProposal(root: string, id: string, decision: Decisio
     }
   }
 
+  // Recompute the card from the edited input so the applied card shows what
+  // actually ran (for every proposal type, not just Concepts).
+  let nextCard: ProposalCard | undefined;
+  if (decision.edits || decision.input) {
+    try {
+      const { ctx: cardCtx } = await proposalContext(rec, input, decision.by, deps);
+      const described = await def.describe?.(input, cardCtx);
+      nextCard = buildCard({
+        input,
+        title: described?.title ?? rec.title,
+        ...(described?.summary ?? rec.summary ? { summary: described?.summary ?? rec.summary } : {}),
+        ...(described ? { described } : {}),
+      });
+    } catch {
+      // keep existing card if describe fails
+    }
+  }
+
   let p = (await updateProposal(root, id, (p) => {
     p.status = "accepted";
-    p.decision = { action: "accept", at: new Date().toISOString(), ...(decision.by ? { by: decision.by } : {}), ...(decision.input ? { input: decision.input } : {}), ...(admin ? { admin: true as const } : {}) };
+    p.decision = {
+      action: "accept",
+      at: new Date().toISOString(),
+      ...(decision.by ? { by: decision.by } : {}),
+      ...(decision.input ? { input: decision.input } : {}),
+      ...(decision.edits ? { edits: decision.edits } : {}),
+      ...(admin ? { admin: true as const } : {}),
+    };
+    if (nextCard) {
+      p.card = nextCard;
+      p.title = nextCard.title;
+    }
     delete p.result;
   }))!;
   tell(p);
@@ -899,9 +948,7 @@ export function proposalEnd(p: Proposal): WakeEnd {
   };
 }
 
-/** The step run once, outside any run: the bag (secrets and peers bound to
- *  the proposing run's principal), the registry, the job, the decider as actor. */
-async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: string | undefined, deps: DecideDeps): Promise<unknown> {
+async function proposalContext(p: Proposal, input: unknown, by: string | undefined, deps: DecideDeps) {
   const all = (deps.services ?? {}) as Record<string, unknown>;
   // Made on a Concept branch: applied on it, while it exists (src/branches.ts).
   if (p.by.branch && !(await (all["branches"] as BranchesCapability | undefined)?.get(p.by.branch))) {
@@ -938,6 +985,13 @@ async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: s
     ...((await reachPolicyOf(bound)?.aiWorkflow(p.by.workflow).catch(() => true)) ? { aiAuthored: true } : {}),
     proposal: { id: p.id, by: { workflow: p.by.workflow, runId: p.by.runId } },
   };
+  return { ctx, reporter };
+}
+
+/** The step run once, outside any run: the bag (secrets and peers bound to
+ *  the proposing run's principal), the registry, the job, the decider as actor. */
+async function applyProposal(p: Proposal, def: AnyStepDef, input: unknown, by: string | undefined, deps: DecideDeps): Promise<unknown> {
+  const { ctx, reporter } = await proposalContext(p, input, by, deps);
   try {
     // Container mode: in a sandbox of its own, as a run's step (src/shell.ts).
     return await inOwnSandbox(ctx, ctx.runId, (c) => def.run(input, withinReach(p.step, input, c)));

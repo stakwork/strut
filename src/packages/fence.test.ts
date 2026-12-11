@@ -39,6 +39,10 @@ const step = defineStep({
   async describe(cfg, ctx) {
     return { title: `Send with ${await read(cfg, ctx)}` };
   },
+  async applyEdits(cfg, ctx) {
+    await read(cfg, ctx);
+    return cfg;
+  },
   answerGated: read,
   async onReplay(cfg, ctx) {
     await read(cfg, ctx);
@@ -53,6 +57,7 @@ const ctxOf = (secrets: SecretsCapability, extra: Partial<StepContext<any>> = {}
 const CALLS: Record<string, (def: AnyStepDef, cfg: { name: string }, ctx: StepContext<any>) => Promise<unknown>> = {
   run: (def, cfg, ctx) => def.run(cfg, ctx),
   describe: async (def, cfg, ctx) => (await def.describe!(cfg, ctx))?.title,
+  applyEdits: async (def, cfg, ctx) => def.applyEdits!(cfg, ctx, {}),
   answerGated: (def, cfg, ctx) => def.answerGated!(cfg, ctx),
   onReplay: (def, cfg, ctx) => def.onReplay!(cfg, ctx, undefined),
 };

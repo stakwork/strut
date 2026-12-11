@@ -78,7 +78,15 @@ async function describePage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Prom
   if (typeof parent === "string" && parent) fields.push({ label: "Under", value: parent });
   if (text("description")) fields.push({ label: "Description", value: text("description")! });
   if (text("docs")) fields.push({ label: "Text", value: text("docs")! });
-  return { title: `Add Concept: ${name}`, fields };
+  return {
+    title: `Add Concept: ${name}`,
+    fields,
+    editable: [
+      { key: "name", label: "Name", value: name, required: true },
+      { key: "description", label: "Description", value: text("description") ?? "" },
+      { key: "docs", label: "Text", value: text("docs") ?? "", kind: "multiline" },
+    ],
+  };
 }
 
 export default defineStep({
@@ -92,6 +100,18 @@ export default defineStep({
   input: createTriplet.input,
   output: createTriplet.output,
   describe: describePage,
+  applyEdits(cfg, _ctx, edits) {
+    const data = (cfg.target_data as Record<string, unknown> | undefined) ?? {};
+    return {
+      ...cfg,
+      target_data: {
+        ...data,
+        name: (edits["name"] ?? "").trim(),
+        description: (edits["description"] ?? "").trim(),
+        docs: (edits["docs"] ?? "").trim(),
+      },
+    };
+  },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
     return (await notAPage(cfg, ctx)) ?? touchesGit(cfg, ctx);
