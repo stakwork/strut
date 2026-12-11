@@ -50,6 +50,7 @@ interface Entry {
   live?: boolean;
   /** A click hands it to the host (beside the chat, or a tab) instead. */
   href?: string;
+  external?: boolean;
 }
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
@@ -69,8 +70,16 @@ export function ConversationPanel({
 }: ConversationPanelProps) {
   const [wide, setWide] = useState(false);
   const host = useHost();
-  /** Open an entry: here, or the host's when its card hands it over. */
-  const openEntry = (e: Entry) => (e.href ? void host.openLink(e.href) : onViewChange(e.view));
+  /** Open an entry: here, or the host's when its card hands it over (closing
+   *  this panel for host side-pane links so two panels don't stack). */
+  const openEntry = (e: Entry) => {
+    if (e.href) {
+      void host.openLink(e.href);
+      if (!e.external) onClose();
+      return;
+    }
+    onViewChange(e.view);
+  };
 
   const split = useMemo(() => conceptsRead(concepts.values()), [concepts]);
   const groups = useMemo(() => groupDeliverables(deliverables), [deliverables]);
@@ -79,14 +88,14 @@ export function ConversationPanel({
       groups.map((g) => ({
         ...g,
         entries: g.items.map((d): Entry => {
-          const { Icon, word, href } = artifactLook(d.item.artifact, runs);
+          const { Icon, word, href, external } = artifactLook(d.item.artifact, runs);
           return {
             view: `artifact:${deliverableKey(d)}`,
             title: d.item.artifact.title,
             word,
             ...(d.item.artifact.summary ? { summary: d.item.artifact.summary } : {}),
             Icon,
-            ...(href ? { href } : {}),
+            ...(href ? { href, ...(external ? { external } : {}) } : {}),
           };
         }),
       })),
