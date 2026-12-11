@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { RunEvent } from "./core.js";
-import { conceptUse, runConcepts } from "./run-concepts.js";
+import { conceptUse, runConcepts, stepUnderWay } from "./run-concepts.js";
 
 const end = (ts: string, stepType: string, nodes: Array<Record<string, unknown>>) =>
   ({ type: "step.end", path: `o/${stepType}`, stepType, ts, nodes }) as unknown as RunEvent;
@@ -34,5 +34,25 @@ describe("runConcepts: the Concepts a run read, off its log", () => {
       { ref_id: "c-plan", name: "Plan", peer: "acme", uses: ["opened"], at: "t5" },
     ]);
     assert.deepEqual(runConcepts([]), []);
+  });
+
+  it("each read names the plan step under way then (job/status items): none before the first plan", () => {
+    const status = (ts: string, items: Array<{ text: string; state: string }>) =>
+      ({ type: "step.start", path: "job/work/002-job_status", stepType: "tool:job_status", ts, input: { title: "t", items } }) as unknown as RunEvent;
+    const events = [
+      end("t1", "tool:graph_graph_get", [concept("c-code", "Code Change")]),
+      status("t2", [{ text: "Find it", state: "doing" }, { text: "Fix it", state: "todo" }]),
+      end("t3", "tool:graph_graph_get", [concept("c-pod", "Pod"), concept("c-code", "Code Change")]),
+      status("t4", [{ text: "Find it", state: "done" }, { text: "Fix it", state: "doing" }]),
+      end("t5", "context/concept", [concept("c-job", "Job")]),
+      end("t6", "tool:graph_graph_neighbors", [concept("c-ws", "strut workspace")]),
+    ];
+    assert.deepEqual(
+      runConcepts(events).map((c) => [c.name, c.step]),
+      [["Code Change", undefined], ["Pod", "Find it"], ["Job", undefined], ["strut workspace", "Fix it"]],
+    );
+    assert.equal(stepUnderWay([{ text: "A", state: "done" }, { text: "B", state: "todo" }]), "B");
+    assert.equal(stepUnderWay([{ text: "A", state: "done" }, { text: "B", state: "done" }]), "B");
+    assert.equal(stepUnderWay("nope"), undefined);
   });
 });

@@ -250,6 +250,9 @@ export interface RunConcept {
   uses: ConceptUse[];
   /** When the run first read it; one it was only given, when it was given it. */
   at: string;
+  /** The step of the run's plan under way when it first read it (strut's
+   *  `RunConcept.step`): absent when read before any plan. */
+  step?: string;
 }
 
 /** strut's `TurnDetails`: shown under a turn, and in a job card for the

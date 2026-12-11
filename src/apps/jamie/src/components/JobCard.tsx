@@ -1,26 +1,28 @@
 // A job a turn started (Hive's `JobTurnCard` + `JobLiveStrip`): its title
 // and how its turn is going, collapsed; while it runs, the live strip — its
-// own line of what it is doing, its checklist, the newest shot, a tally of
-// the rest (`job/updates`); open, its reply, what it made (artifact cards) and its
+// own line of what it is doing, its plan with the Concepts read under each
+// step (Concepts.tsx; kept once it ended), the newest shot, a tally of the
+// rest (`job/updates`); open, its reply, what it made (artifact cards) and its
 // claims. What asks something of the person stays visible collapsed: the
 // job's question (with a password box when it asks for a secret), why it
 // failed, a captcha. So does what the job holds at an address (a pod's
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
 // With details on, its run's own details line once it settled: the job's
 // model, time, spend and tool calls, which the turn that started it never counts.
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, Loader2, LoaderCircle, Monitor, Square } from "lucide-react";
+import { ArrowUpRight, Bot, ChevronRight, ExternalLink, Loader2, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
+import { planConcepts } from "../lib/trace";
 import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
-import type { ArtifactRef, JobHold, JobView } from "../lib/types";
+import type { ArtifactRef, JobView } from "../lib/types";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
@@ -28,10 +30,10 @@ import { DetailsLine } from "./DetailsLine";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
-import { ConceptStrip } from "./ConceptStrip";
+import { ConceptHoverCard } from "./ConceptHoverCard";
+import { ConceptGroup, Plan } from "./Concepts";
 import { ErrorCard } from "./ErrorCard";
 import { SecretBox } from "./SecretBox";
-import type { RunConcept } from "../lib/types";
 import { useReadOnly, useViewer } from "../viewer";
 
 export function useJob(job: string, live: boolean) {
@@ -40,7 +42,8 @@ export function useJob(job: string, live: boolean) {
     ...jobViewQuery(client, job),
     enabled: !!job,
     staleTime: 5_000,
-    refetchInterval: live ? 10_000 : false,
+    // Every 5 s while it runs: the Concepts it reads appear under its plan step as it reads them.
+    refetchInterval: live ? 5_000 : false,
   });
 }
 
@@ -55,8 +58,6 @@ interface JobCardProps {
   /** The workflow the run is, as the turn recorded it. */
   workflow?: string;
   conversation?: string;
-  /** The Concepts this job run read or was given. */
-  concepts?: readonly RunConcept[];
   /** Show the run's details line (the thread's details toggle). */
   showDetails?: boolean;
   /** The job's newest card in the thread: it follows the job's newer turns
@@ -72,7 +73,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, concepts, showDetails, follows = false }: JobCardProps) {
+function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, showDetails, follows = false }: JobCardProps) {
   // Read again every few seconds while the turn runs or waits on an answer,
   // which may come from elsewhere (a Go, another tab, the assistant).
   const [watch, setWatch] = useState(false);
@@ -88,6 +89,19 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
     wasRunning.current = running;
   }, [running]);
   const holds = holdRows(job, view.data?.holds, view.data?.urls);
+  // What it is doing (`job/updates`, live while it runs) and its plan, with
+  // the Concepts it read under the step under way then: watched appearing
+  // while it runs, kept on the card once it ended.
+  const { updates } = useJobUpdates(job, { live: running });
+  const strip = liveStrip(updates, runId, view.data?.holds);
+  const plan = planConcepts(strip.items, view.data?.runs.find((r) => r.runId === runId)?.concepts);
+  const planned = (
+    <>
+      <ConceptGroup who="Job" concepts={plan.before} defaultOpen={running && plan.steps.length === 0} />
+      <Plan steps={plan.steps} running={running} />
+    </>
+  );
+  const hasPlan = plan.before.length > 0 || plan.steps.length > 0;
   const [open, setOpen] = useState(false);
   const out = (run.data?.output ?? {}) as JobOutput;
   // A build on another strut (builder.yaml's `remote`): named in the title
@@ -180,9 +194,12 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
         )}
       </div>
       {stopError && <p className="border-t px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300" data-testid="job-stop-error">{stopError}</p>}
-      {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} {...(view.data?.holds ? { holds: view.data.holds } : {})} />}
+      {running ? (
+        <LiveStrip job={job} runId={runId} strip={strip} plan={hasPlan ? planned : null} {...(workflow ? { workflow } : {})} />
+      ) : (
+        hasPlan && <div className="space-y-1 border-t px-3 py-2" data-testid="job-plan">{planned}</div>
+      )}
       {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
-      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} className="border-t px-3 py-1.5" />}
       {!open && ask && (
         <div className="border-t px-3 py-2">
           <Markdown text={askMarkdown(ask)} />
@@ -281,40 +298,18 @@ function HoldRow({ hold }: { hold: HoldView }) {
   );
 }
 
-/** What the job is doing while its turn runs: its own line, its checklist, the newest shot, the rest counted. */
-function LiveStrip({ job, runId, workflow, holds }: { job: string; runId: string; workflow?: string; holds?: JobHold[] }) {
-  const { updates } = useJobUpdates(job);
-  const { status, items, tally, shot } = liveStrip(updates, runId, holds);
-  if (!status && tally.length === 0) return null;
+/** What the job is doing while its turn runs: its own line, its plan with
+ *  the Concepts it read, the newest shot, the rest counted. */
+function LiveStrip({ job, runId, workflow, strip, plan }: { job: string; runId: string; workflow?: string; strip: ReturnType<typeof liveStrip>; plan: ReactNode }) {
+  const { status, tally, shot } = strip;
+  if (!status && tally.length === 0 && !plan) return null;
   return (
     <div className="space-y-1 border-t px-3 py-2" data-testid="job-live">
       {status && <div className="truncate text-xs text-foreground/80" title={status}>{status}</div>}
-      {items.length > 0 && <Checklist items={items} />}
+      {plan}
       {shot && workflow && <LiveShot shot={shot} job={job} workflow={workflow} runId={runId} />}
       {tally.length > 0 && <div className="truncate text-xs text-muted-foreground">{tally.join(" · ")}</div>}
     </div>
-  );
-}
-
-/** The turn's steps as the job set them out (`job/status`'s `items`): done, the one under way, to do. */
-function Checklist({ items }: { items: LiveItem[] }) {
-  return (
-    <ul className="space-y-0.5 py-0.5" data-testid="job-checklist">
-      {items.map((item, i) => (
-        <li key={i} className="flex items-start gap-1.5 text-xs" data-state={item.state}>
-          {item.state === "done" ? (
-            <CircleCheck className="mt-px size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-label="Done" />
-          ) : item.state === "doing" ? (
-            <LoaderCircle className="mt-px size-3.5 shrink-0 animate-spin text-amber-600 dark:text-amber-400" aria-label="Under way" />
-          ) : (
-            <Circle className="mt-px size-3.5 shrink-0 text-muted-foreground/60" aria-label="To do" />
-          )}
-          <span className={cn("min-w-0", item.state === "done" ? "text-muted-foreground line-through" : item.state === "doing" ? "font-medium text-foreground" : "text-muted-foreground")}>
-            {item.text}
-          </span>
-        </li>
-      ))}
-    </ul>
   );
 }
 
