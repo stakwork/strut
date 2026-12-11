@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { itemNames, repoName } from "./_shared.js";
 
 /**
  * CREATE REPO (src/packages/repos.ts `create`; the Packages page's Create
@@ -58,15 +59,22 @@ export default defineStep({
     const here = await packages?.installed?.(cfg.package).catch(() => undefined);
     if (here) return { title, summary: `${cfg.package} is installed here already: Create repo makes a NEW package. To put it in git use package/move-to-repo.` };
     const where = `${cfg.url}${cfg.branch ? ` (${cfg.branch})` : ""}${cfg.path ? `#${cfg.path}` : ""}`;
-    const picked = (["workflows", "steps", "apps", "concepts", "conceptsAlone", "types"] as const).flatMap((k) => (cfg[k] ?? []).map((n) => `${k === "conceptsAlone" ? "concept" : k.replace(/s$/, "")} ${n}`));
+    // Each kind once, its names without the package's prefix.
+    const kinds: Array<[string, string[] | undefined]> = [
+      ["Workflows", cfg.workflows],
+      ["Steps", cfg.steps],
+      ["Apps", cfg.apps],
+      ["Concepts", [...(cfg.concepts ?? []), ...(cfg.conceptsAlone ?? [])]],
+      ["Types", cfg.types],
+    ];
     const fields: CardField[] = [
-      { label: "Package", value: `${cfg.package} ${cfg.version}` },
       { label: "Repository", value: where, kind: "ref" },
-      { label: "Carries", value: picked.length ? picked.join(", ") : "nothing picked" },
+      { label: "Version", value: cfg.version },
+      ...kinds.filter(([, names]) => names?.length).map(([label, names]) => ({ label, value: itemNames(cfg.package, names!) })),
     ];
     return {
-      title,
-      summary: `Builds ${cfg.package} ${cfg.version} from what was made here and pushes it as the first commit of the EMPTY repository ${where}, as the person who accepts; the package is then opened here as a repo.`,
+      title: `Create ${repoName(cfg.url)} for ${cfg.package}`,
+      summary: "Its first commit, pushed as whoever accepts, into an empty repository; then it is opened here as a repo.",
       fields,
       actions: { accept: "Create and push", reject: "Don't create" },
       full: true,

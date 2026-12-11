@@ -28,10 +28,7 @@ export default defineStep({
     const what = cfg.workflow === "orchestrator" ? "talk to the assistant" : `run ${cfg.workflow}`;
     return {
       title: `Let app ${cfg.name} ${what} as whoever opens it`,
-      fields: [
-        { label: "app", value: cfg.name, kind: "ref", danger: true },
-        { label: "workflow", value: cfg.workflow, kind: "ref", danger: true },
-      ],
+      fields: [{ label: "Workflow", value: cfg.workflow, kind: "ref" }],
       actions: { accept: "Grant", reject: "Don't grant" },
     };
   },

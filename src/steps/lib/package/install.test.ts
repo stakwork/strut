@@ -150,12 +150,15 @@ describe("package/install — an agent asks, a person accepts", () => {
     assert.deepEqual(rec.input, { package: "acme/linear" });
     assert.equal(rec.rationale, "You asked for Linear issues on the board.");
     assert.equal(rec.approver, "admin", "only an admin accepts an install");
-    // §8's ask, read off the index's page: who, what it brings, what it can, what it needs.
-    assert.match(rec.summary!, /^acme\/linear 1\.4\.0 \(MIT\) from acme — key [a-z0-9]{8}…[a-z0-9]{6}, listed by the index idx; digest [0-9a-f]{12}\./);
-    assert.match(rec.summary!, /It brings 1 workflow, 1 step — TypeScript that runs inside this strut server\./);
-    assert.match(rec.summary!, /It can spend \(a model is called\); run code/);
-    assert.match(rec.summary!, /It needs the secret LINEAR_API_KEY\./);
-    assert.match(rec.summary!, /re-verifies every file against the publisher's own catalog/);
+    // §8's ask, read off the index's page, under the card's Details: who, what it brings, what it can, what it needs.
+    const field = (label: string) => rec.card!.fields.find((f) => f.label === label)?.value;
+    assert.equal(field("Version"), "1.4.0 (MIT)");
+    assert.match(field("Publisher")!, /^acme — key [a-z0-9]{8}…[a-z0-9]{6}, listed by the index idx$/);
+    assert.equal(field("Brings"), "1 workflow, 1 step — TypeScript that runs inside this strut server");
+    assert.match(field("Can")!, /^spend \(a model is called\); run code/);
+    assert.equal(field("Needs"), "the secret LINEAR_API_KEY");
+    assert.match(field("Checked")!, /^Read off the index's copy, unsigned \(digest [0-9a-f]{12}\)\. The install checks every file against the publisher's own signed catalog/);
+    assert.ok(rec.card!.fields.every((f) => !f.danger), "nothing on an install's card is an error");
     assert.deepEqual((await (await strut.app.request("/packages", { headers: auth })).json()) as unknown, { packages: [] }, "nothing installed before the yes");
     await assert.rejects(door().install("acme/linear", { proposal: id }), /package_install_needs_person: .*is pending/, "pending is not accepted");
 
@@ -199,7 +202,7 @@ describe("package/install — an agent asks, a person accepts", () => {
   it("a package no followed index lists, or a ref that is not a name or a pk: ref, is proposed honestly and fails at the apply, never silently", async () => {
     const notListed = (await gated(ctx()).execute({ package: "acme/notion" }, { strutToolPath: "orchestrator/turn/002-package_install" })) as Record<string, unknown>;
     const rec = await record(notListed["proposal"] as string);
-    assert.match(rec.summary!, /acme\/notion is not listed by an index this strut server follows\./);
+    assert.equal(rec.summary, "Not listed by an index this server follows: what it holds is not known before the install.");
     const failed = await decide(rec.id, "accept");
     assert.equal(failed.status, "failed");
     assert.match(failed.result!.error!, /package_not_listed|package_not_published/);
@@ -229,7 +232,6 @@ describe("package/install's card — the job agent's tools", () => {
       detail: { apps: [], workflows: 0, steps: 2, concepts: 1, secrets: ["PODS_TOKEN"], job: { tools: ["claim", "workspace"], approve: ["workspace"] }, can: { spends: false, acts: true, code: true }, readme: false },
     };
     const card = await def.describe!({ package: "stadeum/pods" }, { services: { packages: { search: async () => ({ packages: [hit], peers: [] }) } } } as unknown as StepContext);
-    assert.match(card.summary!, /It gives the job agent 2 steps: claim, workspace \(workspace asks you first\)\./);
     assert.deepEqual(card.fields!.find((f) => f.label === "Job agent's tools")?.value, "2 steps: claim, workspace (workspace asks you first)");
   });
 
@@ -247,7 +249,6 @@ describe("package/install's card — the job agent's tools", () => {
     };
     const card = await def.describe!({ package: "stadeum/code" }, { services: { packages: { search: async () => ({ packages: [hit], peers: [] }) } } } as unknown as StepContext);
     const tools = "3 steps: strut's git/push (acts), strut's graph/graph-get (reads), repositories (git/push asks you first)";
-    assert.ok(card.summary!.includes(`It gives the job agent ${tools}.`), card.summary);
     assert.equal(card.fields!.find((f) => f.label === "Job agent's tools")?.value, tools);
   });
 
@@ -264,10 +265,8 @@ describe("package/install's card — the job agent's tools", () => {
     });
     const cardOf = async (pay: boolean) => def.describe!({ package: "acme/work" }, { services: { packages: { search: async () => ({ packages: [hit(pay)], peers: [] }) } } } as unknown as StepContext);
     const paying = await cardOf(true);
-    assert.match(paying.summary!, /It records what people earn here, paid from this server's wallet\./);
-    assert.deepEqual(paying.fields!.find((f) => f.label === "Pays people"), { label: "Pays people", value: "yes", danger: true });
+    assert.deepEqual(paying.fields!.find((f) => f.label === "Pays people"), { label: "Pays people", value: "yes: it records what people earn here, paid from this server's wallet" });
     const plain = await cardOf(false);
-    assert.doesNotMatch(plain.summary!, /what people earn/);
     assert.equal(plain.fields!.find((f) => f.label === "Pays people"), undefined);
   });
 
@@ -284,10 +283,8 @@ describe("package/install's card — the job agent's tools", () => {
     });
     const cardOf = async (invites: boolean) => def.describe!({ package: "acme/work" }, { services: { packages: { search: async () => ({ packages: [hit(invites)], peers: [] }) } } } as unknown as StepContext);
     const inviting = await cardOf(true);
-    assert.match(inviting.summary!, /It invites people here, a Peel invite with starting sats from this server's wallet\./);
-    assert.deepEqual(inviting.fields!.find((f) => f.label === "Invites people"), { label: "Invites people", value: "yes", danger: true });
+    assert.deepEqual(inviting.fields!.find((f) => f.label === "Invites people"), { label: "Invites people", value: "yes: a Peel invite with starting sats from this server's wallet" });
     const plain = await cardOf(false);
-    assert.doesNotMatch(plain.summary!, /invites people/);
     assert.equal(plain.fields!.find((f) => f.label === "Invites people"), undefined);
   });
 });

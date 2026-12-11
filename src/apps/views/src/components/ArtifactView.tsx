@@ -45,7 +45,7 @@ export function ArtifactView({ workflow, runId, path, file: given, className }: 
   const f = q.data;
   // A failed read AGAIN (a recording the player re-reads) keeps what was read.
   if (f === undefined) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-48 w-full", className)} />;
   }
   if (!f) return <p className={cn("text-sm text-muted-foreground", className)}>No file {rel(path)} in run {runId}.</p>;

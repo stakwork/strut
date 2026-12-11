@@ -155,7 +155,8 @@ describe("following a package another strut keeps", () => {
     const follow = await propose(desk, "bo", "package/follow", { from: "box", package: "acme/tool" });
     assert.equal(follow.approver, "admin");
     assert.equal(follow.title, "Follow acme/tool from box");
-    assert.match(follow.summary ?? "", /acme\/tool 1\.0\.0 is on box's latest/);
+    assert.equal(follow.summary, "Every release box gets of it installs here by itself.");
+    assert.equal(follow.card?.fields.find((f) => f.label === "Version")?.value, "1.0.0, on box's latest");
     const followed = await acceptAsAdmin(desk, follow);
     assert.equal(followed.status, "applied", JSON.stringify(followed.result));
     assert.equal(followed.result?.outcome, "Following acme/tool from box: 1.0.0 runs here.");
@@ -169,7 +170,8 @@ describe("following a package another strut keeps", () => {
     const commit = await propose(desk, "bo", "package/commit", { package: "acme/tool", message: "Sync twice" });
     assert.equal(commit.approver, undefined, "bo's own link carries it: bo's own yes");
     assert.equal(commit.title, "Commit acme/tool to box");
-    assert.match(commit.summary ?? "", /goes straight onto the team's latest on box/);
+    assert.equal(commit.summary, "Sync twice", "the message's first line, under the title");
+    assert.equal(commit.card?.fields.find((f) => f.label === "On box")?.value, "It goes straight onto the team's latest, where every teammate's machine takes it at its next sync.");
     const sent = await acceptAs(desk, commit, "bo");
     assert.equal(sent.status, "applied", JSON.stringify(sent.result));
     assert.equal(sent.result?.outcome, "Committed acme/tool 1.0.1 to box's latest.");

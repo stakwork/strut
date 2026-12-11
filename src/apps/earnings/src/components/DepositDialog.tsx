@@ -66,7 +66,7 @@ export function DepositDialog(props: { rate?: number; onClose: () => void }) {
             <div className="text-xs text-muted-foreground">
               {"error" in amount ? amount.error : props.rate ? `≈ ${fmtUsd(usdOfMsat(amount.sats * 1000, props.rate))}` : ""}
             </div>
-            {error && <div className="text-sm text-destructive">{error}</div>}
+            {error && <div className="text-sm text-warning">{error}</div>}
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={props.onClose}>Cancel</Button>
               <Button disabled={busy || !("sats" in amount)} onClick={() => void ask()}>Make the invoice</Button>

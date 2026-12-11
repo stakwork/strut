@@ -1,7 +1,7 @@
 # Worker progress — XP, levels, friendly rejections
 
 Status: BUILDING (2026-11-24). Built: XP and levels on `task/me` (ledger
-`payeeEarned`, `src/tasks/levels.ts`) and the level card on top of Tasks
+`payeeEarned`, `src/payments/levels.ts`) and the level card on top of Tasks
 (card A). Next: the account widget's level, `LevelBadge` / `XpGain` for
 custom apps, friendly rejections.
 
@@ -43,7 +43,7 @@ because a `pay` row is unique on task + worker.
 
 ## Levels
 
-`src/tasks/levels.ts`, the same on every server. The first levels come
+`src/payments/levels.ts`, the same on every server. The first levels come
 quickly: 1k, 2.5k and 5k sats, so a new worker levels up in their first
 sessions. Then a ladder of round numbers from 10k at Level 4 (about one
 book of pages): within each ten levels the steps are 1, 1.2, 1.5, 2, 2.5,
@@ -83,7 +83,7 @@ standing it is today.
 ```
 ledger (payees)    ──►  payeeEarned(worker)
                               │
-src/tasks/levels.ts  ──►  task/me → xp: { sats, level, fromSats, toSats }
+src/payments/levels.ts  ──►  task/me → xp: { sats, level, fromSats, toSats }
                               │
         ┌─────────────────────┼──────────────────────────┐
   account widget          Tasks (WorkerPage)        a custom app

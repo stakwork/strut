@@ -126,7 +126,7 @@ export function WorkProducts({ workflow, runId, products: given, live = true, in
   const setOpen = (id: string | null) => (onOpenChange ? onOpenChange(id) : setOwn(id));
   const opened = products.find((p) => p.id === openId);
 
-  if (!given && q.events.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.events.error)}</p>;
+  if (!given && q.events.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.events.error)}</p>;
   if (!given && q.events.isPending) return <Skeleton className={cn("h-24 w-full", className)} />;
   return (
     <div className={cn("flex flex-col gap-4", className)} data-testid="work-products">
@@ -278,7 +278,7 @@ function TimelineView({ product, workflow, runId }: WorkProductRendererProps) {
   const { inline, file } = useProductText(workflow, runId, product.content !== undefined ? undefined : product.path ?? product.url);
   const entries = useMemo(() => parseTimeline(inline ? product.content : file.data?.text), [inline, product.content, file.data]);
   if (!inline && file.isPending) return <Skeleton className="h-32 w-full" />;
-  if (!inline && file.isError) return <p className="text-sm text-destructive">{errorText(file.error)}</p>;
+  if (!inline && file.isError) return <p className="text-sm text-warning">{errorText(file.error)}</p>;
   if (!entries) return <p className="text-sm text-muted-foreground">Not a timeline.</p>;
   return (
     <ol className="flex flex-col gap-0 text-sm" data-testid="timeline">

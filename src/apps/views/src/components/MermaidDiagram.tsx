@@ -58,7 +58,7 @@ export function MermaidDiagram({ source, className }: MermaidDiagramProps) {
   if (error) {
     return (
       <div className={cn("my-2", className)} data-testid="mermaid-error">
-        <p className="flex items-center gap-1.5 text-xs text-destructive" title={error}>
+        <p className="flex items-center gap-1.5 text-xs text-warning" title={error}>
           <AlertCircle className="size-3.5 shrink-0" />
           Diagram not drawn: {errorLine(error)}
         </p>

@@ -137,7 +137,7 @@ function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
           Took {spendWords([sample])}
         </p>
       )}
-      <p className={cn("flex items-start gap-1.5", sample.supports ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300")}>
+      <p className={cn("flex items-start gap-1.5", sample.supports ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300")}>
         {sample.supports ? <CheckIcon className="mt-0.5 size-3.5 shrink-0" /> : <X className="mt-0.5 size-3.5 shrink-0" />}
         <span className="break-words">{sample.content || (sample.supports ? "Holds to the rule." : "Breaks the rule.")}</span>
       </p>

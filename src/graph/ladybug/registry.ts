@@ -12,8 +12,9 @@
  *     src/trials.ts) and `Concept` with
  *     their edge rules, the seed both engines share (`../seed-types.ts`,
  *     plans/ontology.md);
- *   - the base types `Person` (the user is the one marked `is_owner`) and
- *     `Lingo` (plans/graph-memory-plan.md step 2), with their rules;
+ *   - `Person` (the user is the one marked `is_owner`; the projector links
+ *     each to the runs they launch), and `Lingo` (plans/graph-memory-plan.md
+ *     step 2), seed types both engines share;
  *   - `Mishearing`, dictation's hidden record of a word it mishears
  *     (`Lingo` and `Mishearing` are dictation's vocabulary, which Neo4j
  *     seeds too: `../seed-types.ts`);
@@ -29,12 +30,10 @@
 import { createHash } from "node:crypto";
 import type { EdgeSchemaRow } from "../engine.js";
 import { fromStrut, type NodeSchema } from "../schema-resolver.js";
-import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
+import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, PERSON_TYPE, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
 import { STRUT_DOMAIN, STRUT_EDGES, THING_TYPE, getStrutSchema, type AttrBase } from "../strut-schemas.js";
 
-export { CONCEPT_TYPE, LINGO_TYPE, MISHEARING_TYPE };
-/** A person; the user is the one Person marked `is_owner` (no `Self` type). */
-export const PERSON_TYPE = "Person";
+export { CONCEPT_TYPE, LINGO_TYPE, MISHEARING_TYPE, PERSON_TYPE };
 /** A temporal edge's search row (plans/graph-edge-search.md): one hidden
  *  node per fact, holding its composed text and vector, since a rel table
  *  takes no index. Written by `assert` alone (`ladybug/temporal.ts`). */
@@ -64,19 +63,10 @@ function strutType(type: string): NodeSchema {
 /** Every node type, canonical name → schema. */
 export const LADYBUG_SCHEMAS: readonly NodeSchema[] = [
   ...LADYBUG_STRUT_TYPES.map(strutType),
+  // `Person` among them (the user is the one marked `is_owner`).
   ...SEED_TYPES,
-  // The base types (plans/graph-memory-plan.md step 2), without jarvis's
-  // fixture. Two people may share a name, so a Person is keyed by its
-  // ref_id and named by its email; the user is the Person whose `is_owner` is
-  // true. Lingo, dictation's word, is the seed both engines share
+  // Lingo, dictation's word, is the seed both engines share
   // (`../seed-types.ts`).
-  seedType(PERSON_TYPE, "ref_id", ["name", "description", "email"], "name", "description", {
-    name: "string",
-    description: "?string",
-    email: "?string",
-    is_owner: "?boolean",
-    alt_names: "?list",
-  }, { role: "entity", identifiers: ["email"] }),
   LINGO_SCHEMA,
   // No domain: these rows are memory, which the memory tools read.
   seedType(EDGE_TEXT_TYPE, "edgetext-edge_ref_id", ["composed"], "text", "text", {

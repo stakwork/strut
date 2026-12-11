@@ -16,9 +16,9 @@ export const RAIL_CHIP_W = 224;
 export const RAIL_RIGHT = 8;
 export const MIN_W = 760;
 
-export const LANE_TEXT = ["text-cyan-700 dark:text-cyan-400", "text-violet-700 dark:text-violet-400", "text-rose-700 dark:text-rose-400"];
-export const LANE_STROKE = ["stroke-cyan-600 dark:stroke-cyan-400", "stroke-violet-600 dark:stroke-violet-400", "stroke-rose-600 dark:stroke-rose-400"];
-const LANE_FILL = ["fill-cyan-600 dark:fill-cyan-400", "fill-violet-600 dark:fill-violet-400", "fill-rose-600 dark:fill-rose-400"];
+export const LANE_TEXT = ["text-cyan-700 dark:text-cyan-400", "text-violet-700 dark:text-violet-400", "text-indigo-700 dark:text-indigo-400"];
+export const LANE_STROKE = ["stroke-cyan-600 dark:stroke-cyan-400", "stroke-violet-600 dark:stroke-violet-400", "stroke-indigo-600 dark:stroke-indigo-400"];
+const LANE_FILL = ["fill-cyan-600 dark:fill-cyan-400", "fill-violet-600 dark:fill-violet-400", "fill-indigo-600 dark:fill-indigo-400"];
 
 export const laneOf = (depth: number) => Math.min(Math.max(depth, 0), LANE_X.length - 1);
 
@@ -160,7 +160,7 @@ function marker(vr: ViewRow, lane: number): ReactNode {
   if (vr.type === "turn") {
     const t = vr.turn;
     if (t.kind === "reasoning") return <circle cx={9} cy={9} r={4} className={cn("fill-card", stroke)} strokeWidth={2} />;
-    if (t.error) return <circle cx={9} cy={9} r={3.5} className="fill-destructive" />;
+    if (t.error) return <circle cx={9} cy={9} r={3.5} className="fill-warning" />;
     return <circle cx={9} cy={9} r={t.kind === "call" ? 4 : 2.5} className={fill} opacity={t.kind === "call" ? 1 : 0.7} />;
   }
   const row = vr.row;
@@ -179,8 +179,8 @@ function marker(vr: ViewRow, lane: number): ReactNode {
     case "response":
       return (
         <>
-          <circle cx={9} cy={9} r={6} fill="none" strokeWidth={1.5} className={row.error ? "stroke-destructive" : stroke} />
-          <circle cx={9} cy={9} r={2.8} className={row.error ? "fill-destructive" : fill} />
+          <circle cx={9} cy={9} r={6} fill="none" strokeWidth={1.5} className={row.error ? "stroke-warning" : stroke} />
+          <circle cx={9} cy={9} r={2.8} className={row.error ? "fill-warning" : fill} />
         </>
       );
   }
@@ -254,7 +254,7 @@ function RowContent({ vr, lane, open, onToggle, onRead, onPeek, peeking }: RowPr
       );
     }
     return (
-      <TextButton x={x + 40} title={title} text={t.text} className={cn("font-mono text-[11.5px] text-muted-foreground", t.error && "text-destructive")} onRead={onRead}>
+      <TextButton x={x + 40} title={title} text={t.text} className={cn("font-mono text-[11.5px] text-muted-foreground", t.error && "text-warning")} onRead={onRead}>
         <span className={cn("font-semibold", laneText)}>{t.kind === "result" ? "→ " : ""}{t.tool && toolLabel(t.tool)}</span> {oneLine(cut(t.text, 240))}
       </TextButton>
     );
@@ -269,7 +269,7 @@ function RowContent({ vr, lane, open, onToggle, onRead, onPeek, peeking }: RowPr
       );
     case "response":
       return (
-        <TextButton x={x + 26} title={row.error ? "error" : "response"} text={row.text} className={cn("text-[12.5px] font-semibold", row.error ? "text-destructive" : laneText)} onRead={onRead}>
+        <TextButton x={x + 26} title={row.error ? "error" : "response"} text={row.text} className={cn("text-[12.5px] font-semibold", row.error ? "text-warning" : laneText)} onRead={onRead}>
           “{oneLine(cut(row.text, 240))}”
         </TextButton>
       );
@@ -309,7 +309,7 @@ function RowContent({ vr, lane, open, onToggle, onRead, onPeek, peeking }: RowPr
             )}
             {row.reasoning > 0 && <span>{row.calls > 0 ? "· " : ""}{row.reasoning} reasoning</span>}
             {span && <span>· {span}</span>}
-            {row.errors > 0 && <span className="text-destructive">· {row.errors} failed</span>}
+            {row.errors > 0 && <span className="text-warning">· {row.errors} failed</span>}
             {row.open && <span className="size-1.5 rounded-full bg-success motion-safe:animate-pulse" />}
           </button>
         </div>

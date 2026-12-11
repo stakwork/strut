@@ -24,7 +24,8 @@
  *
  * An app that declares task types (`tasks:`, src/tasks/app-types.ts) has
  * them checked at every build and made or updated at publish, before the
- * version is recorded; without a task store (`taskTypes`) it does not build.
+ * version is recorded — in the task store, or, for an app on a package
+ * (`worker:`), by that package; without `taskTypes` it does not build.
  *
  * An app's own SQLite (./data.ts, plans/apps.md §4.4): a publish applies the
  * directory's `db/*.sql` migrations to the app's database after the build
@@ -208,7 +209,8 @@ export type AppPublishResult =
     }
   | { ok: false; errors: string[]; warnings: string[] };
 
-/** The task store as an app's `tasks:` reaches it (src/tasks/app-types.ts). */
+/** Where an app's `tasks:` go (src/tasks/app-types.ts): the task store, or
+ *  the package an app on a package (`worker:`) names. */
 export interface AppTaskTypes {
   /** What is wrong with what `manifest` declares, one line each. */
   check(manifest: AppManifest, app?: string): Promise<string[]>;
@@ -957,7 +959,9 @@ export function createApps(deps: AppsDeps): AppsCapability {
           ...check.warnings,
           ...built.warnings,
           ...(migrated?.warnings ?? []),
-          ...(tasks?.created.length ? [`tasks: ${tasks.created.join(", ")} made turned off — an admin turns ${tasks.created.length === 1 ? "it" : "each"} on in the Workers app`] : []),
+          ...(tasks?.created.length
+            ? [`tasks: ${tasks.created.join(", ")} made ${built.manifest.worker ? `in ${built.manifest.worker}` : "turned off"} — an admin turns ${tasks.created.length === 1 ? "it" : "each"} on in ${built.manifest.worker ? "that package's admin page" : "the Workers app"}`]
+            : []),
         ],
         live: !held,
         ...(graph && (graph.types.length || graph.edges.length) ? { graph } : {}),

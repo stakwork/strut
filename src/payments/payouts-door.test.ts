@@ -120,6 +120,16 @@ export default defineStep({
     await rm(root, { recursive: true, force: true });
   });
 
+  it("a person's own door also says their level and the rate, as task/me does: a package's worker page shows what strut's worker screen shows", async () => {
+    const cy = await sphinxSignIn(req);
+    await booked(cy.actor, 2_500_000, "answer-xp");
+    const seen = await strut.payouts.of(cy.actor).view();
+    assert.deepEqual(seen.xp, { sats: 2_500, level: 3, fromSats: 2_500, toSats: 5_000 });
+    assert.deepEqual([seen.rate?.perBtc["USD"], seen.rate?.source], [100_000, "test"]);
+    const me = (await call(cy.token, "task/me")).result as { xp: unknown; rate: { perBtc: Record<string, number> } };
+    assert.deepEqual([me.xp, me.rate.perBtc["USD"]], [seen.xp, seen.rate?.perBtc["USD"]]);
+  });
+
   it("a Sphinx sign-in: task/withdraw keysends to the session's address, and task/me reads what is left", async () => {
     const ana = await sphinxSignIn(req);
     await booked(ana.actor, 10_000_000, "answer-1");

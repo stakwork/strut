@@ -6,8 +6,9 @@ import { summaryHead, labelsOf } from "../proposal-view";
 //
 // The card strut's own UI draws for a proposal — a tool call waiting on a
 // person — in the run overview (the run's) and the job timeline (the
-// job's): the step, its title, the model's rationale, the status, and
-// Accept / Reject while it is pending. Accept runs the step on the server
+// job's): the step, its title, the status, and Accept / Reject while it is
+// pending; a click opens the summary, the card's fields and the model's
+// rationale. Accept runs the step on the server
 // then and there; the row shows the result or the error it came back with.
 // The generic body: the step's input as JSON, folded. A host's card renders
 // by `step`; this one renders any.
@@ -59,10 +60,10 @@ export function ProposalList(props: {
               <span class={`badge prop-badge prop-badge-${status}`}>{status}</span>
             </button>
             {p.summary && open !== p.id && <div class="prop-summary">{summaryHead(p.summary)}</div>}
-            {p.rationale && <div class="prop-why">{p.rationale}</div>}
             {open === p.id && (
               <div class="prop-body">
                 {p.summary && <div class="prop-summary prop-summary-full">{p.summary}</div>}
+                {p.rationale && <div class="prop-why">Why: {p.rationale}</div>}
                 {card ? (
                   <dl class="prop-fields">
                     {card.fields.map((f, i) => (

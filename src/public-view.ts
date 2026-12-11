@@ -397,17 +397,8 @@ export function createPublicViewDoor(deps: PublicViewDoorDeps): PublicViewCapabi
 
 // ── the card ────────────────────────────────────────────────────────────────
 
-/** A sign-in method as the Public view tab names it (web/src/public-view.ts
- *  `SIGN_IN_METHODS`). */
-const SIGN_IN_WORDS: Record<string, string> = {
-  sphinx: "their Sphinx account, through the wallet that holds it (Peel)",
-  key: "this browser's key",
-  lnurl: "a Lightning wallet (LNURL-auth)",
-  nostr: "a Nostr extension",
-  ticket: "a host's ticket",
-};
 /** A sign-in method in the words of a person who is not technical: the
- *  card's "Who can open it". */
+ *  card's "Who can use it". */
 const SIGN_IN_PLAIN: Record<string, string> = {
   sphinx: "their Sphinx account, in the Peel app",
   key: "a key their browser keeps",
@@ -424,14 +415,13 @@ export function needLine(l: NeedLine): string {
 
 /**
  * The card (`app/make-public`'s `describe`), for a person who is not
- * technical: `Put "<title>" online`, a few plain sentences, then who can
- * open it and how they sign in, and how much else on this server it makes
- * visible. Under Details (`CardField.detail`): the app and its version and
- * hold, each line of the cascade with what it exposes (as the Public view
- * tab shows it), and the sign-in's workings. Runs anyone reads whole, a
- * read that reaches an outside service with this server's credentials, a
- * live version that moves and no sign-in are dangers, never folded; so is
- * anything that makes the yes fail. `input` pins the version.
+ * technical: `Put "<title>" online` and a line on who can open it and how
+ * much else on this server it shows. In place, never folded: what goes
+ * wrong or what anyone could reach — the yes failing, no sign-in, runs anyone
+ * reads whole, a read that reaches an outside service with this server's
+ * credentials. Under Details: who can use it,
+ * the app and its hold, and each line of the cascade with what it exposes
+ * (as the Public view tab shows it). `input` pins the version.
  */
 export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined): ProposalDescription {
   const actions = { accept: "Put it online", reject: "Don't" };
@@ -441,30 +431,53 @@ export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined
   if (plan.served) fails.push(`this strut server serves ${plan.served}, whose serve.yaml writes the public view at every deploy`);
   if ("error" in needs) {
     fails.push(needs.error);
-    return {
-      title: `Put ${cfg.name} online`,
-      summary: `Approving it fails: ${fails.join("; ")}.`,
-      fields: [{ label: "App", value: `${cfg.name}${cfg.version ? ` ${cfg.version}` : ""} — ${needs.error}`, danger: true }],
-      actions,
-      full: true,
-    };
+    return { title: `Put ${cfg.name} online`, fields: [{ label: "Approving it fails", value: fails.join("; "), danger: true }], actions, full: true };
   }
   const app = needs.app!;
   const v = version ?? app.version;
   const vis = plan.visitors;
   const nobody = !vis.signIn.length;
-  const moves = !!live && live.version !== v;
-
-  // Shown: what a person who is not technical decides on.
+  const moves = !!live && live.version !== v && !plan.seeded;
   const fields: CardField[] = [];
-  const signIn = vis.signIn.map((m) => SIGN_IN_PLAIN[m] ?? m);
+
+  // In place: what goes wrong, and what anyone with the link could reach.
+  if (fails.length) fields.push({ label: "Approving it fails", value: fails.join("; "), danger: true });
+  const wholeRuns = needs.workflows.filter((w) => w.checked && w.runs).map((w) => w.name);
+  const outside = needs.reads.filter((r) => r.checked && r.note.startsWith("calls ")).map((r) => r.name);
+  const exposes = [
+    ...(wholeRuns.length ? [`every run of ${andWords(wholeRuns)}, in full`] : []),
+    ...(outside.length ? [`${andWords(outside)}, an outside service the page calls with this server's own credentials`] : []),
+  ];
+  if (exposes.length) fields.push({ label: "Anyone with the link reads", value: exposes.join("\n"), danger: true });
+  const key = vis.visitorKey === "domain" ? "a key per domain, so a visitor is someone new on each domain" : "the root key, so a visitor is one person on every app here";
+  const setting = vis.set ? "The public view's own setting, unchanged." : "The default; a person changes it in Publish → Public view.";
+  fields.push(
+    nobody
+      ? { label: "Who can use it", value: `Nobody: the public view offers no sign-in, so every visitor is anonymous and no worker can sign in. ${setting}`, danger: true }
+      : { label: "Who can use it", value: `Whoever signs in with ${orWords(vis.signIn.map((m) => SIGN_IN_PLAIN[m] ?? m))} (${key}); anyone else sees it signed out. ${setting}` },
+  );
+
+  // Under Details: the app, its hold, and each line of the cascade.
+  fields.push({ label: "App", value: `${app.name} ${v}${plan.summary ? `: ${plan.summary}` : ""}` });
   fields.push({
-    label: "Who can open it",
-    value: nobody
-      ? "Anyone with the link, but nobody can sign in to it, so nobody can work in it."
-      : `Anyone with the link. To use it, they sign in with ${orWords(signIn)}; anyone else sees it signed out.`,
-    ...(nobody ? { danger: true } : {}),
+    label: "Held at",
+    value: plan.seeded
+      ? "not held: strut seeds this app, so it follows strut's releases"
+      : `${v}: a later publish is a draft until someone makes it live` + (moves ? `. Its live version moves from ${live!.version} to ${v}, for everyone who opens it` : live?.held ? " (already held there)" : ""),
   });
+  // The version declares no account widget: said, since strut's own
+  // sign-out and Withdraw are then not on the page.
+  if (app.noAccount) fields.push({ label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
+  const section = (label: string, lines: NeedLine[]) => {
+    if (lines.length) fields.push({ label, value: lines.map(needLine).join("\n") });
+  };
+  section("Workflows", needs.workflows);
+  section("Reads the page may call", needs.reads);
+  section("Steps", needs.steps);
+  if (needs.concepts.length) fields.push({ label: "Concept trees", value: needs.concepts.map((c) => `${needLine(c)} (read by ${c.from.join(", ")})`).join("\n") });
+  if (needs.perRun.length) fields.push({ label: "Decided per run, not added", value: needs.perRun.join("\n") });
+
+  // The line under the title: is it new, and how much else it shows.
   const counted: Array<[number, string, string]> = [
     [needs.workflows.filter((l) => l.checked).length, "workflow", "workflows"],
     [needs.reads.filter((l) => l.checked).length, "thing the page reads", "things the page reads"],
@@ -472,75 +485,10 @@ export function makePublicCard(cfg: MakePublic, plan: MakePublicPlan | undefined
     [needs.concepts.filter((l) => l.checked).length, "Concept tree", "Concept trees"],
   ];
   const parts = counted.filter(([n]) => n > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
-  fields.push({
-    label: "What else they can see",
-    value: parts.length ? `${andWords(parts)} on this server, each listed under Details.` : "Nothing else: only this page.",
-  });
-  // The version declares no account widget: said, since strut's own
-  // sign-out and Withdraw are then not on the page.
-  if (app.noAccount) fields.push({ label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
-
-  // Under Details: the app, its version and hold, each line of the cascade
-  // with what it exposes (as the Public view tab shows it), the sign-in.
-  // A danger is never folded.
-  const detail = (f: CardField): CardField => (f.danger ? f : { ...f, detail: true });
-  fields.push(detail({ label: "App", value: `${app.title} — ${app.name} ${v}${plan.summary ? `: ${plan.summary}` : ""}` }));
-  fields.push(
-    detail({
-      label: "Held at",
-      value: plan.seeded
-        ? "not held: strut seeds this app, so it follows strut's releases"
-        : `${v}: a later publish is a draft until someone makes it live` +
-          (moves ? `. Its live version moves from ${live!.version} to ${v}, for everyone who opens it` : live?.held ? " (already held there)" : ""),
-      ...(moves && !plan.seeded ? { danger: true } : {}),
-    }),
-  );
-  const section = <L extends NeedLine>(label: string, lines: L[], danger: (l: L) => boolean) => {
-    if (!lines.length) return;
-    const d = lines.some((l) => l.checked && danger(l));
-    fields.push(detail({ label, value: lines.map(needLine).join("\n"), ...(d ? { danger: true } : {}) }));
-  };
-  section("Workflows", needs.workflows, (w) => w.runs);
-  section("Reads the page may call", needs.reads, (r) => r.note.startsWith("calls "));
-  section("Steps", needs.steps, () => false);
-  if (needs.concepts.length) {
-    fields.push(detail({ label: "Concept trees", value: needs.concepts.map((c) => `${needLine(c)} (read by ${c.from.join(", ")})`).join("\n") }));
-  }
-  if (needs.perRun.length) fields.push(detail({ label: "Decided per run, not added", value: needs.perRun.join("\n") }));
-  const how = vis.signIn.map((m) => SIGN_IN_WORDS[m] ?? m).join("; ");
-  const key = vis.visitorKey === "domain" ? "a key per domain, so a visitor is someone new on each domain" : "the root key, so a visitor is one person on every app here";
-  fields.push(
-    detail({
-      label: "Who can sign in",
-      value: nobody
-        ? "nobody: the public view offers no sign-in, so every visitor is anonymous and no worker can sign in. A person changes that in Publish → Public view."
-        : `${how}, with ${key}. ${vis.set ? "The public view's own setting, unchanged." : "The default; a person changes it in Publish → Public view."} Anyone else sees the page signed out.`,
-      ...(nobody ? { danger: true } : {}),
-    }),
-  );
-
-  const lines: string[] = [];
-  lines.push(`Anyone with the link can open "${app.title}".`);
-  if (plan.listed) lines.push("It is online already: only what it needs now and is not there yet is added.");
-  lines.push(nobody ? "Nobody can sign in to it, so nobody can work in it." : `To use it, people sign in with ${orWords(signIn)}.`);
-  lines.push(parts.length ? `It also lets them see ${andWords(parts)} on this server.` : "Nothing else on this server becomes visible.");
-  if (app.noAccount) lines.push("It hides the account button: people sign out and withdraw in the app's own page.");
-  // The dangers, said plainly: what a stranger could read or reach.
-  const wholeRuns = needs.workflows.filter((w) => w.checked && w.runs).map((w) => w.name);
-  if (wholeRuns.length) lines.push(`Anyone with the link can read every run of ${andWords(wholeRuns)}, in full.`);
-  const outside = needs.reads.filter((r) => r.checked && r.note.startsWith("calls ")).map((r) => r.name);
-  if (outside.length) lines.push(`The page can call ${andWords(outside)}, an outside service, with this server's own credentials.`);
-  if (!plan.seeded) lines.push(moves ? `Everyone who opens it gets version ${v} from now on, and later changes wait until someone makes them live.` : "Later changes to it wait until someone makes them live.");
-  lines.push("Nothing already online is changed or taken down.");
-  if (fails.length) lines.push(`Approving it fails: ${fails.join("; ")}.`);
-  return {
-    title: `Put "${app.title}" online`,
-    summary: lines.join(" "),
-    fields,
-    actions,
-    full: true,
-    input: { name: cfg.name, version: v },
-  };
+  const summary =
+    (plan.listed ? "Online already: only what it needs now is added, and nothing there is taken down." : "Anyone with the link can open it.") +
+    (parts.length ? ` It also shows ${andWords(parts)} on this server.` : "");
+  return { title: `Put "${app.title}" online`, summary, fields, actions, full: true, input: { name: cfg.name, version: v } };
 }
 
 /** "a", "a or b", "a, b or c". */

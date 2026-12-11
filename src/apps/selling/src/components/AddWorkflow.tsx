@@ -53,7 +53,7 @@ export function AddWorkflow(props: { choices: WorkflowChoice[]; onAdd: (name: st
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          {error && <p className="px-3 pt-1 text-sm text-destructive">{error}</p>}
+          {error && <p className="px-3 pt-1 text-sm text-warning">{error}</p>}
           {shown.length === 0 && <p className="px-3 pt-2 text-sm text-muted-foreground">{props.choices.length ? "No workflow matches." : "Every workflow here is public already."}</p>}
           {shown.map((c) => (
             <div key={c.name} className="flex items-center justify-between gap-3 rounded-md px-3 py-2 hover:bg-muted/60">

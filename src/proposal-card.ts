@@ -5,6 +5,9 @@ import type { CardField, EditableField, ProposalDescription } from "./core.js";
  * data a host draws without knowing the step — a title, an optional summary,
  * up to 12 label/value fields, the button labels, and `full`: true when the
  * fields cover everything that will run (nothing cut, no key left out).
+ * Minimal by default: a host shows the title (the headline), the summary
+ * (one short line) and the `danger` fields (what fails or is lost), and
+ * folds every other field under Details.
  * Computed once at proposal time (proposals.ts `proposeCall`) from the
  * step's `describe`, else a table below, else the step's input. The model's
  * `rationale` is never in it.

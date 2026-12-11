@@ -1,5 +1,5 @@
 // A change the assistant proposed (Hive's `StrutProposalCard`): what step
-// it would run and with what — the card's fields, computed at proposal time
+// it would run and with what — the card, computed at proposal time
 // (src/proposal-card.ts) — and the person's decision on it
 // (`proposal/decide`): accept runs it, reject records why, and an applied
 // one says what it did when its step has a line for it (`result.outcome`:
@@ -10,9 +10,14 @@
 // card in a shared conversation says whose it is (`viewer.decides` false). In
 // a thread its viewer only reads (an admin reading someone else's), it
 // decides nothing.
+//
+// Minimal by default: the headline (the card's title), its one line (the
+// summary), what really goes wrong (a `danger` field), what it did once
+// settled, and the buttons. Everything else — the card's other fields and
+// the model's rationale — is behind Details, a click away.
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Lightbulb, Loader2, Pencil, RotateCcw, ShieldCheck, X } from "lucide-react";
+import { Check, ChevronRight, Lightbulb, Loader2, Pencil, RotateCcw, ShieldCheck, X } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { Button } from "@/components/ui/button";
@@ -24,6 +29,9 @@ import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus 
 import { ADMIN_MUST_APPROVE, acceptLook, waitingFor } from "../lib/proposals";
 import { useReadOnly } from "../viewer";
 import { Notice, Pill, errorText } from "./bits";
+
+/** About two lines of the card's summary: a longer one is cut there until Details opens. */
+const SUMMARY_CLAMP = 140;
 
 const STATUS: Record<ProposalStatus, { label: string; tone: Tone }> = {
   pending: { label: "Waiting on you", tone: "attention" },
@@ -44,7 +52,7 @@ export const stepLabel = (step: string) => {
   return ns ? `${ns[0]!.toUpperCase()}${ns.slice(1)} · ${words}` : words;
 };
 
-/** A card's fields, label beside value; a danger's label in red. */
+/** A card's fields, label beside value; a danger's label in the colour of an error. */
 function Fields({ fields }: { fields: CardField[] }) {
   return (
     <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs">
@@ -130,14 +138,20 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState(false);
   const p = live.data;
   const status: ProposalStatus = p?.status ?? brief.status;
   const card = p?.card ?? brief.card;
   // Replaced by a newer card while it waited (the turn's brief may predate it).
   const replaced = !!(p?.replacedBy ?? brief.replacedBy);
-  // A setting most people need not read is folded under Details; a danger never is.
-  const shown = card?.fields.filter((f) => !f.detail || f.danger) ?? [];
-  const folded = card?.fields.filter((f) => f.detail && !f.danger) ?? [];
+  // In place: the title, the summary, the dangers. The rest, and why the
+  // model asked, is behind Details. A summary longer than its two lines opens
+  // whole there too.
+  const summary = card?.summary ?? brief.summary;
+  const rationale = p?.rationale ?? brief.rationale;
+  const dangers = card?.fields.filter((f) => f.danger) ?? [];
+  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger) ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
+  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
   // Someone else's card (a shared conversation): not this viewer's to decide.
   const others = p?.viewer?.decides === false;
   const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
@@ -166,6 +180,9 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
 
   if (replaced) return null;
   const showEdit = editing && canEdit;
+  const reason = p?.decision?.reason && status === "rejected" ? p.decision.reason : undefined;
+  const outcome = status === "applied" ? p?.result?.outcome : undefined;
+  const adminOnly = canDecide && accept === "admin";
   return (
     <div
       className={cn("rounded-lg border bg-card text-card-foreground transition-opacity", (status === "applied" || status === "rejected") && "opacity-70", showEdit && "border-primary/60")}
@@ -183,7 +200,7 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
             </span>
           </div>
           <div className={cn("break-words text-sm font-medium", status === "rejected" && "line-through decoration-1")}>{card?.title ?? p?.title ?? brief.title}</div>
-          {showEdit && (
+          {showEdit ? (
             <EditFieldsForm
               fields={editable!}
               busy={deciding !== null}
@@ -194,55 +211,74 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
               }}
               onSave={(edits) => void decide("accept", edits)}
             />
-          )}
-          {!showEdit && (card?.summary ?? brief.summary) && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{card?.summary ?? brief.summary}</p>}
-          {!showEdit && shown.length ? <Fields fields={shown} /> : null}
-          {!showEdit && folded.length ? (
-            <details className="text-xs" data-testid="proposal-details">
-              <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">Details</summary>
-              <div className="pt-1">
-                <Fields fields={folded} />
-              </div>
-            </details>
-          ) : null}
-          {!showEdit && (p?.rationale ?? brief.rationale) && <p className="text-xs italic text-muted-foreground">{p?.rationale ?? brief.rationale}</p>}
-          {!showEdit && p?.decision?.reason && status === "rejected" && <p className="text-xs text-muted-foreground">Reason: {p.decision.reason}</p>}
-          {!showEdit && p?.result?.error && <p className="text-xs text-rose-700 dark:text-rose-300">{p.result.error}</p>}
-          {!showEdit && status === "applied" && p?.result?.outcome && <Markdown text={p.result.outcome} className="text-xs" />}
-          {!showEdit && note && <Notice tone="error">{note}</Notice>}
-          {!showEdit && others && !readOnly && status === "pending" && (
-            <p className="flex items-center gap-1 pt-1 text-xs text-muted-foreground" data-testid="proposal-not-yours">
-              <ShieldCheck className="size-3.5" />
-              {accept === "admin" ? ADMIN_MUST_APPROVE : waitingFor(p?.by?.actor)}
-            </p>
-          )}
-          {!showEdit && canDecide && (
-            <div className="flex items-center justify-end gap-1 pt-1">
-              {accept === "admin" && (
-                <span className="mr-auto flex items-center gap-1 text-xs text-muted-foreground" data-testid="proposal-admin-only">
+          ) : (
+            <>
+              {summary && (
+                <p className={cn("whitespace-pre-wrap break-words text-xs text-muted-foreground", !open && "line-clamp-2")} data-testid="proposal-summary">
+                  {summary}
+                </p>
+              )}
+              {dangers.length ? <Fields fields={dangers} /> : null}
+              {reason && <p className="text-xs text-muted-foreground">Reason: {reason}</p>}
+              {p?.result?.error && <p className="text-xs text-rose-600 dark:text-rose-400">{p.result.error}</p>}
+              {outcome && <Markdown text={outcome} className="text-xs" />}
+              {note && <Notice tone="error">{note}</Notice>}
+              {open && details.length ? (
+                <div className="border-t pt-1.5" data-testid="proposal-details">
+                  <Fields fields={details} />
+                </div>
+              ) : null}
+              {others && !readOnly && status === "pending" && (
+                <p className="flex items-center gap-1 pt-1 text-xs text-muted-foreground" data-testid="proposal-not-yours">
                   <ShieldCheck className="size-3.5" />
-                  {ADMIN_MUST_APPROVE}
-                </span>
+                  {accept === "admin" ? ADMIN_MUST_APPROVE : waitingFor(p?.by?.actor)}
+                </p>
               )}
-              {canEdit && (
-                <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => { setNote(null); setEditing(true); }} data-testid="proposal-edit-btn">
-                  <Pencil />
-                  Edit
-                </Button>
+              {(hasDetails || canDecide) && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {hasDetails && (
+                    <button
+                      type="button"
+                      className="-ml-0.5 flex items-center gap-0.5 rounded text-xs text-muted-foreground hover:text-foreground"
+                      aria-expanded={open}
+                      onClick={() => setOpen((o) => !o)}
+                      data-testid="proposal-details-toggle"
+                    >
+                      <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+                      Details
+                    </button>
+                  )}
+                  {adminOnly && (
+                    <span className="ml-2 flex items-center gap-1 text-xs text-muted-foreground" data-testid="proposal-admin-only">
+                      <ShieldCheck className="size-3.5" />
+                      {ADMIN_MUST_APPROVE}
+                    </span>
+                  )}
+                  {canDecide && (
+                    <span className="ml-auto flex items-center gap-1">
+                      {canEdit && (
+                        <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => { setNote(null); setEditing(true); }} data-testid="proposal-edit-btn">
+                          <Pencil />
+                          Edit
+                        </Button>
+                      )}
+                      {accept === "accept" && (
+                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")}>
+                          {deciding === "accept" ? <Loader2 className="animate-spin" /> : status === "failed" ? <RotateCcw /> : <Check />}
+                          {status === "failed" ? "Accept again" : (card?.actions.accept ?? "Approve")}
+                        </Button>
+                      )}
+                      {status === "pending" && (
+                        <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => void decide("reject")}>
+                          {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
+                          {card?.actions.reject ?? "Reject"}
+                        </Button>
+                      )}
+                    </span>
+                  )}
+                </div>
               )}
-              {accept === "accept" && (
-                <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")}>
-                  {deciding === "accept" ? <Loader2 className="animate-spin" /> : status === "failed" ? <RotateCcw /> : <Check />}
-                  {status === "failed" ? "Accept again" : (card?.actions.accept ?? "Approve")}
-                </Button>
-              )}
-              {status === "pending" && (
-                <Button size="sm" variant="ghost" className="h-7 text-rose-700 dark:text-rose-300" disabled={deciding !== null} onClick={() => void decide("reject")}>
-                  {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
-                  {card?.actions.reject ?? "Reject"}
-                </Button>
-              )}
-            </div>
+            </>
           )}
         </div>
       </div>

@@ -16,7 +16,7 @@ import { testBackends } from "../graph/test-util.js";
 import type { GraphBackend } from "../graph/backend.js";
 import type { KitLocation } from "./kit.js";
 import { buildTools } from "../ai/tools.js";
-import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, scopeAppJobs } from "./tools.js";
+import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, knowledgeAdminPage, scopeAppJobs } from "./tools.js";
 import { jobRoot, saveJobUpload } from "../jobs.js";
 import { runStep } from "../run-step.js";
 import { parseManifest } from "./manifest.js";
@@ -864,5 +864,16 @@ describe("step_run — the app door", () => {
     const res = await strut.app.request("/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...auth }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "nope/x", params: {} }) });
     assert.ok([200, 400, 404].includes(res.status));
     await sleep(0);
+  });
+});
+
+describe("knowledgeAdminPage — the one page that writes any domain node", () => {
+  it("is strut/knowledge as a first-party page shown to an admin, and nothing else", () => {
+    const app = (name: string, firstParty: boolean, admin: boolean) => ({ name, version: "v1", ...(firstParty ? { firstParty: true as const } : {}), ...(admin ? { admin: true as const } : {}) });
+    assert.equal(knowledgeAdminPage(app("strut/knowledge", true, true)), true);
+    assert.equal(knowledgeAdminPage(app("strut/knowledge", true, false)), false, "a member's page");
+    assert.equal(knowledgeAdminPage(app("strut/knowledge", false, true)), false, "not first-party (no person on the call)");
+    assert.equal(knowledgeAdminPage(app("strut/jamie", true, true)), false, "another app");
+    assert.equal(knowledgeAdminPage(undefined), false);
   });
 });

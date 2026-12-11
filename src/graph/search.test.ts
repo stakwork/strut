@@ -603,7 +603,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 22, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 23, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -636,7 +636,7 @@ for (const tb of testBackends()) {
       assert.equal(await reader.getSchema("Nope"), null);
     });
 
-    it("ontology: the registry's twenty types and twenty-two edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
+    it("ontology: the registry's twenty types and twenty-four edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
       const { schemas, edges } = await reader.listSchemas();
       assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowVersion", "TestCase"]);
       const run = schemas.find((s) => s.type === "StrutRun")!;
@@ -651,7 +651,9 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 22);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 24);
+      assert.ok(edges.some((e) => e.edge_type === "LAUNCHED" && e.source_type === "Person" && e.target_type === "StrutRun"));
+      assert.ok(edges.some((e) => e.edge_type === "STARTED" && e.source_type === "Person" && e.target_type === "StrutJob"));
       assert.ok(edges.some((e) => e.edge_type === "CHILD_OF" && e.source_type === "Concept" && e.target_type === "Concept"));
       assert.ok(edges.some((e) => e.edge_type === "PARENT_OF" && e.source_type === "Concept" && e.target_type === "Concept"));
       assert.ok(edges.some((e) => e.edge_type === "ABOUT" && e.source_type === "Claim" && e.target_type === "StrutWorkflow"));

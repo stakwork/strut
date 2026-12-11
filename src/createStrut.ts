@@ -80,7 +80,7 @@ import { ledgerPath, openLedger, priceOf, usdToMicros, type LedgerStore } from "
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 import { taskAppProblem } from "./tasks/answer-schema.js";
 import { createTaskTypes } from "./tasks/set-type.js";
-import { appTaskTypeProblems, appTypesMissing, declareAppTaskTypes } from "./tasks/app-types.js";
+import { appTaskTypeProblems, appTypesMissing, declareAppTaskTypes, declareToPackage, packageTaskProblems } from "./tasks/app-types.js";
 import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { createTasks, memoryTaskStores, openTaskDb, openTaskStores, TaskError, TASKS_IN_MEMORY, tasksPath, TASK_PARK_PREFIX, TASK_REQUESTS_PER_MINUTE, type TasksCapability, type TasksService, type WorkerTasksCapability } from "./tasks/tasks.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
@@ -210,7 +210,7 @@ import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
 import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
-import { projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import { backfillPeople, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -2441,6 +2441,7 @@ export async function createStrut<TServices = unknown>(
     withdrawals,
     payer: () => payments.payer(),
     lightning: () => payments.lightning(),
+    rate: () => payments.rate.read(),
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
   });
   // Add sats (§8, §9; src/payments/deposits.ts): an invoice INTO the wallet,
@@ -2762,10 +2763,25 @@ export async function createStrut<TServices = unknown>(
       summarize: llmSummarizer({ ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) }),
       // An app's declared graph types are registered here, on Neo4j.
       ...(graph ? { graph } : {}),
-      // The task types it answers (`tasks:`): checked at build, made or updated at publish.
+      // The task types it answers (`tasks:`): checked at build, made or
+      // updated at publish — in the task store, or, for an app on a package
+      // (`worker:`), by that package's `declare` step, run as strut's own
+      // call as its `settled` is (src/tasks/app-types.ts).
       taskTypes: {
-        check: async (manifest, app) => appTaskTypeProblems(manifest, await (hostTasks ?? tasks.capability).types(), app),
-        declare: (app, manifest, by) => declareAppTaskTypes(hostTasks ?? tasks.capability, app, manifest, by),
+        check: async (manifest, app) => (manifest.worker ? packageTaskProblems(manifest, humanProvider) : appTaskTypeProblems(manifest, await (hostTasks ?? tasks.capability).types(), app)),
+        declare: (app, manifest, by) =>
+          manifest.worker
+            ? declareToPackage(
+                async (type, pkg, input) => {
+                  const r = await runSingleStep(type, registry, services, { config: { ...input }, literalConfig: true, package: pkg });
+                  if (r.status !== "success") throw new Error(r.error?.message ?? `${type}: ${r.status}`);
+                  return r.output;
+                },
+                humanProvider,
+                app,
+                manifest,
+              )
+            : declareAppTaskTypes(hostTasks ?? tasks.capability, app, manifest, by),
       },
     });
   (services as Record<string, unknown>)["apps"] = apps;
@@ -3356,7 +3372,8 @@ export async function createStrut<TServices = unknown>(
           // refreshes its `StrutChat` (plans/jamie-app.md §2). Its end was
           // recorded from the run's terminal event, before this.
           const convs = (services as Record<string, unknown>)["conversations"] as Partial<ConversationReader> | undefined;
-          void projectRunOnce(runGraph, store, key, runId, jobs, typeof convs?.record === "function" ? (convs as ConversationReader) : undefined, ownProposals).catch((err) =>
+          // …and with people's names, for the `Person` who launched it.
+          void projectRunOnce(runGraph, store, key, runId, jobs, typeof convs?.record === "function" ? (convs as ConversationReader) : undefined, ownProposals, people).catch((err) =>
             console.error(`[projector] run ${key}/${runId} was not projected:`, err),
           );
           if (detachedEnds.has(`${key}/${runId}`)) detachedEnds.set(`${key}/${runId}`, true);
@@ -7930,6 +7947,74 @@ export async function createStrut<TServices = unknown>(
         ...(actor ? { actor } : {}),
       });
       return c.json(out, out.state === "waiting" ? 202 : 201);
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  // Commit… on a package whose home is a strut server (package-homes §2.2,
+  // §2.5, Decided 22), for a host's own Commit… button: what it would do,
+  // and an admin's Commit…, through the doors `package/commit` reaches by a
+  // proposal. Kept here: a release onto this box's latest. The team's: sent
+  // to the server it is followed from, which decides there. A repository's
+  // Commit… stays `POST /packages/repos/:publisher/:name/commit`.
+  const commitHome = async (pkg: string): Promise<{ here: true } | { peer: string } | { refused: string; status: 409 }> => {
+    const opened = await repos.get(pkg);
+    if (opened) return { refused: `package_commit_repository: ${pkg} is opened from ${opened.url}: its Commit… is POST /packages/repos/${pkg}/commit`, status: 409 };
+    if (await pushSender.homePlan(pkg)) return { here: true };
+    const team = (await subscriptions.team(pkg))?.peer;
+    if (team) return { peer: team };
+    return { refused: `package_commit_no_home: ${pkg} is not kept here or followed from another strut server, so no Commit… here sends it anywhere`, status: 409 };
+  };
+  app.get("/packages/:publisher/:name/commit", async (c) => {
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    if (!PACKAGE_NAME.test(pkg)) return c.json({ error: "package is publisher/name" }, 400);
+    try {
+      const home = await commitHome(pkg);
+      if ("refused" in home) return c.json({ error: home.refused }, home.status);
+      const message = await repos.pendingMessage(pkg);
+      if ("here" in home) {
+        const plan = (await pushSender.homePlan(pkg))!;
+        return c.json({ package: pkg, home, ...(plan.version ? { version: plan.version } : {}), ...(plan.base ? { base: plan.base } : {}), changes: plan.changes, ...(message ? { message } : {}) });
+      }
+      const actor = await resolveActor(c);
+      const plan = await pushSender.plan(pkg, home.peer, actor);
+      return c.json({
+        package: pkg,
+        home,
+        ...(plan.base ? { base: plan.base } : {}),
+        changes: plan.changes,
+        reachable: plan.reachable,
+        ...(plan.membersPush ? { membersPush: plan.membersPush } : {}),
+        ...(message ? { message } : {}),
+      });
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  app.post("/packages/:publisher/:name/commit", async (c) => {
+    if (registryWasInjected) return c.json({ error: "package_unsupported: committing is disabled when the registry is provided at construction time" }, 409);
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: only an admin commits here; a member's Commit… is package/commit's, through the assistant" }, 403);
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    if (!PACKAGE_NAME.test(pkg)) return c.json({ error: "package is publisher/name" }, 400);
+    const { message, replace } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    if (typeof message !== "string" || !message.trim()) return c.json({ error: "message is what changed, in the person's words" }, 400);
+    if (replace !== undefined && !(Array.isArray(replace) && replace.every((n) => typeof n === "string"))) return c.json({ error: "replace is the names of the locked edits here to send over the team's change" }, 400);
+    try {
+      const home = await commitHome(pkg);
+      if ("refused" in home) return c.json({ error: home.refused }, home.status);
+      const actor = await resolveActor(c);
+      // An admin's Commit…: kept here it goes straight onto the latest; the
+      // team's goes over the person's own link when they have one, else the box's.
+      const out = await pushSender.send({
+        ...("peer" in home ? { peer: home.peer } : {}),
+        package: pkg,
+        message,
+        ...("peer" in home && replace ? { replace: replace as string[] } : {}),
+        ...(actor ? { actor } : {}),
+      });
+      // Committed: the saved message was for these edits.
+      await oneAtATime(() => repos.setMessage(pkg, "", { kept: true })).catch(() => undefined);
+      return c.json({ ...out, ...("peer" in home ? { to: home.peer } : {}) }, out.state === "waiting" ? 202 : 201);
     } catch (err) {
       return pushError(c, err);
     }
@@ -13675,6 +13760,10 @@ export async function createStrut<TServices = unknown>(
   let ledgerSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSwept: Promise<void> | undefined;
+  /** The one-time people backfill (graph/projector.ts `backfillPeople`),
+   *  and the flag that ends it between pages when strut closes. */
+  let peopleBackfilled: Promise<void> | undefined;
+  let peopleBackfillStop = false;
 
   /** Record that this process is stopping on purpose (`stopped.json`, read
    *  by the next boot: its resumes are `planned`, not crashes). Sync: a
@@ -13704,6 +13793,8 @@ export async function createStrut<TServices = unknown>(
     if (nodeFilesSweepTimer) clearInterval(nodeFilesSweepTimer);
     nodeFilesSweepTimer = undefined;
     await nodeFilesSwept;
+    peopleBackfillStop = true;
+    await peopleBackfilled;
     await followUps.stop();
     tasks.stop();
     publicTools.close();
@@ -13896,6 +13987,19 @@ export async function createStrut<TServices = unknown>(
       nodeFilesSwept = sweepNodeFiles();
     }, 24 * 60 * 60 * 1000);
     nodeFilesSweepTimer.unref?.();
+  }
+  // Once per graph, at boot: the people links for the runs and jobs the
+  // graph held before the projector wrote them (graph/projector.ts
+  // `backfillPeople`: `Person -LAUNCHED->` a run, `-STARTED->` a job).
+  // Detached; a close ends it between pages, and the next boot starts over.
+  if (runGraph) {
+    const jobsReader = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
+    peopleBackfilled = backfillPeople(runGraph, store, { jobs: jobsReader, people, stopped: () => peopleBackfillStop }).then(
+      (r) => {
+        if (r.status === "done" && (r.runs || r.jobs)) console.log(`[projector] people backfilled: ${r.runs} run(s), ${r.jobs} job(s) linked to the person who started them`);
+      },
+      (err) => console.error(`[projector] the people backfill failed (the next boot tries again):`, err),
+    );
   }
   // The task store is the `task` SOURCE of parked runs (plans/human-steps.md
   // §2.3, §3): a `human` step parks on `task:<id>`; a task that leaves

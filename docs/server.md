@@ -86,7 +86,26 @@ index. A change in this area updates this file, not AGENTS.md.
   `actor`, `principal`, `parent_run_id`, `app` + `app_version`), what its
   model calls spent (`cost_usd`, `model_calls`, `input_tokens`,
   `output_tokens`, from `RunSummary.totals`, else summed from the log) and,
-  when it failed, `failed_step` (the run overview's rule). Then the
+  when it failed, `failed_step` (the run overview's rule). WHO: a run a
+  person launched themself (`personOf`: no `parentRunId`, `startedBy`,
+  `wake`, `onWrite`, `automation`, `verify` or `trial`, and a person's
+  origin — none, `app`, `host`, or `peer` on a person's credential) gets
+  `Person -LAUNCHED->` from the `Person` with that `actor`, and a Jamie
+  turn `Person -SENT->` its session (Neo4j); a job gets `Person -STARTED->`
+  from its record's `createdBy`, wherever it started. The Person is made
+  the first time (`personNode`, one at a time per actor), named by
+  `people.db`'s name, else the actor; a name still the bare actor takes
+  the person's name once one is known, and one the graph gave them since
+  is kept. A graph whose `Person` is not strut's (jarvis's, keyed by its
+  name, with no `actor`) gets none. `people.db` stays the record of who
+  someone is (docs/security.md "People"). What the graph held before
+  these links gets them ONCE PER GRAPH at boot (`backfillPeople`,
+  detached): every live `StrutRun` with an `actor` (its `run.start` read
+  for `personOf`), a Jamie turn's session, and every `StrutJob` from its
+  record, a page of 500 at a time, stamped `strut_people_backfill_v1` in
+  the migration ledger when done; a close ends it between pages,
+  unstamped, and the next boot starts over (the edge writer keeps one
+  edge per source, type and target). Then the
   workflow's RUN COUNTS are
   recounted onto its `StrutWorkflow` (`refreshWorkflowUsage`, one at a time
   per workflow): `usage_count`, `usage_count_30d`, `success_count`,

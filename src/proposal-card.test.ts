@@ -62,7 +62,9 @@ describe("proposal card", () => {
     // A new page: its name, the page it goes under, and what it says — plus inline editable fields.
     const added = await describeOf(addPage, { source_type: "Concept", source_data: { name: "Job" }, edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Release Notes", description: "Writing release notes.", docs: "One line per change." } });
     assert.equal(added.title, "Add Concept: Release Notes");
-    assert.deepEqual(added.fields.map((f) => [f.label, f.value]), [["Under", "Job"], ["Description", "Writing release notes."], ["Text", "One line per change."]]);
+    // Its description is the line under the title, never again in the fields.
+    assert.equal(added.summary, "Writing release notes.");
+    assert.deepEqual(added.fields.map((f) => [f.label, f.value]), [["Under", "Job"], ["Text", "One line per change."]]);
     assert.deepEqual(added.editable, [
       { key: "name", label: "Name", value: "Release Notes", required: true },
       { key: "description", label: "Description", value: "Writing release notes." },
@@ -85,6 +87,7 @@ describe("proposal card", () => {
     // An edit: the same fields as graph/edit-node's, titled as a page's.
     const edited = await describeOf(editPage, { ref_id: "abc", edits: [{ old: "a", new: "b" }], node_data: { description: "d" } });
     assert.equal(edited.title, "Edit Concept: abc");
+    assert.equal(edited.summary, "Changes its description, text");
     assert.deepEqual(edited.fields.map((f) => f.label), ["description", "Change text"]);
 
     // With a graph backend, edit-page prepares full resulting text in `editable` and guards stale overwrites in `applyEdits`.
@@ -130,7 +133,8 @@ describe("proposal card", () => {
     const cfg = { type: "Airport", parent: "Place", type_description: "An airport, by its code.", attributes: { code: "string", city: "?string" } };
     const c = await describeOf(createSchema, cfg);
     assert.equal(c.title, "Add node type: Airport");
-    assert.deepEqual(c.fields.map((f) => [f.label, f.value]), [["Under", "Place"], ["Description", "An airport, by its code."], ["Fields", "code: string, city: string (optional)"]]);
+    assert.equal(c.summary, "An airport, by its code.");
+    assert.deepEqual(c.fields.map((f) => [f.label, f.value]), [["Under", "Place"], ["Fields", "code: string, city: string (optional)"]]);
     const known = { services: { graph: { kind: "neo4j", schemas: { schema: async (t: string) => (t === "Airport" ? { type: "Airport" } : null) } } } } as unknown as StepContext<any>;
     assert.equal((await createSchema.describe!(createSchema.input.parse(cfg), known))?.title, "Add fields to node type: Airport");
     // A type a package keeps names it: the fields go into that package.
@@ -171,12 +175,13 @@ describe("proposal card", () => {
     assert.equal(dn.title, "Delete node n1");
     const g = await describeOf(appGrant, { name: "todo" });
     assert.equal(g.title, "Let app todo talk to the assistant as whoever opens it");
-    assert.ok(g.fields.every((f) => f.danger));
+    // A grant is no error: the workflow under Details, the app named once, in the title.
+    assert.deepEqual(g.fields, [{ label: "Workflow", value: "orchestrator", kind: "ref" }]);
     assert.deepEqual(g.actions, { accept: "Grant", reject: "Don't grant" });
     assert.match((await describeOf(appGrant, { name: "todo", workflow: "other" })).title, /run other/);
   });
 
-  it("package/install keeps its summary and adds fields", async () => {
+  it("package/install: the title, the package's description under it, the facts under Details", async () => {
     const hit = {
       package: "acme/linear", version: "1.0.0", license: "MIT", publisher: "acme", key: "abcdefghijklmnopqrstuvwxyz", index: "main", digest: "sha256:" + "a".repeat(64),
       detail: { apps: [{ title: "A" }], workflows: 2, steps: 1, concepts: 0, secrets: ["LINEAR_KEY"], can: { spends: false, acts: true, code: true } },
@@ -184,11 +189,14 @@ describe("proposal card", () => {
     const c2 = { services: { packages: { search: async () => ({ packages: [hit] }) } } } as unknown as StepContext<any>;
     const input = pkgInstall.input.parse({ package: "acme/linear" });
     const d = await pkgInstall.describe!(input, c2);
-    assert.match(d!.summary!, /^acme\/linear 1\.0\.0 \(MIT\) from acme/);
-    const card = buildCard({ input, title: d!.title!, summary: d!.summary!, described: d! });
-    assert.deepEqual(card.fields.map((f) => f.label), ["Version and license", "Publisher key", "Brings", "Needs", "Runs code"]);
-    assert.equal(card.fields[4]!.danger, true);
-    assert.equal(card.fields[3]!.value, "LINEAR_KEY");
+    assert.equal(d!.summary, undefined, "no description on the index: the title alone");
+    const card = buildCard({ input, title: d!.title!, described: d! });
+    assert.deepEqual(card.fields.map((f) => f.label), ["Version", "Publisher", "Brings", "Can", "Needs", "Checked"]);
+    assert.ok(card.fields.every((f) => !f.danger), "running code is a fact to read, not an error");
+    assert.equal(card.fields[2]!.value, "1 app (A), 2 workflows, 1 step — TypeScript that runs inside this strut server");
+    assert.equal(card.fields[4]!.value, "the secret LINEAR_KEY");
+    const described = await pkgInstall.describe!(input, { services: { packages: { search: async () => ({ packages: [{ ...hit, description: "Linear issues." }] }) } } } as unknown as StepContext<any>);
+    assert.equal(described!.summary, "Linear issues.");
     assert.deepEqual(card.actions, { accept: "Install", reject: "Don't install" });
   });
 });

@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_DIGEST } from "../../../packages/format.js";
+import { itemNames } from "./_shared.js";
 
 /**
  * An AGENT asks to MERGE a push waiting for review; an ADMIN says yes
@@ -40,17 +41,12 @@ export default defineStep({
     if (!push) return { title: "Merge a push", summary: `No push of ${cfg.digest} here.` };
     const who = push.actor ?? "someone";
     const title = `Merge ${who}'s push of ${push.package} ${push.version}`;
-    const changed = push.changed.length ? push.changed.join(", ") : "nothing";
     const fields: CardField[] = [
-      { label: "Package", value: `${push.package} ${push.version}`, kind: "ref" },
-      { label: "Pushed by", value: who },
-      { label: "Changed", value: changed },
+      // Not waiting for review: the yes fails.
+      ...(push.state !== "waiting" ? [{ label: "Refused", value: `it is ${push.state}, not waiting for review`, danger: true }] : []),
+      { label: "Changes", value: itemNames(push.package, push.changed) },
     ];
-    const summary =
-      push.state !== "waiting"
-        ? `${push.package} ${push.version} is ${push.state}, not waiting for review: the merge will be refused.`
-        : `Puts ${who}'s ${push.package} ${push.version} on the team's latest, where every teammate's machine takes it at its next sync. Changed since the release it was built on: ${changed}.`;
-    return { title, summary, fields, actions: { accept: "Merge", reject: "Don't merge" } };
+    return { title, summary: "Onto the team's latest, where every teammate's machine takes it at its next sync.", fields, actions: { accept: "Merge", reject: "Don't merge" } };
   },
   outcome(out: { package?: string; version?: string }) {
     return out?.version ? `Merged ${out.package} ${out.version}.` : "Merged.";

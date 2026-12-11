@@ -81,7 +81,7 @@ function ChangeCard({ change, wide, onWide }: { change: PendingChange; wide: boo
         </button>
         <span className="flex-1" />
         {!failed && (
-          <Button size="sm" variant="ghost" className="h-7 text-rose-700 dark:text-rose-300" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="change-reject">
+          <Button size="sm" variant="ghost" className="h-7 text-amber-700 dark:text-amber-300" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="change-reject">
             {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
             Reject
           </Button>

@@ -166,7 +166,7 @@ export const typeChangeInput = z.object({
     .max(PAY_SATS_MAX)
     .optional()
     .refine((v) => v === undefined || Math.abs(v * 1000 - Math.round(v * 1000)) <= 1e-6, "paySats is sats to the msat (at most three decimals)")
-    .describe("What one accepted answer earns its worker, in sats (0: unpaid, a new type's default). A rise is shown to the admin as a danger."),
+    .describe("What one accepted answer earns its worker, in sats (0: unpaid, a new type's default). A rise is said on the admin's card."),
   payUnit: z
     .union([z.string().max(PAY_UNIT_MAX), z.record(z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$/), z.string().max(PAY_UNIT_MAX))])
     .nullable()
@@ -877,12 +877,13 @@ const changeLabel: Record<string, string> = {
 };
 
 /**
- * The card (§9.8), for a person who is not technical: a sentence, then what
- * a worker hands in, when, who can do it and the pay, in their words; the
- * type's own settings under Details (`detail`). For a change, what changes.
- * The app's problem, a rise in pay, a paid type anyone may take and what the
- * save would refuse are dangers, never folded. `existing` is the type as
- * `list()` reads it; `appProblem` and `usdPerBtc` the door's reads.
+ * The card (§9.8), for a person who is not technical: a line saying what it
+ * does — a rise in pay and a paid type anyone may take said there — then,
+ * under Details, what a worker hands in, when, who can do it and the pay,
+ * in their words, and the type's own settings. For a change, what changes.
+ * The app's problem and what the save would refuse are dangers, never
+ * folded: the yes fails. `existing` is the type as `list()` reads it;
+ * `appProblem` and `usdPerBtc` the door's reads.
  */
 export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProblem?: string; usdPerBtc?: number } = {}): ProposalDescription {
   const { name, ...change } = cfg;
@@ -937,7 +938,9 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
   const payBefore = before?.paySats ?? 0;
   const rises = after.paySats > payBefore;
 
-  // Shown: what the person decides on, in their words.
+  // What the person decides on, in their words: the summary says what
+  // matters at a glance (a pay that rises, anyone paid untested), and the
+  // fields hold it all, under Details. A danger is what makes the yes fail.
   const fields: CardField[] = [];
   if (before) fields.push({ label: "What changes", value: changes.length ? changes.join("\n") : "nothing: it is already so" });
   fields.push(
@@ -985,7 +988,7 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
     : after.open
       ? `Anyone signed in to the worker page${qualify ? `, after passing a test of ${plural(qualify, "task")}` : ""}${warn ? `, ${warn.who}` : ""}.`
       : "Only people you invite: give it to each of them in Workers.";
-  fields.push({ label: "Who can do it", value: who, ...(warn ? { danger: true } : {}) });
+  fields.push({ label: "Who can do it", value: who });
   const byFile = after.payPer === "file";
   const perUnit = after.payUnit ? `per ${titleText(after.payUnit)}` : byFile ? "for each file handed in" : "for each one";
   let pay = after.paySats
@@ -1001,19 +1004,18 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
       ? " None were done in the last week."
       : ` The last week's ${plural(week, "answer")} would have cost ${money(week * after.paySats)}` + (payBefore !== after.paySats ? `, against ${money(week * payBefore)} at the pay now.` : ".");
   }
-  fields.push({ label: "Pay", value: pay, ...(rises ? { danger: true } : {}) });
+  fields.push({ label: "Pay", value: pay });
   if (after.limits) fields.push({ label: "Limits", value: limitsText(after.limits, money) });
 
-  // Under Details: the type's own settings, for whoever wants them.
+  // The type's own settings, for whoever wants them.
   const named = after.title ? `${name} (“${titleText(after.title)}”)` : name;
-  fields.push({ label: "Task type", value: appProblem ? `${named}, in the app ${after.app} — ${appProblem}` : `${named}, in the app ${after.app}`, ...(appProblem ? { danger: true } : { detail: true }) });
-  fields.push({ label: "The answer", value: answerText(after.answer), detail: true });
+  fields.push({ label: "Task type", value: appProblem ? `${named}, in the app ${after.app} — ${appProblem}` : `${named}, in the app ${after.app}`, ...(appProblem ? { danger: true } : {}) });
+  fields.push({ label: "The answer", value: answerText(after.answer) });
   fields.push({
     label: "Time limits",
     value: after.keep
       ? "None: a worker keeps one open as long as they like."
       : `${secondsText(after.leaseSeconds)} to finish one once started${after.standing ? "" : `; one nobody takes expires after ${plural(after.withinHours, "hour")}`}`,
-    detail: true,
   });
   const workers = existing?.workers;
   fields.push({
@@ -1027,7 +1029,6 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
       : workers === undefined
         ? "not counted on this server"
         : `${workers} hold it`,
-    detail: true,
   });
   if (before) {
     const open = existing?.openTasks;
@@ -1041,12 +1042,11 @@ export function typeCard(cfg: TypeChange, o: { existing?: TaskTypeRow; appProble
             : shapeChanged && open
               ? `${open}: their answers are checked against the new questions when handed in`
               : String(open),
-      detail: true,
-    });
+      });
   }
-  fields.push(problems.tests ? { label: "Tests", value: `refused: ${problems.tests}`, danger: true } : { label: "Tests", value: testsText(after.tests), detail: true });
-  fields.push(problems.copies ? { label: "Copies", value: `refused: ${problems.copies}`, danger: true } : { label: "Copies", value: copiesText(after.copies), detail: true });
-  if (!after.check && !after.paySats) fields.push({ ...checked, detail: true });
+  fields.push(problems.tests ? { label: "Tests", value: `refused: ${problems.tests}`, danger: true } : { label: "Tests", value: testsText(after.tests) });
+  fields.push(problems.copies ? { label: "Copies", value: `refused: ${problems.copies}`, danger: true } : { label: "Copies", value: copiesText(after.copies) });
+  if (!after.check && !after.paySats) fields.push({ ...checked });
 
   const lines: string[] = [];
   if (!existing) {

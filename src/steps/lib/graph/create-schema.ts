@@ -83,10 +83,10 @@ export default defineStep({
     const fields: CardField[] = [];
     if (packages?.length) fields.push({ label: "Package", value: packages.join(", ") });
     if (cfg.parent) fields.push({ label: "Under", value: cfg.parent });
-    if (cfg.type_description) fields.push({ label: "Description", value: cfg.type_description });
+
     const attrs = Object.entries(cfg.attributes ?? {}).map(([k, t]) => (t.startsWith("?") ? `${k}: ${t.slice(1)} (optional)` : `${k}: ${t}`));
     if (attrs.length) fields.push({ label: "Fields", value: attrs.join(", ") });
-    return { title: exists ? `Add fields to node type: ${cfg.type}` : `Add node type: ${cfg.type}`, fields };
+    return { title: exists ? `Add fields to node type: ${cfg.type}` : `Add node type: ${cfg.type}`, ...(cfg.type_description ? { summary: cfg.type_description } : {}), fields };
   },
   async run(cfg, ctx) {
     try {

@@ -88,7 +88,7 @@ function CycleCard({ cycle, parentsOf, showTree, only }: { cycle: DreamCycle; pa
         {failed && <span className="rounded border border-rose-500/40 bg-rose-500/10 px-1.5 text-[11px] text-rose-700 dark:text-rose-300">{cycle.status}</span>}
       </header>
       {cycle.error && (
-        <p className="flex items-start gap-1.5 text-xs text-rose-700 dark:text-rose-300">
+        <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
           <span className="break-words">{cycle.error}</span>
         </p>

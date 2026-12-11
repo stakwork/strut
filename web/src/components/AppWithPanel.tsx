@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import * as api from "../api";
-import { appToolInput, frameableHold, holdAddress, holdNavigation, namesApp, pageOpen, panelTarget, type PanelTarget } from "../app-links";
+import { appToolInput, frameableHold, holdAddress, holdNavigation, namesApp, pageOpen, panelAppTabAddress, panelTarget, type PanelTarget } from "../app-links";
 import { STATE_LABEL, appVersionRows, isHeld, isSeeded, liveRelease, modeChange, panelChip, panelKey, rowChange, when, type LiveChange } from "../app-versions";
 import { errorMessage } from "../helpers";
 import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, ExternalIcon, ReloadIcon } from "../icons";
@@ -262,6 +262,16 @@ function PanelApp(props: {
   const chip = app && entry && !app.peer ? panelChip(app.version, entry) : null;
   const [versionsOpen, setVersionsOpen] = useState(false);
   useEffect(() => setVersionsOpen(false), [props.target.app]);
+  const tabHref = panelAppTabAddress(location.href, props.target, props.theme);
+  // Opened with this page as its opener so the new tab copies sessionStorage
+  // (the key and person from ?key= or an embedding host) and opens signed in,
+  // then cut loose — matching `app-host.ts`'s `open=tab`.
+  const openTab = (e: MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    const w = window.open(tabHref, "_blank");
+    if (w) w.opener = null;
+  };
   return (
     <div class="app-panel-app">
       <div class="app-panel-head">
@@ -280,8 +290,23 @@ function PanelApp(props: {
               <span class="app-version-caret" aria-hidden="true">▾</span>
             </button>
           </span>
-        ) : app && <span class="app-panel-sub">{`${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}`}</span>}
-        <button class="copy-btn" onClick={props.onClose} aria-label="Close" title="Close"><CloseIcon /></button>
+        ) : (
+          <span class="app-panel-sub">{app ? `${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}` : ""}</span>
+        )}
+        <span class="app-panel-actions">
+          <a
+            class="copy-btn"
+            href={tabHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open in new tab"
+            title="Open in new tab"
+            onClick={openTab}
+          >
+            <ExternalIcon size={12} />
+          </a>
+          <button class="copy-btn" onClick={props.onClose} aria-label="Close" title="Close"><CloseIcon /></button>
+        </span>
       </div>
       {versionsOpen && app && entry && (
         <PanelVersions

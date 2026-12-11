@@ -109,7 +109,7 @@ export function ConceptHoverCard({
                   type="button"
                   onClick={() => {
                     setOpen(false);
-                    void host.openLink(conceptLink(concept.ref_id));
+                    void host.openLink(conceptLink(concept.ref_id, { open: "tab" }));
                   }}
                   className="inline-flex cursor-pointer items-center gap-0.5 transition-colors hover:text-foreground"
                 >
